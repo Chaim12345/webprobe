@@ -14,6 +14,9 @@ default view only.
 | `webprobe-inventory.txt` | Its output. |
 | `compare.py` | Looks every Burp control up in WebProbe: same area, elsewhere, similar name, not found. |
 | `GAPS.md` | The result. |
+| `triage.rules` | A verdict for each control that has no exact match: present, missing, not planned or not a control. |
+| `triage.py` | Applies the rules to `GAPS.md` and fails when a row has no verdict. |
+| `TRIAGE.md` | The result, row by row (2026-12-24). The missing ones are task UG-19. |
 
 ## How it was run
 

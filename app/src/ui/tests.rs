@@ -574,7 +574,7 @@ mod suite {
     fn history_sorts_by_the_bambda_custom_column() {
         let history: Vec<_> = (1..=3).map(|id| row(id, "example.test")).collect();
         let mut state = TableState::new();
-        state.sort_col = 19; // the custom column is appended after the 19 built-in ones
+        state.sort_col = 20; // the custom column is appended after the 20 built-in ones
         state.sort_asc = true;
         let custom = |id: u64| match id {
             1 => "c".to_string(),
@@ -3110,9 +3110,8 @@ mod manual_issue_ui_tests {
         );
     }
 
-    /// The history menu wiring maps every selected row to a dialog message,
-    /// response or not (#1338 review): 3 seeded rows, one without a
-    /// response, through the same entries step "issue_create" runs.
+    /// Every item becomes a dialog message, response or not (#1338 review):
+    /// 3 items, one without a response, as "Record an issue" maps them.
     #[test]
     fn the_multi_row_issue_create_maps_every_selected_row() {
         let mut app = App::new(net::Shared::in_memory());
@@ -3126,14 +3125,12 @@ mod manual_issue_ui_tests {
             resp_raw: resp.map(|r| r.to_vec().into()),
             ..Default::default()
         };
-        let rows = vec![
-            mk(1, "/a", Some(&resp)).into(),
-            mk(2, "/b", None).into(),
-            mk(3, "/c", Some(&resp)).into(),
+        let entries = [
+            mk(1, "/a", Some(&resp)),
+            mk(2, "/b", None),
+            mk(3, "/c", Some(&resp)),
         ];
-        let ids = vec![1, 2, 3];
-        let (entries, messages) = super::super::history::issue_dialog_entries(&rows, &ids);
-        assert_eq!(entries.len(), 3, "every selected row is picked up");
+        let messages = super::super::history::dialog_messages(&entries);
         assert_eq!(messages.len(), 3);
         assert!(messages[0].1.is_some() && messages[2].1.is_some());
         assert!(
@@ -3925,6 +3922,7 @@ mod dialog_key_tests {
             // Drawn by the frame loop in main.rs, after the tabs.
             crate::intruder_history::show(app, ui.ctx());
             crate::extensions_ui::show_ai_consent(app, ui.ctx());
+            crate::extensions_ui::show_java_ask(app, ui.ctx());
         });
         out.drop_without_applying_deltas();
     }
@@ -4194,6 +4192,15 @@ mod dialog_key_tests {
                         .push_back(("ext".into(), tx));
                 },
                 |a, _| !a.ext.ai_consent.pending.lock().unwrap().is_empty(),
+            ),
+            case(
+                "Java needed",
+                Tab::Dashboard,
+                |a, _| {
+                    let (tx, _rx) = std::sync::mpsc::channel();
+                    *a.ext.java_ask.pending.lock().unwrap() = Some(tx);
+                },
+                |a, _| a.ext.java_ask.pending.lock().unwrap().is_some(),
             ),
             case(
                 "New live task",
@@ -4568,9 +4575,29 @@ fn history_source_column_sorts_by_the_source_name() {
     assert_eq!(key(net::HistSource::Crawler), "Crawler");
     let custom = |_: u64| "custom".to_string();
     assert_eq!(
-        history_sort_key(&row(net::HistSource::Scanner), 19, Some(&custom)),
+        history_sort_key(&row(net::HistSource::Scanner), 20, Some(&custom)),
         "custom"
     );
+}
+
+/// "Start response timer" sorts by the number, and a row without a timing
+/// has no text.
+#[test]
+fn history_sorts_by_the_start_of_the_response() {
+    let key = |start_nanos: Option<u64>| {
+        let timing = start_nanos.map(|n| webprobe_core::hist::Timing {
+            sent_ms: 1,
+            start_nanos: Some(n),
+            end_nanos: None,
+        });
+        let row = net::HistEntry {
+            timing,
+            ..Default::default()
+        };
+        history_sort_key(&row, 19, None)
+    };
+    assert!(key(Some(9_000_000)) < key(Some(120_000_000)));
+    assert_eq!(key(None), "");
 }
 
 /// #1694: the history filter does not parse a response again once its MIME
@@ -5950,6 +5977,7 @@ mod site_map_window_tests {
             "Save items",
             egui::PointerButton::Primary,
         );
+        crate::item_commands::settle(&mut app);
         let files = crate::save_as::take_asked();
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["item-1.http", "item-2.http"]);
@@ -6522,6 +6550,77 @@ mod api_tab_layout_tests {
         }
         let got = last(&seen);
         assert!(got.starts_with("GET /list/fixture-grant "), "{got}");
+    }
+
+    /// AC-2's acceptance: import a collection, sign in with its first request
+    /// and send the second one signed in, without typing a header.
+    #[test]
+    fn an_imported_collection_signs_in_and_sends_with_what_it_got() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut got = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                let got = String::from_utf8_lossy(&got);
+                let (status, body) = if got.starts_with("GET /login ") {
+                    ("200 OK", r#"{"token":"fixture-grant"}"#)
+                } else if got.contains("\r\nAuthorization: Bearer fixture-grant\r\n") {
+                    ("200 OK", "signed in")
+                } else {
+                    ("401 Unauthorized", "who are you")
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let doc = serde_json::json!({
+            "info": {"name": "Shop", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{token}}", "type": "string"}]},
+            "variable": [{"key": "base", "value": origin}],
+            "item": [
+                {
+                    "name": "Sign in",
+                    "request": {"method": "GET", "url": "{{base}}/login", "auth": {"type": "noauth"}},
+                    "event": [{"listen": "test", "script": {"exec": [
+                        "pm.environment.set('token', pm.response.json().token)"
+                    ]}}],
+                },
+                {"name": "Orders of mine", "request": {"method": "GET", "url": "{{base}}/orders"}},
+            ],
+        });
+        let shared = net::Shared::in_memory();
+        crate::api_client::tree::import_text(&shared, &doc.to_string()).unwrap();
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        let ctx = egui::Context::default();
+        let mut answer = |name: &str| {
+            click(&mut app, &ctx, name);
+            click(&mut app, &ctx, "Send");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let at = app.rops.api.current;
+            while app.rops.api.tabs[at].send.busy() {
+                assert!(std::time::Instant::now() < deadline, "no answer");
+                std::thread::yield_now();
+                painted_frame(&ctx, Vec::new(), &mut app, show);
+            }
+            let response = app.rops.api.tabs[at].send.response.as_ref().unwrap();
+            // The body view is given an empty head before the body.
+            String::from_utf8_lossy(response.body_bytes().trim_ascii_start()).into_owned()
+        };
+        assert_eq!(answer("Orders of mine"), "who are you", "not signed in yet");
+        assert!(answer("Sign in").contains("fixture-grant"));
+        assert_eq!(answer("Orders of mine"), "signed in");
     }
 
     #[test]

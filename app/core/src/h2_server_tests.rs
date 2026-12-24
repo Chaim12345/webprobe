@@ -47,7 +47,7 @@ fn upstream(shared: &Shared, release: Arc<Mutex<Option<mpsc::Receiver<()>>>>) ->
                 let mut tls = rustls::StreamOwned::new(conn, s);
                 let mut req = Vec::new();
                 let mut buf = [0u8; 4096];
-                let (head_end, len) = loop {
+                let (head_end, len, chunked) = loop {
                     let Ok(n) = tls.read(&mut buf) else { return };
                     if n == 0 {
                         return;
@@ -58,10 +58,16 @@ fn upstream(shared: &Shared, release: Arc<Mutex<Option<mpsc::Receiver<()>>>>) ->
                         let len = crate::util::get_header(&p.headers, "Content-Length")
                             .and_then(|v| v.trim().parse::<usize>().ok())
                             .unwrap_or(0);
-                        break (h, len);
+                        let chunked = crate::util::get_header(&p.headers, "Transfer-Encoding");
+                        break (h, len, chunked.is_some());
                     }
                 };
-                while req.len() < head_end + len {
+                // A chunked body is echoed with its chunks.
+                let whole = |req: &[u8]| match chunked {
+                    true => req.ends_with(b"\r\n0\r\n\r\n"),
+                    false => req.len() >= head_end + len,
+                };
+                while !whole(&req) {
                     let Ok(n) = tls.read(&mut buf) else { return };
                     if n == 0 {
                         break;
@@ -169,6 +175,49 @@ impl<S: Read + Write> Client<S> {
         );
         if let Some(b) = body {
             self.send(DATA, END_STREAM, id, b);
+        }
+    }
+    /// The head of a POST whose body is still to come, with its length or
+    /// without.
+    fn begin_upload(&mut self, id: u32, path: &str, authority: &str, length: Option<usize>) {
+        let length = length.map(|n| n.to_string());
+        let mut fields: Vec<(&[u8], &[u8])> = vec![
+            (b":method".as_ref(), b"POST".as_ref()),
+            (b":scheme".as_ref(), b"https".as_ref()),
+            (b":authority".as_ref(), authority.as_bytes()),
+            (b":path".as_ref(), path.as_bytes()),
+        ];
+        if let Some(length) = &length {
+            fields.push((b"content-length".as_ref(), length.as_bytes()));
+        }
+        let block = self.enc.encode(fields);
+        self.send(HEADERS, END_HEADERS, id, &block);
+    }
+    /// Send `body` on this connection's first upload, as fast as the
+    /// server's windows allow.
+    fn send_body(&mut self, id: u32, body: &[u8]) {
+        let (mut stream, mut connection) = (65_535, 65_535);
+        let mut left = body;
+        while !left.is_empty() {
+            let n = left.len().min(16_384).min(stream).min(connection);
+            if n > 0 {
+                let ends = if n == left.len() { END_STREAM } else { 0 };
+                self.send(DATA, ends, id, &left[..n]);
+                left = &left[n..];
+                stream -= n;
+                connection -= n;
+                continue;
+            }
+            let f = self.next().expect("connection closed early");
+            assert_ne!(f.ty, RST, "stream {} reset", f.stream);
+            if f.ty == WINDOW_UPDATE {
+                let more = u32::from_be_bytes(f.payload[..].try_into().unwrap()) as usize;
+                if f.stream == 0 {
+                    connection += more;
+                } else if f.stream == id {
+                    stream += more;
+                }
+            }
         }
     }
     /// The next frame (None at EOF).
@@ -962,4 +1011,112 @@ fn an_h2_request_from_the_listener_reaches_an_http1_upstream_as_http1() {
         .unwrap_or("")
         .to_string();
     assert_eq!(first, "GET /x HTTP/2");
+}
+
+/// #1826: an upload over the limit goes to an HTTPS server as it arrives,
+/// over HTTP/1.1 also where the server would take HTTP/2.
+#[test]
+fn an_upload_over_the_limit_reaches_an_https_server() {
+    let post = |port: u16, path: &str, body: &[u8]| {
+        let mut request =
+            format!("POST {path} HTTP/1.1\r\nHost: localhost:{port}\r\n").into_bytes();
+        request.extend(format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes());
+        request.extend_from_slice(body);
+        request
+    };
+    let shared = proxy();
+    crate::net::set_body_limit(&shared, 1000);
+    let port = upstream(&shared, Arc::new(Mutex::new(None)));
+    let body = b"0123456789".repeat(5000);
+    let mut c = connect(&shared, port, &[b"http/1.1"]);
+    c.write_all(&post(port, "/post", &body)).unwrap();
+    let mut answer = Vec::new();
+    c.read_to_end(&mut answer).unwrap();
+    let want = [&b"got 50000 bytes: "[..], &body].concat();
+    assert!(answer.ends_with(&want));
+
+    let mut shared = Shared::in_memory();
+    let ca = shared.mitm.ca_der();
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = tls_client(ca, &[b"h2", b"http/1.1"]);
+    crate::net::set_body_limit(&shared, 10);
+    shared.listen.proxy_port.store(0, Ordering::SeqCst);
+    crate::net::start_proxy(shared.clone());
+    while !shared.listen.running.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    let (port, server) = lab(&shared, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
+    let mut c = connect(&shared, port, &[b"http/1.1"]);
+    c.write_all(&post(port, "/x", &[b'x'; 20])).unwrap();
+    let mut answer = Vec::new();
+    c.read_to_end(&mut answer).unwrap();
+    assert!(answer.ends_with(b"h1"));
+    assert_eq!(server.join().unwrap(), "POST /x HTTP/1.1");
+}
+
+/// #1826: an upload over the limit reaches the server whole over HTTP/2 too,
+/// with its length declared or not, and history keeps its first part.
+#[test]
+fn an_upload_over_the_limit_is_passed_on_over_http2() {
+    let body = b"0123456789".repeat(20_000);
+    for length in [Some(body.len()), None] {
+        let shared = proxy();
+        crate::net::set_body_limit(&shared, 1000);
+        let port = upstream(&shared, Arc::new(Mutex::new(None)));
+        let authority = format!("localhost:{port}");
+        let mut c = Client::new(connect(&shared, port, &[b"h2"]));
+        c.begin_upload(1, "/post?large", &authority, length);
+        c.send_body(1, &body);
+        // One that is over the limit and arrives in one piece.
+        c.request(3, "POST", "/post?small", &authority, Some(&[b'x'; 1001]));
+        let r = c.responses(&[1, 3], |_, _| {});
+        assert_eq!((r[0].0.as_str(), r[1].0.as_str()), ("200", "200"));
+        let after = r[0].1.windows(2).position(|w| w == b": ").unwrap() + 2;
+        let echoed = &r[0].1[after..];
+        if length.is_some() {
+            assert!(echoed == body);
+        } else {
+            let mut data = Vec::new();
+            let _ =
+                crate::streaming::Dechunker::default().feed(echoed, |b| data.extend_from_slice(b));
+            assert!(data == body);
+        }
+        assert!(r[1].1.starts_with(b"got 1001 bytes: x"));
+        // The rows are stored after the client has its responses.
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while shared.history.len() < 2 && std::time::Instant::now() < until {
+            std::thread::yield_now();
+        }
+        let rows = shared.history.every_row();
+        let row = rows.iter().find(|r| r.path == "/post?large").unwrap();
+        let head = crate::util::find_head_end(&row.req_raw).unwrap();
+        assert!(row.req_raw.starts_with(b"POST /post?large HTTP/2\r\n"));
+        assert!(row.req_raw[head..] == body[..1000]);
+    }
+}
+
+/// #1826: where something needs the whole of it, the client is told why
+/// before it sends the body, and the connection goes on.
+#[test]
+fn an_upload_that_is_needed_whole_is_answered_over_http2() {
+    let shared = proxy();
+    crate::net::set_body_limit(&shared, 1000);
+    let mut rule = crate::rules::MrRule::new(crate::rules::MrScope::RequestBody);
+    (rule.match_, rule.replacement) = ("a".into(), "b".into());
+    let rules = crate::rules::CompiledMrRules::new(vec![rule]);
+    *shared.mr.request.lock() = Arc::new(rules);
+    let port = upstream(&shared, Arc::new(Mutex::new(None)));
+    let authority = format!("localhost:{port}");
+    let mut c = Client::new(connect(&shared, port, &[b"h2"]));
+    c.begin_upload(1, "/post", &authority, Some(1001));
+    let r = c.responses(&[1], |_, _| {});
+    assert_eq!(r[0].0, "413");
+    let why = String::from_utf8_lossy(&r[0].1);
+    assert!(why.contains("over 1000 bytes"), "{why}");
+    assert!(why.contains("match and replace"), "{why}");
+    c.request(3, "POST", "/post", &authority, Some(&[b'x'; 1000]));
+    let r = c.responses(&[3], |_, _| {});
+    assert_eq!(r[0].0, "200");
+    let events = shared.events.lock();
+    let refused = format!("Answered 413 to POST localhost:{port}/post");
+    assert_eq!(events.iter().filter(|l| l.contains(&refused)).count(), 1);
 }

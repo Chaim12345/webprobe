@@ -164,6 +164,11 @@ nothing to write. A JSON project still copies its messages when it is opened.
   `body` say: with another `generation` in the file, as after a save by an
   older build, or in another form, they are not used, and the next save writes
   them again. A damaged block of titles and notes is made anew from the two.
+- `history_names`: for each block of `history_texts`, the first four bytes of
+  every message hash in it. A save after a deletion looks here first and reads
+  only the blocks that may name a deleted item's messages. A row belongs to the
+  block with the checksum in `texts`; without one that fits, the block is read
+  and the row written.
 - `section_rows` and `section_order`: the other lists that grow with a
   session, one row per element: issues, the Audit log, WebSocket messages,
   Logger rows, Organizer items, crawl items, site map items and links,

@@ -95,6 +95,18 @@ impl Audited {
     fn left_param(&self, request: &[u8], name: &str) -> bool {
         crate::macros::param_location(request, name) == crate::macros::param_location(&self.0, name)
     }
+
+    /// Header `name` of `request` is as the audit found it.
+    fn left_header(&self, request: &[u8], name: &str) -> bool {
+        let values = |raw: &[u8]| -> Vec<String> {
+            let headers = util::parse_http(raw).headers.into_iter();
+            headers
+                .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v)
+                .collect()
+        };
+        values(request) == values(&self.0)
+    }
 }
 
 /// While alive, this thread's Scanner sends belong to an audit of `request`;
@@ -221,6 +233,9 @@ mod engine;
 // Burp's local error page for a message the proxy does not pass on.
 mod error_page;
 pub use engine::*;
+mod large_body;
+use large_body::body_limit;
+pub use large_body::set_body_limit;
 mod ext_source;
 pub use ext_source::*;
 
@@ -258,6 +273,7 @@ pub use id_counters::IdCounters;
 pub use match_replace_state::MatchReplaceState;
 pub use wake_state::WakeState;
 mod session_state;
+pub mod session_trace;
 pub use egress_state::EgressState;
 pub use session_state::SessionState;
 mod intercept_state;
@@ -367,6 +383,8 @@ pub fn scanner_send_admission(shared: &Shared) -> Result<(), scanner_io::BudgetE
 }
 #[cfg(test)]
 mod inherited_context_tests;
+#[cfg(test)]
+mod received_tests;
 
 #[cfg(test)]
 pub mod scanner_io;

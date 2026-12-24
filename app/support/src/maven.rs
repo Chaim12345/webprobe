@@ -101,7 +101,15 @@ impl Artifact {
     /// The cached jar, downloading and checking it first when it is not
     /// there yet.
     pub fn ensure(&self) -> Result<PathBuf, FetchError> {
-        let dest = self.cached_path();
+        self.ensure_at(self.cached_path(), &curl_get)
+    }
+
+    /// [`Self::ensure`] with the jar kept at `dest` and fetched with `get`.
+    fn ensure_at(
+        &self,
+        dest: PathBuf,
+        get: &dyn Fn(&str) -> Result<Vec<u8>, FetchError>,
+    ) -> Result<PathBuf, FetchError> {
         if dest.is_file() {
             return Ok(dest);
         }
@@ -109,7 +117,7 @@ impl Artifact {
         if dest.is_file() {
             return Ok(dest);
         }
-        let bytes = curl_get(&self.url())?;
+        let bytes = get(&self.url())?;
         if !sha256_matches(&bytes, self.sha256) {
             return Err(format!(
                 "{} from Maven Central did not match its pinned SHA-256; not used",
@@ -160,32 +168,11 @@ fn sha256_matches(bytes: &[u8], want: &str) -> bool {
 }
 
 fn curl_get(url: &str) -> Result<Vec<u8>, FetchError> {
-    let out = std::process::Command::new("curl")
-        // --disable first: the user's ~/.curlrc (insecure, proxy) must not
-        // apply to downloads that become code.
-        .args([
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--location",
-        ])
-        .args(["--proto", "=https", "--max-time", "600"])
-        .args(["--max-filesize", &MAX_BYTES.to_string()])
-        .arg("--")
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| format!("could not run curl to download {url}: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
-            "download of {url} failed: {}",
-            err.trim().trim_start_matches("curl: ")
-        )
-        .into());
-    }
-    Ok(out.stdout)
+    let limit = crate::curl::Limit {
+        bytes: MAX_BYTES,
+        seconds: 600,
+    };
+    crate::curl::get(url, limit).map_err(|e| format!("download of {url} failed: {e}").into())
 }
 
 #[cfg(test)]
@@ -209,5 +196,44 @@ mod tests {
             "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
         ));
         assert!(!sha256_matches(b"x", MONTOYA_API.sha256));
+    }
+
+    /// #1680: only the pinned bytes are kept, and they are fetched once.
+    #[test]
+    fn a_jar_is_kept_when_it_is_the_pinned_one() {
+        let dir = std::env::temp_dir().join(format!("wp-maven-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dest = dir.join("maven").join("empty-1.jar");
+        let empty = Artifact {
+            group: "org/test",
+            artifact: "empty",
+            version: "1",
+            // Of no bytes at all.
+            sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        };
+        let asked = std::cell::RefCell::new(Vec::new());
+        let answer = |body: &'static [u8]| {
+            let asked = &asked;
+            move |url: &str| {
+                asked.borrow_mut().push(url.to_string());
+                Ok::<_, FetchError>(body.to_vec())
+            }
+        };
+        let err = (empty.ensure_at(dest.clone(), &answer(b"other"))).unwrap_err();
+        assert!(err.0.contains("pinned SHA-256"), "{err}");
+        assert!(!dest.exists());
+        for _ in 0..2 {
+            assert_eq!(
+                empty.ensure_at(dest.clone(), &answer(b"")),
+                Ok(dest.clone())
+            );
+        }
+        assert_eq!(*asked.borrow(), [empty.url(), empty.url()]);
+        // Nothing half-written stays beside it.
+        assert_eq!(
+            std::fs::read_dir(dest.parent().unwrap()).unwrap().count(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

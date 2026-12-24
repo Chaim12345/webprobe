@@ -106,6 +106,147 @@ fn browser_recovery_waits_for_the_login_and_uses_the_new_cookie() {
     assert!(shared.session.browser_recovery.pending().is_none());
 }
 
+/// Where Burp's "Check session is valid" looks, and how.
+#[test]
+fn a_session_check_looks_only_where_it_is_told_to() {
+    let page = b"HTTP/1.1 200 OK\r\nX-Note: Login first\r\n\r\n<a href=/login>sign in</a>";
+    let redirect = b"HTTP/1.1 302 Found\r\nLocation: /Login?next=1\r\n\r\nmoved";
+    let only = |headers, body, redirect| SessionCheck {
+        in_headers: headers,
+        in_body: body,
+        in_redirect: redirect,
+        ..SessionCheck::default()
+    };
+    // A page with a link to the login is not a redirect to it.
+    let to_login = only(false, false, true);
+    assert!(!to_login.finds("login", page).unwrap());
+    assert!(to_login.finds("login", redirect).unwrap());
+    assert!(only(false, true, false).finds("login", page).unwrap());
+    assert!(!only(false, true, false).finds("login", redirect).unwrap());
+    assert!(only(true, false, false).finds("login", page).unwrap());
+
+    let mut how = to_login;
+    how.case_sensitive = true;
+    assert!(!how.finds("login", redirect).unwrap());
+    assert!(!how.finds("/Login.next", redirect).unwrap());
+    how.regex = true;
+    assert!(how.finds("/Login.next", redirect).unwrap());
+    assert!(how.finds("(", redirect).is_err());
+    assert!(!how.finds("", redirect).unwrap());
+}
+
+/// The macros "login" and "look": one signs in, one asks for a page that
+/// needs it.
+fn sign_in_and_look(shared: &Shared, port: u16) {
+    let step = |path: &str| format!("GET {path} HTTP/1.1\nHost: 127.0.0.1:{port}");
+    let (sign_in, look) = (step("/login"), step("/protected"));
+    let mut macros = shared.session.macros.lock();
+    for (name, request) in [("login", sign_in), ("look", look)] {
+        let name = name.into();
+        macros.push(Macro { name, request });
+    }
+}
+
+/// A check with a macro does not send the request; a valid session ends the
+/// rules when the rule says so.
+#[test]
+fn a_session_is_checked_by_macro_and_a_valid_one_ends_the_rules() {
+    let shared = Shared::in_memory();
+    let (port, logins) = app();
+    sign_in_and_look(&shared, port);
+    let mut check = rule("check session", "login", &["Scanner"]);
+    check.check = "^wel".into();
+    check.check_invalid_on_match = false;
+    check.check_how = SessionCheck {
+        in_headers: false,
+        regex: true,
+        by_macro: "look".into(),
+        stop_if_valid: true,
+        ..SessionCheck::default()
+    };
+    let later = rule("set header", "X-Later: 1", &["Scanner"]);
+    shared.session.rules.lock().extend([check, later]);
+    let apply = || {
+        let req = format!("GET /echo HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let ctx = SendContext::capture();
+        let out = apply_session_rules_for(&shared, &ctx, "Scanner", req.as_bytes(), port, false);
+        String::from_utf8(out.unwrap()).unwrap()
+    };
+    // Not signed in: the login runs, and the rules go on.
+    let out = apply();
+    assert!(
+        out.contains("sid=ok") && out.contains("X-Later: 1"),
+        "{out}"
+    );
+    assert_eq!(logins.load(Ordering::SeqCst), 1);
+    // Signed in: nothing is changed any more.
+    let out = apply();
+    assert!(!out.contains("X-Later"), "{out}");
+    assert_eq!(logins.load(Ordering::SeqCst), 1);
+    // What cannot be checked is neither valid nor invalid.
+    shared.session.rules.lock()[0].check = "(".into();
+    assert!(apply().contains("X-Later: 1"));
+    assert_eq!(logins.load(Ordering::SeqCst), 1);
+}
+
+/// The check's own macro is no login: a later `{name}` still stands for what
+/// the login answered.
+#[test]
+fn a_check_by_macro_leaves_the_last_answer_alone() {
+    let shared = Shared::in_memory();
+    let (port, _) = app();
+    sign_in_and_look(&shared, port);
+    assert!(run_macro(&shared, "login").is_some());
+    let mut check = rule("check session", "login", &["Scanner"]);
+    check.check = "welcome".into();
+    check.check_invalid_on_match = false;
+    check.check_how.by_macro = "look".into();
+    let token = rule("set header", "Authorization: Bearer {sid}", &["Scanner"]);
+    shared.session.rules.lock().extend([check, token]);
+    let req = format!("GET /echo HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let ctx = SendContext::capture();
+    let out = apply_session_rules_for(&shared, &ctx, "Scanner", req.as_bytes(), port, false);
+    let out = String::from_utf8(out.unwrap()).unwrap();
+    assert!(out.contains("Authorization: Bearer ok\r\n"), "{out}");
+}
+
+/// Burp's "parameters and headers": a custom parameter also updates the
+/// header of its name, where the request has it and the rule names it.
+#[test]
+fn a_custom_parameter_updates_the_header_of_its_name() {
+    let shared = Shared::in_memory();
+    let (port, _) = app();
+    shared.session.macros.lock().push(Macro {
+        name: "token".into(),
+        request: format!(
+            "### cut=x-token:=t%3D:=%20,x-other:=t%3D:=%20,x-lines:=t%3D:=:body\n\
+             GET /echo?t=tok-9 HTTP/1.1\nHost: 127.0.0.1:{port}\n"
+        ),
+    });
+    let mut run = rule("run macro", "token", &["Scanner"]);
+    run.params.names = vec!["x-other".into()];
+    shared.session.rules.lock().push(run);
+    let apply = |ctx: &SendContext| {
+        let req = format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Token: old\r\nX-Other: old\r\n\
+             X-Lines: old\r\n\r\n"
+        );
+        let out = apply_session_rules_for(&shared, ctx, "Scanner", req.as_bytes(), port, false);
+        String::from_utf8(out.unwrap()).unwrap()
+    };
+    let out = apply(&SendContext::capture());
+    assert!(out.contains("\r\nX-Token: tok-9\r\n"), "{out}");
+    // Named as an exception, and a value no header can hold.
+    assert!(
+        out.contains("\r\nX-Other: old\r\nX-Lines: old\r\n"),
+        "{out}"
+    );
+    // An audit's payload in that header stays.
+    let _audit = audit_of(b"GET / HTTP/1.1\r\nHost: h\r\nX-Token: seen\r\n\r\n");
+    let out = apply(&SendContext::capture());
+    assert!(out.contains("\r\nX-Token: old\r\n"), "{out}");
+}
+
 #[test]
 fn check_session_logs_in_once_and_only_for_tools_in_scope() {
     let shared = Shared::new();
@@ -345,7 +486,16 @@ fn a_placeholder_is_filled_from_the_requests_own_macro_run() {
             _: &str,
             _: &webprobe_support::ext::HttpService,
             request: &[u8],
+            ran: &[webprobe_support::ext::MenuMessage],
         ) -> Result<Vec<u8>, String> {
+            // #1862: the action sees what this request's macro got.
+            let [step] = ran else {
+                panic!("one step ran: {ran:?}");
+            };
+            assert!(step.request.starts_with(b"GET /token "));
+            assert_eq!(step.service.host, "127.0.0.1");
+            let got = step.response.as_deref().unwrap();
+            assert!(got.ends_with(b"{\"token\":\"run-0\"}"));
             let shared = self.0.upgrade().ok_or("gone")?;
             assert!(run_macro(&shared, "token").is_some());
             Ok(request.to_vec())
@@ -594,4 +744,49 @@ fn an_audits_payload_stays_and_the_rest_is_refreshed() {
         sent(&request("track='", "'")),
         expect("track=jar; sid=new", "rule")
     );
+}
+
+/// The tracer keeps, while it is on, what each rule did and why one did not
+/// act; a closed one keeps nothing.
+#[test]
+fn the_tracer_tells_what_each_rule_did() {
+    let shared = Shared::in_memory();
+    let mut off = rule("set header", "X-Off: 1", &["Scanner"]);
+    off.enabled = false;
+    let other = rule("set header", "X-Other: 1", &["Intruder"]);
+    let set = rule("set header", "X-Set: 1", &["Scanner"]);
+    let absent = rule("set parameter", "nothing=1", &["Scanner"]);
+    (shared.session.rules.lock()).extend([off, other, set, absent]);
+    let req = b"GET /a HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let apply = || {
+        apply_session_rules_for(&shared, &SendContext::capture(), "Scanner", req, 80, false)
+            .unwrap()
+    };
+    let tracer = &shared.session.tracer;
+    let untraced = apply();
+    assert!(tracer.traces().is_empty());
+
+    tracer.set_on(true);
+    let out = apply();
+    assert_eq!(out, untraced, "the tracer changes nothing");
+    let traces = tracer.traces();
+    let [trace] = &traces[..] else {
+        panic!("{traces:?}")
+    };
+    assert_eq!(
+        (trace.tool.as_str(), &trace.request[..]),
+        ("Scanner", &req[..])
+    );
+    let skipped: Vec<_> = trace.steps.iter().map(|s| s.skipped).collect();
+    let (is_off, not_here) = ("the rule is off", "the rule is not for this tool");
+    assert_eq!(skipped, [Some(is_off), Some(not_here), None, None]);
+    let set = &trace.steps[2];
+    assert_eq!(set.request.as_deref(), Some(&out[..]));
+    assert!(set.notes[0].contains("set X-Set header"), "{set:?}");
+    assert_eq!(trace.steps[3].request, None);
+
+    for _ in 0..session_trace::MAX_TRACES + 5 {
+        apply();
+    }
+    assert_eq!(tracer.traces().len(), session_trace::MAX_TRACES);
 }

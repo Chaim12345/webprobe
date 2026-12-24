@@ -25,7 +25,8 @@ pub fn payload_generators(shared: &Shared) -> Vec<String> {
         .filter_map(|e| e.ui())
         .flat_map(|u| u.generators)
         .collect();
-    names.dedup();
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|name| seen.insert(name.clone()));
     names
 }
 
@@ -416,6 +417,141 @@ fn entry_json(e: &HistEntry) -> Value {
     v
 }
 
+/// How much one reply with history items carries, in characters of base64: a
+/// history of gigabytes is neither made nor read as one line (#1860).
+const PAGE_CHARS: usize = 4 << 20;
+
+/// A page of the items of `stores`, one store after the other, at least one
+/// item when there is one: `{"items": [..], "next": ..}`. The next page is
+/// asked for with `{"next": <that text>}`, and it is null on the last one.
+/// The pages hold what was there when the first was asked for; items deleted
+/// since are left out, and another project opened meanwhile ends the list.
+/// Each item carries the `row` that `row.annotate` takes.
+fn entry_page(stores: &[(&ItemStore, Which)], args: &Value) -> Value {
+    // For each store: the lowest id to read, the highest, and which load of
+    // the history they are of.
+    let asked: Option<Vec<(u64, u64, u64)>> = (args["next"].as_str())
+        .and_then(|text| serde_json::from_str(text).ok())
+        .filter(|places: &Vec<_>| places.len() == stores.len());
+    let mut places = asked.unwrap_or_else(|| {
+        (stores.iter())
+            .map(|((_, store), _)| (0, store.max_id(), store.loads()))
+            .collect()
+    });
+    let mut items = Vec::new();
+    let mut room = PAGE_CHARS;
+    let mut more = false;
+    for (((name, store), which), (from, upto, loads)) in stores.iter().zip(&mut places) {
+        if more {
+            break;
+        }
+        if store.loads() != *loads {
+            continue;
+        }
+        let rows = store.shot();
+        let mut at = first_from(&rows, *from);
+        while let Some(row) = rows.at(at).filter(|row| row.id <= *upto) {
+            if *which == Which::All || row.source.is_proxy() {
+                if room == 0 {
+                    more = true;
+                    break;
+                }
+                let mut item = entry_json(&row.entry());
+                item["row"] = row_name(name, *loads, row.id).into();
+                room = room.saturating_sub(message_chars(&item));
+                items.push(item);
+            }
+            *from = row.id + 1;
+            at += 1;
+        }
+    }
+    json!({"items": items, "next": more.then(|| json!(places).to_string())})
+}
+
+/// A list of items by the name its rows have for the bridge.
+type ItemStore<'a> = (&'static str, &'a webprobe_session::history::ProxyHistory);
+
+/// Whether the desktop app shows a dark theme (Montoya `currentTheme`). It
+/// is of the process, as the app's theme is.
+static DARK_THEME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The app's theme changed.
+pub fn set_dark_theme(dark: bool) {
+    DARK_THEME.store(dark, Ordering::SeqCst);
+}
+
+/// The name [`annotate_row`] knows an item by: its list ("history", "crawl" or
+/// "ws"), which load of that list it is of, and its id there.
+pub fn row_name(list: &str, load: u64, id: u64) -> String {
+    format!("{list}:{load}:{id}")
+}
+
+/// Set what an extension set on the annotations of a listed item: `row` is
+/// its [`row_name`], and `notes` or `highlight` the new value. An item of a
+/// project that is no longer open is left alone.
+fn annotate_row(shared: &Shared, args: &Value) {
+    let mut row = args["row"].as_str().unwrap_or_default().split(':');
+    let store = row.next().unwrap_or_default();
+    let mut number = || row.next().and_then(|n| n.parse::<u64>().ok());
+    let (Some(load), Some(id)) = (number(), number()) else {
+        return;
+    };
+    let notes = args["notes"].as_str();
+    let mut given = webprobe_support::ext::Annotations::default();
+    given.set_colour(args["highlight"].as_str());
+    let coloured = args["highlight"].is_string();
+    if store == "ws" {
+        if shared.ws.history.loads() == load {
+            let mut all = shared.ws.annotations.lock();
+            let kept = all.entry(id).or_default();
+            if let Some(notes) = notes {
+                kept.notes = notes.to_string();
+            }
+            if coloured {
+                kept.highlight = given.highlight;
+            }
+        }
+    } else {
+        let items = match store {
+            "history" => &shared.history,
+            "crawl" => &shared.crawl.items,
+            _ => return,
+        };
+        if items.loads() == load {
+            items.update(id, |e| {
+                if let Some(notes) = notes {
+                    e.note = (!notes.is_empty()).then(|| notes.to_string());
+                }
+                if coloured {
+                    e.highlight = given.highlight;
+                }
+            });
+        }
+    }
+    shared.wake();
+}
+
+/// The place of the first row with an id of at least `id`; ids ascend.
+fn first_from(rows: &webprobe_session::history::Shot, id: u64) -> usize {
+    let (mut low, mut high) = (0, rows.len());
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if rows.at(mid).is_some_and(|row| row.id < id) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// The length of an item's messages as sent, and something for the rest.
+fn message_chars(item: &Value) -> usize {
+    let messages = ["request", "response", "originalRequest", "originalResponse"];
+    let chars = messages.iter().filter_map(|k| item[*k].as_str());
+    chars.map(str::len).sum::<usize>() + 256
+}
+
 /// A Proxy history item as the Montoya bridge builds a
 /// `ProxyHttpRequestResponse` from it (`Engine.historyItem`), without the
 /// request and response, which the caller adds: the notes, highlight, edited
@@ -447,30 +583,57 @@ pub fn timing_json(t: webprobe_support::hist::Timing) -> Value {
     json!({ "sent": t.sent_ms, "start": t.start_nanos, "end": t.end_nanos })
 }
 
-/// A message an extension handed over, as a history entry.
+/// The first site map item of each URL, so that adding many does not read
+/// the whole map for each one.
+#[derive(Default)]
+struct SiteMapUrls {
+    at: webprobe_session::history::Cursor,
+    first: std::collections::HashMap<u64, u64>,
+}
+
+impl SiteMapUrls {
+    fn key(https: bool, host: &str, port: u16, path: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        (https, host.to_ascii_lowercase(), port, path).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// The first item for `path` on the service of `e`, and whether it has a
+    /// response.
+    fn held(&mut self, shared: &Shared, e: &HistEntry, path: &str) -> Option<(u64, bool)> {
+        let items = &shared.crawl.items;
+        let row = |r: &Row| Some((Self::key(r.https, r.host(), r.port, r.path()), r.id));
+        let new = items.read_new(&mut self.at, row).unwrap_or_else(|| {
+            // Items were removed or replaced: from the start again.
+            self.first.clear();
+            items.read_new(&mut self.at, row).unwrap_or_default()
+        });
+        for (key, id) in new {
+            self.first.entry(key).or_insert(id);
+        }
+        let id = self.first.get(&Self::key(e.https, &e.host, e.port, path))?;
+        let r = items.row(*id)?;
+        let same = r.https == e.https
+            && r.port == e.port
+            && r.host().eq_ignore_ascii_case(&e.host)
+            && r.path() == path;
+        same.then_some((r.id, r.has_response))
+    }
+}
+
+#[derive(Clone, Default)]
+struct SiteMapIndex(std::sync::Arc<webprobe_support::sync::Mutex<SiteMapUrls>>);
+
 /// Burp's site map holds one message per URL (golden montoya-scope): a
 /// later add fills a node that has no response yet and is otherwise
 /// ignored, and a URL with a query also gets a node without a response for
 /// its path.
 pub fn site_map_add(shared: &Shared, mut e: HistEntry) {
-    fn same(a: &Row, https: bool, host: &str, port: u16, path: &str) -> bool {
-        a.https == https
-            && a.port == port
-            && a.host().eq_ignore_ascii_case(host)
-            && a.path() == path
-    }
-    let held = |path: &str| {
-        let mut found = None;
-        shared.crawl.items.walk(Which::All, |r| {
-            if same(r, e.https, &e.host, e.port, path) {
-                found = Some((r.id, r.has_response));
-                return ControlFlow::Break(());
-            }
-            ControlFlow::Continue(())
-        });
-        found
-    };
-    if let Some((old, answered)) = held(&e.path) {
+    let index: SiteMapIndex = shared.tool_state.get_or_insert();
+    // Held to the end, so that two threads do not both add one URL.
+    let mut urls = index.0.lock();
+    if let Some((old, answered)) = urls.held(shared, &e, &e.path) {
         if !answered && e.resp_raw.is_some() {
             shared.crawl.items.update(old, |r| {
                 let id = r.id;
@@ -481,7 +644,7 @@ pub fn site_map_add(shared: &Shared, mut e: HistEntry) {
         return;
     }
     if let Some((base, _)) = e.path.split_once('?')
-        && held(base).is_none()
+        && urls.held(shared, &e, base).is_none()
     {
         let mut node = e.clone();
         node.req_raw = without_query(&e.req_raw).into();
@@ -817,53 +980,13 @@ fn split_head_body(req: &[u8]) -> (String, Vec<u8>) {
     }
 }
 
-fn resolve_location(
-    svc_cur: &webprobe_support::ext::HttpService,
-    req: &[u8],
-    loc: &str,
-) -> Option<(webprobe_support::ext::HttpService, String)> {
-    let loc = loc.split('#').next().unwrap_or(loc);
-    let (secure, rest) = if let Some(r) = loc.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = loc.strip_prefix("http://") {
-        (false, r)
-    } else if let Some(r) = loc.strip_prefix("//") {
-        (svc_cur.secure, r)
-    } else if loc.starts_with('/') {
-        return Some((svc_cur.clone(), loc.to_string()));
-    } else {
-        let head = String::from_utf8_lossy(req).into_owned();
-        let first = head.lines().next().unwrap_or("");
-        let cur = first.split_whitespace().nth(1).unwrap_or("/");
-        let dir = match cur.rfind('/') {
-            Some(i) => &cur[..=i],
-            None => "/",
-        };
-        return Some((svc_cur.clone(), format!("{dir}{loc}")));
-    };
-    let (auth, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], rest[i..].to_string()),
-        None => (rest, "/".to_string()),
-    };
-    let (host, port) = match auth.rsplit_once(':') {
-        Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
-            (h.to_string(), p.parse().ok()?)
-        }
-        _ => (auth.to_string(), if secure { 443 } else { 80 }),
-    };
-    Some((
-        webprobe_support::ext::HttpService::new(&host, port, secure),
-        path,
-    ))
-}
-
 /// Same origin: scheme, host (case-insensitive) and port all equal. A
 /// different port is a different origin.
 fn same_origin(
     a: &webprobe_support::ext::HttpService,
     b: &webprobe_support::ext::HttpService,
 ) -> bool {
-    a.secure == b.secure && a.port == b.port && a.host.eq_ignore_ascii_case(&b.host)
+    a.secure == b.secure && a.port == b.port && a.same_host(b)
 }
 
 /// The next hop for a redirect response under `opts` redirect mode, or
@@ -892,10 +1015,12 @@ fn redirect_next(
             .eq_ignore_ascii_case("location")
             .then(|| v.trim().to_string())
     })?;
-    let (next_svc, next_path) = resolve_location(svc_cur, req, &location)?;
+    let (req_head, req_body) = split_head_body(req);
+    let target = req_head.split_whitespace().nth(1).unwrap_or("/");
+    let (next_svc, next_path) = webprobe_support::redirect::resolve(svc_cur, target, &location)?;
     let allowed = match mode {
         RedirectMode::Always => true,
-        RedirectMode::SameHost => next_svc.host.eq_ignore_ascii_case(&orig.host),
+        RedirectMode::SameHost => next_svc.same_host(orig),
         RedirectMode::InScope => {
             let url = format!("{}{}", next_svc.origin(), next_path);
             shared.scope.lock().in_scope(&url)
@@ -904,7 +1029,6 @@ fn redirect_next(
     if !allowed {
         return None;
     }
-    let (req_head, req_body) = split_head_body(req);
     let mut parts = req_head.lines();
     let first = parts.next()?;
     let mut tokens = first.split_whitespace();
@@ -917,15 +1041,13 @@ fn redirect_next(
     };
     let keep_body = new_method == method;
     let body: &[u8] = if keep_body { &req_body } else { &[] };
-    let authority = if next_svc.port == if next_svc.secure { 443 } else { 80 } {
-        next_svc.host.clone()
-    } else {
-        format!("{}:{}", next_svc.host, next_svc.port)
-    };
+    let authority = next_svc.authority();
     let mut out = format!("{new_method} {next_path} {version}\r\nHost: {authority}\r\n");
     // A hop to another origin (host, port or scheme) must not carry the
     // caller's credentials to a server it never named (#581).
     let cross_origin = !same_origin(svc_cur, &next_svc);
+    // A body that is kept is delimited as it was: by its length or its chunks.
+    let (mut chunked, mut length) = (false, !body.is_empty());
     for line in parts {
         let name = line
             .split(':')
@@ -933,6 +1055,8 @@ fn redirect_next(
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
+        chunked |= name == "transfer-encoding" && line.to_ascii_lowercase().contains("chunked");
+        length |= name == "content-length";
         if name == "host"
             || name == "content-length"
             || (!keep_body && (name == "content-type" || name == "transfer-encoding"))
@@ -947,7 +1071,7 @@ fn redirect_next(
         out.push_str(line);
         out.push_str("\r\n");
     }
-    if keep_body && !body.is_empty() {
+    if keep_body && length && !chunked {
         out.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     out.push_str("\r\n");
@@ -994,8 +1118,13 @@ fn audit_mode(shared: &Shared, name: Option<&str>) -> Result<crate::audit_plan::
 /// `Audit.addRequest` / `addRequestResponse`: queue an active audit of this
 /// exact exchange as a Dashboard task (it can be paused and cancelled
 /// there). A request with no response is sent once first, because the
-/// audit compares against the response. Returns the task id.
-fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, AuditAddError> {
+/// audit compares against the response. Returns the task id. `asker` is the
+/// extension's link: the audit starts when the extension is listed.
+fn audit_add(
+    shared: &std::sync::Arc<Shared>,
+    args: &Value,
+    asker: &std::sync::Weak<crate::ext_host::HostLink>,
+) -> Result<Value, AuditAddError> {
     let mut entry = entry_of(args).ok_or(AuditAddError::NoRequest)?;
     let mode = audit_mode(shared, args["mode"].as_str())
         .map_err(|e| AuditAddError::Refused(e.to_string()))?;
@@ -1033,7 +1162,8 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
         let config = crate::scan_config::run_config(shared).lock().clone();
         crate::scan::burp_point_count(&String::from_utf8_lossy(&entry.req_raw), &config)
     };
-    let id = crate::tasks::enqueue_audit(
+    let (engine, asker) = (std::sync::Arc::downgrade(shared), asker.clone());
+    let id = crate::tasks::enqueue_audit_when(
         shared,
         name,
         entry,
@@ -1044,6 +1174,13 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
             note: String::new(),
             count,
         },
+        // One that is gone, or never loaded, has no checks to wait for.
+        Box::new(move || {
+            asker.strong_count() == 0
+                || engine
+                    .upgrade()
+                    .is_none_or(|shared| crate::ext_host::is_listed(&shared, asker.as_ptr().addr()))
+        }),
     );
     Ok(json!(id))
 }
@@ -1166,6 +1303,22 @@ pub fn stopped_extensions(shared: &Shared) -> Vec<String> {
     texts.clone()
 }
 
+/// How long an extension's request waits for the extension to be listed. That
+/// takes a moment after its `initialize()` has returned, but one that waits
+/// there for a request from another thread is not listed before.
+const LISTING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Wait until the extension that calls through `link` is listed, for
+/// [`LISTING_WAIT`] at most.
+fn wait_until_listed(shared: &Shared, link: &std::sync::Weak<crate::ext_host::HostLink>) {
+    let until = std::time::Instant::now() + LISTING_WAIT;
+    while !crate::ext_host::is_listed(shared, link.as_ptr().addr())
+        && std::time::Instant::now() < until
+    {
+        crate::tasks::wait_for_change(shared, std::time::Duration::from_millis(20));
+    }
+}
+
 /// The host link to a running WebProbe for a sidecar or helper process:
 /// sends with net::send_raw / send_tls_raw, events to the event log, engine
 /// calls to dispatch. Holds the engine weakly (the engine owns its
@@ -1178,10 +1331,18 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
         std::sync::Arc::downgrade(shared),
         std::sync::Arc::downgrade(shared),
     );
-    std::sync::Arc::new(crate::ext_host::HostLink {
-        send: Box::new(move |svc, req, opts| {
-            let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
-            send_with_opts_timed(&shared, svc, req, opts).map_err(|e| e.to_string())
+    std::sync::Arc::new_cyclic(|this| crate::ext_host::HostLink {
+        send: Box::new({
+            let this = this.clone();
+            let started = std::sync::atomic::AtomicBool::new(false);
+            move |svc, req, opts| {
+                let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
+                if opts.is_some_and(|o| o.for_own_handler) && !started.load(Ordering::Relaxed) {
+                    wait_until_listed(&shared, &this);
+                    started.store(true, Ordering::Relaxed);
+                }
+                send_with_opts_timed(&shared, svc, req, opts).map_err(|e| e.to_string())
+            }
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {
@@ -1194,16 +1355,19 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
                 }
             }
         }),
-        call: Box::new(move |ext, op, args| {
-            let shared = c.upgrade().ok_or("WebProbe is shutting down")?;
-            // Starting a crawl needs an owned handle for its thread.
-            if op == "scanner.start-crawl" {
-                return start_crawl(&shared, args).map_err(|e| e.to_string());
+        call: Box::new({
+            let this = this.clone();
+            move |ext, op, args| {
+                let shared = c.upgrade().ok_or("WebProbe is shutting down")?;
+                // Starting a crawl needs an owned handle for its thread.
+                if op == "scanner.start-crawl" {
+                    return start_crawl(&shared, args).map_err(|e| e.to_string());
+                }
+                if op == "scanner.audit-add" {
+                    return audit_add(&shared, args, &this).map_err(|e| e.to_string());
+                }
+                dispatch(&shared, ext, op, args).map_err(String::from)
             }
-            if op == "scanner.audit-add" {
-                return audit_add(&shared, args).map_err(|e| e.to_string());
-            }
-            dispatch(&shared, ext, op, args).map_err(String::from)
         }),
         ws: Box::new(move |svc, handshake| match d.upgrade() {
             Some(shared) => {
@@ -1258,19 +1422,25 @@ pub fn dispatch(
     match op {
         // The proxy's own rows: a Scanner or crawl request listed in HTTP
         // history (#1666) is not proxy history to an extension.
-        "proxy.history" => {
-            let mut items = Vec::new();
-            shared.history.walk(Which::Proxied, |e| {
-                items.push(entry_json(&e.entry()));
-                ControlFlow::Continue(())
-            });
-            Ok(Value::Array(items))
+        "proxy.history" => Ok(entry_page(
+            &[(&("history", &shared.history), Which::Proxied)],
+            args,
+        )),
+        "row.annotate" => {
+            annotate_row(shared, args);
+            Ok(Value::Null)
+        }
+        "ui.theme" => {
+            let dark = DARK_THEME.load(Ordering::SeqCst);
+            Ok(if dark { "DARK" } else { "LIGHT" }.into())
         }
         // Messages only, as Burp lists them: text and binary, each with the
         // upgrade request of its socket and its annotations (golden
         // montoya-websocket).
         "proxy.ws-history" => {
             let notes = shared.ws.annotations.lock().clone();
+            let services = shared.ws.known_services();
+            let loads = shared.ws.history.loads();
             // One pass takes both, so they are of the same history.
             let mut upgrade = std::collections::HashMap::new();
             let mut messages = Vec::new();
@@ -1288,6 +1458,8 @@ pub fn dispatch(
                 json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode,
                     "payload": w.text(), "bytes": util::b64_encode(&w.payload), "socket": w.socket,
                     "upgrade": upgrade.get(&w.socket),
+                    "row": row_name("ws", loads, w.id),
+                    "secure": services.get(&w.socket).is_some_and(|(tls, _)| *tls),
                     "notes": ann.notes, "highlight": ann.colour_name()})
             });
             Ok(Value::Array(listed.collect()))
@@ -1395,19 +1567,13 @@ pub fn dispatch(
             shared.wake();
             Ok(Value::Null)
         }
-        "sitemap.items" => {
-            let mut items = Vec::new();
-            for (store, which) in [
-                (&shared.history, Which::Proxied),
-                (&shared.crawl.items, Which::All),
-            ] {
-                store.walk(which, |e| {
-                    items.push(entry_json(&e.entry()));
-                    ControlFlow::Continue(())
-                });
-            }
-            Ok(Value::Array(items))
-        }
+        "sitemap.items" => Ok(entry_page(
+            &[
+                (&("history", &shared.history), Which::Proxied),
+                (&("crawl", &shared.crawl.items), Which::All),
+            ],
+            args,
+        )),
         "sitemap.add" => {
             let e = entry_of(args).ok_or(CallError::NoRequest)?;
             site_map_add(shared, e);
@@ -1430,25 +1596,39 @@ pub fn dispatch(
             let builtin = args["builtin"].as_bool().unwrap_or(false);
             let extension_type = webprobe_support::issues::issue_type_id("Extension generated issue");
             let bambda_type = webprobe_support::issues::issue_type_id(webprobe_support::issues::BAMBDA_ISSUE_NAME);
-            let listed: Vec<(u64, Value)> = shared
+            let listed: Vec<_> = shared
                 .issues
                 .lock()
                 .iter()
                 .filter(|i| !builtin || (i.type_id != extension_type && i.type_id != bambda_type))
-                .map(|i| (i.id, json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": i.base_url.clone().unwrap_or_else(|| format!("https://{}{}", i.host, i.path))})))
+                .cloned()
                 .collect();
             let owners = tasks.as_ref().map(|_| crate::scan::issue_owners(shared));
             let mine = |id: u64| match (&tasks, &owners) {
                 (Some(tasks), Some(owners)) => owners.get(&id).is_some_and(|t| tasks.contains(t)),
                 _ => true,
             };
-            Ok(Value::Array(
-                listed
-                    .into_iter()
-                    .filter(|(id, _)| mine(*id))
-                    .map(|(_, v)| v)
-                    .collect(),
-            ))
+            let mut origins = crate::ext_host::IssueOrigins::new(shared);
+            let mine = listed.iter().filter(|i| mine(i.id));
+            Ok(mine.map(|i| crate::ext_host::issue_json(i, &mut origins)).collect())
+        }
+        // The messages of one issue, asked for when an extension reads them
+        // (#1857); none when the issue was deleted since.
+        "scanner.issue-messages" => {
+            let id = args["id"].as_u64().unwrap_or(0);
+            let issue = shared.issues.lock().iter().find(|i| i.id == id).cloned();
+            let Some(issue) = issue else {
+                return Ok(json!([]));
+            };
+            let url = crate::ext_host::IssueOrigins::new(shared).url(&issue);
+            let (secure, host, port, _) = crate::discovery::parse_origin(&url)
+                .unwrap_or_else(|| (true, issue.host.clone(), 443, String::new()));
+            let messages = issue.evidence.iter().map(|e| {
+                json!({"host": host, "port": port, "secure": secure,
+                    "request": util::b64_encode(&e.request),
+                    "response": e.response.as_ref().map(|r| util::b64_encode(r))})
+            });
+            Ok(messages.collect())
         }
         "scanner.add-issues" => {
             let issues = args["issues"].as_array().map(|a| a.iter().map(|i| issue_of(i, extension)).collect()).unwrap_or_default();
@@ -1715,9 +1895,7 @@ pub fn dispatch(
             {
                 let users = shared.session.cookie_jar.lock().apply_to.clone();
                 let rules = shared.session.rules.lock().clone();
-                let macros = shared.session.macros.lock().clone();
-                let mut left_out = crate::burp_config::session_rules::macro_export_notes(&macros);
-                left_out.extend(crate::burp_config::session_rules::add_session_rules(&mut all, &users, &rules));
+                let left_out = crate::burp_config::session_rules::add_session_rules(&mut all, &users, &rules);
                 for note in left_out {
                     shared.log(&format!("exportProjectOptionsAsJson: {note}"));
                 }
@@ -2247,6 +2425,62 @@ fn interaction_json(i: &webprobe_collab::collaborator::Interaction) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// #1864: `row.annotate` sets only what it is given, on the list the row
+    /// is of, and nothing once another project's items are there.
+    #[test]
+    fn an_extension_annotates_the_row_it_listed() {
+        let shared = Shared::in_memory();
+        let entry = || HistEntry {
+            id: 1,
+            ..Default::default()
+        };
+        shared.history.push(entry());
+        shared.crawl.items.push(entry());
+        let set = |row: &str, what: &str, value: &str| {
+            let args = json!({"row": row, what: value});
+            dispatch(&shared, "x", "row.annotate", &args).unwrap();
+        };
+        let old = format!("history:{}:1", shared.history.loads());
+        set(&old, "notes", "mine");
+        set(&old, "highlight", "RED");
+        let row = shared.history.get(1).unwrap();
+        assert_eq!(
+            (row.note.as_deref(), row.highlight),
+            (Some("mine"), Some(0))
+        );
+        let crawled = shared.crawl.items.get(1).unwrap();
+        assert_eq!((crawled.note.as_deref(), crawled.highlight), (None, None));
+
+        set(
+            &format!("crawl:{}:1", shared.crawl.items.loads()),
+            "highlight",
+            "GRAY",
+        );
+        assert_eq!(shared.crawl.items.get(1).unwrap().highlight, Some(8));
+
+        set(&old, "highlight", "NONE");
+        set(&old, "notes", "");
+        let row = shared.history.get(1).unwrap();
+        assert_eq!((row.note.as_deref(), row.highlight), (None, None));
+
+        let ws = format!("ws:{}:3", shared.ws.history.loads());
+        set(&ws, "notes", "frame");
+        set(&ws, "highlight", "BLUE");
+        let kept = shared.ws.annotations.lock()[&3].clone();
+        assert_eq!((kept.notes.as_str(), kept.highlight), ("frame", Some(5)));
+
+        shared.history.replace_all([entry()]);
+        shared.ws.history.clear();
+        set(&old, "notes", "of the other project");
+        set(&ws, "notes", "of the other project");
+        assert_eq!(shared.history.get(1).unwrap().note, None);
+        assert_eq!(shared.ws.annotations.lock()[&3].notes, "frame");
+        for junk in ["", "history", "history:x:1", "nothing:0:1"] {
+            set(junk, "notes", "junk");
+        }
+        assert_eq!(shared.crawl.items.get(1).unwrap().note, None);
+    }
+
     fn fake_bambda_import(text: &str) -> Vec<String> {
         if text.starts_with("id:") {
             Vec::new()
@@ -2623,6 +2857,90 @@ mod tests {
         assert!(redirect_next(&shared, &svc, &svc, req, ok, Some(RedirectMode::Always)).is_none());
         assert!(redirect_next(&shared, &svc, &svc, req, resp302, None).is_none());
     }
+    /// #1862: a kept body is delimited as it was, and a relative Location is
+    /// read against the path of the request, not its query.
+    #[test]
+    fn a_redirected_request_keeps_its_framing_and_finds_its_path() {
+        let shared = Shared::in_memory();
+        let svc = webprobe_support::ext::HttpService::new("127.0.0.1", 8080, false);
+        let next = |req: &str, location: &str| {
+            let resp = format!("HTTP/1.1 307 T\r\nLocation: {location}\r\n\r\n");
+            let mode = Some(RedirectMode::Always);
+            let (svc, req) =
+                redirect_next(&shared, &svc, &svc, req.as_bytes(), resp.as_bytes(), mode).unwrap();
+            (svc, String::from_utf8(req).unwrap())
+        };
+        let chunked = "POST /a/b?r=/x/y HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+        let (_, sent) = next(chunked, "../c");
+        assert!(sent.starts_with("POST /c HTTP/1.1\r\n"), "{sent}");
+        assert!(sent.contains("Transfer-Encoding: chunked\r\n"), "{sent}");
+        assert!(!sent.contains("Content-Length"), "{sent}");
+        let empty = "POST /a/b?r=/x/y HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\n\r\n";
+        let (_, sent) = next(empty, "c");
+        assert!(sent.starts_with("POST /a/c HTTP/1.1\r\n"), "{sent}");
+        assert!(sent.ends_with("Content-Length: 0\r\n\r\n"), "{sent}");
+        let (_, sent) = next(empty, "?page=2");
+        assert!(sent.starts_with("POST /a/b?page=2 HTTP/1.1\r\n"), "{sent}");
+        let (svc, sent) = next(empty, "HTTP://[::1]:81?q=1");
+        assert_eq!((&*svc.host, svc.port), ("::1", 81));
+        assert!(sent.starts_with("POST /?q=1 HTTP/1.1\r\nHost: [::1]:81\r\n"));
+    }
+
+    /// #1862: the index of the site map follows what is added, filled in and
+    /// removed.
+    #[test]
+    fn the_site_map_has_one_item_for_each_url() {
+        let shared = Shared::in_memory();
+        let item = |host: &str, path: &str, answered: bool| HistEntry {
+            host: host.into(),
+            port: 80,
+            path: path.into(),
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: answered.then(|| b"HTTP/1.1 200 OK\r\n\r\n".to_vec().into()),
+            ..Default::default()
+        };
+        let items = &shared.crawl.items;
+        site_map_add(&shared, item("a.test", "/x?q=1", false));
+        assert_eq!(items.len(), 2, "the URL and its path");
+        site_map_add(&shared, item("A.test", "/x?q=1", true));
+        site_map_add(&shared, item("a.test", "/x", true));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items.count(Which::All, |r| r.has_response), 2);
+        site_map_add(&shared, item("b.test", "/x", true));
+        assert_eq!(items.len(), 3);
+        items.remove_where(|r| r.path() == "/x?q=1");
+        site_map_add(&shared, item("a.test", "/x?q=1", true));
+        site_map_add(&shared, item("b.test", "/x", true));
+        assert_eq!(items.len(), 3);
+    }
+
+    /// #1862: each name once, in the order the extensions have them.
+    #[test]
+    fn a_payload_generator_is_listed_once() {
+        struct Generators(&'static [&'static str]);
+        impl crate::ext_host::ProxyHooks for Generators {
+            fn extension_name(&self) -> &str {
+                self.0[0]
+            }
+            fn ui(&self) -> Option<webprobe_support::ext::ExtUi> {
+                Some(webprobe_support::ext::ExtUi {
+                    generators: self.0.iter().map(|g| g.to_string()).collect(),
+                    ..Default::default()
+                })
+            }
+        }
+        let shared = Shared::in_memory();
+        crate::ext_host::with_host(&shared, |host| {
+            for names in [&["b", "a"][..], &["c", "b"]] {
+                let loaded = crate::ext_host::LoadedExtension::new(Generators(names));
+                host.extensions.push(loaded);
+            }
+        });
+        assert_eq!(payload_generators(&shared), ["b", "a", "c"]);
+    }
+
     fn cred_req(host_line: &str) -> Vec<u8> {
         format!(
             "GET /old HTTP/1.1\r\nHost: {host_line}\r\nCookie: sid=secret\r\nAuthorization: Bearer tok\r\nProxy-Authorization: Basic cHJveHk=\r\nX-Keep: yes\r\n\r\n"
@@ -2768,6 +3086,97 @@ mod tests {
             Some("marker")
         );
         assert!(collab_custom_data(&shared).0.lock().get("nope").is_none());
+    }
+
+    /// #1860: a history goes to an extension in pages of a bounded size, each
+    /// item once and in order, and what is recorded or deleted meanwhile
+    /// neither repeats an item nor keeps the reader going.
+    #[test]
+    fn history_is_answered_in_pages() {
+        let shared = crate::net::Shared::in_memory();
+        let row = |id: u64, source| HistEntry {
+            id,
+            host: "p.test".into(),
+            port: 80,
+            source,
+            req_raw: format!("GET /{id} HTTP/1.1\r\n\r\n").into_bytes().into(),
+            resp_raw: Some(vec![b'x'; PAGE_CHARS / 4].into()),
+            ..Default::default()
+        };
+        let proxied = webprobe_support::hist::HistSource::Proxy;
+        shared.history.extend((1..=10).map(|id| row(id, proxied)));
+        let read = |op: &str, between: &dyn Fn(usize)| -> (Vec<u64>, usize) {
+            let (mut ids, mut pages, mut args) = (Vec::new(), 0, json!({"next": ""}));
+            loop {
+                let page = dispatch(&shared, "x", op, &args).unwrap();
+                let items = page["items"].as_array().unwrap();
+                assert!(items.len() < 10, "one page is not everything");
+                ids.extend(items.iter().map(|i| i["id"].as_u64().unwrap()));
+                pages += 1;
+                assert!(pages < 20, "the pages end");
+                if page["next"].is_null() {
+                    return (ids, pages);
+                }
+                between(pages);
+                args = json!({"next": page["next"]});
+            }
+        };
+        let (ids, pages) = read("proxy.history", &|_| {});
+        assert_eq!(ids, (1..=10).collect::<Vec<_>>());
+        assert!(pages >= 3, "{pages}");
+        // Traffic goes on, and an item not read yet is deleted.
+        let (ids, _) = read("proxy.history", &|page| {
+            shared.history.push(row(100 + page as u64, proxied));
+            shared.history.retain(|e| e.id != 9);
+        });
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8, 10]);
+
+        // The site map is the history and what was crawled; an empty history
+        // has one page.
+        shared.history.clear();
+        assert_eq!(read("proxy.history", &|_| {}), (vec![], 1));
+        shared.history.push(row(200, proxied));
+        shared
+            .crawl
+            .items
+            .extend((1..=5).map(|id| row(id, proxied)));
+        assert_eq!(read("sitemap.items", &|_| {}).0, [200, 1, 2, 3, 4, 5]);
+    }
+
+    /// #1857: an issue is read with its place, its remediation and an id that
+    /// brings its messages; the messages are not in the list.
+    #[test]
+    fn an_issue_is_read_with_its_remediation_and_messages() {
+        let shared = crate::net::Shared::in_memory();
+        let raw = |text: &str| util::b64_encode(text.as_bytes());
+        let (request, response) = (
+            "GET /a HTTP/1.1\r\nHost: i.test\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n\r\n",
+        );
+        let issue = json!({"name": "Mine", "detail": "Bad.", "remediation": "Fix it.",
+            "baseUrl": "http://i.test:8080/a", "severity": "HIGH", "confidence": "CERTAIN",
+            "evidence": [{"request": raw(request), "response": raw(response)}, {"request": raw(request)}]});
+        let args = json!({"issues": [issue]});
+        dispatch(&shared, "Ext", "scanner.add-issues", &args).unwrap();
+        let listed = dispatch(&shared, "x", "scanner.issues", &json!({})).unwrap();
+        assert_eq!(listed[0]["remediation"], "Fix it.");
+        assert_eq!(
+            listed[0]["detail"],
+            "Bad.<p>Reported by the extension Ext.</p>"
+        );
+        assert!(!listed.to_string().contains(&raw(request)));
+        let args = json!({"id": listed[0]["id"]});
+        let messages = dispatch(&shared, "x", "scanner.issue-messages", &args).unwrap();
+        assert_eq!(
+            messages,
+            json!([
+                {"host": "i.test", "port": 8080, "secure": false, "request": raw(request), "response": raw(response)},
+                {"host": "i.test", "port": 8080, "secure": false, "request": raw(request), "response": null},
+            ])
+        );
+        shared.issues.lock().clear();
+        let messages = dispatch(&shared, "x", "scanner.issue-messages", &args).unwrap();
+        assert_eq!(messages, json!([]), "deleted since");
     }
 
     /// #584: organizer items report the service captured with them, not a
@@ -3736,8 +4145,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            dispatch(&shared, "x", "sitemap.items", &json!({}))
-                .unwrap()
+            dispatch(&shared, "x", "sitemap.items", &json!({})).unwrap()["items"]
                 .as_array()
                 .unwrap()
                 .len(),

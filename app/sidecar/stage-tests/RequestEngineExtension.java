@@ -759,10 +759,9 @@ public class RequestEngineExtension implements BurpExtension {
         List<Long> at = new ArrayList<>();
         for (int i = 0; i < 4; i++) at.add(ARRIVED.get("thr" + i));
         java.util.Collections.sort(at);
-        for (int i = 1; i < 4; i++) {
-            long gapMs = (at.get(i) - at.get(i - 1)) / 1_000_000;
-            check(gapMs >= 120, "thrj: sends " + (i - 1) + " and " + i + " started " + gapMs + " ms apart, throttle 150 ms");
-        }
+        // Of the whole: one that arrives late makes the next gap short.
+        long spanMs = (at.get(3) - at.get(0)) / 1_000_000;
+        check(spanMs >= 360, "thrj: four sends arrived within " + spanMs + " ms, throttle 150 ms");
         boolean negative = false;
         try { ResourcePool.resourcePool().withThrottle(Duration.ofMillis(-1)); } catch (IllegalArgumentException e) { negative = true; }
         check(negative, "thrj: a negative throttle is refused");

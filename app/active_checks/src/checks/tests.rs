@@ -2479,6 +2479,17 @@ fn dom_named_query_parameter_against_a_live_lab() {
             "/d4" => "o.innerHTML = location.hash;".into(),
             // Deep in a template, and a parameter with a bracket in its name.
             "/deep" => format!("{Q} o.innerHTML = '<p>' + 'x'.repeat(600) + q + '</p>';"),
+            // So with the fragment, after many sinks that prove nothing, and
+            // on a page that changes how lists are written as JSON (#1979).
+            "/deephash" => "o.innerHTML = '<p>' + 'x'.repeat(600) + location.hash + '</p>';".into(),
+            "/crowded" => format!(
+                "{Q} for (var i = 0; i < 400; i++) {{\
+                 document.createElement('a').href = '/find?n=' + i + '&q=' + encodeURIComponent(q); }}\
+                 o.innerHTML = q;"
+            ),
+            "/tojson" => format!(
+                "Array.prototype.toJSON = function () {{ return 'list'; }}; {Q} o.innerHTML = q;"
+            ),
             "/bracket" => format!("{Q} o.innerHTML = p.get('f[x]');"),
             // The script hangs on another parameter's value.
             "/mode" => format!("{Q} if (p.get('mode') === 'view') {{ o.innerHTML = q; }}"),
@@ -2554,6 +2565,9 @@ fn dom_named_query_parameter_against_a_live_lab() {
         ("/d3?q=hello", xss("Tentative"), 2),
         ("/d4?q=hello", xss("Firm"), 2),
         ("/deep?q=", xss("Tentative"), 2),
+        ("/deephash?q=hello", xss("Firm"), 2),
+        ("/crowded?q=hello", xss("Tentative"), 2),
+        ("/tojson?q=hello", xss("Tentative"), 2),
         ("/bracket?f[x]=hello", xss("Tentative"), 2),
         ("/mode?mode=view&q=hello", xss("Tentative"), 3),
         ("/id?id=5&q=hello", xss("Tentative"), 5),

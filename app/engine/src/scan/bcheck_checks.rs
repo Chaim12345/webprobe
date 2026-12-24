@@ -7,15 +7,23 @@ use std::time::Duration;
 
 use crate::net::{HistEntry, Shared};
 use crate::scan::ScanCtx;
-use crate::scan::insertion::{InsertionPoint, IpKind};
+use crate::scan::insertion::{InsertionPoint, IpKind, NameSite, inject_payload};
 use crate::scan::{ScanEvidence, ScanIssue};
 use std::sync::Arc;
 use webprobe_bcheck::bcheck::exec::{Collaborator, Exchange, IoError, RequestData, ResponseData};
 use webprobe_bcheck::bcheck::runner::{
-    InsertionPoint as BcheckIp, Issue as BcheckIssue, Reply, RunError, Transport, run_definition,
+    InsertionPoint as BcheckIp, Issue as BcheckIssue, Place, Reply, RunError, Transport,
+    run_definition,
 };
 use webprobe_bcheck::bcheck::{Definition, GivenMode, InsertionPointKind, parse};
 use webprobe_support::util;
+
+/// A configured definition, and what tells it from the others in the record
+/// of what ran: two checks may have the same name.
+struct Check {
+    def: Definition,
+    key: String,
+}
 
 /// Parse and validate the configured definitions, cached against the
 /// configured sources: parsing ran on every passive entry and every
@@ -23,7 +31,7 @@ use webprobe_support::util;
 /// Failures now genuinely log once per scan (Burp refuses invalid
 /// BChecks at import time; the UI validates at load, so a failure here
 /// means the config was edited by hand).
-fn configured_defs(shared: &Shared) -> Arc<Vec<Definition>> {
+fn configured_defs(shared: &Shared) -> Arc<Vec<Check>> {
     let mut sources = crate::scan_config::run_config(shared)
         .lock()
         .bchecks
@@ -43,7 +51,10 @@ fn configured_defs(shared: &Shared) -> Arc<Vec<Definition>> {
     let mut defs = Vec::new();
     for src in &sources {
         match parse(src) {
-            Ok(d) => defs.push(d),
+            Ok(def) => {
+                let key = format!("{}#{:016x}", def.metadata.name, fnv1a(src));
+                defs.push(Check { def, key });
+            }
             Err(errs) => {
                 let summary = errs
                     .iter()
@@ -61,25 +72,24 @@ fn configured_defs(shared: &Shared) -> Arc<Vec<Definition>> {
     defs
 }
 
+/// The request `raw`, of which `parts` is the parsed form, to `host_hdr`.
+fn request_data(raw: &[u8], parts: &util::HttpParts, https: bool, host_hdr: &str) -> RequestData {
+    let scheme = if https { "https" } else { "http" };
+    let version = parts.first.split_whitespace().last();
+    RequestData {
+        method: parts.method.clone(),
+        url: format!("{scheme}://{host_hdr}{}", parts.path),
+        http_version: version.unwrap_or("HTTP/1.1").to_string(),
+        headers: parts.headers.clone(),
+        body: String::from_utf8_lossy(&raw[parts.head_len.min(raw.len())..]).into_owned(),
+    }
+}
+
 /// The base exchange of an active scan: the audited request and its
 /// baseline response.
 fn ctx_exchange(cx: &ScanCtx) -> Exchange {
-    let scheme = if cx.entry.https { "https" } else { "http" };
-    let body = cx.req.as_bytes()[cx.parts.head_len.min(cx.req.len())..].to_vec();
     Exchange {
-        request: RequestData {
-            method: cx.parts.method.clone(),
-            url: format!("{scheme}://{}{}", cx.host_hdr, cx.parts.path),
-            http_version: cx
-                .parts
-                .first
-                .split_whitespace()
-                .last()
-                .unwrap_or("HTTP/1.1")
-                .to_string(),
-            headers: cx.parts.headers.clone(),
-            body: String::from_utf8_lossy(&body).into_owned(),
-        },
+        request: request_data(cx.req.as_bytes(), &cx.parts, cx.entry.https, &cx.host_hdr),
         response: parse_response(&cx.baseline.raw).unwrap_or(ResponseData {
             status_code: 0,
             http_version: String::new(),
@@ -94,22 +104,9 @@ fn entry_exchange(e: &HistEntry) -> Option<Exchange> {
     let req_raw: &[u8] = &e.req_raw;
     let parts = util::parse_http(req_raw);
     let host_hdr = util::get_header(&parts.headers, "Host").unwrap_or_default();
-    let scheme = if e.https { "https" } else { "http" };
     let resp_raw: &[u8] = e.resp_raw.as_deref()?;
     Some(Exchange {
-        request: RequestData {
-            method: parts.method.clone(),
-            url: format!("{scheme}://{host_hdr}{}", parts.path),
-            http_version: parts
-                .first
-                .split_whitespace()
-                .last()
-                .unwrap_or("HTTP/1.1")
-                .to_string(),
-            headers: parts.headers.clone(),
-            body: String::from_utf8_lossy(&req_raw[parts.head_len.min(req_raw.len())..])
-                .into_owned(),
-        },
+        request: request_data(req_raw, &parts, e.https, &host_hdr),
         response: parse_response(resp_raw)?,
     })
 }
@@ -334,6 +331,12 @@ impl Collaborator for ScanCollab {
     }
 }
 
+fn fnv1a(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
 /// Convert a runner issue to a scan issue on the audited entry. Its evidence
 /// is what the check sent and got back; a check that reports without having
 /// sent anything judged the audited exchange, `audited`.
@@ -356,11 +359,7 @@ fn to_scan_issue(i: BcheckIssue, e: &HistEntry, audited: &ScanEvidence) -> ScanI
     // over the sanitized markup: a change to the sanitizer must not give a
     // finding in an older project a new identity (a rescan would add a
     // duplicate row).
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in finding_identity_text(&i).bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
+    let h = fnv1a(&finding_identity_text(&i));
     ScanIssue {
         base_url: None,
         insertion_point: String::new(),
@@ -401,44 +400,62 @@ fn finding_identity_text(i: &BcheckIssue) -> String {
     )
 }
 
-/// The bcheck insertion-point kinds a definition wants, mapped onto the
-/// scan's insertion-point kinds it runs for.
-fn ip_kind_matches(want: &[InsertionPointKind], ip: &InsertionPoint) -> bool {
-    want.iter().any(|w| {
-        matches!(
-            (w, &ip.kind),
-            (InsertionPointKind::Any, IpKind::Query)
-                | (InsertionPointKind::Any, IpKind::Header)
-                | (InsertionPointKind::Any, IpKind::Body)
-                | (InsertionPointKind::Any, IpKind::EntireBody)
-                | (InsertionPointKind::Any, IpKind::Cookie)
-                | (InsertionPointKind::Query, IpKind::Query)
-                | (InsertionPointKind::Header, IpKind::Header)
-                | (InsertionPointKind::Body, IpKind::Body)
-                | (InsertionPointKind::Body, IpKind::EntireBody)
-                | (InsertionPointKind::Cookie, IpKind::Cookie)
-        )
-    })
+/// Where in the request a point is, in the words a definition has for it;
+/// None for a place only `any` names (the URL path). A nested point is where
+/// the outermost one around it is.
+fn site_of(ip: &InsertionPoint) -> Option<InsertionPointKind> {
+    if let Some(parent) = &ip.parent {
+        return site_of(parent);
+    }
+    match &ip.kind {
+        IpKind::Query | IpKind::ParamName(NameSite::Url) => Some(InsertionPointKind::Query),
+        IpKind::Header => Some(InsertionPointKind::Header),
+        IpKind::Cookie => Some(InsertionPointKind::Cookie),
+        IpKind::Body
+        | IpKind::EntireBody
+        | IpKind::Json(_)
+        | IpKind::Multipart { .. }
+        | IpKind::MultipartFilename { .. }
+        | IpKind::XmlParam { .. }
+        | IpKind::XmlTag { .. }
+        | IpKind::XmlAttr { .. }
+        | IpKind::ParamName(NameSite::Body | NameSite::Multipart) => Some(InsertionPointKind::Body),
+        IpKind::PathFolder(_)
+        | IpKind::PathFilename(_)
+        | IpKind::ParamName(NameSite::PhpPathInfo)
+        | IpKind::Base64 { .. }
+        | IpKind::GraphqlArg { .. } => None,
+    }
 }
 
-fn to_bcheck_ip(ip: &InsertionPoint) -> Option<BcheckIp> {
-    let kind = match &ip.kind {
-        IpKind::Query => InsertionPointKind::Query,
-        IpKind::Header => InsertionPointKind::Header,
-        IpKind::Cookie => InsertionPointKind::Cookie,
-        IpKind::Body => InsertionPointKind::Body,
-        IpKind::EntireBody => InsertionPointKind::Body,
-        // Nested/structured points (JSON, multipart, XML, path segments,
-        // parameter names, Base64) have no name+value placement in the
-        // BCheck model; Burp runs insertion-point BChecks on them, but the
-        // payload application is offset-based there. Skipped for now.
-        _ => return None,
-    };
-    Some(BcheckIp {
-        kind,
+/// Whether a definition for the kinds in `want` runs on the point.
+fn wants(want: &[InsertionPointKind], ip: &InsertionPoint) -> bool {
+    let site = site_of(ip);
+    want.iter()
+        .any(|w| *w == InsertionPointKind::Any || Some(*w) == site)
+}
+
+/// The point as the runner takes it. A parameter, a header, a cookie or the
+/// whole body the runner places itself; every other point goes through the
+/// scan's own insertion.
+fn to_bcheck_ip(ip: &InsertionPoint, req: &str, https: bool, host_hdr: &str) -> BcheckIp {
+    let by_name = matches!(
+        ip.kind,
+        IpKind::Query | IpKind::Header | IpKind::Cookie | IpKind::Body | IpKind::EntireBody
+    );
+    let place = (!by_name || ip.parent.is_some()).then(|| {
+        let (point, req, host_hdr) = (ip.clone(), req.to_string(), host_hdr.to_string());
+        Place(Arc::new(move |value| {
+            let raw = inject_payload(&req, &point, value).into_bytes();
+            request_data(&raw, &util::parse_http(&raw), https, &host_hdr)
+        }))
+    });
+    BcheckIp {
+        kind: site_of(ip).unwrap_or(InsertionPointKind::Any),
         name: ip.name.clone(),
         base_value: ip.decoded_value(),
-    })
+        place,
+    }
 }
 
 /// Run the configured BChecks for one audited request in an active scan:
@@ -451,10 +468,11 @@ pub fn run_bcheck_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
     }
     let base = ctx_exchange(cx);
     let transport = CxTransport { cx };
-    for def in defs.iter() {
+    for check in defs.iter() {
         if cx.stopped() {
             break;
         }
+        let def = &check.def;
         match &def.given {
             GivenMode::Response => {}
             GivenMode::Request => {
@@ -462,7 +480,7 @@ pub fn run_bcheck_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
             }
             GivenMode::Host => {
                 let key = format!("H|{}|{}", cx.host, cx.port);
-                run_claimed(cx, def, &base, &transport, &key);
+                run_claimed(cx, check, &base, &transport, &key);
             }
             GivenMode::Path => {
                 let key = format!(
@@ -471,19 +489,17 @@ pub fn run_bcheck_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
                     cx.port,
                     cx.parts.path.split('?').next().unwrap_or("")
                 );
-                run_claimed(cx, def, &base, &transport, &key);
+                run_claimed(cx, check, &base, &transport, &key);
             }
             GivenMode::InsertionPoints(want) => {
                 for ip in points {
                     if cx.stopped() {
                         break;
                     }
-                    if !ip_kind_matches(want, ip) {
+                    if !wants(want, ip) {
                         continue;
                     }
-                    let Some(bip) = to_bcheck_ip(ip) else {
-                        continue;
-                    };
+                    let bip = to_bcheck_ip(ip, &cx.req, cx.entry.https, &cx.host_hdr);
                     run_active_def(cx, def, &base, Some(&bip), &transport, |_| true);
                 }
             }
@@ -496,12 +512,11 @@ pub fn run_bcheck_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
 /// a later audited request runs the check again, [`MAX_TRIES`] times at most.
 fn run_claimed(
     cx: &ScanCtx,
-    def: &Definition,
+    Check { def, key: check }: &Check,
     base: &Exchange,
     transport: &dyn Transport,
     key: &str,
 ) {
-    let check = &def.metadata.name;
     if !claim_once(&cx.shared, check, key) {
         return;
     }
@@ -638,7 +653,7 @@ pub fn bcheck_passive_issues(shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for def in defs.iter() {
+    for Check { def, .. } in defs.iter() {
         if !matches!(def.given, GivenMode::Response) {
             continue;
         }
@@ -778,21 +793,8 @@ pub fn test_bcheck(
         if https { "https" } else { "http" }
     ));
     let base_resp = transport.exchange(request);
-    let scheme = if https { "https" } else { "http" };
     let base = Exchange {
-        request: RequestData {
-            method: parts.method.clone(),
-            url: format!("{scheme}://{host_hdr}{}", parts.path),
-            http_version: parts
-                .first
-                .split_whitespace()
-                .last()
-                .unwrap_or("HTTP/1.1")
-                .to_string(),
-            headers: parts.headers.clone(),
-            body: String::from_utf8_lossy(&request[parts.head_len.min(request.len())..])
-                .into_owned(),
-        },
+        request: request_data(request, &parts, https, &host_hdr),
         response: base_resp
             .as_deref()
             .and_then(parse_response)
@@ -842,19 +844,17 @@ pub fn test_bcheck(
         GivenMode::Host => run(None, "Host"),
         GivenMode::Path => run(None, "Path"),
         GivenMode::InsertionPoints(want) => {
-            let points =
-                crate::scan::insertion::insertion_points(&String::from_utf8_lossy(request));
+            let request = String::from_utf8_lossy(request);
+            let points = crate::scan::insertion::insertion_points(&request);
             let mut any = false;
             for ip in &points {
                 if stop.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
                 }
-                if !ip_kind_matches(want, ip) {
+                if !wants(want, ip) {
                     continue;
                 }
-                let Some(bip) = to_bcheck_ip(ip) else {
-                    continue;
-                };
+                let bip = to_bcheck_ip(ip, &request, https, &host_hdr);
                 any = true;
                 let label = format!("Insertion point {}", bip.name);
                 run(Some(&bip), &label);
@@ -880,10 +880,7 @@ fn bcheck_ran(shared: &Shared) -> BcheckRan {
 }
 
 /// Parsed definitions cached against the sources they came from.
-type DefsCache = Option<(
-    Vec<String>,
-    std::sync::Arc<Vec<webprobe_bcheck::bcheck::Definition>>,
-)>;
+type DefsCache = Option<(Vec<String>, Arc<Vec<Check>>)>;
 
 /// The parsed-definition cache, kept in the tool-state slot for this type.
 #[derive(Clone, Default)]
@@ -1214,6 +1211,39 @@ mod tests {
             "{:?}",
             r.log
         );
+    }
+
+    /// #1837: a check for any point gets the values inside a JSON body and
+    /// the path too; one for the query does not. The value goes in as the
+    /// scan's own payloads do.
+    #[test]
+    fn an_insertion_point_check_runs_on_json_and_path_points() {
+        let port = lab_serve(|_m, _path, _raw| http("ok"));
+        let request = format!(
+            "POST /shop/cart HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{{\"item\":\"1\"}}"
+        );
+        let sent = |given: &str| -> Vec<String> {
+            let src = format!(
+                "metadata:\n language: v2-beta\n name: \"t\"\ngiven {given} insertion point then\n send payload:\n  appending: \"q\\\"z\"\n report issue and continue:\n  severity: low\n  confidence: firm\n"
+            );
+            let shared = Shared::in_memory();
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let report = test_bcheck(&shared, &src, request.as_bytes(), false, &stop);
+            // The first one fetches the base response.
+            (report.sent.iter().skip(1))
+                .map(|(raw, _)| String::from_utf8_lossy(raw).into_owned())
+                .collect()
+        };
+        let any = sent("any");
+        assert!(
+            any.iter().any(|r| r.ends_with("{\"item\":\"1q\\\"z\"}")),
+            "{any:#?}"
+        );
+        assert!(any.iter().any(|r| r.starts_with("POST /shopq")), "{any:#?}");
+        let body = sent("body");
+        assert!(body.iter().any(|r| r.contains("1q\\\"z")), "{body:#?}");
+        assert!(body.iter().all(|r| r.starts_with("POST /shop/cart ")));
+        assert!(!any.is_empty() && sent("cookie").is_empty());
     }
 
     #[test]

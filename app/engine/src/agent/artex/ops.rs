@@ -690,6 +690,14 @@ fn scan_refusal(ctx: &ToolCtx<'_>, url: &str) -> Option<String> {
     Some(format!("{url} is out of scope: {refused}"))
 }
 
+/// Queue a scan that keeps to the call's origins after the call has ended,
+/// and after the project was saved and opened again (#1885).
+fn enqueue(ctx: &ToolCtx<'_>, name: &str, kind: TaskKind) -> u64 {
+    let mut settings = tasks::TaskScanSettings::current(ctx.shared);
+    settings.config.crawl.within = ctx.origins.to_vec();
+    tasks::enqueue_with(ctx.shared, name, kind, settings)
+}
+
 fn scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let name = as_str(args.get("name")).unwrap_or("api scan");
     let history_ids = id_list(args.get("history_ids"));
@@ -722,7 +730,7 @@ fn scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         return ToolOutcome::err("scan_start needs history_ids or urls".into());
     };
     let kind_label = kind.label();
-    let id = tasks::enqueue(ctx.shared, name, kind);
+    let id = enqueue(ctx, name, kind);
     ToolOutcome::ok(json!({"task_id": id, "name": name, "kind": kind_label}).to_string())
 }
 
@@ -735,7 +743,7 @@ fn crawl_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         return ToolOutcome::err(why);
     }
     let name = as_str(args.get("name")).unwrap_or("api crawl");
-    let id = tasks::enqueue(ctx.shared, name, TaskKind::Crawl { urls });
+    let id = enqueue(ctx, name, TaskKind::Crawl { urls });
     ToolOutcome::ok(json!({"task_id": id, "name": name, "kind": "crawl"}).to_string())
 }
 

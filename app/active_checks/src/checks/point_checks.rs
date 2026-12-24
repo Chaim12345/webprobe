@@ -1,5 +1,5 @@
 use super::*;
-use webprobe_session::history::Which;
+use webprobe_session::history::{Cursor, ProxyHistory};
 
 // ---------------------------------------------------------------- point checks
 
@@ -510,13 +510,92 @@ impl PointCheck for JwtAttacks {
 pub const JWT_CONFUSION: &str = "JWT algorithm confusion";
 pub const JWT_EXPIRED: &str = "JWT expired token accepted";
 
+/// RSA public keys: modulus and exponent of each.
+type RsaKeys = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// Most responses of a host read for keys at once: its newest ones.
+const KEY_RESPONSES: usize = 5000;
+
+/// The keys found in one host's traffic, and how far it has been read.
+#[derive(Default)]
+struct SeenKeys {
+    history: Cursor,
+    crawl: Cursor,
+    /// The last one found is last.
+    keys: RsaKeys,
+}
+
+impl SeenKeys {
+    /// Read what the host answered since the last call.
+    fn catch_up(&mut self, cx: &ScanCtx) {
+        // Proxied rows, and the crawl's own items; not the scan's requests
+        // that are listed in the history (#1666).
+        for (store, at) in [
+            (&cx.shared.history, &mut self.history),
+            (&cx.shared.crawl.items, &mut self.crawl),
+        ] {
+            let ids = ids_after(store, at, &cx.entry.host, cx.entry.port);
+            for id in &ids[ids.len().saturating_sub(KEY_RESPONSES)..] {
+                let Some(resp) = store.entry(*id).and_then(|e| e.resp_raw.clone()) else {
+                    continue;
+                };
+                for key in keys_in_body(status_body(&resp).1) {
+                    if !self.keys.contains(&key) {
+                        self.keys.push(key);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The answered rows of a host that came after `at`. All of them when older
+/// rows were removed: what was found in those stays known.
+fn ids_after(store: &ProxyHistory, at: &mut Cursor, host: &str, port: u16) -> Vec<u64> {
+    let mut read = || {
+        store.read_new(at, |row| {
+            let its = row.source.is_proxy() && row.port == port && row.host() == host;
+            (its && row.has_response).then_some(row.id)
+        })
+    };
+    read().or_else(read).unwrap_or_default()
+}
+
+crate::net::tool_slot!(
+    /// [`SeenKeys`] by host and port: every token of a host asks for them.
+    KeysByHost(webprobe_support::sync::Mutex<
+        std::collections::HashMap<
+            (String, u16),
+            std::sync::Arc<webprobe_support::sync::Mutex<SeenKeys>>,
+        >,
+    >)
+);
+
+/// The keys of a JWK Set, or of tokens with a "jwk" header, in a body.
+fn keys_in_body(body: &[u8]) -> RsaKeys {
+    use webprobe_support::jwt as jw;
+    let mut out = Vec::new();
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) {
+        out.extend(jw::rsa_keys_in(&v));
+    }
+    let text = String::from_utf8_lossy(body);
+    for w in text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))) {
+        if let Some(t) = jw::Jwt::parse(w)
+            && let Some(j) = t.header.get("jwk")
+        {
+            out.extend(jw::rsa_keys_in(j));
+        }
+    }
+    out
+}
+
 /// RSA public keys the server may verify `token` with: the token's own
 /// "jwk" header, JWK Sets at the usual paths on the host (fetched once per
 /// host), and JWK Sets or tokens with a "jwk" header in the host's history.
-fn jwt_public_keys(cx: &ScanCtx, token: &webprobe_support::jwt::Jwt) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn jwt_public_keys(cx: &ScanCtx, token: &webprobe_support::jwt::Jwt) -> RsaKeys {
     use webprobe_support::jwt as jw;
-    let mut keys: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    let mut add = |k: Vec<(Vec<u8>, Vec<u8>)>| {
+    let mut keys = RsaKeys::new();
+    let mut add = |k: RsaKeys| {
         for k in k {
             if !keys.contains(&k) {
                 keys.push(k);
@@ -526,27 +605,10 @@ fn jwt_public_keys(cx: &ScanCtx, token: &webprobe_support::jwt::Jwt) -> Vec<(Vec
     if let Some(j) = token.header.get("jwk") {
         add(jw::rsa_keys_in(j));
     }
-    let from_body = |body: &[u8]| -> Vec<(Vec<u8>, Vec<u8>)> {
-        let mut out = Vec::new();
-        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) {
-            out.extend(jw::rsa_keys_in(&v));
-        }
-        let text = String::from_utf8_lossy(body);
-        for w in text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
-        {
-            if let Some(t) = jw::Jwt::parse(w)
-                && let Some(j) = t.header.get("jwk")
-            {
-                out.extend(jw::rsa_keys_in(j));
-            }
-        }
-        out
-    };
     let (scheme, _) = origin_of(cx);
     let origin = format!("{scheme}://{}:{}", cx.host, cx.port);
-    type Keys = Vec<(Vec<u8>, Vec<u8>)>;
     static FETCHED: std::sync::OnceLock<
-        webprobe_support::sync::Mutex<std::collections::HashMap<String, Keys>>,
+        webprobe_support::sync::Mutex<std::collections::HashMap<String, RsaKeys>>,
     > = std::sync::OnceLock::new();
     let fetched = FETCHED.get_or_init(Default::default);
     let cached = fetched.lock().get(&origin).cloned();
@@ -578,22 +640,14 @@ fn jwt_public_keys(cx: &ScanCtx, token: &webprobe_support::jwt::Jwt) -> Vec<(Vec
         }
     };
     add(host_keys);
-    // Proxy history, and the crawl's and the scan's own fetched items.
-    let mut seen = Vec::new();
-    for store in [&cx.shared.history, &cx.shared.crawl.items] {
-        // Proxied rows and crawl items (both stores hold only those,
-        // but for the scan's own requests listed in history, #1666).
-        for e in store.newest(Which::Proxied, 5000, |_| true) {
-            if e.host == cx.entry.host
-                && e.port == cx.entry.port
-                && let Some(r) = &e.resp_raw
-            {
-                let r = r.to_vec();
-                seen.extend(from_body(status_body(&r).1));
-            }
-        }
-    }
-    add(seen);
+    let by_host: KeysByHost = cx.shared.tool_state.get_or_insert();
+    let seen = (by_host.lock())
+        .entry((cx.entry.host.clone(), cx.entry.port))
+        .or_default()
+        .clone();
+    let mut seen = seen.lock();
+    seen.catch_up(cx);
+    add(seen.keys.iter().rev().cloned().collect());
     keys.truncate(8);
     keys
 }
@@ -1779,6 +1833,48 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// #1837: every token point asks for the host's keys, so a response is
+    /// read for them once.
+    #[test]
+    fn the_history_is_read_for_keys_once() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = super::super::tests::lab_serve(listener, |_, _, _| {
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+        });
+        let shared = crate::net::Shared::in_memory();
+        let cx = super::super::timing_gate_tests::ctx(&shared, port);
+        let jwks = |n: &str| {
+            let body = format!(r#"{{"keys":[{{"kty":"RSA","n":"{n}","e":"AQAB"}}]}}"#);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            Some((head + &body).into_bytes().into())
+        };
+        let row = |id, n| crate::net::HistEntry {
+            id,
+            resp_raw: jwks(n),
+            ..cx.entry.clone()
+        };
+        let parts = ["eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiJhIn0", "c2lnbmF0dXJl"];
+        let token = webprobe_support::jwt::Jwt::parse(&parts.join(".")).unwrap();
+        let keys = || jwt_public_keys(&cx, &token);
+
+        shared.history.push(row(1, "aaaa"));
+        shared.history.push(crate::net::HistEntry {
+            host: "other.test".into(),
+            ..row(2, "bbbb")
+        });
+        let first = keys();
+        assert_eq!(first.len(), 1);
+        // One already read is not read again; a new one is, and comes first.
+        shared.history.update(1, |e| e.resp_raw = jwks("cccc"));
+        assert_eq!(keys(), first);
+        shared.history.push(row(3, "dddd"));
+        let both = keys();
+        assert_eq!((both.len(), &both[1..]), (2, &first[..]));
+        // Older rows went: what they said stays known.
+        shared.history.clear();
+        assert_eq!(keys(), both);
+    }
 
     /// #1837: a stop, or a request without an answer, is not remembered as
     /// "this host has no keys".

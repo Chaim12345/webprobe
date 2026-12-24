@@ -741,6 +741,21 @@ pub fn pooled_exchange(
 /// place in the pool, to connect, and for each piece of its answer.
 pub(crate) const RESTORE_WAIT: Duration = Duration::from_secs(10);
 
+/// A place in the pool of this thread's task for one request with `ctx`,
+/// once it may start. None when the scan was stopped: a stop lets a request
+/// past a full pool so that it never hangs, and it must not be sent then, or
+/// a cancel would put requests on the wire over the pool's limit.
+pub(crate) fn place(
+    shared: &crate::net::Shared,
+    ctx: &crate::net::SendContext,
+) -> Option<ScanPermit> {
+    let give_up = ctx.restores.then(|| Instant::now() + RESTORE_WAIT);
+    let permit = scan_permits(shared).acquire_until(shared, give_up);
+    let run = shared.scan.run();
+    let stopped = run.stop.load(std::sync::atomic::Ordering::SeqCst);
+    (ctx.restores || !stopped).then_some(permit)
+}
+
 pub(crate) fn pooled_with(
     shared: &crate::net::Shared,
     ctx: &crate::net::SendContext,
@@ -749,20 +764,9 @@ pub(crate) fn pooled_with(
     port: u16,
     raw: &[u8],
 ) -> crate::net::Upstream {
-    let give_up = ctx.restores.then(|| Instant::now() + RESTORE_WAIT);
-    let _permit = scan_permits(shared).acquire_until(shared, give_up);
-    // A stopped scan is let past a full pool so its stop never hangs; it
-    // must not then send, or a cancel would put requests on the wire over
-    // the pool's limit.
-    if !ctx.restores
-        && shared
-            .scan
-            .run()
-            .stop
-            .load(std::sync::atomic::Ordering::SeqCst)
-    {
+    let Some(_place) = place(shared, ctx) else {
         return crate::net::Upstream::default();
-    }
+    };
     let up = if https {
         crate::net::send_tls_raw_with(shared, ctx, host, port, raw, None)
     } else {

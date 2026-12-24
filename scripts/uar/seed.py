@@ -13,8 +13,9 @@ EXTRA = ["http://example.com/"]
 
 
 def get(url, method="GET", data=None):
+    # --noproxy: a NO_PROXY of the shell's would send local addresses past it.
     cmd = ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-x", PROXY,
-           "--max-time", "20"]
+           "--noproxy", "", "--max-time", "20"]
     if method != "GET":
         cmd += ["-X", method]
     if data:

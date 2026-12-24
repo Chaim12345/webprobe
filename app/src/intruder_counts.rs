@@ -337,7 +337,9 @@ mod tests {
             path: path.to_string_lossy().into_owned(),
         };
         let mut app = app(source(&path));
-        assert_eq!(counts(&app).requests, COUNTING);
+        // A quick worker may have answered before the first call returns.
+        let first = counts(&app).requests;
+        assert!(first == COUNTING || first == "3", "{first}");
         assert_eq!(settled(&app).requests, "3");
         assert!(app.intr.x.counts.borrow().pending.is_none());
         std::fs::write(&path, b"one\ntwo\nthree\nfour\n").unwrap();

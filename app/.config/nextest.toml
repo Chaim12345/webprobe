@@ -15,6 +15,9 @@ jvm = { max-threads = 3 }
 # The page renderer's tests each start a Chromium: one at a time, since
 # five at once ran each other out of time.
 browser = { max-threads = 1 }
+# The DOM check's tests each start a Chromium too, and wait for its pages:
+# beside the crawl's and the JVM's tests, eight at once ran out of time.
+dom = { max-threads = 4 }
 
 [[profile.default.overrides]]
 filter = 'test(/montoya|sidecar|jython|java|ext_host::|staged/) | binary(headless_extensions)'
@@ -24,4 +27,14 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 [[profile.default.overrides]]
 filter = 'test(/render_page::tests::/)'
 test-group = "browser"
+slow-timeout = { period = "60s", terminate-after = 4 }
+
+# A whole audit on one thread: 75 s alone, up to 105 s in a full run.
+[[profile.default.overrides]]
+filter = 'test(characterisation_active_scan_issue_list)'
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.default.overrides]]
+filter = 'test(/checks::tests::dom_/)'
+test-group = "dom"
 slow-timeout = { period = "60s", terminate-after = 4 }

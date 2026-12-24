@@ -1902,6 +1902,7 @@ pub fn attack_window(
                     request: r.request.clone(),
                     response: r.response.clone(),
                     service: webprobe_core::ext_host::HttpService::new(&host, port, https),
+                    ..Default::default()
                 };
                 crate::ext_menu::hotkeys(
                     ui,
@@ -1914,6 +1915,7 @@ pub fn attack_window(
                             invocation: "INTRUDER_ATTACK_RESULTS".into(),
                             messages: vec![message.clone()],
                             editor: None,
+                            ..Default::default()
                         })
                     },
                 );

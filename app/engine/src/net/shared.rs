@@ -386,6 +386,23 @@ impl Shared {
         pass
     }
 
+    /// The extensions' "received" proxy handlers on a request, before
+    /// interception; [`Self::ext_handle_request`] runs the "to be sent" ones
+    /// after it. False: dropped.
+    pub fn ext_request_received(
+        &self,
+        svc: &webprobe_support::ext::HttpService,
+        path: &str,
+        req: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
+    ) -> bool {
+        let exts = self.ext_hooks.lock().active_hooks();
+        ann.destination_host = super::types::destination_ip(self, &ann.destination_host);
+        let pass = webprobe_support::ext::run_received_hooks(&exts, svc, req, ann);
+        self.collect_ext_issues(&exts, &svc.host, path);
+        pass
+    }
+
     /// Extension HTTP handlers on a message `tool` sends, as a stage of
     /// their own (the proxy listener runs them after its proxy handlers, as
     /// Burp does). False: dropped, or answered with `ann.spoofed_response`.

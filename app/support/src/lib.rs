@@ -10,6 +10,7 @@ pub mod cancel;
 pub mod charset;
 pub mod child_env;
 pub mod compare;
+pub mod curl;
 pub mod dedup;
 pub mod diagnostics;
 pub mod digest_auth;
@@ -46,6 +47,7 @@ pub mod paths;
 pub mod payload_lists;
 #[cfg(test)]
 mod property_tests;
+pub mod redirect;
 pub mod sandbox;
 pub mod scan_filter;
 pub mod seq_bits;

@@ -598,10 +598,18 @@ mod h2_pool_tests {
         let mut peers = Vec::new();
         let shop = key("shop.example");
         let mut pool = H2Pool::default();
-        for _ in 0..3 {
+        for _ in 0..2 {
             pool.insert(shop.clone(), conn(&listener, &mut peers));
         }
+        let mut third = conn(&listener, &mut peers);
+        let UpstreamConn::Plain(client) = third.get_mut() else {
+            unreachable!("conn() makes a plain connection");
+        };
+        let client = client.try_clone().unwrap();
+        pool.insert(shop.clone(), third);
         drop(peers.remove(2));
+        // The close takes a moment to arrive (seen on macOS).
+        assert_eq!(client.peek(&mut [0]).unwrap(), 0);
         assert!(pool.remove(&shop).is_some());
         assert!(pool.remove(&shop).is_some());
         assert!(pool.remove(&shop).is_none(), "the third one is closed");

@@ -1,4 +1,4 @@
-// Runs one already-compiled Bambda against a snapshot of recorded exchanges.
+// Runs one already-compiled Bambda against recorded exchanges, one at a time.
 // This is a process isolation/timeout boundary, NOT a Java security sandbox.
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.http.message.responses.HttpResponse;
@@ -8,35 +8,25 @@ import burp.api.montoya.utilities.Utilities;
 import java.io.PrintStream;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
 public final class BambdaRunner {
     private BambdaRunner() {}
-    static byte[] bytes(Object value) {
-        List<?> values = (List<?>) value;
-        byte[] out = new byte[values.size()];
-        for (int i = 0; i < out.length; i++) out[i] = ((Number) values.get(i)).byteValue();
-        return out;
-    }
     static ProxyHttpRequestResponse exchange(Map<String,Object> row) {
         // The whole item, as an extension sees a history item (Burp's
         // burp.Ziv6): annotations, edited flag, time, listener port, the
         // response before the proxy changed it, MIME type and timing.
         if (row.get("item") instanceof Map<?, ?> meta) {
             @SuppressWarnings("unchecked") Map<String, Object> m = new java.util.HashMap<>((Map<String, Object>) meta);
-            java.util.Base64.Encoder b64 = java.util.Base64.getEncoder();
-            m.put("request", b64.encodeToString(bytes(row.get("request"))));
-            if (row.get("response") != null) m.put("response", b64.encodeToString(bytes(row.get("response"))));
-            else m.remove("response");
+            m.put("request", row.get("request"));
+            m.put("response", row.get("response"));
             return (ProxyHttpRequestResponse) Engine.historyItem(m);
         }
         Messages.Svc svc = new Messages.Svc(Wire.str(row, "host", ""), (int) Wire.num(row.get("port")), Boolean.TRUE.equals(row.get("secure")));
-        HttpRequest req = (HttpRequest) Messages.request(bytes(row.get("request")), svc, null, HttpRequest.class);
-        HttpResponse resp = row.get("response") == null ? null : (HttpResponse) Messages.response(bytes(row.get("response")), null, HttpResponse.class);
+        HttpRequest req = (HttpRequest) Messages.request(Wire.unb64(Wire.str(row, "request", "")), svc, null, HttpRequest.class);
+        HttpResponse resp = row.get("response") == null ? null : (HttpResponse) Messages.response(Wire.unb64(Wire.str(row, "response", "")), null, HttpResponse.class);
         return Api.obj()
             .on("request", a -> req)
             .on("response", a -> resp)
@@ -67,9 +57,12 @@ public final class BambdaRunner {
         guard.start();
     }
     public static void main(String[] args) throws Exception {
-        watchParent(Long.parseLong(args[1]));
+        watchParent(Long.parseLong(args[0]));
+        // One row a line comes in, one result a line goes out, and the next row
+        // comes after that. What a script reads or prints is not part of it.
         PrintStream protocol = System.out;
-        // A user println must not corrupt the row-result protocol or fill a pipe.
+        var rows = new java.io.BufferedReader(new java.io.InputStreamReader(System.in, StandardCharsets.UTF_8));
+        System.setIn(java.io.InputStream.nullInputStream());
         System.setOut(new PrintStream(java.io.OutputStream.nullOutputStream()));
         System.setErr(new PrintStream(java.io.OutputStream.nullOutputStream()));
         ObjectFactoryLocator.FACTORY = Factory.create();
@@ -100,9 +93,10 @@ public final class BambdaRunner {
             .on("utilities", a -> Utils.utilities())
             .on("logging", a -> logging)
             .as(burp.api.montoya.MontoyaApi.class);
-        Object parsed = Wire.Json.parse(Files.readString(Path.of(args[0]), StandardCharsets.UTF_8));
-        for (Object item : (List<?>) parsed) {
-            @SuppressWarnings("unchecked") Map<String,Object> row = (Map<String,Object>) item;
+        protocol.println("ready");
+        protocol.flush();
+        for (String line; (line = rows.readLine()) != null; protocol.flush()) {
+            @SuppressWarnings("unchecked") Map<String,Object> row = (Map<String,Object>) Wire.Json.parse(line);
             String prefix = "{\"id\":" + Wire.str(row, "id", "0");
             captured.setLength(0);
             try {

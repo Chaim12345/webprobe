@@ -183,7 +183,7 @@ pub const PAGES: &[PageDef] = &[
         label: "Startup behavior",
         pane: SettingsPane::Startup,
         kind: Kind::User,
-        keywords: "startup pause automated tasks",
+        keywords: "startup pause automated tasks trust unrecognized untrusted project files",
     },
     PageDef {
         group: "Suite",

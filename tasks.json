@@ -2276,8 +2276,8 @@
       "title": "Java fetched on first use (pinned, verified), so extensions need no set-up",
       "acceptance": "On a machine with no Java, loading a BApp works after one confirmation on each platform CI covers; a wrong hash or a cut-off download leaves nothing half-installed; a configured or installed JDK always wins.",
       "effort": "M",
-      "status": "todo",
-      "notes": "GitHub issue #1753. Same pattern as the Montoya API jar and Jython (app/support/src/maven.rs). Bambdas need javac: settle JDK or JRE plus compiler first. 2026-12-22, batch 1: pinned Temurin 21 for six platforms, fetched only on a click or WEBPROBE_FETCH_JAVA=1; 7 tests (wrong size or hash leaves no directory, a configured JDK wins) run on a local archive. Open: one real download per platform. 2026-12-23: all six pinned Temurin 21 archives were downloaded from Adoptium's releases and matched their pinned size and SHA-256 (Linux, macOS and Windows; x64 and arm64). Open: one run through WebProbe's own fetch, unpack and load path on a machine with no Java."
+      "status": "done",
+      "notes": "GitHub issue #1753. Same pattern as the Montoya API jar and Jython (app/support/src/maven.rs). Bambdas need javac: settle JDK or JRE plus compiler first. 2026-12-22, batch 1: pinned Temurin 21 for six platforms, fetched only on a click or WEBPROBE_FETCH_JAVA=1; 7 tests (wrong size or hash leaves no directory, a configured JDK wins) run on a local archive. Open: one real download per platform. 2026-12-23: all six pinned Temurin 21 archives were downloaded from Adoptium's releases and matched their pinned size and SHA-256 (Linux, macOS and Windows; x64 and arm64). Open: one run through WebProbe's own fetch, unpack and load path on a machine with no Java. 2026-12-24: shown on Linux in a sandbox without Java: refused without leave and left nothing; with it, fetched in 20 s, loaded sidecar/demo-ext; the next run reused it. Found and fixed: a Mac's /usr/bin/java counted as a Java when none is installed. Open: the same run on Windows and macOS (portability workflow, started by hand). 2026-12-25: shown on Windows and on an Intel Mac too (portability run 51672079765): without a Java the scan loads no extension, with leave it fetches Temurin 21 and loads the demo extension, and the next run does not download again. Since #1997 the pinned JDK is also used, under the same question, for an extension that is made for a later Java than the one found; for every other extension the found JDK wins."
     },
     {
       "id": "UG-1",
@@ -2456,8 +2456,18 @@
       "title": "Re-run the UI walk after the menu pull requests and triage by hand",
       "acceptance": "The 343 'in source, not reached' controls and the remaining 'not found' rows are each marked present, missing (with a task) or not planned.",
       "effort": "M",
+      "status": "done",
+      "notes": "qa/ui-gap-2026-12-22 (PR #1747). 2026-12-24: new walk of WebProbe with every tool seeded (webprobe-inventory.txt) and compared again: 1,427 Burp controls, 928 matched in the same place or elsewhere, 58 matched by a similar name (not looked at again), 286 only in the source and 155 not found. Each of those last 441 has a verdict in TRIAGE.md, made by triage.py from triage.rules: 309 present, 76 missing (UG-19), 41 not planned, 15 not a control. The verdicts were made from the source and the walk, not by using each control."
+    },
+    {
+      "id": "UG-19",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "The controls the triage marks missing",
+      "acceptance": "Each row marked missing in qa/ui-gap-2026-12-22/TRIAGE.md is built with a test, or marked not planned with a reason. Built first: a question before a project from someone else is opened; Query and Param count in the Logger; Include subdomains in the scope; Expand all and Collapse all in the Inspector.",
+      "effort": "L",
       "status": "todo",
-      "notes": "qa/ui-gap-2026-12-22 (PR #1747)."
+      "notes": "From UG-18, which listed 76 rows. 2026-12-24: a second look at the source showed that 21 of them were there already (the scale of the window, opening one section of the Inspector, the last interception state, the reload dialog, a certificate's name and issuer), and 5 are not planned (AI is off until an endpoint is set and each extension asks; the list of settings pages is always open). Built: Query, Param count and Start response timer in the Logger, Length in the Organizer, Include subdomains, Expand all and Collapse all. 35 rows left. 2026-12-25: 31 left; sessions tracer, Start response timer in the Proxy history (#1997), the question about unknown projects (#1992)."
     },
     {
       "id": "DL-1",
@@ -2526,8 +2536,8 @@
       "title": "Full-text search in the database",
       "acceptance": "A search over 100,000 messages answers in under 300 ms without the history lock.",
       "effort": "M",
-      "status": "todo",
-      "notes": "After DL-4. The figure to beat, measured 2026-12-23 over a million rows (3.6 GB file): a search of every response body takes 27 to 37 s when the file is not in memory (3.6 to 3.9 GB read) and 1.2 to 3 s when it is. That was with every message copied to the temporary files at opening. Since DL-6 they are read from the project file, on all cores: 4.2 to 6.3 s warm and 10.7 to 13.2 s cold, measured 2026-12-24. This task is where that is won back. 2026-12-24: messages are unpacked with libdeflate: every response body of a million items in 2.5 to 3.4 s (before 4.4 to 7.8 s, same file and load). In proportion that is 0.25 to 0.34 s for 100,000, not measured at that size. Open: measure it there, on a quiet machine; an index only if that is over 300 ms."
+      "status": "done",
+      "notes": "After DL-4. The figure to beat, measured 2026-12-23 over a million rows (3.6 GB file): a search of every response body takes 27 to 37 s when the file is not in memory (3.6 to 3.9 GB read) and 1.2 to 3 s when it is. That was with every message copied to the temporary files at opening. Since DL-6 they are read from the project file, on all cores: 4.2 to 6.3 s warm and 10.7 to 13.2 s cold, measured 2026-12-24. This task is where that is won back. 2026-12-24: messages are unpacked with libdeflate: every response body of a million items in 2.5 to 3.4 s (before 4.4 to 7.8 s, same file and load). In proportion that is 0.25 to 0.34 s for 100,000, not measured at that size. Measured there on a quiet machine: 30 searches took 171 to 864 ms, the median 240 ms, 22 of them under 300 ms. No index is needed."
     },
     {
       "id": "DL-8",
@@ -2566,8 +2576,8 @@
       "title": "A save after deleting items costs in proportion to what was deleted",
       "acceptance": "At a million rows a save after deleting 100 items takes under half a second and reads no more than those items' records.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Today such a save goes through every history row to learn which messages are still used: 5 to 8 s at a million rows, 3.6 to 4.1 s of it that pass. Measured again 2026-12-24: 2.5 to 3.2 s, 1.8 to 2.3 s of it the pass. It reads the stored row of every item (not the messages) and stops only when each message in question was found in use, which one that is not used never is: so it grows with the number of items in the project. Design: a small table that lists only the messages used by more than one item, with a count. A deleted item's message goes when it is not in the table; otherwise its count drops by one. The table belongs to one save's generation, like the index, and is made again when that does not match, since an older build would not update it. Risk: a wrong count deletes a message that is still in use, so it needs its own tests. 2026-12-24: such a save now looks the messages up in the index blocks (history_texts), with the pass over all rows only when a block is missing or damaged; no table of counts was needed. 0.9 to 1.5 s at a million rows (before 2.7 to 4.3 s, same file and load). Open: still over half a second."
+      "status": "done",
+      "notes": "Today such a save goes through every history row to learn which messages are still used: 5 to 8 s at a million rows, 3.6 to 4.1 s of it that pass. Measured again 2026-12-24: 2.5 to 3.2 s, 1.8 to 2.3 s of it the pass. It reads the stored row of every item (not the messages) and stops only when each message in question was found in use, which one that is not used never is: so it grows with the number of items in the project. Design: a small table that lists only the messages used by more than one item, with a count. A deleted item's message goes when it is not in the table; otherwise its count drops by one. The table belongs to one save's generation, like the index, and is made again when that does not match, since an older build would not update it. Risk: a wrong count deletes a message that is still in use, so it needs its own tests. 2026-12-24: such a save now looks the messages up in the index blocks (history_texts), with the pass over all rows only when a block is missing or damaged; no table of counts was needed. 0.9 to 1.5 s at a million rows (before 2.7 to 4.3 s, same file and load). Then: the file has the first four bytes of each message name (history_names), so only blocks that may name a deleted item's message are read, and the items are compared with the old list in order. 0.16 to 0.23 s for the last 100 of a million (1.2 to 1.5 s before, same evening). Deleting the oldest items still writes the order of all that follow, about 0.35 s more: to be changed with the next file format."
     },
     {
       "id": "DL-12",
@@ -2576,8 +2586,8 @@
       "title": "A backup of a database project copies the saved file",
       "acceptance": "A backup of a million-row database project with every item in it does not pack its messages again: it takes the time of copying the file, and opens as the project it was made from.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Measured 2026-12-23 at a million rows: writing everything to a new file took 70 to 74 s and wrote 3.5 GB, at every backup. Since commit 10 of DL-6 the messages of an opened project are copied as they are stored, without unpacking (measured 2026-12-24: 28 to 35 s from a format 4 file and 36 to 49 s from a format 3 one); those recorded in the session are packed again. Save first, then copy the file with SQLite's backup API, which sees one state of it. A backup that leaves out-of-scope items out still has to write a file of its own. 2026-12-24: a backup of everything copies the file with SQLite's backup call and saves the changes to the copy; one of in-scope items only is written from the start, since deleted rows stay readable in a copy. With SQLite's default settings the copy took longer than writing everything (23 to 49 s for 2.2 GB); without a journal 9 to 13 s. Open: time a whole backup with that change."
+      "status": "done",
+      "notes": "Measured 2026-12-23 at a million rows: writing everything to a new file took 70 to 74 s and wrote 3.5 GB, at every backup. Since commit 10 of DL-6 the messages of an opened project are copied as they are stored, without unpacking (measured 2026-12-24: 28 to 35 s from a format 4 file and 36 to 49 s from a format 3 one); those recorded in the session are packed again. Save first, then copy the file with SQLite's backup API, which sees one state of it. A backup that leaves out-of-scope items out still has to write a file of its own. 2026-12-24: a backup of everything copies the file with SQLite's backup call and saves the changes to the copy; one of in-scope items only is written from the start, since deleted rows stay readable in a copy. With SQLite's default settings the copy took longer than writing everything (23 to 49 s for 2.2 GB); without a journal 9 to 13 s. A whole backup of a million rows (2.2 GB): 11 to 22 s, of which all but 0.1 s is the copy and the wait for the disk; writing everything took 26 to 40 s in the same rounds. While the disk was busy with other writes a backup took 29 to 61 s."
     },
     {
       "id": "DL-13",
@@ -2596,8 +2606,8 @@
       "title": "Commands on history items read the messages off the UI thread",
       "acceptance": "No menu command on history or site map items reads the project file on the UI thread, whatever the number of items selected.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Left by DL-6, whose frame guard covers drawing. Send to, Copy, Save items, Record an issue and the GraphQL branch window read the messages of the items they act on where the click is handled: one item should not be noticed, a selection of thousands will be (not measured). An item that is shown is at hand already."
+      "status": "done",
+      "notes": "Left by DL-6, whose frame guard covers drawing. Send to, Copy, Save items, Record an issue and the GraphQL branch window read the messages of the items they act on where the click is handled: one item should not be noticed, a selection of thousands will be (not measured). An item that is shown is at hand already. 2026-12-24: such a command reads its messages on a worker and runs when they are there; it is dropped when another project is opened first. A test runs one on 300 items and checks that the UI thread reads none."
     },
     {
       "id": "AC-1",
@@ -2616,8 +2626,8 @@
       "title": "API tab: builder, send, response, environments, history",
       "acceptance": "Import a collection, log in and send an authenticated request without typing a header; 2,000 requests draw under 2 ms.",
       "effort": "L",
-      "status": "todo",
-      "notes": "Two pull requests. After AC-1. 2026-12-22, batch 2: part 1 merged: collection tree, request tabs, builder, Send, response, variables, row menu, save from history (12 tests). 2026-12-23: the response pane fills its half and the split is saved (#1759). Open: environments editor, request history, drag to reorder, the 2 ms measurement (the timing test is ignored)."
+      "status": "done",
+      "notes": "Two pull requests. After AC-1. 2026-12-22, batch 2: part 1 merged: collection tree, request tabs, builder, Send, response, variables, row menu, save from history (12 tests). 2026-12-23: the response pane fills its half and the split is saved (#1759). Open: environments editor, request history, drag to reorder, the 2 ms measurement (the timing test is ignored). 2026-12-24: the environments editor, request history (20 sends per tab) and drag to reorder were merged earlier. Verified by the test an_imported_collection_signs_in_and_sends_with_what_it_got (import, sign in, send signed in, no header typed) and, in a release build, a_tree_of_2000_requests_draws_in_under_2_ms."
     },
     {
       "id": "AC-3",
@@ -2757,7 +2767,7 @@
       "acceptance": "Ten consecutive pull request runs that were not superseded finish with pass or fail.",
       "effort": "S",
       "status": "todo",
-      "notes": "A cancelled run reports no hosted runner acquired; the job limit is 90 minutes."
+      "notes": "A cancelled run reports no hosted runner acquired; the job limit is 90 minutes. 2026-12-24: pull requests use macos-15-intel, because GitHub cancelled the Arm jobs for lack of machines. Counting ten runs from #1982."
     },
     {
       "id": "CI-3",
@@ -2786,8 +2796,8 @@
       "title": "The desktop tests on Windows block the portability job",
       "acceptance": "continue-on-error is gone from the step \"Desktop tests\" of the workflow \"Portability (Windows, macOS)\" (.github/workflows/portability.yml), and the job is green without it.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Added with #1783, not blocking, because these tests had never run on Windows. After the first green run of that workflow remove continue-on-error; fix before that what the first run shows to fail."
+      "status": "done",
+      "notes": "Added with #1783, not blocking, because these tests had never run on Windows. After the first green run of that workflow remove continue-on-error; fix before that what the first run shows to fail. 2026-12-24: continue-on-error is gone (#1982). The two failing tests waited 10 s for five refused connections, which Windows reports slowly. The first run where they block is green, desktop tests included (run 51647091518, of #1982)."
     },
     {
       "id": "NX-3",

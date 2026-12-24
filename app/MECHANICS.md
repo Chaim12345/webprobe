@@ -209,9 +209,9 @@ UI base themes: mono[1] used for window/group backgrounds; primary palette = ora
     CONTINUE=4 (`0240`–`0285`; `ev_8e21bafa90871b6eeaa3a9aae8345e9c67eb594744e236251debc8d370d064a7`).
     `burp.Zeeu.Za` maps these to internal **1, 2, 3, 0** respectively; null also maps to 0
     (`0000`–`004b`; `ev_187544d0c84d390e5fdf496da91496ee4ec0c701c21229c6d2e3d2a2e5b63b6b`).
-  - WebProbe's Forward releases the held request (CONTINUE); Drop terminates it (DROP). It does not
-    expose a Montoya extension-handler runtime, so INTERCEPT and DO_NOT_INTERCEPT are documented API
-    states rather than additional UI buttons.
+  - WebProbe's Forward releases the held request (CONTINUE); Drop terminates it (DROP). For an
+    extension's handlers INTERCEPT holds the message whatever the interception rules say,
+    DO_NOT_INTERCEPT lets it pass, and the last handler's action counts (#1863).
 - Custom scope: `burp.Zk1j.ZF` evaluates include AND NOT exclude at offsets `0001`–`001b`
   (`ev_29446127e073a6869304544e805f3afbcc172db2c442262c94f390ab0972e49f`). WebProbe's empty
   include list admits all locations, then any matching enabled exclusion removes the location.

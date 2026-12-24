@@ -32,15 +32,35 @@ impl HttpService {
         }
     }
 
-    /// `scheme://host[:port]`, the port omitted when it is the default.
-    pub fn origin(&self) -> String {
-        let scheme = if self.secure { "https" } else { "http" };
+    /// `host[:port]`, as a Host header has it: the port omitted when it is
+    /// the default, an IPv6 address in brackets.
+    pub fn authority(&self) -> String {
+        let host = if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
         let default = if self.secure { 443 } else { 80 };
         if self.port == default || self.port == 0 {
-            format!("{scheme}://{}", self.host)
+            host
         } else {
-            format!("{scheme}://{}:{}", self.host, self.port)
+            format!("{host}:{}", self.port)
         }
+    }
+
+    /// `scheme://host[:port]`, as [`Self::authority`] writes it.
+    pub fn origin(&self) -> String {
+        let scheme = if self.secure { "https" } else { "http" };
+        format!("{scheme}://{}", self.authority())
+    }
+
+    /// Whether both name one host, however it is written.
+    pub fn same_host(&self, other: &Self) -> bool {
+        let bare = |s: &Self| {
+            let host = s.host.trim_start_matches('[').trim_end_matches(']');
+            host.to_ascii_lowercase()
+        };
+        bare(self) == bare(other)
     }
 }
 
@@ -95,6 +115,20 @@ pub trait ProxyHooks: Send + Sync {
         _ann: &mut Annotations,
     ) -> ProxyAction {
         self.handle_request_received(svc, method, path, req)
+    }
+    /// Montoya's `handleRequestReceived` stage on a proxied request, before
+    /// interception: it may edit or drop the request, decide on interception
+    /// (`ann.intercept`) and send it elsewhere (`ann.service`). The rest of
+    /// the extension's proxy handlers follow in [`ProxyHooks::handle_request`]
+    /// with `ann.received` set. An extension without the two stages does
+    /// everything there.
+    fn request_received(
+        &self,
+        _svc: &HttpService,
+        _req: &mut Vec<u8>,
+        _ann: &mut Annotations,
+    ) -> ProxyAction {
+        ProxyAction::Continue
     }
     /// The response hook with the request that was sent and the exchange's
     /// annotations. Defaults to [`ProxyHooks::handle_response_received`].
@@ -167,6 +201,11 @@ pub trait ProxyHooks: Send + Sync {
     /// to.
     fn ended_as_asked(&self) -> bool {
         false
+    }
+    /// What tells the calls this extension makes from those of others: the
+    /// address of its link to the engine. None for one that makes none.
+    fn calls_through(&self) -> Option<usize> {
+        None
     }
     /// [`RunState::Running`] for everything but a switched-off extension's
     /// stand-in.
@@ -287,11 +326,14 @@ pub trait ProxyHooks: Send + Sync {
     fn ws_close(&self, _socket: u64) {}
     /// Run the extension's session handling action `name` on a request
     /// (session rule "invoke extension"); the request it returns is sent.
+    /// `_ran`: what the macro sent and got that ran for this request before,
+    /// if one did.
     fn session_action(
         &self,
         name: &str,
         _svc: &HttpService,
         _req: &[u8],
+        _ran: &[MenuMessage],
     ) -> Result<Vec<u8>, String> {
         Err(format!(
             "{} has no session handling action named {name}",
@@ -307,6 +349,12 @@ pub trait ProxyHooks: Send + Sync {
     /// Another project was opened: what the extension's scan checks reported
     /// before is not in its issue list (#1854).
     fn project_opened(&self) {}
+    /// Issues the extension reported were deleted: (URL, name) of each. Its
+    /// scan checks may report them again (#1854).
+    fn issues_removed(&self, _issues: &[(String, String)]) {}
+    /// Issues came to the issue list, as the bridge reads one: for the
+    /// extension's audit issue handlers. Does not wait for them.
+    fn issues_added(&self, _issues: &[serde_json::Value]) {}
     /// Unload now: the extension's unloading handlers run and it stops
     /// (#881: at app exit, while WebProbe is still running). Calling it
     /// again does nothing.
@@ -421,6 +469,11 @@ pub struct MenuMessage {
     pub request: Vec<u8>,
     pub response: Option<Vec<u8>>,
     pub service: HttpService,
+    /// The row it is listed in, by the name the bridge's `row.annotate`
+    /// takes: what an extension sets on the annotations is set there. Empty
+    /// for a message of an editor or of a tool without such rows.
+    pub row: String,
+    pub annotations: Annotations,
 }
 
 /// Where a context menu was opened (Montoya `ContextMenuEvent`).
@@ -435,6 +488,8 @@ pub struct MenuContext {
     /// For a message editor: "REQUEST" / "RESPONSE", selection and caret
     /// (byte offsets in the message).
     pub editor: Option<(String, usize, usize, usize)>,
+    /// The issues of an issue list's menu (`ext_host::issue_json`).
+    pub issues: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -645,6 +700,18 @@ pub struct Annotations {
     /// Input: the caller runs the HTTP handlers as a stage of their own (the
     /// proxy listener, as Burp does), so the proxy hooks must not run them.
     pub split_stages: bool,
+    /// Input: the "received" handlers had this request before interception
+    /// ([`ProxyHooks::request_received`]), so only the "to be sent" ones are
+    /// left for the proxy hooks.
+    pub received: bool,
+    /// Output, not an annotation: a "received" handler's word on
+    /// interception. Hold the message, let it pass, or (None) follow the
+    /// user's rules. The last handler's counts, as in Burp.
+    pub intercept: Option<bool>,
+    /// Output, not an annotation: the service a proxy handler gave the
+    /// request (Montoya `request.withService`), where it goes instead. Later
+    /// handlers see it as the message's own.
+    pub service: Option<HttpService>,
 }
 
 /// The next message id for [`Annotations::message_id`]: one counter for
@@ -948,6 +1015,30 @@ pub fn run_request_hooks_annotated(
                 true
             }
         }
+    })
+}
+
+/// The "received" proxy handlers of `exts` on a request, before
+/// interception. False when one dropped it.
+pub fn run_received_hooks(
+    exts: &[Arc<dyn ProxyHooks>],
+    svc: &HttpService,
+    req: &mut Vec<u8>,
+    ann: &mut Annotations,
+) -> bool {
+    exts.iter().all(|e| {
+        let run = std::panic::AssertUnwindSafe(|| e.request_received(svc, req, ann));
+        std::panic::catch_unwind(run).map_or_else(
+            |_| {
+                let name = e.extension_name();
+                crate::notice::toast(
+                    crate::notice::Level::Warn,
+                    format!("request hook of extension '{name}' panicked; the hook was skipped"),
+                );
+                true
+            },
+            |action| !matches!(action, ProxyAction::Drop),
+        )
     })
 }
 

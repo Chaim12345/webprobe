@@ -66,6 +66,19 @@ pub fn active_hooks(
     shared.ext_hooks.lock().active_hooks()
 }
 
+/// Whether the extension that calls through the link at `link` is in the list,
+/// switched on or not. One that is being started is not yet.
+pub fn is_listed(shared: &crate::net::Shared, link: usize) -> bool {
+    // Not `with_host`, as in `scope_changed`.
+    let mut source = shared.ext_hooks.lock();
+    let host = source.as_any_mut().downcast_mut::<ExtensionHost>();
+    host.is_some_and(|host| {
+        host.extensions
+            .iter()
+            .any(|ext| ext.hooks.calls_through() == Some(link))
+    })
+}
+
 /// Run `f` with the extension host a `Shared` carries, installing an empty
 /// host on first use (the host lived on `Shared` itself before L8).
 pub fn with_host<R>(shared: &crate::net::Shared, f: impl FnOnce(&mut ExtensionHost) -> R) -> R {
@@ -86,6 +99,104 @@ pub fn scope_changed(shared: &crate::net::Shared) {
     // the scanner's budgeted transport then reads the host as present.
     for h in active_hooks(shared) {
         h.scope_changed();
+    }
+}
+
+/// `added` came to the issue list: the extensions' audit issue handlers are
+/// told (#1857). Not under the issue list's lock.
+pub fn issues_added(shared: &crate::net::Shared, added: &[webprobe_support::issues::ScanIssue]) {
+    let extensions = active_hooks(shared);
+    if added.is_empty() || extensions.is_empty() {
+        return;
+    }
+    let mut origins = IssueOrigins::new(shared);
+    let added: Vec<_> = added.iter().map(|i| issue_json(i, &mut origins)).collect();
+    for hooks in extensions {
+        hooks.issues_added(&added);
+    }
+}
+
+/// Where the hosts of WebProbe's own issues are, which name no scheme or port:
+/// as last seen in the history or by the crawler.
+pub struct IssueOrigins<'a> {
+    shared: &'a crate::net::Shared,
+    known: std::collections::HashMap<String, String>,
+}
+
+impl<'a> IssueOrigins<'a> {
+    pub fn new(shared: &'a crate::net::Shared) -> Self {
+        IssueOrigins {
+            shared,
+            known: Default::default(),
+        }
+    }
+
+    /// The URL an issue is at (Montoya `AuditIssue.baseUrl()`).
+    pub fn url(&mut self, i: &webprobe_support::issues::ScanIssue) -> String {
+        if let Some(url) = &i.base_url {
+            return url.clone();
+        }
+        let shared = self.shared;
+        let origin = self.known.entry(i.host.clone()).or_insert_with(|| {
+            let rows = [&shared.history, &shared.crawl.items];
+            let seen = rows.into_iter().find_map(|rows| {
+                let which = webprobe_session::history::Which::All;
+                let newest = rows.newest(which, 1, |e| e.host().eq_ignore_ascii_case(&i.host));
+                newest.into_iter().next()
+            });
+            seen.map_or_else(
+                || format!("https://{}", i.host),
+                |e| HttpService::new(&i.host, e.port, e.https).origin(),
+            )
+        });
+        format!("{origin}{}", i.path)
+    }
+}
+
+/// An issue as the bridge builds an `AuditIssue` from it. Its messages stay
+/// here until the extension asks for them, by the id (#1857).
+pub fn issue_json(
+    i: &webprobe_support::issues::ScanIssue,
+    origins: &mut IssueOrigins,
+) -> serde_json::Value {
+    let (detail, remediation) = webprobe_support::issues::detail_and_remediation(&i.detail);
+    serde_json::json!({
+        "id": i.id, "name": i.name, "detail": detail, "remediation": remediation,
+        "severity": if i.false_positive { "false positive" } else { i.sev.as_str() },
+        "confidence": i.confidence, "type": i.type_id, "baseUrl": origins.url(i),
+    })
+}
+
+/// `removed` left the issue list: what no other issue there says is news again
+/// to the scan checks that reported it (#1854). Not under the issue list's lock.
+pub fn issues_removed(
+    shared: &crate::net::Shared,
+    removed: &[webprobe_support::issues::ScanIssue],
+) {
+    // Only an extension's issue has a URL of its own.
+    fn at(issue: &webprobe_support::issues::ScanIssue) -> Option<(&str, &str)> {
+        let url = issue.base_url.as_deref()?;
+        Some((url.split(['?', '#']).next().unwrap_or(url), &issue.name))
+    }
+    let gone: std::collections::BTreeSet<(&str, &str)> = removed.iter().filter_map(at).collect();
+    if gone.is_empty() {
+        return;
+    }
+    let gone: Vec<(String, String)> = {
+        let listed = shared.issues.lock();
+        let still_there: std::collections::BTreeSet<(&str, &str)> = (listed.iter())
+            .filter_map(at)
+            .filter(|key| gone.contains(key))
+            .collect();
+        (gone.iter())
+            .filter(|key| !still_there.contains(*key))
+            .map(|(url, name)| (url.to_string(), name.to_string()))
+            .collect()
+    };
+    if !gone.is_empty() {
+        for hooks in active_hooks(shared) {
+            hooks.issues_removed(&gone);
+        }
     }
 }
 
@@ -223,7 +334,7 @@ impl ProxyHooks for ExampleHeaderExtension {
 use std::io::BufReader;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use webprobe_intruder::byte_text;
 use webprobe_support::sync::Mutex;
 
@@ -326,6 +437,11 @@ impl HandlerCounts {
         }))
     }
 
+    /// Whether the extension is known to have an HTTP handler.
+    fn has_http(self) -> bool {
+        self.0.is_some_and(|counts| counts.http > 0)
+    }
+
     /// Whether a handler waits for a "request" or "response" at this stage
     /// (`JavaSidecar::run` says which stages there are).
     fn any(self, kind: &str, stage: Option<&str>) -> bool {
@@ -336,7 +452,7 @@ impl HandlerCounts {
             counts.proxy_response
         };
         match stage {
-            Some("proxy") => proxy > 0,
+            Some("proxy" | "received" | "send") => proxy > 0,
             Some("http") => counts.http > 0,
             _ => proxy > 0 || counts.http > 0,
         }
@@ -379,6 +495,9 @@ pub struct SendOpts {
     pub sni: Option<String>,
     pub timeout_ms: Option<u64>,
     pub redirect: Option<RedirectMode>,
+    /// The extension has an HTTP handler, which is called once the extension
+    /// is listed: a request it sends while it starts waits for that (#1995).
+    pub for_own_handler: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -426,6 +545,7 @@ impl SendOpts {
             sni: msg["sni"].as_str().map(str::to_string),
             timeout_ms: msg["responseTimeoutMs"].as_u64(),
             redirect,
+            for_own_handler: false,
         }
     }
 }
@@ -760,6 +880,15 @@ pub enum SidecarError {
     GaveUp,
     #[error("unexpected ping reply: {0}")]
     UnexpectedPing(String),
+    /// The extension is made for a later Java than there is.
+    #[error(
+        "the extension needs Java {needs} or later, and the Java found is older: {}. Set \
+         WEBPROBE_JAVA to a later one, or let WebProbe download Java (Settings > Extensions)", .java.display()
+    )]
+    OldJava {
+        needs: u32,
+        java: std::path::PathBuf,
+    },
     /// The extension did not load; the JVM's last lines say why.
     #[error("{cause}; {}", .jvm.join(" | "))]
     LoadFailed {
@@ -787,8 +916,53 @@ struct JavaTools {
 /// Find them. The first time that can take minutes: the user may have allowed
 /// a download of the JDK, and the bridge is compiled. After that they are kept.
 fn java_tools() -> Result<JavaTools, SidecarError> {
-    let java = webprobe_support::jdk::java_fetching()
-        .map_err(|e| SidecarError::Resource(e.to_string()))?;
+    let newer = (FOUND_JAVA_IS_OLD.load(Ordering::Relaxed))
+        .then(webprobe_support::jdk::installed)
+        .flatten();
+    let java = match newer {
+        Some(java) => java,
+        None => webprobe_support::jdk::java_fetching()
+            .map_err(|e| SidecarError::Resource(e.to_string()))?,
+    };
+    java_tools_with(java)
+}
+
+/// An extension was made for a later Java than the one found, and runs on the
+/// pinned one: so do those that load after it.
+static FOUND_JAVA_IS_OLD: AtomicBool = AtomicBool::new(false);
+
+/// The Java release an extension needs, when the JVM's lines say that it is
+/// made for a later one than they come from.
+fn needs_java<S: AsRef<str>>(jvm: impl IntoIterator<Item = S>) -> Option<u32> {
+    jvm.into_iter().find_map(|line| {
+        let (_, after) = (line.as_ref()).split_once("UnsupportedClassVersionError")?;
+        let (_, version) = after.split_once("class file version ")?;
+        let digits = version.split(|c: char| !c.is_ascii_digit()).next()?;
+        // Java 1.1 has 45, and each release one more.
+        digits.parse::<u32>().ok()?.checked_sub(44)
+    })
+}
+
+/// The lines of a JVM that say why an extension did not load: its last ones,
+/// without the places in the code where there are others.
+fn load_failure_lines(lines: &std::collections::VecDeque<String>) -> Vec<String> {
+    let place = |l: &&String| {
+        let l = l.strip_prefix("[error] ").unwrap_or(l).trim_start();
+        l.starts_with("at ") || (l.starts_with("... ") && l.ends_with(" more"))
+    };
+    let last = |lines: Vec<&String>| -> Vec<String> {
+        let from = lines.len().saturating_sub(5);
+        lines[from..].iter().map(|l| l.to_string()).collect()
+    };
+    let said: Vec<&String> = lines.iter().filter(|l| !place(l)).collect();
+    last(if said.is_empty() {
+        lines.iter().collect()
+    } else {
+        said
+    })
+}
+
+fn java_tools_with(java: std::path::PathBuf) -> Result<JavaTools, SidecarError> {
     let fetch_error = webprobe_support::maven::ensure_extension_apis();
     let api_jar = webprobe_support::paths::montoya_jar().map_err(|m| {
         SidecarError::Resource(match &fetch_error {
@@ -839,12 +1013,41 @@ impl JavaSidecar {
             return Err(SidecarError::JarNotFound(ext_jar.to_string()));
         }
         // After the jar check: a wrong path never starts a Java download.
-        let JavaTools {
+        let tools = java_tools()?;
+        let (cause, jvm) = match Self::spawn_on(&tools, ext_jar, link.clone(), opts.clone()) {
+            Err(SidecarError::LoadFailed { cause, jvm }) => (cause, jvm),
+            done => return done,
+        };
+        let Some(needs) = needs_java(&jvm) else {
+            return Err(SidecarError::LoadFailed { cause, jvm });
+        };
+        let old = || SidecarError::OldJava {
+            needs,
+            java: tools.java.clone(),
+        };
+        if webprobe_support::jdk::pinned_release().is_none_or(|release| release < needs) {
+            return Err(old());
+        }
+        let newer = (webprobe_support::jdk::pinned_fetching())
+            .filter(|java| *java != tools.java)
+            .ok_or_else(old)?;
+        let sidecar = Self::spawn_on(&java_tools_with(newer)?, ext_jar, link, opts)?;
+        FOUND_JAVA_IS_OLD.store(true, Ordering::Relaxed);
+        Ok(sidecar)
+    }
+
+    /// Launch the sidecar JVM of this Java and wait for the extension.
+    fn spawn_on(
+        JavaTools {
             java,
             api_jar,
             classes,
-        } = java_tools()?;
-        let mut cmd = Command::new(&java);
+        }: &JavaTools,
+        ext_jar: &str,
+        link: Option<Arc<HostLink>>,
+        opts: SidecarOptions,
+    ) -> Result<JavaSidecar, SidecarError> {
+        let mut cmd = Command::new(java);
         webprobe_support::child_env::restore(&mut cmd);
         // The bridge talks to WebProbe in UTF-8 whatever the locale is:
         // under a C or POSIX locale Java writes "?" for every non-ASCII
@@ -868,7 +1071,7 @@ impl JavaSidecar {
         if legacy.is_file() && !libs.contains(&legacy) {
             libs.push(legacy);
         }
-        let cp = sidecar_class_path(&api_jar, &classes, &libs)
+        let cp = sidecar_class_path(api_jar, classes, &libs)
             .map_err(|e| SidecarError::ClassPath(e.to_string()))?;
         #[cfg(test)]
         if ext_jar.contains("wp-stage-StandIn") {
@@ -1026,7 +1229,9 @@ impl JavaSidecar {
                     let caller = msg["for"].as_u64().and_then(|id| lanes.called(id));
                     match msg.get("type").and_then(|t| t.as_str()) {
                         Some("send") => {
-                            serve_send(&sends, &msg, link.clone(), back.clone(), caller)
+                            let own_handler = handlers.lock().has_http() && !life.was_asked();
+                            let msg = (&msg, own_handler);
+                            serve_send(&sends, msg, link.clone(), back.clone(), caller)
                         }
                         // {"type":"abort","sid":K}: the bridge stopped
                         // waiting for this sid's answer (its 120 s wire wait
@@ -1181,15 +1386,7 @@ impl JavaSidecar {
             Err(e) => {
                 // The JVM's own words are the useful part of a load failure.
                 std::thread::sleep(std::time::Duration::from_millis(200));
-                let tail: Vec<String> = sidecar
-                    .errors
-                    .lock()
-                    .iter()
-                    .rev()
-                    .take(5)
-                    .rev()
-                    .cloned()
-                    .collect();
+                let tail = load_failure_lines(&sidecar.errors.lock());
                 return Err(if tail.is_empty() {
                     e
                 } else {
@@ -1487,8 +1684,9 @@ impl JavaSidecar {
     /// One message through the extension's handlers: the verdict, with
     /// `msg` replaced when a handler edited it and `ann` updated.
     /// `call`: the message kind ("request" or "response") and the stage:
-    /// "proxy" runs only the proxy handlers, "http" only the HTTP handlers,
-    /// None both, the proxy handlers first.
+    /// "proxy" runs only the proxy handlers ("received" and "send" one of
+    /// their two passes), "http" only the HTTP handlers, None both, the proxy
+    /// handlers first.
     fn run(
         &self,
         call: (&str, Option<&str>),
@@ -1515,6 +1713,9 @@ impl JavaSidecar {
             return ProxyAction::Continue;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // Where an earlier handler sent it.
+        let given = ann.service.clone();
+        let svc = given.as_ref().unwrap_or(svc);
         let mut line = serde_json::json!({
             "type": kind,
             "id": id,
@@ -1541,6 +1742,15 @@ impl JavaSidecar {
                     ann.notes = n.to_string();
                 }
                 ann.set_colour(reply.get("highlight").and_then(|h| h.as_str()));
+                if !matches!(stage, Some("http" | "send")) {
+                    ann.intercept = reply["intercept"].as_bool();
+                }
+                // Not from an HTTP handler: it runs after the scope was checked.
+                if stage != Some("http")
+                    && let Some(service) = service_in(&reply["service"])
+                {
+                    ann.service = Some(service);
+                }
                 // An HTTP handler's spoof: the response it supplied stands in
                 // for the exchange and ends the chain (see
                 // `Annotations::spoofed_response`).
@@ -1600,6 +1810,13 @@ impl JavaSidecar {
     }
 }
 
+/// The service a proxy handler gave a request, when it changed it.
+fn service_in(v: &serde_json::Value) -> Option<HttpService> {
+    let host = v["host"].as_str().filter(|h| !h.is_empty())?;
+    let port = u16::try_from(v["port"].as_u64()?).ok()?;
+    Some(HttpService::new(host, port, v["secure"].as_bool()?))
+}
+
 fn message_json(m: &MenuMessage) -> serde_json::Value {
     let mut v = serde_json::json!({
         "request": webprobe_support::util::b64_encode(&m.request),
@@ -1607,6 +1824,11 @@ fn message_json(m: &MenuMessage) -> serde_json::Value {
     });
     if let Some(r) = &m.response {
         v["response"] = webprobe_support::util::b64_encode(r).into();
+    }
+    if !m.row.is_empty() {
+        v["row"] = m.row.as_str().into();
+        v["notes"] = m.annotations.notes.as_str().into();
+        v["highlight"] = m.annotations.colour_name().into();
     }
     v
 }
@@ -1857,10 +2079,11 @@ fn serve_call(
 
 /// Answer one `Http.sendRequest` from the bridge off the reader thread (the
 /// extension may be waiting inside a handler), on the extension's bounded
-/// send pool: past its limit a send waits for a slot (#710).
+/// send pool: past its limit a send waits for a slot (#710). `own_handler`:
+/// the extension has an HTTP handler and is not being unloaded.
 fn serve_send(
     sends: &crate::ext_send_pool::SendPool,
-    msg: &serde_json::Value,
+    (msg, own_handler): (&serde_json::Value, bool),
     link: Option<Arc<HostLink>>,
     back: BridgeLink,
     caller: Option<Caller>,
@@ -1875,7 +2098,12 @@ fn serve_send(
         .as_str()
         .and_then(|r| webprobe_support::util::b64_decode(r).ok())
         .unwrap_or_default();
-    let send_opts = SendOpts::from_wire(msg);
+    let send_opts = SendOpts {
+        // One that initialize() itself sends cannot wait: the extension is
+        // listed after that has returned.
+        for_own_handler: own_handler && msg["initializing"] != true,
+        ..SendOpts::from_wire(msg)
+    };
     let refused = back.clone();
     let accepted = sends.submit_sid(sid, move |expired| {
         // To the end: the handler waits until the answer is written.
@@ -1945,6 +2173,10 @@ impl ProxyHooks for JavaSidecar {
         &self.name
     }
 
+    fn calls_through(&self) -> Option<usize> {
+        self.link.as_ref().map(|link| Arc::as_ptr(link).addr())
+    }
+
     fn unload(&self) {
         if !self.life.is_dead() {
             JavaSidecar::unload(self);
@@ -1990,7 +2222,7 @@ impl ProxyHooks for JavaSidecar {
             return Vec::new();
         }
         let mut line = serde_json::json!({
-            "type": "menu", "tool": ctx.tool, "invocation": ctx.invocation,
+            "type": "menu", "tool": ctx.tool, "invocation": ctx.invocation, "issues": ctx.issues,
             "messages": ctx.messages.iter().map(message_json).collect::<Vec<_>>(),
         });
         if let Some((context, start, end, caret)) = &ctx.editor {
@@ -2107,6 +2339,7 @@ impl ProxyHooks for JavaSidecar {
             request: msg.request.clone(),
             response: msg.response.clone(),
             service: msg.service.clone(),
+            ..Default::default()
         });
         line["type"] = "scan-active".into();
         line["id"] = id.into();
@@ -2169,6 +2402,7 @@ impl ProxyHooks for JavaSidecar {
             request: msg.request.clone(),
             response: msg.response.clone(),
             service: msg.service.clone(),
+            ..Default::default()
         });
         if self.life.is_dead() {
             return Vec::new();
@@ -2245,6 +2479,7 @@ impl ProxyHooks for JavaSidecar {
             request: upgrade.to_vec(),
             response: None,
             service: svc.clone(),
+            ..Default::default()
         });
         line["type"] = "ws-open".into();
         line["socket"] = socket.into();
@@ -2285,14 +2520,22 @@ impl ProxyHooks for JavaSidecar {
         }
     }
 
-    fn session_action(&self, name: &str, svc: &HttpService, req: &[u8]) -> Result<Vec<u8>, String> {
+    fn session_action(
+        &self,
+        name: &str,
+        svc: &HttpService,
+        req: &[u8],
+        ran: &[MenuMessage],
+    ) -> Result<Vec<u8>, String> {
         let mut line = message_json(&MenuMessage {
             request: req.to_vec(),
             response: None,
             service: svc.clone(),
+            ..Default::default()
         });
         line["type"] = "session-action".into();
         line["name"] = name.into();
+        line["macro"] = ran.iter().map(message_json).collect();
         let reply = self
             .ask(line)
             .ok_or_else(|| format!("{} did not answer", self.name))?;
@@ -2308,6 +2551,22 @@ impl ProxyHooks for JavaSidecar {
 
     fn project_opened(&self) {
         self.tell(serde_json::json!({"type": "project-opened"}).to_string());
+    }
+
+    fn issues_added(&self, issues: &[serde_json::Value]) {
+        self.tell(serde_json::json!({"type": "issues-added", "issues": issues}).to_string());
+    }
+
+    fn issues_removed(&self, issues: &[(String, String)]) {
+        // The third is the bridge's key for a host its checks ran on.
+        let issues: Vec<_> = (issues.iter())
+            .map(|(url, name)| {
+                let host = crate::crawl_confine::authority_of(url).unwrap_or_default();
+                let tls = url.to_ascii_lowercase().starts_with("https:");
+                [url.clone(), name.clone(), format!("{host}:{tls}")]
+            })
+            .collect();
+        self.tell(serde_json::json!({"type": "issues-removed", "issues": issues}).to_string());
     }
 
     fn restore_data(&self, data: &serde_json::Value) {
@@ -2358,8 +2617,18 @@ impl ProxyHooks for JavaSidecar {
         req: &mut Vec<u8>,
         ann: &mut Annotations,
     ) -> ProxyAction {
-        let stage = ann.split_stages.then_some("proxy");
+        let stage = if ann.received { "send" } else { "proxy" };
+        let stage = ann.split_stages.then_some(stage);
         self.run(("request", stage), "Proxy", svc, req, None, ann)
+    }
+
+    fn request_received(
+        &self,
+        svc: &HttpService,
+        req: &mut Vec<u8>,
+        ann: &mut Annotations,
+    ) -> ProxyAction {
+        self.run(("request", Some("received")), "Proxy", svc, req, None, ann)
     }
 
     fn handle_response(
@@ -2774,6 +3043,20 @@ mod tests {
             text.contains("WEBPROBE_REQUIRE_JAVA") && text.ends_with("cannot run: no JDK"),
             "{text}"
         );
+    }
+
+    /// `sc` in the list of extensions, where WebProbe puts one that has started.
+    fn listed(shared: &crate::net::Shared, sc: JavaSidecar) -> Arc<JavaSidecar> {
+        let sc = Arc::new(sc);
+        with_host(shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        sc
     }
 
     /// Compile one of `sidecar/stage-tests` into a fresh class directory
@@ -3295,6 +3578,7 @@ mod tests {
             request: msg("/dropped").request,
             response: msg("/dropped").response,
             service: HttpService::new("h", 80, false),
+            ..Default::default()
         });
         line["type"] = "scan-passive".into();
         line["id"] = id.into();
@@ -4500,6 +4784,21 @@ mod tests {
             failed.to_string(),
             "sidecar closed stdout (extension load failure?); Exception in thread main | at X.init"
         );
+        let lines: std::collections::VecDeque<String> = [
+            "Exception in thread \"main\" java.lang.UnsupportedClassVersionError: Demo has been compiled by a more recent version of the Java Runtime (class file version 65.0), this version of the Java Runtime only recognizes class file versions up to 61.0",
+            "\tat java.base/java.lang.ClassLoader.defineClass1(Native Method)",
+            "\tat java.base/java.util.ServiceLoader$3.hasNext(ServiceLoader.java:1393)",
+            "\t... 3 more",
+            "[error] \tat RequestEngineExtension.check(RequestEngineExtension.java:65)",
+        ]
+        .map(String::from)
+        .into();
+        let said = load_failure_lines(&lines);
+        assert_eq!(said, [lines[0].clone()], "the cause, not where it was");
+        assert_eq!(needs_java(&said), Some(21));
+        assert_eq!(needs_java(["java.lang.NoClassDefFoundError: x"]), None);
+        let only_places = lines.iter().skip(1).cloned().collect();
+        assert_eq!(load_failure_lines(&only_places).len(), 4);
         // Starting from a jar that is not there says so (or, without a JDK
         // here, that the JVM is missing).
         match JavaSidecar::spawn("/no/such/extension.jar") {
@@ -4542,12 +4841,14 @@ mod tests {
             request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
             response: None,
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         let editor = MenuContext {
             tool: "Repeater".into(),
             invocation: "MESSAGE_EDITOR_REQUEST".into(),
             messages: vec![msg.clone()],
             editor: Some(("REQUEST".into(), 4, 6, 4)),
+            ..Default::default()
         };
         let out = sc.invoke_hotkey(&keys[0].id, &editor);
         assert!(out.ok, "{:#?}", sc.errors());
@@ -4562,6 +4863,7 @@ mod tests {
             invocation: "PROXY_HISTORY".into(),
             messages: vec![msg],
             editor: None,
+            ..Default::default()
         };
         let out = sc.invoke_hotkey(&keys[1].id, &row);
         assert_eq!((out.ok, out.request), (true, None));
@@ -4635,8 +4937,10 @@ mod tests {
                 request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
                 response: None,
                 service: HttpService::new("qa.test", 80, false),
+                ..Default::default()
             }],
             editor: None,
+            ..Default::default()
         };
         assert!(sc.invoke_hotkey(&keys[0].id, &row).ok, "{:#?}", sc.errors());
         // The nine changes made one more call.
@@ -4861,11 +5165,21 @@ mod tests {
             &shared,
             vec![crate::scan::mk("low", "Listed before", &entry, "d")],
         );
-        let sc = JavaSidecar::spawn_with(
-            dir.to_str().unwrap(),
-            Some(crate::ext_calls::host_link(&shared)),
-        )
-        .expect("issue handler extension loads");
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("issue handler extension loads"),
+        );
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
         eventually(|| {
             sc.errors()
                 .iter()
@@ -4873,20 +5187,27 @@ mod tests {
                 .then_some(())
         });
         let entry = crate::net::HistEntry {
+            id: 1,
             host: "new.test".into(),
+            port: 8080,
             path: "/x".into(),
             ..Default::default()
         };
+        shared.history.push(entry.clone());
         crate::scan::add_issues(
             &shared,
-            vec![crate::scan::mk("high", "Reported after", &entry, "d")],
+            vec![
+                crate::scan::mk("high", "Reported after", &entry, "d").with_evidence(vec![
+                    webprobe_support::issues::ScanEvidence::new(
+                        b"GET /x HTTP/1.1\r\nHost: new.test\r\n\r\n",
+                        Some(b"HTTP/1.1 204 No Content\r\n\r\n"),
+                    ),
+                ]),
+            ],
         );
-        eventually(|| {
-            sc.errors()
-                .iter()
-                .any(|l| l.contains("audit issue handler saw: Reported after"))
-                .then_some(())
-        });
+        // With its place and its messages (#1857).
+        let want = "saw: Reported after @ http://new.test:8080/x [http://new.test:8080/x 204]";
+        eventually(|| sc.errors().iter().any(|l| l.contains(want)).then_some(()));
         let log = sc.errors();
         assert!(
             !log.iter().any(|l| l.contains("saw: Listed before")),
@@ -5513,6 +5834,117 @@ mod tests {
         );
     }
 
+    /// #1864: what an extension sets on the annotations of a listed item is
+    /// set on its row, and a copy made of them is not.
+    #[test]
+    fn montoya_annotations_set_on_listed_items_are_kept() {
+        let Some(dir) = stage_extension("AnnotateExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        shared.history.push(crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port: 18951,
+            path: "/one".into(),
+            req_raw: b"GET /one HTTP/1.1\r\nHost: 127.0.0.1:18951\r\n\r\n"
+                .to_vec()
+                .into(),
+            ..Default::default()
+        });
+        shared
+            .ws
+            .history
+            .push(webprobe_session::ws_history::WsEntry {
+                id: 7,
+                ts: 0,
+                host: "127.0.0.1:18951".into(),
+                direction: "client -> server".into(),
+                opcode: "text".into(),
+                payload: b"hello".to_vec().into(),
+                socket: 1,
+            });
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("annotate done"))
+                .then_some(())
+        });
+        // Menus: the row's own notes are read and set, for an HTTP item and a
+        // WebSocket message, and an issue list's menu names the issue.
+        eventually(|| (sc.ui()?.menu_providers > 0).then_some(()));
+        let message = |row: String| MenuMessage {
+            request: b"GET /one HTTP/1.1\r\nHost: 127.0.0.1:18951\r\n\r\n".to_vec(),
+            service: HttpService::new("127.0.0.1", 18951, false),
+            row,
+            annotations: Annotations {
+                notes: "shown".into(),
+                highlight: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let row = crate::ext_calls::row_name("history", shared.history.loads(), 1);
+        sc.menu_items(&MenuContext {
+            tool: "Proxy".into(),
+            invocation: "PROXY_HISTORY".into(),
+            messages: vec![message(row)],
+            ..Default::default()
+        });
+        let row = crate::ext_calls::row_name("ws", shared.ws.history.loads(), 7);
+        sc.menu_items(&MenuContext {
+            tool: "Proxy".into(),
+            invocation: "WEBSOCKET_HISTORY:client".into(),
+            messages: vec![message(row)],
+            ..Default::default()
+        });
+        sc.menu_items(&MenuContext {
+            tool: "Target".into(),
+            invocation: "SCANNER_RESULTS".into(),
+            issues: vec![serde_json::json!({
+                "id": 1, "name": "Mine", "severity": "low", "confidence": "Firm",
+                "type": 1, "baseUrl": "https://a.test/x",
+            })],
+            ..Default::default()
+        });
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("annotate issue="))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("annotate ").map(|i| l[i + 9..].to_string()))
+            .filter(|l| !l.starts_with("theme="))
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(
+            got,
+            [
+                "contains=true",
+                "again=seen \"/one\",CYAN",
+                "done",
+                "menu=shown,RED",
+                "issue=Mine,LOW,https://a.test/x,true",
+            ]
+        );
+        let row = shared.history.get(1).expect("the row");
+        assert_eq!(row.note.as_deref(), Some("from the menu"));
+        assert_eq!(row.highlight, Some(4));
+        let frame = shared.ws.annotations.lock()[&7].clone();
+        assert_eq!((frame.notes.as_str(), frame.highlight), ("frame", Some(0)));
+    }
+
     /// proxy().history() items as Burp 2026.7.3 builds them (burp.Ziv6,
     /// qa/burp-captures-2026-12-09/proxy-history/): request() and
     /// finalRequest() are the edited request; response() and
@@ -5685,6 +6117,7 @@ mod tests {
             request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
             response: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec()),
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         let captions: Vec<String> = sc
             .open_in_editors(&http, "Repeater")
@@ -5696,6 +6129,7 @@ mod tests {
             request: b"GET /chat HTTP/1.1\r\nHost: qa.test\r\nUpgrade: websocket\r\n\r\n".to_vec(),
             response: Some(b"hello".to_vec()),
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         assert_eq!(sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client").len(), 1);
         eventually(|| sc.ui().filter(|u| u.made_editors == 3));
@@ -5704,6 +6138,7 @@ mod tests {
             invocation: "MESSAGE_EDITOR_REQUEST".into(),
             messages: vec![http.clone()],
             editor: None,
+            ..Default::default()
         };
         let items = sc.menu_items(&ctx);
         let drop = items
@@ -5754,12 +6189,14 @@ mod tests {
             request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
             response: None,
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         assert!(!sc.open_in_editors(&http, "Repeater").is_empty());
         let ws = MenuMessage {
             request: b"GET /chat HTTP/1.1\r\nHost: qa.test\r\nUpgrade: websocket\r\n\r\n".to_vec(),
             response: Some(b"hello".to_vec()),
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         assert_eq!(sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client").len(), 1);
         let u = eventually(|| sc.ui().filter(|u| u.made_editors == 2));
@@ -5778,6 +6215,7 @@ mod tests {
             invocation: "MESSAGE_EDITOR_REQUEST".into(),
             messages: vec![http.clone()],
             editor: None,
+            ..Default::default()
         };
         let click = |label: &str| {
             let items = sc.menu_items(&ctx);
@@ -5851,12 +6289,14 @@ mod tests {
             request: req.clone(),
             response: None,
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         let ctx = MenuContext {
             tool: "Repeater".into(),
             invocation: "MESSAGE_EDITOR_REQUEST".into(),
             messages: vec![msg.clone()],
             editor: Some(("REQUEST".into(), 4, 6, 4)),
+            ..Default::default()
         };
         let items = sc.menu_items(&ctx);
         assert_eq!(
@@ -5885,6 +6325,7 @@ mod tests {
             request: b"GET /chat HTTP/1.1\r\nHost: qa.test\r\nUpgrade: websocket\r\n\r\n".to_vec(),
             response: Some(b"hello ws".to_vec()),
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         assert_eq!(sc.ui().unwrap().ws_editors, 1);
         assert_eq!(
@@ -7660,6 +8101,20 @@ mod tests {
         assert_eq!(scan("/a?x=1"), Vec::<String>::new(), "known at this path");
         assert_eq!(scan("/b"), ["per request"]);
 
+        // A deleted issue is reported again, unless its like is still listed.
+        let issue = |name: &str| webprobe_support::issues::ScanIssue {
+            name: name.into(),
+            base_url: Some("http://h/a".into()),
+            ..Default::default()
+        };
+        shared.issues.lock().push(issue("per host"));
+        issues_removed(&shared, &[issue("per host"), issue("per request")]);
+        assert_eq!(scan("/a"), ["per request"]);
+        shared.issues.lock().clear();
+        issues_removed(&shared, &[issue("per host")]);
+        assert_eq!(scan("/a"), ["per host"]);
+        assert_eq!(scan("/a"), Vec::<String>::new());
+
         // The desktop app's switch, then the tool's.
         assert!(sc.extension_data().is_none());
         with_host(&shared, |h| h.restore_data(Default::default()));
@@ -7972,6 +8427,60 @@ mod tests {
         );
     }
 
+    /// #1995: a request an extension sends from a thread of its own while it
+    /// starts goes through its HTTP handler, as in Burp. One that
+    /// `initialize` itself sends does not wait for that.
+    #[test]
+    fn an_early_request_of_an_extension_goes_through_its_own_handler() {
+        let Some(dir) = stage_extension("EarlySendExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let link = crate::ext_calls::host_link(&shared);
+        let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link)).expect("loads");
+        // As when the thread that starts extensions gets no time to go on.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let sc = listed(&shared, sc);
+        let said = |text: &str| sc.errors().iter().any(|l| l.contains(text));
+        eventually_for(60, || said("early end").then_some(()));
+        assert!(said("handled /from-thread"), "{:#?}", sc.errors());
+        assert!(said("initialize waited false"), "{:#?}", sc.errors());
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1991: an extension is listed once its `initialize` has returned. An audit
+    /// it starts before that waits for it, and runs its checks.
+    #[test]
+    fn an_audit_from_initialize_runs_the_extensions_own_checks() {
+        let Some(dir) = stage_extension("InitAuditExtension") else {
+            skip_without_java();
+            return;
+        };
+        crate::scan::register_scan_hooks();
+        crate::scan::register_task_ops();
+        crate::scan::register_type_checks();
+        let shared = crate::net::Shared::new();
+        let link = crate::ext_calls::host_link(&shared);
+        let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link)).expect("loads");
+        let state = || shared.tasks.lock().first().map(|t| t.state);
+        assert!(state().is_some(), "{:#?}", sc.errors());
+        // As when the thread that starts extensions gets no time to go on.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert!(state().is_some_and(|s| s.is_open()), "it did not wait");
+        let sc = listed(&shared, sc);
+        eventually_for(60, || {
+            let checked = sc.errors().iter().any(|l| l.contains("own check ran"));
+            checked.then_some(())
+        });
+        eventually_for(60, || {
+            (state() == Some(crate::tasks::TaskState::Finished)).then_some(())
+        });
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// R-20: Scanner.startCrawl crawls the seed in the background, reports
     /// progress, adds what it finds to the site map, and can be deleted.
     #[test]
@@ -8240,6 +8749,70 @@ mod tests {
                 text.contains("\r\nX-Listener-Interface: 127.0.0.1:18080\r\n"),
                 "{text}"
             );
+        }
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1863: the received stage runs alone, before interception, and its
+    /// intercept action and service come back; the to-be-sent stage follows
+    /// and sees that service.
+    #[test]
+    fn the_received_stage_decides_on_interception_and_the_service() {
+        let Some(dir) = stage_extension("ReceivedStageExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("received stage loads"),
+        );
+        let exts: Vec<Arc<dyn ProxyHooks>> = vec![sc.clone()];
+        let svc = HttpService::new("qa.test", 80, false);
+        let other = HttpService::new("other.test", 8443, true);
+        for (path, intercept, service) in [
+            ("/hold", Some(true), None),
+            ("/pass", Some(false), None),
+            ("/move", None, Some(other)),
+            ("/other", None, None),
+        ] {
+            let mut ann = Annotations {
+                split_stages: true,
+                received: true,
+                ..Default::default()
+            };
+            let mut req = format!("GET {path} HTTP/1.1\r\nHost: qa.test\r\n\r\n").into_bytes();
+            assert!(webprobe_support::ext::run_received_hooks(
+                &exts, &svc, &mut req, &mut ann
+            ));
+            assert_eq!(ann.intercept, intercept, "{path}");
+            assert_eq!(ann.service, service, "{path}");
+            let message = ann.message_id;
+            assert_ne!(message, 0, "{path}");
+            let text = String::from_utf8_lossy(&req).into_owned();
+            assert!(
+                text.contains("X-Stage: received\r\n") && !text.contains("X-Sent-To"),
+                "{text}"
+            );
+            assert!(run_request_hooks_annotated(
+                &exts, &svc, "GET", path, &mut req, &mut ann
+            ));
+            let text = String::from_utf8_lossy(&req).into_owned();
+            let host = service.as_ref().unwrap_or(&svc).host.clone();
+            assert!(text.contains(&format!("X-Sent-To: {host}\r\n")), "{text}");
+            assert_eq!(text.matches("X-Stage").count(), 1, "{text}");
+            assert_eq!(ann.service, service, "{path}");
+            ann.intercept = None;
+            let mut resp = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec();
+            assert!(run_response_hooks_annotated(
+                &exts, &svc, "GET", path, &req, &mut resp, &mut ann
+            ));
+            assert_eq!(ann.intercept, Some(true), "{path}");
+            assert_eq!(ann.message_id, message, "one id for every stage");
         }
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
@@ -8535,7 +9108,7 @@ mod send_panic_reply_tests {
         let (tx, rx) = BridgeLink::to_channel();
         let msg =
             serde_json::json!({"sid": 7, "host": "h", "port": 80, "secure": false, "raw": ""});
-        serve_send(&pool, &msg, Some(link), tx, None);
+        serve_send(&pool, (&msg, false), Some(link), tx, None);
         let reply = rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the bridge gets a reply");

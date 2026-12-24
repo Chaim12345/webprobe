@@ -219,8 +219,13 @@ pub fn excluded(shared: &Shared, url: &str) -> bool {
 /// before the request, so a rule added meanwhile counts.
 pub struct CrawlScope {
     shared: Arc<Shared>,
+    /// The scan's own settings: a browser's requests are looked at on threads
+    /// that belong to no scan.
+    config: Arc<webprobe_support::sync::Mutex<crate::scan_config::ScanConfig>>,
     /// The crawl began inside the Target scope and stays there (#1885).
     inside: bool,
+    /// The origins of the call that started it, which it keeps to (#1885).
+    within: Option<net::ScopeRules>,
     /// The crawl has a session, which a log out link would end.
     signed_in: bool,
     left_out: webprobe_support::sync::Mutex<BTreeSet<String>>,
@@ -232,9 +237,19 @@ impl CrawlScope {
             let scope = shared.scope.lock();
             scope.narrows() && scope.in_scope(start_url)
         };
+        let config = crate::scan_config::run_config(shared);
+        let within = (config.lock().crawl.within.iter())
+            .map(|origin| net::AdvancedScopeRule::from_url(origin, true))
+            .collect::<Vec<_>>();
         Self {
             shared: shared.clone(),
             inside,
+            config,
+            // An origin that is no URL admits nothing.
+            within: (!within.is_empty()).then(|| {
+                let rules = within.into_iter().flatten().collect();
+                net::ScopeRules::with_advanced(Vec::new(), rules, true)
+            }),
             signed_in: !start_cookies(shared, start_url).is_empty(),
             left_out: Default::default(),
         }
@@ -243,13 +258,17 @@ impl CrawlScope {
     /// `url` must not be requested at all: a rule excludes it, or it would
     /// end the session.
     pub fn refuses(&self, url: &str) -> bool {
-        excluded(&self.shared, url) || self.signed_in && crate::crawl_login::ends_session(url)
+        let by_scan = self.config.lock().crawl.excluded(url);
+        by_scan
+            || self.shared.scope.lock().excludes(url)
+            || self.signed_in && crate::crawl_login::ends_session(url)
     }
 
     /// `url` is a page for this crawl.
     pub fn follows(&self, url: &str) -> bool {
-        let follows =
-            !self.refuses(url) && (!self.inside || self.shared.scope.lock().in_scope(url));
+        let follows = !self.refuses(url)
+            && (!self.inside || self.shared.scope.lock().in_scope(url))
+            && self.within.as_ref().is_none_or(|own| own.in_scope(url));
         if !follows {
             self.left_out.lock().insert(url.to_string());
         }
@@ -258,7 +277,10 @@ impl CrawlScope {
 
     /// Whether a browser's requests have to be held and looked at.
     fn holds(&self) -> bool {
-        self.inside || self.signed_in || self.shared.scope.lock().has_excludes()
+        self.inside
+            || self.signed_in
+            || self.within.is_some()
+            || self.shared.scope.lock().has_excludes()
     }
 
     /// Say in the task's log how many links were left out.
@@ -759,6 +781,26 @@ pub fn crawl_expanding_in(
 
 #[cfg(test)]
 mod tests {
+    /// #1885: a crawl that an agent's call started keeps to the call's
+    /// origins, paths included, and not only its first URL does.
+    #[test]
+    fn a_crawl_keeps_to_the_origins_of_its_call() {
+        let shared = crate::net::Shared::in_memory();
+        let follows = |within: &[&str], url: &str| {
+            crate::scan_config::shared_config(&shared)
+                .lock()
+                .crawl
+                .within = within.iter().map(|o| o.to_string()).collect();
+            super::CrawlScope::of(&shared, "http://h.test/app/").follows(url)
+        };
+        let app = ["http://h.test/app/"];
+        assert!(follows(&app, "http://h.test/app/x"));
+        assert!(!follows(&app, "http://h.test/other/"));
+        assert!(!follows(&app, "https://h.test/app/x"));
+        assert!(follows(&[], "http://h.test/other/"));
+        assert!(!follows(&["nonsense"], "http://h.test/app/x"));
+    }
+
     /// The navigated page may end at connection close when it says so
     /// (DVWA under PHP's built-in server); a stored submission may not.
     #[test]
@@ -810,6 +852,48 @@ mod tests {
             t0.elapsed()
         );
         server.join().unwrap();
+    }
+
+    /// #1988: a stop ends the wait for a page that does not answer (30 s), and
+    /// nothing more is sent to it.
+    #[test]
+    fn a_stopped_scan_waits_for_no_browser_answer() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let browser = std::thread::spawn(move || {
+            let mut ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+            let mut got = Vec::new();
+            while let Ok(message) = ws.read() {
+                if let tungstenite::Message::Text(text) = message {
+                    got.push(text.to_string());
+                }
+            }
+            got
+        });
+        let shared = Shared::new();
+        let mut cdp = super::Cdp::connect(&format!("ws://127.0.0.1:{port}/devtools")).unwrap();
+        cdp.ends_with = Some(shared.clone());
+        let run = shared.scan.run();
+        let t0 = std::time::Instant::now();
+        let answer = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                run.stop.store(true, Ordering::SeqCst);
+            });
+            cdp.call("Page.navigate", serde_json::json!({"url": "about:blank"}))
+        });
+        assert_eq!(answer, Err(super::CdpError::Stopped));
+        cdp.settle(20_000, true);
+        let next = cdp.call("Runtime.evaluate", serde_json::json!({"expression": "1"}));
+        assert_eq!(next, Err(super::CdpError::Stopped));
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            t0.elapsed()
+        );
+        drop(cdp);
+        let got = browser.join().unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
     }
 
     #[test]
@@ -1333,7 +1417,9 @@ mod tests {
         // arrives late makes the next gap shorter. Their sum does not have
         // that error.
         let millis = std::time::Duration::from_millis;
-        assert!(delayed.iter().all(|g| *g >= millis(75)), "{delayed:?}");
+        let mut sorted = delayed.clone();
+        sorted.sort();
+        assert!(sorted[sorted.len() / 2] >= millis(120), "{delayed:?}");
         let sum: std::time::Duration = delayed.iter().sum();
         assert!(
             sum + millis(75) >= millis(150) * u32::try_from(delayed.len()).unwrap(),
@@ -1692,6 +1778,8 @@ struct Cdp {
     dom_route: Option<DomRoute>,
     /// What the crawl may load ([`Gate`]).
     gate: Option<Gate>,
+    /// Whose stopped scan ends every wait here (#1988): the browser crawl's.
+    ends_with: Option<Arc<Shared>>,
     /// The page's load event fired since the last [`Cdp::settle`] began.
     loaded: bool,
     /// When the last network event arrived.
@@ -2048,6 +2136,9 @@ pub fn dom_complete_navigation_response(response: &[u8]) -> bool {
         )
 }
 
+/// The most hits one page load keeps.
+const MAX_DOM_HITS: usize = 300;
+
 /// Monotonic bounded evidence union: later successful empty/reset snapshots
 /// cannot erase independently confirmed evidence. Stable fields form the key.
 pub fn dom_merge_confirmed_hits(
@@ -2058,8 +2149,8 @@ pub fn dom_merge_confirmed_hits(
     query: &str,
     stored: &str,
 ) {
-    for hit in snapshot.into_iter().take(50) {
-        if hits.len() >= 50 {
+    for hit in snapshot.into_iter().take(MAX_DOM_HITS) {
+        if hits.len() >= MAX_DOM_HITS {
             break;
         }
         if !dom_confirmed_hit(&hit, origin, hash, query, stored) {
@@ -2158,6 +2249,7 @@ impl Cdp {
             seen: Vec::new(),
             dom_route: None,
             gate: None,
+            ends_with: None,
             loaded: false,
             last_net: std::time::Instant::now(),
             settled: std::collections::HashSet::new(),
@@ -2192,6 +2284,13 @@ impl Cdp {
             .ok_or_else(|| CdpError::Protocol("no sessionId from Target.attachToTarget".into()))?;
         self.session = Some(session.to_string());
         Ok(())
+    }
+
+    /// The scan this browser works for was stopped.
+    fn stopped(&self) -> bool {
+        self.ends_with
+            .as_ref()
+            .is_some_and(|shared| shared.scan.run().stop.load(Ordering::SeqCst))
     }
 
     /// Send a command whose answer nobody waits for.
@@ -2308,6 +2407,9 @@ impl Cdp {
             .map(|r| r.id.clone())
             .collect();
         for id in ids {
+            if self.stopped() {
+                return;
+            }
             let body = self
                 .call(
                     "Network.getResponseBody",
@@ -2345,6 +2447,9 @@ impl Cdp {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, CdpError> {
+        if self.stopped() {
+            return Err(CdpError::Stopped);
+        }
         let id = self.next;
         self.next += 1;
         if method == "Page.navigate" || method == "Runtime.evaluate" {
@@ -2367,6 +2472,9 @@ impl Cdp {
                 }
                 self.handle_event(&v);
             }
+            if self.stopped() {
+                return Err(CdpError::Stopped);
+            }
         }
         // A script that never ends holds the page: stop it, so the next
         // command does not wait as long.
@@ -2383,7 +2491,7 @@ impl Cdp {
         let start = std::time::Instant::now();
         let deadline = start + std::time::Duration::from_millis(max_ms);
         let first = self.mark;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < deadline && !self.stopped() {
             if let Some(v) = self.read_one() {
                 self.handle_event(&v);
                 continue;
@@ -2523,7 +2631,6 @@ const EVENTS_JS: &str = r#"(() => {
   return JSON.stringify(urls);
 })()"#;
 
-/// Evaluate a script that returns a JSON string and decode it.
 /// Tell the live view (#1665) where the browser is after `action`, and
 /// take a picture of the page when someone is watching. The picture is the
 /// only cost that matters (a render and a round trip), so an unwatched
@@ -2557,7 +2664,22 @@ fn live_update(
     }
 }
 
+/// Evaluate a script that returns a JSON string and decode it.
+///
+/// Some pages give built-in types a `toJSON` of their own (Prototype.js 1.6),
+/// with which `JSON.stringify` writes a list as a string. It is off while the
+/// script runs.
 fn eval_json<T: serde::de::DeserializeOwned>(cdp: &mut Cdp, js: &str) -> Option<T> {
+    let js = format!(
+        r#"(() => {{
+  const kept = [Object, Array, String, Number].map(c => {{
+    const own = Object.getOwnPropertyDescriptor(c.prototype, 'toJSON');
+    return own && own.configurable && delete c.prototype.toJSON ? [c.prototype, own] : null;
+  }});
+  try {{ return {js}; }}
+  finally {{ kept.forEach(k => k && Object.defineProperty(k[0], 'toJSON', k[1])); }}
+}})()"#
+    );
     let v = cdp
         .call(
             "Runtime.evaluate",
@@ -2710,7 +2832,8 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
     .map_err(|m| m.to_string())?
     .display()
     .to_string();
-    let confine = crate::crawl_confine::Confine::new(shared, start_url, !obscura)
+    let any_certificate = !obscura || obscura_ignores_cert_errors(&bin);
+    let confine = crate::crawl_confine::Confine::new(shared, start_url, !obscura, any_certificate)
         .map_err(|e| e.to_string())?;
     let proxy = format!("http://127.0.0.1:{}", confine.port());
     let started = std::time::Instant::now();
@@ -2744,7 +2867,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         // The WebProbe build of Obscura (third_party/obscura) accepts the
         // self-signed and internal-CA certificates test targets present, as
         // Chromium does with --ignore-certificate-errors; upstream refuses them.
-        if obscura_ignores_cert_errors(&bin) {
+        if any_certificate {
             cmd.arg("--ignore-certificate-errors");
         }
     } else {
@@ -2783,9 +2906,13 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         ]);
     }
     let browser = DrivenBrowser::start(cmd, profile).map_err(|e| format!("browser start: {e}"))?;
+    let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
     let run = || {
         let mut ws_url = None;
         for _ in 0..75 {
+            if stopped() {
+                return Err(CdpError::Stopped.into());
+            }
             if obscura {
                 ws_url = http_get_local(dport, "/json/version")
                     .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -2803,6 +2930,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
         let mut cdp = Cdp::connect(&ws_url.ok_or("browser DevTools endpoint did not come up")?)?;
+        cdp.ends_with = Some(shared.clone());
         if obscura {
             cdp.attach_new_page()?;
         }
@@ -3044,6 +3172,9 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default();
             for f in specs {
+                if stopped() {
+                    break;
+                }
                 let key = format!(
                     "{} {} {}",
                     f.method,
@@ -3198,6 +3329,11 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         // scope open.
         drop(browser);
         confine.stop();
+        // Stopped before the first page: a crawl that found nothing, not a
+        // browser that failed, for which another would be started.
+        if result.is_err() && stopped() {
+            return Ok(Vec::new());
+        }
         if let Some(why) = confine.unreached() {
             return Err(format!("the target was not reached: {why}"));
         }
@@ -3702,6 +3838,17 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
     if (h && q) { return "location.hash+location.search"; }
     return h ? "location.hash" : "location.search";
   }
+  // At most 300 characters of a sink value, with every token its source is
+  // known by: a value written into a template can sit deep in it.
+  function excerpt(s, src) {
+    var tokens = src === "window.name" ? [NTOKEN] : src === "document.referrer" ? [RTOKEN] : src === "location.search" ? [QTOKEN] : src === "location.hash+location.search" ? [TOKEN, QTOKEN] : [TOKEN];
+    var at = tokens.map(function (t) { return s.indexOf(t); });
+    if (Math.max.apply(null, at) <= 250) { return s.slice(0, 300); }
+    var room = Math.floor(230 / at.length);
+    var parts = at.sort(function (a, b) { return a - b; }).map(function (i) { return s.slice(Math.max(0, i - 40), i - 40 + room); });
+    return [s.slice(0, 60)].concat(parts).join(" ... ");
+  }
+  var seen = Object.create(null);
   // The native sink a running jQuery parse static delegates to (jQuery 3's
   // parseJSON is JSON.parse itself): that one sink must not add a second,
   // Firm hit for the same jQuery-dependent call. Every other sink reached
@@ -3713,17 +3860,21 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
     try {
       var s = String(value);
       var src = provenance(s);
-      if (src !== null && window.__wpDomHits.length < 50) {
+      if (src !== null && window.__wpDomHits.length < %MAX_HITS%) {
+        // Ten different values of one sink from one source are enough: a
+        // page that writes its address into every link must not use up the
+        // room of the sinks after it.
+        var known = seen[sink + " " + src] || (seen[sink + " " + src] = []);
+        if (known.length >= 10 || known.indexOf(s) >= 0) { return; }
+        known.push(s);
         // Evidence caps: values and the page URL are bounded so a hostile
         // page cannot grow a run's stored hits without limit.
         var sv = src === "window.name" ? NTOKEN : src === "document.referrer" ? String(document.referrer) : src === "location.hash" ? String(location.hash) : src === "location.search" ? String(location.search) : src === "stored" ? s : String(location.search) + " " + String(location.hash);
         // A stored value can sit deep in a long sink value (a list built up
-        // with +=): keep the text around its newest occurrence. So can a
-        // query value written into a template.
+        // with +=): keep the text around its newest occurrence.
         var at = src === "stored" ? s.lastIndexOf(STOKEN) : 0;
         var from = at > 100 ? at - 100 : 0;
-        if (src === "location.search" && s.indexOf(QTOKEN) > 250) { from = s.indexOf(QTOKEN) - 100; }
-        window.__wpDomHits.push({ source: src, sink: sink, sourceValue: src === "stored" ? sv.slice(from, from + 300) : sv.slice(0, 300), sinkValue: s.slice(from, from + 300), pageUrl: String(location.href).slice(0, 500) });
+        window.__wpDomHits.push({ source: src, sink: sink, sourceValue: src === "stored" ? sv.slice(from, from + 300) : sv.slice(0, 300), sinkValue: src === "stored" ? s.slice(from, from + 300) : excerpt(s, src), pageUrl: String(location.href).slice(0, 500) });
       }
     } catch (e) {}
   }
@@ -4217,6 +4368,7 @@ pub fn dom_instrument_js(url: &str, canary: &str, stored: &str) -> String {
     let fragment_token = bracket_token(canary).unwrap_or(canary).to_string();
     let query_token = query_token(url).unwrap_or(&fragment_token).to_string();
     DOM_INSTRUMENT_JS
+        .replace("%MAX_HITS%", &MAX_DOM_HITS.to_string())
         .replace("%CANARY%", canary)
         .replace("%CANARY2%", &query_token)
         .replace("%CANARY3%", stored)
@@ -4431,22 +4583,25 @@ fn dom_probe_with_binary(
         .port();
     let profile = driven_browser::profile(driven_browser::Kind::DomProbe, dport);
     // Egress blockade: every Chromium network stack connection must
-    // cross a loopback port nothing listens on. Fetch interception
+    // cross a loopback port that closes each at once. Fetch interception
     // answers real page requests through the scanner transport, so the
     // proxy is only ever reached by traffic that bypasses interception
     // (speculative preconnect/prefetch, background services): it has no
     // route out. DNS is likewise confined to the target host.
-    let dead_proxy = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| DomProbeError::Port(e.to_string()))?
-        .local_addr()
-        .map_err(|e| DomProbeError::Port(e.to_string()))?
-        .port();
+    // Kept until the browser has ended, so that nobody else gets the port.
+    let dead_proxy = webprobe_support::io_traits::DeadPort::reserve()
+        .map_err(|e| DomProbeError::Port(e.to_string()))?;
     let mut cmd = std::process::Command::new(&bin);
     webprobe_support::child_env::restore(&mut cmd);
     cmd.args(webprobe_support::browser_sandbox::args_for(
         std::path::Path::new(&bin),
     ));
-    cmd.args(dom_probe_args(dead_proxy, &target_host, dport, &profile));
+    cmd.args(dom_probe_args(
+        dead_proxy.port(),
+        &target_host,
+        dport,
+        &profile,
+    ));
     let browser = DrivenBrowser::start(cmd, profile)
         .map_err(|e| DomProbeError::BrowserStart(e.to_string()))?;
     let result = (|| {
@@ -4831,7 +4986,7 @@ mod dom_route_tests {
             );
         }
         assert_eq!(hits.len(), 2, "stable-field dedup");
-        for n in 0..60 {
+        for n in 0..MAX_DOM_HITS + 10 {
             dom_merge_confirmed_hits(
                 &mut hits,
                 [make(&format!("sink{n}"))],
@@ -4841,7 +4996,7 @@ mod dom_route_tests {
                 "stored",
             );
         }
-        assert_eq!(hits.len(), 50, "bounded union");
+        assert_eq!(hits.len(), MAX_DOM_HITS, "bounded union");
     }
 
     #[test]

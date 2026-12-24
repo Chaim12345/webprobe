@@ -346,7 +346,7 @@ final class Ui {
                     });
                 })
                 .on("applyThemeToComponent", a -> null)
-                .on("currentTheme", a -> Theme.LIGHT)
+                .on("currentTheme", a -> "DARK".equals(Wire.call("ui.theme", null)) ? Theme.DARK : Theme.LIGHT)
                 .on("currentEditorFont", a -> new Font(Font.MONOSPACED, Font.PLAIN, 13))
                 .on("currentDisplayFont", a -> new Font(Font.SANS_SERIF, Font.PLAIN, 13))
                 .on("swingUtils", a -> swingUtils())
@@ -532,9 +532,11 @@ final class Ui {
      *  message payload. */
     static final String WS_HISTORY = "WEBSOCKET_HISTORY";
 
-    static burp.api.montoya.ui.contextmenu.WebSocketMessage wsMessage(HttpRequest upgrade, ByteArray payload, burp.api.montoya.websocket.Direction direction) {
+    static burp.api.montoya.ui.contextmenu.WebSocketMessage wsMessage(Map<String, Object> m, burp.api.montoya.websocket.Direction direction) {
+        HttpRequest upgrade = pair(m).request();
+        ByteArray payload = Messages.bytes(Wire.unb64(Wire.str(m, "response", "")));
         // One annotations object per message, so notes set on it can be read back.
-        var notes = Messages.annotations("", HighlightColor.NONE);
+        var notes = Messages.annotations(m);
         return Api.obj()
                 .on("annotations", a -> notes)
                 .on("direction", a -> direction)
@@ -547,7 +549,7 @@ final class Ui {
      *  a WebSockets history row and is shown as a tab, like the HTTP ones. */
     static String wsEditors(int id, Map<String, Object> m) {
         var direction = Wire.str(m, "tool", "").endsWith(":client") ? burp.api.montoya.websocket.Direction.CLIENT_TO_SERVER : burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
-        var message = wsMessage(pair(m).request(), Messages.bytes(Wire.unb64(Wire.str(m, "response", ""))), direction);
+        var message = wsMessage(m, direction);
         EditorCreationContext ctx = Api.obj()
                 .on("toolSource", a -> Messages.tool("Proxy"))
                 .on("editorMode", a -> EditorMode.DEFAULT)
@@ -617,12 +619,7 @@ final class Ui {
         boolean toServer = Wire.str(m, "invocation", "").endsWith(":client");
         var direction = toServer ? burp.api.montoya.websocket.Direction.CLIENT_TO_SERVER : burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
         if (m.get("messages") instanceof List<?> l) {
-            for (Object o : l) {
-                Map<String, Object> mm = (Map<String, Object>) o;
-                HttpRequest upgrade = pair(mm).request();
-                ByteArray payload = Messages.bytes(Wire.unb64(Wire.str(mm, "response", "")));
-                selected.add(wsMessage(upgrade, payload, direction));
-            }
+            for (Object o : l) selected.add(wsMessage((Map<String, Object>) o, direction));
         }
         ToolSource tool = Messages.tool(Wire.str(m, "tool", "Proxy"));
         return Api.obj()
@@ -673,11 +670,14 @@ final class Ui {
         HttpRequest req = (HttpRequest) Messages.request(Wire.unb64(Wire.str(m, "request", "")), svc, null, HttpRequest.class);
         Object r = m.get("response");
         HttpResponse resp = r instanceof String s && !s.isEmpty() ? (HttpResponse) Messages.response(Wire.unb64(s), null, HttpResponse.class) : null;
-        return Messages.requestResponse(req, resp, Messages.annotations("", HighlightColor.NONE));
+        return Messages.requestResponse(req, resp, Messages.annotations(m));
     }
 
+    @SuppressWarnings("unchecked")
     static ContextMenuEvent event(Map<String, Object> m) {
-        return eventObject(m).on("selectedIssues", a -> List.of()).as(ContextMenuEvent.class);
+        List<burp.api.montoya.scanner.audit.issues.AuditIssue> issues = new ArrayList<>();
+        if (m.get("issues") instanceof List<?> l) for (Object o : l) issues.add(Engine.readIssue((Map<String, Object>) o));
+        return eventObject(m).on("selectedIssues", a -> issues).as(ContextMenuEvent.class);
     }
 
     /** What ContextMenuEvent and HotKeyEvent share: the messages, the

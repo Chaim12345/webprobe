@@ -16,65 +16,91 @@ pub fn client_gone<S: ProxyIo>(stream: &S) -> bool {
     gone
 }
 
-/// Hold a request that the interception rules select until the user
-/// forwards or drops it. `alive` is the client connection's liveness: when
-/// it turns false the held item leaves the queue and the request is dropped
-/// (nothing is sent upstream for a client that is no longer there).
-/// `default_port` is what a Host without a port means; it does not say
-/// whether the client speaks HTTPS, since a tunnel may lead to any port.
-pub fn intercept_request(
-    shared: &Shared,
-    req: Vec<u8>,
-    default_port: u16,
-    https: bool,
-    alive: &dyn Fn() -> bool,
-) -> (Option<Vec<u8>>, ReqState) {
-    // Burp's proxy.miscellaneous edits of incoming requests come first, so
-    // interception, history and the server all see the edited request.
+/// A client's request with Burp's proxy.miscellaneous edits of incoming
+/// requests, which come first: the extensions, interception, history and the
+/// server all see the edited request.
+pub fn incoming_request(shared: &Shared, req: Vec<u8>) -> Vec<u8> {
     let edits = incoming_request_edits(shared);
     let req = edits.apply(req);
-    let req = match edits
-        .unpack_requests
-        .then(|| unpacked_request(&req))
-        .flatten()
-    {
-        Some(unpacked) => unpacked,
-        None => req,
+    let unpacked = edits.unpack_requests.then(|| unpacked_request(&req));
+    unpacked.flatten().unwrap_or(req)
+}
+
+/// Whether the interception rules select this request for `service`.
+/// `body_follows`: it has a body that is not in `req`.
+fn rules_select(
+    shared: &Shared,
+    req: &[u8],
+    service: &webprobe_support::ext::HttpService,
+    body_follows: bool,
+) -> bool {
+    if !incoming_request_edits(shared).intercept_requests {
+        return false;
+    }
+    let parts = util::parse_http(req);
+    let head = parts.head_len.min(req.len());
+    let url = history_host(&HistEntry {
+        host: service.host.clone(),
+        port: service.port,
+        https: service.secure,
+        ..Default::default()
+    }) + &path_of(&parts);
+    let facts = webprobe_support::intercept_rules::Facts {
+        in_scope: in_scope(shared, &url),
+        domain: service.host.clone(),
+        method: parts.method.clone(),
+        extension: webprobe_support::intercept_rules::extension_of(&parts.path),
+        headers: String::from_utf8_lossy(&req[..head]).into_owned(),
+        body: String::from_utf8_lossy(&req[head..]).into_owned(),
+        has_parameters: parts.path.contains('?') || body_follows || req.len() > head,
+        url,
+        ..Default::default()
     };
-    if !shared.intercept.on.load(Ordering::SeqCst) || !edits.intercept_requests {
+    shared.intercept.rules.lock().should_intercept(&facts)
+}
+
+/// Whether the interception rules may select a request of which only the
+/// head is there (#1826): a rule that looks at the body cannot tell.
+pub(super) fn holds_large_request(
+    shared: &Shared,
+    head: &[u8],
+    service: &webprobe_support::ext::HttpService,
+) -> bool {
+    use webprobe_support::intercept_rules::Kind;
+    if !shared.intercept.on.load(Ordering::SeqCst)
+        || !incoming_request_edits(shared).intercept_requests
+    {
+        return false;
+    }
+    let reads_body = shared.intercept.rules.lock().looks_at(Kind::Body);
+    reads_body || rules_select(shared, head, service, true)
+}
+
+/// Hold a request for `service` until the user forwards or drops it, when an
+/// extension `decided` so or, without its word, the interception rules select
+/// it. With interception off nothing is held. `alive` is the client
+/// connection's liveness: when it turns false the held item leaves the queue
+/// and the request is dropped (nothing is sent upstream for a client that is
+/// no longer there).
+pub fn hold_request(
+    shared: &Shared,
+    req: Vec<u8>,
+    service: &webprobe_support::ext::HttpService,
+    decided: Option<bool>,
+    alive: &dyn Fn() -> bool,
+) -> (Option<Vec<u8>>, ReqState) {
+    if !shared.intercept.on.load(Ordering::SeqCst)
+        || !decided.unwrap_or_else(|| rules_select(shared, &req, service, false))
+    {
         return (Some(req), ReqState::default());
     }
-    let parts = util::parse_http(&req);
-    let (host, port) = host_of(&parts, default_port);
-    {
-        let head = parts.head_len.min(req.len());
-        let url = history_host(&HistEntry {
-            host: host.clone(),
-            port,
-            https,
-            ..Default::default()
-        }) + &path_of(&parts);
-        let facts = webprobe_support::intercept_rules::Facts {
-            in_scope: in_scope(shared, &url),
-            domain: host.clone(),
-            method: parts.method.clone(),
-            extension: webprobe_support::intercept_rules::extension_of(&parts.path),
-            headers: String::from_utf8_lossy(&req[..head]).into_owned(),
-            body: String::from_utf8_lossy(&req[head..]).into_owned(),
-            has_parameters: parts.path.contains('?') || req.len() > head,
-            url,
-            ..Default::default()
-        };
-        if !shared.intercept.rules.lock().should_intercept(&facts) {
-            return (Some(req), ReqState::default());
-        }
-    }
+    let (host, port, https) = (&service.host, service.port, service.secure);
     let (tx, rx) = mpsc::channel::<Option<String>>();
     let id = shared.next_queue_item_id();
     let shown = String::from_utf8_lossy(&req).into_owned();
     shared.intercept.queue.lock().push(InterceptItem::new(
         id,
-        &host,
+        host,
         port,
         shown.clone(),
         tx,
@@ -111,9 +137,10 @@ pub fn intercept_request(
     }
 }
 
-/// Hold a response that the response interception rules select, as Burp
-/// does: the user forwards (possibly edited) or drops it. `alive` is the
-/// client connection's liveness, as for [`intercept_request`].
+/// Hold a response that an extension `decided` to hold or, without its word,
+/// the response interception rules select: the user forwards (possibly edited)
+/// or drops it. `alive` is the client connection's liveness, as for
+/// [`hold_request`].
 #[expect(
     clippy::too_many_arguments,
     reason = "one call site; the arguments are the exchange's identity"
@@ -127,13 +154,17 @@ pub fn intercept_response(
     method: &str,
     url: &str,
     st: ReqState,
+    decided: Option<bool>,
     alive: &dyn Fn() -> bool,
 ) -> Option<Vec<u8>> {
     if !shared.intercept.on.load(Ordering::SeqCst) {
         return Some(resp);
     }
-    let rules = shared.intercept.response_rules.lock().clone();
-    if !rules.hold(shared, &resp, host, method, url, st) {
+    let selected = || {
+        let rules = shared.intercept.response_rules.lock().clone();
+        rules.hold(shared, &resp, host, method, url, st)
+    };
+    if !decided.unwrap_or_else(selected) {
         return Some(resp);
     }
     let (tx, rx) = mpsc::channel::<Option<String>>();

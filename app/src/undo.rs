@@ -124,6 +124,7 @@ pub(crate) fn delete_issues(app: &mut App, gone: impl Fn(&ScanIssue) -> bool) ->
     }
     let list: Vec<ScanIssue> = removed.iter().map(|(_, issue)| issue.clone()).collect();
     crate::scan::audit_log_note_deleted(&app.shared, &list);
+    webprobe_core::ext_host::issues_removed(&app.shared, &list);
     let n = removed.len();
     offer(
         app,

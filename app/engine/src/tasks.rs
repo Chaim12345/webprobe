@@ -178,6 +178,7 @@ impl TaskScanSettings {
         // Not a scan's (see `install`).
         s.bchecks.clear();
         s.crawl_exclude = self.config.crawl.exclude.clone();
+        s.crawl_within = self.config.crawl.within.clone();
         s
     }
 
@@ -395,6 +396,46 @@ pub fn enqueue_audit(
     crate::audit_plan::register(shared, plan, || {
         enqueue(shared, name, TaskKind::Audit(vec![entry]))
     })
+}
+
+/// [`enqueue_audit`] for an audit that starts when `ready` says so, or after
+/// [`EXTENSION_WAIT`].
+pub fn enqueue_audit_when(
+    shared: &Arc<Shared>,
+    name: String,
+    entry: HistEntry,
+    plan: crate::audit_plan::AuditPlan,
+    ready: crate::audit_plan::Ready,
+) -> u64 {
+    crate::audit_plan::queue_with_wait(shared, ready, || enqueue_audit(shared, name, entry, plan))
+}
+
+/// How long an audit waits for the extension that asked for it to be listed.
+/// One that waits for its own audit while it loads goes on after that.
+const EXTENSION_WAIT: Duration = Duration::from_secs(30);
+
+/// #1991: an extension can start an audit before WebProbe has it in its list,
+/// and then none of its scan checks would run.
+fn wait_for_extension(shared: &Shared, id: u64) {
+    let Some(ready) = crate::audit_plan::take_wait(shared, id) else {
+        return;
+    };
+    let until = std::time::Instant::now() + EXTENSION_WAIT;
+    while !ready() {
+        if state_of(shared, id) == Some(TaskState::Cancelled) {
+            return;
+        }
+        if std::time::Instant::now() >= until {
+            shared.log_for_task(
+                id,
+                &format!(
+                    "Task {id}: the extension that started this audit is still loading; its own scan checks do not run in it"
+                ),
+            );
+            return;
+        }
+        wait_for_change(shared, Duration::from_millis(100));
+    }
 }
 
 pub fn state_of(shared: &Shared, id: u64) -> Option<TaskState> {
@@ -845,11 +886,12 @@ fn take_settings(shared: &Shared, id: u64) {
     {
         before = live_batch.then(|| TaskScanSettings::current(shared));
         own = Some(settings.config.crawl.clone());
-        // #1027, #1154, #1836: excluded URL prefixes, the login and the
-        // session cookies are this scan's only. They go to its own copy and
+        // #1027, #1154, #1836, #1885: excluded URL prefixes, a call's origins,
+        // the login and the session cookies are this scan's only. They go to its own copy and
         // are never in force, where a scan that starts now would take them.
         let crawl = &mut settings.config.crawl;
         crawl.exclude.clear();
+        crawl.within.clear();
         crawl.login = None;
         crawl.session_cookies = None;
         settings.install(shared);
@@ -890,7 +932,10 @@ fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     // their OOB payloads from the pool when they reach it.
     type Prepared = Option<(Vec<(String, String, String)>, Vec<SmtpOob>)>;
     let items: Vec<(HistEntry, Prepared)> = match kind {
-        TaskKind::Audit(entries) => entries.into_iter().map(|e| (e, None)).collect(),
+        TaskKind::Audit(entries) => {
+            wait_for_extension(shared, id);
+            entries.into_iter().map(|e| (e, None)).collect()
+        }
         TaskKind::Single { entry, oob, smtp } => vec![(*entry, Some((oob, smtp)))],
         TaskKind::CrawlAudit { urls, audit_only } => {
             if let Some(ops) = scan_ops() {
@@ -1065,15 +1110,15 @@ mod tests {
         let shared = Shared::in_memory();
         let mut s = TaskScanSettings::current(&shared);
         s.config.crawl.exclude = vec!["/admin".into()];
+        s.config.crawl.within = vec!["https://a.test/app/".into()];
         let saved = s.to_saved();
         assert_eq!(saved.crawl_exclude, ["/admin"]);
-        assert_eq!(
-            TaskScanSettings::from_saved(&saved).config.crawl.exclude,
-            ["/admin"]
-        );
+        let back = TaskScanSettings::from_saved(&saved).config.crawl;
+        assert_eq!(back.exclude, ["/admin"]);
+        assert_eq!(back.within, ["https://a.test/app/"]);
         let mut project = crate::scan_config::ProjectScanner::default();
         s.config.save_into(&mut project);
-        assert!(project.crawl_exclude.is_empty());
+        assert!(project.crawl_exclude.is_empty() && project.crawl_within.is_empty());
     }
 
     /// A local site whose requests are counted.

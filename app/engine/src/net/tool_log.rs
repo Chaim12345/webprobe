@@ -296,6 +296,11 @@ impl SendContext {
         (self.audited.as_ref()).is_none_or(|a| a.left_param(request, name))
     }
 
+    /// [`sets_cookie`](Self::sets_cookie) for a header.
+    pub(crate) fn sets_header(&self, request: &[u8], name: &str) -> bool {
+        (self.audited.as_ref()).is_none_or(|a| a.left_header(request, name))
+    }
+
     /// This context for a request that puts the target back as it was: a
     /// stop does not hold it back, so its connect and its waits for data are
     /// each held to `at_most`.
@@ -330,6 +335,26 @@ impl SendContext {
         self.tool = None;
         self.extension_send = false;
         self.as_written = true;
+        self
+    }
+
+    /// This context for what a browser of ours requests: under no tool, so
+    /// that the cookie jar, session handling rules and extensions leave it
+    /// alone. A wait for an answer ends after `at_most`, or a page that holds
+    /// one open would hold up whoever waits for the browser.
+    pub(crate) fn for_browser(mut self, at_most: std::time::Duration) -> Self {
+        let at_most = at_most.as_millis() as u64;
+        let normal = (self.task_timeouts.1).unwrap_or_else(webprobe_support::dns::read_timeout_ms);
+        // Zero is "wait for ever".
+        let wait = if normal == 0 {
+            at_most
+        } else {
+            normal.min(at_most)
+        };
+        self.task_timeouts.1 = Some(wait);
+        self.response_timeout_ms = Some(wait);
+        self.tool = None;
+        self.extension_send = false;
         self
     }
 

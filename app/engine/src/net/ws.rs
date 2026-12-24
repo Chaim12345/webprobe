@@ -1057,6 +1057,17 @@ fn finish_handshake<C: ProxyIo>(
     Ok(setup)
 }
 
+/// A handshake stays with its own server: an extension that gave it another
+/// service (#1863) is told so in the log.
+fn keep_own_server(shared: &Shared, ann: &mut webprobe_support::ext::Annotations) {
+    if let Some(to) = ann.service.take() {
+        let to = to.origin();
+        shared.log(&format!(
+            "An extension sent a WebSocket handshake to {to}: not supported, it goes to its own server"
+        ));
+    }
+}
+
 /// `default_port` is the port a portless Host means: 80 on a direct proxy
 /// connection, the CONNECT port inside a cleartext tunnel, as for every
 /// other request the tunnel carries (`serve_plain`).
@@ -1106,9 +1117,13 @@ pub fn handle_websocket<C: ProxyIo>(
         shared.log("WebSocket handshake dropped by an extension hook");
         return;
     }
+    keep_own_server(&shared, &mut ann);
     // #831: "Drop all out-of-scope requests" covers upgrades too; they do
     // not pass through the shared send path that enforces it.
-    if let Some(why) = super::out_of_scope_drop(&shared, false, &host, port, &req_out) {
+    let came_in_on = listener_port(&client, &shared);
+    if let Some(why) =
+        super::out_of_scope::proxied_drop(&shared, came_in_on, false, &host, port, &req_out)
+    {
         shared.log(&why);
         return;
     }
@@ -1478,8 +1493,12 @@ pub fn handle_tls_websocket<C: ProxyIo>(
         shared.log("TLS WebSocket handshake dropped by an extension hook");
         return;
     }
+    keep_own_server(shared, &mut ann);
     // #831: "Drop all out-of-scope requests" covers upgrades too.
-    if let Some(why) = super::out_of_scope_drop(shared, true, &host, port, &req_out) {
+    let came_in_on = listener_port(&*client, shared);
+    if let Some(why) =
+        super::out_of_scope::proxied_drop(shared, came_in_on, true, &host, port, &req_out)
+    {
         shared.log(&why);
         return;
     }

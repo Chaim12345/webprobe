@@ -5,7 +5,7 @@ use super::*;
 use crate::dialog::WindowExt as _;
 use crate::site_map::Items;
 use crate::site_rows::{SITE_KEY_CRAWL, site_key};
-use webprobe_core::history::{ProxyHistory, Which};
+use webprobe_core::history::Which;
 
 /// Discover: WebProbe's own learning page (Burp's Discover tab slot). It
 /// scrolls, so the checklist and its buttons stay reachable in a short
@@ -1781,6 +1781,7 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
                             if let Some(a) = crate::issue_view::issue_menu(ui, issue) {
                                 action = Some((e.issue_id, a));
                             }
+                            crate::ext_menu::issue_submenu(ui, &app.shared, issue, "Target");
                         }
                         ui.separator();
                         crate::table::copy_menu(ui);
@@ -2379,21 +2380,12 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             scripts,
             stamp,
             || {
-                let cap = webprobe_core::bambda::MAX_TABLE_ROWS;
-                let newest = |store: &ProxyHistory, which| {
-                    let mut rows = store.newest(which, cap, |_| true);
-                    rows.reverse();
-                    rows
-                };
-                let mut snapshot = webprobe_core::bambda_rows::site_map_snapshot(
-                    &newest(&shared.history, Which::Proxied),
-                    &newest(&shared.crawl.items, Which::All),
-                    &shared.issues.lock(),
-                    cap,
-                );
-                // Of the whole site map, not of the rows handed over.
-                snapshot.stamp = stamp;
-                snapshot
+                webprobe_core::bambda_rows::site_map_snapshot(
+                    &shared.history,
+                    &shared.crawl.items,
+                    shared.issues.snapshot(),
+                    webprobe_core::bambda::MAX_TABLE_ROWS,
+                )
             },
         );
     }
@@ -2568,6 +2560,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             let clicks = site_contents_table(
                                 ui,
                                 "site_contents",
+                                &app.shared,
                                 &items,
                                 &rows.rows,
                                 &rows.keys,
@@ -2607,8 +2600,13 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                         Some(webprobe_core::ext_host::MenuContext {
                                             tool: "Target".into(),
                                             invocation: "SITE_MAP_TABLE".into(),
-                                            messages: vec![crate::ext_menu::message_of(&entry)],
+                                            messages: vec![crate::ext_menu::message_of(
+                                                &app.shared,
+                                                &entry,
+                                                key.0,
+                                            )],
                                             editor: None,
+                                            ..Default::default()
                                         })
                                     },
                                 );
@@ -3013,6 +3011,7 @@ struct TableClicks {
 fn site_contents_table(
     ui: &mut Ui,
     id: &str,
+    shared: &std::sync::Arc<net::Shared>,
     items: &Items,
     rows: &[crate::site_rows::SiteRow],
     order: &[u64],
@@ -3097,7 +3096,8 @@ fn site_contents_table(
         }
         row.context_menu(|ui| {
             ui.set_min_width(240.0);
-            let n = multi.targets(order, key).len();
+            let targets = multi.targets(order, key);
+            let n = targets.len();
             let head = if n > 1 {
                 format!("{n} items selected")
             } else {
@@ -3194,6 +3194,17 @@ fn site_contents_table(
                     }
                 }
             }
+            let of = targets.clone();
+            crate::ext_menu::site_submenu(ui, shared, "SITE_MAP_TABLE", &of, |shared| {
+                let items = Items::of(shared);
+                let entry = |key: u64| {
+                    let crawled = key & SITE_KEY_CRAWL != 0;
+                    Some((crawled, items.entry((crawled, key & !SITE_KEY_CRAWL))?))
+                };
+                (targets.into_iter().filter_map(entry))
+                    .take(crate::ext_menu::SITE_ITEMS + 1)
+                    .collect()
+            });
             ui.separator();
             crate::table::copy_menu(ui);
             if let Some(command) = command {
@@ -3202,6 +3213,19 @@ fn site_contents_table(
         });
     });
     out
+}
+
+/// Run `run` on the clicked item once its messages are at hand.
+fn on_clicked(
+    app: &mut App,
+    clicked: &net::HistEntry,
+    run: impl FnOnce(&mut App, &net::HistEntry) + Send + 'static,
+) {
+    crate::item_commands::with_messages(app, vec![clicked.clone()], move |app, entry| {
+        if let [e] = entry {
+            run(app, e);
+        }
+    });
 }
 
 /// A row menu pick: `keys` are the rows it acts on, `key` the clicked one.
@@ -3224,20 +3248,21 @@ pub(crate) fn run_site_menu(
     let origin = history_host(&clicked);
     let cmd = match pick {
         RowPick::Tool(crate::engagement::Tool::CsrfPoc) => {
-            app.hist.csrf_poc = Some(csrf_poc_html(&clicked));
-            return;
+            return on_clicked(app, &clicked, |app, e| {
+                app.hist.csrf_poc = Some(csrf_poc_html(e));
+            });
         }
         RowPick::Tool(crate::engagement::Tool::SmugglingProbe) => {
-            let e = &clicked;
-            app.eng
-                .smuggling
-                .open_for(e.https, &e.host, e.port, &e.req_raw);
-            return;
+            return on_clicked(app, &clicked, |app, e| {
+                let window = &mut app.eng.smuggling;
+                window.open_for(e.https, &e.host, e.port, &e.req_raw);
+            });
         }
         // A row has its own message to read the schema and headers from.
         RowPick::Tool(crate::engagement::Tool::GraphqlOperations) => {
-            app.eng.graphql.open_for(Some(&clicked), "");
-            return;
+            return on_clicked(app, &clicked, |app, e| {
+                app.eng.graphql.open_for(Some(e), "");
+            });
         }
         RowPick::Tool(tool) => {
             crate::engagement::run_engagement_tool(app, tool, &origin, &clicked.path);
@@ -3260,16 +3285,21 @@ pub(crate) fn run_site_menu(
             ctx.copy_text(urls.join("\n"));
         }
         "copy_curl" => {
-            let all: Vec<String> = targets().iter().map(curl_command_of).collect();
-            ctx.copy_text(all.join("\n"));
+            let ctx = ctx.clone();
+            crate::item_commands::with_messages(app, targets(), move |_, entries| {
+                let all: Vec<String> = entries.iter().map(curl_command_of).collect();
+                ctx.copy_text(all.join("\n"));
+            });
         }
         "copy_links" => {
-            let all: Vec<String> = targets()
-                .iter()
-                .map(links_in_response)
-                .filter(|l| !l.is_empty())
-                .collect();
-            ctx.copy_text(all.join("\n"));
+            let ctx = ctx.clone();
+            crate::item_commands::with_messages(app, targets(), move |_, entries| {
+                let all: Vec<String> = (entries.iter())
+                    .map(links_in_response)
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                ctx.copy_text(all.join("\n"));
+            });
         }
         "delete" => {
             let (history_ids, crawl_ids) = split_site_keys(keys);
@@ -3606,6 +3636,7 @@ fn site_window_contents(
                     clicks = site_contents_table(
                         ui,
                         "site_window_contents",
+                        &app.shared,
                         &items,
                         rows,
                         order,
@@ -3757,6 +3788,20 @@ pub(crate) fn site_selection_entries(
 /// row's request, with its response when it has one, and prefills from the
 /// first row in table order (as the HTTP history does, #1333).
 fn site_rows_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
+    // The scans read their items on threads of their own.
+    if crate::item_commands::reads_messages(cmd) && !matches!(cmd, "scan" | "passive" | "active") {
+        let cmd = cmd.to_string();
+        crate::item_commands::with_messages(app, entries.to_vec(), move |app, entries| {
+            site_rows_command_now(app, entries, &cmd);
+        });
+    } else {
+        site_rows_command_now(app, entries, cmd);
+    }
+}
+
+/// [`site_rows_command`] on items whose messages are at hand, when `cmd`
+/// needs them.
+fn site_rows_command_now(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
     let Some(first) = entries.first() else { return };
     match cmd {
         "issue_create" | "issue_add" => {
@@ -3765,25 +3810,13 @@ fn site_rows_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
             } else {
                 crate::manual_issue_ui::Pick::AddTo
             };
-            let messages: Vec<(Vec<u8>, Option<Vec<u8>>)> = entries
-                .iter()
-                .map(|e| {
-                    (
-                        util::restore_binary_body(
-                            crate::reqfmt::request_for_tools(&e.req_raw).as_bytes(),
-                        ),
-                        e.resp_raw.as_ref().map(|b| b.to_vec()),
-                    )
-                })
-                .collect();
-            if let [(q, s)] = messages.as_slice() {
-                crate::manual_issue_ui::open_for_entry(app, pick, first, q, s.as_deref());
+            if entries.len() == 1 {
+                let request = crate::reqfmt::request_for_tools(&first.req_raw);
+                let request = util::restore_binary_body(request.as_bytes());
+                let response = first.resp_raw.as_deref();
+                crate::manual_issue_ui::open_for_entry(app, pick, first, &request, response);
             } else {
-                let refs: Vec<(&[u8], Option<&[u8]>)> = messages
-                    .iter()
-                    .map(|(q, s)| (q.as_slice(), s.as_deref()))
-                    .collect();
-                crate::manual_issue_ui::open_for_entries(app, pick, first, &refs);
+                history::record_issue_on(app, pick, entries);
             }
         }
         "scope" | "scan" | "passive" | "cmp_req" | "cmp_resp" => {
@@ -4248,7 +4281,7 @@ mod dashboard_missing_task_tests {
 
     /// `e` as the history lists it, which is what the cards are asked about.
     fn listed(e: net::HistEntry) -> webprobe_core::history::Row {
-        let history = ProxyHistory::default();
+        let history = webprobe_core::history::ProxyHistory::default();
         let id = e.id;
         history.push(e);
         history.row(id).expect("the row just recorded")

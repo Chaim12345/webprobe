@@ -99,6 +99,16 @@ final class HttpHandlerCorpus {
 
     static void pause(int ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
 
+    /** Waits for a request's and a response's event and then for 300 ms
+     *  without another one (at most 20 s). */
+    static void settle() {
+        int seen = -1;
+        for (int i = 0; i < 66 && (events.size() < 2 || events.size() != seen); i++) {
+            seen = events.size();
+            pause(300);
+        }
+    }
+
     static String key(String url) { return url.replaceFirst("^http://127\\.0\\.0\\.1:18777", ""); }
 
     public static List<String> run(MontoyaApi api) {
@@ -132,13 +142,13 @@ final class HttpHandlerCorpus {
         for (String p : paths) {
             events.clear(); lastReqId = -1;
             t("ext " + p, () -> rrs(api.http().sendRequest(HttpRequest.httpRequestFromUrl(B + p))));
-            pause(300);
+            settle();
             t("ext.events " + p, () -> new ArrayList<>(events));
         }
         for (String p : paths) {
             events.clear(); lastReqId = -1;
             t("proxy " + p, () -> viaProxy(port, p));
-            pause(300);
+            settle();
             t("proxy.events " + p, () -> new ArrayList<>(events));
         }
         run("deregister", reg::deregister);

@@ -507,6 +507,8 @@ pub(crate) fn history_sort_key(
         16 => format!("{:05}", e.listener_port()),
         17 => e.diffs().map_or_else(String::new, |n| format!("{n:010}")),
         18 => e.source().label().to_string(),
+        19 => (e.timing().and_then(|t| t.start_ms()))
+            .map_or_else(String::new, |ms| format!("{ms:010}")),
         _ => custom.map_or_else(String::new, |text| text(e.id())),
     }
 }
@@ -574,32 +576,34 @@ fn selected_entries(
         .collect()
 }
 
-/// #1333: the rows a multi-row "Record an issue" / "Add to issue" acts on,
-/// in table order, and each row's messages for the dialog: the request as
-/// the panes show it, and the response when the row has one.
-/// #1333: one selected row's messages for the issue dialog: the request
-/// as the panes show it, and the response when the row has one.
+/// Each item's messages for the issue dialog (#1333): the request as the
+/// panes show it, and the response when the item has one.
 type DialogMessages = Vec<(Vec<u8>, Option<Vec<u8>>)>;
 
-pub(crate) fn issue_dialog_entries(
-    rows: &[net::HistRow],
-    ids: &[u64],
-) -> (Vec<net::HistEntry>, DialogMessages) {
-    let entries: Vec<net::HistEntry> = rows
+pub(crate) fn dialog_messages(entries: &[net::HistEntry]) -> DialogMessages {
+    let messages = |e: &net::HistEntry| {
+        (
+            util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes()),
+            e.resp_raw.as_ref().map(|b| b.to_vec()),
+        )
+    };
+    entries.iter().map(messages).collect()
+}
+
+/// "Record an issue" on several rows: every row's request is evidence, with
+/// its response when it has one, and the first row prefills the dialog.
+pub(crate) fn record_issue_on(
+    app: &mut App,
+    pick: crate::manual_issue_ui::Pick,
+    entries: &[net::HistEntry],
+) {
+    let Some(first) = entries.first() else { return };
+    let messages = dialog_messages(entries);
+    let refs: Vec<(&[u8], Option<&[u8]>)> = messages
         .iter()
-        .filter(|r| ids.contains(&r.id))
-        .map(|r| net::HistEntry::clone(r))
+        .map(|(q, s)| (q.as_slice(), s.as_deref()))
         .collect();
-    let messages: Vec<(Vec<u8>, Option<Vec<u8>>)> = entries
-        .iter()
-        .map(|e| {
-            (
-                util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes()),
-                e.resp_raw.as_ref().map(|b| b.to_vec()),
-            )
-        })
-        .collect();
-    (entries, messages)
+    crate::manual_issue_ui::open_for_entries(app, pick, first, &refs);
 }
 
 /// Delete the history rows with these ids and offer Undo in the toast.
@@ -635,14 +639,28 @@ pub(crate) fn confirm_clear_history(app: &mut App, ctx: &egui::Context) -> bool 
     confirmed
 }
 
-/// A history menu command applied to several selected rows at once.
 /// "Save item": the default file name and the bytes (request, blank line,
 /// response).
 pub(crate) fn saved_item(e: &net::HistEntry) -> (String, Vec<u8>) {
     (format!("item-{}.http", e.id), crate::save_as::item_bytes(e))
 }
 
+/// A history menu command applied to several selected rows at once.
 pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
+    // The two scans read their items on threads of their own.
+    if crate::item_commands::reads_messages(cmd) && !matches!(cmd, "scan" | "passive") {
+        let cmd = cmd.to_string();
+        crate::item_commands::with_messages(app, entries.to_vec(), move |app, entries| {
+            bulk_command_now(app, entries, &cmd);
+        });
+    } else {
+        bulk_command_now(app, entries, cmd);
+    }
+}
+
+/// [`bulk_history_command`] on items whose messages are at hand, when `cmd`
+/// needs them.
+fn bulk_command_now(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
     let n = entries.len();
     let ids: Vec<u64> = entries.iter().map(|e| e.id).collect();
     match cmd {
@@ -687,10 +705,8 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
         }
         "repeater" => {
             for e in entries {
-                app.hist.sel = Some(e.id);
-                send_history_to_repeater(app);
+                send_entry_to_repeater(app, e);
             }
-            app.tab = Tab::Repeater;
         }
         "organizer" => {
             for e in entries {
@@ -739,6 +755,78 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
                     .update_where(|h| ids.contains(&h.id), |h| h.highlight = k);
                 app.hist.cache.invalidate();
             }
+        }
+        _ => {}
+    }
+}
+
+/// A row menu command on one history item whose messages are at hand.
+fn history_item_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
+    match cmd {
+        "authz" => authz_run_items(app, vec![e.clone()]),
+        "scan" => run_active_scan_on(app, e),
+        "intruder" => {
+            send_entry_to_intruder(app, e);
+            app.tab = Tab::Intruder;
+        }
+        "repeater" => {
+            send_entry_to_repeater(app, e);
+        }
+        "organizer" => send_entry_to_organizer(app, e, "Proxy"),
+        "cmp_req" => {
+            {
+                let text = request_for_tools(&e.req_raw);
+                app.comparer
+                    .push_bytes(&util::restore_binary_body(text.as_bytes()));
+            }
+            app.tab = Tab::Comparer;
+        }
+        "cmp_resp" => {
+            app.comparer
+                .push_bytes(e.resp_raw.as_deref().unwrap_or_default());
+            app.tab = Tab::Comparer;
+        }
+        "passive" => {
+            crate::scan::add_passive_issues(
+                &app.shared,
+                crate::scan::passive_check_for(&app.shared, e),
+            );
+            feedback::toast(
+                feedback::Level::Info,
+                "Passive scan of the selected message done",
+            );
+        }
+        "issue_create" | "issue_add" => {
+            let pick = if cmd == "issue_create" {
+                crate::manual_issue_ui::Pick::Create
+            } else {
+                crate::manual_issue_ui::Pick::AddTo
+            };
+            let request = util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes());
+            crate::manual_issue_ui::open_for_entry(app, pick, e, &request, e.resp_raw.as_deref());
+        }
+        "save_item" => {
+            // #1702: ask where; nothing is written until a path is chosen.
+            crate::save_as::ask(vec![saved_item(e)]);
+        }
+        "find_refs" => {
+            app.search.query = history_url(e);
+            app.search.open = true;
+            app.search.start(&app.shared);
+        }
+        "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(e)),
+        "guess_params" => app.eng.guess.open_for(e.https, &e.host, e.port, &e.req_raw),
+        "smuggling_probe" => {
+            app.eng
+                .smuggling
+                .open_for(e.https, &e.host, e.port, &e.req_raw);
+        }
+        "graphql" => app.eng.graphql.open_for(Some(e), ""),
+        "ai" | "decoder" => entry_command(app, e, cmd, "Proxy"),
+        "sequencer" => {
+            app.sequencer.requests.push(e.clone());
+            app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
+            app.tab = Tab::Sequencer;
         }
         _ => {}
     }
@@ -1003,6 +1091,8 @@ fn proxy_history_with_browser_launcher(
         table::Column::new("Diff count", 64.0),
         // #1666: the tool the row came from (Proxy, Scanner, Crawler).
         table::Column::new("Source", 64.0),
+        // Milliseconds; off by default, like "Diff count".
+        table::Column::new("Start response timer", 120.0),
     ];
     // The Bambda custom column is last, like a Burp "Add column" column, and
     // `history_view` sorts it by the text the script returned.
@@ -1016,6 +1106,7 @@ fn proxy_history_with_browser_launcher(
     if app.hist.table.hidden.len() < columns.len() {
         let mut v = vec![true; columns.len()];
         v[17] = false;
+        v[19] = false;
         for (i, x) in app.hist.table.hidden.iter().enumerate() {
             v[i] = *x;
         }
@@ -1215,6 +1306,12 @@ fn proxy_history_with_browser_launcher(
                         (16, e.listener_port.to_string(), ink),
                         (17, e.diffs.map_or_else(String::new, |n| n.to_string()), ink),
                         (18, e.source.label().to_string(), ink),
+                        (
+                            19,
+                            (e.timing.and_then(|t| t.start_ms()))
+                                .map_or_else(String::new, |ms| ms.to_string()),
+                            ink,
+                        ),
                     ];
                     if let Some(index) = bambda_column {
                         cells.push((
@@ -1386,13 +1483,13 @@ fn proxy_history_with_browser_launcher(
                 }
                 ui.separator();
                 if menu_action(ui, "Copy URL") {
-                    ui.ctx().copy_text(history_url(e));
+                    pending_menu = Some((e.clone(), "copy_url"));
                 }
                 if menu_action(ui, "Copy as curl command (bash)") {
-                    ui.ctx().copy_text(curl_command_of(e));
+                    pending_menu = Some((e.clone(), "copy_curl"));
                 }
                 if menu_action(ui, "Copy links in response") {
-                    ui.ctx().copy_text(links_in_response(e));
+                    pending_menu = Some((e.clone(), "copy_links"));
                 }
                 if menu_action(ui, "Save item") {
                     pending_menu = Some((e.clone(), "save_item"));
@@ -1407,8 +1504,9 @@ fn proxy_history_with_browser_launcher(
                     let ctx = webprobe_core::ext_host::MenuContext {
                         tool: "Proxy".into(),
                         invocation: "PROXY_HISTORY".into(),
-                        messages: vec![crate::ext_menu::message_of(e)],
+                        messages: vec![crate::ext_menu::message_of(&ext_shared, e, false)],
                         editor: None,
+                        ..Default::default()
                     };
                     crate::ext_menu::submenu(ui, &ext_shared, &ctx, None);
                 }
@@ -1490,15 +1588,12 @@ fn proxy_history_with_browser_launcher(
             } else {
                 crate::manual_issue_ui::Pick::AddTo
             };
-            let picked = selected_entries(&shot, &rows, &ids);
-            let (entries, messages) = issue_dialog_entries(&picked, &ids);
-            let refs: Vec<(&[u8], Option<&[u8]>)> = messages
-                .iter()
-                .map(|(q, s)| (q.as_slice(), s.as_deref()))
+            let entries = (selected_entries(&shot, &rows, &ids).into_iter())
+                .map(std::sync::Arc::unwrap_or_clone)
                 .collect();
-            if let Some(first) = entries.first() {
-                crate::manual_issue_ui::open_for_entries(app, pick, first, &refs);
-            }
+            crate::item_commands::with_messages(app, entries, move |app, entries| {
+                record_issue_on(app, pick, entries);
+            });
             pending_menu = None;
         } else if ids.len() > 1
             && matches!(
@@ -1530,53 +1625,10 @@ fn proxy_history_with_browser_launcher(
     }
     if let Some((e, cmd)) = pending_menu {
         match cmd {
-            "authz" => authz_run_items(app, vec![net::HistEntry::clone(&e)]),
             "scope" => {
                 app.shared.scope.lock().add_origin(e.https, &e.host, e.port);
                 webprobe_core::ext_host::scope_changed(&app.shared);
                 app.shared.log(&format!("Added {} to target scope", e.host));
-            }
-            "scan" => run_active_scan_on(app, &e),
-            "intruder" => {
-                app.hist.sel = Some(e.id);
-                send_history_to_intruder(app);
-                app.tab = Tab::Intruder;
-            }
-            "repeater" => {
-                app.hist.sel = Some(e.id);
-                send_history_to_repeater(app);
-                app.tab = Tab::Repeater;
-            }
-            "organizer" => send_entry_to_organizer(app, &e, "Proxy"),
-            "cmp_req" => {
-                {
-                    let text = request_for_tools(&e.req_raw);
-                    app.comparer
-                        .push_bytes(&util::restore_binary_body(text.as_bytes()));
-                }
-                app.tab = Tab::Comparer;
-            }
-            "cmp_resp" => {
-                app.comparer
-                    .push_bytes(e.resp_raw.as_deref().unwrap_or_default());
-                app.tab = Tab::Comparer;
-            }
-            "ai" => {
-                app.ai.input = crate::ai::explain_prompt(
-                    &request_for_tools(&e.req_raw).into_bytes(),
-                    e.resp_raw.as_deref(),
-                );
-                app.tab = Tab::BurpAi;
-            }
-            "passive" => {
-                crate::scan::add_passive_issues(
-                    &app.shared,
-                    crate::scan::passive_check_for(&app.shared, &e),
-                );
-                feedback::toast(
-                    feedback::Level::Info,
-                    "Passive scan of the selected message done",
-                );
             }
             "show_browser" => {
                 app.hist.browser_url = Some((
@@ -1596,47 +1648,8 @@ fn proxy_history_with_browser_launcher(
                     net::browser_link(&app.shared, &format!("/repeat/{}?session=original", e.id)),
                 ))
             }
-            "issue_create" | "issue_add" => {
-                let pick = if cmd == "issue_create" {
-                    crate::manual_issue_ui::Pick::Create
-                } else {
-                    crate::manual_issue_ui::Pick::AddTo
-                };
-                let request = util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes());
-                crate::manual_issue_ui::open_for_entry(
-                    app,
-                    pick,
-                    &e,
-                    &request,
-                    e.resp_raw.as_deref(),
-                );
-            }
             "hist_window" => app.hist.window_open = true,
             "docs" => app.tab = Tab::Discover,
-            "save_item" => {
-                // #1702: ask where; nothing is written until a path is chosen.
-                crate::save_as::ask(vec![saved_item(&e)]);
-            }
-            "find_refs" => {
-                app.search.query = history_url(&e);
-                app.search.open = true;
-                app.search.start(&app.shared);
-            }
-            "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(&e)),
-            "guess_params" => app.eng.guess.open_for(e.https, &e.host, e.port, &e.req_raw),
-            "smuggling_probe" => {
-                app.eng
-                    .smuggling
-                    .open_for(e.https, &e.host, e.port, &e.req_raw);
-            }
-            "graphql" => app.eng.graphql.open_for(Some(&e), ""),
-            "decoder" => entry_command(app, &e, "decoder", "Proxy"),
-            "sequencer" => {
-                app.hist.sel = Some(e.id);
-                app.sequencer.requests.push(net::HistEntry::clone(&e));
-                app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
-                app.tab = Tab::Sequencer;
-            }
             "notes" => {
                 app.hist.sel = Some(e.id);
                 app.detail.dock_sel = 1;
@@ -1660,9 +1673,28 @@ fn proxy_history_with_browser_launcher(
                 selected = None;
                 app.shared.log(&format!("Deleted history item {}", e.id));
             }
+            "copy_url" | "copy_curl" | "copy_links" => {
+                let ctx = ui.ctx().clone();
+                let text = match cmd {
+                    "copy_url" => history_url,
+                    "copy_curl" => curl_command_of,
+                    _ => links_in_response,
+                };
+                let entry = vec![net::HistEntry::clone(&e)];
+                crate::item_commands::with_messages(app, entry, move |_, entry| {
+                    entry.iter().for_each(|e| ctx.copy_text(text(e)));
+                });
+            }
             // Clear history asks first (#1700).
             "clear" => crate::confirm::open(ui.ctx(), clear_history_id()),
-            _ => {}
+            _ => {
+                let entry = vec![net::HistEntry::clone(&e)];
+                crate::item_commands::with_messages(app, entry, move |app, entry| {
+                    if let [e] = entry {
+                        history_item_command(app, e, cmd);
+                    }
+                });
+            }
         }
     }
     if confirm_clear_history(app, ui.ctx()) {
@@ -1679,8 +1711,9 @@ fn proxy_history_with_browser_launcher(
             Some(webprobe_core::ext_host::MenuContext {
                 tool: "Proxy".into(),
                 invocation: "PROXY_HISTORY".into(),
-                messages: vec![crate::ext_menu::message_of(&entry)],
+                messages: vec![crate::ext_menu::message_of(&ext_shared, &entry, false)],
                 editor: None,
+                ..Default::default()
             })
         });
     }

@@ -455,3 +455,20 @@ fn burp_sspp_example_reports_server_side_prototype_pollution() {
         "issues: {issues:?}"
     );
 }
+
+/// #1837: two host checks of the same name both run.
+#[test]
+fn checks_that_share_a_name_run_each() {
+    crate::test_checks();
+    let port = lab_serve(|_m, _path, _raw| http("ok"));
+    let check = |detail: &str| {
+        format!(
+            "metadata:\n language: v2-beta\n name: \"same\"\ngiven host then\n send request:\n  method: \"GET\"\n report issue:\n  severity: low\n  confidence: firm\n  detail: \"{detail}\"\n"
+        )
+    };
+    let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let (one, two) = (check("one"), check("two"));
+    let (_shared, issues) = scan_with_bchecks(port, &[&one, &two], req, "/");
+    let same = issues.iter().filter(|(name, ..)| name == "same").count();
+    assert_eq!(same, 2, "issues: {issues:?}");
+}

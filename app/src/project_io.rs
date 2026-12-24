@@ -592,6 +592,8 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
                 hist_id: e.hist_id,
                 item_uuid: e.item_uuid.clone(),
                 task: e.task,
+                param_count: e.param_count,
+                timing: (e.timing).map(|t| (t.sent_ms, t.start_nanos, t.end_nanos)),
             })
             .collect();
         let capture = &log.logger.capture;
@@ -881,10 +883,15 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
         let shared = app.shared.clone();
         let file = std::path::PathBuf::from(&target);
         let id = webprobe_core::ext_calls::project_id(&shared);
-        move |result: &Result<(), project::ProjectError>| match (result, mark) {
-            (Ok(()), Some(mark)) => mark.saved(),
-            (Ok(()), None) => project::recovery_log::saved_unlogged(&shared, &file, &id),
-            (Err(_), _) => {}
+        move |result: &Result<(), project::ProjectError>| {
+            if result.is_ok() {
+                webprobe_core::project_files::trust::note(&file, &id);
+            }
+            match (result, mark) {
+                (Ok(()), Some(mark)) => mark.saved(),
+                (Ok(()), None) => project::recovery_log::saved_unlogged(&shared, &file, &id),
+                (Err(_), _) => {}
+            }
         }
     };
     if background {
@@ -1443,22 +1450,26 @@ pub(crate) fn install_config_client_certs(app: &App) {
 
 pub fn restore_project(app: &mut App, quiet: bool) {
     let loaded = project::open(std::path::Path::new(&app.proj.path)).map_err(|e| e.to_string());
-    finish_restore(app, loaded.as_ref().map_err(String::as_str), None, quiet);
+    finish_restore(app, loaded, None, quiet, None);
 }
 
 /// The second half of [`restore_project`], for a caller that read the file
 /// at `app.proj.path` itself (the restore at start reads it on a worker
 /// thread, `project_start::restore_at_start`), and perhaps converted its
-/// history items there too (`history`, see [`history_entries`]).
+/// history items there too (`history`, see [`history_entries`]). `answer` is
+/// the user's, when the project was asked about.
 pub(crate) fn finish_restore(
     app: &mut App,
-    loaded: Result<&project::ProjectData, &str>,
+    loaded: Result<project::ProjectData, String>,
     history: Option<Prepared>,
     quiet: bool,
+    answer: Option<crate::project_trust::Answer>,
 ) {
     match loaded {
-        Ok(data) => {
-            apply_project_with(app, data, true, history);
+        Ok(mut data) => {
+            let path = app.proj.path.clone();
+            crate::project_trust::admit(app, &path, &mut data, answer);
+            apply_project_with(app, &data, true, history);
             app.proj.load_failed = false;
             app.proj.status = format!("restored {}", app.proj.path);
             if !quiet {
@@ -1837,6 +1848,14 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
                 highlight: e.highlight,
                 item_uuid: e.item_uuid.clone(),
                 task: task_ids.logger_task(e.task),
+                param_count: e.param_count,
+                timing: (e.timing).map(|(sent_ms, start_nanos, end_nanos)| {
+                    webprobe_core::hist::Timing {
+                        sent_ms,
+                        start_nanos,
+                        end_nanos,
+                    }
+                }),
                 ..Default::default()
             })
             .collect();

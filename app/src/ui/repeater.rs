@@ -343,8 +343,10 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                                         request: raw.into_bytes(),
                                         response: None,
                                         service: rep_service.clone(),
+                                        ..Default::default()
                                     }],
                                     editor: Some(("REQUEST".into(), start, end, start)),
+                                    ..Default::default()
                                 })
                             },
                         );
@@ -380,8 +382,10 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                                 request: raw,
                                 response: None,
                                 service: rep_service.clone(),
+                                ..Default::default()
                             }],
                             editor: Some(("REQUEST".into(), start, end, start)),
+                            ..Default::default()
                         };
                         crate::ext_menu::submenu(ui, &ext_shared, &ctx, Some(&ext_target));
                         crate::ext_menu::editor_items(

@@ -64,6 +64,30 @@ crate::net::tool_slot!(
     pub AuditPlans(Mutex<HashMap<u64, AuditPlan>>)
 );
 
+/// Whether an audit may start.
+pub type Ready = Box<dyn Fn() -> bool + Send + Sync>;
+
+crate::net::tool_slot!(
+    /// What queued audits wait for, by task id.
+    AuditWaits(Mutex<HashMap<u64, Ready>>)
+);
+
+/// Queue a task with `queue` that waits for `ready` once it is started. The
+/// lock is held across the queueing, as in [`register`].
+pub fn queue_with_wait(shared: &Shared, ready: Ready, queue: impl FnOnce() -> u64) -> u64 {
+    let waits: AuditWaits = shared.tool_state.get_or_insert();
+    let mut map = waits.lock();
+    let id = queue();
+    map.insert(id, ready);
+    id
+}
+
+/// What audit task `id` waits for, once.
+pub fn take_wait(shared: &Shared, id: u64) -> Option<Ready> {
+    let waits: AuditWaits = shared.tool_state.get_or_insert();
+    waits.lock().remove(&id)
+}
+
 /// Queue a task with `queue` and record its plan under the task's id. The
 /// plans lock is held across the queueing, so the runner cannot read the
 /// plan before it exists.
@@ -94,6 +118,8 @@ pub fn forget(shared: &Shared, ids: &[u64]) {
     let mut map = plans.lock();
     for id in ids {
         map.remove(id);
+        // Of one deleted before it ran.
+        drop(take_wait(shared, *id));
     }
     shared.scan.forget_sends(ids);
 }

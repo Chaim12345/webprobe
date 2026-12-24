@@ -203,19 +203,17 @@ impl PointCheck for NoSqlInjection {
                     );
                 }
                 // 2. Operator differential, confirmed once.
-                // $eq, $ne, $eq again: the two $eq answers must agree, so
-                // an answer that changes by itself (a random IV, a rate
-                // limit that starts refusing) is not taken for an operator.
-                let differs = |tag: &str| {
-                    let marks = ["$ne", "$eq", "%24ne", "%24eq"];
-                    let eq = probe(&format!("eq{tag}"), "eq", &r)?;
+                // $eq, $ne, $eq again, twice over, as for JSON below.
+                let marks = ["$ne", "$eq", "%24ne", "%24eq"];
+                let mut eqs = Vec::new();
+                let mut differs = |tag: &str| {
+                    eqs.push(probe(&format!("eq{tag}"), "eq", &r)?);
                     let ne = probe(&format!("ne{tag}"), "ne", &r)?;
-                    let again = probe(&format!("eq{tag}2"), "eq", &r)?;
-                    Some(
-                        !operator_difference(&eq, &[&again], &marks)
-                            && operator_difference(&ne, &[&eq], &marks)
-                            && operator_difference(&ne, &[&again], &marks),
-                    )
+                    if !operator_difference(&ne, &eqs, &marks) {
+                        return Some(false);
+                    }
+                    eqs.push(probe(&format!("eq{tag}2"), "eq", &r)?);
+                    Some(operator_difference(&ne, &eqs, &marks))
                 };
                 if differs("a") == Some(true) && differs("b") == Some(true) {
                     return report(
@@ -332,6 +330,40 @@ mod tests {
             &[r("200 OK", r#"{"count":0,"products":[]}"#)],
             &["$ne", "$eq"]
         ));
+    }
+
+    #[test]
+    fn a_page_that_changes_by_itself_is_told_by_its_status() {
+        let r = |st: &str, b: &str| format!("HTTP/1.1 {st}\r\n\r\n{b}").into_bytes();
+        let effect = |eq: &[u8], ne: &[u8], again: &[u8]| {
+            operator_difference(ne, &[eq, again], &["$ne", "$eq"])
+        };
+        let refused = |id: &str| r("401 Unauthorized", &format!("denied, request {id}"));
+        let page = |id: &str| r("200 OK", &format!("welcome, request {id}"));
+        // A login that `$ne` bypassed, with a request id in every answer.
+        assert!(effect(&refused("a1"), &page("b2"), &refused("c3")));
+        // The same status every time: the id alone is no difference.
+        assert!(!effect(&page("a1"), &page("b2"), &page("c3")));
+        // A server that began to refuse, or stopped, in between.
+        let limit = r("429 Too Many Requests", "slow down");
+        assert!(!effect(&page("a1"), &limit, &limit));
+        assert!(!effect(&refused("a1"), &page("b2"), &page("c3")));
+        // JSON is compared without what changes by itself.
+        let list = |id: &str, found: &str| {
+            r(
+                "200 OK",
+                &format!(r#"{{"id":"{id}","products":[{found}]}}"#),
+            )
+        };
+        assert!(effect(
+            &list("a1", ""),
+            &list("b2", r#""Atlas""#),
+            &list("c3", "")
+        ));
+        assert!(!effect(&list("a1", ""), &list("b2", ""), &list("c3", "")));
+        // A steady page is compared by its text.
+        let rows = |n: u8| r("200 OK", &format!("{n} products"));
+        assert!(effect(&rows(0), &rows(5), &rows(0)));
     }
 
     #[test]

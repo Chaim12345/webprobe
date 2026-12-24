@@ -424,6 +424,10 @@ fn load_burp_configs(flags: &BurpFlags) -> RunConfig {
         config.http.read(&json);
         if let Some(s) = burp_config::scope_from_options(&json, &mut notes) {
             config.scope = Some(s);
+        } else if burp_config::names_scope(&json) {
+            // Without it the run would request more than the file allows.
+            eprintln!("{f}: the scope cannot be read: {}", notes.join("; "));
+            std::process::exit(1);
         }
         if let Some(o) = burp_config::out_of_scope_from_options(&json, &mut notes) {
             config.out_of_scope = Some(o);
@@ -1675,10 +1679,10 @@ struct BambdaPrint {
     column: Option<(Program, String)>,
 }
 
-/// Per-batch deadline: the same bound the desktop tables use.
-const BAMBDA_BATCH: Duration = Duration::from_secs(10);
+/// Deadline of one row: the same bound the desktop tables use.
+const BAMBDA_ROW: Duration = Duration::from_secs(10);
 
-/// Compile deadline: a cold JVM + javac start can exceed the batch bound
+/// Compile deadline: a cold JVM + javac start can exceed the row bound
 /// (same 60 s budget as the desktop preview/tables/scan checks).
 const BAMBDA_COMPILE: Duration = Duration::from_secs(60);
 
@@ -1705,7 +1709,11 @@ fn bambda_check(
         return;
     }
     let (program, name) = check;
-    match webprobe_core::bambda_scan::run_passive(program, rows, BAMBDA_BATCH) {
+    match webprobe_core::bambda_scan::run_passive(
+        program,
+        rows.iter().map(|e| e.borrow()),
+        BAMBDA_ROW,
+    ) {
         Ok(report) => {
             if report.row_errors > 0 || report.skipped > 0 {
                 eprintln!(
@@ -1776,13 +1784,11 @@ impl BambdaPrint {
     fn render(&mut self, rows: &[impl std::borrow::Borrow<net::HistEntry>]) -> Vec<String> {
         let mut out = Vec::new();
         for chunk in rows.chunks(webprobe_core::bambda::MAX_TABLE_ROWS) {
-            let (exchanges, skipped) = webprobe_core::bambda_rows::history_rows(chunk);
-            for id in &skipped {
-                eprintln!("bambda: exchange {id} is larger than one batch; printed unfiltered");
-            }
+            let exchanges =
+                || (chunk.iter()).map(|e| webprobe_core::bambda_rows::history_row(e.borrow()));
             let mut keep: Option<HashMap<u64, bool>> = None;
             if let Some((program, name)) = self.filter.take() {
-                match program.apply(Kind::Filter, &exchanges, BAMBDA_BATCH) {
+                match program.apply(Kind::Filter, exchanges(), BAMBDA_ROW) {
                     Ok(outcome) => {
                         if outcome.row_errors > 0 {
                             eprintln!(
@@ -1791,6 +1797,11 @@ impl BambdaPrint {
                                     "bambda filter {name}: {} row(s) threw; those rows are printed",
                                     outcome.row_errors
                                 ))
+                            );
+                        }
+                        for id in &outcome.skipped {
+                            eprintln!(
+                                "bambda: exchange {id} is too large for a script; printed unfiltered"
                             );
                         }
                         keep = Some(
@@ -1809,7 +1820,7 @@ impl BambdaPrint {
             }
             let mut cells: Option<HashMap<u64, String>> = None;
             if let Some((program, name)) = self.column.take() {
-                match program.apply(Kind::Column, &exchanges, BAMBDA_BATCH) {
+                match program.apply(Kind::Column, exchanges(), BAMBDA_ROW) {
                     Ok(outcome) => {
                         if outcome.row_errors > 0 {
                             eprintln!(

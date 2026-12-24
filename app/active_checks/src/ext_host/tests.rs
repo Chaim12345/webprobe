@@ -707,6 +707,7 @@ fn montoya_start_audit() {
         Some(crate::ext_calls::host_link(&shared)),
     )
     .expect("start audit extension loads");
+    let sc = listed(&shared, sc);
     let seen = |needle: &str| sc.errors().iter().any(|l| l.contains(needle));
     eventually_for(60, || seen("audit after delete:").then_some(()));
     let log = sc.errors();
@@ -759,6 +760,7 @@ fn montoya_audit_configuration_and_ranges() {
         Some(crate::ext_calls::host_link(&shared)),
     )
     .expect("audit configuration extension loads");
+    let sc = listed(&shared, sc);
     let seen = |needle: &str| sc.errors().iter().any(|l| l.contains(needle));
     eventually_for(120, || {
         (seen("audit config regression done") || seen("regression failed")).then_some(())
@@ -928,8 +930,10 @@ fn stage4_scan_checks_and_engine_calls() {
             request: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
             response: None,
             service: HttpService::new("h", 80, false),
+            ..Default::default()
         }],
         editor: None,
+        ..Default::default()
     };
     shared.oob.stock([
         ("st4one".to_string(), "st4one.oast.test".to_string()),
@@ -1287,6 +1291,20 @@ fn stage4_scan_checks_and_engine_calls() {
         "{}",
         String::from_utf8_lossy(&out)
     );
+    // After a macro the action has its exchanges (#1862). Nothing
+    // answers this one: its step has a request and no response.
+    shared.session.macros.lock().push(crate::net::Macro {
+        name: "before".into(),
+        request: "GET /token HTTP/1.1\nHost: 127.0.0.1:1\n\n".into(),
+    });
+    let mut before = crate::net::SessionRule::new();
+    (before.action, before.value) = ("run macro".into(), "before".into());
+    before.tools = vec!["Proxy".into()];
+    shared.session.rules.lock().insert(0, before);
+    let request = b"GET /sess HTTP/1.1\r\nHost: s.test\r\n\r\n";
+    let out = crate::net::apply_session_rules(&shared, request, 80, false).unwrap();
+    let out = String::from_utf8_lossy(&out);
+    assert!(out.contains("X-Stage4: token-1\r\n"), "{out}");
     shared.session.rules.lock().clear();
     // Proxy WebSocket handlers edit and drop messages; close is heard.
     let watch = crate::net::WsWatch::open(
@@ -1362,10 +1380,14 @@ fn stage4_scan_checks_and_engine_calls() {
         payloads: Vec::new(),
     }];
     assert!(
-        crate::ext_calls::fill_extension_payloads(&shared, &request, &mut missing)
-            .unwrap_err()
-            .to_string()
-            .contains("Gone")
+        crate::ext_calls::fill_extension_payloads(
+            &shared,
+            std::str::from_utf8(request).unwrap(),
+            &mut missing
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("Gone")
     );
     crate::ext_host::with_host(&shared, |h| h.extensions.clear());
     let _ = std::fs::remove_dir_all(dir);
@@ -1379,4 +1401,18 @@ fn eventually_for<T>(secs: u64, mut f: impl FnMut() -> Option<T>) -> T {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     panic!("not reached within {secs} s");
+}
+
+/// `sc` in the list of extensions, where WebProbe puts one that has started.
+fn listed(shared: &crate::net::Shared, sc: JavaSidecar) -> Arc<JavaSidecar> {
+    let sc = Arc::new(sc);
+    with_host(shared, |h| {
+        h.extensions.push(LoadedExtension {
+            enabled: true,
+            hooks: sc.clone(),
+            source: None,
+            launch: Default::default(),
+        })
+    });
+    sc
 }

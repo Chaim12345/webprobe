@@ -5923,7 +5923,8 @@ fn upstream_and_deliver_sets_the_listener_on_the_exchange_annotations() {
         req,
         uport,
         false,
-        ReqState::default()
+        ReqState::default(),
+        None,
     ));
     let sent = got_rx
         .recv_timeout(std::time::Duration::from_secs(5))
@@ -6070,6 +6071,7 @@ fn match_and_replace_keeps_the_original_messages_in_history() {
             uport,
             false,
             ReqState::default(),
+            None,
         );
         shared.history.snapshot().last().cloned().unwrap()
     };
@@ -6145,6 +6147,7 @@ fn an_incomplete_changed_response_keeps_the_received_bytes_as_the_evidence() {
         uport,
         false,
         ReqState::default(),
+        None,
     );
     let e = shared.history.last().unwrap();
     let text = |b: &webprobe_support::body::Body| String::from_utf8_lossy(b).into_owned();
@@ -6887,6 +6890,7 @@ fn response_modification_rewrites_what_the_client_gets() {
         uport,
         false,
         ReqState::default(),
+        None,
     );
     drop(accepted);
     let mut got = String::new();
@@ -7195,6 +7199,7 @@ fn suppressed_error_messages_close_the_connection_silently() {
             port,
             false,
             ReqState::default(),
+            None,
         );
         drop(accepted);
         client

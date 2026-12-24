@@ -1242,6 +1242,11 @@ pub struct ProjectSessionRule {
     pub check: String,
     #[serde(default = "yes")]
     pub check_invalid_on_match: bool,
+    /// Rules saved before this was kept looked in the headers and the body.
+    #[serde(default)]
+    pub check_how: crate::net::SessionCheck,
+    #[serde(default = "yes")]
+    pub tolerate_url_mismatch: bool,
     /// The URL scope in Burp's keys (`session_rules::url_scope_json`);
     /// none for all URLs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1267,6 +1272,8 @@ impl ProjectSessionRule {
             tools: rule.tools.clone(),
             check: rule.check.clone(),
             check_invalid_on_match: rule.check_invalid_on_match,
+            check_how: rule.check_how.clone(),
+            tolerate_url_mismatch: rule.tolerate_url_mismatch,
             // A scope Burp's keys cannot hold is written as one that cannot
             // be read, which selects nothing.
             url_scope: own.then(|| {
@@ -1288,6 +1295,8 @@ impl ProjectSessionRule {
             tools: self.tools.clone(),
             check: self.check.clone(),
             check_invalid_on_match: self.check_invalid_on_match,
+            check_how: self.check_how.clone(),
+            tolerate_url_mismatch: self.tolerate_url_mismatch,
             urls: (self.url_scope.as_ref())
                 .map(crate::burp_config::session_rules::url_scope_from)
                 .unwrap_or_default(),
@@ -1784,6 +1793,12 @@ pub struct ProjectLoggerEntry {
     /// The scan task whose Scanner sent the row (0 or absent: none).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub task: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_count: Option<u32>,
+    /// When the request went out (Unix milliseconds), and the nanoseconds
+    /// until the response started and ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<(u64, Option<u64>, Option<u64>)>,
 }
 
 /// One Organizer item: a request the user pinned for later.
@@ -3772,58 +3787,28 @@ impl ProjectIssue {
 }
 
 /// The settings of a project without its data: what "Export settings"
-/// writes. Traffic, issues, tabs, editor buffers and stored cookies are left
-/// out; rules, scope, session handling, listeners, scan and proxy options,
-/// appearance and macros stay.
+/// writes. Rules, scope, session handling, listeners, scan and proxy options,
+/// appearance, macros and live tasks: what [`apply_settings`] takes from a
+/// file. Everything else is left out, so a list of project content added
+/// later is not written by mistake.
 pub fn settings_only(data: &ProjectData) -> ProjectData {
-    let blank = ProjectData::default();
+    let mut out = apply_settings(&ProjectData::default(), data);
+    // Where a live task has been is traffic.
+    for task in &mut out.tasks.live_tasks {
+        task.taken.clear();
+    }
     ProjectData {
-        history: HistoryItems::default(),
-        repeaters: Vec::new(),
-        repeater_groups: Vec::new(),
-        issues: Vec::new(),
-        audit_log: Vec::new(),
-        websockets: Vec::new(),
-        websocket_services: Vec::new(),
-        logger: Vec::new(),
-        organizer: Vec::new(),
-        organizer_collections: Vec::new(),
-        target: Vec::new(),
-        crawl_items: Vec::new(),
-        site_links: Vec::new(),
-        extension_data: Default::default(),
-        // A settings file is not this project.
-        project_id: String::new(),
-        recovered: 0,
-        burp_origin: None,
-        kept: Vec::new(),
-        intruder: blank.intruder,
-        // #1253: saved attacks are project content.
-        intruder_attacks: Vec::new(),
-        decoder: blank.decoder,
-        editors: blank.editors,
-        layout: blank.layout,
-        history_filter: blank.history_filter,
-        logger_filter: blank.logger_filter,
-        site_filter: blank.site_filter,
-        organizer_view: blank.organizer_view,
-        comparer_view: blank.comparer_view,
-        // Collections and environments are project content, and may hold
-        // credentials.
-        api_client: blank.api_client,
-        // Keys never leave the project in an exported settings file.
-        jwt_keys: blank.jwt_keys,
-        authz: blank.authz,
-        cookie_jar: data.cookie_jar.as_ref().map(|j| ProjectCookieJar {
-            cookies: Vec::new(),
-            ..j.clone()
-        }),
-        ..data.clone()
+        version: data.version,
+        version_floor: data.version_floor,
+        saved_at: data.saved_at,
+        ..out
     }
 }
 
 /// `current` with its settings replaced by those in `settings` ("Import
-/// settings"): the project's data, layout and stored cookies are kept.
+/// settings"): the project's data, layout and stored cookies are kept. This is
+/// the one list of what a setting is. Tasks are project content too: a scan
+/// stays, and live tasks give way only to those of a file that has some.
 pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectData {
     let cookies = current
         .cookie_jar
@@ -3849,11 +3834,16 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         scope: settings.scope.clone(),
         scope_advanced_mode: settings.scope_advanced_mode,
         scope_advanced: settings.scope_advanced.clone(),
+        out_of_scope_requests: settings.out_of_scope_requests.clone(),
         session_rules: settings.session_rules.clone(),
         cookie_jar,
         intercept_rules: settings.intercept_rules.clone(),
         macros: settings.macros.clone(),
-        collaborator: settings.collaborator.clone(),
+        collaborator: ProjectCollaborator {
+            payloads: current.collaborator.payloads.clone(),
+            interactions: current.collaborator.interactions.clone(),
+            ..settings.collaborator.clone()
+        },
         upstream: settings.upstream.clone(),
         upstream_rules: settings.upstream_rules.clone(),
         connection_timeouts: settings.connection_timeouts,
@@ -3865,7 +3855,15 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         listener_port: settings.listener_port,
         scanner: settings.scanner.clone(),
         proxy: settings.proxy.clone(),
-        tasks: settings.tasks.clone(),
+        tasks: ProjectTasks {
+            scans: current.tasks.scans.clone(),
+            live_tasks: if settings.tasks.live_tasks.is_empty() {
+                current.tasks.live_tasks.clone()
+            } else {
+                settings.tasks.live_tasks.clone()
+            },
+            ..settings.tasks
+        },
         tool_settings: settings.tool_settings.clone(),
         repeater_options: settings.repeater_options,
         intruder_close: settings.intruder_close,
@@ -5720,6 +5718,12 @@ mod tests {
                 tools: vec!["Scanner".into(), "Repeater".into()],
                 check: "Please log in".into(),
                 check_invalid_on_match: false,
+                check_how: crate::net::SessionCheck {
+                    in_redirect: true,
+                    by_macro: "Login".into(),
+                    ..Default::default()
+                },
+                tolerate_url_mismatch: false,
                 url_scope: Some(serde_json::json!({
                     "exclude_from_scope": [],
                     "include_in_scope": [{"enabled": true, "include_subdomains": false,
@@ -5849,6 +5853,8 @@ mod tests {
                 hist_id: Some(7),
                 item_uuid: None,
                 task: 4,
+                param_count: Some(1),
+                timing: Some((1_760_000_003_000, Some(2_000_000), None)),
             }],
             organizer: vec![ProjectOrganizerItem {
                 id: 19,
@@ -7040,6 +7046,66 @@ mod tests {
         assert_eq!(reset.listener_port, 9191);
         assert_eq!(reset.cookie_jar.as_ref().unwrap().cookies.len(), 2);
         assert_eq!(reset.cookie_jar.as_ref().unwrap().update_from, ["Proxy"]);
+    }
+
+    /// #1980: a settings file holds settings alone, and all of them go in and
+    /// back to their defaults.
+    #[test]
+    fn settings_go_both_ways_and_nothing_else_does() {
+        const CONTENT: &str = "content-of-the-project";
+        let intruder = ProjectIntruder {
+            base_request: CONTENT.into(),
+            ..sample().intruder
+        };
+        let live_task: crate::net::LiveTask = serde_json::from_value(serde_json::json!({
+            "id": 1, "kind": "Audit", "proxy": true, "repeater": false, "intruder": false,
+            "url_scope": "Suite", "skip_duplicates": true, "taken": [CONTENT],
+        }))
+        .unwrap();
+        let project = ProjectData {
+            out_of_scope_requests: Some(ProjectOutOfScope {
+                drop_all_out_of_scope: true,
+                scope_option: "suite".into(),
+                ..Default::default()
+            }),
+            intruder: intruder.clone(),
+            intruder_tabs: vec![intruder],
+            sequencer: ProjectSequencer {
+                field: CONTENT.into(),
+                ..Default::default()
+            },
+            collaborator: ProjectCollaborator {
+                payloads: vec![CONTENT.into()],
+                poll_secs: Some(7),
+                ..Default::default()
+            },
+            tasks: ProjectTasks {
+                scans: vec![
+                    serde_json::from_value(serde_json::json!({ "name": CONTENT })).unwrap(),
+                ],
+                live_tasks: vec![live_task],
+                ..Default::default()
+            },
+            ..sample()
+        };
+        let exported = settings_only(&project);
+        let text = export_json(&exported).unwrap();
+        assert!(!text.contains(CONTENT), "{text}");
+        assert_eq!(exported.tasks.live_tasks.len(), 1);
+
+        let loaded = apply_settings(&ProjectData::default(), &exported);
+        assert!(loaded.out_of_scope_requests.unwrap().drop_all_out_of_scope);
+        assert_eq!(loaded.collaborator.poll_secs, Some(7));
+
+        let reset = with_default_settings(&project);
+        assert!(reset.out_of_scope_requests.is_none());
+        assert_eq!(reset.collaborator.poll_secs, None);
+        assert_eq!(reset.collaborator.payloads, [CONTENT]);
+        assert_eq!(
+            (reset.tasks.scans.len(), reset.tasks.live_tasks.len()),
+            (1, 1)
+        );
+        assert_eq!(reset.intruder_tabs.len(), 1);
     }
 
     /// Review finding 16: a binary Repeater response survives save and load.

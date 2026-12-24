@@ -128,6 +128,7 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
     // An issue merged into one already listed was not new and is not
     // recorded (Burp has no "consolidated" audit-log action).
     crate::scan::audit_log_note_found(shared, &logged, owner);
+    crate::ext_host::issues_added(shared, &logged);
     // #1336 item 5: an issue becoming pervasive folds its other locations
     // into the first: Burp's "Issue deleted" for each folded one and
     // "Evidence added" for the one they went into.

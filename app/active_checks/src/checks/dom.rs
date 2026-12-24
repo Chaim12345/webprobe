@@ -477,19 +477,20 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
             let rest = String::from_utf8_lossy(r).replace(&named, "");
             in_script_text(rest.as_bytes(), &tok_s)
         }) {
-            Some(tok_s)
+            Some(tok_s.clone())
         } else {
             responses
                 .iter()
                 .any(|r| in_script_text(r, &named))
                 .then_some(named)
         };
-        let hits = probe
+        let hits: Vec<_> = probe
             .hits
             .into_iter()
             .filter(|h| crate::crawl::same_origin(&h.page_url, &origin))
             .collect();
         webprobe_support::dedup::DomProbeOutcome {
+            also_served: also_served(&hits, &responses, &tok_s),
             hits,
             reflected,
             stored: tok_st,
@@ -543,6 +544,7 @@ macro_rules! dom_family_check {
                 let webprobe_support::dedup::DomProbeOutcome {
                     hits,
                     reflected: reflected_token,
+                    also_served,
                     stored: stored_token,
                     complete,
                     diagnostic,
@@ -585,10 +587,15 @@ macro_rules! dom_family_check {
                             "location.hash+location.search" => "location.hash and location.search",
                             _ => "the URL (query or fragment; part not attributable)",
                         };
+                        let served_note = if also_served.contains(&hit.sink_value) {
+                            "<br><br>The server's response also contains the value, so the script may have read it from the page and not from the URL."
+                        } else {
+                            ""
+                        };
                         (
                             $issue,
                             format!(
-                                "The application may be vulnerable to {}. Data is read from <b>{}</b> and passed to <b>{}</b>.<br><br>The source value <b>{}</b> reached the sink as <b>{}</b>.",
+                                "The application may be vulnerable to {}. Data is read from <b>{}</b> and passed to <b>{}</b>.<br><br>The source value <b>{}</b> reached the sink as <b>{}</b>.{served_note}",
                                 $family,
                                 util::html_encode(provenance_note),
                                 util::html_encode(&hit.sink),
@@ -660,6 +667,31 @@ fn named_value_token(tok_s: &str) -> String {
 /// nothing where it lands, but an encoder does not leave it as it is.
 fn value_mark(tok_s: &str) -> String {
     format!("{}<1", named_value_token(tok_s))
+}
+
+/// The sink values of the hits whose query token is in a response as well.
+/// The appended payload and the value of a named parameter are told apart.
+fn also_served(hits: &[crate::crawl::DomHit], responses: &[Vec<u8>], tok_s: &str) -> Vec<String> {
+    let named = named_value_token(tok_s);
+    let tokens = |text: &str| {
+        (
+            text.contains(&named),
+            text.replace(&named, "").contains(tok_s),
+        )
+    };
+    let served: Vec<_> = responses
+        .iter()
+        .map(|r| tokens(&String::from_utf8_lossy(r)))
+        .collect();
+    hits.iter()
+        .filter(|h| h.source.contains("location.search"))
+        .map(|h| &h.sink_value)
+        .filter(|value| {
+            let holds = tokens(value);
+            served.iter().any(|s| holds.0 && s.0 || holds.1 && s.1)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Whether a hit is evidence for its sink's family. The appended payload
@@ -1532,6 +1564,30 @@ fn a_template_marker_shown_but_not_served_is_client_side_evaluation() {
         }),
         None
     );
+}
+
+#[test]
+fn a_value_the_server_returns_too_is_noted() {
+    let hit = |source: &str, value: &str| crate::crawl::DomHit {
+        source: source.into(),
+        sink: "element.innerHTML".into(),
+        source_value: value.into(),
+        sink_value: value.into(),
+        page_url: "http://h/p".into(),
+    };
+    let named = value_mark("wpSs");
+    let hits = [
+        hit("location.search", &named),
+        hit("location.search", "__proto__[wpSs]=wpSs"),
+        hit("location.hash", "wpHh"),
+    ];
+    let page = |body: &str| vec![format!("HTTP/1.1 200 OK\r\n\r\n{body}").into_bytes()];
+    // A heading with the named value says nothing about the payload.
+    let heading = page(&format!("<h1>{}</h1>", util::html_encode(&named)));
+    assert_eq!(also_served(&hits, &heading, "wpSs"), [named]);
+    let link = page("<a href='?__proto__[wpSs]=wpSs'>");
+    assert_eq!(also_served(&hits, &link, "wpSs"), ["__proto__[wpSs]=wpSs"]);
+    assert!(also_served(&hits, &page("<h1>Search</h1>"), "wpSs").is_empty());
 }
 
 #[test]

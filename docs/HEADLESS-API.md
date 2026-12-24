@@ -87,7 +87,9 @@ Two things to know:
 `webprobe-headless mcp` (or the `webprobe-mcp` binary) serves the catalog
 over MCP's stdio transport: `initialize`, `tools/list`, `tools/call`. A
 call may carry `_origins` (a list of URLs) and `_project` in its arguments;
-they are taken out before the tool sees them. A client configuration:
+they are taken out before the tool sees them. Each origin has to be a URL, or
+the call is refused; a scan or crawl the call starts follows links under its
+origins only. A client configuration:
 
 ```json
 {"mcpServers": {"webprobe": {"command": "webprobe-mcp"}}}
@@ -571,6 +573,14 @@ links, as Katana, gospider and hakrawler do:
   `/v3/api-docs`, `/api-docs`, `manifest.json`, `crossdomain.xml` and
   `clientaccesspolicy.xml`. Each is kept only when its Content-Type is
   right, so a catch-all page does not add them all.
+
+The crawl's browser reaches the target through a proxy of WebProbe's own. Its
+requests share the task's resource pool and use the upstream proxy, hostname
+overrides, client certificates and platform authentication of the project. The
+cookie jar, session handling rules and extensions do not change them. A
+cleartext WebSocket (`ws://`) is passed on outside the pool, and an Obscura
+build without `--ignore-certificate-errors` gets a plain tunnel for HTTPS, so
+the pool, certificates and authentication do not apply to that.
 
 In the browser crawl (Chromium, Obscura or Lightpanda), each page also gets
 crawlergo-style event triggering. The events that inline `on*` handlers
@@ -1136,7 +1146,7 @@ optional `delay_ms` between them).
 | `exchange_read` | Read one proxy exchange by id (bounded, redacted). |
 | `extension_list` | The loaded extensions: name, kind, source, whether enabled, and their last error lines. |
 | `extension_load` | Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load. |
-| `extension_unload` | Unload a loaded extension by name; its unloading handlers run first. |
+| `extension_unload` | Unload a loaded extension by name, for this run; its unloading handlers run first. It stays installed: its files are kept and the desktop app loads it again at the next start. |
 | `fast_send_cancel` | Cancel the high-rate attack, or hold it and let it go on with `pause`. |
 | `fast_send_results` | The high-rate attack's rows, or one row's request and response, credentials hidden. |
 | `fast_send_start` | Send one request with many payloads over reused connections, pipelined, through a gate or from a sandboxed script. In scope only; at most 500 requests a second and 50,000 in all. |

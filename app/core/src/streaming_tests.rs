@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::net::Shared;
 
-fn proxy() -> Arc<Shared> {
+pub(crate) fn proxy() -> Arc<Shared> {
     let shared = Shared::new();
     // Port 0: the listener takes a free port itself and publishes it.
     // Picking one here and releasing it for the listener to bind later
@@ -111,7 +111,7 @@ fn read_until(r: &mut BufReader<TcpStream>, want: &str) -> String {
     }
 }
 
-fn history_entry(shared: &Shared, path: &str) -> crate::net::HistEntry {
+pub(crate) fn history_entry(shared: &Shared, path: &str) -> crate::net::HistEntry {
     for _ in 0..1000 {
         let which = crate::history::Which::All;
         if let Some(e) = shared.history.newest(which, 1, |e| e.path() == path).pop() {
@@ -420,35 +420,6 @@ fn a_response_too_large_to_hold_reaches_the_client_whole() {
         let raw = e.resp_raw.unwrap();
         assert!(raw.is_stored() && raw.ends_with(&part), "{path}");
     }
-}
-
-/// #1826: a request body over the limit is answered, not just dropped, also
-/// to a client that sends all of it before it reads.
-#[test]
-fn a_request_too_large_to_hold_is_answered_with_413() {
-    let shared = proxy();
-    let mut c =
-        TcpStream::connect(("127.0.0.1", shared.listen.proxy_port.load(Ordering::SeqCst))).unwrap();
-    c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
-    let part = vec![b'x'; 1024 * 1024];
-    write!(
-        c,
-        "POST http://127.0.0.1:9/upload HTTP/1.1\r\nHost: 127.0.0.1:9\r\nContent-Length: {}\r\n\r\n",
-        65 * part.len()
-    )
-    .unwrap();
-    for _ in 0..65 {
-        c.write_all(&part).unwrap();
-    }
-    let mut answer = String::new();
-    c.read_to_string(&mut answer).unwrap();
-    assert!(answer.starts_with("HTTP/1.1 413 "), "{answer}");
-    assert!(answer.contains("64 MB"), "{answer}");
-    let e = history_entry(&shared, "/upload");
-    assert_eq!(
-        e.note.as_deref(),
-        Some("Request body over 64 MB: not forwarded")
-    );
 }
 
 #[test]
