@@ -865,14 +865,24 @@ fn bruno_left_out(r: &Value, of: &str, variables: bool, notes: &mut Notes) {
 fn bruno_folder(item: &Value, name: String, depth: usize, notes: &mut Notes) -> Folder {
     let root = bruno_root(item);
     bruno_left_out(root, &name, true, notes);
-    let auth = match bruno_auth(root, &name, notes) {
-        // To Bruno a folder without auth is one that says nothing: its
-        // requests take what is above it.
-        Auth::None if root.pointer("/auth/mode").and_then(Value::as_str) == Some("none") => {
-            Auth::Inherit
-        }
-        auth => auth,
-    };
+    let auth = bruno_auth(root, &name, notes);
+    // Bruno does not agree with itself on a folder whose mode is "none".
+    // Folder auth came with v2.0.0, and up to v3.5.3 such a folder was passed
+    // over, so its requests took the credential above it. Since v4.0.0 the
+    // desktop app sends them with none (`mergeAuth` in
+    // packages/bruno-electron/src/utils/collection.js, changed by
+    // github.com/usebruno/bruno/pull/8027), while its command line still
+    // passes the folder over in v4.4.0 (packages/bruno-cli/src/utils/
+    // collection.js). An export does not say which was meant, so "none" is
+    // taken at its word: no request gets a credential its author may have
+    // switched off.
+    if root.pointer("/auth/mode").and_then(Value::as_str) == Some("none") {
+        notes.add(
+            "a folder's auth is none, so its requests that inherit were imported without the \
+             collection's credential (Bruno before 4.0 used it; set the folder to inherit for that)",
+            &name,
+        );
+    }
     let mut items = bruno_items(item, &name, depth + 1, notes);
     push_headers(&mut items, &bruno_headers(root));
     Folder {
@@ -1168,7 +1178,7 @@ mod tests {
             token: "{{grant}}".into(),
         };
         assert_eq!(all[0].auth(&c), bearer);
-        assert_eq!(all[1].auth(&c), bearer, "a folder of mode none says nothing");
+        assert_eq!(all[1].auth(&c), Auth::None);
         assert_eq!(all[2].auth(&c), Auth::None);
         let headers = |at: usize| -> Vec<(&str, &str)> {
             all[at]
@@ -1189,6 +1199,40 @@ mod tests {
         ] {
             assert!(notes.contains(said), "{said} in {notes}");
         }
+    }
+
+    /// The document of a collection with a bearer token and one folder of
+    /// this auth mode, whose request inherits.
+    fn bruno_folder_of_mode(mode: &str) -> Collection {
+        let doc = serde_json::json!({"name": "B", "version": "1",
+            "root": {"request": {"auth": {"mode": "bearer", "bearer": {"token": "{{grant}}"}}}},
+            "items": [{"type": "folder", "name": "open",
+                "root": {"request": {"auth": {"mode": mode}}},
+                "items": [{"type": "http", "name": "a", "request": {
+                    "method": "GET", "url": "https://api.test/a", "auth": {"mode": "inherit"}}}]}]})
+        .to_string();
+        import_collection(&doc, ImportFormat::Bruno).unwrap()
+    }
+
+    #[test]
+    fn a_bruno_folder_of_mode_none_keeps_the_collections_credential_out() {
+        let c = bruno_folder_of_mode("none");
+        assert_eq!(all_requests(&c)[0].auth(&c), Auth::None);
+        let notes = c.import_notes.join("\n");
+        assert!(
+            notes.contains("without the collection's credential") && notes.ends_with(": open"),
+            "{notes}"
+        );
+    }
+
+    #[test]
+    fn a_bruno_folder_of_mode_inherit_takes_the_collections_credential() {
+        let c = bruno_folder_of_mode("inherit");
+        let bearer = Auth::Bearer {
+            token: "{{grant}}".into(),
+        };
+        assert_eq!(all_requests(&c)[0].auth(&c), bearer);
+        assert!(c.import_notes.is_empty(), "{:?}", c.import_notes);
     }
 
     #[test]
