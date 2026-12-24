@@ -253,6 +253,33 @@ mod pool_tests {
         assert_eq!(pool.in_flight(), 0);
     }
 
+    /// A sender that asks for its next place the moment it gives one back
+    /// does not get ahead of those already waiting.
+    #[test]
+    fn places_go_out_in_the_order_they_were_asked_for() {
+        let shared = Arc::new(net::Shared::in_memory());
+        shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+        let pool = scan_permits(&shared);
+        let order = std::sync::Mutex::new(Vec::new());
+        let held = pool.acquire(&shared);
+        std::thread::scope(|scope| {
+            for i in 0..4 {
+                let (pool, shared, order) = (pool.clone(), shared.clone(), &order);
+                scope.spawn(move || {
+                    let _place = pool.acquire(&shared);
+                    order.lock().unwrap().push(i);
+                });
+                // Queued before the next one asks.
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            drop(held);
+            let _again = pool.acquire(&shared);
+            order.lock().unwrap().push(9);
+        });
+        assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3, 9]);
+        assert_eq!(pool.in_flight(), 0);
+    }
+
     /// A stopped scan's sends do not wait behind a full pool.
     #[test]
     fn a_stopped_scan_does_not_wait_for_a_place() {

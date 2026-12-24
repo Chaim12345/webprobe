@@ -505,11 +505,21 @@ pub(crate) fn pooled_with(
 /// `scan_cfg.concurrency()` scan requests are in flight at once, across
 /// every scan and crawl task (one pool, as Burp's default resource pool is
 /// shared by the tasks that use it). The limit is read on every wait, so a
-/// change applies to requests not yet started.
+/// change applies to requests not yet started. Places go out in the order
+/// they were asked for, so a task that asks again the moment its request
+/// ends cannot keep the others out.
 #[derive(Default)]
 pub struct ScanPermits {
-    in_flight: std::sync::Mutex<usize>,
+    places: std::sync::Mutex<Places>,
     freed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Places {
+    in_flight: usize,
+    /// The requests waiting for a place, the longest waiting first.
+    waiting: std::collections::VecDeque<u64>,
+    next_turn: u64,
 }
 
 crate::net::tool_slot!(
@@ -531,7 +541,11 @@ pub struct ScanPermit {
 impl ScanPermits {
     /// Requests in flight now.
     pub fn in_flight(&self) -> usize {
-        *self.in_flight.lock().unwrap_or_else(|e| e.into_inner())
+        self.places().in_flight
+    }
+
+    fn places(&self) -> std::sync::MutexGuard<'_, Places> {
+        self.places.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -552,30 +566,33 @@ impl ScanPermitsSlot {
         // can really start, so one that queued behind a full pool cannot
         // start on a turn it was given before a back-off or a new delay.
         let state = run_pool_state(shared);
-        let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        let mut places = self.places();
+        let turn = places.next_turn;
+        places.next_turn += 1;
+        places.waiting.push_back(turn);
         loop {
             let limit = if state.options().concurrent_request_limit_enabled {
                 run_concurrency(shared)
             } else {
                 crate::net::MAX_SCAN_CONCURRENCY
             };
-            if *n < limit
-                || shared
-                    .scan
-                    .run()
-                    .stop
-                    .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                *n += 1;
+            let is_next = places.waiting.front() == Some(&turn) && places.in_flight < limit;
+            if is_next || stopped() {
+                places.waiting.retain(|t| *t != turn);
+                places.in_flight += 1;
                 break;
             }
-            n = self
+            places = self
                 .freed
-                .wait_timeout(n, std::time::Duration::from_millis(100))
+                .wait_timeout(places, std::time::Duration::from_millis(100))
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
-        drop(n);
+        // The one behind may have a place too.
+        if !places.waiting.is_empty() {
+            self.freed.notify_all();
+        }
+        drop(places);
         // The place is held by the permit from here, so a stop or a panic
         // while waiting for the clock gives it back.
         let permit = ScanPermit { pool: self.clone() };
@@ -586,14 +603,10 @@ impl ScanPermitsSlot {
 
 impl Drop for ScanPermit {
     fn drop(&mut self) {
-        let mut n = self
-            .pool
-            .in_flight
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *n = n.saturating_sub(1);
-        drop(n);
-        self.pool.freed.notify_one();
+        let mut places = self.pool.places();
+        places.in_flight = places.in_flight.saturating_sub(1);
+        drop(places);
+        self.pool.freed.notify_all();
     }
 }
 
