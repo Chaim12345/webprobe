@@ -130,6 +130,20 @@ pub fn untrusted_detail(detail: &str, remediation: &str) -> String {
     out
 }
 
+/// The two parts [`untrusted_detail`] made one text of: the detail, with what
+/// was added after it, and the remediation (empty when it has none).
+pub fn detail_and_remediation(text: &str) -> (String, &str) {
+    const BEGIN: &str = "<p><b>Remediation:</b> ";
+    let Some((detail, rest)) = text.rsplit_once(BEGIN) else {
+        return (text.to_string(), "");
+    };
+    // The paragraph that names who reported it comes last.
+    let end = rest.rfind("<p>Reported by the ").unwrap_or(rest.len());
+    let (remediation, after) = rest.split_at(end);
+    let remediation = remediation.strip_suffix("</p>").unwrap_or(remediation);
+    (format!("{detail}{after}"), remediation)
+}
+
 impl ScanIssue {
     pub fn with_evidence(mut self, evidence: Vec<ScanEvidence>) -> Self {
         self.evidence = evidence;
@@ -420,6 +434,19 @@ mod untrusted_detail_tests {
             untrusted_detail("<b>x</b><script>alert(1)</script>", ""),
             "<b>x</b>&lt;script&gt;alert(1)&lt;/script&gt;"
         );
+    }
+
+    #[test]
+    fn detail_and_remediation_come_apart_again() {
+        let by = "<p>Reported by the extension Ext.</p>";
+        let text = untrusted_detail("<p>Bad.</p>", "<p>Fix it.</p>") + by;
+        assert_eq!(
+            detail_and_remediation(&text),
+            (format!("<p>Bad.</p>{by}"), "<p>Fix it.</p>")
+        );
+        let text = untrusted_detail("Bad.", "Fix it.");
+        assert_eq!(detail_and_remediation(&text), ("Bad.".into(), "Fix it."));
+        assert_eq!(detail_and_remediation("Bad."), ("Bad.".into(), ""));
     }
 
     #[test]

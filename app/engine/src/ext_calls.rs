@@ -1487,25 +1487,39 @@ pub fn dispatch(
             let builtin = args["builtin"].as_bool().unwrap_or(false);
             let extension_type = webprobe_support::issues::issue_type_id("Extension generated issue");
             let bambda_type = webprobe_support::issues::issue_type_id(webprobe_support::issues::BAMBDA_ISSUE_NAME);
-            let listed: Vec<(u64, Value)> = shared
+            let listed: Vec<_> = shared
                 .issues
                 .lock()
                 .iter()
                 .filter(|i| !builtin || (i.type_id != extension_type && i.type_id != bambda_type))
-                .map(|i| (i.id, json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": i.base_url.clone().unwrap_or_else(|| format!("https://{}{}", i.host, i.path))})))
+                .cloned()
                 .collect();
             let owners = tasks.as_ref().map(|_| crate::scan::issue_owners(shared));
             let mine = |id: u64| match (&tasks, &owners) {
                 (Some(tasks), Some(owners)) => owners.get(&id).is_some_and(|t| tasks.contains(t)),
                 _ => true,
             };
-            Ok(Value::Array(
-                listed
-                    .into_iter()
-                    .filter(|(id, _)| mine(*id))
-                    .map(|(_, v)| v)
-                    .collect(),
-            ))
+            let mut origins = crate::ext_host::IssueOrigins::new(shared);
+            let mine = listed.iter().filter(|i| mine(i.id));
+            Ok(mine.map(|i| crate::ext_host::issue_json(i, &mut origins)).collect())
+        }
+        // The messages of one issue, asked for when an extension reads them
+        // (#1857); none when the issue was deleted since.
+        "scanner.issue-messages" => {
+            let id = args["id"].as_u64().unwrap_or(0);
+            let issue = shared.issues.lock().iter().find(|i| i.id == id).cloned();
+            let Some(issue) = issue else {
+                return Ok(json!([]));
+            };
+            let url = crate::ext_host::IssueOrigins::new(shared).url(&issue);
+            let (secure, host, port, _) = crate::discovery::parse_origin(&url)
+                .unwrap_or_else(|| (true, issue.host.clone(), 443, String::new()));
+            let messages = issue.evidence.iter().map(|e| {
+                json!({"host": host, "port": port, "secure": secure,
+                    "request": util::b64_encode(&e.request),
+                    "response": e.response.as_ref().map(|r| util::b64_encode(r))})
+            });
+            Ok(messages.collect())
         }
         "scanner.add-issues" => {
             let issues = args["issues"].as_array().map(|a| a.iter().map(|i| issue_of(i, extension)).collect()).unwrap_or_default();
@@ -2880,6 +2894,42 @@ mod tests {
             .items
             .extend((1..=5).map(|id| row(id, proxied)));
         assert_eq!(read("sitemap.items", &|_| {}).0, [200, 1, 2, 3, 4, 5]);
+    }
+
+    /// #1857: an issue is read with its place, its remediation and an id that
+    /// brings its messages; the messages are not in the list.
+    #[test]
+    fn an_issue_is_read_with_its_remediation_and_messages() {
+        let shared = crate::net::Shared::in_memory();
+        let raw = |text: &str| util::b64_encode(text.as_bytes());
+        let (request, response) = (
+            "GET /a HTTP/1.1\r\nHost: i.test\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n\r\n",
+        );
+        let issue = json!({"name": "Mine", "detail": "Bad.", "remediation": "Fix it.",
+            "baseUrl": "http://i.test:8080/a", "severity": "HIGH", "confidence": "CERTAIN",
+            "evidence": [{"request": raw(request), "response": raw(response)}, {"request": raw(request)}]});
+        let args = json!({"issues": [issue]});
+        dispatch(&shared, "Ext", "scanner.add-issues", &args).unwrap();
+        let listed = dispatch(&shared, "x", "scanner.issues", &json!({})).unwrap();
+        assert_eq!(listed[0]["remediation"], "Fix it.");
+        assert_eq!(
+            listed[0]["detail"],
+            "Bad.<p>Reported by the extension Ext.</p>"
+        );
+        assert!(!listed.to_string().contains(&raw(request)));
+        let args = json!({"id": listed[0]["id"]});
+        let messages = dispatch(&shared, "x", "scanner.issue-messages", &args).unwrap();
+        assert_eq!(
+            messages,
+            json!([
+                {"host": "i.test", "port": 8080, "secure": false, "request": raw(request), "response": raw(response)},
+                {"host": "i.test", "port": 8080, "secure": false, "request": raw(request), "response": null},
+            ])
+        );
+        shared.issues.lock().clear();
+        let messages = dispatch(&shared, "x", "scanner.issue-messages", &args).unwrap();
+        assert_eq!(messages, json!([]), "deleted since");
     }
 
     /// #584: organizer items report the service captured with them, not a

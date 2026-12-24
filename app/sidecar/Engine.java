@@ -538,8 +538,7 @@ final class Engine {
         if (r instanceof List<?> l) {
             for (Object o : l) {
                 Map<String, Object> m = (Map<String, Object>) o;
-                out.add(issue(Wire.str(m, "name", ""), Wire.str(m, "detail", ""), "", Wire.str(m, "baseUrl", ""),
-                        severity(Wire.str(m, "severity", "info")), confidence(Wire.str(m, "confidence", "Firm")), List.of()));
+                out.add(readIssue(m));
             }
         }
         return out;
@@ -893,7 +892,7 @@ final class Engine {
          })
          .on("registerScanCheck", a -> reg(LEGACY, (ScanCheck) notNull(a[0], "Scan check cannot be null.")))
          .on("registerInsertionPointProvider", a -> reg(POINT_PROVIDERS, (AuditInsertionPointProvider) notNull(a[0], "Insertion point provider cannot be null.")))
-         .on("registerAuditIssueHandler", a -> issueHandler((burp.api.montoya.scanner.audit.AuditIssueHandler) notNull(a[0], "Handler cannot be null.")))
+         .on("registerAuditIssueHandler", a -> Bridge.register(ISSUE_HANDLERS, (burp.api.montoya.scanner.audit.AuditIssueHandler) notNull(a[0], "Handler cannot be null.")))
          .on("startCrawl", a -> startCrawl((burp.api.montoya.scanner.CrawlConfiguration) a[0]))
          .on("startAudit", a -> startAudit(a.length > 0 ? a[0] : null))
          .on("generateReport", a -> { report((List<AuditIssue>) a[0], String.valueOf(a[1]), (java.nio.file.Path) a[2]); return null; })
@@ -1130,43 +1129,25 @@ final class Engine {
     }
 
     static final List<burp.api.montoya.scanner.audit.AuditIssueHandler> ISSUE_HANDLERS = new CopyOnWriteArrayList<>();
-    private static Thread issueWatch;
+    /** Runs the issue handlers, one issue after the other. */
+    private static final java.util.concurrent.ExecutorService ISSUE_NEWS =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> MontoyaBridge.daemon(r, "audit-issues"));
 
-    private static String issueKey(AuditIssue i) {
-        return i.name() + "\n" + i.baseUrl() + "\n" + i.detail();
-    }
-
-    /** Scanner.registerAuditIssueHandler: the handler is told about every
-     *  issue that appears after it registers. WebProbe has no push channel
-     *  for issues, so one daemon thread reads the issue list once a second
-     *  while any handler is registered; issues listed before registration
-     *  are not reported. */
-    static synchronized Object issueHandler(burp.api.montoya.scanner.audit.AuditIssueHandler handler) {
-        Object registration = Bridge.register(ISSUE_HANDLERS, handler);
-        if (issueWatch == null) {
-            java.util.Set<String> seen = new java.util.HashSet<>();
-            for (AuditIssue i : issues()) seen.add(issueKey(i));
-            issueWatch = new Thread(() -> {
-                while (true) {
-                    try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
-                    try {
-                        // With no handler left the list is still read, so an
-                        // issue raised meanwhile is not replayed to a later one.
-                        for (AuditIssue i : issues()) {
-                            if (!seen.add(issueKey(i))) continue;
-                            for (var h : ISSUE_HANDLERS) {
-                                try { h.handleNewAuditIssue(i); }
-                                catch (Throwable t) { Logs.error("audit issue handler failed: " + Logs.trace(t)); }
-                            }
-                        }
-                    } catch (Throwable t) { /* the host is gone or busy; try again */ }
+    /** Issues came to WebProbe's list: the handlers registered by now are told
+     *  of each (#1857). */
+    @SuppressWarnings("unchecked")
+    static void issuesAdded(List<Object> issues) {
+        List<burp.api.montoya.scanner.audit.AuditIssueHandler> handlers = List.copyOf(ISSUE_HANDLERS);
+        if (handlers.isEmpty()) return;
+        for (Object o : issues) {
+            AuditIssue i = readIssue((Map<String, Object>) o);
+            ISSUE_NEWS.execute(() -> {
+                for (var h : handlers) {
+                    try { h.handleNewAuditIssue(i); }
+                    catch (Throwable t) { Logs.error("audit issue handler failed: " + Logs.trace(t)); }
                 }
-            }, "audit-issue-watch");
-            issueWatch.setDaemon(true);
-            issueWatch.setContextClassLoader(MontoyaBridge.extensionLoader());
-            issueWatch.start();
+            });
         }
-        return registration;
     }
 
     static <T> Object reg(List<T> l, T item) {
@@ -1178,13 +1159,27 @@ final class Engine {
     static int activeCount() { return ACTIVE.size() + LEGACY.size(); }
     static int passiveCount() { return PASSIVE.size() + LEGACY.size(); }
 
-    /** AuditIssue.auditIssue(..) (and issues read back from WebProbe). */
-    static AuditIssue issue(String name, String detail, String remediation, String baseUrl, AuditIssueSeverity sev, AuditIssueConfidence conf, List<HttpRequestResponse> rrs) {
+    /** An issue of WebProbe's list; its messages are read when asked for. */
+    @SuppressWarnings("unchecked")
+    static AuditIssue readIssue(Map<String, Object> m) {
+        String name = Wire.str(m, "name", ""), detail = Wire.str(m, "detail", ""), remediation = Wire.str(m, "remediation", ""), baseUrl = Wire.str(m, "baseUrl", "");
+        AuditIssueSeverity sev = severity(Wire.str(m, "severity", "info"));
+        AuditIssueConfidence conf = confidence(Wire.str(m, "confidence", "Firm"));
+        List<HttpRequestResponse> rrs = new ArrayList<>();
+        boolean[] read = { false };
         return Api.obj()
                 .on("name", a -> name).on("detail", a -> detail).on("remediation", a -> remediation).on("baseUrl", a -> baseUrl)
                 .on("httpService", a -> Messages.service(Messages.svcFromUrl(baseUrl)))
                 .on("severity", a -> sev).on("confidence", a -> conf)
-                .on("requestResponses", a -> rrs).on("collaboratorInteractions", a -> List.of())
+                .on("definition", a -> issueDefinition(name, null, null, sev, (int) Wire.num(m.get("type"))))
+                .on("requestResponses", a -> {
+                    synchronized (rrs) {
+                        if (!read[0]) for (Object o : (List<?>) Wire.call("scanner.issue-messages", "{\"id\":" + (long) Wire.num(m.get("id")) + "}")) rrs.add(Ui.pair((Map<String, Object>) o));
+                        read[0] = true;
+                    }
+                    return java.util.Collections.unmodifiableList(rrs);
+                })
+                .on("collaboratorInteractions", a -> List.of())
                 .text(name + " @ " + baseUrl)
                 .as(AuditIssue.class);
     }

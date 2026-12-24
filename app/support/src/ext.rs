@@ -310,6 +310,9 @@ pub trait ProxyHooks: Send + Sync {
     /// Issues the extension reported were deleted: (URL, name) of each. Its
     /// scan checks may report them again (#1854).
     fn issues_removed(&self, _issues: &[(String, String)]) {}
+    /// Issues came to the issue list, as the bridge reads one: for the
+    /// extension's audit issue handlers. Does not wait for them.
+    fn issues_added(&self, _issues: &[serde_json::Value]) {}
     /// Unload now: the extension's unloading handlers run and it stops
     /// (#881: at app exit, while WebProbe is still running). Calling it
     /// again does nothing.

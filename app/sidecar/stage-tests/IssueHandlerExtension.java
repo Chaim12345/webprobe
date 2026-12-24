@@ -7,8 +7,11 @@ public class IssueHandlerExtension implements BurpExtension {
     @Override
     public void initialize(MontoyaApi api) {
         api.extension().setName("Audit issue handler regression");
-        api.scanner().registerAuditIssueHandler(issue ->
-            api.logging().logToError("audit issue handler saw: " + issue.name() + " @ " + issue.baseUrl()));
+        api.scanner().registerAuditIssueHandler(issue -> {
+            StringBuilder messages = new StringBuilder();
+            for (var rr : issue.requestResponses()) messages.append(rr.request().url()).append(' ').append(rr.statusCode());
+            api.logging().logToError("audit issue handler saw: " + issue.name() + " @ " + issue.baseUrl() + " [" + messages + "]");
+        });
         api.logging().logToError("audit issue handler registered");
     }
 }

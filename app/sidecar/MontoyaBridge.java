@@ -204,6 +204,7 @@ public class MontoyaBridge {
             if (type.equals("shutdown")) break;
             if (type.equals("show")) { Ui.show(); continue; }
             if (type.equals("project-opened")) { Engine.projectOpened(); continue; }
+            if (type.equals("issues-added")) { Engine.issuesAdded((java.util.List<Object>) msg.get("issues")); continue; }
             if (type.equals("issues-removed")) { Engine.issuesRemoved((java.util.List<java.util.List<String>>) msg.get("issues")); continue; }
             if (type.equals("restore")) {
                 @SuppressWarnings("unchecked")

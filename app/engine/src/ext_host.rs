@@ -89,6 +89,71 @@ pub fn scope_changed(shared: &crate::net::Shared) {
     }
 }
 
+/// `added` came to the issue list: the extensions' audit issue handlers are
+/// told (#1857). Not under the issue list's lock.
+pub fn issues_added(shared: &crate::net::Shared, added: &[webprobe_support::issues::ScanIssue]) {
+    let extensions = active_hooks(shared);
+    if added.is_empty() || extensions.is_empty() {
+        return;
+    }
+    let mut origins = IssueOrigins::new(shared);
+    let added: Vec<_> = added.iter().map(|i| issue_json(i, &mut origins)).collect();
+    for hooks in extensions {
+        hooks.issues_added(&added);
+    }
+}
+
+/// Where the hosts of WebProbe's own issues are, which name no scheme or port:
+/// as last seen in the history or by the crawler.
+pub struct IssueOrigins<'a> {
+    shared: &'a crate::net::Shared,
+    known: std::collections::HashMap<String, String>,
+}
+
+impl<'a> IssueOrigins<'a> {
+    pub fn new(shared: &'a crate::net::Shared) -> Self {
+        IssueOrigins {
+            shared,
+            known: Default::default(),
+        }
+    }
+
+    /// The URL an issue is at (Montoya `AuditIssue.baseUrl()`).
+    pub fn url(&mut self, i: &webprobe_support::issues::ScanIssue) -> String {
+        if let Some(url) = &i.base_url {
+            return url.clone();
+        }
+        let shared = self.shared;
+        let origin = self.known.entry(i.host.clone()).or_insert_with(|| {
+            let rows = [&shared.history, &shared.crawl.items];
+            let seen = rows.into_iter().find_map(|rows| {
+                let which = webprobe_session::history::Which::All;
+                let newest = rows.newest(which, 1, |e| e.host().eq_ignore_ascii_case(&i.host));
+                newest.into_iter().next()
+            });
+            seen.map_or_else(
+                || format!("https://{}", i.host),
+                |e| HttpService::new(&i.host, e.port, e.https).origin(),
+            )
+        });
+        format!("{origin}{}", i.path)
+    }
+}
+
+/// An issue as the bridge builds an `AuditIssue` from it. Its messages stay
+/// here until the extension asks for them, by the id (#1857).
+pub fn issue_json(
+    i: &webprobe_support::issues::ScanIssue,
+    origins: &mut IssueOrigins,
+) -> serde_json::Value {
+    let (detail, remediation) = webprobe_support::issues::detail_and_remediation(&i.detail);
+    serde_json::json!({
+        "id": i.id, "name": i.name, "detail": detail, "remediation": remediation,
+        "severity": if i.false_positive { "false positive" } else { i.sev.as_str() },
+        "confidence": i.confidence, "type": i.type_id, "baseUrl": origins.url(i),
+    })
+}
+
 /// `removed` left the issue list: what no other issue there says is news again
 /// to the scan checks that reported it (#1854). Not under the issue list's lock.
 pub fn issues_removed(
@@ -2339,6 +2404,10 @@ impl ProxyHooks for JavaSidecar {
 
     fn project_opened(&self) {
         self.tell(serde_json::json!({"type": "project-opened"}).to_string());
+    }
+
+    fn issues_added(&self, issues: &[serde_json::Value]) {
+        self.tell(serde_json::json!({"type": "issues-added", "issues": issues}).to_string());
     }
 
     fn issues_removed(&self, issues: &[(String, String)]) {
@@ -5198,11 +5267,21 @@ mod tests {
             &shared,
             vec![crate::scan::mk("low", "Listed before", &entry, "d")],
         );
-        let sc = JavaSidecar::spawn_with(
-            dir.to_str().unwrap(),
-            Some(crate::ext_calls::host_link(&shared)),
-        )
-        .expect("issue handler extension loads");
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("issue handler extension loads"),
+        );
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
         eventually(|| {
             sc.errors()
                 .iter()
@@ -5210,20 +5289,27 @@ mod tests {
                 .then_some(())
         });
         let entry = crate::net::HistEntry {
+            id: 1,
             host: "new.test".into(),
+            port: 8080,
             path: "/x".into(),
             ..Default::default()
         };
+        shared.history.push(entry.clone());
         crate::scan::add_issues(
             &shared,
-            vec![crate::scan::mk("high", "Reported after", &entry, "d")],
+            vec![
+                crate::scan::mk("high", "Reported after", &entry, "d").with_evidence(vec![
+                    webprobe_support::issues::ScanEvidence::new(
+                        b"GET /x HTTP/1.1\r\nHost: new.test\r\n\r\n",
+                        Some(b"HTTP/1.1 204 No Content\r\n\r\n"),
+                    ),
+                ]),
+            ],
         );
-        eventually(|| {
-            sc.errors()
-                .iter()
-                .any(|l| l.contains("audit issue handler saw: Reported after"))
-                .then_some(())
-        });
+        // With its place and its messages (#1857).
+        let want = "saw: Reported after @ http://new.test:8080/x [http://new.test:8080/x 204]";
+        eventually(|| sc.errors().iter().any(|l| l.contains(want)).then_some(()));
         let log = sc.errors();
         assert!(
             !log.iter().any(|l| l.contains("saw: Listed before")),
