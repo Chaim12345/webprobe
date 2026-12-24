@@ -4417,7 +4417,7 @@ fn stored_input_pairs_across_items_and_stage_a4_finds_stored_xss() {
     assert!(
         s.detail
             .contains("/comment is copied into the response for the URL http://127.0.0.1:")
-            && s.detail.contains("/list.<br><br>Burp has captured"),
+            && s.detail.contains("/list.<br><br>WebProbe has captured"),
         "{}",
         s.detail
     );
@@ -4467,7 +4467,7 @@ fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
         .find(|i| i.path == "/comment")
         .expect("stored input issue");
     assert!(
-        s.detail.contains("/list.<br><br>Burp has captured"),
+        s.detail.contains("/list.<br><br>WebProbe has captured"),
         "{}",
         s.detail
     );

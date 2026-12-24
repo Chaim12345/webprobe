@@ -705,7 +705,7 @@ impl RequestCheck for DomTemplateInjection {
             "Client-side template injection",
             &cx.entry,
             format!(
-                "The page evaluated template syntax supplied in its URL. The browser navigation carried the marker <b>{{{{A*B}}}}X{{{{!wp}}}}Y</b> (random operands and tokens) in the fragment and appended to each query value. After the page ran its scripts, its rendered text showed {shown}. The server's response to that navigation does not contain it, so a client-side template engine processed the input from <b>{source}</b>.<br><br>This is a WebProbe extra check: Burp's client-side template injection check needs the server to echo input inside an AngularJS ng-app element."
+                "The page evaluated template syntax supplied in its URL. The browser navigation carried the marker <b>{{{{A*B}}}}X{{{{!wp}}}}Y</b> (random operands and tokens) in the fragment and appended to each query value. After the page ran its scripts, its rendered text showed {shown}. The server's response to that navigation does not contain it, so a client-side template engine processed the input from <b>{source}</b>."
             ),
         );
         i.confidence = confidence.into();
