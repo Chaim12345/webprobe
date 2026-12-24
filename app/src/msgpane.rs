@@ -342,175 +342,16 @@ pub enum LineKind {
     Body,
 }
 
-/// Pretty view body: indented JSON when the body parses as JSON, otherwise the
-/// raw body. Burp's Pretty tab reformats JSON/XML/HTML; JSON is the common case.
+/// Pretty view body, laid out for what it looks like (see `crate::pretty`);
+/// anything else as it is.
 pub fn pretty_body(body: &str) -> String {
-    let t = body.trim();
-    if (t.starts_with('{') || t.starts_with('['))
-        && t.len() < 2_000_000
-        && serde_json::from_str::<serde::de::IgnoredAny>(t).is_ok()
-    {
-        return indent_json(t);
-    }
-    if t.len() < 2_000_000
-        && let Some(xml) = pretty_xml(t)
-    {
-        return xml;
-    }
-    body.to_string()
+    crate::pretty::body(None, body).unwrap_or_else(|| body.to_string())
 }
 
-/// Valid JSON text laid out one member per line with two-space indents.
-/// The text is re-spaced, not re-serialised: keys keep the order the server
-/// sent them in, duplicate keys stay, and numbers and escapes read exactly
-/// as on the wire.
-fn indent_json(text: &str) -> String {
-    fn line(out: &mut String, depth: usize) {
-        out.push('\n');
-        for _ in 0..depth {
-            out.push_str("  ");
-        }
-    }
-    let mut out = String::with_capacity(text.len() * 2);
-    let mut depth = 0usize;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                out.push(c);
-                let mut escaped = false;
-                for s in chars.by_ref() {
-                    out.push(s);
-                    if escaped {
-                        escaped = false;
-                    } else if s == '\\' {
-                        escaped = true;
-                    } else if s == '"' {
-                        break;
-                    }
-                }
-            }
-            '{' | '[' => {
-                out.push(c);
-                while chars.peek().is_some_and(|n| n.is_whitespace()) {
-                    chars.next();
-                }
-                // An empty object or array stays on one line.
-                if chars.peek().is_some_and(|n| matches!(n, '}' | ']')) {
-                    out.extend(chars.next());
-                } else {
-                    depth += 1;
-                    line(&mut out, depth);
-                }
-            }
-            '}' | ']' => {
-                depth = depth.saturating_sub(1);
-                line(&mut out, depth);
-                out.push(c);
-            }
-            ',' => {
-                out.push(c);
-                line(&mut out, depth);
-            }
-            ':' => out.push_str(": "),
-            c if c.is_whitespace() => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// XML with one element per line, indented by depth; an element holding only
-/// text stays on one line. `None` when the text is not XML (HTML is left as
-/// it is: its void elements do not nest) or its tags do not balance.
-pub fn pretty_xml(text: &str) -> Option<String> {
-    let t = text.trim();
-    let lower: String = t.chars().take(64).collect::<String>().to_ascii_lowercase();
-    if !t.starts_with('<') || lower.starts_with("<!doctype html") || lower.starts_with("<html") {
-        return None;
-    }
-    // Tokens: tags (including comments, CDATA, declarations) and text runs.
-    let mut tokens: Vec<&str> = Vec::new();
-    let mut rest = t;
-    while !rest.is_empty() {
-        if rest.starts_with('<') {
-            let end = if rest.starts_with("<!--") {
-                rest.find("-->").map(|i| i + 3)
-            } else if rest.starts_with("<![CDATA[") {
-                rest.find("]]>").map(|i| i + 3)
-            } else {
-                rest.find('>').map(|i| i + 1)
-            }?;
-            tokens.push(&rest[..end]);
-            rest = &rest[end..];
-        } else {
-            let end = rest.find('<').unwrap_or(rest.len());
-            if !rest[..end].trim().is_empty() {
-                tokens.push(rest[..end].trim());
-            }
-            rest = &rest[end..];
-        }
-    }
-    let is_open = |tok: &str| {
-        tok.starts_with('<')
-            && !tok.starts_with("</")
-            && !tok.starts_with("<?")
-            && !tok.starts_with("<!")
-            && !tok.ends_with("/>")
-    };
-    let is_close = |tok: &str| tok.starts_with("</");
-    let is_text = |tok: &str| !tok.starts_with('<') || tok.starts_with("<![CDATA[");
-    let name = |tok: &str| {
-        tok.trim_start_matches("</")
-            .trim_start_matches('<')
-            .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
-            .next()
-            .unwrap_or("")
-            .to_string()
-    };
-    if !tokens.iter().any(|tok| is_open(tok)) {
-        return None;
-    }
-    let mut out = String::new();
-    let mut stack: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        let tok = tokens[i];
-        let pad = "  ".repeat(stack.len());
-        if is_open(tok) {
-            // <a>text</a> on one line.
-            if i + 2 < tokens.len()
-                && is_text(tokens[i + 1])
-                && is_close(tokens[i + 2])
-                && name(tokens[i + 2]) == name(tok)
-            {
-                out.push_str(&format!("{pad}{tok}{}{}\n", tokens[i + 1], tokens[i + 2]));
-                i += 3;
-                continue;
-            }
-            // <a></a> on one line too.
-            if i + 1 < tokens.len() && is_close(tokens[i + 1]) && name(tokens[i + 1]) == name(tok) {
-                out.push_str(&format!("{pad}{tok}{}\n", tokens[i + 1]));
-                i += 2;
-                continue;
-            }
-            out.push_str(&format!("{pad}{tok}\n"));
-            stack.push(name(tok));
-        } else if is_close(tok) {
-            if stack.pop()? != name(tok) {
-                return None;
-            }
-            out.push_str(&format!("{}{tok}\n", "  ".repeat(stack.len())));
-        } else {
-            out.push_str(&format!("{pad}{tok}\n"));
-        }
-        i += 1;
-    }
-    if !stack.is_empty() {
-        return None;
-    }
-    out.truncate(out.trim_end().len());
-    Some(out)
+/// [`pretty_body`] of a message whose `head` can name the body's type.
+fn pretty_typed(head: &str, body: &str) -> String {
+    let media = crate::pretty::content_type(head);
+    crate::pretty::body(media, body).unwrap_or_else(|| body.to_string())
 }
 
 /// A fingerprint of a message's full content. Hashing is linear and cheap
@@ -1348,7 +1189,7 @@ pub fn message_lines(bytes: &[u8], pretty: bool) -> Vec<(LineKind, String)> {
     if has_body {
         out.push((LineKind::Body, String::new()));
         let b = if pretty {
-            grpc_pretty(head, bytes).unwrap_or_else(|| pretty_body(body))
+            grpc_pretty(head, bytes).unwrap_or_else(|| pretty_typed(head, body))
         } else {
             body.to_string()
         };
@@ -3583,27 +3424,6 @@ mod tests {
         st.live_url_encode = false;
         frame(vec![egui::Event::Text("=".into())], &mut text, &mut st);
         assert_eq!(text, "GET /?a=1%26b=");
-    }
-
-    #[test]
-    fn xml_is_indented_and_other_text_is_left_alone() {
-        let xml = "<?xml version=\"1.0\"?><soap:Envelope xmlns:soap=\"x\"><soap:Body><user id=\"7\"><name>Ann &amp; Bo</name><tags/><note></note><!-- c --><data><![CDATA[<raw>]]></data></user></soap:Body></soap:Envelope>";
-        let expected = "<?xml version=\"1.0\"?>\n<soap:Envelope xmlns:soap=\"x\">\n  <soap:Body>\n    <user id=\"7\">\n      <name>Ann &amp; Bo</name>\n      <tags/>\n      <note></note>\n      <!-- c -->\n      <data><![CDATA[<raw>]]></data>\n    </user>\n  </soap:Body>\n</soap:Envelope>";
-        assert_eq!(pretty_xml(xml).as_deref(), Some(expected));
-        assert_eq!(pretty_body(xml), expected);
-        // Already formatted input comes out the same.
-        assert_eq!(pretty_xml(expected).as_deref(), Some(expected));
-        // HTML, plain text and unbalanced markup are not reformatted.
-        assert_eq!(
-            pretty_xml("<!DOCTYPE html><html><body><br><p>x</p></body></html>"),
-            None
-        );
-        assert_eq!(pretty_xml("just text"), None);
-        assert_eq!(pretty_xml("<a><b></a></b>"), None);
-        assert_eq!(pretty_xml("<a><b>"), None);
-        assert_eq!(pretty_body("<a><b>"), "<a><b>");
-        // JSON still wins for JSON.
-        assert!(pretty_body("{\"a\":1}").contains("\n  \"a\": 1"));
     }
 
     #[test]
