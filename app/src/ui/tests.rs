@@ -2255,6 +2255,21 @@ fn send_to_intruder_keeps_the_destination_and_the_host_header() {
         );
     }
 
+    // An extension names the target itself.
+    for (header, update_host) in [("other.test", false), ("lab.local", true)] {
+        app.shared
+            .ui_events
+            .push(webprobe_core::ext_calls::ToolSend::Intruder {
+                request: format!("GET /x HTTP/1.1\r\nHost: {header}\r\n\r\n"),
+                target: "http://lab.local".into(),
+                https: false,
+                tab_name: String::new(),
+            });
+        crate::tools::drain_tool_sends(&mut app);
+        assert_eq!(app.intr.target, "http://lab.local");
+        assert_eq!(app.intr.update_host, update_host, "{header}");
+    }
+
     // The copied forms name the same place.
     assert_eq!(super::actions::history_url(&e), "http://127.0.0.1:8081/x");
     let curl = super::actions::curl_command_of(&e);
