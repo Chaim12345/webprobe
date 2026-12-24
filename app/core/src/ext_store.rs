@@ -1883,13 +1883,16 @@ mod tests {
             ext.enabled = false;
             crate::ext_host::with_host(&shared, |h| h.extensions.push(ext));
         }
-        let first =
-            || crate::ext_host::with_host(&shared, |h| Arc::clone(&h.extensions[0].hooks));
+        let first = || crate::ext_host::with_host(&shared, |h| Arc::clone(&h.extensions[0].hooks));
         let old = first();
         assert_eq!(restart(&shared, &old), Ok(Some("one".into())));
         assert!(!Arc::ptr_eq(&old, &first()));
         crate::ext_host::with_host(&shared, |h| {
-            let names: Vec<_> = h.extensions.iter().map(|e| e.hooks.extension_name()).collect();
+            let names: Vec<_> = h
+                .extensions
+                .iter()
+                .map(|e| e.hooks.extension_name())
+                .collect();
             assert_eq!(names, ["one", "two"]);
             assert!(!h.extensions[0].enabled);
         });

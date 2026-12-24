@@ -1292,7 +1292,11 @@ impl JavaSidecar {
             return Err(error);
         }
         let started = std::time::Instant::now();
-        let mut look = if gated { wait.min(crate::ext_lane::LOOK) } else { wait };
+        let mut look = if gated {
+            wait.min(crate::ext_lane::LOOK)
+        } else {
+            wait
+        };
         let outcome = loop {
             match rx.recv_timeout(look) {
                 Ok(reply) if reply.get("type").and_then(|t| t.as_str()) == Some("call") => {
@@ -1392,9 +1396,7 @@ impl JavaSidecar {
         }
         if let Some(n) = self.lanes.report(lane as usize) {
             let messages = if n == 1 { "message is" } else { "messages are" };
-            let text = format!(
-                "{n} {messages} waiting for its handlers, which run one at a time"
-            );
+            let text = format!("{n} {messages} waiting for its handlers, which run one at a time");
             self.own_event(&text);
             webprobe_support::notice::on_console(&format!("Extension {}: {text}", self.name));
         }

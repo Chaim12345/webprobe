@@ -388,11 +388,17 @@ pub fn run(
     let out = match ext.hooks.process_payloads(PROCESSOR, &[payload], "") {
         Ok(out) => out,
         Err(_) if ext.hooks.healthy() => {
-            say_once(source, "it gave no answer for a message, which passed unchanged");
+            say_once(
+                source,
+                "it gave no answer for a message, which passed unchanged",
+            );
             return None;
         }
         Err(_) => {
-            say_once(source, "it has stopped, and is started again for a later message");
+            say_once(
+                source,
+                "it has stopped, and is started again for a later message",
+            );
             return None;
         }
     };
