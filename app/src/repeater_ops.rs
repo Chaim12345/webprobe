@@ -572,6 +572,12 @@ fn send_once(
             Some(&mut sink),
         )
     };
+    if sink.cut() {
+        shared.log(&format!(
+            "Repeater: the streamed response of {url} is longer than {} MB; the rest is not shown",
+            webprobe_core::streaming::LIVE_MAX >> 20
+        ));
+    }
     if let Some(whole) = sink.into_response() {
         up.resp = Some(whole);
         up.error = None;
