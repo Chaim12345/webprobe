@@ -61,6 +61,10 @@ jobs:
         with:
           workspaces: app
           shared-key: packages-${{ matrix.name }}
+      # OpenSSL's build needs modules that the Perl of Git for Windows lacks.
+      - name: Use the full Perl
+        if: matrix.name == 'windows'
+        run: echo 'OPENSSL_SRC_PERL=C:\Strawberry\perl\bin\perl.exe' >> "$GITHUB_ENV"
       - name: Build
         working-directory: app
         run: cargo build --locked --profile dist --features "$FEATURES" --bin webprobe --bin webprobe-headless --bin webprobe-mcp
