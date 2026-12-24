@@ -1956,11 +1956,12 @@ mod next_at_tests {
 
 #[cfg(test)]
 mod private_write_tests {
-    use super::{private_dir, write_private_atomic};
+    use super::write_private_atomic;
 
     #[cfg(unix)]
     #[test]
     fn a_private_directory_is_0700_and_an_open_one_is_refused() {
+        use super::private_dir;
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("wp-private-dir-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
