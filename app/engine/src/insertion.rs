@@ -842,6 +842,22 @@ fn base64_decoded(s: &str, url: bool) -> Option<String> {
     printable(&decoded).then(|| String::from_utf8_lossy(&decoded).into_owned())
 }
 
+/// The parameters of URL-encoded `content` in order: the name and value as
+/// written, and how many of that name came before.
+fn url_pairs(content: &str) -> Vec<(&str, &str, usize)> {
+    let mut seen = std::collections::HashMap::<&str, usize>::new();
+    content
+        .split('&')
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            let n = seen.entry(k).or_default();
+            *n += 1;
+            (k, v, *n - 1)
+        })
+        .collect()
+}
+
 /// The points one level inside `node`'s value (burp.Zuq.Za over
 /// Zuq.ZP's content type: XML, JSON, else URL-encoded per Zi5p).
 fn nested_children(node: &InsertionPoint, array_limit: usize) -> Vec<InsertionPoint> {
@@ -860,12 +876,10 @@ fn nested_children(node: &InsertionPoint, array_limit: usize) -> Vec<InsertionPo
     match sniff(&content) {
         Sniff::Xml => xml_points(&content, Some(node)),
         Sniff::Json => json_points(&content, Some(node), array_limit),
-        Sniff::None if looks_url_encoded(&content) => content
-            .split('&')
-            .filter(|kv| !kv.is_empty())
-            .map(|kv| {
-                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-                InsertionPoint::nested(node, IpKind::Query, k, util::url_decode(v))
+        Sniff::None if looks_url_encoded(&content) => url_pairs(&content)
+            .into_iter()
+            .map(|(k, v, n)| {
+                InsertionPoint::nested(node, IpKind::Query, k, util::url_decode(v)).at_occurrence(n)
             })
             .collect(),
         Sniff::None => Vec::new(),
@@ -1007,8 +1021,9 @@ fn build_points(req: &str, parts: &util::HttpParts, sink: &mut Sink) {
     {
         return;
     }
-    for (name, value) in query_params_all(&parts.path) {
-        if !sink.offer_base(InsertionPoint::new(IpKind::Query, name, value)) {
+    let query = parts.path.split('?').nth(1).unwrap_or("");
+    for (name, value, n) in url_pairs(query) {
+        if !sink.offer_base(InsertionPoint::new(IpKind::Query, name, value).at_occurrence(n)) {
             return;
         }
     }
@@ -1040,9 +1055,10 @@ fn build_points(req: &str, parts: &util::HttpParts, sink: &mut Sink) {
             .into_iter()
             .all(|p| sink.offer_base(p)),
         BodyKind::Xml => xml_points_each(body, None, &mut |p| sink.offer_base(p)),
-        BodyKind::Form => body.split('&').filter(|x| !x.is_empty()).all(|kv| {
-            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-            sink.offer_base(InsertionPoint::new(IpKind::Body, k, util::url_decode(v)))
+        BodyKind::Form => url_pairs(body).into_iter().all(|(k, v, n)| {
+            sink.offer_base(
+                InsertionPoint::new(IpKind::Body, k, util::url_decode(v)).at_occurrence(n),
+            )
         }),
         BodyKind::None => true,
     };
@@ -1313,10 +1329,7 @@ pub fn graphql_string_args(doc: &str) -> Vec<(String, usize, usize, String)> {
 
 fn place_in_content(content: &str, ip: &InsertionPoint, value: &str) -> String {
     match &ip.kind {
-        IpKind::Query => replace_param(&format!("?{content}"), &ip.name, value)
-            .get(1..)
-            .unwrap_or("")
-            .to_string(),
+        IpKind::Query => replace_pair_value(content, &ip.name, ip.occurrence, value),
         IpKind::Json(path) => json_splice(content, path, value),
         IpKind::XmlParam { start, end } | IpKind::XmlAttr { start, end } => {
             splice(content, *start, *end, value)
@@ -1571,21 +1584,14 @@ pub fn inject(req: &str, ip: &InsertionPoint, value: &str) -> String {
     let parts = util::parse_http(req.as_bytes());
     let body = req.find("\r\n\r\n").map(|i| &req[i + 4..]).unwrap_or("");
     match &ip.kind {
-        IpKind::Query => rebuild_with_path(req, &replace_param(&parts.path, &ip.name, encoded)),
-        IpKind::Body => {
-            let new: Vec<String> = body
-                .split('&')
-                .map(|kv| {
-                    let k = kv.split('=').next().unwrap_or("");
-                    if k == ip.name {
-                        format!("{k}={encoded}")
-                    } else {
-                        kv.to_string()
-                    }
-                })
-                .collect();
-            with_body(req, &new.join("&"))
-        }
+        IpKind::Query => rebuild_with_path(
+            req,
+            &replace_param(&parts.path, &ip.name, ip.occurrence, encoded),
+        ),
+        IpKind::Body => with_body(
+            req,
+            &replace_pair_value(body, &ip.name, ip.occurrence, encoded),
+        ),
         IpKind::Json(path) => with_body(req, &json_splice(body, path, encoded)),
         // Multipart content is sent raw, like a browser would.
         IpKind::Multipart { index, .. } => with_multipart_part(req, *index, encoded, None, None),
@@ -1732,6 +1738,13 @@ mod tests {
         );
     }
 
+    fn form_request(body: &str) -> String {
+        format!(
+            "POST /f HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
     /// #1837: a character outside ASCII keeps its meaning in a JSON value.
     /// Burp's encoder writes each byte of it as an escape of its own, and
     /// the server then reads other text.
@@ -1750,6 +1763,51 @@ mod tests {
             let v: serde_json::Value = serde_json::from_str(body_of(&sent)).unwrap();
             assert_eq!(v["n"], "caf\u{e9} \u{65e5}\u{1f600}'");
         }
+    }
+
+    /// #1837: of several parameters with one name, only the audited one
+    /// changes; an empty pair is no parameter.
+    #[test]
+    fn a_payload_goes_in_one_of_the_repeated_parameters() {
+        let form = "&id=1&x=9&id=1&id=3";
+        let req = form_request(form).replacen("/f ", "/f?&id=1&x=9&id=1&id=3 ", 1);
+        for query in [true, false] {
+            let pts: Vec<InsertionPoint> = insertion_points(&req)
+                .into_iter()
+                .filter(|p| {
+                    p.name == "id" && p.kind == if query { IpKind::Query } else { IpKind::Body }
+                })
+                .collect();
+            let got: Vec<String> = pts
+                .iter()
+                .map(|p| {
+                    let r = inject_payload(&req, p, "Z");
+                    let (other, changed) = if query {
+                        (body_of(&r), r.split(' ').nth(1).unwrap())
+                    } else {
+                        (r.split(' ').nth(1).unwrap(), body_of(&r))
+                    };
+                    assert!(other.ends_with(form), "{r}");
+                    changed.trim_start_matches("/f?").to_string()
+                })
+                .collect();
+            assert_eq!(
+                got,
+                [
+                    "&id=Z&x=9&id=1&id=3",
+                    "&id=1&x=9&id=Z&id=3",
+                    "&id=1&x=9&id=1&id=Z"
+                ]
+            );
+        }
+        // The same inside a nested value.
+        let json = "POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"q\":\"a=1&a=2\"}";
+        let got: Vec<String> = insertion_points(json)
+            .iter()
+            .filter(|p| p.name == "a" && p.parent.is_some())
+            .map(|p| body_of(&inject_payload(json, p, "Z")).to_string())
+            .collect();
+        assert_eq!(got, ["{\"q\":\"a=Z&a=2\"}", "{\"q\":\"a=1&a=Z\"}"]);
     }
 
     #[test]

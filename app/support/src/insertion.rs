@@ -171,6 +171,9 @@ pub struct InsertionPoint {
     /// Base64, nested URL parameters); a query or cookie value is kept as
     /// sent (see [`InsertionPoint::decoded_value`]).
     pub value: String,
+    /// Which of the URL, body or nested URL parameters called `name` this is,
+    /// from 0: a payload goes in that one only.
+    pub occurrence: usize,
     /// For a nested point (burp.Zhs3), the point whose decoded value holds it.
     pub parent: Option<Box<InsertionPoint>>,
 }
@@ -181,6 +184,7 @@ impl InsertionPoint {
             kind,
             name: name.into(),
             value: value.into(),
+            occurrence: 0,
             parent: None,
         }
     }
@@ -195,8 +199,15 @@ impl InsertionPoint {
             kind,
             name: name.into(),
             value: value.into(),
+            occurrence: 0,
             parent: Some(Box::new(parent.clone())),
         }
+    }
+
+    /// The same point as parameter `occurrence` of its name.
+    pub fn at_occurrence(mut self, occurrence: usize) -> Self {
+        self.occurrence = occurrence;
+        self
     }
 
     /// The base value as Burp's point encoder decodes it (burp.Zr4u runs

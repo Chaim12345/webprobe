@@ -25,11 +25,12 @@ pub fn frequent_key(cx: &ScanCtx, ip: &InsertionPoint) -> String {
         parent = p.parent.as_deref();
     }
     format!(
-        "{}|{}:{}|{kind}|{}|{}",
+        "{}|{}:{}|{kind}|{}#{}|{}",
         cx.shared.scan.current_task(),
         cx.host,
         cx.port,
         ip.name,
+        ip.occurrence,
         ip.value
     )
 }
