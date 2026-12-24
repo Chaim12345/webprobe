@@ -1751,7 +1751,8 @@ fn guessed_param_items(
             max_requests: DISCOVER_PARAMS_MAX_REQUESTS,
             ..Default::default()
         };
-        let stop = std::sync::atomic::AtomicBool::new(false);
+        // The run's own stop, so that Stop ends the guess of this page too.
+        let stop = shared.scan.run().stop.flag();
         let Ok(run) = pd::run_on(shared.clone(), &origin, &e.req_raw, &cfg, &stop) else {
             continue;
         };
@@ -2128,6 +2129,52 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
 #[cfg(test)]
 mod g11_tests {
     use super::*;
+
+    /// #1837: Stop ends the parameter guess of the page it is on.
+    #[test]
+    fn a_stop_ends_the_parameter_guess() {
+        let shared = crate::net::Shared::in_memory();
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (scan, count) = (shared.clone(), seen.clone());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 65536];
+                let n = s.read(&mut buf).unwrap_or(0);
+                if count.fetch_add(1, Ordering::SeqCst) + 1 == 5 {
+                    scan.scan.run().stop.store(true, Ordering::SeqCst);
+                }
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                // The page prints its URL, so every batch is searched.
+                let url = request.split(' ').nth(1).unwrap_or("");
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{url}",
+                        url.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let page = HistEntry {
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/".into(),
+            status: "200".into(),
+            req_raw: format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        };
+        guessed_param_items(&shared, &[page], &mut Default::default());
+        // What was on the wire at the stop, one request a thread, may end.
+        let threads = crate::param_discovery::ParamConfig::default().threads;
+        let seen = seen.load(Ordering::SeqCst);
+        assert!((5..5 + threads).contains(&seen), "{seen} requests");
+    }
 
     /// crawl_strategy "more complete" / "most complete": an overloaded URL
     /// (one path, a page per parameter value) is crawled per value, so a

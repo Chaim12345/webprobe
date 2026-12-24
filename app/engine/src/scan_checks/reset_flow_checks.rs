@@ -176,7 +176,7 @@ fn third_party_resource(resp: &[u8], own: &str) -> Option<String> {
             })
             .unwrap_or_default();
         let i = lower.find(&l.to_ascii_lowercase()).unwrap_or(0);
-        let before = &lower[i.saturating_sub(12)..i];
+        let before = &lower[lower.floor_char_boundary(i.saturating_sub(12))..i];
         !host.is_empty()
             && host != own
             && (before.contains("src=")
@@ -371,7 +371,10 @@ impl RequestCheck for PasswordResetFlow {
         }
         let link = &links[links.len() - 1];
         let own = host_of(link).split(':').next().unwrap_or("").to_string();
-        if let Some(page) = fetch_url(cx, link) {
+        if let Some(page) = link_in_scope(cx, link)
+            .then(|| fetch_url(cx, link))
+            .flatten()
+        {
             if let (Some(policy), Some(res)) = (
                 leaky_referrer_policy(&page),
                 third_party_resource(&page, &own),
@@ -387,9 +390,9 @@ impl RequestCheck for PasswordResetFlow {
                     &cx.req,
                 );
             }
-            if let (Some((action, names)), Some(tok)) = (form_of(&page), token_of(link)) {
+            let form = form_of(&page).map(|(action, names)| {
                 let target = if action.starts_with("http") {
-                    action.clone()
+                    action
                 } else {
                     let origin = link
                         .split_once("://")
@@ -397,6 +400,11 @@ impl RequestCheck for PasswordResetFlow {
                         .unwrap_or_default();
                     format!("{origin}{action}")
                 };
+                (target, names)
+            });
+            if let (Some((target, names)), Some(tok)) = (form, token_of(link))
+                && link_in_scope(cx, &target)
+            {
                 let pw = format!("Wp{tag}!9x");
                 let body: Vec<String> = names
                     .iter()
@@ -481,6 +489,33 @@ fn split_url(url: &str) -> Option<(bool, String, String)> {
     Some((https, auth.to_string(), path.to_string()))
 }
 
+/// Whether the scan may go to `url`, a link from a mail or a form on the
+/// page behind it: only to the audited host, or where the target scope
+/// says so. A mail can name any host.
+fn link_in_scope(cx: &ScanCtx, url: &str) -> bool {
+    let Some((https, authority, _)) = split_url(url) else {
+        return false;
+    };
+    let ok = {
+        let default = |https: bool| if https { 443 } else { 80 };
+        let (host, port) = crate::net::split_h_p(&authority, default(https));
+        let (own, _) = crate::net::split_h_p(&cx.host_hdr, cx.port);
+        // Its http:// address counts for an https:// application as well.
+        let audited = [cx.host.as_str(), own.as_str()]
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(&host))
+            && (port == cx.port || (port == default(https) && cx.port == default(cx.entry.https)));
+        let scope = cx.shared.scope.lock();
+        !scope.excludes(url) && (audited || scope.burp_in_scope(url))
+    };
+    if !ok {
+        cx.shared.log(&format!(
+            "Password reset flow: a link to {authority} was not opened, it is outside the audited host and the target scope"
+        ));
+    }
+    ok
+}
+
 /// GET `url` as the scanner.
 fn fetch_url(cx: &ScanCtx, url: &str) -> Option<Vec<u8>> {
     let (https, auth, path) = split_url(url)?;
@@ -522,6 +557,128 @@ mod tests {
         assert!(new_mail(&v(&["a"]), &v(&[])).is_empty());
         assert!(new_mail(&v(&["a", "b"]), &v(&["a", "b"])).is_empty());
         assert_eq!(new_mail(&[], &v(&["x"])), v(&["x"]));
+    }
+
+    /// #1837: the bytes before a link may fall inside a character.
+    #[test]
+    fn a_page_in_any_script_is_searched_for_other_hosts() {
+        for pad in 0..4 {
+            let page = format!(
+                "HTTP/1.1 200 OK\r\n\r\n<p>{}\u{65e5}\u{672c}\u{8a9e}\u{1f600}{}http://cdn.other.test/a</p><img src=\"http://cdn.other.test/p.png\">",
+                "\u{e9}".repeat(4),
+                "x".repeat(pad)
+            );
+            assert_eq!(
+                third_party_resource(page.as_bytes(), "127.0.0.1").as_deref(),
+                Some("http://cdn.other.test/p.png")
+            );
+        }
+    }
+
+    /// Run the flow against an application that mails links to `mailed`
+    /// (its own address when None) and return the requests that host got
+    /// beside the reset requests, and the names of the issues raised.
+    fn flow(
+        mailed: Option<&str>,
+        scope: &[&str],
+        form_action: Option<&str>,
+    ) -> (Vec<String>, Vec<String>) {
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+        use webprobe_support::sync::Mutex;
+        let ok = |body: &str| {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        };
+        let bind = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let reset_page = |action: &str| {
+            format!(
+                "<form action=\"{action}\"><input name=\"token\"><input name=\"password\"></form>"
+            )
+        };
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (log, page) = (seen.clone(), reset_page("/confirm"));
+        let other = super::super::tests::lab_serve(bind(), move |method, path, _| {
+            log.lock().push(format!("other {method} {path}"));
+            ok(&page)
+        });
+        let named = |s: &str| s.replace("OTHER", &other.to_string());
+        let mails = Arc::new(Mutex::new(Vec::<String>::new()));
+        let own = bind();
+        let own_port = own.local_addr().unwrap().port();
+        let base = mailed.map_or(format!("http://127.0.0.1:{own_port}"), named);
+        let page = reset_page(&form_action.map_or("/confirm".into(), named));
+        let log = seen.clone();
+        let port = super::super::tests::lab_serve(own, move |method, path, _| match path {
+            "/forgot" => {
+                let mut mails = mails.lock();
+                let n = mails.len();
+                mails.push(format!("{base}/page?token=tok-{n}aaaa"));
+                ok("sent")
+            }
+            "/inbox" => ok(&mails.lock().join("\n")),
+            _ => {
+                log.lock().push(format!("own {method} {path}"));
+                ok(&page)
+            }
+        });
+        let shared = crate::net::Shared::in_memory();
+        shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .reset_mailbox = format!("http://127.0.0.1:{port}/inbox");
+        for url in scope {
+            shared.scope.lock().add_url(&named(url), true);
+        }
+        let mut cx = super::super::timing_gate_tests::ctx(&shared, port);
+        cx.entry.path = "/forgot".into();
+        cx.req = format!(
+            "POST /forgot HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 9\r\n\r\nemail=a@b"
+        );
+        PasswordResetFlow.run(&cx);
+        let names = shared
+            .issues
+            .lock()
+            .iter()
+            .map(|i| i.name.clone())
+            .collect();
+        let seen = seen.lock().clone();
+        (seen, names)
+    }
+
+    /// #1837: a mailed link, or the form behind it, takes the scan nowhere
+    /// but the audited host and what the target scope holds.
+    #[test]
+    fn a_mailed_link_is_followed_only_in_scope() {
+        let reused = |names: &[String]| names.iter().any(|n| n == RESET_REUSE_ISSUE);
+        let (seen, names) = flow(None, &[], None);
+        assert_eq!(
+            seen,
+            [
+                "own GET /page?token=tok-2aaaa",
+                "own POST /confirm",
+                "own POST /confirm"
+            ]
+        );
+        assert!(reused(&names), "{names:?}");
+
+        let other = "http://localhost:OTHER";
+        let (seen, names) = flow(Some(other), &[], None);
+        assert!(seen.is_empty(), "{seen:?}");
+        // What the links themselves show is still reported.
+        assert!(names.iter().any(|n| n == RESET_ENTROPY_ISSUE), "{names:?}");
+        assert!(!reused(&names), "{names:?}");
+
+        let (seen, names) = flow(Some(other), &[other], None);
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        assert!(reused(&names), "{names:?}");
+
+        // The page is the application's own, its form is not.
+        let (seen, names) = flow(None, &[], Some("http://localhost:OTHER/confirm"));
+        assert_eq!(seen, ["own GET /page?token=tok-2aaaa"]);
+        assert!(!reused(&names), "{names:?}");
     }
 
     #[test]

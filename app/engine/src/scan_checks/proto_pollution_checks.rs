@@ -45,26 +45,44 @@ pub struct PollutionHit {
     pub spaces: usize,
 }
 
-/// The probe. `send` returns the answer's body, `None` when stopped.
-/// `spaces` is the unusual indentation to set (3..=29).
-fn probe(
-    req: &str,
-    spaces: usize,
-    send: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
-) -> Option<(PollutionHit, Vec<String>)> {
-    let before = send(req)?;
+/// Why a request has no answer.
+#[derive(Clone, Copy, PartialEq)]
+enum NoAnswer {
+    /// The scan was stopped before it was sent.
+    NotSent,
+    /// It may have reached the target.
+    Lost,
+}
+
+/// What a request of the probe is for.
+#[derive(Clone, Copy, PartialEq)]
+enum For {
+    Probe,
+    /// Putting the setting back, which a stopped scan still does.
+    Restore,
+}
+
+type ProbeSend<'a> = dyn FnMut(&str, For) -> Result<Vec<u8>, NoAnswer> + 'a;
+
+/// The probe. `send` returns the answer's body. `spaces` is the unusual
+/// indentation to set (3..=29).
+fn probe(req: &str, spaces: usize, send: &mut ProbeSend) -> Option<(PollutionHit, Vec<String>)> {
+    let before = send(req, For::Probe).ok()?;
     if indent_of(&before).is_some() || serde_json::from_slice::<serde_json::Value>(&before).is_err()
     {
         return None;
     }
     let pollute = with_proto(req, serde_json::json!({ "json spaces": spaces }))?;
     let clean = with_proto(req, serde_json::json!({ "json spaces": null }))?;
-    let own = send(&pollute)?;
-    let after = send(req);
+    let own = send(&pollute, For::Probe);
+    if own == Err(NoAnswer::NotSent) {
+        return None;
+    }
+    let after = own.is_ok().then(|| send(req, For::Probe).ok()).flatten();
     // Always put the setting back, whatever was seen.
-    let cleaned = send(&clean);
-    let restored = send(req);
-    if indent_of(&own) != Some(spaces)
+    let cleaned = send(&clean, For::Restore).ok();
+    let restored = send(req, For::Probe).ok();
+    if own.ok().as_deref().and_then(indent_of) != Some(spaces)
         || after.as_deref().and_then(indent_of) != Some(spaces)
         || cleaned.is_none()
         || restored.as_deref().is_none_or(|r| indent_of(r).is_some())
@@ -108,12 +126,21 @@ impl RequestCheck for ServerSidePrototypePollution {
             return;
         }
         let rec = Recorder::default();
-        let mut send = |raw: &str| -> Option<Vec<u8>> {
-            if cx.stopped() {
-                return None;
+        let mut send = |raw: &str, why: For| -> Result<Vec<u8>, NoAnswer> {
+            let (resp, error) = if why == For::Restore {
+                (cx.restore(raw.as_bytes()), None)
+            } else if cx.stopped() {
+                return Err(NoAnswer::NotSent);
+            } else {
+                let up = cx.exchange(raw.as_bytes());
+                (up.resp, up.error)
+            };
+            rec.note(raw, raw.as_bytes(), resp.as_deref());
+            match resp {
+                Some(resp) => Ok(status_body(&resp).1.to_vec()),
+                None if error.is_some() => Err(NoAnswer::Lost),
+                None => Err(NoAnswer::NotSent),
             }
-            let resp = rec.send(cx, raw, raw.as_bytes())?;
-            Some(status_body(&resp).1.to_vec())
         };
         let spaces = 3 + (util::rnd_id(4).bytes().map(usize::from).sum::<usize>() % 27);
         let Some((hit, reqs)) = probe(&cx.req, spaces, &mut send) else {
@@ -165,15 +192,56 @@ mod tests {
     #[test]
     fn a_merge_that_keeps_proto_is_found_and_cleaned_up() {
         let mut s = server(true);
-        let (hit, _) = probe(REQ, 7, &mut s).unwrap();
+        let (hit, _) = probe(REQ, 7, &mut |r, _| s(r).ok_or(NoAnswer::Lost)).unwrap();
         assert_eq!(hit.spaces, 7);
         // The probe left the server as it found it.
         assert_eq!(indent_of(&s(REQ).unwrap()), None);
     }
 
+    /// #1837: a scan stopped while the setting is changed still puts it back.
+    #[test]
+    fn a_stop_does_not_leave_the_setting_behind() {
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+        use webprobe_support::sync::Mutex;
+        // The base request, the probe, then the base request again.
+        for stop_at in 1..=3 {
+            let shared = crate::net::Shared::in_memory();
+            shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
+            let answer = Arc::new(Mutex::new(server(true)));
+            let seen = Arc::new(Mutex::new(0));
+            let (scan, target, count) = (shared.clone(), answer.clone(), seen.clone());
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = super::super::tests::lab_serve(listener, move |_, _, raw| {
+                let body = String::from_utf8(target.lock()(raw).unwrap()).unwrap();
+                *count.lock() += 1;
+                if *count.lock() == stop_at {
+                    scan.scan.run().stop.store(true, Ordering::SeqCst);
+                    // As `tasks::cancel` does: this very request is cut off.
+                    crate::net::abort_scanner_sends(&scan);
+                }
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            });
+            let mut cx = super::super::timing_gate_tests::ctx(&shared, port);
+            cx.entry.method = "POST".into();
+            cx.req = REQ.replace("Host: t", &format!("Host: 127.0.0.1:{port}"));
+            cx.parts = util::parse_http(cx.req.as_bytes());
+            let _tool = crate::net::tool_scope("Scanner");
+            ServerSidePrototypePollution.run(&cx);
+            assert_eq!(indent_of(&answer.lock()(REQ).unwrap()), None, "{stop_at}");
+            // The one request after the stop is the one that puts it back.
+            let expected = if stop_at == 1 { 1 } else { stop_at + 1 };
+            assert_eq!(*seen.lock(), expected, "stopped at {stop_at}");
+        }
+    }
+
     #[test]
     fn a_merge_that_drops_proto_is_not() {
-        assert!(probe(REQ, 7, &mut server(false)).is_none());
+        let mut s = server(false);
+        assert!(probe(REQ, 7, &mut |r, _| s(r).ok_or(NoAnswer::Lost)).is_none());
     }
 
     #[test]

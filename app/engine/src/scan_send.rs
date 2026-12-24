@@ -103,6 +103,7 @@ fn exchange_one_inner(
         crate::tasks::wait_while_paused(shared);
     }
     if !wait_for_pause
+        && !ctx.restores
         && shared
             .scan
             .run()

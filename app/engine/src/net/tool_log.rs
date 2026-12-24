@@ -233,6 +233,10 @@ pub struct SendContext {
     /// A scan or crawl task's own connect and normal timeouts, in ms
     /// (`*_project_option_overrides`); None keeps the project's.
     pub(crate) task_timeouts: (Option<u64>, Option<u64>),
+    /// The request puts back what the scan changed on its target, so it goes
+    /// out also when the scan has been stopped (#1837). Set on an explicit
+    /// context only; see [`SendContext::restoring`].
+    pub(crate) restores: bool,
     /// Buffer a streaming response (server-sent events) instead of
     /// keeping its head only. Burp's other tools ignore streaming
     /// responses; a check that must read what a stream says (LLM prompt
@@ -265,6 +269,7 @@ impl SendContext {
             extension_send: false,
             task_run: super::TASK_RUN.with(|r| r.borrow().clone()),
             task_timeouts: super::task_timeouts(),
+            restores: false,
             read_streams: false,
             history_source: None,
             as_written: false,
@@ -281,6 +286,33 @@ impl SendContext {
     /// [`sets_cookie`](Self::sets_cookie) for a parameter.
     pub(crate) fn sets_param(&self, request: &[u8], name: &str) -> bool {
         (self.audited.as_ref()).is_none_or(|a| a.left_param(request, name))
+    }
+
+    /// This context for a request that puts the target back as it was: a
+    /// stop does not hold it back, so its connect and its waits for data are
+    /// each held to `at_most`.
+    pub(crate) fn restoring(mut self, at_most: std::time::Duration) -> Self {
+        let at_most = at_most.as_millis() as u64;
+        // Zero is "wait for ever" in a task's own timeouts.
+        let within = |ms: Option<u64>, project: u64| match ms.unwrap_or(project) {
+            0 => Some(at_most),
+            ms => Some(ms.min(at_most)),
+        };
+        self.task_timeouts = (
+            within(
+                self.task_timeouts.0,
+                webprobe_support::dns::connect_timeout_ms(),
+            ),
+            within(
+                self.task_timeouts.1,
+                webprobe_support::dns::read_timeout_ms(),
+            ),
+        );
+        // Also for a body that ends with the connection, whose own timeout
+        // may be none.
+        self.response_timeout_ms = self.task_timeouts.1;
+        self.restores = true;
+        self
     }
 
     /// This context sending each request as written: under no tool, so that

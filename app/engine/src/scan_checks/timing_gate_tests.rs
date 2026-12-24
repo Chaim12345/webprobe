@@ -216,3 +216,43 @@ fn with_parallel_timing_an_ordinary_request_goes_beside_a_timed_probe() {
         "the ordinary request waited for the timed probe"
     );
 }
+
+/// #1837: a request that puts a target back as it was goes out after a stop,
+/// which no other does. Its waits are bounded, whatever the task's own
+/// timeouts are, and the scope still holds for it.
+#[test]
+fn a_restoring_request_goes_out_after_a_stop() {
+    use crate::net::{OutOfScopeRequests, set_out_of_scope_requests};
+    use std::sync::atomic::Ordering;
+    let (port, log) = server();
+    let shared = crate::net::Shared::in_memory();
+    let cx = ctx(&shared, port);
+    let raw = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    shared.scan.run().stop.store(true, Ordering::SeqCst);
+    assert!(cx.send(raw("/probe").as_bytes()).is_none());
+    assert!(cx.restore(raw("/restore").as_bytes()).is_some());
+
+    // Dropping what is out of scope, with nothing in scope.
+    set_out_of_scope_requests(
+        &shared,
+        OutOfScopeRequests {
+            drop_all: true,
+            ..Default::default()
+        },
+    );
+    assert!(cx.restore(raw("/outside").as_bytes()).is_none());
+    let seen: Vec<String> = log.lock().unwrap().iter().map(|r| r.0.clone()).collect();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].contains("/restore"), "{seen:?}");
+
+    let bound = Duration::from_secs(10);
+    for (own, expected) in [
+        ((Some(0), Some(0)), (Some(10_000), Some(10_000))),
+        ((Some(500), Some(60_000)), (Some(500), Some(10_000))),
+    ] {
+        let _task = crate::net::TaskTimeouts::enter(own.0, own.1);
+        let held = crate::net::SendContext::capture().restoring(bound);
+        assert_eq!(held.task_timeouts, expected);
+        assert_eq!(held.response_timeout_ms, expected.1);
+    }
+}
