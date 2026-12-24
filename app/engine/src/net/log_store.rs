@@ -208,9 +208,7 @@ impl LoggerState {
                 mime,
                 source: "proxy".to_string(),
                 timing: e.timing,
-                param_count: (!in_file)
-                    .then(|| crate::insertion::parameter_count(&e.req_raw))
-                    .flatten(),
+                param_count: (!in_file).then(|| counted_parameters(&e.req_raw)).flatten(),
                 hist_id: Some(e.id),
                 // F-26 (#1317): one exchange, one identity.
                 item_uuid: e.item_uuid.clone(),
@@ -219,6 +217,13 @@ impl LoggerState {
         }
         true
     }
+}
+
+/// The Logger's Param count. `None` for a request too long to be read for it.
+fn counted_parameters(request: &[u8]) -> Option<u32> {
+    const LONGEST: usize = 64 << 10;
+    let short = request.len() <= LONGEST;
+    short.then(|| webprobe_support::organizer::parameter_count(request) as u32)
 }
 
 /// Add a tool's send: `row` holds what is known of it but its messages,
@@ -258,7 +263,7 @@ pub(super) fn log_send(
     }
     let keep = |b: &[u8], cap: usize| -> Arc<[u8]> { Arc::from(&b[..b.len().min(cap)]) };
     row.truncated = request.len() > request_cap || response.is_some_and(|r| r.len() > response_cap);
-    row.param_count = crate::insertion::parameter_count(request);
+    row.param_count = counted_parameters(request);
     row.request = Some(keep(request, request_cap));
     row.response = response.map(|r| keep(r, response_cap));
     let mut state = store.lock();
