@@ -25,6 +25,9 @@
 // rule and the request a rule updates after the macro read it by its name,
 // before a field, member or cookie of that name. `(?i)` ignores case, and
 // blanks, `,` and `%` are written as %XX.
+// `crlf` says that the body's lines end with CRLF (a multipart form), and
+// `base64` that the body is written in base64, for one that text cannot
+// carry: bytes that are not UTF-8, or a line that would read as a step line.
 
 /// One request of a macro.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,12 +54,14 @@ pub struct Step {
 /// A step's response with the values its custom parameters took from it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Answer {
-    pub response: Vec<u8>,
+    /// The response as [`plain`] gives it.
+    response: Vec<u8>,
     pub captured: Vec<(String, String)>,
 }
 
 impl Answer {
     pub fn of(step: &Step, response: Vec<u8>) -> Self {
+        let response = plain(&response);
         let mut captured = Vec::new();
         if !step.capture.is_empty() {
             let text = String::from_utf8_lossy(&response);
@@ -80,13 +85,45 @@ impl Answer {
 }
 
 /// A response no custom parameters were looked for in.
-impl From<Vec<u8>> for Answer {
-    fn from(response: Vec<u8>) -> Self {
+impl From<&[u8]> for Answer {
+    fn from(response: &[u8]) -> Self {
         Self {
-            response,
+            response: plain(response),
             captured: Vec::new(),
         }
     }
+}
+
+impl From<Vec<u8>> for Answer {
+    fn from(response: Vec<u8>) -> Self {
+        response.as_slice().into()
+    }
+}
+
+/// A response whose body reads as the page it is (#1855): a step recorded
+/// from a browser accepts gzip, and no value is found in that.
+pub fn plain(response: &[u8]) -> Vec<u8> {
+    use webprobe_codec::codec;
+    use webprobe_support::util;
+    let parts = util::parse_http(response);
+    let chunked = util::get_header(&parts.headers, "Transfer-Encoding")
+        .filter(|v| v.to_ascii_lowercase().contains("chunked"));
+    let encoding = util::get_header(&parts.headers, "Content-Encoding");
+    if chunked.is_none() && encoding.is_none() {
+        return response.to_vec();
+    }
+    let (head, body) = response.split_at(parts.head_len.min(response.len()));
+    let mut out = head.to_vec();
+    for name in ["Content-Encoding", "Transfer-Encoding"] {
+        out = util::remove_header(&out, name);
+    }
+    let joined = chunked.and_then(|_| codec::decode_chunked(body));
+    let body = joined.map_or_else(|| body.to_vec(), |(body, _)| body);
+    out.extend(match encoding {
+        Some(encoding) => codec::decode_content(&body, &encoding),
+        None => body,
+    });
+    out
 }
 
 /// What a custom parameter's expression finds in a response's text. An empty
@@ -102,14 +139,86 @@ fn capture(text: &str, expression: &str) -> Option<String> {
 
 const STEP_MARK: &str = "###";
 
-fn normalise(text: &str) -> Vec<u8> {
-    let text = text.replace("\r\n", "\n");
+/// How a step's body is written in the text form.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BodyForm {
+    /// As it is; its line ends are LF, and those at its end are left out.
+    Lines,
+    /// `crlf`: each line end stands for CRLF, and one ends the text.
+    CrLf,
+    /// `base64`.
+    Base64,
+}
+
+impl BodyForm {
+    /// The word for it on the step line.
+    fn word(self) -> Option<&'static str> {
+        match self {
+            BodyForm::Lines => None,
+            BodyForm::CrLf => Some("crlf"),
+            BodyForm::Base64 => Some("base64"),
+        }
+    }
+
+    /// The form a step line names.
+    fn named(rest: &str) -> BodyForm {
+        [BodyForm::CrLf, BodyForm::Base64]
+            .into_iter()
+            .find(|form| {
+                rest.split_whitespace()
+                    .any(|w| form.word().is_some_and(|f| w.eq_ignore_ascii_case(f)))
+            })
+            .unwrap_or(BodyForm::Lines)
+    }
+
+    /// `body` as text: the most readable form that gives it back unchanged.
+    fn write(body: &[u8]) -> (BodyForm, String) {
+        use base64::Engine;
+        if let Ok(text) = std::str::from_utf8(body) {
+            let lines = text.replace("\r\n", "\n");
+            let splits = lines.lines().any(|l| l.starts_with(STEP_MARK));
+            for form in [BodyForm::Lines, BodyForm::CrLf] {
+                if !splits && form.read(&format!("{lines}\n")) == body {
+                    return (form, lines);
+                }
+            }
+        }
+        let text = base64::engine::general_purpose::STANDARD.encode(body);
+        (BodyForm::Base64, text)
+    }
+
+    /// The body that `text`, line end included, stands for.
+    fn read(self, text: &str) -> Vec<u8> {
+        use base64::Engine;
+        let as_lines = || text.trim_end_matches('\n').as_bytes().to_vec();
+        match self {
+            BodyForm::Lines => as_lines(),
+            BodyForm::CrLf => text
+                .strip_suffix('\n')
+                .unwrap_or(text)
+                .replace('\n', "\r\n")
+                .into_bytes(),
+            BodyForm::Base64 => {
+                let packed: String = text.split_whitespace().collect();
+                base64::engine::general_purpose::STANDARD
+                    .decode(packed)
+                    // Edited by hand into something else.
+                    .unwrap_or_else(|_| as_lines())
+            }
+        }
+    }
+}
+
+/// The request a step's text (with LF line ends) stands for.
+fn normalise(text: &str, form: BodyForm) -> Vec<u8> {
     let text = text.trim_start_matches('\n');
     let (head, body) = match text.split_once("\n\n") {
-        Some((h, b)) => (h, b.trim_end_matches('\n')),
-        None => (text.trim_end_matches('\n'), ""),
+        Some((h, b)) => (h, form.read(b)),
+        None => (text.trim_end_matches('\n'), Vec::new()),
     };
-    format!("{}\r\n\r\n{}", head.replace('\n', "\r\n"), body).into_bytes()
+    let mut request = format!("{}\r\n\r\n", head.replace('\n', "\r\n")).into_bytes();
+    request.extend(body);
+    request
 }
 
 /// The options on a step line: `https`, `derive=a,b@1`, `preset=name:value`,
@@ -326,61 +435,58 @@ pub fn step_block(step: &Step) -> String {
             .collect();
         mark.push_str(&format!(" capture={}", list.join(",")));
     }
-    let body = String::from_utf8_lossy(&step.request).replace("\r\n", "\n");
-    format!("{mark}\n{}\n", body.trim_end_matches('\n'))
+    let head_len = webprobe_support::util::parse_http(&step.request).head_len;
+    let (head, body) = step.request.split_at(head_len.min(step.request.len()));
+    let (form, body) = BodyForm::write(body);
+    if let Some(word) = form.word() {
+        mark.push_str(&format!(" {word}"));
+    }
+    let head = String::from_utf8_lossy(head).replace("\r\n", "\n");
+    let head = head.trim_end_matches('\n');
+    if body.is_empty() && form == BodyForm::Lines {
+        return format!("{mark}\n{head}\n");
+    }
+    format!("{mark}\n{head}\n\n{body}\n")
 }
 
 /// The steps of a macro text. Text without a step line is one plain step.
 pub fn parse(text: &str) -> Vec<Step> {
     let mut steps = Vec::new();
-    let mut current: Option<(Step, String)> = None;
-    let mut plain = String::new();
-    let finish = |current: Option<(Step, String)>, steps: &mut Vec<Step>| {
-        if let Some((mut s, body)) = current
-            && !body.trim().is_empty()
-        {
-            s.request = normalise(&body);
-            steps.push(s);
+    // Text before the first step line (or with none) is the first step.
+    let mut current = (step_options(""), BodyForm::Lines, String::new());
+    let mut finish = |(mut step, form, text): (Step, BodyForm, String)| {
+        if !text.trim().is_empty() {
+            step.request = normalise(&text, form);
+            steps.push(step);
         }
     };
-    for line in text.replace("\r\n", "\n").split('\n') {
+    let text = text.replace("\r\n", "\n");
+    for line in text.split_inclusive('\n') {
         if let Some(rest) = line.strip_prefix(STEP_MARK) {
-            finish(current.take(), &mut steps);
-            current = Some((step_options(rest), String::new()));
-        } else if let Some((_, body)) = &mut current {
-            body.push_str(line);
-            body.push('\n');
+            let next = (step_options(rest), BodyForm::named(rest), String::new());
+            finish(std::mem::replace(&mut current, next));
         } else {
-            plain.push_str(line);
-            plain.push('\n');
+            current.2.push_str(line);
         }
     }
-    finish(current, &mut steps);
-    if !plain.trim().is_empty() {
-        // Text before the first step line (or with none) is the first step.
-        let mut s = step_options("");
-        s.request = normalise(&plain);
-        steps.insert(0, s);
-    }
+    finish(current);
     steps
 }
 
 /// The text block for one recorded request, ready to append to a macro.
 pub fn step_text(request: &[u8], https: bool, derive: &[String]) -> String {
-    let mut mark = String::from(STEP_MARK);
-    if https {
-        mark.push_str(" https");
-    }
-    if !derive.is_empty() {
-        mark.push_str(&format!(" derive={}", derive.join(",")));
-    }
-    let body = String::from_utf8_lossy(request).replace("\r\n", "\n");
-    format!("{mark}\n{}\n", body.trim_end_matches('\n'))
+    step_block(&Step {
+        request: request.to_vec(),
+        https,
+        derive: derive.iter().map(|name| (name.clone(), None)).collect(),
+        ..step_options("")
+    })
 }
 
 /// The value of `name` in a response: a Set-Cookie of that name, a form
 /// field (`name="x" ... value="v"` in either attribute order) or a JSON
-/// string or number member.
+/// string or number member, as the browser or script that reads the page
+/// has it: entities and JSON escapes are undone.
 pub fn extract_value(response: &[u8], name: &str) -> Option<String> {
     let parts = webprobe_support::util::parse_http(response);
     for (k, v) in &parts.headers {
@@ -417,20 +523,25 @@ pub fn extract_value(response: &[u8], name: &str) -> Option<String> {
                 field_value = value;
             }
         }
-        if field_name.is_some_and(|n| n == name)
+        if field_name.is_some_and(|n| webprobe_support::util::html_decode(n) == name)
             && let Some(value) = field_value
         {
-            return Some(value.to_string());
+            return Some(webprobe_support::util::html_decode(value));
         }
     }
     let n = regex::escape(name);
     let patterns = [
-        format!(r#""{n}"\s*:\s*"((?:[^"\\]|\\.)*)""#),
+        format!(r#""{n}"\s*:\s*("(?:[^"\\]|\\.)*")"#),
         format!(r#""{n}"\s*:\s*(-?[0-9][0-9.eE+-]*|true|false)"#),
     ];
     for p in patterns {
         if let Some(c) = regex::Regex::new(&p).ok().and_then(|re| re.captures(&body)) {
-            return Some(c[1].to_string());
+            let written = &c[1];
+            // A script's string may hold escapes JSON does not have.
+            return Some(
+                serde_json::from_str(written)
+                    .unwrap_or_else(|_| written.trim_matches('"').to_string()),
+            );
         }
     }
     None
@@ -560,7 +671,7 @@ pub fn substitute_param(request: &[u8], name: &str, value: &str) -> Vec<u8> {
 /// The request to send for `step`, given the previous step's response, and
 /// the values that were derived (name, value).
 pub fn prepare(step: &Step, previous: Option<&[u8]>) -> (Vec<u8>, Vec<(String, String)>) {
-    let previous = previous.map(|response| Answer::from(response.to_vec()));
+    let previous = previous.map(Answer::from);
     let prior: Vec<Option<&Answer>> = previous.iter().map(Some).collect();
     prepare_with(step, &prior)
 }
@@ -756,9 +867,70 @@ mod tests {
         assert_eq!(extract_value(html, "sid").as_deref(), Some("s1"));
         assert_eq!(extract_value(html, "missing"), None);
         let json = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"token\": \"abc\\\"d\", \"id\": 42, \"ok\": true}";
-        assert_eq!(extract_value(json, "token").as_deref(), Some("abc\\\"d"));
+        assert_eq!(extract_value(json, "token").as_deref(), Some("abc\"d"));
         assert_eq!(extract_value(json, "id").as_deref(), Some("42"));
         assert_eq!(extract_value(json, "ok").as_deref(), Some("true"));
+    }
+
+    /// #1855: the value goes out as the page's own form or script would send
+    /// it, not as the page's source spells it.
+    #[test]
+    fn a_value_is_read_without_the_escapes_of_its_page() {
+        let page = b"HTTP/1.1 200 OK\r\n\r\n<input name=csrf value=\"TOK&#x2B;A&amp;B\"><input name='a&amp;b' value=x>";
+        assert_eq!(extract_value(page, "csrf").as_deref(), Some("TOK+A&B"));
+        assert_eq!(extract_value(page, "a&b").as_deref(), Some("x"));
+        let request = b"GET /?csrf=OLD HTTP/1.1\r\nHost: h\r\n\r\n";
+        let sent = substitute_param(request, "csrf", &extract_value(page, "csrf").unwrap());
+        assert!(
+            text(&sent).starts_with("GET /?csrf=TOK%2bA%26B "),
+            "{}",
+            text(&sent)
+        );
+
+        let json = br#"HTTP/1.1 200 OK
+
+{"csrf":"a\/b","u":"\u00e9\n","js":"\x41"}"#;
+        assert_eq!(extract_value(json, "csrf").as_deref(), Some("a/b"));
+        assert_eq!(extract_value(json, "u").as_deref(), Some("\u{e9}\n"));
+        // Not JSON, but a page may hold it: left as it is.
+        assert_eq!(extract_value(json, "js").as_deref(), Some("\\x41"));
+    }
+
+    /// #1855: a body is replayed byte for byte, whatever is in it.
+    #[test]
+    fn a_steps_body_survives_the_text_form() {
+        let step = |body: &[u8]| Step {
+            request: [b"POST /up HTTP/1.1\r\nHost: h\r\n\r\n", body].concat(),
+            ..step_options("")
+        };
+        let multipart: &[u8] =
+            b"--b\r\nContent-Disposition: form-data; name=\"n\"\r\n\r\nv\r\n--b--\r\n";
+        for (body, word) in [
+            (b"a=1&b=2".as_slice(), ""),
+            (b"one\n\ntwo", ""),
+            (multipart, " crlf"),
+            (b"mixed\r\nends\n", " base64"),
+            (b"ends with one\n", " base64"),
+            (b"### not a step\nx", " base64"),
+            (b"\xff\x00\xfe", " base64"),
+        ] {
+            // In the middle and at the end of the macro.
+            let steps = [step(body), step(body)];
+            let written = to_text(&steps);
+            assert_eq!(written.lines().next(), Some(format!("###{word}").as_str()));
+            assert_eq!(parse(&written), steps, "{written}");
+            // As a multi-line box or a file with CRLF line ends gives it back.
+            assert_eq!(parse(&written.replace('\n', "\r\n")), steps, "{written}");
+        }
+        // Written by hand: blank lines between the steps are no body.
+        let by_hand = parse(
+            "### crlf\nPOST /a HTTP/1.1\nHost: h\n\nx\n### base64\nGET /b HTTP/1.1\n\nnot base64!\n\n###\nGET /c HTTP/1.1\n",
+        );
+        let bodies: Vec<&[u8]> = by_hand
+            .iter()
+            .map(|s| s.request.rsplit(|b| *b == b'\n').next().unwrap())
+            .collect();
+        assert_eq!(bodies, [b"x".as_slice(), b"not base64!", b""]);
     }
 
     #[test]
