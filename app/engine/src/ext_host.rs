@@ -321,7 +321,7 @@ impl ProxyHooks for ExampleHeaderExtension {
 use std::io::BufReader;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use webprobe_intruder::byte_text;
 use webprobe_support::sync::Mutex;
 

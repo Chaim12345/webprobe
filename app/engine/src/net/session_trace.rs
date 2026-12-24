@@ -7,9 +7,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use parking_lot::Mutex;
-
 use super::SessionRule;
+use webprobe_support::sync::Mutex;
 
 /// Requests kept, the newest first to be shown.
 pub const MAX_TRACES: usize = 100;
