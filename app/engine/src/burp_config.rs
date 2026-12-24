@@ -11,6 +11,7 @@
 //! support are ignored on import with a note, the same way Burp ignores
 //! keys it does not know.
 
+mod macro_params;
 pub mod session_rules;
 
 use crate::net::NEVER_MATCHING;
@@ -3781,7 +3782,11 @@ pub fn export_macros(macros: &[crate::net::Macro]) -> Value {
                     }
                     json!({
                         "accept_response_cookies": step.accept_cookies,
-                        "custom_parameters": [],
+                        "custom_parameters": step
+                            .capture
+                            .iter()
+                            .map(macro_params::capture_json)
+                            .collect::<Vec<_>>(),
                         "method": p.method,
                         "request": bytes_as_text(&step.request),
                         "request_parameters": params,
@@ -3802,9 +3807,9 @@ pub fn export_macros(macros: &[crate::net::Macro]) -> Value {
 }
 /// Read Burp's `sessions.macros` (the object holding the `macros` array)
 /// into WebProbe's macros: an existing macro of the same name is replaced,
-/// others are added. Custom parameters and parameter types WebProbe cannot
-/// substitute (anything but `url`, `body_url_encoded` and `json`) are
-/// noted.
+/// others are added. Parameter types WebProbe cannot substitute (anything but
+/// `url`, `body_url_encoded` and `json`) and custom parameters that cannot be
+/// read are noted.
 pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &mut Vec<String>) {
     let Some(list) = json.get("macros").and_then(Value::as_array) else {
         return;
@@ -3882,16 +3887,20 @@ pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &m
                     }
                 }
             }
-            // How Burp writes where such a value stands is not known, so it
-            // cannot be read; WebProbe's own form is `capture=`.
             let custom = item.get("custom_parameters").and_then(Value::as_array);
-            for c in custom.into_iter().flatten() {
-                let which = c.get("name").and_then(Value::as_str).unwrap_or_default();
-                notes.push(format!(
-                    "macro {name:?} item {}: the custom parameter {which:?} is not read; \
-                     add it to the step under Sessions, Macros",
-                    i + 1
-                ));
+            for entry in custom.into_iter().flatten() {
+                match macro_params::capture_from(entry) {
+                    Ok(capture) => step.capture.push(capture),
+                    Err(why) => {
+                        let which = entry.get("name").and_then(Value::as_str);
+                        notes.push(format!(
+                            "macro {name:?} item {}: the custom parameter {:?} is not read: \
+                             {why}",
+                            i + 1,
+                            which.unwrap_or_default()
+                        ));
+                    }
+                }
             }
             text.push_str(&crate::macros::step_block(&step));
         }
@@ -4131,6 +4140,64 @@ mod macro_tests {
             }
         }
         assert_eq!(out["macros"][0]["description"], "Macro 1");
+    }
+
+    /// #1770: custom parameters in all of Burp's forms, from its own export:
+    /// they find what Burp's own run of the macro sent
+    /// (qa/burp-captures-2026-12-24/macro-custom-params/notes.md).
+    #[test]
+    fn burps_custom_parameters_load_work_and_save_back() {
+        use crate::macros::{Answer, parse, prepare_with};
+        let text = include_str!(
+            "../../../qa/burp-captures-2026-12-24/macro-custom-params/project-options.json"
+        );
+        let json: Value = serde_json::from_str(text).unwrap();
+        let burp = json.pointer("/project_options/sessions/macros").unwrap();
+        let (mut macros, mut notes) = (Vec::new(), Vec::new());
+        apply_macros(burp, &mut macros, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+
+        let items = &burp["macros"][0]["items"];
+        let steps = parse(&macros[0].request);
+        let response = items[0]["response"].as_str().unwrap().as_bytes().to_vec();
+        let answer = Answer::of(&steps[0], response);
+        let (sent, _) = prepare_with(&steps[1], &[Some(&answer)]);
+        let sent = String::from_utf8(sent).unwrap();
+        // The hex digits' case is the encoder's own.
+        assert_eq!(
+            sent.split("\r\n\r\n").nth(1).unwrap().to_lowercase(),
+            "byexpr=tok-1234-abcd&bypos=ab%2b99&byregex=hdr&plain=hdr-5678"
+        );
+
+        // Burp also writes the numbers and texts its chosen modes leave out.
+        let used = |entry: &Value| {
+            let mut entry = entry.clone();
+            if entry["start_at_mode"] == "after_expression" {
+                entry["start_af_offset"] = json!(-1);
+            }
+            if entry["end_mode"] == "at_delimiter" {
+                entry["end_at_fixed_length"] = json!(-1);
+            }
+            entry
+        };
+        let out = export_macros(&macros);
+        let ours = &out["macros"][0]["items"][0]["custom_parameters"];
+        let theirs = items[0]["custom_parameters"].as_array().unwrap();
+        assert_eq!(theirs.len(), 4);
+        for (ours, theirs) in ours.as_array().unwrap().iter().zip(theirs) {
+            assert_eq!(ours, &used(theirs));
+        }
+
+        // Burp takes no expression without a group.
+        let bare = crate::macros::Capture::expression("t", "[0-9]+");
+        let entry = macro_params::capture_json(&bare);
+        assert_eq!(entry["regular_expression"], "([0-9]+)");
+        let mut entry = used(&theirs[2]);
+        entry["regular_expression"] = json!("(?<=a)(b)");
+        assert!(macro_params::capture_from(&entry).is_err());
+        entry["extract_mode"] = json!("moon");
+        let why = macro_params::capture_from(&entry).unwrap_err().to_string();
+        assert!(why.contains("moon"), "{why}");
     }
 
     /// The 3-item capture: Response 2 is index 1, Response 1 is index 0
@@ -5875,30 +5942,37 @@ mod intercept_rule_tests {
             ),
             None
         );
-        // A narrower rule cannot be expressed: the tools stay as they were.
-        notes.clear();
+        // A narrower rule is a session handling rule of its own (#1770), so
+        // no tool uses the jar everywhere.
+        let narrow = tree(json!([rule("suite", json!(["Scanner"]))]));
         assert_eq!(
-            cookie_jar_users_from_options(
-                &tree(json!([rule("suite", json!(["Scanner"]))])),
-                &mut notes
-            ),
-            None
+            cookie_jar_users_from_options(&narrow, &mut notes),
+            Some(vec![])
         );
+        // One that cannot be read: the tools stay as they were.
+        let unreadable = tree(json!([rule("moon", json!(["Scanner"]))]));
+        notes.clear();
+        assert_eq!(cookie_jar_users_from_options(&unreadable, &mut notes), None);
         assert!(
             notes.iter().any(|n| n.contains("left as they were")),
             "{notes:?}"
         );
         // Through the config-file pass.
         let shared = crate::net::Shared::in_memory();
-        apply_proxy_message_options(
-            &tree(json!([rule("suite", json!(["Scanner"]))])),
-            &shared,
-            &mut notes,
-        );
+        apply_proxy_message_options(&unreadable, &shared, &mut notes);
         assert_eq!(
             shared.session.cookie_jar.lock().apply_to,
             vec!["Scanner".to_string()]
         );
+        // The Scanner still gets the jar's cookies, by the rule.
+        apply_proxy_message_options(&narrow, &shared, &mut notes);
+        assert!(shared.session.cookie_jar.lock().apply_to.is_empty());
+        {
+            let rules = shared.session.rules.lock();
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules[0].action, "use cookie jar");
+            assert_eq!(rules[0].tools, ["Scanner"]);
+        }
         apply_proxy_message_options(
             &tree(json!([rule("all", json!(["Intruder"]))])),
             &shared,

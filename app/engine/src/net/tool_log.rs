@@ -296,6 +296,11 @@ impl SendContext {
         (self.audited.as_ref()).is_none_or(|a| a.left_param(request, name))
     }
 
+    /// [`sets_cookie`](Self::sets_cookie) for a header.
+    pub(crate) fn sets_header(&self, request: &[u8], name: &str) -> bool {
+        (self.audited.as_ref()).is_none_or(|a| a.left_header(request, name))
+    }
+
     /// This context for a request that puts the target back as it was: a
     /// stop does not hold it back, so its connect and its waits for data are
     /// each held to `at_most`.

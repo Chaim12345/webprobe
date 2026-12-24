@@ -8,12 +8,13 @@
 
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::history::{ProxyHistory, Which};
-use webprobe_core::macros::{self, Step};
+use webprobe_core::macros::{self, Capture, End, Place, Start, Step};
 
 use crate::App;
 use crate::dialog::WindowExt;
 use crate::net;
 use crate::theme;
+use crate::widgets::typed;
 
 /// How a step sets one of its parameters.
 #[derive(Clone, Debug, PartialEq)]
@@ -201,6 +202,19 @@ fn append_step(text: &mut String, block: &str) {
     text.push_str(block);
 }
 
+/// Append the recorded `items`. A parameter with the value an earlier one of
+/// them was answered with is derived from that step's response.
+fn record(text: &mut String, items: &[net::HistEntry]) {
+    // The responses the steps already there were recorded with are not kept.
+    let mut prior = vec![None; macros::parse(text).len()];
+    for e in items {
+        let request = crate::util::origin_form(&e.req_raw);
+        let derive = macros::recorded_sources(&request, &prior);
+        append_step(text, &macros::step_text(&request, e.https, &derive));
+        prior.push(e.resp_raw.as_deref().map(macros::Answer::from));
+    }
+}
+
 fn recorder_window(app: &mut App, ctx: &egui::Context) {
     let mut rec: Recorder = ctx.data_mut(|d| d.get_temp(recorder_id()).unwrap_or_default());
     if !rec.open {
@@ -214,7 +228,7 @@ fn recorder_window(app: &mut App, ctx: &egui::Context) {
         .show_dialog(ctx, &mut open, |ui| {
             ui.label(
                 RichText::new(
-                    "Tick the requests the macro should send. They are added in the order you tick them.",
+                    "Tick the requests the macro should send. They are added in the order you tick them. A parameter with a value from an earlier response, a CSRF token for one, is set to be derived from it.",
                 )
                 .size(12.0)
                 .color(theme::ink_dim()),
@@ -281,13 +295,9 @@ fn recorder_window(app: &mut App, ctx: &egui::Context) {
                 });
         });
     if add {
-        for id in &rec.picked {
-            if let Some(e) = app.shared.history.get(*id) {
-                let block = macros::step_text(&crate::util::origin_form(&e.req_raw), e.https, &[]);
-                append_step(&mut app.shell.macro_ed.request, &block);
-            }
-        }
-        rec.picked.clear();
+        let picked = rec.picked.drain(..);
+        let items: Vec<_> = picked.filter_map(|id| app.shared.history.get(id)).collect();
+        record(&mut app.shell.macro_ed.request, &items);
         open = false;
     }
     rec.open = open;
@@ -324,8 +334,7 @@ fn actions(app: &mut App, ui: &mut Ui) {
             .clicked()
             && let Some(e) = selected
         {
-            let block = macros::step_text(&crate::util::origin_form(&e.req_raw), e.https, &[]);
-            append_step(&mut app.shell.macro_ed.request, &block);
+            record(&mut app.shell.macro_ed.request, &[e]);
         }
         let editor = &mut app.shell.macro_ed;
         let running = editor.test.job.is_running();
@@ -551,32 +560,23 @@ fn steps_panel(ui: &mut Ui, text: &str) -> Option<Vec<Step>> {
     (steps != before).then_some(steps)
 }
 
-/// The step's custom parameters: values an expression finds in its response.
+/// The step's custom parameters: values taken from its response.
 fn captures(ui: &mut Ui, i: usize, step: &mut Step) {
     let mut removed = None;
     if !step.capture.is_empty() {
         ui.label("Custom parameters from the response:");
     }
-    for (n, (name, expression)) in step.capture.iter_mut().enumerate() {
+    for (n, capture) in step.capture.iter_mut().enumerate() {
         ui.push_id(("macro_capture", i, n), |ui| {
-            ui.horizontal(|ui| {
-                let field = |text, hint, width| {
-                    egui::TextEdit::singleline(text)
-                        .desired_width(width)
-                        .hint_text(hint)
-                        .font(egui::TextStyle::Monospace)
-                };
-                ui.add(field(name, "name", 120.0));
-                ui.add(field(expression, "token\":\"([^\"]*)", 300.0))
-                    .on_hover_text(
-                        "A regular expression over the whole response, headers included. The \
-                         value is what its first group matches.",
-                    );
+            ui.horizontal_wrapped(|ui| {
+                ui.add(field(&mut capture.name, "name", 120.0));
+                place(ui, &mut capture.place);
+                ui.checkbox(&mut capture.body_only, "Body only")
+                    .on_hover_text("Do not look in the headers");
+                ui.checkbox(&mut capture.url_encoded, "URL-decode")
+                    .on_hover_text("The value stands URL-encoded in the response");
                 if ui.button("x").on_hover_text("Remove").clicked() {
                     removed = Some(n);
-                }
-                if regex::Regex::new(expression).is_err() {
-                    ui.colored_label(theme::bad(), "not a valid expression");
                 }
             });
         });
@@ -587,13 +587,142 @@ fn captures(ui: &mut Ui, i: usize, step: &mut Step) {
     if ui
         .button("Add custom parameter")
         .on_hover_text(
-            "Take a value from this step's response by expression, for later steps and the \
-             request a session rule updates",
+            "Take a value from this step's response, for later steps and the request a session \
+             rule updates",
         )
         .clicked()
     {
-        step.capture.push((String::new(), String::new()));
+        step.capture.push(Capture::default());
     }
+}
+
+fn field<'a>(text: &'a mut String, hint: &'static str, width: f32) -> egui::TextEdit<'a> {
+    egui::TextEdit::singleline(text)
+        .desired_width(width)
+        .hint_text(hint)
+        .font(egui::TextStyle::Monospace)
+}
+
+/// Where a custom parameter stands: by expression, or a start and an end.
+fn place(ui: &mut Ui, place: &mut Place) {
+    let kind = |place: &Place| match place {
+        Place::Expression(_) => "Expression",
+        Place::Between(Start::After(_), _) => "After text",
+        Place::Between(Start::Offset(_), _) => "At offset",
+    };
+    let end = || End::Before(String::new());
+    egui::ComboBox::from_id_salt("start")
+        .selected_text(kind(place))
+        .width(100.0)
+        .show_ui(ui, |ui| {
+            for choice in [
+                Place::default(),
+                Place::Between(Start::After(String::new()), end()),
+                Place::Between(Start::Offset(0), end()),
+            ] {
+                let same = kind(place) == kind(&choice);
+                if ui.selectable_label(same, kind(&choice)).clicked() && !same {
+                    // Another start keeps the end.
+                    *place = match (choice, &*place) {
+                        (Place::Between(start, _), Place::Between(_, end)) => {
+                            Place::Between(start, end.clone())
+                        }
+                        (choice, _) => choice,
+                    };
+                }
+            }
+        });
+    let (start, end) = match place {
+        Place::Expression(expression) => {
+            ui.add(field(expression, "token\":\"([^\"]*)", 300.0))
+                .on_hover_text(
+                    "A regular expression over the response. The value is what its first group \
+                     matches.",
+                );
+            if regex::Regex::new(expression).is_err() {
+                ui.colored_label(theme::bad(), "not a valid expression");
+            }
+            return;
+        }
+        Place::Between(start, end) => (start, end),
+    };
+    match start {
+        Start::After(text) => literal(ui, "after", text),
+        Start::Offset(at) => {
+            ui.add(egui::DragValue::new(at))
+                .on_hover_text("Bytes from the start of the response, headers included, from 0");
+        }
+    }
+    let by_length = matches!(end, End::Length(_));
+    egui::ComboBox::from_id_salt("end")
+        .selected_text(if by_length { "Length" } else { "Until text" })
+        .width(90.0)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(!by_length, "Until text").clicked() && by_length {
+                *end = End::Before(String::new());
+            }
+            if ui.selectable_label(by_length, "Length").clicked() && !by_length {
+                *end = End::Length(1);
+            }
+        });
+    match end {
+        End::Before(text) => literal(ui, "until", text),
+        End::Length(len) => {
+            ui.add(egui::DragValue::new(len));
+        }
+    }
+}
+
+/// A text that is looked for as it is; `\r`, `\n` and `\t` stand for the
+/// characters a field cannot show.
+fn literal(ui: &mut Ui, id: &str, text: &mut String) {
+    let id = ui.make_persistent_id(id);
+    typed(
+        ui,
+        id,
+        text,
+        |text| escaped(text),
+        |shown| Some(unescaped(shown)),
+        |ui, shown| {
+            ui.add(field(shown, "text", 160.0)).on_hover_text(
+                "Exact text, case-sensitive. \\r, \\n and \\t stand for a line end and a tab.",
+            )
+        },
+    );
+}
+
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// [`escaped`] read back; a backslash before anything else is one.
+fn unescaped(shown: &str) -> String {
+    let mut out = String::new();
+    let mut chars = shown.chars().peekable();
+    while let Some(c) = chars.next() {
+        let special = match (c, chars.peek()) {
+            ('\\', Some('\\')) => Some('\\'),
+            ('\\', Some('r')) => Some('\r'),
+            ('\\', Some('n')) => Some('\n'),
+            ('\\', Some('t')) => Some('\t'),
+            _ => None,
+        };
+        if special.is_some() {
+            chars.next();
+        }
+        out.push(special.unwrap_or(c));
+    }
+    out
 }
 
 /// The whole editor under the macro's name: actions, steps, the last test
@@ -649,12 +778,52 @@ mod tests {
         assert_eq!(macros::parse(&text), steps, "the text is the same macro");
     }
 
+    /// A text field shows a line end as Burp's does, and every text it shows
+    /// reads back as the one it stands for.
+    #[test]
+    fn a_text_to_look_for_can_have_line_ends() {
+        assert_eq!(escaped("X: \r\n\t\\d"), r"X: \r\n\t\\d");
+        assert_eq!(unescaped(r"X: \r\n\d\"), "X: \r\n\\d\\");
+        for text in ["\\r\r", "\\\\n", "\\", "", "\n\\\n"] {
+            assert_eq!(unescaped(&escaped(text)), text);
+        }
+    }
+
     #[test]
     fn a_step_lists_its_request_parameters_and_names_itself() {
         let steps = macros::parse(TEXT);
         assert_eq!(step_params(&steps[1]), ["next", "user", "csrf"]);
         assert_eq!(step_title(&steps[1]), "POST app.test /login?next=1");
         assert!(step_params(&steps[0]).is_empty());
+    }
+
+    /// A login recorded in one go sends the token of its own form.
+    #[test]
+    fn a_recorded_token_is_derived_from_its_form() {
+        let item = |request: &str, response: &str| net::HistEntry {
+            https: true,
+            req_raw: request.as_bytes().to_vec().into(),
+            resp_raw: Some(response.as_bytes().to_vec().into()),
+            ..Default::default()
+        };
+        let form = item(
+            "GET /login HTTP/1.1\r\nHost: a\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n\r\n<input name=csrf value=t1>",
+        );
+        let ad = item(
+            "GET /ad HTTP/1.1\r\nHost: a\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\n\r\n",
+        );
+        let login = item(
+            "GET /do?csrf=t1&user=bob HTTP/1.1\r\nHost: a\r\n\r\n",
+            "HTTP/1.1 302 Found\r\n\r\n",
+        );
+        let mut text = "GET /first HTTP/1.1\nHost: a\n".to_string();
+        record(&mut text, &[form, ad, login]);
+        let steps = macros::parse(&text);
+        assert_eq!(steps.len(), 4);
+        assert_eq!(param_mode(&steps[3], "csrf"), ParamMode::Derive(Some(2)));
+        assert_eq!(param_mode(&steps[3], "user"), ParamMode::Request);
     }
 
     #[test]

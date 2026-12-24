@@ -25,9 +25,17 @@
 // rule and the request a rule updates after the macro read it by its name,
 // before a field, member or cookie of that name. `(?i)` ignores case, and
 // blanks, `,` and `%` are written as %XX.
+// `cut=token:=value=":=":decode` is one found by its place (Burp's "Define
+// start and end"): it starts behind a text (`=text`) or at an offset
+// (`@255`) and ends before a text or after a length (`+7`). `body` leaves the
+// headers out and `decode` takes a URL-encoded value; both also go with an
+// expression, `cut=token:~expression::body`. A `:` in a text is %3A.
 // `crlf` says that the body's lines end with CRLF (a multipart form), and
 // `base64` that the body is written in base64, for one that text cannot
 // carry: bytes that are not UTF-8, or a line that would read as a step line.
+
+mod capture;
+pub use capture::{Capture, End, Place, Start};
 
 /// One request of a macro.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,9 +54,8 @@ pub struct Step {
     /// Burp's per-item "Add cookies received in responses to the session
     /// handling cookie jar".
     pub accept_cookies: bool,
-    /// Burp's custom parameters: a name, and the expression that finds its
-    /// value in this step's response.
-    pub capture: Vec<(String, String)>,
+    /// Burp's custom parameters: values taken from this step's response.
+    pub capture: Vec<Capture>,
 }
 
 /// A step's response with the values its custom parameters took from it.
@@ -63,15 +70,17 @@ impl Answer {
     pub fn of(step: &Step, response: Vec<u8>) -> Self {
         let response = plain(&response);
         let mut captured = Vec::new();
-        if !step.capture.is_empty() {
-            let text = String::from_utf8_lossy(&response);
-            for (name, expression) in &step.capture {
-                if let Some(value) = capture(&text, expression) {
-                    captured.push((name.clone(), value));
-                }
+        for capture in &step.capture {
+            if let Some(value) = capture.find(&response) {
+                captured.push((capture.name.clone(), value));
             }
         }
         Self { response, captured }
+    }
+
+    /// The whole response, its body decoded.
+    pub fn response(&self) -> &[u8] {
+        &self.response
     }
 
     /// The custom parameter `name`, else [`extract_value`].
@@ -124,17 +133,6 @@ pub fn plain(response: &[u8]) -> Vec<u8> {
         None => body,
     });
     out
-}
-
-/// What a custom parameter's expression finds in a response's text. An empty
-/// or invalid expression finds nothing.
-fn capture(text: &str, expression: &str) -> Option<String> {
-    if expression.is_empty() {
-        return None;
-    }
-    let found = regex::Regex::new(expression).ok()?.captures(text)?;
-    let value = found.get(1).or_else(|| found.get(0))?;
-    Some(value.as_str().to_string())
 }
 
 const STEP_MARK: &str = "###";
@@ -254,13 +252,8 @@ fn step_options(rest: &str) -> Step {
                     s.preset.push((name.to_string(), percent_decode(value)));
                 }
             }
-        } else if let Some(list) = word.strip_prefix("capture=") {
-            for item in list.split(',') {
-                if let Some((name, expression)) = item.split_once(':') {
-                    s.capture
-                        .push((percent_decode(name), percent_decode(expression)));
-                }
-            }
+        } else if let Some(more) = capture::read(word) {
+            s.capture.extend(more);
         }
     }
     s
@@ -293,8 +286,11 @@ fn percent_decode(s: &str) -> String {
 fn percent_encode_preset(s: &str) -> String {
     let mut out = String::new();
     for ch in s.chars() {
-        if (ch as u32) <= 0x20 || ch == ',' || ch == '%' || ch == '\u{7f}' {
-            out.push_str(&format!("%{:02X}", ch as u32));
+        // Any blank would end the word, not only ASCII's.
+        if ch.is_whitespace() || ch.is_control() || ch == ',' || ch == '%' {
+            for byte in ch.encode_utf8(&mut [0; 4]).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
         } else {
             out.push(ch);
         }
@@ -424,17 +420,7 @@ pub fn step_block(step: &Step) -> String {
     if !step.accept_cookies {
         mark.push_str(" noaccept");
     }
-    if !step.capture.is_empty() {
-        let list: Vec<String> = step
-            .capture
-            .iter()
-            .map(|(n, e)| {
-                let name = percent_encode_preset(n).replace(':', "%3A");
-                format!("{name}:{}", percent_encode_preset(e))
-            })
-            .collect();
-        mark.push_str(&format!(" capture={}", list.join(",")));
-    }
+    mark.push_str(&capture::write(&step.capture));
     let head_len = webprobe_support::util::parse_http(&step.request).head_len;
     let (head, body) = step.request.split_at(head_len.min(step.request.len()));
     let (form, body) = BodyForm::write(body);
@@ -474,13 +460,40 @@ pub fn parse(text: &str) -> Vec<Step> {
 }
 
 /// The text block for one recorded request, ready to append to a macro.
-pub fn step_text(request: &[u8], https: bool, derive: &[String]) -> String {
+pub fn step_text(request: &[u8], https: bool, derive: &[(String, Option<usize>)]) -> String {
     step_block(&Step {
         request: request.to_vec(),
         https,
-        derive: derive.iter().map(|name| (name.clone(), None)).collect(),
+        derive: derive.to_vec(),
         ..step_options("")
     })
+}
+
+/// Which parameters of a recorded `request` to derive, as Burp's recorder
+/// sets them up: those that have the value an earlier response gave for that
+/// name, a form's token for one. `prior` holds what each step before it was
+/// answered when it was recorded, None where that is not known; the last one
+/// with the value counts.
+pub fn recorded_sources(request: &[u8], prior: &[Option<Answer>]) -> Vec<(String, Option<usize>)> {
+    let source = |name: &str| {
+        let (place, sent) = param_location(request, name).filter(|(_, sent)| !sent.is_empty())?;
+        let sent = match place {
+            "json" => sent,
+            _ => webprobe_support::util::url_decode(&sent),
+        };
+        let at = (prior.iter()).rposition(|answer| {
+            let value = answer.as_ref().and_then(|a| a.value(name));
+            value.is_some_and(|value| value == sent)
+        })?;
+        // The step right before is what a derived value is read from anyway.
+        Some((at + 1 < prior.len()).then_some(at + 1))
+    };
+    param_names(request)
+        .into_iter()
+        // A step line cannot name these.
+        .filter(|name| !name.contains(|c: char| c.is_whitespace() || ",@".contains(c)))
+        .filter_map(|name| source(&name).map(|at| (name, at)))
+        .collect()
 }
 
 /// The value of `name` in a response: a Set-Cookie of that name, a form
@@ -718,11 +731,11 @@ mod tests {
         let mut step = step_options("");
         step.request = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n".to_vec();
         step.capture = vec![
-            ("token".into(), r"data-token='([^']*)'".into()),
-            ("odd: name,%".into(), r"(?i)X-ID: \d{1,4}%?".into()),
-            ("none".into(), "absent".into()),
-            ("bad".into(), "(".into()),
-            (String::new(), String::new()),
+            Capture::expression("token", r"data-token='([^']*)'"),
+            Capture::expression("odd: name,%", r"(?i)X-ID: \d{1,4}%?"),
+            Capture::expression("none", "absent"),
+            Capture::expression("bad", "("),
+            Capture::default(),
         ];
         let back = parse(&step_block(&step));
         assert_eq!(back, [step.clone()], "{}", step_block(&step));
@@ -797,6 +810,41 @@ mod tests {
         assert!(parse("  \n\n").is_empty());
     }
 
+    /// #1708: a recorded token is taken from the page it came from when the
+    /// macro runs; what the user typed is sent as it was.
+    #[test]
+    fn a_recorded_parameter_is_derived_from_the_response_that_gave_it() {
+        let page = |fields: &str| {
+            let page = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{fields}");
+            Some(Answer::from(page.into_bytes()))
+        };
+        let prior = [
+            page("<input name=csrf value='a+b=='><input name=flow value=f1><input name=user>"),
+            None,
+            page("<input name=flow value=f2><input name=step value=2>"),
+        ];
+        let request = b"POST /login?flow=f1&step=2 HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\ncsrf=a%2Bb%3D%3D&user=bob&empty=";
+        let derived = recorded_sources(request, &prior);
+        assert_eq!(
+            derived,
+            [
+                ("flow".to_string(), Some(1)),
+                ("step".to_string(), None),
+                ("csrf".to_string(), Some(1)),
+            ]
+        );
+        assert_eq!(
+            parse(&step_text(request, true, &derived))[0].derive,
+            derived
+        );
+        assert!(recorded_sources(request, &[]).is_empty());
+        let json = b"POST /api HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"csrf\":\"a+b==\",\"flow\":1}";
+        assert_eq!(
+            recorded_sources(json, &prior[..1]),
+            [("csrf".to_string(), None)]
+        );
+    }
+
     #[test]
     fn recorded_steps_round_trip_through_the_text_form() {
         let req = b"POST /a?x=1 HTTP/1.1\r\nHost: h.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\nb=2";
@@ -806,7 +854,7 @@ mod tests {
             false,
             &[],
         ));
-        macro_text.push_str(&step_text(req, true, &["b".to_string()]));
+        macro_text.push_str(&step_text(req, true, &[("b".to_string(), None)]));
         let steps = parse(&macro_text);
         assert_eq!(steps.len(), 2);
         assert_eq!(

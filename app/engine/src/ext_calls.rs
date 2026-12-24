@@ -1855,9 +1855,7 @@ pub fn dispatch(
             {
                 let users = shared.session.cookie_jar.lock().apply_to.clone();
                 let rules = shared.session.rules.lock().clone();
-                let macros = shared.session.macros.lock().clone();
-                let mut left_out = crate::burp_config::session_rules::macro_export_notes(&macros);
-                left_out.extend(crate::burp_config::session_rules::add_session_rules(&mut all, &users, &rules));
+                let left_out = crate::burp_config::session_rules::add_session_rules(&mut all, &users, &rules);
                 for note in left_out {
                     shared.log(&format!("exportProjectOptionsAsJson: {note}"));
                 }

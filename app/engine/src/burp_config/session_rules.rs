@@ -6,14 +6,12 @@
 //! same name, and rules that follow each other with the same name, tools and
 //! scope are written back as one.
 //!
-//! The shapes of `use_cookies` and `run_macro` are known (a Burp export and
-//! PortSwigger's Replicator extension). Of the other actions only the key
-//! names are, not what `type` says, so they are told apart by their keys on
-//! the way in and are not written.
+//! The shapes are those of a Burp export with every action
+//! (qa/burp-captures-2026-12-24/macro-custom-params).
 
 use super::{add_scope_options, macro_serial, scope_from_options};
-use crate::net::{AdvancedScopeRule, Macro, NameFilter, ScopeProtocol, ScopeRules};
-use crate::net::{SessionRule, Shared, UrlScope};
+use crate::net::{AdvancedScopeRule, BROWSER_RECOVERY, Macro, NameFilter, ScopeProtocol};
+use crate::net::{ScopeRules, SessionCheck, SessionRule, Shared, UrlScope};
 use serde_json::{Map, Value, json};
 
 const KEY: &str = "sessions.session_handling_rules";
@@ -90,7 +88,8 @@ pub(crate) fn macro_serials(json: &Value, macros: &[Macro]) -> Vec<(i64, String)
 fn url_scope(rule: &Value, notes: &mut Vec<String>) -> Option<UrlScope> {
     match text(rule, "url_scope") {
         "all" => return Some(UrlScope::All),
-        "target" => return Some(UrlScope::Target),
+        // `target`: written by WebProbe before Burp's word was known.
+        "suite" | "target" => return Some(UrlScope::Target),
         "custom" => {}
         other => {
             notes.push(format!("the URL scope `{other}` is not known"));
@@ -119,7 +118,7 @@ fn url_scope(rule: &Value, notes: &mut Vec<String>) -> Option<UrlScope> {
 pub fn url_scope_json(urls: &UrlScope) -> Option<Value> {
     let (word, lists) = match urls {
         UrlScope::All => ("all", json!({})),
-        UrlScope::Target => ("target", json!({})),
+        UrlScope::Target => ("suite", json!({})),
         UrlScope::Own(scope) => {
             let mut tree = json!({});
             add_scope_options(&mut tree, scope);
@@ -141,6 +140,93 @@ pub fn url_scope_from(saved: &Value) -> UrlScope {
     url_scope(saved, &mut Vec::new()).unwrap_or_else(|| UrlScope::Own(ScopeRules::default()))
 }
 
+/// The macro an action names by its serial number.
+fn macro_of<'a>(action: &Value, serials: &'a [(i64, String)]) -> Option<&'a String> {
+    let serial = action.get("macro_serial_number")?.as_i64()?;
+    (serials.iter().find(|(s, _)| *s == serial)).map(|(_, name)| name)
+}
+
+/// What a macro updates in the request after it.
+fn updates_from(action: &Value, rule: &mut SessionRule) {
+    let filter = |what: &str| match flag(action, &format!("update_with_{what}"), true) {
+        true => name_filter(action, what),
+        false => NameFilter::none(),
+    };
+    (rule.cookies, rule.params) = (filter("cookies"), filter("params"));
+    rule.tolerate_url_mismatch = flag(action, "tolerate_url_mismatch", false);
+}
+
+/// `validate_session`: Burp's "Check session is valid".
+fn check_from(
+    action: &Value,
+    serials: &[(i64, String)],
+    rule: &mut SessionRule,
+    notes: &mut Vec<String>,
+) -> Option<()> {
+    rule.action = "check session".into();
+    rule.check = text(action, "look_for").into();
+    rule.check_invalid_on_match = text(action, "match_indicates") != "valid";
+    rule.check_how = SessionCheck {
+        in_headers: flag(action, "inspect_http_headers", false),
+        in_body: flag(action, "inspect_response_body", false),
+        in_redirect: flag(action, "inspect_redirection_url", false),
+        regex: text(action, "match_type") == "regex",
+        case_sensitive: flag(action, "case_sensitive", false),
+        by_macro: String::new(),
+        stop_if_valid: flag(action, "stop_if_valid", false),
+    };
+    if let Err(why) = rule.check_how.expression(&rule.check) {
+        notes.push(format!(
+            "validate_session: its expression is not valid here: {why}; skipped"
+        ));
+        return None;
+    }
+    if text(action, "validation_action") == "run_macro" {
+        let Some(name) = macro_of(action, serials) else {
+            notes.push("validate_session: its macro is not in the file; skipped".into());
+            return None;
+        };
+        rule.check_how.by_macro.clone_from(name);
+    }
+    if flag(action, "validate_every_num_requests", false) {
+        notes.push(format!(
+            "validate_session: the session is checked before every request, not every {}",
+            action["request_count"]
+        ));
+    }
+    rule.cookies = NameFilter::none();
+    let part = |key: &str| action.get(key).cloned().unwrap_or_default();
+    match text(action, "action") {
+        _ if !flag(action, "perform_action_if_invalid", false) => {}
+        "prompt" => {
+            rule.value = BROWSER_RECOVERY.into();
+            rule.cookies = name_filter(&part("prompt_action"), "cookies");
+        }
+        "run_macro" => {
+            let run = part("run_macro_action");
+            match macro_of(&run, serials) {
+                Some(name) => {
+                    rule.value.clone_from(name);
+                    updates_from(&run, rule);
+                }
+                None => notes.push(
+                    "validate_session: the macro for an invalid session is not in the file".into(),
+                ),
+            }
+            if flag(&run, "invoke_extension_action", false) {
+                notes.push(format!(
+                    "validate_session: the extension action {:?} is not run after the macro",
+                    text(&run, "extension_action")
+                ));
+            }
+        }
+        other => notes.push(format!(
+            "validate_session: `{other}` for an invalid session is not known"
+        )),
+    }
+    Some(())
+}
+
 /// One action as WebProbe's action, its value, and the cookies and
 /// parameters it updates.
 fn action_from(
@@ -152,26 +238,27 @@ fn action_from(
     let kind = text(action, "type");
     let mut rule = SessionRule {
         params: NameFilter::none(),
+        tolerate_url_mismatch: false,
         ..SessionRule::new()
     };
     let is_check = has("look_for") || has("validation_action");
-    if (has("macro_serial_number") || kind == "run_macro") && !is_check {
-        let serial = action["macro_serial_number"].as_i64();
-        let Some((_, name)) = serials.iter().find(|(s, _)| Some(*s) == serial) else {
+    if kind == "validate_session" {
+        check_from(action, serials, &mut rule, notes)?;
+    } else if (has("macro_serial_number") || kind == "run_macro") && !is_check {
+        let Some(name) = macro_of(action, serials) else {
             notes.push(format!("{kind}: its macro is not in the file; skipped"));
             return None;
         };
         rule.value.clone_from(name);
         rule.action = "run macro".into();
-        rule.cookies = NameFilter::none();
-        if flag(action, "update_with_cookies", true) {
-            rule.cookies = name_filter(action, "cookies");
-        }
-        if flag(action, "update_with_params", true) {
-            rule.params = name_filter(action, "params");
-        }
+        updates_from(action, &mut rule);
         if has("pass_back") {
             rule.action = "post-request macro".into();
+            if rule.params != NameFilter::none() {
+                notes.push(format!(
+                    "{kind}: the macro's first request is sent as it was recorded"
+                ));
+            }
             if text(action, "pass_back").contains("final") {
                 notes.push(format!(
                     "{kind}: the tool gets the response to its own request, not the macro's"
@@ -186,14 +273,22 @@ fn action_from(
         rule.value = text(action, "action_name").into();
     } else if has("name") && has("value") {
         let (name, value) = (text(action, "name"), text(action, "value"));
-        if has("add_as") {
+        let added = flag(action, "add_if_not_present", false);
+        if added && text(action, "add_as") == "cookie" {
+            rule.action = "set cookie".into();
+            rule.value = format!("{name}={value}");
+        } else if has("add_as") {
             rule.action = "set parameter".into();
             rule.value = format!("{name}={value}");
-            if flag(action, "add_if_not_present", false) {
-                notes.push(format!(
-                    "{kind}: {name} is set where the request has it and not added elsewhere"
-                ));
-            }
+            notes.push(format!(
+                "{kind}: a parameter {name} is set where the request has one{}; a cookie of \
+                 that name is left alone",
+                if added {
+                    " and not added elsewhere"
+                } else {
+                    ""
+                }
+            ));
         } else {
             rule.action = "set header".into();
             rule.value = format!("{name}: {value}");
@@ -281,6 +376,8 @@ fn same_rule(a: &SessionRule, b: &SessionRule) -> bool {
         && a.tools == b.tools
         && a.check == b.check
         && a.check_invalid_on_match == b.check_invalid_on_match
+        && a.check_how == b.check_how
+        && a.tolerate_url_mismatch == b.tolerate_url_mismatch
         && a.named_params == b.named_params
         && a.cookies == b.cookies
         && a.params == b.params
@@ -316,6 +413,16 @@ pub fn apply_session_rules(
         count += usize::from(!made.is_empty());
         read.extend(made);
     }
+    // Burp's post-request macro is an action like the others, which a valid
+    // session ends; here those rules run after the request, on their own.
+    let ends = (read.iter()).position(|r| r.enabled && r.check_how.stop_if_valid);
+    if let Some(at) = ends
+        && (read[at..].iter()).any(|r| r.enabled && r.action == "post-request macro")
+    {
+        notes.push(format!(
+            "{KEY}: a post-request macro after a session check also runs when the session is valid"
+        ));
+    }
     let mut live = shared.session.rules.lock();
     live.retain(|old| {
         !read
@@ -324,24 +431,6 @@ pub fn apply_session_rules(
     });
     live.append(&mut read);
     Some(count)
-}
-
-/// What a file in Burp's format leaves out of `macros`, one line each.
-pub fn macro_export_notes(macros: &[Macro]) -> Vec<String> {
-    let mut notes = Vec::new();
-    for m in macros {
-        for (i, step) in crate::macros::parse(&m.request).iter().enumerate() {
-            for (name, _) in &step.capture {
-                notes.push(format!(
-                    "macro {:?} item {}: the custom parameter {name:?} is not exported: \
-                     its form in Burp's file is not known",
-                    m.name,
-                    i + 1
-                ));
-            }
-        }
-    }
-    notes
 }
 
 /// `sessions.session_handling_rules`: Burp's cookie jar rule for the tools in
@@ -487,44 +576,141 @@ fn scope_json(rule: &SessionRule) -> Result<Value, NoBurpForm> {
         .ok_or_else(|| NoBurpForm("its URL scope has no form in Burp's file".into()))
 }
 
-/// A rule's action in Burp's shape, for the two that are known.
-fn action_json(rule: &SessionRule) -> Result<Value, NoBurpForm> {
-    fn filter(action: &mut Value, what: &str, names: &NameFilter) -> Result<(), NoBurpForm> {
-        if names.only {
-            return Err(NoBurpForm(format!(
-                "only some {what} by name, which has no known form"
-            )));
-        }
-        action[format!("match_{what}")] = json!("all_except");
-        if !names.names.is_empty() {
-            action[format!("all_{what}_except")] = json!(names.names);
-        }
-        Ok(())
+/// `names` as `match_cookies` or `match_params` with its list.
+fn put_filter(action: &mut Value, what: &str, names: &NameFilter) {
+    let (word, list) = match names.only {
+        true => ("specified", format!("specified_{what}")),
+        false => ("all_except", format!("all_{what}_except")),
+    };
+    action[format!("match_{what}")] = json!(word);
+    if !names.names.is_empty() {
+        action[list] = json!(names.names);
     }
+}
+
+/// What a macro updates: [`updates_from`] written.
+fn put_updates(action: &mut Value, what: &str, names: &NameFilter) {
+    let on = *names != NameFilter::none();
+    action[format!("update_with_{what}")] = json!(on);
+    let all = NameFilter::default();
+    put_filter(action, what, if on { names } else { &all });
+}
+
+/// `run_macro`, also as the part of a session check.
+fn put_run_macro(action: &mut Value, rule: &SessionRule) {
+    put_updates(action, "cookies", &rule.cookies);
+    put_updates(action, "params", &rule.params);
+    action["tolerate_url_mismatch"] = json!(rule.tolerate_url_mismatch);
+    action["invoke_extension_action"] = json!(false);
+    if !rule.value.is_empty() && rule.value != BROWSER_RECOVERY {
+        action["macro_serial_number"] = json!(macro_serial(&rule.value));
+    }
+}
+
+/// "check session" as `validate_session`.
+fn put_check(action: &mut Value, rule: &SessionRule) {
+    let how = &rule.check_how;
+    let (mut run, mut prompt) = (json!({}), json!({}));
+    let recovery = rule.value == BROWSER_RECOVERY;
+    let all = SessionRule {
+        tolerate_url_mismatch: false,
+        ..SessionRule::new()
+    };
+    put_run_macro(&mut run, if recovery { &all } else { rule });
+    let cookies = if recovery {
+        &rule.cookies
+    } else {
+        &all.cookies
+    };
+    put_filter(&mut prompt, "cookies", cookies);
+    let more = json!({
+        "action": if recovery { "prompt" } else { "run_macro" },
+        "case_sensitive": how.case_sensitive,
+        "inspect_http_headers": how.in_headers,
+        "inspect_redirection_url": how.in_redirect,
+        "inspect_response_body": how.in_body,
+        "look_for": rule.check,
+        "match_indicates": if rule.check_invalid_on_match { "invalid" } else { "valid" },
+        "match_type": if how.regex { "regex" } else { "literal" },
+        "perform_action_if_invalid": !rule.value.is_empty(),
+        "prompt_action": prompt,
+        "request_count": 10,
+        "run_macro_action": run,
+        "stop_if_valid": how.stop_if_valid,
+        "validate_every_num_requests": false,
+        "validation_action": match how.by_macro.is_empty() {
+            true => "issue_current_request",
+            false => "run_macro",
+        },
+    });
+    if let (Some(action), Value::Object(more)) = (action.as_object_mut(), more) {
+        action.extend(more);
+    }
+    if !how.by_macro.is_empty() {
+        action["macro_serial_number"] = json!(macro_serial(&how.by_macro));
+    }
+}
+
+/// A rule's action in Burp's shape.
+fn action_json(rule: &SessionRule) -> Result<Value, NoBurpForm> {
+    // The name and the value of a rule that sets one.
+    let pair = |between: char| {
+        let filled = rule
+            .value
+            .split_once('{')
+            .is_some_and(|(_, v)| v.contains('}'));
+        if filled {
+            return Err(NoBurpForm(
+                "its value may be filled in from a macro, which Burp's action cannot do".into(),
+            ));
+        }
+        let (name, value) = (rule.value.split_once(between))
+            .ok_or_else(|| NoBurpForm(format!("its value has no `{between}`")))?;
+        Ok((name.trim(), value.trim()))
+    };
     let mut action = json!({ "enabled": rule.enabled });
-    match rule.action.as_str() {
+    let kind = match rule.action.as_str() {
         "use cookie jar" => {
-            filter(&mut action, "cookies", &rule.cookies)?;
-            action["type"] = json!("use_cookies");
+            put_filter(&mut action, "cookies", &rule.cookies);
+            "use_cookies"
         }
         "run macro" => {
-            for (what, names) in [("cookies", &rule.cookies), ("params", &rule.params)] {
-                let on = *names != NameFilter::none();
-                action[format!("update_with_{what}")] = json!(on);
-                let all = NameFilter::default();
-                filter(&mut action, what, if on { names } else { &all })?;
-            }
-            action["type"] = json!("run_macro");
+            put_run_macro(&mut action, rule);
+            "run_macro"
+        }
+        "post-request macro" => {
+            put_updates(&mut action, "params", &rule.params);
             action["macro_serial_number"] = json!(macro_serial(&rule.value));
-            action["tolerate_url_mismatch"] = json!(false);
-            action["invoke_extension_action"] = json!(false);
+            action["pass_back"] = json!("current_response");
+            "run_post_request_macro"
+        }
+        "check session" => {
+            put_check(&mut action, rule);
+            "validate_session"
+        }
+        "invoke extension" => {
+            action["action_name"] = json!(rule.value);
+            "invoke_extension"
+        }
+        "set header" => {
+            let (name, value) = pair(':')?;
+            (action["name"], action["value"]) = (json!(name), json!(value));
+            action["add_if_not_present"] = json!(true);
+            "set_header"
+        }
+        set @ ("set cookie" | "set parameter") => {
+            let (name, value) = pair('=')?;
+            (action["name"], action["value"]) = (json!(name), json!(value));
+            let cookie = set == "set cookie";
+            action["add_if_not_present"] = json!(cookie);
+            action["add_as"] = json!(if cookie { "cookie" } else { "url_parameter" });
+            "set_param"
         }
         other => {
-            return Err(NoBurpForm(format!(
-                "the form of `{other}` in Burp's file is not known"
-            )));
+            return Err(NoBurpForm(format!("Burp has no action like `{other}`")));
         }
-    }
+    };
+    action["type"] = json!(kind);
     Ok(action)
 }
 
