@@ -275,9 +275,42 @@ fn scan_leftover_problem(args: &[String], no_other_input: bool) -> Option<String
     (no_other_input && args.is_empty()).then(|| "no URL to scan".into())
 }
 
+/// The commands that take the options of a `--config-file`.
+const CONFIG_FILE_COMMANDS: [&str; 16] = [
+    "proxy",
+    "scan",
+    "discover",
+    "params",
+    "authz",
+    "collection",
+    "ports",
+    "vhosts",
+    "tech",
+    "jsrecon",
+    "fuzz",
+    "fast",
+    "bypass",
+    "smuggling",
+    "subdomains",
+    "recon",
+];
+
 /// Burp puts its flags before the command word; accept that order too by
-/// rotating `proxy` / `scan` to the front.
+/// rotating the command to the front.
 fn burp_command_first(args: &mut Vec<String>) {
+    // The flags of `take_burp_flags`, then the command.
+    let mut at = 0;
+    while let Some(a) = args.get(at) {
+        at += match a.as_str() {
+            "--config-file" | "--user-config-file" => 2,
+            "--unpause-spider-and-scanner" | "--keep-alive" => 1,
+            _ => break,
+        };
+    }
+    if (args.get(at)).is_some_and(|a| CONFIG_FILE_COMMANDS.contains(&a.as_str())) {
+        args[..=at].rotate_right(1);
+        return;
+    }
     if !matches!(
         args.first().map(String::as_str),
         Some("proxy" | "scan" | "decode" | "--version" | "--help")
@@ -5300,6 +5333,11 @@ mod tests {
         let mut args = strings(&["--unpause-spider-and-scanner", "proxy"]);
         burp_command_first(&mut args);
         assert_eq!(args, ["proxy", "--unpause-spider-and-scanner"]);
+        // every command that takes a config file, and a word of its own that
+        // is a command's name stays where it is
+        let mut args = strings(&["--config-file", "o.json", "fuzz", "-w", "scan"]);
+        burp_command_first(&mut args);
+        assert_eq!(args, ["fuzz", "--config-file", "o.json", "-w", "scan"]);
         // no command word: untouched
         let mut args = strings(&["--config-file", "scan"]);
         burp_command_first(&mut args);

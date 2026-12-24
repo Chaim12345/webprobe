@@ -517,6 +517,9 @@ type ProbeHit = (String, bool, Sig, Vec<u8>, Vec<u8>);
 /// Soft-404 baselines per directory: (file, directory).
 type Baselines = std::collections::HashMap<String, (Sig, Sig)>;
 
+/// An answer's signature, and the request and response.
+type Answer = (Sig, Vec<u8>, Vec<u8>);
+
 struct Run {
     cfg: DiscoveryConfig,
     host_header: String,
@@ -582,7 +585,7 @@ impl Run {
     }
 
     /// One request, counted against the cap. None once stopped or capped.
-    fn probe(&self, path: &str) -> Option<(Sig, Vec<u8>, Vec<u8>)> {
+    fn probe(&self, path: &str) -> Option<Answer> {
         if self.prog.stop.load(Ordering::SeqCst) {
             return None;
         }
@@ -668,7 +671,7 @@ impl Run {
         path: &str,
         is_dir: bool,
         known: Option<&Baselines>,
-    ) -> Option<Option<(Sig, Vec<u8>, Vec<u8>)>> {
+    ) -> Option<Option<Answer>> {
         let base = known
             .and_then(|known| known.get(&parent_dir(path, is_dir)))
             .map(|(file, dir)| if is_dir { *dir } else { *file });
