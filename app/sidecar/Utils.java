@@ -410,12 +410,17 @@ final class Utils {
                     .on("readLong", a -> { Object v = get(parse((String) a[0]), (String) a[1]); return v == null ? null : ((Number) v).longValue(); })
                     .on("add", a -> edit((String) a[0], (String) a[1], parse((String) a[2]), true))
                     .on("update", a -> edit((String) a[0], (String) a[1], parse((String) a[2]), false))
-                    .on("remove", a -> edit((String) a[0], (String) a[1], null, false))
+                    .on("remove", a -> edit((String) a[0], (String) a[1], REMOVE, false))
                     .as(burp.api.montoya.utilities.json.JsonUtils.class);
         }
 
+        /** What {@link #edit} takes for "no value": null is JSON's null. */
+        private static final Object REMOVE = new Object();
+
         static Object parse(String s) {
             Wire.Json j = new Wire.Json(s);
+            // An edit writes the numbers it did not touch as they were.
+            j.exact = true;
             j.ws();
             Object v = j.value();
             j.ws();
@@ -455,10 +460,10 @@ final class Utils {
             if (cur instanceof List<?> l) {
                 List<Object> list = (List<Object>) l;
                 int i = (Integer) last;
-                if (value == null) list.remove(i); else if (add) list.add(i, value); else list.set(i, value);
+                if (value == REMOVE) list.remove(i); else if (add) list.add(i, value); else list.set(i, value);
             } else {
                 Map<String, Object> map = (Map<String, Object>) cur;
-                if (value == null) map.remove(String.valueOf(last)); else map.put(String.valueOf(last), value);
+                if (value == REMOVE) map.remove(String.valueOf(last)); else map.put(String.valueOf(last), value);
             }
             return write(root);
         }

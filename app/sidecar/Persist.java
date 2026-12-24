@@ -523,7 +523,7 @@ final class Persist {
             if (Files.isRegularFile(own)) {
                 try {
                     @SuppressWarnings("unchecked")
-                    Map<String, Object> json = (Map<String, Object>) Wire.Json.parse(Files.readString(own, StandardCharsets.UTF_8));
+                    Map<String, Object> json = (Map<String, Object>) Wire.Json.parseExact(Files.readString(own, StandardCharsets.UTF_8));
                     fromJson(s, json);
                 } catch (Exception e) {
                     Logs.error("[bridge] could not read settings " + own + ": " + e);
@@ -547,7 +547,7 @@ final class Persist {
         if (file != null && Files.isRegularFile(file)) {
             try {
                 @SuppressWarnings("unchecked")
-                Map<String, Object> json = (Map<String, Object>) Wire.Json.parse(Files.readString(file, StandardCharsets.UTF_8));
+                Map<String, Object> json = (Map<String, Object>) Wire.Json.parseExact(Files.readString(file, StandardCharsets.UTF_8));
                 fromJson(s, json);
             } catch (Exception e) {
                 Logs.error("[bridge] could not read preferences " + file + ": " + e);

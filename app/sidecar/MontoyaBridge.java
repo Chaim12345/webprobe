@@ -122,7 +122,7 @@ public class MontoyaBridge {
                 case "--data": {
                     String text = java.nio.file.Files.readString(java.nio.file.Path.of(args[++i]), StandardCharsets.UTF_8);
                     @SuppressWarnings("unchecked")
-                    Map<String, Object> data = (Map<String, Object>) Wire.Json.parse(text);
+                    Map<String, Object> data = (Map<String, Object>) Wire.Json.parseExact(text);
                     Persist.fromJson(Persist.ROOT, data);
                     break;
                 }

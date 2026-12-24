@@ -6012,6 +6012,55 @@ mod tests {
         );
     }
 
+    /// #1864: a JSON edit keeps the numbers it does not touch, a stored long
+    /// keeps every digit, and odd cookies, boundaries and nesting give what
+    /// can be read of them instead of an exception.
+    #[test]
+    fn montoya_small_values_stay_as_written() {
+        let Some(dir) = stage_extension("SmallValuesExtension") else {
+            skip_without_java();
+            return;
+        };
+        let opts = SidecarOptions {
+            headless: true,
+            startup: false,
+            data: Some(serde_json::json!({"Long": {"big": 9_007_199_254_740_993_i64}})),
+            prefs_dir: None,
+            tap: None,
+            library_jars: Vec::new(),
+            python: Default::default(),
+        };
+        let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("small end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("small ").map(|i| l[i + 6..].to_string()))
+            .filter(|l| l != "end")
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(
+            got,
+            [
+                r#"numbers = {"id":12345678901234567890,"n":9007199254740993,"d":1.50,"x":2}"#,
+                r#"null = {"x":null,"y":2}"#,
+                r#"remove = {"y":2}"#,
+                "valid = false,false,true",
+                "long = 9007199254740993",
+                "cookie = 1",
+                "quoted = a=1|b=2",
+                "followed = a=1|b=2",
+                "deep = a=1",
+            ]
+        );
+    }
+
     /// #635: handler action results (proxy HTTP and WebSocket, HTTP handler,
     /// WebSocket handler) behave as Burp 2026.7.1's, run headless against
     /// Burp (qa/burp-captures-2026-12-09/montoya-actions/) and in a real
