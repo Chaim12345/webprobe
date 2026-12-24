@@ -3626,7 +3626,7 @@ mod tests {
         damage(0);
         assert_same(&load(&path).unwrap().history, &data.history);
         damage(1);
-        let e = load(&path).unwrap_err().to_string();
+        let e = load(&path).err().unwrap().to_string();
         assert!(e.contains("dictionary"), "{e}");
     }
 
