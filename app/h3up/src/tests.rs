@@ -164,3 +164,77 @@ fn a_closed_pooled_connection_is_replaced() {
     assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(pool.len(), 1);
 }
+
+/// #1804: the user's hostname overrides apply to HTTP/3 as to every other
+/// connection, on a connection of its own and on a pooled one. The name has
+/// no address of its own (RFC 2606).
+#[test]
+fn a_hostname_override_says_where_the_request_goes() {
+    use webprobe_support::dns::{HostnameOverride, set_hostname_overrides};
+    set_hostname_overrides(vec![HostnameOverride {
+        enabled: true,
+        hostname: "h3.test".into(),
+        ip_address: "127.0.0.1".into(),
+    }]);
+    let (port, roots) = origin();
+    let tls = client(roots);
+    let to = Target {
+        host: "h3.test",
+        port,
+        server_name: "localhost",
+        tls_key: "default",
+    };
+    let wait = Duration::from_secs(10);
+    let own = send_timed(to.host, port, to.server_name, GET, &tls, wait).expect("own connection");
+    let pooled = Pool::default()
+        .send_timed(&to, GET, &tls, wait)
+        .expect("pooled connection");
+    for out in [own, pooled] {
+        let text = String::from_utf8(out.raw).unwrap();
+        assert!(text.contains("x-echo-path: /pooled\r\n"), "{text}");
+    }
+}
+
+/// [`connect_any`] on a runtime of its own: the address that answered and
+/// how long it took.
+fn connect_to(
+    addrs: &[SocketAddr],
+    roots: rustls::RootCertStore,
+) -> (Result<SocketAddr, H3Error>, Duration) {
+    let quic = quic_config(&client(roots)).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let t = std::time::Instant::now();
+    let to = rt.block_on(async {
+        let (addr, open) = connect_any(addrs, "localhost", quic).await?;
+        open.close();
+        Ok(addr)
+    });
+    (to, t.elapsed())
+}
+
+/// #1804: `localhost` is often ::1 first, and a server may listen on one
+/// family only; a UDP port nobody answers on says nothing.
+#[test]
+fn an_address_that_stays_silent_does_not_hide_the_next() {
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (port, roots) = origin();
+    let answers = SocketAddr::from(([127, 0, 0, 1], port));
+    let (to, took) = connect_to(&[silent.local_addr().unwrap(), answers], roots);
+    assert_eq!(to.expect("the second address"), answers);
+    assert!(took >= NEXT_ADDRESS_AFTER, "the first had its turn");
+    assert!(took < CONNECT_TIMEOUT, "{took:?}");
+}
+
+/// Where UDP is blocked the caller falls back to TCP after one connect
+/// timeout, however many addresses the name has.
+#[test]
+fn silent_addresses_share_one_connect_timeout() {
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addrs = [silent.local_addr().unwrap(); 6];
+    let (to, took) = connect_to(&addrs, rustls::RootCertStore::empty());
+    assert!(matches!(to, Err(H3Error::Timeout)), "{to:?}");
+    assert!(took < CONNECT_TIMEOUT + Duration::from_secs(2), "{took:?}");
+}
