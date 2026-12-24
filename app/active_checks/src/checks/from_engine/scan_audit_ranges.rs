@@ -1,8 +1,8 @@
 // Tests of `scan::audit_ranges::tests` that run real checks, and the helpers they use.
 
-use crate::checks::*;
-use crate::audit_plan::{Mode, Span};
 use crate::audit_plan::{AuditPlan, totals};
+use crate::audit_plan::{Mode, Span};
+use crate::checks::*;
 use crate::tasks::TaskState;
 use std::io::{Read, Write};
 use std::sync::Arc;

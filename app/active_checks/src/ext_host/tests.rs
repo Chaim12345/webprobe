@@ -1,12 +1,13 @@
 // Tests of `ext_host::tests` that run real checks, and the helpers they use.
 
 use super::*;
+use std::io::Write as _;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::io::Write as _;
 
-const NO_LEGACY_JAR: &str = "no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR)";
+const NO_LEGACY_JAR: &str =
+    "no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR)";
 
 /// The line a test prints when it leaves early for want of `what`. With
 /// Java required (CI-4: the CI jobs that own these tests set
@@ -900,9 +901,10 @@ fn stage4_scan_checks_and_engine_calls() {
         issue.detail
     );
     assert!(
-        sc.errors().iter().any(|l| l
-            .starts_with("[out] active sent /s?q=st4%3cprobe%3e got 200")
-            || l.starts_with("[out] active sent /s?q=st4<probe> got 200")),
+        sc.errors().iter().any(
+            |l| l.starts_with("[out] active sent /s?q=st4%3cprobe%3e got 200")
+                || l.starts_with("[out] active sent /s?q=st4<probe> got 200")
+        ),
         "{:#?}",
         sc.errors()
     );
@@ -1050,8 +1052,7 @@ fn stage4_scan_checks_and_engine_calls() {
         crate::ext_calls::payload_generators(&shared),
         ["Stage4 generator"]
     );
-    let request =
-        format!("GET /i?q=\u{a7}base\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let request = format!("GET /i?q=\u{a7}base\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let mut sources = vec![webprobe_intruder::intruder::PayloadSource::Extension {
         provider: "Stage4 generator".into(),
         payloads: Vec::new(),

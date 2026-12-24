@@ -7915,3 +7915,58 @@ fn tokenless_csrf_verdict() {
         vec!["s".to_string()]
     );
 }
+
+#[test]
+fn registry_lists_every_passive_unit_once() {
+    use webprobe_passive_checks::passive_checks::{CH_PASSWORD_GET, CH_PRIVATE_KEY, CH_SSN};
+    crate::test_checks();
+    let cat = crate::scan::check_catalogue();
+    for c in webprobe_passive_checks::passive_checks::PASSIVE_CHECKS {
+        assert_eq!(
+            cat.iter().filter(|x| x.0 == c.id()).count(),
+            1,
+            "{}",
+            c.id()
+        );
+    }
+    for id in [
+        "passive.csp-untrusted-scripts",
+        "passive.password-get",
+        "passive.private-key-disclosed",
+        "passive.ssn-disclosed",
+        "passive.vulnerable-js-dependency",
+    ] {
+        assert!(
+            cat.iter()
+                .any(|x| x.0 == id && x.2 == "passive, per response"),
+            "{id}"
+        );
+    }
+    // The Burp ports report KnowledgeBase names, so they are shown by
+    // default.
+    for c in [
+        csp::CSP_NOT_ENFORCED,
+        csp::CSP_UNTRUSTED_SCRIPTS,
+        csp::CSP_UNTRUSTED_STYLES,
+        csp::CSP_ALLOWLISTED_SCRIPTS,
+        csp::CSP_CLICKJACKING,
+        csp::CSP_FORM_HIJACKING,
+        csp::CSP_MALFORMED,
+        CH_PASSWORD_GET,
+        CH_PRIVATE_KEY,
+        CH_SSN,
+        retirejs::CH_VULNERABLE_JS,
+        pack::CH_SESSION_TOKEN_URL,
+        pack::CH_DUPLICATE_COOKIES,
+        pack::CH_CROSS_DOMAIN_SCRIPT,
+        pack::CH_COOKIE_PARENT_DOMAIN,
+        pack::CH_PASSWORD_URL_QUERY,
+        pack::CH_PASSWORD_LATER,
+        pack::CH_PASSWORD_COOKIE,
+        pack::CH_SOURCE_CODE,
+        pack::CH_SERIALIZED,
+        pack::CH_DB_CONNECTION,
+    ] {
+        assert!(crate::scan::is_burp_issue(c.name), "{}", c.name);
+    }
+}
