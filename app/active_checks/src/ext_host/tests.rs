@@ -1416,3 +1416,35 @@ fn listed(shared: &crate::net::Shared, sc: JavaSidecar) -> Arc<JavaSidecar> {
     });
     sc
 }
+
+/// #1991: an extension is listed once its `initialize` has returned. An audit
+/// it starts before that waits for it, and runs its checks.
+#[test]
+fn an_audit_from_initialize_runs_the_extensions_own_checks() {
+    crate::test_checks();
+    let Some(dir) = stage_extension("InitAuditExtension") else {
+        skip_without_java();
+        return;
+    };
+    crate::scan::register_scan_hooks();
+    crate::scan::register_task_ops();
+    crate::scan::register_type_checks();
+    let shared = crate::net::Shared::in_memory();
+    let link = crate::ext_calls::host_link(&shared);
+    let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link)).expect("loads");
+    let state = || shared.tasks.lock().first().map(|t| t.state);
+    assert!(state().is_some(), "{:#?}", sc.errors());
+    // As when the thread that starts extensions gets no time to go on.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(state().is_some_and(|s| s.is_open()), "it did not wait");
+    let sc = listed(&shared, sc);
+    eventually_for(60, || {
+        let checked = sc.errors().iter().any(|l| l.contains("own check ran"));
+        checked.then_some(())
+    });
+    eventually_for(60, || {
+        (state() == Some(crate::tasks::TaskState::Finished)).then_some(())
+    });
+    sc.unload();
+    let _ = std::fs::remove_dir_all(dir);
+}
