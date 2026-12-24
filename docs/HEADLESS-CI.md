@@ -53,6 +53,10 @@ texts.
 | 1 | A run error (a config, request file or report path failed). |
 | 2 | A usage error (an unknown or invalid flag, no URL). |
 | 4 | The run completed and found an issue at or above `--fail-on`. |
+| 7 | No target of the scan gave a response, so nothing was tested: a wrong address, a service that did not start, or an upstream proxy that is down. |
+
+When only some targets gave no response, each is named on standard error
+("nothing was tested at ...") and the code is that of the rest.
 
 The threshold check runs last, after the project file and every report
 are written, so a breached run still uploads its artifacts.
