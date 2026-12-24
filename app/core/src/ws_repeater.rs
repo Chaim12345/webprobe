@@ -10,7 +10,9 @@
 //! from Proxy history.
 
 use crate::sync::Mutex;
+use std::collections::VecDeque;
 use std::io::Read;
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
@@ -28,6 +30,19 @@ pub struct WsRepMessage {
     pub opcode: String,
     pub payload: Vec<u8>,
     pub ts: u64,
+}
+
+/// A session keeps its newest messages, within these limits.
+pub(crate) const MAX_MESSAGES: usize = 10_000;
+pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Default)]
+struct Kept {
+    list: VecDeque<WsRepMessage>,
+    /// The payload bytes of `list`.
+    bytes: usize,
+    /// How many older ones made room.
+    dropped: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,11 +63,13 @@ pub struct WsSession {
     /// The proxied connection this session is attached to, if any.
     pub attached: Option<u64>,
     state: Mutex<WsRepState>,
-    messages: Mutex<Vec<WsRepMessage>>,
+    messages: Mutex<Kept>,
     stamp: AtomicU64,
     /// Frames for the own connection's writer thread.
     out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
-    /// Tells the own connection's thread to stop.
+    /// Tells the own connection's thread to stop. Held while `generation`
+    /// changes and while a connection reports its state, so a close and a
+    /// connect that ends at that moment do not cross.
     stop: Mutex<Option<Arc<AtomicBool>>>,
     /// Identifies the current owned connection; stale reader threads must
     /// not close a later reconnect.
@@ -70,7 +87,21 @@ impl WsSession {
     }
 
     pub fn messages(&self) -> Vec<WsRepMessage> {
-        self.messages.lock().clone()
+        self.messages.lock().list.iter().cloned().collect()
+    }
+
+    /// How many messages the session has, and how many older ones it no
+    /// longer keeps.
+    pub fn message_count(&self) -> (usize, usize) {
+        let kept = self.messages.lock();
+        (kept.list.len(), kept.dropped)
+    }
+
+    /// The messages at these places of the list, without copying them.
+    pub fn each_message(&self, places: Range<usize>, show: impl FnMut(&WsRepMessage)) {
+        let kept = self.messages.lock();
+        let shown = kept.list.iter().skip(places.start).take(places.len());
+        shown.for_each(show);
     }
 
     /// Changes whenever the state or the message list changes.
@@ -78,8 +109,21 @@ impl WsSession {
         self.stamp.load(Ordering::SeqCst)
     }
 
-    fn push(&self, m: WsRepMessage) {
-        self.messages.lock().push(m);
+    pub(crate) fn push(&self, m: WsRepMessage) {
+        {
+            let mut kept = self.messages.lock();
+            kept.bytes += m.payload.len();
+            kept.list.push_back(m);
+            while kept.list.len() > MAX_MESSAGES
+                || (kept.bytes > MAX_MESSAGE_BYTES && kept.list.len() > 1)
+            {
+                let Some(oldest) = kept.list.pop_front() else {
+                    break;
+                };
+                kept.bytes -= oldest.payload.len();
+                kept.dropped += 1;
+            }
+        }
         self.stamp.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -122,7 +166,7 @@ pub fn new_session(
         handshake: Mutex::new(handshake.to_string()),
         attached: attached.filter(|_| state == WsRepState::Connected),
         state: Mutex::new(state),
-        messages: Mutex::new(Vec::new()),
+        messages: Mutex::new(Kept::default()),
         stamp: AtomicU64::new(0),
         out: Mutex::new(None),
         stop: Mutex::new(None),
@@ -189,14 +233,18 @@ pub enum WsRepError {
 
 /// Open (or reopen: Burp's "Reconnect") the session's own connection with
 /// its current upgrade request; a reader thread records what arrives.
-/// Blocks for the connect and handshake: call it off the UI thread.
+/// Blocks for the connect and handshake: call it off the UI thread. A
+/// [`close`] meanwhile gives the connection up; that is not an error.
 pub fn connect(shared: &Arc<Shared>, s: &Arc<WsSession>) -> Result<(), WsRepError> {
     if s.attached.is_some() {
         return Err(WsRepError::ProxiedSession);
     }
     close(s);
-    let generation = s.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    s.set_state(WsRepState::Connecting);
+    let generation = {
+        let _stop = s.stop.lock();
+        s.set_state(WsRepState::Connecting);
+        s.generation.fetch_add(1, Ordering::SeqCst) + 1
+    };
     let hs = s
         .handshake
         .lock()
@@ -207,27 +255,40 @@ pub fn connect(shared: &Arc<Shared>, s: &Arc<WsSession>) -> Result<(), WsRepErro
     } else {
         format!("{}\r\n\r\n", hs.trim_end())
     };
-    let (mut conn, _resp) =
-        match net::ws_client_connect(shared, &s.host, s.port, s.tls, hs.as_bytes()) {
-            Ok(c) => c,
-            Err(e) => {
-                s.set_state(WsRepState::Closed(e.clone()));
-                return Err(WsRepError::Connect(e));
-            }
-        };
-    conn.set_nonblocking(true)
-        .map_err(|e| WsRepError::NonBlocking(e.to_string()))?;
+    let opened = net::ws_client_connect(shared, &s.host, s.port, s.tls, hs.as_bytes())
+        .map_err(WsRepError::Connect)
+        .and_then(|(conn, _resp)| match conn.set_nonblocking(true) {
+            Ok(()) => Ok(conn),
+            Err(e) => Err(WsRepError::NonBlocking(e.to_string())),
+        });
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let stop = Arc::new(AtomicBool::new(false));
-    *s.out.lock() = Some(tx);
-    *s.stop.lock() = Some(Arc::clone(&stop));
-    s.set_state(WsRepState::Connected);
+    let mut conn = {
+        let mut current = s.stop.lock();
+        if s.generation.load(Ordering::SeqCst) != generation {
+            return Ok(());
+        }
+        match opened {
+            Ok(conn) => {
+                *s.out.lock() = Some(tx);
+                *current = Some(Arc::clone(&stop));
+                s.set_state(WsRepState::Connected);
+                conn
+            }
+            Err(e) => {
+                s.set_state(WsRepState::Closed(e.to_string()));
+                return Err(e);
+            }
+        }
+    };
     let (session, shared) = (Arc::clone(s), Arc::clone(shared));
     crate::util::spawn_contained("ws_repeater", move || {
         let reason = run(&mut conn, &session, &rx, &stop);
+        let current = session.stop.lock();
         if session.generation.load(Ordering::SeqCst) == generation {
             session.set_state(WsRepState::Closed(reason));
         }
+        drop(current);
         shared.wake();
     });
     Ok(())
@@ -396,10 +457,15 @@ pub fn forget_all(shared: &Shared) {
     shared.tool_state.insert(Vec::<Arc<WsSession>>::new());
 }
 
-/// Close the session's own connection (attached sessions just detach).
+/// Close the session's own connection, or give up the one being opened
+/// (attached sessions just detach).
 pub fn close(s: &WsSession) {
-    if let Some(stop) = s.stop.lock().take() {
+    let mut current = s.stop.lock();
+    if let Some(stop) = current.take() {
         stop.store(true, Ordering::SeqCst);
+    } else if s.state() == WsRepState::Connecting {
+        s.generation.fetch_add(1, Ordering::SeqCst);
+        s.set_state(WsRepState::Closed("Closed by the user".into()));
     }
     *s.out.lock() = None;
 }

@@ -80,22 +80,28 @@ pub trait HeadlessBrowser: Send + Sync {
 
 /// Wall time and peak resident memory (the whole process group: engines
 /// run worker processes) of the last engine run on this thread.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RunStats {
     pub elapsed: Duration,
     pub peak_rss_kb: u64,
 }
 
+#[cfg(test)]
 thread_local! {
     static LAST_RUN: std::cell::Cell<RunStats> = std::cell::Cell::new(RunStats::default());
 }
 
 /// Stats of the most recent engine run on this thread.
+#[cfg(test)]
 pub fn last_run() -> RunStats {
     LAST_RUN.with(|c| c.get())
 }
 
-/// Resident memory of every process in group `pgid`, in KB (Linux /proc).
+/// Resident memory of every process in group `pgid`, in KB (Linux /proc). It
+/// reads the state of every process of the machine, so only the tests that
+/// measure the engines ask for it.
+#[cfg(test)]
 fn group_rss_kb(pgid: u32) -> u64 {
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return 0;
@@ -127,12 +133,23 @@ fn group_rss_kb(pgid: u32) -> u64 {
     total
 }
 
+/// A name in the temporary folder for one run: two crawls at once must not
+/// share a browser profile or a file.
+fn temporary(what: &str, extension: &str) -> std::path::PathBuf {
+    let id = crate::util::rnd_id(16);
+    std::env::temp_dir().join(format!("webprobe-{what}-{id}{extension}"))
+}
+
 fn on_path(names: &[&str]) -> Option<String> {
     let path = std::env::var_os("PATH")?;
     let extra = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/bin"));
     std::env::split_paths(&path)
         .chain(extra)
-        .find_map(|d| names.iter().map(|n| d.join(n)).find(|p| p.is_file()))
+        .find_map(|d| {
+            names
+                .iter()
+                .find_map(|n| webprobe_support::paths::program_in(&d, n))
+        })
         .map(|p| p.to_string_lossy().into_owned())
 }
 
@@ -161,9 +178,13 @@ fn run(mut cmd: Command, deadline: Duration) -> Result<String, HeadlessError> {
     });
     let t0 = std::time::Instant::now();
     let pgid = child.id();
+    #[cfg(test)]
     let mut peak = 0;
     loop {
-        peak = peak.max(group_rss_kb(pgid));
+        #[cfg(test)]
+        {
+            peak = peak.max(group_rss_kb(pgid));
+        }
         if let Ok(Some(status)) = child.try_wait() {
             // The engine's helpers (renderer, zygote) may outlive it and keep
             // stdout open: stop the whole group, then take what was read,
@@ -174,6 +195,7 @@ fn run(mut cmd: Command, deadline: Duration) -> Result<String, HeadlessError> {
                 Ok(Ok(t)) => t,
                 Err(_) => String::new(),
             };
+            #[cfg(test)]
             LAST_RUN.with(|c| {
                 c.set(RunStats {
                     elapsed: t0.elapsed(),
@@ -222,10 +244,7 @@ impl HeadlessBrowser for Chromium {
         let bin = self
             .binary()
             .ok_or_else(|| HeadlessError::NotInstalled("no Chromium/Chrome binary found".into()))?;
-        let profile = std::env::temp_dir().join(format!(
-            "webprobe-headless-{}-{proxy_port}",
-            std::process::id()
-        ));
+        let profile = temporary("headless", "");
         let sandbox = crate::browser_sandbox::args_for(std::path::Path::new(&bin));
         let mut cmd = Command::new(bin);
         cmd.args(sandbox);
@@ -258,10 +277,7 @@ impl HeadlessBrowser for Chromium {
         let bin = self
             .binary()
             .ok_or_else(|| HeadlessError::NotInstalled("no Chromium/Chrome binary found".into()))?;
-        let profile = std::env::temp_dir().join(format!(
-            "webprobe-headless-shot-{}-{proxy_port}",
-            std::process::id()
-        ));
+        let profile = temporary("headless-shot", "");
         let sandbox = crate::browser_sandbox::args_for(std::path::Path::new(&bin));
         let mut cmd = Command::new(bin);
         cmd.args(sandbox);
@@ -444,9 +460,9 @@ pub fn js_crawl(
         .listen
         .proxy_port
         .load(std::sync::atomic::Ordering::SeqCst);
-    let ca_file = std::env::temp_dir().join(format!("webprobe-ca-{}.pem", std::process::id()));
-    std::fs::write(&ca_file, shared.mitm.ca_pem()).map_err(|e| e.to_string())?;
     let (scheme, rest) = start_url.split_once("://").ok_or("not an absolute URL")?;
+    let ca_file = temporary("ca", ".pem");
+    std::fs::write(&ca_file, shared.mitm.ca_pem()).map_err(|e| e.to_string())?;
     let authority = rest.split('/').next().unwrap_or("");
     let origin = format!("{scheme}://{authority}");
     let scope = crate::crawl::CrawlScope::of(shared, start_url);

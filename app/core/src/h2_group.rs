@@ -30,42 +30,38 @@ pub fn run_single_connection(
         return SequenceEnd::Cancelled(0);
     }
     let _tool = crate::net::tool_scope("Repeater");
-    let conn = match group_exchange::open_conn(
+    let conn = group_exchange::open_conn(
         shared,
         &first.host,
         first.port,
         first.https,
         true,
         first.sni.as_deref(),
-    ) {
-        Ok(c) => c,
-        Err(e) => {
-            on_result(
-                0,
-                group_exchange::finish_item(
-                    shared,
-                    first,
-                    &first.request,
-                    Err(e.to_string()),
-                    None,
-                ),
-            );
-            return SequenceEnd::Cancelled(0);
-        }
-    };
-    let UpstreamConn::Tls(_) = conn else {
+    )
+    .map_err(|e| e.to_string())
+    .and_then(|conn| match conn {
+        UpstreamConn::Tls(_) => Ok(conn),
         // h2 without TLS (h2c) is not a Repeater group case.
-        on_result(
-            0,
-            group_exchange::finish_item(
-                shared,
-                first,
-                &first.request,
-                Err("h2 group over cleartext is not supported".into()),
-                None,
-            ),
-        );
-        return SequenceEnd::Cancelled(0);
+        _ => Err("h2 group over cleartext is not supported".to_string()),
+    });
+    let conn = match conn {
+        Ok(conn) => conn,
+        Err(e) => {
+            // No tab was sent, and each of them says why. An unknown host
+            // stops the sequence at its first tab, as over HTTP/1.
+            let unknown = group_exchange::unknown_host(&e);
+            for (n, item) in items.iter().enumerate() {
+                let failed = Err(e.clone());
+                on_result(
+                    n,
+                    group_exchange::finish_item(shared, item, &item.request, failed, None),
+                );
+                if unknown {
+                    return SequenceEnd::UnknownHost(n);
+                }
+            }
+            return SequenceEnd::Completed;
+        }
     };
     let mut conn = Conn::new(conn);
     for (n, item) in items.iter().enumerate() {
@@ -246,6 +242,36 @@ mod tests {
         for n in [6usize, 10, 20] {
             single_packet_one_connection_all_at_once(n);
         }
+    }
+
+    /// Every tab of the group gets the error of a connection that was not made,
+    /// not only the first (#1801).
+    #[test]
+    fn a_failed_connection_is_the_result_of_every_tab() {
+        let shared = Shared::in_memory();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .unwrap()
+            .port();
+        let items: Vec<GroupItem> = (0..3)
+            .map(|n| GroupItem {
+                tab: n,
+                host: "127.0.0.1".into(),
+                port,
+                https: true,
+                request: b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec(),
+                http2: true,
+                websocket: false,
+                sni: None,
+                update_content_length: true,
+            })
+            .collect();
+        let mut failed = Vec::new();
+        let end = run_single_connection(&shared, &items, &AtomicBool::new(false), |n, r| {
+            failed.push((n, r.response.is_none()));
+        });
+        assert_eq!(end, SequenceEnd::Completed);
+        assert_eq!(failed, [(0, true), (1, true), (2, true)]);
     }
 
     /// #1805: no request of a group is complete at the server before all of

@@ -3799,6 +3799,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 webprobe_core::bambda_rows::websocket_snapshot(
                     history,
                     webprobe_core::bambda::MAX_TABLE_ROWS,
+                    |socket| shared.ws.service_of(socket),
                 )
             },
         );
@@ -4127,7 +4128,8 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
             ui.add_space(6.0);
             if ui
                 .add_enabled(
-                    session.attached.is_none() && state == WsRepState::Connected,
+                    session.attached.is_none()
+                        && matches!(state, WsRepState::Connected | WsRepState::Connecting),
                     egui::Button::new("Close"),
                 )
                 .clicked()
@@ -4252,13 +4254,19 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
             }
         }
         let ui = &mut cols[1];
-        ui.label(RichText::new("History").strong().size(13.0));
-        let msgs = session.messages();
+        let (count, dropped) = session.message_count();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("History").strong().size(13.0));
+            if dropped > 0 {
+                let note = format!("{dropped} older messages are no longer kept");
+                ui.label(RichText::new(note).size(12.0).color(theme::ink_dim()));
+            }
+        });
         egui::ScrollArea::vertical()
             .id_salt(("ws_rep_hist", session_id))
             .auto_shrink([false, false])
-            .show_rows(ui, 18.0, msgs.len(), |ui, range| {
-                for m in &msgs[range] {
+            .show_rows(ui, 18.0, count, |ui, range| {
+                session.each_message(range, |m| {
                     let arrow = if m.to_server {
                         "\u{2192} server"
                     } else if m.sent {
@@ -4281,7 +4289,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
                             theme::ink()
                         }),
                     );
-                }
+                });
             });
     });
     ui.data_mut(|d| d.insert_temp(ui_state_id, (to_server, binary)));

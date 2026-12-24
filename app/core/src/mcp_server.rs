@@ -119,32 +119,45 @@ pub fn serve_stdio(shared: &Arc<Shared>) -> io::Result<()> {
 /// Serve MCP requests from stdin until EOF. One JSON-RPC 2.0 message per
 /// line; responses go to stdout.
 pub fn serve_stdio_with(backend: &dyn Backend) -> io::Result<()> {
-    let stdin = io::stdin();
+    let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(request) = serde_json::from_str::<Value>(line) else {
-            // JSON-RPC 2.0: a line that is not JSON gets a parse error, so a
-            // client waiting on it is not left without an answer.
-            writeln!(
-                stdout,
-                "{}",
-                json!({"jsonrpc": "2.0", "id": null,
-                       "error": {"code": -32700, "message": "parse error"}})
-            )?;
-            stdout.flush()?;
-            continue;
-        };
-        if let Some(response) = handle_with(backend, &request) {
+    let mut line = Vec::new();
+    // By bytes: a line that is not UTF-8 is a parse error, not the end.
+    while stdin.read_until(b'\n', &mut line)? > 0 {
+        if let Some(response) = answer_line(backend, &line) {
             writeln!(stdout, "{response}")?;
             stdout.flush()?;
         }
+        line.clear();
     }
     Ok(())
+}
+
+/// The answer to one line: a message, or a batch of them (part of the older
+/// protocol revisions), whose answers go back in one array.
+fn answer_line(backend: &dyn Backend, line: &[u8]) -> Option<Value> {
+    if line.trim_ascii().is_empty() {
+        return None;
+    }
+    let batch = match serde_json::from_slice(line) {
+        // JSON-RPC 2.0: a line that is not JSON gets a parse error, so a
+        // client waiting on it is not left without an answer.
+        Err(_) => return Some(refusal(Value::Null, -32700, "parse error")),
+        Ok(Value::Array(batch)) => batch,
+        Ok(message) => return handle_with(backend, &message),
+    };
+    if batch.is_empty() {
+        return Some(refusal(Value::Null, -32600, "invalid request"));
+    }
+    let answers: Vec<Value> = batch
+        .iter()
+        .filter_map(|message| handle_with(backend, message))
+        .collect();
+    (!answers.is_empty()).then_some(Value::Array(answers))
+}
+
+fn refusal(id: Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
 /// One JSON-RPC message in, one response out, in this process's session.
@@ -152,10 +165,14 @@ pub fn handle(shared: &Arc<Shared>, request: &Value) -> Option<Value> {
     handle_with(&Local(shared), request)
 }
 
-/// One JSON-RPC message in, one response out. Notifications return `None`.
+/// One JSON-RPC message in, one response out. Notifications return `None`, and
+/// so does an answer: this server asks its client nothing.
 pub fn handle_with(backend: &dyn Backend, request: &Value) -> Option<Value> {
     let id = request.get("id").cloned();
-    let method = request.get("method")?.as_str()?;
+    let Some(method) = request.get("method").and_then(Value::as_str) else {
+        let answer = request.get("result").is_some() || request.get("error").is_some();
+        return (!answer).then(|| refusal(id.unwrap_or(Value::Null), -32600, "invalid request"));
+    };
     if method.starts_with("notifications/") {
         return None;
     }
@@ -486,6 +503,35 @@ mod agent_surface_tests {
         fn call(&self, name: &str, _: Value, origins: &[String], project: &str) -> Value {
             json!({"ok": name == "remote_only", "content": format!("{{\"origins\":{},\"project\":\"{project}\"}}", origins.len())})
         }
+    }
+
+    /// Every line that needs an answer gets one (#1801).
+    #[test]
+    fn batches_and_broken_lines_are_answered() {
+        let answer = |line: &[u8]| answer_line(&Fixed, line);
+        let code = |line: &[u8]| answer(line).expect("an answer")["error"]["code"].clone();
+        assert_eq!(code(b"{\"id\": \xff}\n"), -32700, "not UTF-8");
+        assert_eq!(code(b"nope"), -32700);
+        assert_eq!(code(b"[]"), -32600);
+        assert_eq!(code(b"5"), -32600);
+        let no_method = answer(br#"{"jsonrpc":"2.0","id":7}"#).expect("an answer");
+        assert_eq!(no_method["id"], 7);
+        assert_eq!(no_method["error"]["code"], -32600);
+        for quiet in [
+            &b"  \n"[..],
+            br#"{"jsonrpc":"2.0","id":7,"result":{}}"#,
+            br#"[{"jsonrpc":"2.0","method":"notifications/initialized"}]"#,
+        ] {
+            assert_eq!(answer(quiet), None);
+        }
+        let batch = answer(
+            br#"[{"id":1,"method":"ping"},{"method":"notifications/x"},{"id":2,"method":"ping"}]"#,
+        )
+        .expect("an answer");
+        let ids: Vec<_> = (batch.as_array().unwrap().iter())
+            .map(|a| &a["id"])
+            .collect();
+        assert_eq!(ids, [1, 2]);
     }
 
     #[test]

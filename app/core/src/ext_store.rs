@@ -168,8 +168,8 @@ pub enum StartError {
     #[error("{0}")]
     Wasm(String),
     /// The Wasm extension verified, but the wasmtime runtime is not in
-    /// this build (the `wasm-ext` feature lands with F-25 slice c).
-    #[error("Wasm extensions verify but cannot run yet: this build has no Wasm runtime (F-25)")]
+    /// this build (the `wasm-ext` feature is off).
+    #[error("The Wasm extension verified, but this build has no Wasm runtime to start it (F-25)")]
     WasmUnavailable,
 }
 
@@ -217,22 +217,28 @@ pub fn save_to(f: &std::path::Path, list: &InstalledList) -> Result<(), StoreErr
     let json = list
         .to_json()
         .map_err(|e| StoreError::Encode(e.to_string()))?;
-    std::fs::write(f, json).map_err(|e| StoreError::Io(format!("{}: {e}", f.display())))
+    crate::files::write_atomic(f, json.as_bytes())
+        .map_err(|e| StoreError::Io(format!("{}: {e}", f.display())))
 }
 
 /// Split a command line into words: whitespace separates, single or double
 /// quotes group, a backslash escapes the next character outside single quotes.
+/// On Windows it separates the parts of a path, and escapes only a quote.
 pub fn split_command(line: &str) -> Vec<String> {
+    split_words(line, !cfg!(windows))
+}
+
+fn split_words(line: &str, backslash_escapes: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut has = false;
     let mut quote: Option<char> = None;
-    let mut chars = line.chars();
+    let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
             (Some('\''), c) => cur.push(c),
-            (_, '\\') => {
+            (_, '\\') if backslash_escapes || matches!(chars.peek(), Some('\'' | '"')) => {
                 if let Some(n) = chars.next() {
                     cur.push(n);
                 }
@@ -432,8 +438,7 @@ pub fn routing_tap(
 }
 
 /// One watched file as the auto-reload watcher saw it: modification time,
-/// size and a hash of its content (an edit that keeps both the size and the
-/// time is still seen); None while the file is missing.
+/// size and a hash of its content; None while the file is missing.
 pub type FileSig = Option<(std::time::SystemTime, u64, u64)>;
 
 /// Ticks (seconds) before a failed reload is tried again while the files
@@ -539,12 +544,29 @@ pub fn watched_files(item: &Installed) -> Vec<PathBuf> {
 
 /// Each file's [`FileSig`], in order.
 pub fn signature(files: &[PathBuf]) -> Vec<FileSig> {
+    signature_since(files, &[])
+}
+
+/// A file written less than this ago is read again even when its time and size
+/// are the same: a second write may fall within what the time tells apart.
+const TIME_SETTLED: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// [`signature`], one tick after `before`: the watcher asks every second, so a
+/// file whose time and size are the same is not read again.
+fn signature_since(files: &[PathBuf], before: &[FileSig]) -> Vec<FileSig> {
     use std::hash::{Hash as _, Hasher as _};
     files
         .iter()
-        .map(|f| {
+        .enumerate()
+        .map(|(i, f)| {
             let m = std::fs::metadata(f).ok()?;
             let t = m.modified().ok()?;
+            if let Some(Some(old)) = before.get(i)
+                && (old.0, old.1) == (t, m.len())
+                && t.elapsed().is_ok_and(|ago| ago > TIME_SETTLED)
+            {
+                return Some(*old);
+            }
             let mut h = std::collections::hash_map::DefaultHasher::new();
             std::fs::read(f).ok()?.hash(&mut h);
             Some((t, m.len(), h.finish()))
@@ -591,7 +613,8 @@ pub fn reload_changed(
         let watch = watches
             .entry(instance_key(&hooks))
             .or_insert_with(|| FileWatch::new(watched_files(&item)));
-        if !watch.step(signature(watch.files())) {
+        let now = signature_since(watch.files(), watch.sig.as_deref().unwrap_or_default());
+        if !watch.step(now) {
             continue;
         }
         match start_with(&item, shared, launch.startup, launch.headless) {
@@ -1463,10 +1486,11 @@ pub fn load_catalogue(dir: &std::path::Path) -> Result<Vec<CatalogueEntry>, Stri
 pub fn program_available(program: &str) -> bool {
     let p = std::path::Path::new(program);
     if p.components().count() > 1 {
-        return p.is_file();
+        return crate::paths::program_in(std::path::Path::new(""), program).is_some();
     }
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(program).is_file()))
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|d| crate::paths::program_in(&d, program).is_some())
+    })
 }
 
 /// [`program_available`] for what a Java extension or a catalogue entry
@@ -2264,8 +2288,16 @@ mod tests {
             ["python3", "-I", "ext.py"]
         );
         assert_eq!(
-            split_command(r#"  "/opt/My Ext/run" --name 'a b' x\ y "" "#),
+            split_words(r#"  "/opt/My Ext/run" --name 'a b' x\ y "" "#, true),
             ["/opt/My Ext/run", "--name", "a b", "x y", ""]
+        );
+        // On Windows a path keeps its separators (#1801).
+        assert_eq!(
+            split_words(
+                r#"C:\tools\ext.exe "C:\My Tools\a.py" 'it'\''s' \\srv\x"#,
+                false
+            ),
+            [r"C:\tools\ext.exe", r"C:\My Tools\a.py", "it's", r"\\srv\x"]
         );
         assert!(split_command("   ").is_empty());
     }
@@ -2447,6 +2479,39 @@ mod tests {
         assert_ne!(before, after, "same size and time, other content");
         std::fs::remove_file(&f).unwrap();
         assert_eq!(signature(std::slice::from_ref(&f)), vec![None]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The watcher does not read a file again that looks the same, and does
+    /// when it was only just written (#1801).
+    #[test]
+    fn a_file_that_looks_the_same_is_not_read_every_second() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-same-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = [dir.join("ext.py")];
+        let write = |text: &str, age: u64| {
+            std::fs::write(&files[0], text).unwrap();
+            let file = std::fs::File::options()
+                .write(true)
+                .open(&files[0])
+                .unwrap();
+            let when = std::time::UNIX_EPOCH
+                + std::time::Duration::from_secs(webprobe_support::util::now_secs() - age);
+            file.set_modified(when).unwrap();
+        };
+        write("print('a')\n", 60);
+        let before = signature(&files);
+        // Only a read could tell the difference, and there is none.
+        let mut known = before.clone();
+        known[0].as_mut().unwrap().2 ^= 1;
+        assert_eq!(signature_since(&files, &known), known);
+        write("print('bb')\n", 60);
+        assert_ne!(signature_since(&files, &before), before);
+        write("print('a')\n", 0);
+        let fresh = signature(&files);
+        write("print('b')\n", 0);
+        let changed = signature_since(&files, &fresh);
+        assert_ne!(changed[0].map(|s| s.2), fresh[0].map(|s| s.2));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

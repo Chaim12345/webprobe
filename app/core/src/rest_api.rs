@@ -55,8 +55,19 @@ struct ApiTask {
     finished: Option<u64>,
 }
 
+/// The scans this API started, oldest first. Past [`MAX_API_TASKS`] the oldest
+/// goes, and its id is unknown from then on.
+#[derive(Default)]
 struct ApiState {
-    tasks: Vec<ApiTask>,
+    tasks: std::collections::VecDeque<ApiTask>,
+    /// The id of the first one in `tasks`.
+    first: usize,
+}
+
+impl ApiState {
+    fn task(&mut self, id: usize) -> Option<&mut ApiTask> {
+        self.tasks.get_mut(id.checked_sub(self.first)?)
+    }
 }
 
 const MAX_API_CLIENTS: usize = 32;
@@ -64,27 +75,23 @@ const MAX_API_TASKS: usize = 256;
 const MAX_SCAN_URLS: usize = 1024;
 const MAX_SCAN_URL_LENGTH: usize = 8192;
 
-#[derive(Debug, PartialEq, Eq)]
-enum TaskAdmissionError {
-    ScanAlreadyRunning,
-    HistoryFull,
-}
-
-fn reserve_task(state: &mut ApiState) -> Result<usize, TaskAdmissionError> {
+/// A place and an id for a new scan; none while one runs.
+fn reserve_task(state: &mut ApiState) -> Option<usize> {
     if state.tasks.iter().any(|task| task.status == "running") {
-        return Err(TaskAdmissionError::ScanAlreadyRunning);
+        return None;
     }
     if state.tasks.len() >= MAX_API_TASKS {
-        return Err(TaskAdmissionError::HistoryFull);
+        state.tasks.pop_front();
+        state.first += 1;
     }
-    let id = state.tasks.len();
-    state.tasks.push(ApiTask {
+    let id = state.first + state.tasks.len();
+    state.tasks.push_back(ApiTask {
         status: "running".to_string(),
         events: None,
         created: webprobe_support::util::now_secs(),
         finished: None,
     });
-    Ok(id)
+    Some(id)
 }
 
 /// Why the REST API did not start. The text is what the user sees.
@@ -224,7 +231,7 @@ pub fn start(
             "REST API: not loopback and no TLS; mutation endpoints are refused, the listener is GET-only until TLS lands",
         );
     }
-    let state = Arc::new(Mutex::new(ApiState { tasks: Vec::new() }));
+    let state = Arc::new(Mutex::new(ApiState::default()));
     let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
     *crate::burp_config::api_state(shared).stop.lock() = Some((stopping.clone(), bound));
     let shared = shared.clone();
@@ -235,7 +242,24 @@ pub fn start(
         // Keep idle/slow clients from blocking the accept loop, but bound the
         // number of client threads so unauthenticated sockets cannot exhaust it.
         let mut wake = None;
-        for stream in listener.incoming().flatten() {
+        let mut failing = false;
+        for stream in listener.incoming() {
+            let stream = match stream {
+                Ok(stream) => stream,
+                Err(e) => {
+                    // Out of file handles, for example: asking again at once
+                    // only keeps a processor busy.
+                    if !std::mem::replace(&mut failing, true) {
+                        shared.log(&format!("REST API: a connection was not accepted: {e}"));
+                    }
+                    if stopping.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    std::thread::park_timeout(std::time::Duration::from_millis(100));
+                    continue;
+                }
+            };
+            failing = false;
             if stopping.load(std::sync::atomic::Ordering::SeqCst) {
                 wake = Some(stream);
                 break;
@@ -624,27 +648,16 @@ fn start_scan(
     }
     let (id, generation) = {
         let mut st = state.lock();
-        let id = match reserve_task(&mut st) {
-            Ok(id) => id,
-            Err(TaskAdmissionError::ScanAlreadyRunning) => {
-                return respond(
-                    stream,
-                    409,
-                    "Conflict",
-                    json!({"error": "a scan is already running"}),
-                );
-            }
-            Err(TaskAdmissionError::HistoryFull) => {
-                return respond(
-                    stream,
-                    429,
-                    "Too Many Requests",
-                    json!({"error": "scan task history is full; restart webprobe to clear it"}),
-                );
-            }
+        let Some(id) = reserve_task(&mut st) else {
+            return respond(
+                stream,
+                409,
+                "Conflict",
+                json!({"error": "a scan is already running"}),
+            );
         };
         if shared.scan.is_busy() {
-            st.tasks.truncate(id);
+            st.tasks.pop_back();
             return respond(
                 stream,
                 409,
@@ -664,13 +677,15 @@ fn start_scan(
         }));
         let events = shared2.scan.end_collect();
         let mut st = state2.lock();
-        st.tasks[id].events = Some(events);
-        st.tasks[id].finished = Some(webprobe_support::util::now_secs());
-        st.tasks[id].status = if result.is_ok() {
-            "succeeded".to_string()
-        } else {
-            "failed".to_string()
-        };
+        if let Some(task) = st.task(id) {
+            task.events = Some(events);
+            task.finished = Some(webprobe_support::util::now_secs());
+            task.status = if result.is_ok() {
+                "succeeded".to_string()
+            } else {
+                "failed".to_string()
+            };
+        }
     });
     // Burp answers 201 with the task id in the Location header.
     let body = json!({"task_id": id.to_string()}).to_string();
@@ -691,8 +706,8 @@ fn scan_status(
     let Ok(n) = id.parse::<usize>() else {
         return respond(stream, 404, "Not Found", json!({"error": "unknown task"}));
     };
-    let st = state.lock();
-    let Some(task) = st.tasks.get(n) else {
+    let mut st = state.lock();
+    let Some(task) = st.task(n) else {
         return respond(stream, 404, "Not Found", json!({"error": "unknown task"}));
     };
     let status = task.status.clone();
@@ -861,7 +876,7 @@ fn dashboard_data(
     // started. They have no request counts; the shell leaves that part out.
     {
         let st = state.lock();
-        for (n, task) in st.tasks.iter().enumerate() {
+        for (n, task) in (st.first..).zip(&st.tasks) {
             let issues_found = match &task.events {
                 Some(events) => events.len(),
                 None => shared.scan.collected().len(),
@@ -1397,22 +1412,18 @@ mod tests {
         active.fetch_sub(1, Ordering::AcqRel);
         assert!(acquire_client_slot(&active));
 
-        let mut state = ApiState { tasks: Vec::new() };
-        assert_eq!(reserve_task(&mut state), Ok(0));
-        assert_eq!(
-            reserve_task(&mut state),
-            Err(TaskAdmissionError::ScanAlreadyRunning)
-        );
-        state.tasks[0].status = "succeeded".to_string();
-        for _ in 1..MAX_API_TASKS {
-            assert!(reserve_task(&mut state).is_ok());
-            let last = state.tasks.last_mut().unwrap();
-            last.status = "succeeded".to_string();
+        let mut state = ApiState::default();
+        assert_eq!(reserve_task(&mut state), Some(0));
+        assert_eq!(reserve_task(&mut state), None, "one runs");
+        state.task(0).unwrap().status = "succeeded".to_string();
+        // Past the limit the oldest makes room, and ids go on (#1801).
+        for id in 1..MAX_API_TASKS + 2 {
+            assert_eq!(reserve_task(&mut state), Some(id));
+            state.task(id).unwrap().status = "succeeded".to_string();
         }
-        assert_eq!(
-            reserve_task(&mut state),
-            Err(TaskAdmissionError::HistoryFull)
-        );
+        assert_eq!(state.tasks.len(), MAX_API_TASKS);
+        assert!(state.task(1).is_none() && state.task(2).is_some());
+        assert!(state.task(MAX_API_TASKS + 1).is_some());
     }
 
     #[test]
