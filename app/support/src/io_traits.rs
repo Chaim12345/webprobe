@@ -62,6 +62,32 @@ pub fn keep_alive(socket: &TcpStream) {
         .set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(KEEP_ALIVE_AFTER));
 }
 
+/// A loopback port that refuses every connection, and that no other program
+/// gets while this is kept: bound, but not listened on.
+pub struct DeadPort {
+    port: u16,
+    _socket: socket2::Socket,
+}
+
+impl DeadPort {
+    pub fn reserve() -> std::io::Result<Self> {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+        let any = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        socket.bind(&any.into())?;
+        let bound = socket.local_addr()?.as_socket().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no loopback port")
+        })?;
+        Ok(DeadPort {
+            port: bound.port(),
+            _socket: socket,
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
 impl ResponseRead for TcpStream {
     fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
         self.set_read_timeout(crate::dns::socket_timeout(ms))
@@ -318,6 +344,15 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::{Shutdown, TcpListener};
+
+    #[test]
+    fn a_dead_port_refuses_and_stays_taken() {
+        let dead = DeadPort::reserve().expect("a port");
+        let at = ("127.0.0.1", dead.port());
+        let refused = TcpStream::connect(at).expect_err("nothing listens");
+        assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+        assert!(TcpListener::bind(at).is_err(), "another program got it");
+    }
 
     /// A child that reads nothing: what its stdin takes is what the pipe holds.
     #[cfg(target_os = "linux")]
