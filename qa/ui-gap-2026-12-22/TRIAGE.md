@@ -4,9 +4,9 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 309 |
-| missing | 76 |
-| not planned | 41 |
+| present | 345 |
+| missing | 35 |
+| not planned | 46 |
 | not a control | 15 |
 
 ## Menu bar
@@ -31,6 +31,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | Verdict | Kind | Burp shows | Where in Burp | Note |
 |---|---|---|---|---|
 | present | button | Pause all tasks | Dashboard | "Pause task execution" in the task list's header |
+| present | button | Expand all | Dashboard > Audit items | the Inspector's title row |
+| present | button | Collapse all | Dashboard > Audit items | the Inspector's title row |
 | present | label | Resource | Dashboard > New live task [New live task] | the step is called "Resource pool" |
 | present | button | Go to custom scan checks | Dashboard > New live task [New live task] > step 2 > Custom | Extensions > Custom scan checks |
 | present | button | Options | Dashboard | the filter bar of the task's log |
@@ -51,8 +53,11 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | label | Showing all items | Dashboard > Logger | the walk did not open it; the text is in the code of the interface |
 | present | column | Tool | Dashboard > Logger | the walk did not open it; the text is in the code of the interface |
 | present | column | Method | Dashboard > Logger | the walk did not open it; the text is in the code of the interface |
+| present | column | Query | Dashboard > Logger | the Logger's columns |
+| present | column | Param count | Dashboard > Logger | the Logger's columns |
 | present | column | Status code | Dashboard > Logger | the walk did not open it; the text is in the code of the interface |
 | present | column | Length | Dashboard > Logger | the walk did not open it; the text is in the code of the interface |
+| present | column | Start response timer | Dashboard > Logger | the Logger's column |
 | present | column | Action | Dashboard > Audit log | the walk did not open it; the text is in the code of the interface |
 | present | label | pool | Dashboard > New live task [New live task] | the walk did not open it; the text is in the code of the interface |
 | present | option | Choose predefined task... | Dashboard > New live task [New live task] | the walk did not open it; the text is in the code of the interface |
@@ -65,18 +70,16 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | column | Check | Dashboard > New live task [New live task] > step 2 > Extension | the walk did not open it; the text is in the code of the interface |
 | present | check box | Automatic throttling | Dashboard > New live task [New live task] > step 3 | the walk did not open it; the text is in the code of the interface |
 | present | label | Other | Dashboard > New live task [New live task] > step 3 | the walk did not open it; the text is in the code of the interface |
-| missing | button | Expand all | Dashboard > Audit items | UG-19 |
-| missing | button | Collapse all | Dashboard > Audit items | UG-19 |
 | missing | column | Check runs | Dashboard > New live task [New live task] > step 2 > Extension | UG-19 |
-| missing | column | Query | Dashboard > Logger | UG-19: the Logger shows the query in Path and has no count |
-| missing | column | Param count | Dashboard > Logger | UG-19: the Logger shows the query in Path and has no count |
-| missing | column | Start response timer | Dashboard > Logger | UG-19: only Repeater's history has it |
 | missing | column | Detection methods | Dashboard > New live task [New live task] > step 2 > Built-in | UG-19 |
 
 ## Target
 
 | Verdict | Kind | Burp shows | Where in Burp | Note |
 |---|---|---|---|---|
+| present | button | Expand all | Target > Site map > Contents | the Inspector's title row |
+| present | button | Collapse all | Target > Site map > Contents | the Inspector's title row |
+| present | button | Expand | Target > Site map > Contents | a click on the section |
 | present | context menu item | Remove from scope | Target > Site map [menu on tree] | the walk did not open it; the text is in the code of the interface |
 | present | context menu item | Expand branch | Target > Site map [menu on tree] | the walk did not open it; the text is in the code of the interface |
 | present | context menu item | Expand requested items | Target > Site map [menu on tree] | the walk did not open it; the text is in the code of the interface |
@@ -96,12 +99,9 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | label | Exclude from scope | Target > Scope | the walk did not open it; the text is in the code of the interface |
 | present | button | Paste URL | Target > Scope | the walk did not open it; the text is in the code of the interface |
 | present | column | Prefix | Target > Scope | the walk did not open it; the text is in the code of the interface |
+| present | column | Include subdomains | Target > Scope | a check box on each scope prefix |
 | present | button | Open in browser | Target > Issues | the walk did not open it; the text is in the code of the interface |
 | missing | context menu item | Engagement tools > Simulate manual testing | Target > Site map [menu on tree] | UG-19 |
-| missing | button | Expand all | Target > Site map > Contents | UG-19 |
-| missing | button | Collapse all | Target > Site map > Contents | UG-19 |
-| missing | button | Expand | Target > Site map > Contents | UG-19 |
-| missing | column | Include subdomains | Target > Scope | UG-19: a scope prefix has *.host instead |
 | not a control | label | Site map filter | Target > Site map | the name of the filter bar, which reads "Filter: ..." |
 | not a control | context menu item | Highlight > 127.0.0.1 | Target > Site map > Contents [menu on table [Host, Method, URL, Params...]] | the menu's last entry is named after the host in the table |
 
@@ -121,7 +121,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | column | Listener port | Proxy > HTTP history | the walk did not open it; the text is in the code of the interface |
 | present | context menu item | Remove from scope | Proxy > HTTP history [menu on table [#, Host, Method, URL...]] | the walk did not open it; the text is in the code of the interface |
 | present | column | Item | Proxy > Match and replace | the walk did not open it; the text is in the code of the interface |
-| missing | column | Start response timer | Proxy > HTTP history | UG-19: only Repeater's history has it |
+| missing | column | Start response timer | Proxy > HTTP history | UG-19: Repeater's history and the Logger have it |
 | not a control | context menu item | Highlight > 127.0.0.1 | Proxy > HTTP history [menu on table [#, Host, Method, URL...]] | the menu's last entry is named after the host in the table |
 
 ## Intruder
@@ -201,9 +201,9 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Kind | Burp shows | Where in Burp | Note |
 |---|---|---|---|---|
-| missing | button | Expand all | Repeater > inv | UG-19: the Inspector's sections open one by one |
-| missing | button | Collapse all | Repeater > inv | UG-19: the Inspector's sections open one by one |
-| missing | button | Expand | Repeater > inv | UG-19: the Inspector's sections open one by one |
+| present | button | Expand all | Repeater > inv | the Inspector's title row; a click on one section |
+| present | button | Collapse all | Repeater > inv | the Inspector's title row; a click on one section |
+| present | button | Expand | Repeater > inv | the Inspector's title row; a click on one section |
 | not planned | button | Explore request in Burp AT | Repeater > inv | Burp's AI service |
 
 ## Collaborator
@@ -274,13 +274,13 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | button | Options | Logger | the settings button of the filter bar or the screen |
 | present | column | Tool | Logger | the walk did not open it; the text is in the code of the interface |
 | present | column | Method | Logger | the walk did not open it; the text is in the code of the interface |
+| present | column | Query | Logger | the Logger's columns |
+| present | column | Param count | Logger | the Logger's columns |
 | present | column | Status code | Logger | the walk did not open it; the text is in the code of the interface |
 | present | column | Length | Logger | the walk did not open it; the text is in the code of the interface |
+| present | column | Start response timer | Logger | the Logger's column |
 | present | context menu item | Remove from scope | Logger [menu on table [#, Time, Tool, Method...]] | the walk did not open it; the text is in the code of the interface |
 | present | context menu item | Clear log | Logger [menu on table [#, Time, Tool, Method...]] | the walk did not open it; the text is in the code of the interface |
-| missing | column | Query | Logger | UG-19: the Logger shows the query in Path and has no count |
-| missing | column | Param count | Logger | UG-19: the Logger shows the query in Path and has no count |
-| missing | column | Start response timer | Logger | UG-19: only Repeater's history has it |
 | not a control | context menu item | Highlight > 127.0.0.1 | Logger [menu on table [#, Time, Tool, Method...]] | the menu's last entry is named after the host in the table |
 
 ## Organizer
@@ -294,12 +294,12 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | column | Query | Organizer > Contents | the walk did not open it; the text is in the code of the interface |
 | present | column | Param count | Organizer > Contents | the walk did not open it; the text is in the code of the interface |
 | present | column | Status code | Organizer > Contents | the walk did not open it; the text is in the code of the interface |
+| present | column | Length | Organizer > Contents | the Contents table's column |
 | present | context menu item | Move to... > New collection | Organizer > Contents [menu on table [#, Time, Status, Tool...]] | "Move to" and "Copy to" in the item's menu |
 | present | context menu item | Move to... > Inbox | Organizer > Contents [menu on table [#, Time, Status, Tool...]] | "Move to" and "Copy to" in the item's menu |
 | present | context menu item | Copy to... > New collection | Organizer > Contents [menu on table [#, Time, Status, Tool...]] | "Move to" and "Copy to" in the item's menu |
 | present | context menu item | Copy to... > Inbox | Organizer > Contents [menu on table [#, Time, Status, Tool...]] | "Move to" and "Copy to" in the item's menu |
 | present | context menu item | Remove from scope | Organizer > Contents [menu on table [#, Time, Status, Tool...]] | the walk did not open it; the text is in the code of the interface |
-| missing | column | Length | Organizer > Contents | UG-19 |
 | not a control | option | burp.Zzh2@fa4e | Organizer | an object name or half a sentence that the walk of Burp printed |
 | not a control | context menu item | Highlight > 127.0.0.1 | Organizer > Contents [menu on table [#, Time, Status, Tool...]] | the menu's last entry is named after the host in the table |
 
@@ -332,7 +332,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | missing | button | Download starter project | Extensions > APIs | UG-19 |
 | missing | button | Download interface files | Extensions > APIs | UG-19 |
 | missing | button | Download Javadoc files | Extensions > APIs | UG-19 |
-| missing | column | AI enabled | Extensions > Installed | UG-19: no switch for one extension |
 | not planned | column | AI credits used | Extensions > Installed | WebProbe has no AI credits |
 | not planned | toggle | Featured | Extensions > BApp Store | the store's own editing and ratings |
 | not planned | toggle | Recently updated | Extensions > BApp Store | the store's own editing and ratings |
@@ -341,6 +340,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | not planned | label | CPU | Extensions > BApp Store | the store's own editing and ratings |
 | not planned | button | Browse scripts on GitHub | Extensions > Bambda library | PortSwigger's script collection |
 | not planned | label | View GitHub repository | Extensions > Bambda library | PortSwigger's script collection |
+| not planned | column | AI enabled | Extensions > Installed | each extension asks before its first use of AI in a session |
 | not a control | label | MCP Server | Extensions > BApp Store | the BApp that was selected |
 | not a control | label | Daniel S, PortSwigger & Daniel Allen, PortSwigger | Extensions > BApp Store | the BApp that was selected |
 
@@ -371,6 +371,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | label | Master interception is turned off | Settings [Settings] > Settings > Tools | Proxy > Intercept says it |
 | present | column | Host / IP range | Settings [Settings] > Settings > Tools | Tools > Proxy |
 | present | label | WebSocket messages | Settings [Settings] > Settings > Tools | Tools > Proxy |
+| present | radio | Restore the settings that was selected in the Proxy &gt; Intercept tab when Burp closed | Settings [Settings] > Settings > Tools | Settings > Proxy: the default interception state can be the last one |
 | present | label | Display mode | Settings [Settings] > Settings > Tools > Intruder | Tools > Intruder |
 | present | button | Select directory ... | Settings [Settings] > Settings > Tools > Intruder | the browse button beside the path |
 | present | label | Message modification | Settings [Settings] > Settings > Tools > Repeater | Tools > Repeater, and the Repeater menu |
@@ -385,6 +386,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | label | TLS negotiation workarounds | Settings [Settings] > Settings > Network > TLS | "Legacy TLS hosts" |
 | present | label | TLS trust | Settings [Settings] > Settings > Network > TLS | "Verify upstream server certificates" |
 | present | check box | Verify upstream TLS | Settings [Settings] > Settings > Network > TLS | "Verify upstream server certificates" |
+| present | column | Subject | Settings [Settings] > Settings > Network > TLS | the certificates page shows a certificate's name and issuer |
+| present | column | Issuer | Settings [Settings] > Settings > Network > TLS | the certificates page shows a certificate's name and issuer |
 | present | label | Allowed redirect types | Settings [Settings] > Settings > Network > HTTP | "Redirections" |
 | present | check box | Remove 100 Continue headers | Settings [Settings] > Settings > Network > HTTP | "Keep interim responses" is the opposite of the first; they are always understood |
 | present | label | Message editor request views | Settings [Settings] > Settings > User interface > Message editor | User interface > Message editor |
@@ -394,6 +397,15 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | option | 18 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
 | present | option | 24 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
 | present | option | 28 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
+| present | label | Scaling | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | check box | Configure scaling settings | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | check box | Use system DPI settings | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | label | Scale factor | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | option | 0.75 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | option | 1.25 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | option | 1.75 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | option | 2.25 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | option | 2.75 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
 | present | label | Title bar appearance | Settings [Settings] > Settings > User interface > Display | the menu bar can be hidden and shares the title's row |
 | present | check box | Merge top-level menu with system title bar | Settings [Settings] > Settings > User interface > Display | the menu bar can be hidden and shares the title's row |
 | present | label | Table appearance | Settings [Settings] > Settings > User interface > Display | "Shade alternate table rows" |
@@ -402,6 +414,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | button | Choose folder ... | Settings [Settings] > Settings > Suite > Performance | the browse button beside the path |
 | present | radio | Use default system temp directory | Settings [Settings] > Settings > Suite > Temporary files location | an empty "Temporary files location" |
 | present | label | Load behavior | Settings [Settings] > Settings > Extensions > Core extension settings | "Automatically reload extensions on startup" |
+| present | check box | Hide dialog on reload | Settings [Settings] > Settings > Extensions > Core extension settings | "Hide the load dialog when an extension loads successfully" |
 | present | column | Support HTTP/2 | Settings [Settings] > Settings > Tools | Tools > Proxy |
 | present | button | Import / export CA certificate | Settings [Settings] > Settings > Tools | Tools > Proxy |
 | present | column | Item | Settings [Settings] > Settings > Tools | Tools > Proxy |
@@ -418,6 +431,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | label | Include in scope | Settings [Settings] > Settings > Project > Scope | Project > Scope |
 | present | label | Exclude from scope | Settings [Settings] > Settings > Project > Scope | Project > Scope |
 | present | column | Prefix | Settings [Settings] > Settings > Project > Scope | Project > Scope |
+| present | column | Include subdomains | Settings [Settings] > Settings > Project > Scope | a check box on each scope prefix |
 | present | label | Burp Collaborator server | Settings [Settings] > Settings > Project > Collaborator | one field for the server, with the public ones to choose from |
 | present | column | Description | Settings [Settings] > Settings > Sessions | Sessions |
 | present | button | Open cookie jar | Settings [Settings] > Settings > Sessions | Sessions |
@@ -448,34 +462,26 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | option | 36 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
 | present | option | 40 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
 | present | option | 48 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
+| present | option | 0.5 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | option | 1.0 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | option | 1.5 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | option | 2.0 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | option | 2.5 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | option | 3.0 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
 | present | label | Service URL | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | button | Change... | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | column | Created | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | button | Select file ... | Settings [Settings] > Settings > Extensions > Core extension settings | the browse button beside the path |
-| missing | button | Expand all | Settings [Settings] > Settings > Tools | UG-19 |
-| missing | button | Collapse all | Settings [Settings] > Settings > Tools | UG-19 |
 | missing | check box | Remove tags | Settings [Settings] > Settings > Tools | UG-19: script and object tags have a switch, others do not |
-| missing | radio | Restore the settings that was selected in the Proxy &gt; Intercept tab when Burp closed | Settings [Settings] > Settings > Tools | UG-19: interception starts on or off, not as it was left |
 | missing | label | Polling location (optional) | Settings [Settings] > Settings > Project > Collaborator | UG-19 |
 | missing | button | Open sessions tracer | Settings [Settings] > Settings > Sessions | UG-19 |
 | missing | check box | Prompt for credentials on platform authentication failure | Settings [Settings] > Settings > Network > Connections | UG-19 |
-| missing | column | Subject | Settings [Settings] > Settings > Network > TLS | UG-19: the client certificate table names the file only |
-| missing | column | Issuer | Settings [Settings] > Settings > Network > TLS | UG-19: the client certificate table names the file only |
-| missing | column | Intermediate CA | Settings [Settings] > Settings > Network > TLS | UG-19: the client certificate table names the file only |
+| missing | column | Intermediate CA | Settings [Settings] > Settings > Network > TLS | UG-19 |
 | missing | column | Wrap text | Settings [Settings] > Settings > User interface > Side panel | UG-19: one switch for all, not one for each widget |
 | missing | button | Change font ... | Settings [Settings] > Settings > User interface > Message editor | UG-19: the size can be chosen, not the font |
 | missing | check box | Hide decoded text on hover | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | label | HTML rendering | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | check box | Make additional HTTP requests if required to render the page | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
-| missing | label | Scaling | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | check box | Configure scaling settings | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | check box | Use system DPI settings | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | label | Scale factor | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | option | 0.75 | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | option | 1.25 | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | option | 1.75 | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | option | 2.25 | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | option | 2.75 | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
 | missing | radio | Grouped evidence | Settings [Settings] > Settings > User interface > Display | UG-19 |
 | missing | radio | Ungrouped evidence | Settings [Settings] > Settings > User interface > Display | UG-19 |
 | missing | label | Evidence groups | Settings [Settings] > Settings > User interface > Display | UG-19 |
@@ -486,24 +492,16 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | missing | check box | Log performance data to a local directory: | Settings [Settings] > Settings > Suite > Performance | UG-19 |
 | missing | label | Unrecognized project files | Settings [Settings] > Settings > Suite > Startup behavior | UG-19: a project from someone else opens without a question |
 | missing | check box | Always trust project files | Settings [Settings] > Settings > Suite > Startup behavior | UG-19: a project from someone else opens without a question |
-| missing | label | AI features | Settings [Settings] > Settings > AI | UG-19: the button can be hidden, the feature not switched off |
-| missing | check box | Disable AI features | Settings [Settings] > Settings > AI | UG-19: the button can be hidden, the feature not switched off |
 | missing | check box | Automatically update installed BApps on startup | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19 |
-| missing | check box | Hide dialog on reload | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19 |
 | missing | label | Ruby environment | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | missing | label | Location of JRuby JAR file | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | missing | check box | Apply to out-of-scope items | Settings [Settings] > Settings > Tools | UG-19 |
 | missing | button | Clear all | Settings [Settings] > Settings > Tools > Burp's browser | UG-19: Burp's browser data is cleared from its settings page |
-| missing | column | Include subdomains | Settings [Settings] > Settings > Project > Scope | UG-19: a scope prefix has *.host instead |
 | missing | label | Font | Settings [Settings] > Settings > User interface > Message editor | UG-19: the size can be chosen, not the font |
-| missing | option | 0.5 | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | option | 1.0 | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | option | 1.5 | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | option | 2.0 | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | option | 2.5 | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
-| missing | option | 3.0 | Settings [Settings] > Settings > User interface > Display | UG-19: the size of text can be chosen, not a scale for the window |
 | missing | radio | Collapsed | Settings [Settings] > Settings > User interface > Display | UG-19 |
 | missing | radio | Auto | Settings [Settings] > Settings > User interface > Display | UG-19 |
+| not planned | button | Expand all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |
+| not planned | button | Collapse all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |
 | not planned | check box | Include agent browser traffic in Proxy history | Settings [Settings] > Settings > Tools | Burp's AI agent |
 | not planned | check box | Show progress dialog during backups | Settings [Settings] > Settings > Project > Automatic backup | a backup runs in the background and never stops the work |
 | not planned | radio | Use the default protocols and ciphers of your Java installation | Settings [Settings] > Settings > Network > TLS | WebProbe has no Java TLS; its own protocols and ciphers are listed |
@@ -524,6 +522,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | not planned | label | Maximum memory usage | Settings [Settings] > Settings > Suite > Performance | there is no Java heap to size |
 | not planned | radio | Set to half of system memory | Settings [Settings] > Settings > Suite > Performance | there is no Java heap to size |
 | not planned | radio | Set custom value: | Settings [Settings] > Settings > Suite > Performance | there is no Java heap to size |
+| not planned | label | AI features | Settings [Settings] > Settings > AI | AI is off until the user gives an endpoint, and off again without one |
+| not planned | check box | Disable AI features | Settings [Settings] > Settings > AI | AI is off until the user gives an endpoint, and off again without one |
 | not planned | button | Check for updates | Settings [Settings] > Settings > Suite > Updates | WebProbe is built from source; the Help menu entry is disabled |
 | not a control | button | Manage global settings | Settings [Settings] > Settings > Tools | a link from the project page to the user page; both are in one list here |
 | not a control | option | Zplg[ZP8=open_embedded_browser] | Settings [Settings] > Settings > User interface > Display | an object name or half a sentence that the walk of Burp printed |

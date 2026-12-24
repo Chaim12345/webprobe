@@ -2915,6 +2915,8 @@ pub fn inspector_ex(
     st: &mut InspectorState,
     editable: bool,
 ) -> Option<Vec<u8>> {
+    // Every section opened (true) or closed at once.
+    let mut all = None;
     ui.horizontal(|ui| {
         ui.add_space(10.0);
         ui.label(
@@ -2923,6 +2925,16 @@ pub fn inspector_ex(
                 .size(15.0)
                 .color(theme::ink()),
         );
+        if req.is_some() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                for (label, open) in [("Collapse all", false), ("Expand all", true)] {
+                    if ui.small_button(label).clicked() {
+                        all = Some(open);
+                    }
+                }
+            });
+        }
     });
     ui.add_space(6.0);
     // The Inspector parses the message every frame: a huge response is
@@ -2957,6 +2969,13 @@ pub fn inspector_ex(
         .rows_for((key, resp.map(response_head_key)), || {
             insp::sections(req, resp)
         });
+    if let Some(open) = all {
+        st.open.clear();
+        if open {
+            let names = sections.iter().map(|(section, _)| section.label());
+            st.open.extend(names.map(String::from));
+        }
+    }
     egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
         let hidden = crate::ui_prefs::with(|p| p.side_panel.hidden_widgets.clone());
         for (section, rows) in sections.iter().map(|(section, rows)| (*section, rows)) {

@@ -63,7 +63,7 @@ pub type ColumnCache = std::collections::HashMap<u64, ((usize, usize), ItemColum
 
 /// The Organizer Contents columns, Burp's set and order (#931): the table
 /// and the CSV export both use them.
-pub const COLUMNS: [&str; 10] = [
+pub const COLUMNS: [&str; 11] = [
     "#",
     "Time",
     "Status",
@@ -74,6 +74,7 @@ pub const COLUMNS: [&str; 10] = [
     "Query",
     "Param count",
     "Status code",
+    "Length",
 ];
 
 /// The items as CSV with a header line, CRLF-terminated, in the order given:
@@ -169,7 +170,7 @@ impl OrganizerItem {
     }
 
     /// The row's text in each of [`COLUMNS`], given its parsed columns.
-    pub fn cells(&self, c: &ItemColumns, time: impl Fn(u64) -> String) -> [String; 10] {
+    pub fn cells(&self, c: &ItemColumns, time: impl Fn(u64) -> String) -> [String; 11] {
         [
             self.id.to_string(),
             time(self.created),
@@ -181,7 +182,16 @@ impl OrganizerItem {
             c.query.clone(),
             c.params.to_string(),
             c.status_code.clone(),
+            self.length_text(),
         ]
+    }
+
+    /// How long the response is; empty without one.
+    fn length_text(&self) -> String {
+        match self.response_bytes().len() {
+            0 => String::new(),
+            len => len.to_string(),
+        }
     }
 
     /// The columns parsed from the stored request and response.
@@ -728,7 +738,7 @@ mod tests {
         let csv = to_csv(&o.list()[..1], |t| format!("t{t}"));
         assert_eq!(
             csv,
-            "#,Time,Status,Tool,Method,Host,Path,Query,Param count,Status code,Notes\r\n1,t10,Done,Repeater,GET,app.test,/,next=1,1,200,auth flow\r\n"
+            "#,Time,Status,Tool,Method,Host,Path,Query,Param count,Status code,Length,Notes\r\n1,t10,Done,Repeater,GET,app.test,/,next=1,1,200,19,auth flow\r\n"
         );
     }
 

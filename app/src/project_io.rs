@@ -592,6 +592,8 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
                 hist_id: e.hist_id,
                 item_uuid: e.item_uuid.clone(),
                 task: e.task,
+                param_count: e.param_count,
+                timing: (e.timing).map(|t| (t.sent_ms, t.start_nanos, t.end_nanos)),
             })
             .collect();
         let capture = &log.logger.capture;
@@ -1837,6 +1839,14 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
                 highlight: e.highlight,
                 item_uuid: e.item_uuid.clone(),
                 task: task_ids.logger_task(e.task),
+                param_count: e.param_count,
+                timing: (e.timing).map(|(sent_ms, start_nanos, end_nanos)| {
+                    webprobe_core::hist::Timing {
+                        sent_ms,
+                        start_nanos,
+                        end_nanos,
+                    }
+                }),
                 ..Default::default()
             })
             .collect();

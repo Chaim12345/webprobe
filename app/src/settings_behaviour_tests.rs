@@ -248,6 +248,24 @@ fn an_inspector_widget_starts_open_only_when_set_to() {
     }
 }
 
+/// UG-19: every section at once.
+#[test]
+fn the_inspector_opens_and_closes_all_its_sections() {
+    let _prefs = Prefs::with(|p| p.side_panel.open_widgets.clear());
+    let request = b"GET /?q-name=1 HTTP/1.1\r\nHost: h.test\r\nX-Probe: value\r\n\r\n";
+    let ctx = egui::Context::default();
+    let mut state = InspectorState::default();
+    let mut show = |ui: &mut Ui| {
+        inspector(ui, "all", Some(&request[..]), None, &mut state);
+    };
+    for (button, open) in [("Expand all", true), ("Collapse all", false)] {
+        click(&ctx, button, &mut show);
+        let painted = draw(&ctx, &mut show);
+        assert_eq!(shows(&painted, "X-Probe"), open, "{button}");
+        assert_eq!(shows(&painted, "q-name"), open, "{button}");
+    }
+}
+
 /// UG-14: "Always collapsed", also for a project saved with the panel open.
 #[test]
 fn an_always_collapsed_side_panel_stays_closed_when_a_project_opens() {
