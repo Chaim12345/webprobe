@@ -4104,6 +4104,54 @@ fn submit_dom_stored_variant(
     submit().map_err(DomProbeError::Submit)
 }
 
+/// The DOM probe's browser: no route out. Every connection of Chromium's
+/// network stack must cross a loopback port nothing listens on (the page's
+/// own requests are answered through the scanner by Fetch interception and
+/// never reach it), and DNS answers only for the target host.
+///
+/// `<-loopback>` matters: Chromium skips the proxy for loopback addresses
+/// unless told otherwise, so without it whatever goes round the
+/// interception (a preconnect, a background service) could still reach
+/// services on this machine.
+fn dom_probe_args(
+    dead_proxy: u16,
+    target_host: &str,
+    debug_port: u16,
+    profile: &std::path::Path,
+) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "--headless=new",
+        "--disable-gpu",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
+        "--disable-default-apps",
+        "--disable-extensions",
+        "--disable-domain-reliability",
+        "--disable-client-side-phishing-detection",
+        "--dns-prefetch-disable",
+        "--no-pings",
+        "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,CertificateTransparencyComponentUpdater,SafeBrowsing",
+        "--metrics-recording-only",
+        "--ignore-certificate-errors",
+        "--proxy-bypass-list=<-loopback>",
+    ]
+    .iter()
+    .map(|a| a.to_string())
+    .collect();
+    args.push(format!("--proxy-server=http://127.0.0.1:{dead_proxy}"));
+    args.push(format!(
+        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE {target_host}"
+    ));
+    args.push(format!("--remote-debugging-port={debug_port}"));
+    args.push(format!("--user-data-dir={}", profile.display()));
+    args.push("about:blank".into());
+    args
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the parameters are one call's inputs; a struct would only move the list to the call sites"
@@ -4166,30 +4214,7 @@ fn dom_probe_with_binary(
         std::path::Path::new(&bin),
     ));
     let mut child = cmd
-        .args([
-            "--headless=new",
-            "--disable-gpu",
-            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-background-networking",
-            "--disable-component-update",
-            "--disable-sync",
-            "--disable-default-apps",
-            "--disable-extensions",
-            "--disable-domain-reliability",
-            "--disable-client-side-phishing-detection",
-            "--dns-prefetch-disable",
-            "--no-pings",
-            "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,CertificateTransparencyComponentUpdater,SafeBrowsing",
-            "--metrics-recording-only",
-            "--ignore-certificate-errors",
-            &format!("--proxy-server=http://127.0.0.1:{dead_proxy}"),
-            &format!("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE {target_host}"),
-            &format!("--remote-debugging-port={dport}"),
-            &format!("--user-data-dir={}", profile.display()),
-            "about:blank",
-        ])
+        .args(dom_probe_args(dead_proxy, &target_host, dport, &profile))
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -4360,6 +4385,22 @@ fn dom_probe_with_binary(
 #[cfg(test)]
 mod dom_route_tests {
     use super::*;
+
+    /// #1777: the probe's browser sends loopback traffic to the dead proxy
+    /// too. Chromium skips a proxy for loopback addresses unless the bypass
+    /// list says `<-loopback>`.
+    #[test]
+    fn the_probe_browser_has_no_direct_route_to_loopback() {
+        let args = dom_probe_args(4321, "target.example", 9222, std::path::Path::new("/p"));
+        let has = |a: &str| args.iter().any(|x| x == a);
+        assert!(has("--proxy-server=http://127.0.0.1:4321"), "{args:?}");
+        assert!(has("--proxy-bypass-list=<-loopback>"), "{args:?}");
+        assert!(
+            has("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE target.example"),
+            "{args:?}"
+        );
+        assert_eq!(args.last().map(String::as_str), Some("about:blank"));
+    }
 
     #[test]
     fn disabled_stored_variant_does_not_send_or_spend_request_budget() {
