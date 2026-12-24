@@ -7165,6 +7165,40 @@ fn the_connection_header_switch_decides_what_the_server_sees() {
     assert!(!run(false).contains("connection:"));
 }
 
+/// Bytes that are not UTF-8 and other names in `Connection` reach the server
+/// as the client sent them (#1821).
+#[test]
+fn the_proxy_forwards_the_head_byte_for_byte() {
+    let shared = Shared::in_memory();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_port = origin.local_addr().unwrap().port();
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let (mut s, _) = origin.accept().unwrap();
+        let _ = seen_tx.send(read_request_head(&mut s));
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    });
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (stream, _) = proxy.accept().unwrap();
+        handle_conn(shared, stream);
+    });
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    let mut request = format!("GET http://127.0.0.1:{origin_port}").into_bytes();
+    request.extend_from_slice(b"/caf\xE9?x=\xFF HTTP/1.1\r\nHost: h\r\nX-Name: Jos\xE9\r\nConnection: close, X-Real-IP\r\n\r\n");
+    client.write_all(&request).unwrap();
+    let seen = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let holds = |part: &[u8]| util::find_sub(&seen, part).is_some();
+    let shown = String::from_utf8_lossy(&seen);
+    assert!(
+        seen.starts_with(b"GET /caf\xE9?x=\xFF HTTP/1.1\r\n"),
+        "{shown}"
+    );
+    assert!(holds(b"\r\nX-Name: Jos\xE9\r\n"), "{shown}");
+    assert!(holds(b", X-Real-IP\r\n"), "{shown}");
+}
+
 // ---------- #1765: a stop cuts every kind of HTTP/2 send short ----------
 
 /// What the test origin does with one HTTP/2 request.

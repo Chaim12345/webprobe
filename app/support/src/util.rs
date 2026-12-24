@@ -402,35 +402,94 @@ pub fn find_head_end(raw: &[u8]) -> Option<usize> {
         .or_else(|| find_sub(raw, b"\n\n").map(|i| i + 2))
 }
 
-/// Replace or add an arbitrary request header.
-pub fn patch_header(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
-    let head_end = find_sub(raw, b"\r\n\r\n")
-        .map(|i| i + 4)
-        .unwrap_or(raw.len());
-    let head = String::from_utf8_lossy(&raw[..head_end]);
-    let mut lines = head.lines();
-    // The request or status line is kept as it is; only header lines are
-    // candidates for removal. (An empty message used to panic here, and a
-    // first line starting with the header name was dropped; found by the
-    // fuzz test.)
-    let first = lines.next().unwrap_or_default().to_string();
-    let prefix = format!("{}:", name.to_ascii_lowercase());
-    // The blank line that ends the head is not a header: re-emitting it put
-    // the patched header into the body.
-    let rest: Vec<&str> = lines
-        .filter(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with(&prefix))
-        .collect();
-    let mut out = Vec::with_capacity(raw.len() + 32);
-    out.extend_from_slice(first.as_bytes());
-    out.extend_from_slice(b"\r\n");
-    for line in &rest {
-        out.extend_from_slice(line.as_bytes());
-        out.extend_from_slice(b"\r\n");
+/// The head of a message as its own bytes: what is not changed on purpose
+/// goes out as it came in, bytes that are not UTF-8 and bare line feeds
+/// included.
+pub struct RawHead<'a> {
+    first: &'a [u8],
+    /// Each header with its line end and the folded lines that continue it.
+    pub fields: Vec<&'a [u8]>,
+    blank: &'a [u8],
+    body: &'a [u8],
+    /// The line end of the first line, for lines that are added.
+    pub eol: &'static [u8],
+}
+
+impl<'a> RawHead<'a> {
+    pub fn of(raw: &'a [u8]) -> Self {
+        let (head, body) = raw.split_at(find_head_end(raw).unwrap_or(raw.len()));
+        let blank = if head.ends_with(b"\n\r\n") {
+            2
+        } else {
+            usize::from(head.ends_with(b"\n\n"))
+        };
+        let (lines, blank) = head.split_at(head.len() - blank);
+        let first_end = lines
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(lines.len(), |i| i + 1);
+        let (first, lines) = lines.split_at(first_end);
+        let mut fields = Vec::new();
+        let (mut start, mut end) = (0, 0);
+        for line in lines.split_inclusive(|b| *b == b'\n') {
+            if end > start && !line.starts_with(b" ") && !line.starts_with(b"\t") {
+                fields.push(&lines[start..end]);
+                start = end;
+            }
+            end += line.len();
+        }
+        if end > start {
+            fields.push(&lines[start..end]);
+        }
+        let bare = first.ends_with(b"\n") && !first.ends_with(b"\r\n");
+        RawHead {
+            first,
+            fields,
+            blank,
+            body,
+            eol: if bare { b"\n" } else { b"\r\n" },
+        }
     }
-    out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
-    out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(&raw[head_end..]);
-    out
+
+    /// The message with `fields` in place of its headers. Lines and the head
+    /// are ended where the message did not end them.
+    pub fn with_fields<F: AsRef<[u8]>>(&self, fields: impl IntoIterator<Item = F>) -> Vec<u8> {
+        let mut out = Vec::with_capacity(
+            self.first.len()
+                + self.fields.iter().map(|f| f.len()).sum::<usize>()
+                + 64
+                + self.body.len(),
+        );
+        let mut line = |bytes: &[u8]| {
+            out.extend_from_slice(bytes);
+            if !bytes.ends_with(b"\n") {
+                out.extend_from_slice(self.eol);
+            }
+        };
+        line(self.first);
+        for field in fields {
+            line(field.as_ref());
+        }
+        line(self.blank);
+        out.extend_from_slice(self.body);
+        out
+    }
+}
+
+/// Whether a header line of [`RawHead`] has this name.
+pub fn field_is(field: &[u8], name: &str) -> bool {
+    field
+        .split_at_checked(name.len())
+        .is_some_and(|(n, rest)| n.eq_ignore_ascii_case(name.as_bytes()) && rest.starts_with(b":"))
+}
+
+/// Replace or add an arbitrary request header. The other lines keep their
+/// bytes.
+pub fn patch_header(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
+    let head = RawHead::of(raw);
+    let added = format!("{name}: {value}");
+    let kept = head.fields.iter().copied().filter(|f| !field_is(f, name));
+    head.with_fields(kept.chain([added.as_bytes()]))
 }
 
 /// Whether a request path belongs to the site map branch `branch`: a
@@ -447,34 +506,50 @@ pub fn path_in_branch(path: &str, branch: &str) -> bool {
     }
 }
 
+/// The words of the first line of a message, as ranges of its bytes.
+pub fn first_line_words(raw: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let end = raw.iter().position(|b| *b == b'\n').unwrap_or(raw.len());
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let start = at + raw[at..end].iter().position(|b| !b.is_ascii_whitespace())?;
+        at = raw[start..end]
+            .iter()
+            .position(|b| b.is_ascii_whitespace())
+            .map_or(end, |n| start + n);
+        Some(start..at)
+    })
+}
+
 /// Convert an absolute-form request URI (proxy form) to origin form before
-/// sending to an origin server (HTTP/1.1 spec §5.3.2).
+/// sending to an origin server (HTTP/1.1 spec §5.3.2). Only the scheme and
+/// the authority are taken out; every other byte stays.
 pub fn origin_form(raw: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    let line_end = match raw.iter().position(|&b| b == b'\n') {
-        Some(i) => i + 1,
-        None => return raw.into(),
-    };
-    let line = String::from_utf8_lossy(&raw[..line_end])
-        .trim_end()
-        .to_string();
-    let mut it = line.split_whitespace();
-    let method = it.next().unwrap_or("");
-    let uri = it.next().unwrap_or("");
-    let ver = it.next().unwrap_or("HTTP/1.1");
-    if method.is_empty() || uri.is_empty() || method.eq_ignore_ascii_case("CONNECT") {
+    const SCHEME: &[u8] = b"http://";
+    if !raw.contains(&b'\n') {
         return raw.into();
     }
-    let new_uri = if let Some(rest) = uri.strip_prefix("http://") {
-        match rest.find('/') {
-            Some(i) => rest[i..].to_string(),
-            None => "/".to_string(),
-        }
-    } else {
+    let mut words = first_line_words(raw);
+    let (Some(method), Some(uri)) = (words.next(), words.next()) else {
         return raw.into();
     };
+    if raw[method].eq_ignore_ascii_case(b"CONNECT") || !raw[uri.clone()].starts_with(SCHEME) {
+        return raw.into();
+    }
+    let authority = uri.start + SCHEME.len();
+    let path = raw[authority..uri.end]
+        .iter()
+        .position(|b| matches!(b, b'/' | b'?' | b'#'))
+        .map_or(uri.end, |i| authority + i);
     let mut out = Vec::with_capacity(raw.len());
-    out.extend_from_slice(format!("{method} {new_uri} {ver}\r\n").as_bytes());
-    out.extend_from_slice(&raw[line_end.min(raw.len())..]);
+    out.extend_from_slice(&raw[..uri.start]);
+    if path == uri.end || raw[path] != b'/' {
+        out.push(b'/');
+    }
+    out.extend_from_slice(&raw[path..uri.end]);
+    if words.next().is_none() {
+        out.extend_from_slice(b" HTTP/1.1");
+    }
+    out.extend_from_slice(&raw[uri.end..]);
     out.into()
 }
 
@@ -700,6 +775,36 @@ mod tests {
         // origin-form input passes through untouched
         let direct = b"POST /submit HTTP/1.1\r\nHost: x\r\n\r\nbody";
         assert_eq!(&*origin_form(direct), &direct[..]);
+        // No path, and a query with no path before it.
+        assert_eq!(
+            &*origin_form(b"GET http://h:81 HTTP/1.1\r\n\r\n"),
+            b"GET / HTTP/1.1\r\n\r\n"
+        );
+        assert_eq!(
+            &*origin_form(b"GET http://h?q=/1 HTTP/1.1\r\n\r\n"),
+            b"GET /?q=/1 HTTP/1.1\r\n\r\n"
+        );
+    }
+
+    /// What is not changed on purpose keeps its bytes (#1821).
+    #[test]
+    fn head_edits_keep_bytes_that_are_not_utf8_and_bare_line_feeds() {
+        assert_eq!(
+            &*origin_form(b"GET http://h/caf\xE9?x=\xFF HTTP/1.1\nX: Jos\xE9\n\n"),
+            b"GET /caf\xE9?x=\xFF HTTP/1.1\nX: Jos\xE9\n\n"
+        );
+        assert_eq!(
+            patch_header(
+                b"GET /\xE9 HTTP/1.1\nX: \xE9\nA: 1\n folded\nB: 2\n\nA: body\xE9",
+                "a",
+                "3"
+            ),
+            b"GET /\xE9 HTTP/1.1\nX: \xE9\nB: 2\na: 3\n\nA: body\xE9"
+        );
+        assert_eq!(
+            patch_header(b"GET / HTTP/1.1\r\nA: 1", "B", "2"),
+            b"GET / HTTP/1.1\r\nA: 1\r\nB: 2\r\n\r\n"
+        );
     }
 
     #[test]

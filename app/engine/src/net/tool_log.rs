@@ -91,7 +91,7 @@ pub struct ConnReuse {
     pub h2: Option<bool>,
     /// An HTTP/1 send keeps the `Connection` header the request carries
     /// instead of setting one from `h1` (the Proxy with
-    /// `set_connection_header_on_requests` off).
+    /// `set_connection_header_on_requests` off, and Repeater).
     pub client_header: bool,
 }
 

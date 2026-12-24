@@ -480,13 +480,10 @@ pub fn absolute_form_request(
     if config.kind != UpstreamKind::Http {
         return request.into_owned();
     }
-    let parts = util::parse_http(&request);
-    let raw_parts = util::parse_http(raw);
-    let path = if parts.path.is_empty() {
-        "/"
-    } else {
-        parts.path.as_str()
-    };
+    let mut words = util::first_line_words(&request);
+    let mut word = || words.next().map_or(&[][..], |at| &request[at]);
+    let (method, path) = (word(), word());
+    let path = if path.is_empty() { &b"/"[..] } else { path };
     // An IPv6 literal is bracketed in a URI (RFC 3986): "http://::1:80/"
     // is not one.
     let host = if host.contains(':') && !host.starts_with('[') {
@@ -494,19 +491,20 @@ pub fn absolute_form_request(
     } else {
         host.to_string()
     };
-    let first = format!("{} http://{}:{}{} HTTP/1.1", parts.method, host, port, path);
     // Reuse the original header/body bytes rather than reconstructing each field.
     let line_end = raw
         .iter()
         .position(|b| *b == b'\n')
         .map(|i| i + 1)
         .unwrap_or(raw.len());
-    let source_head = &raw[line_end..raw_parts.head_len.min(raw.len()).max(line_end)];
-    let body = &raw[raw_parts.head_len.min(raw.len())..];
-    let mut out = first.into_bytes();
-    out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(source_head);
-    out.extend_from_slice(body);
+    let mut out = [
+        method,
+        format!(" http://{host}:{port}").as_bytes(),
+        path,
+        b" HTTP/1.1\r\n",
+        &raw[line_end..],
+    ]
+    .concat();
     if let Some(auth) = proxy_authorization(config) {
         out = util::patch_header(&out, "Proxy-Authorization", &auth);
     }
@@ -974,5 +972,15 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("GET http://example.com:80/a?q=1 HTTP/1.1\r\n"));
         assert!(text.contains("Proxy-Authorization: Basic dTpw\r\n"));
+        // Bytes that are not UTF-8 stay as they are (#1821).
+        assert_eq!(
+            absolute_form_request(
+                &config,
+                b"GET /\xE9 HTTP/1.1\r\nX: \xFF\r\n\r\n\xE9",
+                "h",
+                81
+            ),
+            b"GET http://h:81/\xE9 HTTP/1.1\r\nX: \xFF\r\nProxy-Authorization: Basic dTpw\r\n\r\n\xE9"
+        );
     }
 }
