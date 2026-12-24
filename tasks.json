@@ -2456,8 +2456,18 @@
       "title": "Re-run the UI walk after the menu pull requests and triage by hand",
       "acceptance": "The 343 'in source, not reached' controls and the remaining 'not found' rows are each marked present, missing (with a task) or not planned.",
       "effort": "M",
+      "status": "done",
+      "notes": "qa/ui-gap-2026-12-22 (PR #1747). 2026-12-24: new walk of WebProbe with every tool seeded (webprobe-inventory.txt) and compared again: 1,427 Burp controls, 928 matched in the same place or elsewhere, 58 matched by a similar name (not looked at again), 286 only in the source and 155 not found. Each of those last 441 has a verdict in TRIAGE.md, made by triage.py from triage.rules: 309 present, 76 missing (UG-19), 41 not planned, 15 not a control. The verdicts were made from the source and the walk, not by using each control."
+    },
+    {
+      "id": "UG-19",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "The controls the triage marks missing",
+      "acceptance": "Each row marked missing in qa/ui-gap-2026-12-22/TRIAGE.md is built with a test, or marked not planned with a reason. Built first: a question before a project from someone else is opened; Query and Param count in the Logger; Include subdomains in the scope; Expand all and Collapse all in the trees; a switch for one extension's use of AI and one for all AI features.",
+      "effort": "L",
       "status": "todo",
-      "notes": "qa/ui-gap-2026-12-22 (PR #1747)."
+      "notes": "76 rows; many belong together (the display scale alone is 15). From UG-18."
     },
     {
       "id": "DL-1",
