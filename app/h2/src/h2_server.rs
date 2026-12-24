@@ -42,8 +42,13 @@ const MAX_HEADER_BLOCK: usize = 2 * MAX_HEADER_LIST;
 const MAX_CONTINUATIONS: usize = 64;
 /// Response bytes queued per stream before its handler is made to wait.
 const PENDING_LIMIT: usize = 256 * 1024;
+/// Response bytes queued on the connection before the streams wait for the
+/// client to read them: a large body goes out a piece at a time, and a
+/// stream that starts meanwhile gets its turn after at most this much.
+const OUTPUT_MARK: usize = 256 * 1024;
 /// Output bytes queued before the peer is judged to be flooding us
-/// (PING / SETTINGS replies it never reads).
+/// (PING / SETTINGS replies it never reads). Responses stop at
+/// [`OUTPUT_MARK`], so only such replies can fill the rest.
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 /// Largest request body accepted on one stream.
 const MAX_REQUEST_BODY: usize = webprobe_codec::codec::MAX_BODY;
@@ -122,12 +127,31 @@ struct Stream {
     closed: Arc<AtomicBool>,
     resp: Resp,
     pending: Vec<u8>,
+    /// How much of `pending` is already in frames. The rest is not moved up
+    /// for every frame: a body that arrives in one piece can be large.
+    sent: usize,
     /// The response ends once `pending` is sent.
     ending: bool,
     finished: bool,
     /// HPACK block of the chunked body's trailer section: sent as the
     /// HEADERS frame that ends the stream (F-27 slice 1b: gRPC status).
     trailers: Option<Vec<u8>>,
+}
+
+impl Stream {
+    /// The response body not yet in frames.
+    fn unsent(&self) -> &[u8] {
+        &self.pending[self.sent..]
+    }
+
+    /// Drop what is already in frames, once that is at least as much as
+    /// what is left to move.
+    fn compact(&mut self) {
+        if self.sent >= self.pending.len() - self.sent {
+            self.pending.drain(..self.sent);
+            self.sent = 0;
+        }
+    }
 }
 
 /// A connection error: GOAWAY with this code, then close.
@@ -139,6 +163,8 @@ struct Conn {
     dec: hpack::Decoder<'static>,
     streams: HashMap<u32, Stream>,
     last_stream: u32,
+    /// The stream whose response moved last: the next turn starts after it.
+    last_served: u32,
     opened: usize,
     resets: usize,
     settings_seen: bool,
@@ -161,6 +187,7 @@ pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
         dec: hpack::Decoder::new(),
         streams: HashMap::new(),
         last_stream: 0,
+        last_served: 0,
         opened: 0,
         resets: 0,
         settings_seen: false,
@@ -716,6 +743,7 @@ impl Conn {
                 closed,
                 resp: Resp::Head(Vec::new()),
                 pending: Vec::new(),
+                sent: 0,
                 ending: false,
                 finished: false,
                 trailers: None,
@@ -754,83 +782,117 @@ impl Conn {
     }
 
     /// Move handler output into frames: HEADERS as soon as the head is in,
-    /// DATA as flow control allows. True when anything moved.
+    /// DATA as flow control allows, up to [`OUTPUT_MARK`] and one frame a
+    /// stream in turn, so one large response does not hold up the others.
+    /// True when anything moved.
     fn pump_responses(&mut self) -> bool {
+        let mut ids: Vec<u32> = self.streams.keys().copied().collect();
+        ids.sort_unstable();
+        let next = ids.partition_point(|id| *id <= self.last_served);
+        ids.rotate_left(next);
         let mut moved = false;
-        let ids: Vec<u32> = self.streams.keys().copied().collect();
-        for id in ids {
-            let Some(s) = self.streams.get_mut(&id) else {
-                continue;
-            };
-            // Pull from the handler while there is room (bounded memory).
-            let mut gone = false;
-            while !s.finished && !s.ending && s.pending.len() < PENDING_LIMIT {
-                let Some(rx) = s.rx.as_ref() else { break };
-                match rx.try_recv() {
-                    Ok(bytes) => {
-                        moved = true;
-                        feed_response(s, &bytes, &mut self.out, self.peer_max_frame);
-                    }
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        gone = true;
-                        break;
-                    }
+        for id in &ids {
+            if self.out.len() >= OUTPUT_MARK {
+                return moved;
+            }
+            moved |= self.pull_response(*id);
+        }
+        loop {
+            let mut any = false;
+            for id in &ids {
+                if self.out.len() >= OUTPUT_MARK {
+                    return true;
+                }
+                if self.send_frame(*id) {
+                    self.last_served = *id;
+                    any = true;
                 }
             }
-            if gone {
-                s.rx = None;
-                moved = true;
-                if matches!(s.resp, Resp::Head(_)) {
-                    // No response at all (dropped by intercept or an extension).
-                    self.stream_reset(id, CANCEL);
-                    continue;
-                }
-                s.ending = true;
+            if !any {
+                return moved;
             }
-            // DATA within the windows.
-            while !s.pending.is_empty() && self.send_window > 0 && s.send_window > 0 {
-                let n = (s.pending.len() as i64)
-                    .min(self.send_window)
-                    .min(s.send_window)
-                    .min(self.peer_max_frame as i64) as usize;
-                let last = s.ending && n == s.pending.len() && s.trailers.is_none();
-                let _ = write_frame(
-                    &mut self.out,
-                    FRAME_DATA,
-                    if last { FLAG_END_STREAM } else { 0 },
-                    id,
-                    &s.pending[..n],
-                );
-                s.pending.drain(..n);
-                self.send_window -= n as i64;
-                s.send_window -= n as i64;
-                moved = true;
-                if last {
-                    s.finished = true;
+            moved = true;
+        }
+    }
+
+    /// Take what stream `id`'s handler has written while there is room
+    /// (bounded memory). True when anything came.
+    fn pull_response(&mut self, id: u32) -> bool {
+        let Some(s) = self.streams.get_mut(&id) else {
+            return false;
+        };
+        let mut moved = false;
+        while !s.finished && !s.ending && s.unsent().len() < PENDING_LIMIT {
+            let Some(rx) = s.rx.as_ref() else { break };
+            match rx.try_recv() {
+                Ok(bytes) => {
+                    moved = true;
+                    s.compact();
+                    feed_response(s, &bytes, &mut self.out, self.peer_max_frame);
                 }
-            }
-            if s.ending && s.pending.is_empty() && !s.finished {
-                match s.trailers.take() {
-                    Some(block) => {
-                        let _ = write_header_block(
-                            &mut self.out,
-                            id,
-                            &block,
-                            self.peer_max_frame,
-                            true,
-                        );
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    s.rx = None;
+                    moved = true;
+                    if matches!(s.resp, Resp::Head(_)) {
+                        // No response at all (dropped by intercept or an
+                        // extension).
+                        self.stream_reset(id, CANCEL);
+                        return true;
                     }
-                    None => {
-                        let _ = write_frame(&mut self.out, FRAME_DATA, FLAG_END_STREAM, id, &[]);
-                    }
+                    s.ending = true;
                 }
-                s.finished = true;
-                moved = true;
             }
-            if s.finished && s.req_done {
-                self.streams.remove(&id);
+        }
+        moved
+    }
+
+    /// The next frame of stream `id`'s body, or the one that ends it. False
+    /// when there is nothing to send or no window for it. DATA frames stay
+    /// at the default size even when the peer takes larger ones, so that a
+    /// turn stays short.
+    fn send_frame(&mut self, id: u32) -> bool {
+        let Some(s) = self.streams.get_mut(&id) else {
+            return false;
+        };
+        let mut moved = false;
+        let left = s.pending.len() - s.sent;
+        if left > 0 {
+            let n = (left as i64)
+                .min(self.send_window)
+                .min(s.send_window)
+                .min(self.peer_max_frame.min(DEFAULT_MAX_FRAME) as i64);
+            if n <= 0 {
+                return false;
             }
+            let last = s.ending && n as usize == left && s.trailers.is_none();
+            let _ = write_frame(
+                &mut self.out,
+                FRAME_DATA,
+                if last { FLAG_END_STREAM } else { 0 },
+                id,
+                &s.unsent()[..n as usize],
+            );
+            s.sent += n as usize;
+            self.send_window -= n;
+            s.send_window -= n;
+            s.finished |= last;
+            moved = true;
+        } else if s.ending && !s.finished {
+            match s.trailers.take() {
+                Some(block) => {
+                    let _ =
+                        write_header_block(&mut self.out, id, &block, self.peer_max_frame, true);
+                }
+                None => {
+                    let _ = write_frame(&mut self.out, FRAME_DATA, FLAG_END_STREAM, id, &[]);
+                }
+            }
+            s.finished = true;
+            moved = true;
+        }
+        if s.finished && s.req_done {
+            self.streams.remove(&id);
         }
         moved
     }
@@ -1066,6 +1128,9 @@ impl webprobe_support::io_traits::ProxyIo for ResponseWriter {
 }
 
 #[cfg(test)]
+mod flow_tests;
+
+#[cfg(test)]
 mod trailer_frame_tests {
     use super::*;
 
@@ -1127,6 +1192,7 @@ mod trailer_frame_tests {
             closed: Arc::new(AtomicBool::new(false)),
             resp: Resp::Head(Vec::new()),
             pending: Vec::new(),
+            sent: 0,
             ending: false,
             finished: false,
             trailers: None,
