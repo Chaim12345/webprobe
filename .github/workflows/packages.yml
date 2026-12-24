@@ -48,7 +48,8 @@ jobs:
           # The oldest one there is: the programs run on its glibc and newer.
           - { name: linux, os: ubuntu-22.04 }
           - { name: windows, os: windows-latest }
-          - { name: macos, os: macos-15 }
+          # Builds for both kinds of Mac. GitHub often has no free Arm machine.
+          - { name: macos, os: macos-15-intel }
     steps:
       - uses: actions/checkout@v4
       - name: Install desktop build dependencies
@@ -67,7 +68,19 @@ jobs:
         run: echo 'OPENSSL_SRC_PERL=C:\Strawberry\perl\bin\perl.exe' >> "$GITHUB_ENV"
       - name: Build
         working-directory: app
-        run: cargo build --locked --profile dist --features "$FEATURES" --bin webprobe --bin webprobe-headless --bin webprobe-mcp
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          build() {
+            cargo build --locked --profile dist --features "$FEATURES" --bin webprobe --bin webprobe-headless --bin webprobe-mcp "$@"
+          }
+          if [ "$RUNNER_OS" != macOS ]; then build; exit; fi
+          rustup target add aarch64-apple-darwin
+          build --target x86_64-apple-darwin --target aarch64-apple-darwin
+          mkdir -p target/dist
+          for program in webprobe webprobe-headless webprobe-mcp; do
+            lipo -create -output "target/dist/$program" target/{x86_64,aarch64}-apple-darwin/dist/"$program"
+          done
       - name: Pack
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
@@ -133,7 +146,7 @@ jobs:
         include:
           # The hosted Windows machine has no OpenGL for the window.
           - { name: windows, os: windows-latest, window: --no-window }
-          - { name: macos, os: macos-15, window: "" }
+          - { name: macos, os: macos-15-intel, window: "" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -151,6 +164,7 @@ jobs:
               (cd dist && shasum -a 256 -c ./*.sha256)
               ditto -x -k dist/*.zip unpacked
               codesign --verify --deep --strict unpacked/*/WebProbe.app
+              lipo unpacked/*/WebProbe.app/Contents/MacOS/webprobe -verify_arch x86_64 arm64
               echo "PROGRAMS=$(echo unpacked/webprobe-*/WebProbe.app/Contents/MacOS)" >> "$GITHUB_ENV" ;;
           esac
       - name: Use it

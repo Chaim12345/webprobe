@@ -30,7 +30,7 @@ Unpack the `.zip` and start `webprobe.exe`. The programs are not signed with a c
 The window needs OpenGL 2.1 or newer. A remote desktop or a virtual machine without a graphics driver may not have it;
 `webprobe-headless.exe` works there.
 
-## macOS, Apple silicon
+## macOS 11 and newer, Apple silicon and Intel
 
 Unpack the `.zip` and move `WebProbe.app` to Applications. It is not signed by a registered developer, so macOS
 refuses the first start. Check the SHA-256 first, then try to open the app once and choose System Settings > Privacy &

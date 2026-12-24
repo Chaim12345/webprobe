@@ -180,7 +180,7 @@ def windows(files, bins, version, out):
 
 
 def macos(files, bins, version, out):
-    name = f"webprobe-{version}-macos-{os.uname().machine}"
+    name = f"webprobe-{version}-macos"
     with tempfile.TemporaryDirectory() as work:
         top = Path(work, name)
         app = top / "WebProbe.app"
@@ -195,6 +195,7 @@ def macos(files, bins, version, out):
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": version,
             "CFBundleVersion": version,
+            "LSMinimumSystemVersion": "11.0",
             "NSHighResolutionCapable": True,
         }))
         # Apple silicon runs signed code only; this signature names nobody.
