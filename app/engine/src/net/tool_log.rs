@@ -145,7 +145,10 @@ pub fn jar_request<'a>(
     if !jar.applies_to(tool) || jar.cookies.is_empty() {
         return request.into();
     }
-    jar.apply(request, host, https, util::now_secs()).into()
+    jar.apply_some(request, host, https, util::now_secs(), |name| {
+        ctx.sets_cookie(request, name)
+    })
+    .into()
 }
 
 /// The session rules scoped to the tool working on this thread, applied to
@@ -243,6 +246,9 @@ pub struct SendContext {
     /// added to it. The authorization matrix compares who is let in, so
     /// what goes out must be exactly who it says.
     pub(crate) as_written: bool,
+    /// The request the Scanner audits with these sends (see
+    /// [`super::audit_of`]).
+    pub(crate) audited: Option<super::Audited>,
 }
 
 impl SendContext {
@@ -262,7 +268,19 @@ impl SendContext {
             read_streams: false,
             history_source: None,
             as_written: false,
+            audited: super::AUDITED.with(|a| a.borrow().clone()),
         }
+    }
+
+    /// Whether session handling may set cookie `name` of `request`: not
+    /// where an audit's payload is.
+    pub(crate) fn sets_cookie(&self, request: &[u8], name: &str) -> bool {
+        (self.audited.as_ref()).is_none_or(|a| a.left_cookie(request, name))
+    }
+
+    /// [`sets_cookie`](Self::sets_cookie) for a parameter.
+    pub(crate) fn sets_param(&self, request: &[u8], name: &str) -> bool {
+        (self.audited.as_ref()).is_none_or(|a| a.left_param(request, name))
     }
 
     /// This context sending each request as written: under no tool, so that
@@ -309,6 +327,7 @@ impl SendContext {
     /// HTTP/2 choice does not apply to it.
     pub fn for_session(mut self) -> Self {
         self.in_session = true;
+        self.audited = None;
         self
     }
 
@@ -327,6 +346,7 @@ impl SendContext {
                 super::TASK_RUN.with(|r| r.replace(self.task_run.clone())),
             ),
             _timeouts: super::TaskTimeouts::enter(self.task_timeouts.0, self.task_timeouts.1),
+            _audited: super::enter_audit(self.audited.clone()),
         }
     }
 }
@@ -336,6 +356,7 @@ pub struct SendContextGuard {
     _tool: ToolScope,
     _task_run: super::TaskRunScope,
     _timeouts: super::TaskTimeouts,
+    _audited: super::AuditScope,
 }
 
 pub fn log_tool_exchange(

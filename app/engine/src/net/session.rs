@@ -371,7 +371,7 @@ pub fn apply_session_rules_for(
     let from_jar = |rule: &SessionRule, out: &[u8]| {
         let jar = shared.session.cookie_jar.lock();
         jar.apply_some(out, &host, https, util::now_secs(), |name| {
-            rule.cookies.admits(name)
+            rule.cookies.admits(name) && ctx.sets_cookie(out, name)
         })
     };
     // Run the rule's macro and update the request from what it left.
@@ -383,7 +383,7 @@ pub fn apply_session_rules_for(
         if let Some(last) = &last {
             let mut unfilled = Vec::new();
             for name in crate::macros::param_names(&out) {
-                if !rule.params.admits(&name) {
+                if !rule.params.admits(&name) || !ctx.sets_param(&out, &name) {
                     continue;
                 }
                 match last.value(&name) {
@@ -423,7 +423,9 @@ pub fn apply_session_rules_for(
             }
             "set cookie" => {
                 let filled = expand_placeholders(shared, &rule.value);
-                if let Some((name, value)) = filled.split_once('=') {
+                if let Some((name, value)) = filled.split_once('=')
+                    && ctx.sets_cookie(&out, name.trim())
+                {
                     out = set_request_cookie(&out, name.trim(), value.trim());
                     shared.log(&format!(
                         "Session rule '{}' set cookie {}",
@@ -434,7 +436,9 @@ pub fn apply_session_rules_for(
             }
             "set parameter" => {
                 let filled = expand_placeholders(shared, &rule.value);
-                if let Some((name, value)) = filled.split_once('=') {
+                if let Some((name, value)) = filled.split_once('=')
+                    && ctx.sets_param(&out, name.trim())
+                {
                     out = crate::macros::substitute_param(&out, name.trim(), value.trim());
                     shared.log(&format!(
                         "Session rule '{}' set parameter {}",
@@ -444,7 +448,9 @@ pub fn apply_session_rules_for(
                 }
             }
             "use cookie" => {
-                if let Some(value) = latest_cookie(shared, rule.value.trim()) {
+                if ctx.sets_cookie(&out, rule.value.trim())
+                    && let Some(value) = latest_cookie(shared, rule.value.trim())
+                {
                     out = append_cookie(&out, rule.value.trim(), &value);
                     shared.log(&format!(
                         "Session rule '{}' reused cookie {}",

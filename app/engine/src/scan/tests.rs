@@ -622,6 +622,66 @@ fn active_scan_reports_traversal_against_a_vulnerable_server() {
     assert!(trav[0].detail.contains("/etc/passwd"), "{}", trav[0].detail);
 }
 
+/// #1806: the cookie jar keeps the session of an audit fresh and leaves the
+/// cookie alone that a check has its payload in.
+#[test]
+fn a_payload_in_a_cookie_of_the_jar_is_sent() {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let got = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
+    let log = got.clone();
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let mut buf = [0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let cookies = util::get_header(&util::parse_http(&buf[..n]).headers, "Cookie");
+            let cookies = cookies.unwrap_or_default();
+            let track = cookies.split("track=").nth(1).unwrap_or("").to_string();
+            log.lock().push(cookies);
+            let page = format!("<html><body><p>{track}</p></body></html>");
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                page.len()
+            );
+        }
+    });
+    let shared = net::Shared::in_memory();
+    for cookie in ["sid=fresh", "track=jar"] {
+        let mut jar = shared.session.cookie_jar.lock();
+        jar.set_cookie("127.0.0.1", "/", cookie, 0);
+    }
+    let mut e = entry("/page", false, "");
+    e.method = "GET".into();
+    e.host = "127.0.0.1".into();
+    e.port = port;
+    e.req_raw = format!(
+        "GET /page HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: sid=stale; track=seen\r\n\r\n"
+    )
+    .into_bytes()
+    .into();
+    start_active_scan(shared.clone(), e, &[], &[]);
+    let run = shared.scan.run();
+    assert!(run.wait_idle(Some(std::time::Duration::from_secs(120))));
+    let sent = got.lock().clone();
+    let tracks: std::collections::BTreeSet<&str> = (sent.iter())
+        .filter_map(|c| c.split("track=").nth(1))
+        .collect();
+    assert!(tracks.len() > 10 && tracks.contains("jar"), "{tracks:?}");
+    assert!(
+        !sent.iter().any(|c| c.contains("sid=stale;")),
+        "the session is the jar's"
+    );
+    let names: Vec<String> = (shared.issues.lock().iter())
+        .map(|i| i.name.clone())
+        .collect();
+    assert!(
+        (names.iter()).any(|n| n.starts_with("Cross-site scripting (reflected)")),
+        "{names:?}"
+    );
+}
+
 #[test]
 fn traversal_tables_match_burp_zscp() {
     // burp.Zscp.ZL has 27 rows; Zco6 has three filenames.
