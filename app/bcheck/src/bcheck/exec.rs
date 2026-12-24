@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use base64::Engine;
 use rand::Rng;
 use sha2::Digest;
+use webprobe_support::issues::ScanEvidence;
 
 use super::pattern::compile;
 use super::{
@@ -263,6 +264,8 @@ pub struct Context {
     /// Requests sent so far in this definition run; a runaway definition
     /// is cut off at [`MAX_REQUESTS_PER_RUN`] rather than scanning forever.
     pub requests_sent: usize,
+    /// The run's exchanges as they were on the wire, the latest first.
+    pub evidence: Vec<ScanEvidence>,
 }
 
 /// Defensive ceiling on requests one definition run may send (Burp's own
@@ -281,6 +284,7 @@ impl Context {
             insertion_point_base_value: None,
             user_agent: "Mozilla/5.0 (compatible; WebProbe)".to_string(),
             requests_sent: 0,
+            evidence: Vec::new(),
         }
     }
 
@@ -293,18 +297,31 @@ impl Context {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ExecError(pub String);
+/// Why a run of a check, or one `run for each` value of it, ended early.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ExecError {
+    /// The check itself: an undefined variable, a bad argument, too many
+    /// requests.
+    #[error("{0}")]
+    Check(String),
+    #[error(transparent)]
+    Io(#[from] IoError),
+}
 
-impl std::fmt::Display for ExecError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
+impl ExecError {
+    /// Whether the same check may succeed later: nothing came back, or no
+    /// Collaborator address was at hand. An out-of-scope request or a fault
+    /// in the check stays what it is.
+    pub fn can_pass(&self) -> bool {
+        matches!(
+            self,
+            ExecError::Io(IoError::NoResponse(_) | IoError::NoCollaborator(_) | IoError::Stopped)
+        )
     }
 }
-impl std::error::Error for ExecError {}
 
 fn err<T>(msg: impl Into<String>) -> Result<T, ExecError> {
-    Err(ExecError(msg.into()))
+    Err(ExecError::Check(msg.into()))
 }
 
 /// Resolve a parsed value to a string.
@@ -340,7 +357,9 @@ pub fn eval_expr(cx: &mut Context, e: &Expr) -> Result<String, ExecError> {
             "user_agent" => Ok(cx.user_agent.clone()),
             "insertion_point_base_value" => {
                 cx.insertion_point_base_value.clone().ok_or_else(|| {
-                    ExecError("insertion_point_base_value outside an insertion-point check".into())
+                    ExecError::Check(
+                        "insertion_point_base_value outside an insertion-point check".into(),
+                    )
                 })
             }
             other => {
@@ -369,7 +388,9 @@ fn eval_path(cx: &mut Context, segs: &[String]) -> Result<String, ExecError> {
             "user_agent" => Ok(cx.user_agent.clone()),
             "insertion_point_base_value" => {
                 cx.insertion_point_base_value.clone().ok_or_else(|| {
-                    ExecError("insertion_point_base_value outside an insertion-point check".into())
+                    ExecError::Check(
+                        "insertion_point_base_value outside an insertion-point check".into(),
+                    )
                 })
             }
             name => {
@@ -388,7 +409,7 @@ fn eval_path(cx: &mut Context, segs: &[String]) -> Result<String, ExecError> {
     let ex = cx
         .exchanges
         .get(name)
-        .ok_or_else(|| ExecError(format!("unknown request `{name}`")))?;
+        .ok_or_else(|| ExecError::Check(format!("unknown request `{name}`")))?;
     match segs[1].as_str() {
         "response" => response_property(ex, &segs[2..]),
         "request" => request_property(ex, &segs[2..]),
@@ -408,7 +429,7 @@ fn eval_diff_operand(cx: &mut Context, e: &Expr) -> Result<String, ExecError> {
         let ex = cx
             .exchanges
             .get(&segs[0])
-            .ok_or_else(|| ExecError(format!("unknown request `{}`", segs[0])))?;
+            .ok_or_else(|| ExecError::Check(format!("unknown request `{}`", segs[0])))?;
         return Ok(ex.response.comparable());
     }
     eval_expr(cx, e)
@@ -482,7 +503,7 @@ fn regex_of<'a>(cx: &mut Context, p: &'a Pattern) -> Result<Cow<'a, regex::Regex
         Some(re) => Ok(Cow::Borrowed(re)),
         None => compile(&resolve_interpol(cx, &p.text)?)
             .map(Cow::Owned)
-            .map_err(|e| ExecError(e.to_string())),
+            .map_err(|e| ExecError::Check(e.to_string())),
     }
 }
 
@@ -516,7 +537,7 @@ fn eval_call(cx: &mut Context, name: &str, args: &[Expr]) -> Result<String, Exec
             let re = match &args[1] {
                 Expr::Regex(p) => regex_of(cx, p)?,
                 other => Cow::Owned(
-                    compile(&eval_expr(cx, other)?).map_err(|e| ExecError(e.to_string()))?,
+                    compile(&eval_expr(cx, other)?).map_err(|e| ExecError::Check(e.to_string()))?,
                 ),
             };
             let replacement = webprobe_support::util::java_replacement(
@@ -541,13 +562,13 @@ fn eval_call(cx: &mut Context, name: &str, args: &[Expr]) -> Result<String, Exec
             argc(1)?;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(eval_expr(cx, &args[0])?)
-                .map_err(|e| ExecError(format!("bad base64 in base64_decode: {e}")))?;
+                .map_err(|e| ExecError::Check(format!("bad base64 in base64_decode: {e}")))?;
             Ok(String::from_utf8_lossy(&bytes).into_owned())
         }
         "generate_collaborator_address" => {
             argc(0)?;
             match cx.collaborator.as_deref_mut() {
-                Some(c) => c.generate_address().map_err(|e| ExecError(e.to_string())),
+                Some(c) => Ok(c.generate_address()?),
                 None => err("generate_collaborator_address needs a Collaborator"),
             }
         }
@@ -557,7 +578,7 @@ fn eval_call(cx: &mut Context, name: &str, args: &[Expr]) -> Result<String, Exec
                 webprobe_codec::decoder_ops::Op::Sha1,
                 &eval_expr(cx, &args[0])?,
             )
-            .map_err(|e| ExecError(e.to_string()))
+            .map_err(|e| ExecError::Check(e.to_string()))
         }
         "sha256" => {
             argc(1)?;
@@ -571,7 +592,7 @@ fn eval_call(cx: &mut Context, name: &str, args: &[Expr]) -> Result<String, Exec
                 webprobe_codec::decoder_ops::Op::Md5,
                 &eval_expr(cx, &args[0])?,
             )
-            .map_err(|e| ExecError(e.to_string()))
+            .map_err(|e| ExecError::Check(e.to_string()))
         }
         other => err(format!("unknown function `{other}`")),
     }

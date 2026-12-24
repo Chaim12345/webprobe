@@ -11,7 +11,9 @@ use crate::scan::insertion::{InsertionPoint, IpKind};
 use crate::scan::{ScanEvidence, ScanIssue};
 use std::sync::Arc;
 use webprobe_bcheck::bcheck::exec::{Collaborator, Exchange, IoError, RequestData, ResponseData};
-use webprobe_bcheck::bcheck::runner::{InsertionPoint as BcheckIp, Transport, run_definition};
+use webprobe_bcheck::bcheck::runner::{
+    InsertionPoint as BcheckIp, Issue as BcheckIssue, Reply, RunError, Transport, run_definition,
+};
 use webprobe_bcheck::bcheck::{Definition, GivenMode, InsertionPointKind, parse};
 use webprobe_support::util;
 
@@ -224,7 +226,7 @@ fn in_scope_destination(
 }
 
 impl Transport for CxTransport<'_> {
-    fn send(&self, req: &RequestData) -> Result<ResponseData, IoError> {
+    fn send(&self, req: &RequestData) -> Result<Reply, IoError> {
         if self.cx.stopped() {
             return Err(IoError::Stopped);
         }
@@ -245,7 +247,11 @@ impl Transport for CxTransport<'_> {
             .cx
             .send(raw.as_bytes())
             .ok_or_else(|| IoError::NoResponse("no response".into()))?;
-        parse_response(&resp).ok_or_else(|| IoError::NoResponse("unparseable response".into()))
+        Ok(Reply {
+            response: parse_response(&resp)
+                .ok_or_else(|| IoError::NoResponse("unparseable response".into()))?,
+            evidence: Some(ScanEvidence::new(raw.as_bytes(), Some(&resp))),
+        })
     }
 }
 
@@ -328,12 +334,10 @@ impl Collaborator for ScanCollab {
     }
 }
 
-/// Convert a runner issue to a scan issue on the audited entry.
-fn to_scan_issue(
-    i: webprobe_bcheck::bcheck::runner::Issue,
-    e: &HistEntry,
-    evidence: Vec<ScanEvidence>,
-) -> ScanIssue {
+/// Convert a runner issue to a scan issue on the audited entry. Its evidence
+/// is what the check sent and got back; a check that reports without having
+/// sent anything judged the audited exchange, `audited`.
+fn to_scan_issue(i: BcheckIssue, e: &HistEntry, audited: &ScanEvidence) -> ScanIssue {
     let confidence = match i.confidence.to_ascii_lowercase().as_str() {
         "certain" => "Certain",
         "firm" => "Firm",
@@ -372,7 +376,11 @@ fn to_scan_issue(
         // Burp reports every BCheck issue under its generated type
         // (burp.Zcot.BCHECK_GENERATED), whatever the BCheck calls it.
         type_id: webprobe_support::issues::issue_type_id("BCheck generated issue"),
-        evidence,
+        evidence: if i.evidence.is_empty() {
+            vec![audited.clone()]
+        } else {
+            i.evidence
+        },
         ident: format!("bcheck-{h:016x}"),
     }
 }
@@ -380,7 +388,7 @@ fn to_scan_issue(
 /// What a finding's merge identity is computed from: the name, detail and
 /// remediation exactly as the BCheck wrote them, in the layout the issue
 /// detail had before extension text was sanitized.
-fn finding_identity_text(i: &webprobe_bcheck::bcheck::runner::Issue) -> String {
+fn finding_identity_text(i: &BcheckIssue) -> String {
     format!(
         "<b>{}</b> (BCheck)<br><br>{}{}",
         i.name,
@@ -450,18 +458,11 @@ pub fn run_bcheck_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
         match &def.given {
             GivenMode::Response => {}
             GivenMode::Request => {
-                run_active_def(cx, def, &base, None, &transport);
+                run_active_def(cx, def, &base, None, &transport, |_| true);
             }
             GivenMode::Host => {
                 let key = format!("H|{}|{}", cx.host, cx.port);
-                if claim_once(&cx.shared, &def.metadata.name, &key)
-                    && !run_active_def(cx, def, &base, None, &transport)
-                {
-                    // A transient failure (no Collaborator payload, send
-                    // error) must not consume the one attempt: a later
-                    // audited request retries the check for this host.
-                    unclaim(&cx.shared, &def.metadata.name, &key);
-                }
+                run_claimed(cx, def, &base, &transport, &key);
             }
             GivenMode::Path => {
                 let key = format!(
@@ -470,11 +471,7 @@ pub fn run_bcheck_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
                     cx.port,
                     cx.parts.path.split('?').next().unwrap_or("")
                 );
-                if claim_once(&cx.shared, &def.metadata.name, &key)
-                    && !run_active_def(cx, def, &base, None, &transport)
-                {
-                    unclaim(&cx.shared, &def.metadata.name, &key);
-                }
+                run_claimed(cx, def, &base, &transport, &key);
             }
             GivenMode::InsertionPoints(want) => {
                 for ip in points {
@@ -487,63 +484,147 @@ pub fn run_bcheck_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
                     let Some(bip) = to_bcheck_ip(ip) else {
                         continue;
                     };
-                    run_active_def(cx, def, &base, Some(&bip), &transport);
+                    run_active_def(cx, def, &base, Some(&bip), &transport, |_| true);
                 }
             }
         }
     }
 }
 
-/// Returns false when the definition failed to run (a completed run
-/// with no findings is a success and keeps its claim).
+/// A host or path check: once per `key` in a scan. A failure that can pass
+/// (no answer, no Collaborator payload) must not consume the one attempt, so
+/// a later audited request runs the check again, [`MAX_TRIES`] times at most.
+fn run_claimed(
+    cx: &ScanCtx,
+    def: &Definition,
+    base: &Exchange,
+    transport: &dyn Transport,
+    key: &str,
+) {
+    let check = &def.metadata.name;
+    if !claim_once(&cx.shared, check, key) {
+        return;
+    }
+    // A check that runs again starts from its first value.
+    let known = reported(&cx.shared, check, key);
+    if run_active_def(cx, def, base, None, transport, |issue| {
+        let finding = finding_of(issue);
+        let new = !known.contains(&finding);
+        note_reported(&cx.shared, check, key, finding);
+        new
+    }) {
+        unclaim(&cx.shared, check, key);
+    }
+}
+
+/// Run a definition and report what it found that `new` lets through, also
+/// when it failed on the way. Returns whether it failed in a way that can
+/// pass, so that running it again may find more.
 fn run_active_def(
     cx: &ScanCtx,
     def: &Definition,
     base: &Exchange,
     ip: Option<&BcheckIp>,
     transport: &dyn Transport,
+    new: impl Fn(&ScanIssue) -> bool,
 ) -> bool {
     let collab = ScanCollab {
         shared: Arc::clone(&cx.shared),
         tokens: Vec::new(),
         counted: std::collections::HashSet::new(),
     };
-    match run_definition(def, base, ip, transport, Some(Box::new(collab))) {
-        Ok(issues) => {
-            let evidence = vec![ScanEvidence::new(
-                cx.req.as_bytes(),
-                cx.baseline.resp.as_deref(),
-            )];
-            let converted: Vec<ScanIssue> = issues
-                .into_iter()
-                .map(|i| to_scan_issue(i, &cx.entry, evidence.clone()))
-                .collect();
-            if !converted.is_empty() {
-                // BCheck issue names are the check's own (not KB names), so
-                // they bypass the built-in name gate the way extensions do.
-                crate::scan::add_issues(&cx.shared, converted);
-            }
-            true
-        }
+    let result = run_definition(def, base, ip, transport, Some(Box::new(collab)));
+    let (issues, can_pass) = split_run(&cx.shared, def, result);
+    if !issues.is_empty() {
+        let audited = ScanEvidence::new(cx.req.as_bytes(), cx.baseline.resp.as_deref());
+        let converted: Vec<ScanIssue> = issues
+            .into_iter()
+            .map(|i| to_scan_issue(i, &cx.entry, &audited))
+            .filter(new)
+            .collect();
+        // BCheck issue names are the check's own (not KB names), so
+        // they bypass the built-in name gate the way extensions do.
+        crate::scan::add_issues(&cx.shared, converted);
+    }
+    can_pass
+}
+
+/// A run's issues, and whether it failed in a way that can pass. A failure
+/// is logged.
+fn split_run(
+    shared: &Shared,
+    def: &Definition,
+    result: Result<Vec<BcheckIssue>, RunError>,
+) -> (Vec<BcheckIssue>, bool) {
+    match result {
+        Ok(issues) => (issues, false),
         Err(e) => {
-            cx.shared.log(&format!(
+            shared.log(&format!(
                 "Scanner: BCheck `{}` failed: {e}",
                 def.metadata.name
             ));
-            false
+            let can_pass = e.can_pass();
+            (e.issues, can_pass)
         }
     }
 }
 
-/// Host and path checks run once per scan, not once per audited request
-/// (Burp's per-host / per-path semantics); the scan claim resets the set.
+/// How often a host or path check runs for one host or path in a scan.
+const MAX_TRIES: u32 = 3;
+
+/// A host or path check's runs for one host or path (Burp's per-host /
+/// per-path semantics); the scan claim resets them all.
+#[derive(Default)]
+struct Claim {
+    tries: u32,
+    /// The last run failed in a way that can pass: the next request may try.
+    open: bool,
+    reported: std::collections::HashSet<Finding>,
+}
+
+/// An issue's ident and the first line of the request that found it: one
+/// check may report the same words for several paths.
+type Finding = (String, Vec<u8>);
+
+fn finding_of(issue: &ScanIssue) -> Finding {
+    let request = issue.evidence.first().map_or(&[][..], |e| &e.request);
+    let line = request.split(|b| *b == b'\r').next().unwrap_or_default();
+    (issue.ident.clone(), line.to_vec())
+}
+
+/// What the earlier runs under a claim reported.
+fn reported(shared: &Shared, check: &str, key: &str) -> std::collections::HashSet<Finding> {
+    let claims = bcheck_ran(shared);
+    let claims = claims.lock();
+    claims
+        .get(&format!("{check}|{key}"))
+        .map(|c| c.reported.clone())
+        .unwrap_or_default()
+}
+
+fn note_reported(shared: &Shared, check: &str, key: &str, finding: Finding) {
+    if let Some(claim) = bcheck_ran(shared).lock().get_mut(&format!("{check}|{key}")) {
+        claim.reported.insert(finding);
+    }
+}
+
 /// Retract a claim after a failed run so a later request retries.
 fn unclaim(shared: &Shared, check: &str, key: &str) {
-    bcheck_ran(shared).lock().remove(&format!("{check}|{key}"));
+    if let Some(claim) = bcheck_ran(shared).lock().get_mut(&format!("{check}|{key}")) {
+        claim.open = true;
+    }
 }
 
 fn claim_once(shared: &Shared, check: &str, key: &str) -> bool {
-    bcheck_ran(shared).lock().insert(format!("{check}|{key}"))
+    let claims = bcheck_ran(shared);
+    let mut claims = claims.lock();
+    let claim = claims.entry(format!("{check}|{key}")).or_default();
+    if claim.tries > 0 && !(claim.open && claim.tries < MAX_TRIES) {
+        return false;
+    }
+    claim.tries += 1;
+    claim.open = false;
+    true
 }
 
 /// Passive pass: `given response` definitions over the audited exchange.
@@ -563,26 +644,16 @@ pub fn bcheck_passive_issues(shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
         }
         // Passive checks never send; a transport that always fails keeps a
         // stray (invalid) definition from doing anything.
-        let transport = |_: &RequestData| -> Result<ResponseData, IoError> {
+        let transport = |_: &RequestData| -> Result<Reply, IoError> {
             Err(IoError::Refused(
                 "passive checks cannot send requests".into(),
             ))
         };
-        match run_definition(def, &exchange, None, &transport, None) {
-            Ok(issues) => {
-                let evidence = vec![ScanEvidence::new(&e.req_raw, e.resp_raw.as_deref())];
-                out.extend(
-                    issues
-                        .into_iter()
-                        .map(|i| to_scan_issue(i, e, evidence.clone())),
-                );
-            }
-            Err(err) => {
-                shared.log(&format!(
-                    "Scanner: BCheck `{}` failed: {err}",
-                    def.metadata.name
-                ));
-            }
+        let result = run_definition(def, &exchange, None, &transport, None);
+        let (issues, _) = split_run(shared, def, result);
+        if !issues.is_empty() {
+            let audited = ScanEvidence::new(&e.req_raw, e.resp_raw.as_deref());
+            out.extend(issues.into_iter().map(|i| to_scan_issue(i, e, &audited)));
         }
     }
     out
@@ -629,7 +700,7 @@ impl TestTransport<'_> {
 }
 
 impl Transport for TestTransport<'_> {
-    fn send(&self, req: &RequestData) -> Result<ResponseData, IoError> {
+    fn send(&self, req: &RequestData) -> Result<Reply, IoError> {
         if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(IoError::Stopped);
         }
@@ -642,7 +713,11 @@ impl Transport for TestTransport<'_> {
         let resp = self
             .exchange(req.raw().as_bytes())
             .ok_or_else(|| IoError::NoResponse("no response".into()))?;
-        parse_response(&resp).ok_or_else(|| IoError::NoResponse("unparseable response".into()))
+        Ok(Reply {
+            response: parse_response(&resp)
+                .ok_or_else(|| IoError::NoResponse("unparseable response".into()))?,
+            evidence: None,
+        })
     }
 }
 
@@ -739,7 +814,7 @@ pub fn test_bcheck(
         };
         let collab: Option<Box<dyn Collaborator>> = Some(Box::new(collab));
         let result = if matches!(def.given, GivenMode::Response) {
-            let passive = |_: &RequestData| -> Result<ResponseData, IoError> {
+            let passive = |_: &RequestData| -> Result<Reply, IoError> {
                 Err(IoError::Refused(
                     "passive checks cannot send requests".into(),
                 ))
@@ -748,19 +823,18 @@ pub fn test_bcheck(
         } else {
             run_definition(&def, &base, ip, &transport, collab)
         };
-        match result {
-            Ok(issues) => {
-                report
-                    .log
-                    .push(format!("{label}: {} issue(s)", issues.len()));
-                report.issues.extend(
-                    issues
-                        .into_iter()
-                        .map(|i| (i.name, i.severity, i.confidence)),
-                );
-            }
-            Err(e) => report.log.push(format!("{label}: failed: {e}")),
-        }
+        let issues = result.unwrap_or_else(|e| {
+            report.log.push(format!("{label}: failed: {e}"));
+            e.issues
+        });
+        report
+            .log
+            .push(format!("{label}: {} issue(s)", issues.len()));
+        report.issues.extend(
+            issues
+                .into_iter()
+                .map(|i| (i.name, i.severity, i.confidence)),
+        );
     };
     match &def.given {
         GivenMode::Response => run(None, "Response"),
@@ -798,7 +872,7 @@ pub fn test_bcheck(
 
 crate::net::tool_slot!(
     /// BCheck host/path checks already run this scan (check|key), reset per scan claim.
-    BcheckRan(webprobe_support::sync::Mutex<std::collections::HashSet<String>>)
+    BcheckRan(webprobe_support::sync::Mutex<std::collections::HashMap<String, Claim>>)
 );
 
 fn bcheck_ran(shared: &Shared) -> BcheckRan {
@@ -1522,19 +1596,20 @@ mod tests {
 
     #[test]
     fn bcheck_issue_text_is_encoded_not_markup() {
-        let i = webprobe_bcheck::bcheck::runner::Issue {
+        let i = BcheckIssue {
             name: "<script>n()</script>".into(),
             severity: "high".into(),
             confidence: "firm".into(),
             detail: "see <img src=x onerror=d()> <b>bold</b>".into(),
             remediation: "use <iframe src=r></iframe>".into(),
+            evidence: Vec::new(),
         };
         let e = crate::net::HistEntry {
             host: "h".into(),
             path: "/p".into(),
             ..Default::default()
         };
-        let out = to_scan_issue(i, &e, Vec::new());
+        let out = to_scan_issue(i, &e, &ScanEvidence::new(b"", None));
         assert!(!out.detail.contains("<script"), "{}", out.detail);
         assert!(!out.detail.contains("<img"), "{}", out.detail);
         assert!(!out.detail.contains("<iframe"), "{}", out.detail);
@@ -1559,12 +1634,13 @@ mod tests {
     /// duplicate row for a finding an older project already holds.
     #[test]
     fn bcheck_identity_does_not_depend_on_the_sanitizer() {
-        let issue = |detail: &str| webprobe_bcheck::bcheck::runner::Issue {
+        let issue = |detail: &str| BcheckIssue {
             name: "n".into(),
             severity: "low".into(),
             confidence: "firm".into(),
             detail: detail.into(),
             remediation: "fix it".into(),
+            evidence: Vec::new(),
         };
         let e = crate::net::HistEntry {
             host: "h".into(),
@@ -1577,10 +1653,193 @@ mod tests {
             expected ^= u64::from(b);
             expected = expected.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        let out = to_scan_issue(issue("a &Aacute; b"), &e, Vec::new());
+        let out = to_scan_issue(issue("a &Aacute; b"), &e, &ScanEvidence::new(b"", None));
         assert_eq!(out.ident, format!("bcheck-{expected:016x}"));
         // Different words are still different findings.
-        let other = to_scan_issue(issue("a &Aacute; c"), &e, Vec::new());
+        let other = to_scan_issue(issue("a &Aacute; c"), &e, &ScanEvidence::new(b"", None));
         assert_ne!(out.ident, other.ident);
+    }
+
+    /// The context of an active scan of `GET <path>` against the lab.
+    fn audit(shared: &Arc<Shared>, port: u16, path: &str) -> ScanCtx {
+        let raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        ScanCtx::start(
+            shared.clone(),
+            HistEntry {
+                method: "GET".into(),
+                host: "127.0.0.1".into(),
+                port,
+                path: path.into(),
+                req_raw: raw.clone().into_bytes().into(),
+                ..Default::default()
+            },
+            raw.clone(),
+            util::parse_http(raw.as_bytes()),
+            "127.0.0.1".into(),
+            port,
+            crate::scan::checks::Settings {
+                speed: crate::scan::ScanSpeed::from_u8(0),
+                accuracy: webprobe_variations::Accuracy::from_u8(0),
+            },
+            Vec::new(),
+            Vec::new(),
+            0,
+            crate::host_probe_state::experimental_scope(shared),
+            0,
+        )
+    }
+
+    fn shared_with(bcheck: &str) -> Arc<Shared> {
+        let shared = Shared::in_memory();
+        crate::scan_config::shared_config(&shared).lock().bchecks = vec![bcheck.to_string()];
+        shared
+    }
+
+    /// A lab that knows `/hit*`, closes the connection without an answer on
+    /// `/gone*`, and keeps the paths it was asked for.
+    fn lab_with_gaps() -> (u16, Arc<webprobe_support::sync::Mutex<Vec<String>>>) {
+        let asked = Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        let port = lab_serve(move |_m, path, _raw| {
+            log.lock().push(path.to_string());
+            if path.starts_with("/gone") {
+                String::new()
+            } else if path.starts_with("/hit") {
+                http(&format!("secret of {path}"))
+            } else {
+                http_status(404, "nope")
+            }
+        });
+        (port, asked)
+    }
+
+    /// A check that asks for each path and reports the ones that answer with
+    /// the lab's secret.
+    fn path_list(given: &str, paths: &[&str]) -> String {
+        let paths = paths
+            .iter()
+            .map(|p| format!("\"{p}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "metadata:\n    language: v2-beta\n    name: \"Paths\"\nrun for each:\n    probe = {paths}\ngiven {given} then\n    send request called check:\n        method: \"GET\"\n        path: {{probe}}\n    if \"secret\" in {{check.response.body}} then\n        report issue:\n            severity: high\n            confidence: firm\n            detail: \"A secret is served.\"\n    end if\n"
+        )
+    }
+
+    fn count(asked: &webprobe_support::sync::Mutex<Vec<String>>, path: &str) -> usize {
+        asked.lock().iter().filter(|p| *p == path).count()
+    }
+
+    #[test]
+    fn a_failed_send_keeps_the_issues_and_the_next_value_runs() {
+        let (port, _) = lab_with_gaps();
+        let shared = shared_with(&path_list("request", &["/none", "/hit1", "/gone", "/hit2"]));
+        run_bcheck_checks(&audit(&shared, port, "/"), &[]);
+        let issues = shared.issues.lock();
+        let found: Vec<String> = issues
+            .iter()
+            .map(|i| {
+                let request = String::from_utf8_lossy(&i.evidence[0].request).into_owned();
+                request.lines().next().unwrap_or_default().to_string()
+            })
+            .collect();
+        assert_eq!(found, ["GET /hit1 HTTP/1.1", "GET /hit2 HTTP/1.1"]);
+    }
+
+    /// #1812: three paths, the second reports and the third gets no answer.
+    #[test]
+    fn an_issue_carries_the_exchange_that_the_check_made() {
+        let (port, _) = lab_with_gaps();
+        let shared = shared_with(&path_list("request", &["/none", "/hit", "/gone"]));
+        run_bcheck_checks(&audit(&shared, port, "/"), &[]);
+        let issues = shared.issues.lock();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].evidence.len(), 1, "the other values' are not its");
+        let evidence = &issues[0].evidence[0];
+        assert!(evidence.request.starts_with(b"GET /hit HTTP/1.1\r\n"));
+        assert_eq!(
+            evidence.response.as_deref(),
+            Some(http("secret of /hit").as_bytes())
+        );
+    }
+
+    #[test]
+    fn an_issue_has_the_latest_exchange_first_and_the_audited_one_when_none_was_made() {
+        let (port, _) = lab_with_gaps();
+        let shared = shared_with(
+            "metadata:\n    language: v2-beta\n    name: \"Steps\"\ngiven request then\n    report issue and continue:\n        severity: info\n        confidence: firm\n    send request:\n        path: \"/one\"\n    send request:\n        path: \"/two\"\n    report issue:\n        severity: info\n        confidence: firm\n",
+        );
+        run_bcheck_checks(&audit(&shared, port, "/audited"), &[]);
+        let issues = shared.issues.lock();
+        let paths = |i: &ScanIssue| -> Vec<String> {
+            i.evidence
+                .iter()
+                .map(|e| util::parse_http(&e.request).path)
+                .collect()
+        };
+        assert_eq!(paths(&issues[0]), ["/audited"]);
+        assert_eq!(paths(&issues[1]), ["/two", "/one"]);
+    }
+
+    #[test]
+    fn a_host_check_that_gets_no_answer_runs_again_a_few_times() {
+        let (port, asked) = lab_with_gaps();
+        let shared = shared_with(&path_list("host", &["/hit1", "/hit2", "/gone"]));
+        for _ in 0..5 {
+            run_bcheck_checks(&audit(&shared, port, "/"), &[]);
+        }
+        assert_eq!(count(&asked, "/hit1"), 3);
+        // The same words for two paths are two findings, each reported once.
+        assert_eq!(shared.issues.lock().len(), 2);
+    }
+
+    #[test]
+    fn a_host_check_with_a_fault_of_its_own_runs_once() {
+        let (port, asked) = lab_with_gaps();
+        let shared = shared_with(
+            "metadata:\n    language: v2-beta\n    name: \"Faulty\"\ngiven host then\n    send request:\n        path: \"/hit\"\n    if {undefined} is \"x\" then\n        report issue:\n            severity: info\n            confidence: firm\n    end if\n",
+        );
+        for _ in 0..3 {
+            run_bcheck_checks(&audit(&shared, port, "/"), &[]);
+        }
+        assert_eq!(count(&asked, "/hit"), 1);
+    }
+
+    #[test]
+    fn a_passive_check_keeps_what_it_reported_before_an_error() {
+        let shared = shared_with(
+            "metadata:\n    language: v2-beta\n    name: \"Partly\"\ngiven response then\n    report issue and continue:\n        severity: info\n        confidence: firm\n    if {undefined} is \"x\" then\n        report issue:\n            severity: info\n            confidence: firm\n    end if\n",
+        );
+        let e = HistEntry {
+            host: "lab.local".into(),
+            path: "/".into(),
+            req_raw: b"GET / HTTP/1.1\r\nHost: lab.local\r\n\r\n".to_vec().into(),
+            resp_raw: Some(http("x").into_bytes().into()),
+            ..Default::default()
+        };
+        let issues = bcheck_passive_issues(&shared, &e);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(&*issues[0].evidence[0].request, &*e.req_raw);
+        assert!(shared.events.lock().iter().any(|l| l.contains("undefined")));
+    }
+
+    /// The tester shows both: what was found and what failed.
+    #[test]
+    fn the_tester_shows_the_issues_of_a_check_that_failed() {
+        let (port, _) = lab_with_gaps();
+        let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let r = test_bcheck(
+            &Shared::in_memory(),
+            &path_list("request", &["/hit", "/gone"]),
+            req.as_bytes(),
+            false,
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        assert_eq!(r.issues.len(), 1, "{:?}", r.log);
+        assert!(
+            r.log.iter().any(|l| l.starts_with("Request: failed: ")),
+            "{:?}",
+            r.log
+        );
     }
 }
