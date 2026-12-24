@@ -14,6 +14,7 @@ pub mod dedup;
 pub mod diagnostics;
 pub mod digest_auth;
 pub mod dns;
+pub mod driven_browser;
 pub mod ext;
 pub mod graphql_ws;
 pub mod grpc;
