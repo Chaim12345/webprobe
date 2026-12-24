@@ -58,7 +58,7 @@ mod tests {
     fn files_are_read_when_the_view_comes_up_and_after_a_change() {
         let ctx = egui::Context::default();
         let id = egui::Id::unique("disk-view-test");
-        let mut reads = 0;
+        let mut reads = 0u32;
         let mut frame = |forget_first: bool, shown: bool| {
             let out = ctx.run_ui(Default::default(), |ui| {
                 if forget_first {
