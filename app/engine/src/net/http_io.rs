@@ -39,6 +39,12 @@ pub fn read_request_pending<R: Read>(
         | ReadOutcome::Incomplete(m)
         | ReadOutcome::Malformed(m)
         | ReadOutcome::Ambiguous(_, m) => m,
+        ReadOutcome::TooLarge(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "request body too large",
+            ));
+        }
         ReadOutcome::Eof => Vec::new(),
     })
 }
@@ -54,6 +60,8 @@ pub enum ReadOutcome {
     Incomplete(Vec<u8>),
     /// The chunked body is malformed: the bytes received so far.
     Malformed(Vec<u8>),
+    /// The body is over `codec::MAX_BODY`: the bytes received so far.
+    TooLarge(Vec<u8>),
     /// The head is ambiguously framed (guarded reads only): everything
     /// received so far, untouched, and why. Never forwarded.
     Ambiguous(
@@ -188,8 +196,6 @@ fn read_request_with<R: Read>(
     {
         return Ok(ReadOutcome::Ambiguous(why, buf));
     }
-    let too_large =
-        || std::io::Error::new(std::io::ErrorKind::InvalidData, "request body too large");
     // Transfer-Encoding wins over Content-Length (RFC 9112 §6.3). A chunked
     // upload is read to its last chunk; it used to be forwarded with only the
     // bytes of the first read.
@@ -219,7 +225,7 @@ fn read_request_with<R: Read>(
                 }
                 webprobe_codec::codec::Chunked::Partial => {
                     if buf.len() - head_len > webprobe_codec::codec::MAX_BODY {
-                        return Err(too_large());
+                        return Ok(ReadOutcome::TooLarge(buf));
                     }
                     let n = stream.read(&mut chunk)?;
                     if n == 0 {
@@ -231,7 +237,7 @@ fn read_request_with<R: Read>(
         }
     } else if let Some(len) = content_length(&buf[..head_len]) {
         if len > webprobe_codec::codec::MAX_BODY {
-            return Err(too_large());
+            return Ok(ReadOutcome::TooLarge(buf));
         }
         while buf.len() < head_len + len {
             let n = stream.read(&mut chunk)?;

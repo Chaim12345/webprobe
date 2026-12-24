@@ -558,7 +558,7 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
         break head_end;
     };
     let body_start = head_end;
-    if let Some(sink) = sink {
+    if let Some(sink) = sink.as_deref_mut() {
         match sink.head(&buffer[..head_end]) {
             webprobe_support::streaming::BodyMode::Buffer => {}
             webprobe_support::streaming::BodyMode::HeadOnly => {
@@ -575,6 +575,12 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
     match response_body_kind(&buffer[..head_end], method) {
         BodyKind::None => Ok((buffer.drain(..head_end).collect(), true)),
         BodyKind::Length(n) => {
+            if n > MAX_BODY
+                && let Some(sink) = takes_stream(sink, &buffer[..head_end])
+            {
+                let kind = BodyKind::Length(n);
+                return stream_body(stream, buffer, head_end, kind, sink).map(|head| (head, false));
+            }
             let end = body_start.saturating_add(n);
             while buffer.len() < end {
                 if buffer.len() - body_start > MAX_BODY {
@@ -596,7 +602,14 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
                     Chunked::Malformed => return Ok((std::mem::take(buffer), false)),
                     Chunked::Partial => {}
                 }
-                if buffer.len() - body_start > MAX_BODY || read_more(stream, buffer)? == 0 {
+                if buffer.len() - body_start > MAX_BODY {
+                    if let Some(sink) = takes_stream(sink, &buffer[..head_end]) {
+                        return stream_body(stream, buffer, head_end, BodyKind::Chunked, sink)
+                            .map(|head| (head, false));
+                    }
+                    return Ok((std::mem::take(buffer), false));
+                }
+                if read_more(stream, buffer)? == 0 {
                     return Ok((std::mem::take(buffer), false));
                 }
             }
@@ -623,13 +636,28 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
                         return Err(e);
                     }
                     Ok(0) | Err(_) => break,
-                    Ok(_) if buffer.len() > MAX_BODY => break,
+                    Ok(_) if buffer.len() > MAX_BODY => {
+                        if let Some(sink) = takes_stream(sink, &buffer[..head_end]) {
+                            return stream_body(stream, buffer, head_end, BodyKind::UntilEof, sink)
+                                .map(|head| (head, false));
+                        }
+                        break;
+                    }
                     Ok(_) => {}
                 }
             }
             Ok((std::mem::take(buffer), false))
         }
     }
+}
+
+/// The sink, when it takes a body too large to hold as a stream (#1826).
+fn takes_stream<'s, 'a>(
+    sink: Option<&'s mut (dyn webprobe_support::streaming::ResponseSink + 'a)>,
+    head: &[u8],
+) -> Option<&'s mut (dyn webprobe_support::streaming::ResponseSink + 'a)> {
+    let sink = sink?;
+    sink.oversized(head).then_some(sink)
 }
 
 /// Pass a response body to `sink` as it arrives, framed as the head says
@@ -688,6 +716,10 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
             break false;
         }
         pending.drain(..take);
+        // What was held before the body became a stream is not kept room for.
+        if pending.capacity() > 1024 * 1024 {
+            pending.shrink_to(64 * 1024);
+        }
         if !sent_head {
             sent_head = true;
             if left == Some(0) {

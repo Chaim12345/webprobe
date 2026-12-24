@@ -169,6 +169,12 @@ pub trait ResponseSink {
     /// The response head is in (after interim 1xx responses): how to read
     /// the body.
     fn head(&mut self, head: &[u8]) -> BodyMode;
+    /// The body of a response this sink wanted whole ([`BodyMode::Buffer`])
+    /// is larger than a message may be. True to get it as a stream after
+    /// all, from the head on; else the message is cut at the limit.
+    fn oversized(&mut self, _head: &[u8]) -> bool {
+        false
+    }
     /// Streaming: bytes for the client, head first, as they arrive. An error
     /// means the client is gone; reading stops and the upstream connection
     /// is closed.

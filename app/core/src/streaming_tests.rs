@@ -375,6 +375,82 @@ fn a_large_stream_is_recorded_whole_through_the_bounded_tee() {
     assert_eq!(body.len(), 128 * 64 * 1024);
 }
 
+/// #1826: a response over the size a message may have reaches the client
+/// whole, however it is framed, and history has it with a note.
+#[test]
+fn a_response_too_large_to_hold_reaches_the_client_whole() {
+    const EVENTS: usize = 70;
+    let part: Vec<u8> = (0..1024 * 1024).map(|i| (i / 7 % 251) as u8).collect();
+    for (framing, path) in [
+        (Framing::Length, "/large/length"),
+        (Framing::Chunked, "/large/chunked"),
+        (Framing::Close, "/large/close"),
+    ] {
+        let shared = proxy();
+        // The settings for streaming responses are not about these.
+        shared.streaming().lock().store = false;
+        let (port, go, done) = server(
+            "application/octet-stream",
+            framing,
+            vec![part.clone(); EVENTS],
+        );
+        std::thread::spawn(move || while go.send(()).is_ok() {});
+        let mut c = client(&shared, port, path);
+        let mut got = Vec::new();
+        c.read_to_end(&mut got).unwrap();
+        assert!(
+            done.recv_timeout(Duration::from_secs(60)).unwrap(),
+            "{path}"
+        );
+        let head = crate::util::find_head_end(&got).unwrap();
+        let mut body = Vec::new();
+        if let Framing::Chunked = framing {
+            let mut chunks = webprobe_support::streaming::Dechunker::default();
+            chunks.feed(&got[head..], |b| body.extend_from_slice(b));
+        } else {
+            body.extend_from_slice(&got[head..]);
+        }
+        assert_eq!(body.len(), EVENTS * part.len(), "{path}");
+        assert!(body.chunks(part.len()).all(|b| b == part), "{path}");
+        let e = history_entry(&shared, path);
+        assert_eq!(
+            e.note.as_deref(),
+            Some("Larger than 64 MB: passed on as it arrived")
+        );
+        let raw = e.resp_raw.unwrap();
+        assert!(raw.is_stored() && raw.ends_with(&part), "{path}");
+    }
+}
+
+/// #1826: a request body over the limit is answered, not just dropped, also
+/// to a client that sends all of it before it reads.
+#[test]
+fn a_request_too_large_to_hold_is_answered_with_413() {
+    let shared = proxy();
+    let mut c =
+        TcpStream::connect(("127.0.0.1", shared.listen.proxy_port.load(Ordering::SeqCst))).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let part = vec![b'x'; 1024 * 1024];
+    write!(
+        c,
+        "POST http://127.0.0.1:9/upload HTTP/1.1\r\nHost: 127.0.0.1:9\r\nContent-Length: {}\r\n\r\n",
+        65 * part.len()
+    )
+    .unwrap();
+    for _ in 0..65 {
+        c.write_all(&part).unwrap();
+    }
+    let mut answer = String::new();
+    c.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 413 "), "{answer}");
+    assert!(answer.contains("64 MB"), "{answer}");
+    let e = history_entry(&shared, "/upload");
+    assert_eq!(
+        e.note.as_deref(),
+        Some("Request body over 64 MB: not forwarded")
+    );
+}
+
 #[test]
 fn other_tools_cut_a_streaming_response_after_its_head() {
     let shared = proxy();

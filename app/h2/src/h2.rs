@@ -382,6 +382,34 @@ impl StreamRx {
         self.mode == Some(webprobe_support::streaming::BodyMode::Stream)
     }
 
+    /// The body held for the sink is larger than a message may be: go on as
+    /// a stream, with what is here first, when the sink takes that (#1826).
+    fn outgrown(
+        &mut self,
+        sink: &mut Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+    ) {
+        if self.mode != Some(webprobe_support::streaming::BodyMode::Buffer)
+            || self.body.len() <= webprobe_codec::codec::MAX_BODY
+        {
+            return;
+        }
+        let Some(s) = sink.as_deref_mut() else {
+            return;
+        };
+        if !s.oversized(&self.head_h1("")) {
+            return;
+        }
+        self.mode = Some(webprobe_support::streaming::BodyMode::Stream);
+        let body = std::mem::take(&mut self.body);
+        s.payload(&body);
+        self.client_gone = s
+            .wire(&self.head_h1("Transfer-Encoding: chunked\r\n"))
+            .and_then(|()| s.wire(format!("{:x}\r\n", body.len()).as_bytes()))
+            .and_then(|()| s.wire(&body))
+            .and_then(|()| s.wire(b"\r\n"))
+            .is_err();
+    }
+
     /// Decode one complete header block. `dec` is the connection HPACK
     /// decoder: it keeps the dynamic table, so blocks are fed in frame order.
     fn absorb_block(&mut self, dec: &mut Decoder<'static>) -> Result<(), StreamError> {
@@ -1371,6 +1399,9 @@ impl<S: Read + Write> Conn<S> {
                     }
                 } else {
                     s.body.extend_from_slice(&payload);
+                    if is_active {
+                        s.outgrown(sink);
+                    }
                 }
                 if s.body.len() > MAX_BODY {
                     return Err(StreamError::fatal("h2: response body too large"));
@@ -1907,6 +1938,71 @@ mod tests {
         assert!(wire.contains("Transfer-Encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n9\r\ndata: 2\n\n\r\n0\r\n\r\n"), "{wire}");
         assert_eq!(rec.1, b"data: 1\n\ndata: 2\n\n");
         assert_eq!((rec.2, rec.3 >= 2), (Some(true), true));
+    }
+
+    /// #1826: a body that outgrows what is held goes on to a sink that takes
+    /// it, what was held first; one that does not gets the response whole.
+    #[test]
+    fn a_body_too_large_to_hold_goes_on_to_the_sink() {
+        struct Rec {
+            takes: bool,
+            wire: Vec<u8>,
+            payload: usize,
+            ended: Option<bool>,
+        }
+        impl webprobe_support::streaming::ResponseSink for Rec {
+            fn head(&mut self, _: &[u8]) -> webprobe_support::streaming::BodyMode {
+                webprobe_support::streaming::BodyMode::Buffer
+            }
+            fn oversized(&mut self, head: &[u8]) -> bool {
+                assert!(head.starts_with(b"HTTP/1.1 200"));
+                self.takes
+            }
+            fn wire(&mut self, b: &[u8]) -> std::io::Result<()> {
+                self.wire.extend_from_slice(b);
+                Ok(())
+            }
+            fn payload(&mut self, b: &[u8]) {
+                self.payload += b.len();
+            }
+            fn end(&mut self, complete: bool) {
+                self.ended = Some(complete);
+            }
+        }
+        let hb = Encoder::new().encode(vec![(b":status".as_ref(), b"200".as_ref())]);
+        let part = vec![b'x'; 16 * 1024];
+        let count = webprobe_codec::codec::MAX_BODY / part.len() + 4;
+        let mut frames: Vec<(u8, u8, u32, &[u8])> = vec![
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, FLAG_END_HEADERS, 1, &hb),
+        ];
+        frames.resize(count + 1, (FRAME_DATA, 0, 1, &part));
+        frames.push((FRAME_DATA, FLAG_END_STREAM, 1, &part));
+        for takes in [true, false] {
+            let mut rec = Rec {
+                takes,
+                wire: Vec::new(),
+                payload: 0,
+                ended: None,
+            };
+            let got = exchange(&mut scripted(&frames), &get_request(), Some(&mut rec)).unwrap();
+            let size = count * part.len();
+            if !takes {
+                assert!(got.len() > size && rec.wire.is_empty());
+                continue;
+            }
+            assert!(got.ends_with(b"\r\n\r\n") && got.len() < 100);
+            assert_eq!((rec.payload, rec.ended), (size, Some(true)));
+            let head = webprobe_support::util::find_head_end(&rec.wire).unwrap();
+            let mut body = 0;
+            let mut chunks = webprobe_support::streaming::Dechunker::default();
+            let fed = chunks.feed(&rec.wire[head..], |b| body += b.len());
+            assert_eq!(
+                fed,
+                webprobe_support::streaming::Fed::Done(rec.wire.len() - head)
+            );
+            assert_eq!(body, size);
+        }
     }
 
     /// A streaming sink's idle limit reaches the socket's owner once, when
