@@ -42,8 +42,17 @@ const MAX_HEADER_BLOCK: usize = 2 * MAX_HEADER_LIST;
 const MAX_CONTINUATIONS: usize = 64;
 /// Response bytes queued per stream before its handler is made to wait.
 const PENDING_LIMIT: usize = 256 * 1024;
+/// Largest piece of a response a handler hands over in one go: with
+/// [`PENDING_LIMIT`] it bounds what a stream holds, however large the body.
+const PIECE: usize = 64 * 1024;
+/// Response bytes a stream may frame before the next stream has its turn.
+const TURN: usize = 64 * 1024;
+/// Output bytes queued before responses wait for the socket. A client may
+/// allow a window of many megabytes and read slower than that.
+const OUTPUT_LOW: usize = 256 * 1024;
 /// Output bytes queued before the peer is judged to be flooding us
-/// (PING / SETTINGS replies it never reads).
+/// (PING / SETTINGS replies it never reads). Responses stop at
+/// [`OUTPUT_LOW`], so they never reach it.
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 /// Largest request body accepted on one stream.
 const MAX_REQUEST_BODY: usize = webprobe_codec::codec::MAX_BODY;
@@ -79,12 +88,13 @@ impl Write for ResponseWriter {
                 "the HTTP/2 stream was closed",
             ));
         }
-        if !buf.is_empty() {
-            self.tx.send(buf.to_vec()).map_err(|_| {
+        let piece = &buf[..buf.len().min(PIECE)];
+        if !piece.is_empty() {
+            self.tx.send(piece.to_vec()).map_err(|_| {
                 std::io::Error::new(ErrorKind::BrokenPipe, "the HTTP/2 connection closed")
             })?;
         }
-        Ok(buf.len())
+        Ok(piece.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
@@ -150,28 +160,15 @@ struct Conn {
     block: Option<(u32, bool, Vec<u8>, usize)>,
     goaway_received: bool,
     out: Vec<u8>,
+    /// The stream that framed a response last: the next turn starts after it.
+    served: u32,
 }
 
 /// Serve one HTTP/2 connection whose preface may still be unread. `io`
 /// must be non-blocking (or return `WouldBlock`/`TimedOut` when idle); it
 /// returns when the peer closes, after GOAWAY, or on an I/O error.
 pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
-    let mut conn = Conn {
-        handler,
-        dec: hpack::Decoder::new(),
-        streams: HashMap::new(),
-        last_stream: 0,
-        opened: 0,
-        resets: 0,
-        settings_seen: false,
-        peer_initial_window: DEFAULT_WINDOW,
-        peer_max_frame: DEFAULT_MAX_FRAME,
-        send_window: DEFAULT_WINDOW,
-        recv_window: DEFAULT_WINDOW,
-        block: None,
-        goaway_received: false,
-        out: Vec::new(),
-    };
+    let mut conn = Conn::new(handler);
     conn.dec.set_max_table_size(HEADER_TABLE_SIZE);
     // Our SETTINGS: MAX_CONCURRENT_STREAMS, MAX_HEADER_LIST_SIZE, ENABLE_PUSH 0.
     let mut settings = Vec::new();
@@ -429,6 +426,26 @@ fn encode_field(out: &mut Vec<u8>, name: &str, value: &str) {
 }
 
 impl Conn {
+    fn new(handler: Handler) -> Self {
+        Conn {
+            handler,
+            dec: hpack::Decoder::new(),
+            streams: HashMap::new(),
+            last_stream: 0,
+            opened: 0,
+            resets: 0,
+            settings_seen: false,
+            peer_initial_window: DEFAULT_WINDOW,
+            peer_max_frame: DEFAULT_MAX_FRAME,
+            send_window: DEFAULT_WINDOW,
+            recv_window: DEFAULT_WINDOW,
+            block: None,
+            goaway_received: false,
+            out: Vec::new(),
+            served: 0,
+        }
+    }
+
     fn stream_reset(&mut self, id: u32, code: u32) {
         let _ = write_frame(&mut self.out, FRAME_RST_STREAM, 0, id, &code.to_be_bytes());
         if let Some(s) = self.streams.remove(&id) {
@@ -754,11 +771,19 @@ impl Conn {
     }
 
     /// Move handler output into frames: HEADERS as soon as the head is in,
-    /// DATA as flow control allows. True when anything moved.
+    /// DATA as flow control allows, while the socket keeps up. The streams
+    /// take turns, so a large download does not hold back the others. True
+    /// when anything moved.
     fn pump_responses(&mut self) -> bool {
         let mut moved = false;
-        let ids: Vec<u32> = self.streams.keys().copied().collect();
+        let mut ids: Vec<u32> = self.streams.keys().copied().collect();
+        ids.sort_unstable();
+        let next = ids.partition_point(|&id| id <= self.served);
+        ids.rotate_left(next);
         for id in ids {
+            if self.out.len() >= OUTPUT_LOW {
+                break;
+            }
             let Some(s) = self.streams.get_mut(&id) else {
                 continue;
             };
@@ -789,26 +814,32 @@ impl Conn {
                 s.ending = true;
             }
             // DATA within the windows.
-            while !s.pending.is_empty() && self.send_window > 0 && s.send_window > 0 {
-                let n = (s.pending.len() as i64)
+            let mut sent = 0;
+            while sent < s.pending.len().min(TURN) && self.send_window > 0 && s.send_window > 0 {
+                let left = &s.pending[sent..];
+                let n = (left.len() as i64)
                     .min(self.send_window)
                     .min(s.send_window)
                     .min(self.peer_max_frame as i64) as usize;
-                let last = s.ending && n == s.pending.len() && s.trailers.is_none();
+                let last = s.ending && n == left.len() && s.trailers.is_none();
                 let _ = write_frame(
                     &mut self.out,
                     FRAME_DATA,
                     if last { FLAG_END_STREAM } else { 0 },
                     id,
-                    &s.pending[..n],
+                    &left[..n],
                 );
-                s.pending.drain(..n);
+                sent += n;
                 self.send_window -= n as i64;
                 s.send_window -= n as i64;
                 moved = true;
                 if last {
                     s.finished = true;
                 }
+            }
+            if sent > 0 {
+                s.pending.drain(..sent);
+                self.served = id;
             }
             if s.ending && s.pending.is_empty() && !s.finished {
                 match s.trailers.take() {
@@ -1131,6 +1162,58 @@ mod trailer_frame_tests {
             finished: false,
             trailers: None,
         }
+    }
+
+    /// #1802: with windows far larger than the output buffer, two large
+    /// responses are framed in turns, and only as fast as the socket takes
+    /// them. Every byte still goes out, in order.
+    #[test]
+    fn large_responses_take_turns_and_wait_for_the_socket() {
+        const LEN: usize = 6 * 1024 * 1024;
+        let body: Vec<u8> = (0..LEN).map(|i| (i / 7 % 251) as u8).collect();
+        let mut conn = Conn::new(Arc::new(|_, _| {}));
+        conn.send_window = MAX_WINDOW;
+        for id in [1, 3] {
+            let mut s = stream("GET");
+            s.id = id;
+            s.send_window = MAX_WINDOW;
+            s.resp = Resp::Done;
+            s.pending = body.clone();
+            s.ending = true;
+            conn.streams.insert(id, s);
+        }
+        // Nothing is written yet: the queue stops far below the flood limit.
+        for _ in 0..200 {
+            conn.pump_responses();
+        }
+        assert!(conn.out.len() >= OUTPUT_LOW);
+        assert!(conn.out.len() < OUTPUT_LOW + 2 * TURN, "{}", conn.out.len());
+        let mut got: HashMap<u32, Vec<u8>> = HashMap::new();
+        let mut ended = Vec::new();
+        loop {
+            let mut at = 0;
+            while let Ok(Some((f, n))) = parse_frame(&conn.out[at..], DEFAULT_MAX_FRAME) {
+                at += n;
+                assert_eq!(f.ty, FRAME_DATA);
+                got.entry(f.stream)
+                    .or_default()
+                    .extend_from_slice(&f.payload);
+                if f.flags & FLAG_END_STREAM != 0 {
+                    ended.push(f.stream);
+                }
+            }
+            assert_eq!(at, conn.out.len());
+            conn.out.clear();
+            let len = |id| got.get(&id).map_or(0, Vec::len);
+            assert!(len(1).abs_diff(len(3)) <= TURN, "{} {}", len(1), len(3));
+            if !conn.pump_responses() {
+                break;
+            }
+        }
+        ended.sort_unstable();
+        assert_eq!(ended, [1, 3]);
+        assert!(got[&1] == body && got[&3] == body);
+        assert!(conn.streams.is_empty());
     }
 
     /// #1480: a response whose header block is over the peer's frame size
