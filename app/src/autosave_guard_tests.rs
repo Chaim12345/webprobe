@@ -286,8 +286,7 @@ fn a_path_being_typed_does_not_move_the_recovery_log() {
     project_io::keep_recovery_log(&mut app);
     push_history(&mut app);
     for typed in ["b", "b.js", "b.json"] {
-        app.proj.path = dir.join(typed).display().to_string();
-        app.proj.path_edited = true;
+        app.proj.typed = Some(dir.join(typed).display().to_string());
         project_io::keep_recovery_log(&mut app);
         assert_eq!(
             recovery_log::project(&app.shared).as_deref(),
@@ -295,7 +294,8 @@ fn a_path_being_typed_does_not_move_the_recovery_log() {
             "typed {typed}"
         );
     }
-    project_io::save_project(&mut app, true).unwrap();
+    project_io::save_typed(&mut app, &egui::Context::default());
+    assert!(app.proj.typed.is_none(), "{}", app.proj.status);
     project_io::keep_recovery_log(&mut app);
     assert_eq!(
         recovery_log::project(&app.shared).as_deref(),
@@ -304,4 +304,115 @@ fn a_path_being_typed_does_not_move_the_recovery_log() {
     recovery_log::stop(&app.shared);
     let _ = std::fs::remove_dir_all(&dir);
     clear_notices();
+}
+
+/// An app on `dir/a.json` with one history entry, and another project in
+/// `dir/b.json` named in the "Project file" field: the paths and the other
+/// file's bytes.
+fn typed_app(dir: &std::path::Path) -> (App, std::path::PathBuf, std::path::PathBuf, Vec<u8>) {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let (first, second) = (dir.join("a.json"), dir.join("b.json"));
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.path = second.display().to_string();
+    project_io::save_project(&mut app, true).unwrap();
+    app.proj.path = first.display().to_string();
+    push_history(&mut app);
+    app.proj.typed = Some(second.display().to_string());
+    let bytes = std::fs::read(&second).unwrap();
+    (app, first, second, bytes)
+}
+
+fn holds_edit(file: &std::path::Path) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|text| text.contains("/edit"))
+}
+
+/// #1865: with another project named in the "Project file" field, every save
+/// that is not the button beside it goes to the open project.
+#[test]
+fn only_the_save_button_writes_to_the_typed_path() {
+    let dir = std::env::temp_dir().join(format!("wp-ag-typed-save-{}", std::process::id()));
+    let (mut app, first, second, other) = typed_app(&dir);
+
+    // The minute autosave.
+    project_io::autosave_project(&mut app);
+    webprobe_core::project::wait_for_saves();
+    assert!(holds_edit(&first));
+    assert_eq!(std::fs::read(&second).unwrap(), other);
+
+    // The save on exit and the one before Open.
+    std::fs::remove_file(&first).unwrap();
+    project_io::save_project(&mut app, true).unwrap();
+    assert!(holds_edit(&first));
+    assert_eq!(std::fs::read(&second).unwrap(), other);
+
+    // The button asks once, since a project is there, then writes and moves.
+    let ctx = egui::Context::default();
+    project_io::save_typed(&mut app, &ctx);
+    assert_eq!(
+        std::fs::read(&second).unwrap(),
+        other,
+        "the first click asks"
+    );
+    assert_eq!(app.proj.path, first.display().to_string());
+    project_io::save_typed(&mut app, &ctx);
+    assert!(holds_edit(&second), "{}", app.proj.status);
+    assert_eq!(app.proj.path, second.display().to_string());
+    assert!(app.proj.typed.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+    clear_notices();
+}
+
+/// #1865: a typed path that cannot be written or read leaves the session on
+/// its own file, with autosave on.
+#[test]
+fn a_typed_path_that_fails_leaves_the_open_project() {
+    let dir = std::env::temp_dir().join(format!("wp-ag-typed-fail-{}", std::process::id()));
+    let (mut app, first, second, _) = typed_app(&dir);
+    let ctx = egui::Context::default();
+
+    // A file where the folder should be: no save can land there.
+    let blocked = second.join("c.json").display().to_string();
+    app.proj.typed = Some(blocked.clone());
+    project_io::save_typed(&mut app, &ctx);
+    assert_eq!(app.proj.path, first.display().to_string());
+    assert_eq!(app.proj.typed.as_deref(), Some(blocked.as_str()));
+
+    app.proj.typed = Some("  ".into());
+    project_io::save_typed(&mut app, &ctx);
+    assert_eq!(app.proj.path, first.display().to_string());
+
+    app.proj.typed = Some(dir.join("none.json").display().to_string());
+    project_io::restore_typed(&mut app);
+    finish_opening(&mut app);
+    assert_eq!(app.proj.path, first.display().to_string());
+    assert!(!app.proj.load_failed);
+    assert_eq!(app.shared.history.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+    clear_notices();
+}
+
+/// #1865: Restore of a typed path saves the session it leaves to its own
+/// file, as Project > Open does.
+#[test]
+fn restoring_a_typed_path_saves_the_open_project_first() {
+    let dir = std::env::temp_dir().join(format!("wp-ag-typed-open-{}", std::process::id()));
+    let (mut app, first, second, other) = typed_app(&dir);
+    project_io::restore_typed(&mut app);
+    finish_opening(&mut app);
+    assert!(holds_edit(&first), "the session left is saved");
+    assert_eq!(std::fs::read(&second).unwrap(), other);
+    assert_eq!(app.proj.path, second.display().to_string());
+    assert!(app.proj.typed.is_none());
+    assert!(app.shared.history.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+    clear_notices();
+}
+
+fn finish_opening(app: &mut App) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while crate::project_start::poll_opening(app) {
+        assert!(std::time::Instant::now() < end, "still opening");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }

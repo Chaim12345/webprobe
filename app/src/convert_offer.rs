@@ -61,13 +61,12 @@ fn target_beside(path: &Path) -> PathBuf {
 }
 
 /// Look at the project once when it is another one than before. Not while it is
-/// being read, or its path is being typed.
+/// being read.
 fn look(app: &mut App, large: u64) {
     let proj = &mut app.proj;
     if proj.opening.is_some()
         || proj.chooser.open
         || proj.load_failed
-        || proj.path_edited
         || proj.team.is_some()
         || proj.convert.seen.as_deref() == Some(proj.path.as_str())
     {
@@ -134,7 +133,7 @@ fn finish(app: &mut App) {
         return;
     }
     let to = done.to.display().to_string();
-    if app.proj.path != done.from || app.proj.path_edited {
+    if app.proj.path != done.from {
         // The session went on to another project meanwhile.
         feedback::toast(Level::Success, format!("Project converted to {to}"));
         return;

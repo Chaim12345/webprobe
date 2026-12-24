@@ -78,7 +78,6 @@ pub fn keep_recovery_log(app: &mut App) {
     }
     if !crate::autosave_enabled()
         || app.proj.path.is_empty()
-        || app.proj.path_edited
         || app.proj.chooser.open
         || app.proj.load_failed
         || app.proj.restoring_at_start()
@@ -127,9 +126,6 @@ fn report_save_result(
     match result {
         Ok(()) => {
             app.proj.status = format!("saved {target}");
-            if app.proj.path == target {
-                app.proj.path_edited = false;
-            }
             // Issue #571: say it every time keys went into the file. #698 f:
             // the written snapshot decides, not the live opt-in toggle.
             if keys_written {
@@ -1047,7 +1043,7 @@ pub(crate) fn apply_project_with(
         // The log is the outgoing session's; `keep_recovery_log` starts one
         // for this project.
         project::recovery_log::stop(&app.shared);
-        app.proj.path_edited = false;
+        app.proj.typed = None;
         app.proj.restored = project::recovery_log::Known::of(data);
         if let Some(text) = project::recovery_log::notice(data) {
             app.shared.log(&text);
@@ -1965,6 +1961,55 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
 /// format before this build's.
 pub const OLDER_LAYOUT: &str = "This file has the older layout: Save as under a new name ending in .wpdb writes the faster one.";
 
+/// The file named in the "Project file" field, when it is another one than
+/// the open project.
+fn typed_other(app: &App) -> Option<String> {
+    let typed = app.proj.typed.as_deref()?.trim();
+    (typed != app.proj.path).then(|| typed.to_string())
+}
+
+/// "Save project" beside the "Project file" field: into the open project, or
+/// into the file named there, which is the session's file once it is written.
+/// A file that is there already is another project, so it takes a second click.
+pub(crate) fn save_typed(app: &mut App, ctx: &egui::Context) {
+    let before = match typed_other(app) {
+        Some(other) if other.is_empty() => {
+            crate::feedback::toast(crate::feedback::Level::Warn, "Enter a file path first");
+            return;
+        }
+        Some(other) => {
+            if !crate::export_guard::may_write(ctx, "project-save", &other) {
+                return;
+            }
+            Some(std::mem::replace(&mut app.proj.path, other))
+        }
+        None => None,
+    };
+    match (save_project(app, false), before) {
+        (Ok(()), _) => {
+            app.proj.typed = None;
+            // The file holds this session now, whatever was in it before.
+            app.proj.load_failed = false;
+        }
+        (Err(_), Some(before)) => app.proj.path = before,
+        (Err(_), None) => {}
+    }
+}
+
+/// "Restore project" beside the "Project file" field: the open project again
+/// from its file, or the project named there as Project > Open does, which
+/// saves the session it leaves and changes nothing when the file is no project.
+pub(crate) fn restore_typed(app: &mut App) {
+    let Some(other) = typed_other(app) else {
+        restore_project(app, false);
+        return;
+    };
+    if let Err(e) = crate::project_start::open_in_background(app, &other) {
+        app.proj.status = e.clone();
+        crate::feedback::toast(crate::feedback::Level::Error, e);
+    }
+}
+
 pub fn project_controls(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.label(
@@ -1972,20 +2017,27 @@ pub fn project_controls(app: &mut App, ui: &mut Ui) {
                 .size(12.0)
                 .color(theme::ink_faint()),
         );
+        let mut text = app
+            .proj
+            .typed
+            .clone()
+            .unwrap_or_else(|| app.proj.path.clone());
         let field = crate::file_chooser::path_field(
             ui,
             "project_save_as",
-            &mut app.proj.path,
+            &mut text,
             "/path/to/project.json",
             360.0,
             crate::file_chooser::Mode::Save,
         );
-        app.proj.path_edited |= field.changed();
+        if field.changed() {
+            app.proj.typed = (text != app.proj.path).then_some(text);
+        }
         if ui.button("Save project").clicked() {
-            let _ = save_project(app, false);
+            save_typed(app, ui.ctx());
         }
         if ui.button("Restore project").clicked() {
-            restore_project(app, false);
+            restore_typed(app);
         }
     });
     if !app.proj.status.is_empty() {
