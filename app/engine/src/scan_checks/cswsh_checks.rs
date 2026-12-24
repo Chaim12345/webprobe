@@ -202,10 +202,22 @@ impl RequestCheck for CrossSiteWebSocketHijacking {
             }
         }
         let anon = handshake(&cx.req, &target, &origin, false);
-        let depends = match open(cx, &anon) {
-            Some(Opened::Refused) => true,
-            Some(Opened::Upgraded { greeting: g, .. }) => g != greeting,
-            None => false,
+        let Some(anon) = open(cx, &anon) else {
+            return;
+        };
+        // With the cookies once more: the socket must still open, and a
+        // first message that differs from the one before changes by itself
+        // (a session id, the time) and says nothing about the cookies.
+        let again = handshake(&cx.req, &target, &origin, true);
+        let Some(Opened::Upgraded {
+            greeting: again, ..
+        }) = open(cx, &again)
+        else {
+            return;
+        };
+        let depends = match anon {
+            Opened::Refused => true,
+            Opened::Upgraded { greeting: anon, .. } => again == greeting && anon != greeting,
         };
         if !depends {
             return;

@@ -14,6 +14,10 @@
 //! 4. JSON operator object: a top-level JSON string field set to
 //!    `{"$ne": R}` and `{"$eq": R}` answers differently (twice).
 //!
+//! In 2 and 4 the `$eq` probe is sent again after the `$ne` one, so an answer
+//! that changes by itself (a request id, a rate limit that starts refusing)
+//! is not taken for the operator's doing.
+//!
 //! Requests whose path looks like a write (update, delete, ...) are not
 //! probed: an injectable filter there could change data.
 
@@ -92,17 +96,26 @@ fn with_json_field(raw: &str, name: &str, value: serde_json::Value) -> Option<St
 /// while `$eq` is answered is an operator allowlist, not a difference;
 /// `$ne` answered while `$eq` is refused (a login it bypassed) is one.
 fn operator_difference(ne: &[u8], eq: &[u8], strip: &[&str]) -> bool {
-    let code = |r: &[u8]| {
-        util::parse_http(r)
-            .status
-            .split_whitespace()
-            .next()
-            .and_then(|c| c.parse::<u16>().ok())
-            .unwrap_or(0)
-    };
-    let (sn, se) = (code(ne), code(eq));
-    let refused = sn >= 400 && se < 400;
+    let refused = status_code(ne) >= 400 && status_code(eq) < 400;
     !refused && body_without(ne, strip) != body_without(eq, strip)
+}
+
+/// Whether `$ne` made a difference, given the answers to `$eq` before and
+/// after it. When those two differ, the body changes by itself and only the
+/// status can tell, if that one is the same both times.
+fn operator_effect(eq: &[u8], ne: &[u8], again: &[u8], strip: &[&str]) -> bool {
+    let steady = body_without(eq, strip) == body_without(again, strip);
+    let status_tells = status_code(eq) == status_code(again) && status_code(ne) != status_code(eq);
+    (steady || status_tells) && operator_difference(ne, eq, strip)
+}
+
+fn status_code(resp: &[u8]) -> u16 {
+    util::parse_http(resp)
+        .status
+        .split_whitespace()
+        .next()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0)
 }
 
 /// The body of a response with the given words taken out, for comparing
@@ -197,19 +210,12 @@ impl PointCheck for NoSqlInjection {
                     );
                 }
                 // 2. Operator differential, confirmed once.
-                // $eq, $ne, $eq again: the two $eq answers must agree, so
-                // an answer that changes by itself (a random IV, a rate
-                // limit that starts refusing) is not taken for an operator.
                 let differs = |tag: &str| {
                     let marks = ["$ne", "$eq", "%24ne", "%24eq"];
                     let eq = probe(&format!("eq{tag}"), "eq", &r)?;
                     let ne = probe(&format!("ne{tag}"), "ne", &r)?;
                     let again = probe(&format!("eq{tag}2"), "eq", &r)?;
-                    Some(
-                        !operator_difference(&eq, &again, &marks)
-                            && operator_difference(&ne, &eq, &marks)
-                            && operator_difference(&ne, &again, &marks),
-                    )
+                    Some(operator_effect(&eq, &ne, &again, &marks))
                 };
                 if differs("a") == Some(true) && differs("b") == Some(true) {
                     return report(
@@ -243,16 +249,13 @@ impl PointCheck for NoSqlInjection {
             }
             IpKind::Json(_) | IpKind::GraphqlArg { .. } => {
                 let obj = |o: &str| serde_json::json!({ format!("${o}"): r });
+                let probe =
+                    |key: &str, o: &str| send(key, with_json_field(&cx.req, &ip.name, obj(o)));
                 let differs = |tag: &str| {
-                    let ne = send(
-                        &format!("ne{tag}"),
-                        with_json_field(&cx.req, &ip.name, obj("ne")),
-                    )?;
-                    let eq = send(
-                        &format!("eq{tag}"),
-                        with_json_field(&cx.req, &ip.name, obj("eq")),
-                    )?;
-                    Some(operator_difference(&ne, &eq, &["$ne", "$eq"]))
+                    let eq = probe(&format!("eq{tag}"), "eq")?;
+                    let ne = probe(&format!("ne{tag}"), "ne")?;
+                    let again = probe(&format!("eq{tag}2"), "eq")?;
+                    Some(operator_effect(&eq, &ne, &again, &["$ne", "$eq"]))
                 };
                 if differs("a") == Some(true) && differs("b") == Some(true) {
                     report(
@@ -317,6 +320,29 @@ mod tests {
             &r("200 OK", r#"{"count":5,"products":["Atlas"]}"#),
             &r("200 OK", r#"{"count":0,"products":[]}"#),
             &["$ne", "$eq"]
+        ));
+    }
+
+    /// An answer that changes by itself says nothing by its body; its status
+    /// still does (#1834).
+    #[test]
+    fn an_answer_that_changes_by_itself_is_not_the_operators_doing() {
+        let r = |status: &str, body: &str| format!("HTTP/1.1 {status}\r\n\r\n{body}").into_bytes();
+        let effect = |eq: &[u8], ne: &[u8], again: &[u8]| operator_effect(eq, ne, again, &[]);
+        let (no1, no2) = (r("401 No", "id=1"), r("401 No", "id=3"));
+        assert!(!effect(&no1, &r("401 No", "id=2"), &no2));
+        assert!(effect(&no1, &r("200 OK", "id=2"), &no2));
+        assert!(effect(&no1, &r("200 OK", "welcome"), &no1));
+        // A rate limit that starts, or an error that comes and goes.
+        assert!(!effect(
+            &r("200 OK", "a"),
+            &r("429 Slow", "b"),
+            &r("429 Slow", "b")
+        ));
+        assert!(!effect(
+            &r("500 Oops", "a"),
+            &r("200 OK", "b"),
+            &r("200 OK", "b")
         ));
     }
 

@@ -31,6 +31,14 @@ fn lab(handler: impl Fn(&str) -> String + Send + Sync + 'static) -> (u16, Arc<Mu
 
 /// Scan `target` with only `check` on and the WebProbe extra checks on.
 fn scan(port: u16, check: &str, target: &str, oob: &Oob) -> Arc<crate::net::Shared> {
+    let raw = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    scan_request(port, check, &raw, oob)
+}
+
+/// [`scan`] of any request.
+fn scan_request(port: u16, check: &str, raw: &str, oob: &Oob) -> Arc<crate::net::Shared> {
+    let mut words = raw.split(' ');
+    let (method, target) = (words.next().unwrap(), words.next().unwrap());
     let shared = crate::net::Shared::in_memory();
     let mut cfg = crate::scan_config::ScanConfig::default();
     for (id, ..) in crate::scan::check_catalogue() {
@@ -44,15 +52,13 @@ fn scan(port: u16, check: &str, target: &str, oob: &Oob) -> Arc<crate::net::Shar
         .extra_checks
         .store(true, std::sync::atomic::Ordering::SeqCst);
     let mut e = crate::net::HistEntry {
-        method: "GET".into(),
+        method: method.into(),
         host: "127.0.0.1".into(),
         port,
         path: target.into(),
         ..Default::default()
     };
-    e.req_raw = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
-        .into_bytes()
-        .into();
+    e.req_raw = raw.as_bytes().to_vec().into();
     crate::scan::start_active_scan(shared.clone(), e, oob, &[]);
     shared.scan.wait_idle(None);
     shared
@@ -257,4 +263,152 @@ fn the_named_probes_send_nothing_without_the_webprobe_extra_checks() {
         shared.scan.wait_idle(None);
         assert_eq!(seen.lock().len(), 1, "{check}");
     }
+}
+
+/// A page that shows the home page for every value it does not know fetches
+/// nothing (#1834).
+#[test]
+fn a_fallback_page_is_not_a_server_side_fetch() {
+    let (port, seen) = lab(|raw| {
+        if raw.starts_with("GET /robots.txt ") {
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+        } else if raw.starts_with("GET /?page=about ") {
+            response("", "All about this laboratory\n")
+        } else {
+            response("", "Welcome to the home page\n")
+        }
+    });
+    let shared = scan(port, "active.ssrf-in-band", "/?page=about", &Vec::new());
+    assert!(issues(&shared).is_empty(), "{:?}", issues(&shared));
+    assert!(
+        seen.lock().iter().any(|r| r.contains(".invalid")),
+        "the control was sent"
+    );
+}
+
+#[test]
+fn a_page_that_fetches_a_url_is_reported() {
+    let (port, _) = lab(|raw| {
+        let target = raw.split(' ').nth(1).unwrap_or_default();
+        let robots = "User-agent: * # of the laboratory\n";
+        match target.strip_prefix("/fetch?url=").map(util::url_decode) {
+            Some(url) if url.contains("://127.0.0.1:") && url.ends_with("/robots.txt") => {
+                response("", robots)
+            }
+            Some(_) => response("", "that could not be fetched\n"),
+            None if target == "/robots.txt" => response("", robots),
+            None => response("", "Welcome to the home page\n"),
+        }
+    });
+    let target = "/fetch?url=http%3A%2F%2Fcdn.test%2Flogo";
+    let shared = scan(port, "active.ssrf-in-band", target, &Vec::new());
+    assert_eq!(
+        issues(&shared),
+        [(SSRF_IN_BAND_ISSUE.to_string(), "Firm".to_string())]
+    );
+}
+
+fn login(port: u16) -> String {
+    let body = r#"{"user":"ana","password":"x"}"#;
+    format!(
+        "POST /login HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// A request id in every answer is not an operator that worked (#1834).
+#[test]
+fn a_random_request_id_is_not_a_nosql_injection() {
+    let ids = std::sync::atomic::AtomicUsize::new(0);
+    let (port, seen) = lab(move |_| {
+        let id = ids.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        response(
+            "",
+            &format!(r#"{{"error":"invalid credentials","requestId":"{id}"}}"#),
+        )
+    });
+    let shared = scan_request(port, "active.nosql-injection", &login(port), &Vec::new());
+    assert!(issues(&shared).is_empty(), "{:?}", issues(&shared));
+    assert!(
+        seen.lock().iter().any(|r| r.contains("$ne")),
+        "the operator was sent"
+    );
+}
+
+/// A login that the operator opens is found, also when each answer carries
+/// a request id.
+#[test]
+fn a_login_opened_by_an_operator_is_a_nosql_injection() {
+    let ids = std::sync::atomic::AtomicUsize::new(0);
+    let (port, _) = lab(move |raw| {
+        let id = ids.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let body = format!(r#"{{"requestId":"{id}"}}"#);
+        if raw.contains("$ne") {
+            response("", &body)
+        } else {
+            response("", &body).replacen("200 OK", "401 Unauthorized", 1)
+        }
+    });
+    let shared = scan_request(port, "active.nosql-injection", &login(port), &Vec::new());
+    let found = issues(&shared);
+    assert!(!found.is_empty());
+    assert!(found.iter().all(|(n, _)| n == NOSQL_ISSUE), "{found:?}");
+}
+
+/// A WebSocket server. `greet` gets the Cookie header and the number of the
+/// connection, and gives the first message, or None to refuse.
+fn socket_lab(
+    greet: impl Fn(Option<&str>, usize) -> Option<String> + Send + Sync + 'static,
+) -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for (n, mut s) in listener.incoming().flatten().enumerate() {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut raw = Vec::new();
+            let mut byte = [0u8; 1];
+            while !raw.ends_with(b"\r\n\r\n") && matches!(s.read(&mut byte), Ok(1)) {
+                raw.push(byte[0]);
+            }
+            let raw = String::from_utf8_lossy(&raw).into_owned();
+            let Some(text) = greet(header(&raw, "Cookie"), n) else {
+                let _ = s.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                continue;
+            };
+            let _ = s.write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+            );
+            let _ = s.write_all(&crate::net::build_ws_frame(0x81, text.as_bytes(), false));
+        }
+    });
+    port
+}
+
+fn scan_socket(port: u16) -> Arc<crate::net::Shared> {
+    let raw = format!(
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: http://127.0.0.1:{port}\r\nCookie: theme=dark\r\n\r\n"
+    );
+    scan_request(port, "active.cswsh", &raw, &Vec::new())
+}
+
+/// A public socket whose first message carries a new session id each time,
+/// as Socket.IO's does (#1834).
+#[test]
+fn a_socket_with_a_random_greeting_is_not_hijackable() {
+    let shared = scan_socket(socket_lab(|_, n| Some(format!(r#"0{{"sid":"{n}"}}"#))));
+    assert!(issues(&shared).is_empty(), "{:?}", issues(&shared));
+}
+
+#[test]
+fn a_socket_that_depends_on_the_cookies_is_hijackable() {
+    let hit = [(CSWSH_ISSUE.to_string(), "Firm".to_string())];
+    let greets_by_name =
+        socket_lab(|cookie, _| Some(cookie.map_or("hello guest", |_| "hello ana").to_string()));
+    assert_eq!(issues(&scan_socket(greets_by_name)), hit);
+    // Refused without them, and a first message that is never the same.
+    let refuses = socket_lab(|cookie, n| cookie.map(|_| format!("hello {n}")));
+    assert_eq!(issues(&scan_socket(refuses)), hit);
 }

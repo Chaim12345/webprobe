@@ -11,7 +11,9 @@
 //! extension is tried first, since many targets answer any path with a page
 //! of their own. If a line of that page, which the original response did not carry,
 //! comes back in the answer (also inside a JSON string), the server fetched
-//! the URL and returned what it got.
+//! the URL and returned what it got. A last request with a host name that
+//! does not exist makes sure of it: a page that shows the same line for that
+//! one too shows it for any value it does not know, and fetched nothing.
 
 use super::*;
 
@@ -150,21 +152,30 @@ impl PointCheck for SsrfInBand {
                 .copied()
                 .filter(|h| !h.eq_ignore_ascii_case(&cx.host)),
         );
+        // Whether the answer to `url` as the value has the marker line; None
+        // without an answer.
+        let shows_mark = |key: &str, url: &str| -> Option<bool> {
+            let payload = match &ip.kind {
+                IpKind::Json(_) | IpKind::GraphqlArg { .. } => url.to_string(),
+                _ => util::encode_url_param(url),
+            };
+            let req = inject_payload(&cx.req, ip, &payload);
+            let resp = rec.send(cx, key, req.as_bytes())?;
+            Some(unescaped(&String::from_utf8_lossy(&resp)).contains(&mark))
+        };
         for host in hosts {
             if cx.stopped() {
                 return;
             }
             let url = format!("{scheme}://{}{path}", authority(host));
-            let payload = match &ip.kind {
-                IpKind::Json(_) | IpKind::GraphqlArg { .. } => url.clone(),
-                _ => util::encode_url_param(&url),
-            };
-            let req = inject_payload(&cx.req, ip, &payload);
-            let Some(resp) = rec.send(cx, "ssrf", req.as_bytes()) else {
-                continue;
-            };
-            let answer = unescaped(&String::from_utf8_lossy(&resp));
-            if answer.contains(&mark) {
+            if shows_mark("ssrf", &url) == Some(true) {
+                let nowhere = format!("{}.invalid", util::rnd_id(10));
+                let control = format!("{scheme}://{}{path}", authority(&nowhere));
+                // No answer is not the line: the server may still be
+                // looking for the host.
+                if shows_mark("control", &control) == Some(true) || cx.stopped() {
+                    return;
+                }
                 let via = if host == cx.host {
                     String::new()
                 } else {
@@ -173,13 +184,13 @@ impl PointCheck for SsrfInBand {
                     )
                 };
                 let how = format!(
-                    "The {} was set to <b>{url}</b>, a URL of the target itself, and the response carried the line <b>{}</b> from that page, which the original response did not. The server fetched the URL and returned what it got, so it can be made to send requests to internal hosts and services.{via}",
+                    "The {} was set to <b>{url}</b>, a URL of the target itself, and the response carried the line <b>{}</b> from that page, which the original response did not. A URL on a host that does not exist did not bring that line. The server fetched the URL and returned what it got, so it can be made to send requests to internal hosts and services.{via}",
                     ip.describe_short(false),
                     html_escape(&mark),
                 );
                 cx.report(vec![
                     mk_point(SSRF_IN_BAND_ISSUE, "high", "Firm", &cx.entry, ip, how)
-                        .with_evidence(evidence(std::iter::once(rec.last("ssrf")))),
+                        .with_evidence(evidence(["ssrf", "control"].map(|k| rec.last(k)))),
                 ]);
                 return;
             }
