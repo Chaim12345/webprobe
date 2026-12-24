@@ -12,6 +12,7 @@ mod background_job;
 mod background_view;
 mod backup;
 mod diag_state;
+mod disk_view;
 mod file_chooser;
 mod gql_tab;
 mod graphql_ui;

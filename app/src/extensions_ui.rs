@@ -5,6 +5,7 @@ use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
 use crate::theme;
+use webprobe_core::bcheck_library::LibraryEntry;
 
 /// F-21: the "may this extension use WebProbe AI?" queue. The engine's
 /// consent hook (installed in `main`) pushes one entry and blocks the
@@ -162,8 +163,9 @@ fn extension_settings(app: &mut App, ui: &mut Ui) {
         ui.label(RichText::new("Folder for loading library JAR files (optional)").size(12.5));
         ui.add(egui::TextEdit::singleline(&mut s.java_library_dir).desired_width(320.0));
     });
-    let jars = s.library_jars().len();
     if !s.java_library_dir.trim().is_empty() {
+        let id = egui::Id::unique(("library_jars", &s.java_library_dir));
+        let jars = crate::disk_view::look(ui.ctx(), id, || s.library_jars().len());
         ui.label(
             RichText::new(webprobe_core::util::plurals(format!(
                 "{jars} jar(s) in the folder go on every Java extension's class path."
@@ -1389,7 +1391,6 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(1));
     }
-    let events: Vec<String> = app.shared.events.lock().clone();
     egui::ScrollArea::vertical()
         .id_salt("ext_detail")
         .auto_shrink([false, false])
@@ -1439,11 +1440,14 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                                     // A Java extension runs on whichever Java
                                     // the lookup finds, not only PATH's.
                                     let java = src.kind == webprobe_core::ext_store::Kind::Java;
-                                    let ok = if java {
-                                        webprobe_core::ext_store::requirement_available(&rt)
-                                    } else {
-                                        webprobe_core::ext_store::program_available(&rt)
-                                    };
+                                    let id = egui::Id::unique(("ext_runtime", java, &rt));
+                                    let ok = *crate::disk_view::look(ui.ctx(), id, || {
+                                        if java {
+                                            webprobe_core::ext_store::requirement_available(&rt)
+                                        } else {
+                                            webprobe_core::ext_store::program_available(&rt)
+                                        }
+                                    });
                                     let absent = if java {
                                         "not found"
                                     } else {
@@ -1533,21 +1537,22 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                     );
                 }
                 let name = hooks.extension_name().to_string();
-                for ev in events.iter().filter(|e| {
+                let about = |e: &&String| {
                     e.contains(name.as_str()) || e.contains("Sidecar") || e.contains("Extension")
-                }) {
-                    let is_err = ev.to_ascii_lowercase().contains("fail")
-                        || ev.to_ascii_lowercase().contains("error");
-                    if is_err == want_err {
-                        ui.label(
-                            RichText::new(ev)
-                                .monospace()
-                                .size(12.0)
-                                .color(theme::ink_dim()),
-                        );
-                    }
-                }
-                for e in stream_lines(hooks.as_ref(), want_err) {
+                };
+                let of_stream = |e: &&String| {
+                    let e = e.to_ascii_lowercase();
+                    (e.contains("fail") || e.contains("error")) == want_err
+                };
+                let events: Vec<String> = (app.shared.events.lock().iter())
+                    .filter(about)
+                    .filter(of_stream)
+                    .cloned()
+                    .collect();
+                for e in events
+                    .into_iter()
+                    .chain(stream_lines(hooks.as_ref(), want_err))
+                {
                     ui.label(
                         RichText::new(e)
                             .monospace()
@@ -2224,7 +2229,13 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
             }
         }
     });
-    let rows = webprobe_core::bcheck_library::list(&dir);
+    let listed = egui::Id::unique("bcheck_library_list");
+    if changed {
+        crate::disk_view::forget::<Vec<LibraryEntry>>(ui.ctx(), listed);
+    }
+    let rows = crate::disk_view::look(ui.ctx(), listed, || {
+        webprobe_core::bcheck_library::list(&dir)
+    });
     let bambdas = bambda_check_states(app, ui);
     let shown = library_rows(&rows, &bambdas, &st.search);
     egui::Grid::new("bcheck_library_grid")
@@ -2496,6 +2507,7 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
     }
     if changed {
         webprobe_core::bcheck_library::install(&app.shared, Some(&dir));
+        crate::disk_view::forget::<Vec<LibraryEntry>>(ui.ctx(), listed);
     }
     if open_bambda_library {
         app.ext.sub = BAMBDA_LIBRARY_SUB;
@@ -2583,12 +2595,8 @@ fn library_rows(
 fn bambda_check_states(app: &mut App, ui: &mut Ui) -> Vec<(String, String, bool)> {
     use webprobe_core::bambda_library::Store;
     app.bambdas.ensure_loaded();
-    let checks: Vec<_> = app
-        .bambdas
-        .scripts
-        .iter()
+    let checks: Vec<_> = (app.bambdas.scripts.iter())
         .filter(|s| s.function.is_scan_check())
-        .cloned()
         .collect();
     if checks.is_empty() {
         return Vec::new();
@@ -2608,7 +2616,7 @@ fn bambda_check_states(app: &mut App, ui: &mut Ui) -> Vec<(String, String, bool)
     checks
         .into_iter()
         .zip(enabled)
-        .map(|(c, on)| (c.name, c.id, on))
+        .map(|(c, on)| (c.name.clone(), c.id.clone(), on))
         .collect()
 }
 
