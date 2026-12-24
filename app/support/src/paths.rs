@@ -158,6 +158,28 @@ pub struct Lookup {
     system: bool,
 }
 
+/// The data directory of a process without a home. The temp directory is
+/// shared on Unix, so one that another user made or can write to is not used.
+fn temporary_data_dir() -> PathBuf {
+    let temp = std::env::temp_dir();
+    if cfg!(not(unix)) {
+        return temp.join("webprobe");
+    }
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let usual = temp.join("webprobe-data");
+        if crate::util::private_dir(&usual).is_ok() {
+            return usual;
+        }
+        let own = temp.join(format!("webprobe-data-{}", crate::util::rnd_id(16)));
+        if let Err(e) = crate::util::private_dir(&own) {
+            tracing::error!("no data directory: {}: {e}", own.display());
+        }
+        own
+    })
+    .clone()
+}
+
 impl Lookup {
     /// The real environment and system locations.
     pub fn process() -> Lookup {
@@ -200,12 +222,13 @@ impl Lookup {
 
     /// Where WebProbe writes out its own embedded files: `$WEBPROBE_DATA_DIR`,
     /// else `$XDG_DATA_HOME/webprobe`, else `~/.local/share/webprobe`, else
-    /// the temp directory.
+    /// a directory of this user's own in the temp directory: code that
+    /// WebProbe runs is kept there.
     pub fn data_dir(&self) -> PathBuf {
         self.var("WEBPROBE_DATA_DIR")
             .or_else(|| self.var("XDG_DATA_HOME").map(|d| d.join("webprobe")))
             .or_else(|| self.home().map(|h| h.join(".local/share/webprobe")))
-            .unwrap_or_else(|| std::env::temp_dir().join("webprobe"))
+            .unwrap_or_else(temporary_data_dir)
     }
 
     /// Where jars fetched from Maven Central are kept (the maven module).
