@@ -574,6 +574,14 @@ links, as Katana, gospider and hakrawler do:
   `clientaccesspolicy.xml`. Each is kept only when its Content-Type is
   right, so a catch-all page does not add them all.
 
+The crawl's browser reaches the target through a proxy of WebProbe's own. Its
+requests share the task's resource pool and use the upstream proxy, hostname
+overrides, client certificates and platform authentication of the project. The
+cookie jar, session handling rules and extensions do not change them. A
+cleartext WebSocket (`ws://`) is passed on outside the pool, and an Obscura
+build without `--ignore-certificate-errors` gets a plain tunnel for HTTPS, so
+the pool, certificates and authentication do not apply to that.
+
 In the browser crawl (Chromium, Obscura or Lightpanda), each page also gets
 crawlergo-style event triggering. The events that inline `on*` handlers
 listen for are fired (mouseover, focus, change, keyup and so on; never

@@ -2752,7 +2752,8 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
     .map_err(|m| m.to_string())?
     .display()
     .to_string();
-    let confine = crate::crawl_confine::Confine::new(shared, start_url, !obscura)
+    let any_certificate = !obscura || obscura_ignores_cert_errors(&bin);
+    let confine = crate::crawl_confine::Confine::new(shared, start_url, !obscura, any_certificate)
         .map_err(|e| e.to_string())?;
     let proxy = format!("http://127.0.0.1:{}", confine.port());
     let started = std::time::Instant::now();
@@ -2786,7 +2787,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         // The WebProbe build of Obscura (third_party/obscura) accepts the
         // self-signed and internal-CA certificates test targets present, as
         // Chromium does with --ignore-certificate-errors; upstream refuses them.
-        if obscura_ignores_cert_errors(&bin) {
+        if any_certificate {
             cmd.arg("--ignore-certificate-errors");
         }
     } else {

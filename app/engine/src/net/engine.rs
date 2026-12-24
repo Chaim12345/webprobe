@@ -1446,7 +1446,7 @@ pub fn report_stream_skips(
 }
 
 /// Whether the client's request leaves the connection open (RFC 9112 §9.3).
-fn request_keeps_alive(req: &[u8]) -> bool {
+pub(crate) fn request_keeps_alive(req: &[u8]) -> bool {
     let parts = util::parse_http(req);
     let conn = util::get_header(&parts.headers, "Connection")
         .map(|v| v.to_ascii_lowercase())
