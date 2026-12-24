@@ -460,13 +460,40 @@ pub fn parse(text: &str) -> Vec<Step> {
 }
 
 /// The text block for one recorded request, ready to append to a macro.
-pub fn step_text(request: &[u8], https: bool, derive: &[String]) -> String {
+pub fn step_text(request: &[u8], https: bool, derive: &[(String, Option<usize>)]) -> String {
     step_block(&Step {
         request: request.to_vec(),
         https,
-        derive: derive.iter().map(|name| (name.clone(), None)).collect(),
+        derive: derive.to_vec(),
         ..step_options("")
     })
+}
+
+/// Which parameters of a recorded `request` to derive, as Burp's recorder
+/// sets them up: those that have the value an earlier response gave for that
+/// name, a form's token for one. `prior` holds what each step before it was
+/// answered when it was recorded, None where that is not known; the last one
+/// with the value counts.
+pub fn recorded_sources(request: &[u8], prior: &[Option<Answer>]) -> Vec<(String, Option<usize>)> {
+    let source = |name: &str| {
+        let (place, sent) = param_location(request, name).filter(|(_, sent)| !sent.is_empty())?;
+        let sent = match place {
+            "json" => sent,
+            _ => webprobe_support::util::url_decode(&sent),
+        };
+        let at = (prior.iter()).rposition(|answer| {
+            let value = answer.as_ref().and_then(|a| a.value(name));
+            value.is_some_and(|value| value == sent)
+        })?;
+        // The step right before is what a derived value is read from anyway.
+        Some((at + 1 < prior.len()).then_some(at + 1))
+    };
+    param_names(request)
+        .into_iter()
+        // A step line cannot name these.
+        .filter(|name| !name.contains(|c: char| c.is_whitespace() || ",@".contains(c)))
+        .filter_map(|name| source(&name).map(|at| (name, at)))
+        .collect()
 }
 
 /// The value of `name` in a response: a Set-Cookie of that name, a form
@@ -783,6 +810,41 @@ mod tests {
         assert!(parse("  \n\n").is_empty());
     }
 
+    /// #1708: a recorded token is taken from the page it came from when the
+    /// macro runs; what the user typed is sent as it was.
+    #[test]
+    fn a_recorded_parameter_is_derived_from_the_response_that_gave_it() {
+        let page = |fields: &str| {
+            let page = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{fields}");
+            Some(Answer::from(page.into_bytes()))
+        };
+        let prior = [
+            page("<input name=csrf value='a+b=='><input name=flow value=f1><input name=user>"),
+            None,
+            page("<input name=flow value=f2><input name=step value=2>"),
+        ];
+        let request = b"POST /login?flow=f1&step=2 HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\ncsrf=a%2Bb%3D%3D&user=bob&empty=";
+        let derived = recorded_sources(request, &prior);
+        assert_eq!(
+            derived,
+            [
+                ("flow".to_string(), Some(1)),
+                ("step".to_string(), None),
+                ("csrf".to_string(), Some(1)),
+            ]
+        );
+        assert_eq!(
+            parse(&step_text(request, true, &derived))[0].derive,
+            derived
+        );
+        assert!(recorded_sources(request, &[]).is_empty());
+        let json = b"POST /api HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"csrf\":\"a+b==\",\"flow\":1}";
+        assert_eq!(
+            recorded_sources(json, &prior[..1]),
+            [("csrf".to_string(), None)]
+        );
+    }
+
     #[test]
     fn recorded_steps_round_trip_through_the_text_form() {
         let req = b"POST /a?x=1 HTTP/1.1\r\nHost: h.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\nb=2";
@@ -792,7 +854,7 @@ mod tests {
             false,
             &[],
         ));
-        macro_text.push_str(&step_text(req, true, &["b".to_string()]));
+        macro_text.push_str(&step_text(req, true, &[("b".to_string(), None)]));
         let steps = parse(&macro_text);
         assert_eq!(steps.len(), 2);
         assert_eq!(

@@ -202,6 +202,19 @@ fn append_step(text: &mut String, block: &str) {
     text.push_str(block);
 }
 
+/// Append the recorded `items`. A parameter with the value an earlier one of
+/// them was answered with is derived from that step's response.
+fn record(text: &mut String, items: &[net::HistEntry]) {
+    // The responses the steps already there were recorded with are not kept.
+    let mut prior = vec![None; macros::parse(text).len()];
+    for e in items {
+        let request = crate::util::origin_form(&e.req_raw);
+        let derive = macros::recorded_sources(&request, &prior);
+        append_step(text, &macros::step_text(&request, e.https, &derive));
+        prior.push(e.resp_raw.as_deref().map(macros::Answer::from));
+    }
+}
+
 fn recorder_window(app: &mut App, ctx: &egui::Context) {
     let mut rec: Recorder = ctx.data_mut(|d| d.get_temp(recorder_id()).unwrap_or_default());
     if !rec.open {
@@ -215,7 +228,7 @@ fn recorder_window(app: &mut App, ctx: &egui::Context) {
         .show_dialog(ctx, &mut open, |ui| {
             ui.label(
                 RichText::new(
-                    "Tick the requests the macro should send. They are added in the order you tick them.",
+                    "Tick the requests the macro should send. They are added in the order you tick them. A parameter with a value from an earlier response, a CSRF token for one, is set to be derived from it.",
                 )
                 .size(12.0)
                 .color(theme::ink_dim()),
@@ -282,13 +295,9 @@ fn recorder_window(app: &mut App, ctx: &egui::Context) {
                 });
         });
     if add {
-        for id in &rec.picked {
-            if let Some(e) = app.shared.history.get(*id) {
-                let block = macros::step_text(&crate::util::origin_form(&e.req_raw), e.https, &[]);
-                append_step(&mut app.shell.macro_ed.request, &block);
-            }
-        }
-        rec.picked.clear();
+        let picked = rec.picked.drain(..);
+        let items: Vec<_> = picked.filter_map(|id| app.shared.history.get(id)).collect();
+        record(&mut app.shell.macro_ed.request, &items);
         open = false;
     }
     rec.open = open;
@@ -325,8 +334,7 @@ fn actions(app: &mut App, ui: &mut Ui) {
             .clicked()
             && let Some(e) = selected
         {
-            let block = macros::step_text(&crate::util::origin_form(&e.req_raw), e.https, &[]);
-            append_step(&mut app.shell.macro_ed.request, &block);
+            record(&mut app.shell.macro_ed.request, &[e]);
         }
         let editor = &mut app.shell.macro_ed;
         let running = editor.test.job.is_running();
@@ -787,6 +795,35 @@ mod tests {
         assert_eq!(step_params(&steps[1]), ["next", "user", "csrf"]);
         assert_eq!(step_title(&steps[1]), "POST app.test /login?next=1");
         assert!(step_params(&steps[0]).is_empty());
+    }
+
+    /// A login recorded in one go sends the token of its own form.
+    #[test]
+    fn a_recorded_token_is_derived_from_its_form() {
+        let item = |request: &str, response: &str| net::HistEntry {
+            https: true,
+            req_raw: request.as_bytes().to_vec().into(),
+            resp_raw: Some(response.as_bytes().to_vec().into()),
+            ..Default::default()
+        };
+        let form = item(
+            "GET /login HTTP/1.1\r\nHost: a\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n\r\n<input name=csrf value=t1>",
+        );
+        let ad = item(
+            "GET /ad HTTP/1.1\r\nHost: a\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\n\r\n",
+        );
+        let login = item(
+            "GET /do?csrf=t1&user=bob HTTP/1.1\r\nHost: a\r\n\r\n",
+            "HTTP/1.1 302 Found\r\n\r\n",
+        );
+        let mut text = "GET /first HTTP/1.1\nHost: a\n".to_string();
+        record(&mut text, &[form, ad, login]);
+        let steps = macros::parse(&text);
+        assert_eq!(steps.len(), 4);
+        assert_eq!(param_mode(&steps[3], "csrf"), ParamMode::Derive(Some(2)));
+        assert_eq!(param_mode(&steps[3], "user"), ParamMode::Request);
     }
 
     #[test]
