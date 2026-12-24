@@ -14,7 +14,7 @@ fn passive_audit_runs_for_in_scope_traffic() {
     // #38); the app does this at startup, tests do it here (the OnceLock
     // makes repeat calls no-ops).
     crate::scan::register_scan_hooks();
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
     shared.scope.lock().push(ScopeRule {
         enabled: true,

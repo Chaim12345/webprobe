@@ -85,7 +85,7 @@ fn a_passive_audit_sends_nothing() {
     crate::test_checks();
     crate::scan::register_task_ops();
     crate::scan::register_scan_hooks();
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let (port, hits) = origin();
     let id = enqueue(
         &shared,
@@ -110,7 +110,7 @@ fn an_active_audit_without_ranges_is_unchanged() {
     crate::test_checks();
     crate::scan::register_task_ops();
     crate::scan::register_scan_hooks();
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let (port, hits) = origin();
     let e = entry(port, "/a?x=1", true);
     let expected = crate::scan::insertion_points(&String::from_utf8_lossy(&e.req_raw)).len();

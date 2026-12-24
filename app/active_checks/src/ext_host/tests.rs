@@ -187,7 +187,7 @@ fn legacy_scan_check_runs_in_real_passive_and_active_scans() {
     };
     let dir = legacy_stage_extension("LegacyScanCheckExtension", &legacy)
         .expect("legacy scan extension compiles");
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     let port = echo_responder();
     let opts = SidecarOptions {
         headless: true,
@@ -405,7 +405,7 @@ fn legacy_payload_offsets_of_a_body_point_cover_only_the_payload() {
     };
     let dir = legacy_stage_extension("LegacyScanCheckExtension", &legacy)
         .expect("legacy scan extension compiles");
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     let port = echo_responder();
     let opts = SidecarOptions {
         headless: true,
@@ -586,7 +586,7 @@ fn montoya_scanner_matches_burp() {
     crate::scan::register_task_ops();
     crate::scan::register_type_checks();
     scanner_corpus_server();
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     let sc = Arc::new(
         JavaSidecar::spawn_with(
             dir.to_str().unwrap(),
@@ -687,7 +687,7 @@ fn montoya_start_audit() {
     crate::scan::register_scan_hooks();
     crate::scan::register_task_ops();
     crate::scan::register_type_checks();
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     let port = echo_responder();
     shared.history.push(crate::net::HistEntry {
         id: 1,
@@ -739,7 +739,7 @@ fn montoya_audit_configuration_and_ranges() {
     crate::scan::register_scan_hooks();
     crate::scan::register_task_ops();
     crate::scan::register_type_checks();
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     let port = echo_responder();
     shared.history.push(crate::net::HistEntry {
         id: 1,
@@ -799,7 +799,7 @@ fn stage4_scan_checks_and_engine_calls() {
         skip_without_java();
         return;
     };
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     let port = echo_responder();
     let entry = |path: &str, resp: Option<&[u8]>| crate::net::HistEntry {
         id: 1,

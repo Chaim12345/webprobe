@@ -5,7 +5,7 @@ use webprobe_engine::net::*;
 #[test]
 fn scanner_rejection_does_not_log_request_or_cookie() {
     crate::test_checks();
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     crate::scan::start_active_scan(
         shared.clone(),
         HistEntry {

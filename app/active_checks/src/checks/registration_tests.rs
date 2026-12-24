@@ -3,8 +3,6 @@
 // reported. registered_checks.txt was written from that engine's catalogue; a
 // new check adds its line where it runs.
 
-use super::*;
-
 #[test]
 fn the_registered_ids_and_their_order_are_unchanged() {
     crate::test_checks();

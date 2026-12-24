@@ -71,7 +71,7 @@ fn scan_with_bchecks(
     req_raw: String,
     path: &str,
 ) -> (Arc<Shared>, Vec<(String, String, String)>) {
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     let mut cfg = crate::scan_config::ScanConfig::default();
     for (id, ..) in crate::scan::check_catalogue() {
         cfg.disabled_checks.insert(id.into());
@@ -168,7 +168,7 @@ fn burp_path_example_finds_the_backup_file() {
 fn burp_passive_example_flags_the_leaked_aws_key() {
     crate::test_checks();
     // Passive runs from the passive pass, not the active scan.
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     crate::scan_config::shared_config(&shared).lock().bchecks = vec![PASSIVE_BC.to_string()];
     let req = b"GET / HTTP/1.1\r\nHost: lab.local\r\n\r\n".to_vec();
     let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 25\r\n\r\nkey: AKIAIOSFODNN7EXAMPLE".to_vec();
@@ -213,7 +213,7 @@ fn burp_passive_example_survives_add_passive_issues_gate() {
     // which is not a KB issue name, so add_passive_issues dropped them
     // while "WebProbe extra checks" was off (the existing test bypasses
     // that gate by calling passive_check_for directly).
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     crate::scan_config::shared_config(&shared).lock().bchecks = vec![PASSIVE_BC.to_string()];
     let mut e = crate::net::HistEntry {
         host: "lab.local".into(),
@@ -315,7 +315,7 @@ fn burp_collaborator_example_reports_blind_ssrf() {
     let req_t = format!("GET /a HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     // the "target" fetched the collaborator URL: an HTTP interaction
     // arrives for the generated payload
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     let mut cfg = crate::scan_config::ScanConfig::default();
     for (id, ..) in crate::scan::check_catalogue() {
         cfg.disabled_checks.insert(id.into());
@@ -355,7 +355,7 @@ fn burp_log4shell_example_reports_only_with_a_first_payload_interaction() {
     // interaction for the first payload only (the app resolved the LDAP
     // host, the invalid `jmdi:lxap` scheme never reaches DNS).
     let port = lab_serve(|_m, _path, _raw| http("ok"));
-    let shared = crate::net::Shared::new();
+    let shared = crate::net::Shared::in_memory();
     let mut cfg = crate::scan_config::ScanConfig::default();
     for (id, ..) in crate::scan::check_catalogue() {
         cfg.disabled_checks.insert(id.into());
@@ -390,7 +390,7 @@ fn burp_log4shell_example_reports_only_with_a_first_payload_interaction() {
     drop(issues);
 
     // Without any interaction, the check stays quiet.
-    let shared2 = crate::net::Shared::new();
+    let shared2 = crate::net::Shared::in_memory();
     let mut cfg2 = crate::scan_config::ScanConfig::default();
     for (id, ..) in crate::scan::check_catalogue() {
         cfg2.disabled_checks.insert(id.into());

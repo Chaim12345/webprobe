@@ -34,16 +34,20 @@ pub struct ActiveChecks {
     pub run_dom_stored_stage: fn(&Arc<Shared>, u64),
 }
 
+/// One exchange audited: with which checks are on, the state kept across
+/// responses and the time the script analysis may take.
+pub type RunPassive = fn(
+    &HistEntry,
+    &dyn Fn(&str) -> bool,
+    Option<&webprobe_scan_state::passive_state::PassiveState>,
+    Duration,
+) -> Vec<ScanIssue>;
+
 /// The passive checks.
 pub struct PassiveChecks {
     /// The fixed record of every check, in run order.
     pub library: fn() -> &'static [CheckDef],
-    pub run_budgeted: fn(
-        &HistEntry,
-        &dyn Fn(&str) -> bool,
-        Option<&webprobe_scan_state::passive_state::PassiveState>,
-        Duration,
-    ) -> Vec<ScanIssue>,
+    pub run_budgeted: RunPassive,
     /// Whether `id` is one of the script mining checks (WebProbe's own).
     pub is_mining_check: fn(&str) -> bool,
     /// What a check needs and lacks, for the Settings check list.

@@ -292,7 +292,7 @@ fn eight_audit_tasks_share_the_default_pool_fairly() {
 fn tasks_run_in_order_and_can_be_paused_resumed_and_cancelled() {
     crate::test_checks();
     crate::scan::register_task_ops();
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let (port, hits) = origin();
     let a = enqueue(
         &shared,
@@ -399,7 +399,7 @@ fn tasks_run_in_order_and_can_be_paused_resumed_and_cancelled() {
 fn cancel_stops_a_running_task() {
     crate::test_checks();
     crate::scan::register_task_ops();
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let (port, _hits) = origin();
     let entries: Vec<HistEntry> = (0..20)
         .map(|i| entry(port, &format!("/item{i}?x=1")))
@@ -430,7 +430,7 @@ fn cancel_stops_a_running_task() {
 fn single_scan_queues_behind_a_running_task() {
     crate::test_checks();
     crate::scan::register_task_ops();
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let (port, hits) = origin();
     let a = enqueue(
         &shared,
