@@ -105,8 +105,9 @@ pub struct TaskRun {
     /// requests that got no response.
     pub item_failed: AtomicBool,
     /// The run belongs to a replaced project (#1482): its threads' writes
-    /// (issues, crawl items, Logger rows) are dropped.
-    pub fenced: AtomicBool,
+    /// (issues, crawl items, Logger rows) are dropped. Shared with the runs
+    /// that work for this one, as `stop` is, whenever they were made (#1819).
+    pub fenced: Arc<AtomicBool>,
     /// The run this one audits items for, beside its other children (a
     /// batch auditing several items at once): it shares that run's stop
     /// token and stored-input store, and that run's pause holds it too.
@@ -137,13 +138,14 @@ impl TaskRun {
     }
 
     /// A run for one of a batch's parallel item workers: the same task, stop
-    /// token and stored-input store, its own busy flag and progress.
+    /// token, project fence and stored-input store, its own busy flag and
+    /// progress.
     pub fn child(self: &Arc<Self>) -> Arc<TaskRun> {
         Arc::new(TaskRun {
             id: self.id,
             stop: Arc::clone(&self.stop),
             stored: Arc::clone(&self.stored),
-            fenced: AtomicBool::new(self.fenced.load(Ordering::SeqCst)),
+            fenced: Arc::clone(&self.fenced),
             parent: Some(Arc::clone(self)),
             ..TaskRun::default()
         })
@@ -647,5 +649,19 @@ mod child_run_tests {
         assert!(!parent.is_busy());
         child.release();
         assert!(!child.is_busy());
+    }
+
+    /// #1819: a project switch knows the task's run only, and its workers are
+    /// waiting for responses by then.
+    #[test]
+    fn fencing_a_run_fences_the_workers_it_has_already() {
+        let scan = ScanRun::default();
+        let run = scan.open_task_run(7);
+        let child = run.child();
+        let grandchild = child.child();
+        assert!(!child.fenced.load(Ordering::SeqCst));
+        scan.fence_task_runs();
+        assert!(child.fenced.load(Ordering::SeqCst));
+        assert!(grandchild.fenced.load(Ordering::SeqCst));
     }
 }
