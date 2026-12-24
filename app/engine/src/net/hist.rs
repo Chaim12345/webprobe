@@ -345,7 +345,23 @@ pub fn record_entry_verbatim(
     );
     let tracker: DiffTrackerSlot = shared.tool_state.get_or_insert();
     e.diffs = tracker.lock().diff(&loc, diff_attrs(&e));
-    e.audited = shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico";
+    // Live passive audit (AuditDefaults.json: scan_type_passive enabled).
+    // Scope rules match full URLs ("https://host/..."). This built-in live
+    // audit covers all traffic until a scope is set (#909: said explicitly,
+    // not through an empty scope).
+    let audit = if scan
+        && shared.scan_cfg.enabled.load(Ordering::SeqCst)
+        && e.path != "/favicon.ico"
+        && shared
+            .scope
+            .lock()
+            .in_scope_or_unscoped(&(history_host(&e) + &e.path))
+    {
+        scan_hooks()
+    } else {
+        None
+    };
+    e.audited = audit.is_some();
     // Worked out here, once, so the history table's filter and MIME column
     // find it on the row instead of parsing the response on the UI thread.
     burp_mime_of(&e);
@@ -377,45 +393,14 @@ pub fn record_entry_verbatim(
             shared.crawl.progress.lock().queue(e.id);
         }
     }
-    // live passive audit (AuditDefaults.json: scan_type_passive enabled),
-    // bounded by the crawler's unique-location cap (CrawlDefaults.json: 1500)
-    let hooks =
-        if scan && shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico" {
-            scan_hooks()
-        } else {
-            None
-        };
-    if let Some(hooks) = hooks {
-        let loc = format!(
-            "{}:{}{}",
-            e.host,
-            e.port,
-            e.path.split('?').next().unwrap_or("")
-        );
-        // Scope rules match full URLs ("https://host/..."): the location key
-        // has no scheme, so with any include rule nothing was ever in scope.
-        // This built-in live audit covers all traffic until a scope is set
-        // (#909: said explicitly, not through an empty scope).
-        let within_scope = shared
-            .scope
-            .lock()
-            .in_scope_or_unscoped(&(history_host(&e) + &e.path));
-        let within_cap = {
-            let mut locs = shared.scan_cfg.locations.lock();
-            if locs.contains(&loc) || locs.len() < hooks.crawl_max_unique_locations() {
-                locs.insert(loc);
-                true
-            } else {
-                false
-            }
-        };
-        // AR-05: with a worker running the audit is queued, so a slow
-        // passive check does not hold this proxy connection. Without one
-        // (a direct caller, a full queue) it runs here, as before.
-        if within_scope && within_cap && !live_audit(shared).enqueue(&e) {
-            let issues = hooks.passive_check_live(shared, &e);
-            hooks.add_passive_issues(shared, issues);
-        }
+    // AR-05: with a worker running the audit is queued, so a slow passive
+    // check does not hold this proxy connection. Without one (a direct
+    // caller, a full queue) it runs here, as before.
+    if let Some(hooks) = audit
+        && !live_audit(shared).enqueue(&e)
+    {
+        let issues = hooks.passive_check_live(shared, &e);
+        hooks.add_passive_issues(shared, issues);
     }
     // #1028: live tasks the user added that take Proxy traffic.
     if scan {

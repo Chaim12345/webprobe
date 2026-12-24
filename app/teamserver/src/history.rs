@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 use webprobe_engine::project::ProjectHistory;
 use webprobe_support::hist::{HistSource, Timing};
 
-use crate::store::{StoreError, io};
+use crate::store::{StoreError, append_whole, io};
 
 pub const HISTORY_LOG_FILE: &str = "history.log";
 
@@ -431,6 +431,8 @@ fn checksum(seq: u64, payload: &[u8]) -> [u8; 4] {
 
 /// Frame and append one batch, flushed before the call returns. Called
 /// before the batch's op is appended to the op log (see the module text).
+/// After an error the file is as it was, except for
+/// [`StoreError::Unfinished`].
 pub fn append_batch(pdir: &Path, batch: &HistoryBatch) -> Result<BatchLocation, StoreError> {
     let path = pdir.join(HISTORY_LOG_FILE);
     let payload = serde_json::to_vec(batch).map_err(|source| StoreError::Parse {
@@ -448,16 +450,12 @@ pub fn append_batch(pdir: &Path, batch: &HistoryBatch) -> Result<BatchLocation, 
     head[..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
     head[4..8].copy_from_slice(&checksum(batch.seq, &payload));
     head[8..].copy_from_slice(&batch.seq.to_le_bytes());
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(io("open", &path))?;
-    file.write_all(&head).map_err(io("write", &path))?;
-    file.write_all(&payload).map_err(io("write", &path))?;
-    file.sync_data().map_err(io("sync", &path))?;
+    let start = append_whole(&path, |file| {
+        file.write_all(&head)?;
+        file.write_all(&payload)
+    })?;
     Ok(BatchLocation {
-        offset: current + FRAME_HEAD as u64,
+        offset: start + FRAME_HEAD as u64,
         len: payload.len() as u32,
     })
 }
@@ -483,6 +481,10 @@ pub fn discard_batch(pdir: &Path, location: BatchLocation) -> Result<(), StoreEr
 /// append starts clean: a torn final frame (a crash mid-append), and a
 /// whole final frame that no op names (a crash after the batch was written
 /// and before its op was).
+///
+/// Earlier versions could leave half a frame behind a failed write and
+/// append after it (#1784). When an op names a batch that the walk from head
+/// to head did not reach, the rest of the file is searched for it.
 pub fn index_log(
     pdir: &Path,
     history_ops: &std::collections::BTreeSet<u64>,
@@ -501,32 +503,30 @@ pub fn index_log(
     let len = file.metadata().map_err(io("read", &path))?.len();
     let mut offset = 0u64;
     let mut frames: Vec<(u64, BatchLocation)> = Vec::new();
-    while offset + FRAME_HEAD as u64 <= len {
-        let mut head = [0u8; FRAME_HEAD];
-        file.seek(SeekFrom::Start(offset))
-            .map_err(io("read", &path))?;
-        file.read_exact(&mut head).map_err(io("read", &path))?;
-        let payload_len = u32::from_le_bytes(head[..4].try_into().expect("4"));
-        let seq = u64::from_le_bytes(head[8..].try_into().expect("8"));
-        let end = offset + FRAME_HEAD as u64 + u64::from(payload_len);
-        if payload_len as usize > MAX_FRAME_PAYLOAD || end > len {
+    loop {
+        offset = walk_frames(&mut file, &path, offset, len, &mut frames)?;
+        // Appends are whole frames in order, so only the last can be torn.
+        // Where a half frame was walked over, the ones after it are not
+        // frames either.
+        while let Some((seq, location)) = frames.last().copied()
+            && read_payload(&mut file, &path, seq, location).is_err()
+        {
+            frames.pop();
+            offset = location.offset - FRAME_HEAD as u64;
+        }
+        let reached = frames.last().map(|(seq, _)| *seq);
+        let missing: std::collections::BTreeSet<u64> = history_ops
+            .iter()
+            .copied()
+            .filter(|seq| reached.is_none_or(|reached| *seq > reached))
+            .collect();
+        if offset >= len || missing.is_empty() {
             break;
         }
-        frames.push((
-            seq,
-            BatchLocation {
-                offset: offset + FRAME_HEAD as u64,
-                len: payload_len,
-            },
-        ));
-        offset = end;
-    }
-    // Appends are whole frames in order, so only the last can be torn.
-    if let Some((seq, location)) = frames.last().copied()
-        && read_payload(&mut file, &path, seq, location).is_err()
-    {
-        frames.pop();
-        offset = location.offset - FRAME_HEAD as u64;
+        match find_frame(&mut file, &path, offset + 1, len, &missing)? {
+            Some(next) => offset = next,
+            None => break,
+        }
     }
     if let Some((seq, location)) = frames.last().copied()
         && !history_ops.contains(&seq)
@@ -544,6 +544,78 @@ pub fn index_log(
         }
     }
     Ok(index)
+}
+
+/// Go from frame head to frame head, starting at `offset`, and add what they
+/// state to `frames`. Returns where that ends: at the end of the file, or at
+/// the first head that cannot be one.
+fn walk_frames(
+    file: &mut std::fs::File,
+    path: &Path,
+    mut offset: u64,
+    len: u64,
+    frames: &mut Vec<(u64, BatchLocation)>,
+) -> Result<u64, StoreError> {
+    while offset + FRAME_HEAD as u64 <= len {
+        let mut head = [0u8; FRAME_HEAD];
+        file.seek(SeekFrom::Start(offset))
+            .map_err(io("read", path))?;
+        file.read_exact(&mut head).map_err(io("read", path))?;
+        let Some((seq, location)) = stated_frame(&head, offset, len) else {
+            break;
+        };
+        frames.push((seq, location));
+        offset = location.offset + u64::from(location.len);
+    }
+    Ok(offset)
+}
+
+/// The frame that a head at `offset` states, when it fits in the file.
+fn stated_frame(head: &[u8], offset: u64, len: u64) -> Option<(u64, BatchLocation)> {
+    let payload_len = u32::from_le_bytes(head[..4].try_into().expect("4"));
+    let seq = u64::from_le_bytes(head[8..FRAME_HEAD].try_into().expect("8"));
+    let location = BatchLocation {
+        offset: offset + FRAME_HEAD as u64,
+        len: payload_len,
+    };
+    let fits = payload_len as usize <= MAX_FRAME_PAYLOAD
+        && location.offset + u64::from(payload_len) <= len;
+    fits.then_some((seq, location))
+}
+
+/// The first whole frame at or after `from` that holds the batch of one of
+/// the ops in `seqs`.
+fn find_frame(
+    file: &mut std::fs::File,
+    path: &Path,
+    from: u64,
+    len: u64,
+    seqs: &std::collections::BTreeSet<u64>,
+) -> Result<Option<u64>, StoreError> {
+    const STEP: u64 = 1024 * 1024;
+    let mut start = from;
+    let mut chunk = Vec::new();
+    while start + FRAME_HEAD as u64 <= len {
+        chunk.clear();
+        file.seek(SeekFrom::Start(start))
+            .map_err(io("read", path))?;
+        // Every head that starts within this step is whole in the chunk.
+        Read::by_ref(file)
+            .take(STEP + FRAME_HEAD as u64 - 1)
+            .read_to_end(&mut chunk)
+            .map_err(io("read", path))?;
+        for (at, head) in chunk.windows(FRAME_HEAD).enumerate() {
+            let offset = start + at as u64;
+            if let Some((seq, location)) = stated_frame(head, offset, len)
+                && seqs.contains(&seq)
+                && read_payload(file, path, seq, location).is_ok()
+            {
+                return Ok(Some(offset));
+            }
+        }
+        start += STEP;
+    }
+    Ok(None)
 }
 
 fn read_payload(
@@ -835,6 +907,14 @@ pub(crate) mod tests {
         assert_eq!(index_log(&dir, &ops).expect("index").len(), 2);
         assert_eq!(std::fs::metadata(&path).expect("meta").len(), whole);
 
+        // A disk that is full halfway through a batch leaves nothing behind.
+        let failed = append_whole(&path, |file| {
+            file.write_all(&[9, 0, 0, 0])?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        assert!(matches!(failed, Err(StoreError::Io { .. })), "{failed:?}");
+        assert_eq!(std::fs::metadata(&path).expect("meta").len(), whole);
+
         // A read of a location whose bytes changed fails its checksum.
         let bytes = std::fs::read(&path).expect("read");
         let mut flipped = bytes.clone();
@@ -853,5 +933,39 @@ pub(crate) mod tests {
         let index = index_log(&dir, &ops).expect("index");
         assert_eq!(index.len(), 1, "the damaged last batch is dropped");
         assert_eq!(std::fs::metadata(&path).expect("meta").len(), after_first);
+    }
+
+    /// Half a batch in the middle of the file, as an earlier version left it
+    /// after a failed write, hides none of the batches after it (#1784).
+    #[test]
+    fn batches_after_half_a_frame_are_found() {
+        let dir = crate::test_dir("history-half-frame");
+        let path = dir.join(HISTORY_LOG_FILE);
+        append_batch(&dir, &batch(2, "u-1")).expect("append");
+        let first_len = std::fs::metadata(&path).expect("meta").len() as usize;
+        for seq in [3, 4, 6] {
+            append_batch(&dir, &batch(seq, &format!("u-{seq}"))).expect("append");
+        }
+        let whole = std::fs::read(&path).expect("read");
+        let (one, rest) = whole.split_at(first_len);
+        let ops = std::collections::BTreeSet::from([2u64, 3, 4, 6]);
+        // The failed write had the sequence the next batch then got. Cut
+        // inside the head, right after it and inside the payload, and with
+        // a stated length that ends inside and past the file.
+        for (cut, stated) in [(7, 90u32), (FRAME_HEAD, 90), (60, 200), (60, 1_000_000)] {
+            let mut half = vec![b'x'; 60];
+            half[..4].copy_from_slice(&stated.to_le_bytes());
+            half[8..FRAME_HEAD].copy_from_slice(&3u64.to_le_bytes());
+            half.truncate(cut);
+            let damaged = [one, &half, rest].concat();
+            std::fs::write(&path, &damaged).expect("write");
+
+            let index = index_log(&dir, &ops).expect("index");
+            assert_eq!(index.len(), 4, "cut {cut} stated {stated}");
+            for (&seq, &location) in &index {
+                assert_eq!(read_batch(&dir, seq, location).expect("read").seq, seq);
+            }
+            assert_eq!(std::fs::read(&path).expect("read"), damaged);
+        }
     }
 }

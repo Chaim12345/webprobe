@@ -360,8 +360,12 @@ impl Tee {
         }
     }
 
-    /// Keep `bytes` (up to [`TEE_MAX`] in total).
+    /// Keep `bytes` (up to [`TEE_MAX`] in total). Once some were dropped
+    /// nothing more is kept: what is there is the start, without a gap.
     pub fn push(&mut self, bytes: &[u8]) {
+        if self.truncated {
+            return;
+        }
         let room = TEE_MAX.saturating_sub(self.len()) as usize;
         if bytes.len() > room {
             self.truncated = true;
@@ -411,12 +415,19 @@ impl Tee {
         let Some(f) = self.file.as_mut() else {
             return false;
         };
-        if f.write_all(&self.buf).is_err() {
-            return false;
+        // What a write that failed half-way took is written: a later try
+        // goes on after it.
+        let mut done = 0;
+        while done < self.buf.len() {
+            match f.write(&self.buf[done..]) {
+                Ok(n) if n > 0 => done += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                _ => break,
+            }
         }
-        self.written += self.buf.len() as u64;
-        self.buf.clear();
-        true
+        self.written += done as u64;
+        self.buf.drain(..done);
+        self.buf.is_empty()
     }
 
     /// The kept bytes as one body (file-backed when they left memory).
@@ -476,6 +487,7 @@ pub struct LiveSink<'a> {
     reported: usize,
     streaming: bool,
     complete: bool,
+    cut: bool,
 }
 
 impl<'a> LiveSink<'a> {
@@ -494,12 +506,18 @@ impl<'a> LiveSink<'a> {
             reported: 0,
             streaming: false,
             complete: false,
+            cut: false,
         }
     }
 
     /// The whole streamed response, when the response was streaming.
     pub fn into_response(self) -> Option<Vec<u8>> {
         self.streaming.then_some(self.shown)
+    }
+
+    /// True when bytes past [`LIVE_MAX`] were dropped.
+    pub fn cut(&self) -> bool {
+        self.cut
     }
 
     /// True once a streamed response ended on its own (not cut or cancelled).
@@ -527,6 +545,7 @@ impl ResponseSink for LiveSink<'_> {
     }
     fn payload(&mut self, bytes: &[u8]) {
         let room = LIVE_MAX.saturating_sub(self.shown.len());
+        self.cut |= bytes.len() > room;
         self.shown
             .extend_from_slice(&bytes[..bytes.len().min(room)]);
     }
@@ -737,5 +756,32 @@ mod tests {
         let mut small = Tee::new();
         small.push(b"abc");
         assert_eq!(&*small.finish(), b"abc");
+    }
+
+    /// #1793: a file that takes no more bytes ends the copy there.
+    #[test]
+    fn a_tee_that_cannot_write_keeps_the_start_only() {
+        let path = std::env::temp_dir().join(format!("wp-tee-{}", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        let mut t = Tee::new();
+        // Opened for reading only, so every write fails.
+        t.file = Some(std::fs::File::open(&path).unwrap());
+        t.push(&vec![1; TEE_BUFFER + 10]);
+        assert!(t.truncated());
+        t.push(b"later");
+        assert_eq!(t.len(), TEE_BUFFER as u64);
+        assert!(t.buf.iter().all(|&b| b == 1));
+        drop(t);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_live_view_says_when_it_dropped_bytes() {
+        let (running, quiet) = (|| false, |_: &[u8], _: bool| {});
+        let mut sink = LiveSink::new("http://h/", StreamSettings::default(), &running, &quiet);
+        sink.payload(&vec![0; LIVE_MAX]);
+        assert!(!sink.cut());
+        sink.payload(b"x");
+        assert!(sink.cut());
     }
 }

@@ -1869,7 +1869,8 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
     match loaded {
         Ok((text, json)) => {
             let mut listener = webprobe_core::burp_config::ProxyListener::of(&app.shared);
-            let mut http = webprobe_core::burp_config::HttpOptions::default();
+            // What the file does not name stays as it is (#1869).
+            let mut http = webprobe_core::scan_config::http_options(&app.shared);
             let mut notes = Vec::new();
             webprobe_core::burp_config::apply_project_options(
                 &json,

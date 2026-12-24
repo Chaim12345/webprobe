@@ -525,6 +525,7 @@ fn apply_header(
     out.extend_from_slice(&bytes[..parts.header_start]);
 
     let mut changed = false;
+    let mut rest = parts.header_end;
     let mut pos = parts.header_start;
     while pos < parts.header_end {
         let (content_end, next) = line_bounds(bytes, pos, parts.header_end);
@@ -535,6 +536,11 @@ fn apply_header(
                 // As in Burp, replacing a whole header line with an empty
                 // string removes that header line, including its line ending.
                 changed = true;
+                if next >= parts.header_end {
+                    // The last line's ending stands before the blank line,
+                    // outside the header block (#1813).
+                    rest += line_ending(&bytes[rest..]);
+                }
             }
             Some(replaced) => {
                 out.extend_from_slice(&replaced);
@@ -549,8 +555,17 @@ fn apply_header(
         pos = next;
     }
 
-    out.extend_from_slice(&bytes[parts.header_end..]);
+    out.extend_from_slice(&bytes[rest..]);
     if changed { Some(out) } else { None }
+}
+
+/// How many bytes the line ending at the start of `bytes` has.
+fn line_ending(bytes: &[u8]) -> usize {
+    if bytes.starts_with(b"\r\n") {
+        2
+    } else {
+        usize::from(bytes.starts_with(b"\n"))
+    }
 }
 
 /// Append `line` as the last header line, with the message's line ending.
@@ -953,6 +968,39 @@ mod tests {
         assert_eq!(
             out,
             "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world"
+        );
+    }
+
+    #[test]
+    fn a_removed_last_header_leaves_the_body_where_it_was() {
+        let remove = |m: &str| rule(MrScope::RequestHeader, m, "", true);
+        for body in ["", "hello", "\r\nhello"] {
+            for eol in ["\r\n", "\n"] {
+                let message = |headers: &[&str]| {
+                    let mut lines = vec!["POST / HTTP/1.1"];
+                    lines.extend(headers);
+                    format!("{}{eol}{eol}{body}", lines.join(eol))
+                };
+                let all = message(&["Host: h", "X-A: 1", "X-B: 2"]);
+                let cases: [(&str, &[&str]); 4] = [
+                    ("^X-B.*$", &["Host: h", "X-A: 1"]),
+                    ("^X-.*$", &["Host: h"]),
+                    ("^X-A.*$", &["Host: h", "X-B: 2"]),
+                    ("^.*$", &[]),
+                ];
+                for (pattern, left) in cases {
+                    assert_eq!(
+                        apply(all.as_bytes(), &[remove(pattern)]),
+                        message(left),
+                        "{pattern} {eol:?} {body:?}"
+                    );
+                }
+            }
+        }
+        // A head without its blank line has nothing after the last header.
+        assert_eq!(
+            apply(b"GET / HTTP/1.1\r\nX-A: 1", &[remove("^X-A.*$")]),
+            "GET / HTTP/1.1\r\n"
         );
     }
 

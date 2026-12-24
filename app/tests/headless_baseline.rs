@@ -202,3 +202,62 @@ fn the_diff_report_marks_the_fixed_issue_resolved() {
     assert!(html.contains("JWT private key disclosed"), "{html}");
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// #1867: what cannot work is said before the first request, not after a scan
+/// that is then thrown away.
+#[test]
+fn a_baseline_that_cannot_be_read_ends_the_run_before_the_scan() {
+    let data = fresh("unreadable");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let request = write_request(
+        &data,
+        "jwt.txt",
+        listener.local_addr().unwrap().port(),
+        true,
+    );
+    let wrong = data.join("no-folder").join("x").display().to_string();
+    let cases: [(&[&str], i32); 3] = [
+        (&["--baseline", &wrong], 1),
+        (&["--report", &wrong], 1),
+        (&["--diff-report", "diff.html"], 2),
+    ];
+    for (options, status) in cases {
+        let mut args = vec!["scan", "--request", &request];
+        args.extend(options);
+        let out = headless(&args, &data);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(status), "{options:?}: {err}");
+        assert!(
+            listener.accept().is_err(),
+            "{options:?}: a request was sent"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// #1867: `scan ... | head` ended in a panic, with nothing saved.
+#[test]
+fn a_scan_whose_output_nobody_reads_is_saved() {
+    let data = fresh("unread");
+    let request = write_request(&data, "jwt.txt", echo_origin(), true);
+    let (project, page) = (data.join("scan.wpdb"), data.join("report.html"));
+    let mut scan = Command::new(env!("CARGO_BIN_EXE_webprobe-headless"))
+        .args(["scan", "--request", &request, "--project"])
+        .arg(&project)
+        .arg("--report")
+        .arg(&page)
+        .env("WEBPROBE_DATA_DIR", &data)
+        .env_remove("WEBPROBE_EXT_JAR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run webprobe-headless");
+    drop(scan.stdout.take());
+    let out = scan.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(project.exists() && page.exists(), "{err}");
+    let _ = std::fs::remove_dir_all(&data);
+}

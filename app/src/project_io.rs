@@ -336,6 +336,12 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
 /// autosave does on the UI thread.
 pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
     let recorded = Recorded::of(app);
+    (project_tools(app), recorded)
+}
+
+/// The project without the recorded messages: settings, and what the tools
+/// hold.
+pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
     // One Organizer lock for both fields below: two lock() temporaries in a
     // single struct expression keep the first guard alive until the end of
     // the statement, so the second lock deadlocks the same thread.
@@ -604,7 +610,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
             (*log.rules).clone(),
         )
     };
-    let data = project::ProjectData {
+    project::ProjectData {
         version: project::PROJECT_VERSION,
         version_floor: project::PROJECT_VERSION_FLOOR,
         saved_at: crate::util::now_secs(),
@@ -827,8 +833,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
         jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
         authz: (*webprobe_core::authz::current(&app.shared)).clone(),
         ..project::ProjectData::default()
-    };
-    (data, recorded)
+    }
 }
 
 /// Every background save goes through the single project-save worker, in
@@ -974,11 +979,8 @@ fn clear_session_tools(app: &mut App) {
     app.ai.messages.lock().clear();
     app.ai.input.clear();
     // What the live passive audit remembers across responses is per
-    // project: the forms seen (password tracking), the scripts analysed,
-    // and the unique locations counted against the audit's cap. Left in
-    // place, a busy project used up the next one's cap.
+    // project: the forms seen (password tracking) and the scripts analysed.
     app.shared.passive().clear();
-    app.shared.scan_cfg.locations.lock().clear();
     // Applied Bambda filters and columns are verdicts on the old rows.
     app.bambdas.tables.reset_all();
     // Search results point into the old history.

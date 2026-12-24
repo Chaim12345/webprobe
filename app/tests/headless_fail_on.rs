@@ -36,6 +36,10 @@ const TOKEN: &str = "eyJhbGciOiJIUzI1NiIsImp3ayI6eyJrdHkiOiJSU0EiLCJuIjoiYWJjIiw
 
 /// An origin that always answers 200 with the token in the body.
 fn echo_origin() -> u16 {
+    origin(TOKEN)
+}
+
+fn origin(body: &'static str) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -44,8 +48,8 @@ fn echo_origin() -> u16 {
             let _ = s.read(&mut buf);
             let _ = s.write_all(
                 format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{TOKEN}",
-                    TOKEN.len()
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
                 )
                 .as_bytes(),
             );
@@ -68,10 +72,43 @@ fn a_bogus_fail_on_value_is_a_usage_error() {
 #[test]
 fn a_clean_run_at_the_threshold_exits_zero() {
     let data = fresh("clean");
-    // Nothing answers on 127.0.0.1:9, so the run finds nothing.
-    let out = headless(&["scan", "--fail-on", "high", "http://127.0.0.1:9/"], &data);
+    let (url, silent) = (format!("http://127.0.0.1:{}/", origin("hello")), closed());
+    // A second target that nothing listens on is named, and is no failure.
+    let out = headless(&["scan", "--fail-on", "high", &url, &silent], &data);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains(&format!("nothing was tested at {silent}: ")),
+        "{err}"
+    );
+    assert!(!err.contains(&format!("tested at {url}")), "{err}");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A URL on a port that nothing listens on.
+fn closed() -> String {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}/", taken.local_addr().unwrap())
+}
+
+/// #1868: it looked like a clean scan.
+#[test]
+fn a_scan_that_reaches_nothing_exits_7() {
+    let data = fresh("silent");
+    let url = closed();
+    let request = data.join("req.txt");
+    let host = url.trim_start_matches("http://").trim_end_matches('/');
+    std::fs::write(&request, format!("GET /x HTTP/1.1\r\nHost: {host}\r\n\r\n")).unwrap();
+    let request = request.display().to_string();
+    for args in [
+        vec!["scan", "--fail-on", "low", &url],
+        vec!["scan", "--request", &request],
+    ] {
+        let out = headless(&args, &data);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(7), "{args:?}: {err}");
+        assert!(err.contains("nothing was tested at "), "{args:?}: {err}");
+    }
     let _ = std::fs::remove_dir_all(&data);
 }
 

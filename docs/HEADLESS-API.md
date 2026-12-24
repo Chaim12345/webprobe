@@ -173,6 +173,14 @@ level. Requests go through WebProbe's own upstream stack, so upstream
 proxies, TLS settings, client certificates (`--client-cert`) and
 `--config-file` settings apply.
 
+Every command that sends requests takes the whole of a `--config-file` and a
+`--user-config-file`: upstream and SOCKS proxies, target scope and
+"drop out-of-scope requests", hostname overrides, timeouts, platform
+authentication, TLS negotiation, client certificates, HTTP/2 and keep-alive.
+What a file does not name stays as the project has it, and an option of the
+command itself wins over the file. `ports` connects directly, so it refuses
+to run when an upstream proxy is set for its host.
+
 | Option | Default | Meaning |
 |---|---|---|
 | `--wordlist FILE` (repeatable) | Burp's short lists if found, else SecLists raft-medium (bundled) | Names tried as files and directories. |
@@ -340,6 +348,23 @@ filtered as a soft 404. Other flags: `-t` threads (40), `--rate` requests per
 second, `--max-requests`, `--json`. The desktop covers the same ground in
 Intruder.
 
+## When a server refuses the requests
+
+`discover`, `params`, `vhosts` and `fuzz` do not take a server that starts
+to refuse for a list of results:
+- An answer with status 429 or 503 is waited out (`Retry-After` in seconds,
+  else 1, 2, 4 and 8 seconds) and asked for again. All threads wait.
+- Before an answer counts, a request whose answer is known goes out again.
+  When that answer has changed for good, the run stops.
+- The run also stops when the server keeps refusing, asks for a wait of more
+  than a minute, or answers none of the first ten requests.
+
+The last line gives the reason and the number of requests without an answer
+(`stopped` and `requests_failed` in the agent tools). When no request was
+answered at all, the command ends with exit code 1. A status named in
+`--mc` (`match_status`) is always taken for an answer. `fuzz` checks only
+hits whose status differs from that of a nonsense word, which it sends first.
+
 ## High-rate attacks
 
 `webprobe-headless fast`, the `fast_send_*` agent tools and the desktop's
@@ -381,7 +406,7 @@ with a process that stays (`api`, `mcp` or the desktop app).
 
 ## 401/403 bypass testing
 
-`webprobe-headless bypass URL [-H 'Name: value']...`, the `bypass_forbidden`
+`webprobe-headless bypass URL [-H 'Name: value'] [--write-methods]`, the `bypass_forbidden`
 agent tool and the desktop's site-map item **Engagement tools > Try 403
 bypasses** work like Burp's 403 Bypasser extension and byp4xx. A forbidden
 URL is asked for again in about 40 variants:
@@ -389,10 +414,15 @@ URL is asked for again in about 40 variants:
   `.json`, `/*`, `%2f` and upper case
 - override headers: `X-Original-URL`, `X-Rewrite-URL`, client-IP headers
   set to 127.0.0.1, `X-Forwarded-Host: localhost`, `Referer`
-- other methods, and `X-HTTP-Method-Override` on POST
+- other methods, and `X-HTTP-Method-Override` on POST. `PUT` and `PATCH`
+  carry an empty body, which can empty the resource, so they are sent only
+  with `--write-methods` (`write_methods` for the agent tool)
 
 A variant counts as a bypass when its answer is a 2xx (not HEAD or OPTIONS)
 that differs from the original answer and from the answer to a made-up path.
+`X-Original-URL` and `X-Rewrite-URL` are sent with a request for `/`, so
+their answer must also differ from the home page. A `TRACE` that sends the
+request back does not count.
 
 ## Request smuggling probe
 

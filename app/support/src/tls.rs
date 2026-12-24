@@ -72,8 +72,13 @@ fn check_ca_pair(cert_der: &[u8], key_pkcs8: &[u8]) -> Result<(Vec<u8>, KeyPair)
 /// Import a CA certificate and its private key (PEM or DER; PKCS#8 key),
 /// as Burp's "Import certificate and key". It replaces the saved CA in `dir`
 /// and takes effect on the next start. Returns the new CA's SHA-256
-/// fingerprint.
-pub fn import_ca(dir: &std::path::Path, cert: &[u8], key: &[u8]) -> Result<String, String> {
+/// fingerprint and where the CA before it is kept. After an error the CA
+/// that was in force still is.
+pub fn import_ca(
+    dir: &std::path::Path,
+    cert: &[u8],
+    key: &[u8],
+) -> Result<(String, Option<std::path::PathBuf>), String> {
     let (cert_der, key_der) = (der_of(cert), Zeroizing::new(der_of(key)));
     check_ca_pair(&cert_der, &key_der)?;
     let enc = |b: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b);
@@ -87,13 +92,38 @@ pub fn import_ca(dir: &std::path::Path, cert: &[u8], key: &[u8]) -> Result<Strin
     ));
     let _lock = lock_ca(dir).map_err(|e| format!("cannot lock CA directory: {e}"))?;
     let file = dir.join("ca.json");
-    write_private(dir, &file, saved.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
+    // The old CA gets its second name first and loses the first one only to
+    // the new file, so there is a CA at every moment.
+    let mut kept = None;
+    if file.exists() {
+        let backup = retired_name(dir);
+        std::fs::hard_link(&file, &backup)
+            .or_else(|_| std::fs::copy(&file, &backup).map(|_| ()))
+            .map_err(|e| format!("Could not keep the current CA: {e}"))?;
+        kept = Some(backup);
+    }
+    if let Err(e) = write_private(dir, &file, saved.as_bytes()) {
+        if let Some(backup) = kept {
+            let _ = std::fs::remove_file(backup);
+        }
+        return Err(format!("{}: {e}", file.display()));
+    }
     use sha2::Digest;
-    Ok(sha2::Sha256::digest(&cert_der)
+    let fingerprint = sha2::Sha256::digest(&cert_der)
         .iter()
         .map(|b| format!("{b:02X}"))
         .collect::<Vec<_>>()
-        .join(":"))
+        .join(":");
+    Ok((fingerprint, kept))
+}
+
+/// The name a CA that is no longer used gets.
+fn retired_name(dir: &std::path::Path) -> std::path::PathBuf {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    dir.join(format!("ca.json.retired-{secs}"))
 }
 
 /// The operating system's random source, in the shape `rsa` 0.10 takes
@@ -178,11 +208,7 @@ pub fn retire_ca(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
     if !file.exists() {
         return Err(format!("No stored CA at {}", file.display()));
     }
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let backup = dir.join(format!("ca.json.retired-{secs}"));
+    let backup = retired_name(dir);
     crate::files::replace(&file, &backup)
         .map_err(|e| format!("Could not set the CA aside: {e}"))?;
     Ok(backup)
@@ -231,6 +257,7 @@ pub struct MitmAuthority {
     leaf_key: std::sync::OnceLock<KeyPair>,
     /// False for a CA held only in memory (tests): it touched no path.
     persisted: bool,
+    problem: Option<String>,
 }
 
 /// The parsed `ca.json`. It holds the private key as a string, which is
@@ -271,6 +298,11 @@ impl MitmAuthority {
         !self.persisted
     }
 
+    /// Why this is not the CA of the user's CA folder, in words for the user.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
     /// A CA held only in memory. Test harnesses use this so no test can read
     /// or create the real user CA (`$WEBPROBE_CA_DIR` / `$XDG_CONFIG_HOME` /
     /// `~/.config`), whatever crate boundary the test binary lives on.
@@ -293,20 +325,31 @@ impl MitmAuthority {
             }
         });
         let file = dir.as_ref().map(|d| d.join("ca.json"));
-        if let Some(f) = &file
-            && let Ok(text) =
-                crate::util::read_text_file_capped(f, crate::util::MAX_TEXT_FILE_BYTES)
-        {
+        if let Some(f) = &file {
             // The file holds the private key: wipe this copy after use.
-            let text = Zeroizing::new(text);
-            match Self::from_saved(&text) {
-                Ok(mut ca) => {
-                    ca.persisted = dir.is_some();
-                    return Ok(ca);
-                }
-                Err(_) => {
-                    tracing::warn!(target: "webprobe", event_code = "tls.ca.unreadable", "Ignoring unreadable CA file");
-                }
+            let read = crate::util::read_text_file_capped(f, crate::util::MAX_TEXT_FILE_BYTES)
+                .map(Zeroizing::new);
+            let problem = match read {
+                Ok(text) => match Self::from_saved(&text) {
+                    Ok(mut ca) => {
+                        ca.persisted = true;
+                        return Ok(ca);
+                    }
+                    Err(e) => e,
+                },
+                // Only a CA that was never made is made now. One that cannot
+                // be read may be imported and trusted by many clients.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => e.to_string(),
+            };
+            if !problem.is_empty() {
+                tracing::error!(target: "webprobe", event_code = "tls.ca.unreadable", "The CA file cannot be read; using a temporary CA");
+                let mut ca = Self::load_or_create(None)?;
+                ca.problem = Some(format!(
+                    "The CA certificate file {} cannot be read ({problem}). It is left as it is. Until WebProbe is started again with a readable file, it uses a temporary CA that no client trusts. Restore the file, or regenerate the CA certificate in the Proxy settings.",
+                    f.display()
+                ));
+                return Ok(ca);
             }
         }
         let now = OffsetDateTime::now_utc();
@@ -320,6 +363,7 @@ impl MitmAuthority {
             not_after: add_calendar_years(now, CA_VALIDITY_YEARS)?.unix_timestamp(),
         };
         let ca_key = generate_rsa_key()?;
+        let mut save_error = None;
         if let (Some(d), Some(f)) = (&dir, &file) {
             let key_der = Zeroizing::new(ca_key.serialize_der());
             let key_b64 = Zeroizing::new(base64::Engine::encode(
@@ -336,12 +380,17 @@ impl MitmAuthority {
             ));
             // Not fatal: a read-only config directory must not stop the
             // app from starting. The CA then lives for this run only.
-            if let Err(_e) = write_private(d, f, saved.as_bytes()) {
+            if let Err(e) = write_private(d, f, saved.as_bytes()) {
                 tracing::error!(target: "webprobe", event_code = "tls.ca.save_failed", "Could not persist CA; it will change on next start");
+                save_error = Some(format!(
+                    "The new CA certificate could not be saved in {} ({e}). It will be another one at the next start.",
+                    f.display()
+                ));
             }
         }
         let mut ca = Self::from_seed(&seed, ca_key)?;
-        ca.persisted = dir.is_some();
+        ca.persisted = dir.is_some() && save_error.is_none();
+        ca.problem = save_error;
         Ok(ca)
     }
 
@@ -414,6 +463,7 @@ impl MitmAuthority {
             hosts: Mutex::new(HashMap::new()),
             leaf_key: std::sync::OnceLock::new(),
             persisted: false,
+            problem: None,
         })
     }
 
@@ -439,6 +489,7 @@ impl MitmAuthority {
             hosts: Mutex::new(HashMap::new()),
             leaf_key: std::sync::OnceLock::new(),
             persisted: false,
+            problem: None,
         })
     }
 
@@ -1575,8 +1626,9 @@ mod tests {
                 .unwrap_err()
                 .contains("does not belong")
         );
-        let fp =
+        let (fp, kept) =
             super::import_ca(&dir, ca.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap();
+        assert!(kept.is_none(), "there was no CA before");
         let auth = super::MitmAuthority::load_or_create(Some(dir.clone())).unwrap();
         assert_eq!(
             auth.ca_der().as_ref(),
@@ -1584,6 +1636,10 @@ mod tests {
             "the imported certificate is the trusted one"
         );
         assert_eq!(auth.ca_fingerprint(), fp);
+        let before = std::fs::read(dir.join("ca.json")).unwrap();
+        let (_, kept) =
+            super::import_ca(&dir, ca.pem().as_bytes(), key.serialize_pem().as_bytes()).unwrap();
+        assert_eq!(std::fs::read(kept.expect("kept")).unwrap(), before);
         // Handshake: client trusts only the imported CA.
         let mut roots = rustls::RootCertStore::empty();
         roots.add(ca.der().clone()).unwrap();
@@ -1643,6 +1699,43 @@ mod tests {
             .ca_pem()
             .to_string();
         assert_ne!(first, fresh, "a new CA after retiring the old one");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A CA file that cannot be read is not replaced: it may be an imported
+    /// CA that many clients trust (#1792).
+    #[test]
+    fn an_unreadable_ca_file_is_kept_and_the_user_is_told() {
+        let dir = std::env::temp_dir().join(format!(
+            "wp-ca-unreadable-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let load = || super::MitmAuthority::load_or_create(Some(dir.clone())).unwrap();
+        let first = load();
+        assert!(first.problem().is_none() && !first.is_in_memory());
+        let file = dir.join("ca.json");
+        let whole = std::fs::read(&file).unwrap();
+
+        // Cut short, not text, and a folder in its place.
+        for damaged in [&whole[..whole.len() / 2], &b"\xff\xfe"[..]] {
+            std::fs::write(&file, damaged).unwrap();
+            let ca = load();
+            assert!(ca.is_in_memory());
+            assert!(ca.problem().unwrap().contains("cannot be read"));
+            assert!(ca.server_config("example.test").is_ok());
+            assert_eq!(std::fs::read(&file).unwrap(), damaged);
+        }
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(load().problem().is_some());
+        assert!(file.is_dir());
+
+        // With the file back, the CA is the one the clients trust.
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, &whole).unwrap();
+        assert_eq!(load().ca_der(), first.ca_der());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

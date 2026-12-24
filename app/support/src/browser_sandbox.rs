@@ -52,10 +52,7 @@ impl Off {
 pub fn running_as_root() -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata("/proc/self")
-            .map(|m| m.uid() == 0)
-            .unwrap_or(false)
+        rustix::process::geteuid().is_root()
     }
     #[cfg(not(unix))]
     {

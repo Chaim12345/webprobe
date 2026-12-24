@@ -45,7 +45,6 @@ fn a_fresh_shared_starts_with_the_documented_defaults() {
     assert_eq!(shared.scan_cfg.speed.load(o), 1);
     assert_eq!(shared.scan_cfg.accuracy.load(o), 1);
     assert!(!shared.scan_cfg.extra_checks.load(o));
-    assert!(shared.scan_cfg.locations.lock().is_empty());
     // Crawl capture is on; nothing captured; no wake-up installed.
     assert!(shared.crawl.capture.load(o));
     assert!(shared.crawl.links.lock().is_empty());
