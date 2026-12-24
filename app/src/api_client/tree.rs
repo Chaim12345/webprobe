@@ -316,11 +316,25 @@ pub fn import_text(shared: &net::Shared, text: &str) -> Result<String, String> {
     };
     let name = collection.name.clone();
     let (_, requests) = engine::counts(&collection.items);
+    let notes = collection.import_notes.clone();
     change(shared, |section| {
         Some(engine::add_collection(section, collection))
     });
     let what = if requests == 1 { "request" } else { "requests" };
-    Ok(format!("Imported {name}: {requests} {what}"))
+    let mut message = format!("Imported {name}: {requests} {what}");
+    if let Some(first) = notes.first() {
+        for note in &notes {
+            shared.log(&format!("Import of {name}: {note}"));
+        }
+        message.push_str(&format!(". Not all of it: {first}"));
+        if notes.len() > 1 {
+            message.push_str(&format!(
+                ". The event log has {} more like this",
+                notes.len() - 1
+            ));
+        }
+    }
+    Ok(message)
 }
 
 fn import_file(shared: &net::Shared, path: &std::path::Path) {

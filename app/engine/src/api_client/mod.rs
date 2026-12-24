@@ -367,6 +367,10 @@ pub struct Collection {
     pub post_response_script: String,
     #[serde(default)]
     pub items: Vec<Item>,
+    /// What the document this came from has and the collection has not, a
+    /// line each. Names only: no line holds a value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

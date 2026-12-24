@@ -53,7 +53,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "api_collection_import",
-            "Import a Postman collection (v2.0/v2.1), an OpenAPI 3 / Swagger 2 document (JSON or YAML), a HAR, an Insomnia v4 export, a Bruno collection export, curl command lines or one raw HTTP request as a saved collection. Returns the new collection's id and counts. Nothing is sent and no file the document names is read.",
+            "Import a Postman collection (v2.0/v2.1), an OpenAPI 3 / Swagger 2 document (JSON or YAML), a HAR, an Insomnia v4 export, a Bruno collection export, curl command lines or one raw HTTP request as a saved collection. Returns the new collection's id and counts, and in not_carried_over what the document has and the collection has not. Nothing is sent and no file the document names is read.",
             schema(
                 json!({
                     "format": {"type": "string", "enum": ["postman", "openapi", "har", "insomnia", "bruno", "curl", "raw"]},
@@ -263,10 +263,18 @@ fn import(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
     let imported = import_collection(&text, format).map_err(|e| ToolError(e.to_string()))?;
     let (folders, requests) = counts(&imported.items);
     let name = imported.name.clone();
+    let notes = imported.import_notes.clone();
     let id = api_client::update(ctx.shared, |section| {
         Ok::<_, ToolError>(add_collection(section, imported))
     })?;
-    Ok(json!({"id": id, "name": name, "folders": folders, "requests": requests}).to_string())
+    Ok(json!({
+        "id": id,
+        "name": name,
+        "folders": folders,
+        "requests": requests,
+        "not_carried_over": notes,
+    })
+    .to_string())
 }
 
 fn diff(section: &ProjectApiClient, args: &Value) -> ToolReply {

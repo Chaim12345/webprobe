@@ -118,12 +118,14 @@
 //!         Run a saved collection, or a Postman or OpenAPI FILE, in order,
 //!         with its scripts. --env names a project environment or a Postman
 //!         environment file; --data is CSV (a header line names the
-//!         variables) or a JSON array of objects. Each script may run for 5
-//!         seconds unless --script-timeout says otherwise. What a script
-//!         sends (pm.sendRequest) goes to the project's scope, or without
-//!         one to the collection's own hosts and each --script-host; the
-//!         rest is refused and reported. Exits 5 when a test
-//!         failed or a request got no response, 1 on an error.
+//!         variables) or a JSON array of objects, of 10000 rows at most: a
+//!         longer file, or more --iterations, is refused. Each script may
+//!         run for 5 seconds unless --script-timeout says otherwise. What a
+//!         script sends (pm.sendRequest) goes to the project's scope, or
+//!         without one to the collection's own hosts and each --script-host;
+//!         the rest is refused and reported. Exits 5 when a test
+//!         failed or a request got no response, 1 on an error, and 8 when
+//!         the run reached its limit of 10000 requests and left some out.
 //!
 //!     webprobe-headless fast (-u URL [-X METHOD] [-H 'Name: value']... [-d DATA] | --request FILE [--https])
 //!                           [-w FILE]... [--repeat N] [--gate N] [--connections N] [--pipeline N]
@@ -625,6 +627,10 @@ fn load_extensions_or_exit(
 /// its result is incomplete. docs/HEADLESS-CI.md lists the codes.
 const EXIT_WITHOUT_EXTENSION: i32 = 6;
 
+/// The exit code of a collection run that ended before its last request, but
+/// for `--bail`: its result is incomplete. docs/HEADLESS-CI.md lists the codes.
+const EXIT_ENDED_EARLY: i32 = 8;
+
 /// The end of a run names the extensions that stopped in it: what they would
 /// have found or changed meanwhile is not in the result.
 fn report_stopped_extensions(shared: &net::Shared) {
@@ -880,6 +886,9 @@ fn collection_source(
                 }
             }
             .map(|c| {
+                for note in &c.import_notes {
+                    eprintln!("{what}: {note}");
+                }
                 // Given ids, as a saved collection's requests have.
                 let mut own = api_client::ProjectApiClient::default();
                 api_client::add_collection(&mut own, c);
@@ -1075,6 +1084,13 @@ fn collection_cmd(mut args: Vec<String>) {
             t.requests, t.errors, t.skipped, t.passed, t.failed, t.not_run
         ))
     );
+    if let Some(why) = &report.stopped {
+        eprintln!("webprobe-headless: collection run: {why}");
+    }
+    // Before the code for a failed test, which says that the run completed.
+    if report.ended_early().is_some() {
+        std::process::exit(EXIT_ENDED_EARLY);
+    }
     if report.failed() {
         std::process::exit(5);
     }

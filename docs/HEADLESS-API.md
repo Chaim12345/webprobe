@@ -777,6 +777,10 @@ Postman:
   when it needs more than 64 MiB of memory. It can read a response body of up
   to 10 MiB. An error nothing in the script catches ends it there. The log
   says why and at which line, and what the script had done by then stands.
+  In a collection run it is a failed test, `pre-request script` or
+  `post-response script`, so the run ends with exit code 5. The request of a
+  pre-request script that failed is still sent, as in Postman; `--bail` ends
+  the run after it.
 
   **Send in the desktop's API tab** runs the same scripts in the same order
   (collection, folders, request) while "Run scripts on Send" is on, and the
@@ -809,7 +813,8 @@ Postman:
 
   With `--api-fail-on-test`, the run ends with exit code 5 when a test
   failed. It is checked after the reports are written, and before
-  `--fail-on`. `collection run` always exits with 5 then.
+  `--fail-on`. `collection run` always exits with 5 then, or with 8 when it
+  also ended at its limit of 10000 requests.
   `api_scan_start` returns the results under `tests`.
   `--junit FILE` writes the results as a second test suite,
   `webprobe-api-tests`, one case per test (failed tests fail, tests that
@@ -918,7 +923,11 @@ between calls run `webprobe-headless api` (or `mcp`) and keep it with
 
 - `api_collection_import` also reads `har`, `insomnia` (a v4 export),
   `bruno` (a collection exported as one JSON file), `curl` command lines and
-  `raw`, one HTTP request. Files a document names are not read.
+  `raw`, one HTTP request. Files a document names are not read. Its answer
+  lists in `not_carried_over` what the document has and the collection has
+  not, such as Bruno's and Insomnia's scripts, further environments and auth
+  of an unsupported kind (such a request is sent with no credential). The
+  desktop's event log and `collection run FILE` say the same.
 - Auth: OAuth 2.0 (client credentials, password, refresh token), Digest,
   AWS Signature Version 4 and HMAC work from a send. Tokens are kept in
   memory, per environment, and a token request must be in the call's

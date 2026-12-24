@@ -354,3 +354,38 @@ fn a_variable_switched_off_answers_nothing_and_an_old_one_is_on() {
     let vars = variables(&Collection::default(), Some(&env));
     assert_eq!(vars.get("base"), None);
 }
+
+#[test]
+fn a_postman_export_keeps_the_content_type_of_a_raw_body() {
+    for (content_type, headers) in [
+        ("text/csv", 1),
+        ("application/problem+json", 1),
+        ("application/json; charset=utf-8", 1),
+        ("application/json", 0),
+        ("text/plain", 0),
+        ("", 0),
+    ] {
+        let request = SavedRequest {
+            method: "POST".into(),
+            url: "https://api.test/a".into(),
+            body: Body::Raw {
+                text: "a,b".into(),
+                content_type: content_type.into(),
+            },
+            ..SavedRequest::default()
+        };
+        let before = request.to_raw(&Default::default()).unwrap();
+        let c = Collection {
+            items: vec![Item::Request(Box::new(request))],
+            ..Collection::default()
+        };
+        let again = import_postman(&export_postman(&c).to_string()).unwrap();
+        let back = all_requests(&again)[0].request;
+        assert_eq!(back.headers.len(), headers, "{content_type}");
+        let after = back.to_raw(&Default::default()).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&after),
+            String::from_utf8_lossy(&before)
+        );
+    }
+}

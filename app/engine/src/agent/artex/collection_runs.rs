@@ -109,7 +109,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "collection_fuzz",
-            "Fuzz one variable of a saved request with a list of payloads through Intruder (sniper). The target must be in the call's origins. Returns status, length and time for each payload.",
+            "Fuzz one variable of a saved request with a list of payloads through Intruder (sniper). The target must be in the call's origins. Returns status, length and time for the first limit payloads, how many were sent, and in not_listed how many results the answer leaves out.",
             schema(
                 json!({
                     "collection": collection(),
@@ -117,6 +117,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "variable": prop("string", "the {{variable}} to fuzz"),
                     "payloads": {"type": "array", "items": {"type": "string"}, "description": "one request for each"},
                     "environment": environment(),
+                    "limit": prop("integer", "results to return (default 100, at most 10000); they are not kept, so ask for as many as there are payloads to see each"),
                 }),
                 &["collection", "request", "variable", "payloads"],
             ),
@@ -368,6 +369,21 @@ fn matrix(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     }
 }
 
+/// What `collection_fuzz` answers: the first `limit` results, and how many
+/// more there are.
+fn fuzz_answer(mut results: Vec<Value>, limit: usize) -> Value {
+    let sent = results.len();
+    results.truncate(limit);
+    let not_listed = sent - results.len();
+    let mut out = json!({"results": results, "sent": sent, "not_listed": not_listed});
+    if not_listed > 0 {
+        out["note"] = json!(format!(
+            "{not_listed} results are not listed: pass limit (up to {MAX_PAYLOADS}) for more, which sends the payloads again"
+        ));
+    }
+    out
+}
+
 fn fuzz(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let payloads: Vec<String> = args
         .get("payloads")
@@ -428,7 +444,6 @@ fn fuzz(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     rows.sort_by_key(|r| r.number);
     let list: Vec<Value> = rows
         .iter()
-        .take(DEFAULT_ROWS)
         .map(|r| {
             json!({
                 "number": r.number,
@@ -440,10 +455,29 @@ fn fuzz(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             })
         })
         .collect();
-    let mut out = json!({"results": list, "sent": rows.len()});
+    let limit = number(args, "limit").unwrap_or(DEFAULT_ROWS);
+    let mut out = fuzz_answer(list, limit);
     redact(&mut out);
     ToolOutcome {
         sends: u32::try_from(rows.len()).unwrap_or(u32::MAX),
         ..ToolOutcome::ok(out.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fuzz_answer_says_how_many_results_it_leaves_out() {
+        let results = || (0..150).map(|n| json!({"number": n})).collect::<Vec<_>>();
+        let cut = fuzz_answer(results(), DEFAULT_ROWS);
+        assert_eq!(cut["results"].as_array().unwrap().len(), 100);
+        assert_eq!((&cut["sent"], &cut["not_listed"]), (&json!(150), &json!(50)));
+        assert!(cut["note"].as_str().unwrap().contains("limit"), "{cut}");
+        let whole = fuzz_answer(results(), 150);
+        assert_eq!(whole["results"].as_array().unwrap().len(), 150);
+        assert_eq!(whole["not_listed"], 0);
+        assert!(whole.get("note").is_none(), "{whole}");
     }
 }

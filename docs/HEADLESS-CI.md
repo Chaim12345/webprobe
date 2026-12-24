@@ -55,6 +55,7 @@ texts.
 | 4 | The run completed and found an issue at or above `--fail-on`. |
 | 5 | The run completed and an API test failed (`--api-fail-on-test`, or a collection run). |
 | 6 | The run was to have an extension and ended without it: it did not load, or it stopped and did not come back. The result is incomplete. |
+| 8 | A collection run ended before its last request, at its limit of 10000 requests. The result is incomplete. |
 
 An extension that stops is started again once in a run. When it then stays,
 the run keeps its normal code, and standard error says what happened. Code 6
@@ -69,6 +70,13 @@ The extensions of a run have 60 seconds in all to load, or what
 `--extension-timeout SECONDS` says. The first use of Java in a data directory
 is not part of that: WebProbe compiles its bridge then, and downloads a JDK if
 `WEBPROBE_FETCH_JAVA=1` allows it. That may take ten minutes.
+
+Code 8 goes before 5 too: the failed tests of such a run are still printed, and
+the JUnit file has a `collection run` suite whose one case is an error that
+says why the run ended. A run that `--bail` stops at the first failure ends
+with 5, and that case is skipped, not an error. A collection run takes at most
+10000 iterations: a longer data file, or more `--iterations`, is refused with
+code 1 before anything is sent.
 
 The threshold check runs last, after the project file and every report
 are written, so a breached run still uploads its artifacts.
