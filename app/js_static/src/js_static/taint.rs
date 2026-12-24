@@ -29,6 +29,12 @@
 //!
 //! Beyond Burp's grammar: a template literal's expressions -> the literal,
 //! and `??` like `||`. Burp cannot parse either.
+//!
+//! Beyond Burp's tables, which are older than the API and do not name it:
+//! the URL parser objects. The first argument of `new URLSearchParams(x)`
+//! and `new URL(x)` -> the object, a URL object -> its `searchParams`, and
+//! the object -> what `.get()` and `.getAll()` return, as a `true`
+//! preserver (they return one decoded part, as `decodeURIComponent` does).
 
 use super::Deadline;
 use super::marks::{Mark, marks_in};
@@ -39,7 +45,7 @@ use oxc_ast::ast::{
     ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
     BinaryExpression, BindingPattern, CallExpression, ComputedMemberExpression,
     ConditionalExpression, Expression, FormalParameters, Function, IdentifierReference,
-    LogicalExpression, ParenthesizedExpression, ReturnStatement, SequenceExpression,
+    LogicalExpression, NewExpression, ParenthesizedExpression, ReturnStatement, SequenceExpression,
     StaticMemberExpression, TemplateLiteral, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -246,6 +252,9 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
             expr(it.span),
             false,
         );
+        if it.property.name == "searchParams" {
+            self.hop(expr(it.object.span()), expr(it.span), false);
+        }
         walk::walk_static_member_expression(self, it);
     }
 
@@ -315,6 +324,12 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
                 self.hop(expr(from), expr(it.span), strong);
             }
         }
+        // One parameter's value, out of a query parser object.
+        if let Expression::StaticMemberExpression(member) = &it.callee
+            && matches!(member.property.name.as_str(), "get" | "getAll")
+        {
+            self.hop(expr(member.object.span()), expr(it.span), true);
+        }
         // A call of a function the program defines.
         let defined = match &it.callee {
             Expression::Identifier(callee) => match self.symbol_of(callee) {
@@ -343,6 +358,17 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
             );
         }
         walk::walk_call_expression(self, it);
+    }
+
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        let name = self.text(it.callee.span());
+        let name = name.strip_prefix("window.").unwrap_or(name);
+        if matches!(name, "URLSearchParams" | "URL")
+            && let Some(query) = it.arguments.first()
+        {
+            self.hop(expr(query.span()), expr(it.span), false);
+        }
+        walk::walk_new_expression(self, it);
     }
 
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
@@ -887,6 +913,42 @@ mod tests {
             one("const v = location.hash ?? ''; document.write(v);").0,
             "location.hash"
         );
+    }
+
+    #[test]
+    fn a_named_query_parameter_carries_the_query_strings_taint() {
+        // Source and sink in one statement, and through a variable.
+        for code in [
+            "document.getElementById('o').innerHTML = new URLSearchParams(location.search).get('q');",
+            "const p = new URLSearchParams(window.location.search); el.innerHTML = p.get('q');",
+            "const q = new URL(location.href).searchParams.get('q'); document.write('<b>' + q);",
+            "el.innerHTML = new window.URLSearchParams(location.hash.slice(1)).getAll('q')[0];",
+        ] {
+            assert_eq!(flows(code).len(), 1, "{code}: {:?}", flows(code));
+        }
+        // A decoded parameter used as the whole URL is not the page's own
+        // URL any more, so the same-context rule does not drop it.
+        assert_eq!(
+            one("location = new URL(location.href).searchParams.get('next');").1,
+            "location"
+        );
+        // Written as text it is DOM data manipulation (Burp's table lists
+        // `textContent` under it, for every source), not XSS.
+        let text = findings("el.textContent = new URLSearchParams(location.search).get('q');");
+        let types: Vec<u32> = text.iter().map(|f| f.sink.issue_type).collect();
+        assert_eq!(types, [5_247_488]);
+        // The safe twins: encoded first, not from the URL, or only a part
+        // of the URL object that is not the query.
+        for code in [
+            "el.innerHTML = encodeURIComponent(new URLSearchParams(location.search).get('q'));",
+            "el.innerHTML = escapeHtml(new URLSearchParams(location.search).get('q'));",
+            "el.innerHTML = new URLSearchParams('q=1').get('q');",
+            "el.innerHTML = new Map(location.search).get('q');",
+            "el.innerHTML = new URLSearchParams(location.search).has('q');",
+            "el.innerHTML = new URL(location.href).port;",
+        ] {
+            assert!(flows(code).is_empty(), "{code}: {:?}", flows(code));
+        }
     }
 
     #[test]
