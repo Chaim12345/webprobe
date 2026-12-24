@@ -3987,6 +3987,8 @@ mod tests {
             std::fs::write(&copy, "cut short").unwrap();
 
             save_over_copy(Some(&path), &copy, &data).unwrap();
+            // Before it is read, which would make it known again.
+            assert!(written().lock().get(&copy).is_none());
 
             assert!(std::fs::read(&path).unwrap() == before, "only read");
             let conn = rusqlite::Connection::open(&copy).unwrap();
@@ -4002,7 +4004,6 @@ mod tests {
                 let request = format!("GET /p/{} HTTP/1.1\r\n", e.id);
                 assert!(e.request.starts_with(request.as_bytes()));
             }
-            assert!(written().lock().get(&copy).is_none());
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
