@@ -374,7 +374,8 @@ pub fn load_runtime(pdir: &Path) -> Result<ProjectRuntime, StoreError> {
 }
 
 /// Frame and append one record, fsynced before the call returns (§6).
-/// Refuses once the log reaches the named cap.
+/// Refuses once the log reaches the named cap. After an error the log is
+/// as it was, except for [`StoreError::Unfinished`].
 pub fn append_op(pdir: &Path, record: &OpRecord) -> Result<(), StoreError> {
     let payload = serde_json::to_vec(record).map_err(|source| StoreError::Parse {
         path: pdir.join(OPS_LOG_FILE),
@@ -395,44 +396,44 @@ pub fn append_op(pdir: &Path, record: &OpRecord) -> Result<(), StoreError> {
     frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     frame.extend_from_slice(&Sha256::digest(&payload)[..4]);
     frame.extend_from_slice(&payload);
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(crate::store::io("open", &path))?;
-    file.write_all(&frame)
-        .map_err(crate::store::io("write", &path))?;
-    file.sync_data().map_err(crate::store::io("sync", &path))
+    crate::store::append_whole(&path, |file| file.write_all(&frame)).map(|_| ())
 }
 
-/// Parse every complete record in order, stopping before a torn or
-/// corrupt tail. Pure: the live-feed path reads the log while appends
-/// are in flight, and an in-flight append simply is not in the snapshot
-/// it parses - the subscriber's queue covers it instead (§9).
-fn parse_ops(bytes: &[u8]) -> (Vec<OpRecord>, usize) {
-    let mut records = Vec::new();
-    let mut offset = 0;
-    while offset + FRAME_HEAD <= bytes.len() {
-        let len = u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("4")) as usize;
-        let end = offset + FRAME_HEAD + len;
-        let good = len <= MAX_OP_PAYLOAD_BYTES
-            && end <= bytes.len()
-            && Sha256::digest(&bytes[offset + FRAME_HEAD..end])[..4]
-                == bytes[offset + 4..offset + 8];
-        if !good {
-            break;
-        }
-        match serde_json::from_slice::<OpRecord>(&bytes[offset + FRAME_HEAD..end]) {
-            Ok(record) => records.push(record),
-            Err(_) => break,
-        }
-        offset = end;
+/// The payload of the frame at `offset`, when a whole frame with the right
+/// checksum starts there.
+fn frame_at(bytes: &[u8], offset: usize) -> Option<&[u8]> {
+    let rest = bytes.get(offset..)?;
+    let (head, rest) = rest.split_at_checked(FRAME_HEAD)?;
+    let len = u32::from_le_bytes(head[..4].try_into().expect("4")) as usize;
+    if len > MAX_OP_PAYLOAD_BYTES {
+        return None;
     }
-    (records, offset)
+    let payload = rest.get(..len)?;
+    (Sha256::digest(payload)[..4] == head[4..]).then_some(payload)
+}
+
+/// The records of a log and the end of the last one, or the offset of a
+/// whole frame whose operation this version does not know.
+///
+/// Bytes that are no frame are passed over when whole frames follow them:
+/// earlier versions could leave half a frame behind a failed write and
+/// append after it, and those later ops were accepted (#1784).
+fn parse_ops(bytes: &[u8]) -> Result<(Vec<OpRecord>, usize), usize> {
+    let mut records = Vec::new();
+    let mut end = 0;
+    while let Some((offset, payload)) =
+        (end..bytes.len()).find_map(|offset| Some((offset, frame_at(bytes, offset)?)))
+    {
+        records.push(serde_json::from_slice(payload).map_err(|_| offset)?);
+        end = offset + FRAME_HEAD + payload.len();
+    }
+    Ok((records, end))
 }
 
 /// Replay the log: every complete record in order. A torn or corrupt tail
 /// (a crash mid-append) is truncated away, so recovery never aborts (R3).
+/// An operation this version does not know is no such tail: the project is
+/// refused and the log stays as it is, since a newer server wrote it.
 /// Only called with the registry lock held (load_runtime), where a torn
 /// tail is a crash remnant, never an in-flight append.
 pub fn replay_ops(pdir: &Path) -> Result<Vec<OpRecord>, StoreError> {
@@ -442,14 +443,17 @@ pub fn replay_ops(pdir: &Path) -> Result<Vec<OpRecord>, StoreError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(crate::store::io("read", &path)(e)),
     };
-    let (records, consumed) = parse_ops(&bytes);
-    if consumed < bytes.len() {
+    let (records, end) = parse_ops(&bytes).map_err(|offset| StoreError::UnknownOp {
+        path: path.clone(),
+        offset,
+    })?;
+    if end < bytes.len() {
         // Discard the torn tail so the next append starts clean.
         let file = std::fs::OpenOptions::new()
             .write(true)
             .open(&path)
             .map_err(crate::store::io("open", &path))?;
-        file.set_len(consumed as u64)
+        file.set_len(end as u64)
             .map_err(crate::store::io("truncate", &path))?;
         file.sync_data().map_err(crate::store::io("sync", &path))?;
     }
@@ -733,6 +737,60 @@ mod tests {
         bytes[last] ^= 0xff;
         std::fs::write(&path, &bytes).expect("write");
         assert_eq!(replay_ops(&dir).expect("replay").len(), 2);
+    }
+
+    /// A disk that is full halfway through a frame, and then is not (#1784).
+    #[test]
+    fn a_failed_append_does_not_cost_the_ops_after_it() {
+        let dir = crate::test_dir("ops-half-write");
+        let path = ops_log_path(&dir);
+        let mut runtime = runtime_with_item();
+        let first = apply_one(&mut runtime, Role::Admin, "ana", &add("one"));
+        let second = apply_one(&mut runtime, Role::Admin, "ana", &add("two"));
+        append_op(&dir, &first).expect("append");
+        let good_len = std::fs::metadata(&path).expect("meta").len();
+        let half = [200u8, 0, 0, 0, 1, 2, 3, 4, b'{', b'"'];
+        let failed = crate::store::append_whole(&path, |file| {
+            file.write_all(&half)?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        assert!(
+            matches!(failed, Err(StoreError::Io { .. })),
+            "{failed:?}: the file was cut back"
+        );
+        assert_eq!(std::fs::metadata(&path).expect("meta").len(), good_len);
+        append_op(&dir, &second).expect("append");
+        let both = vec![first, second];
+        assert_eq!(replay_ops(&dir).expect("replay"), both);
+
+        // A log that an earlier version left with half a frame in it, and
+        // accepted ops after that.
+        let whole = std::fs::read(&path).expect("read");
+        let (one, two) = whole.split_at(good_len as usize);
+        std::fs::write(&path, [one, &half, two].concat()).expect("write");
+        assert_eq!(replay_ops(&dir).expect("replay"), both);
+    }
+
+    /// An older server must not cut a newer server's log at the first
+    /// operation it does not know (#1784).
+    #[test]
+    fn an_unknown_op_is_refused_and_the_log_is_left_alone() {
+        let dir = crate::test_dir("ops-unknown");
+        let path = ops_log_path(&dir);
+        append_op(&dir, &highlight_record(1)).expect("append");
+        let known_len = std::fs::metadata(&path).expect("meta").len() as usize;
+        let payload = br#"{"seq":2,"ts":1,"user":"ana","op_id":"op-2","op":"from_the_future"}"#;
+        let mut bytes = std::fs::read(&path).expect("read");
+        bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&Sha256::digest(payload)[..4]);
+        bytes.extend_from_slice(payload);
+        std::fs::write(&path, &bytes).expect("write");
+
+        match replay_ops(&dir) {
+            Err(StoreError::UnknownOp { offset, .. }) => assert_eq!(offset, known_len),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(std::fs::read(&path).expect("read"), bytes);
     }
 
     #[test]
