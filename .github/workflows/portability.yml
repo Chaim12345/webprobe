@@ -65,6 +65,37 @@ jobs:
       - run: cargo build --locked --bin webprobe-headless --bin webprobe
       - name: Smoke - headless binary starts
         run: cargo run --locked --bin webprobe-headless -- --version
+      # NX-2: a machine without Java. The runners have several, so those are
+      # taken off the PATH, and the ones Apple's /usr/bin/java finds are moved.
+      # Downloads 200 MB, so only in a run started by hand.
+      - name: Java fetched on first use
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -eo pipefail
+          bin="$PWD/target/debug"
+          if [ -d /Library/Java/JavaVirtualMachines ]; then
+            sudo mv /Library/Java/JavaVirtualMachines /Library/Java/moved-away
+          fi
+          rm -rf "$HOME/Library/Java/JavaVirtualMachines"
+          clean=""
+          IFS=: read -ra dirs <<< "$PATH"
+          for d in "${dirs[@]}"; do
+            if [ "$d" != /usr/bin ] && { [ -e "$d/java" ] || [ -e "$d/java.exe" ]; }; then continue; fi
+            clean="$clean${clean:+:}$d"
+          done
+          unset JAVA_HOME WEBPROBE_JAVA
+          export PATH="$clean"
+          mkdir -p "$RUNNER_TEMP/www"; echo '<a href="/x?id=1">x</a>' > "$RUNNER_TEMP/www/index.html"
+          (cd "$RUNNER_TEMP/www" && exec python -m http.server 18099 --bind 127.0.0.1 >/dev/null 2>&1) &
+          server=$!; trap 'kill $server' EXIT; sleep 3
+          scan() { "$bin/webprobe-headless" scan http://127.0.0.1:18099/ --extension sidecar/demo-ext/demo-ext.jar 2>&1 | tee scan.log; }
+          if scan; then echo "a Java was found: this run shows nothing"; exit 1; fi
+          grep -q "extension failed to load" scan.log
+          WEBPROBE_FETCH_JAVA=1 scan
+          grep -q "Java installed at" scan.log
+          grep -q "extensions loaded" scan.log
+          scan
+          if grep -q "downloading Java" scan.log; then exit 1; fi
       - name: Smoke - support crate tests
         run: cargo test --locked -p webprobe-support --lib
       # Review follow-up: the engine's own tests on both platforms. Blocking

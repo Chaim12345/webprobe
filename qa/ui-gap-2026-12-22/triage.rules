@@ -1,0 +1,30 @@
+# verdict | area | text | note
+# Read off the source of 2026-12-24; UG-19 is the task for what is missing.
+present | Menu bar | Project > Project settings > Restore defaults > All | Settings > Restore defaults, per page and for all
+not planned | Menu bar | View > Academy | PortSwigger's own service
+present | Top bar | Open search window | Search in the top bar
+present | Top bar | Open settings window | Settings in the top bar
+present | Dashboard | Pause all tasks | "Pause task execution" in the task list's header
+missing | Dashboard/Target/Settings|Dashboard|Target | (Expand|Collapse) all | UG-19
+missing | Target | Expand | UG-19
+present | Dashboard | Resource | the step is called "Resource pool"
+present | Dashboard | Go to custom scan checks | Extensions > Custom scan checks
+present | Dashboard | Check runs | the scan check table lists runs under other headings
+not a control | Target | Site map filter | the name of the filter bar, which reads "Filter: ..."
+missing | Target | Engagement tools > Simulate manual testing | UG-19
+present | Intruder | Fuzzing - email splitting at\.\.\. | "Fuzzing - email splitting attacks", cut short in Burp's list
+present | Intruder | Convert selection > .* | same submenu of the message editor
+not planned | Collaborator | Don't show this again | the introduction has no such notice
+present | Decoder | ASCII hex|Octal | "ASCII hex encode/decode", "Octal encode/decode"
+present | Decoder | OID\.2\.16\.\.\. | the two OID hashes are in the list under their full names
+not a control | .* | (burp\.)?Zzh2@.*|Zplg\[.*|redefined\. | an object name or half a sentence that the walk of Burp printed
+not planned | Extensions | AI credits used | WebProbe has no AI credits
+present | Extensions | System impact | "Total estimated system impact" above the table
+present | Extensions | Unload | the "Loaded" box of the row
+present | Extensions | Auto-reload when file changes.* | "Reload extension automatically when file changes"
+not planned | Extensions | Featured|Recently updated|Submit rating|Overall|CPU | the store's own editing and ratings
+not a control | Extensions | MCP Server|Daniel S, .* | the BApp that was selected
+present | Extensions | Burp Extender APIs | the APIs tab
+present | Extensions | Download (starter project|interface files|Javadoc files) | links to the Montoya API reference on the APIs tab
+not planned | Extensions | Browse scripts on GitHub|View GitHub repository | PortSwigger's script collection
+not planned | Academy|Discover | .* | PortSwigger's own service
