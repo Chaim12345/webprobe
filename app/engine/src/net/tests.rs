@@ -7186,7 +7186,10 @@ fn the_proxy_forwards_the_head_byte_for_byte() {
     });
     let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
     let mut request = format!("GET http://127.0.0.1:{origin_port}").into_bytes();
-    request.extend_from_slice(b"/caf\xE9?x=\xFF HTTP/1.1\r\nHost: h\r\nX-Name: Jos\xE9\r\nConnection: close, X-Real-IP\r\n\r\n");
+    // The Host header names the target, before the URL does.
+    request.extend_from_slice(b"/caf\xE9?x=\xFF HTTP/1.1\r\n");
+    request.extend_from_slice(format!("Host: 127.0.0.1:{origin_port}\r\n").as_bytes());
+    request.extend_from_slice(b"X-Name: Jos\xE9\r\nConnection: close, X-Real-IP\r\n\r\n");
     client.write_all(&request).unwrap();
     let seen = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
     let holds = |part: &[u8]| util::find_sub(&seen, part).is_some();
