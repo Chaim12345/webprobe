@@ -1022,7 +1022,7 @@ fn header_fields(head: &[u8]) -> Vec<(std::ops::Range<usize>, std::ops::Range<us
         if n > 0 && matches!(line.first(), Some(b' ' | b'\t')) {
             if open && let Some((_, value)) = fields.last_mut() {
                 let more = trimmed(start..end);
-                if value.is_empty() && !more.is_empty() {
+                if value.start == value.end && !more.is_empty() {
                     *value = more;
                 } else if !more.is_empty() {
                     value.end = more.end;
