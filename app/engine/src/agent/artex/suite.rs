@@ -681,8 +681,8 @@ fn organizer_list(shared: &Arc<Shared>) -> ToolReply {
                 "host": host,
                 "port": port,
                 "https": https,
-                "request_bytes": item.request.len(),
-                "response_bytes": item.response.len(),
+                "request_bytes": item.request_bytes().len(),
+                "response_bytes": item.response_bytes().len(),
             })
         })
         .collect();
