@@ -22,3 +22,8 @@ webprobe-core = { path = "../core" }
 serde_json.workspace = true
 time.workspace = true
 serde-sarif = "0.8"
+
+[dev-dependencies]
+# The issue-text test walks the check catalogue.
+webprobe-active-checks = { path = "../active_checks" }
+webprobe-passive-checks = { path = "../passive_checks" }

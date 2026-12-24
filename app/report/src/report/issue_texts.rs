@@ -148,6 +148,8 @@ mod tests {
     /// #1776: no issue WebProbe can report is without a text.
     #[test]
     fn every_reportable_issue_has_a_background_a_remediation_and_references() {
+        webprobe_active_checks::register();
+        webprobe_passive_checks::register();
         let kb = KnowledgeBase::built_in();
         let catalogue = webprobe_core::scan::check_catalogue();
         let secondary = webprobe_core::scan::SECONDARY_ISSUES;

@@ -1,13 +1,12 @@
 // Tests of `ext_host::tests` that run real checks, and the helpers they use.
 
-use crate::checks::*;
-use std::io::Write as _;
+use super::*;
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use webprobe_engine::ext_host::*;
+use std::io::Write as _;
 
-const NO_LEGACY_JAR: &str =
-    "no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR)";
+const NO_LEGACY_JAR: &str = "no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR)";
 
 /// The line a test prints when it leaves early for want of `what`. With
 /// Java required (CI-4: the CI jobs that own these tests set
@@ -778,6 +777,596 @@ fn montoya_audit_configuration_and_ranges() {
     points.sort_unstable();
     assert_eq!(points, [0, 0, 1], "{log:#?}");
     sc.unload();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// R-03 stages 4-5 in one JVM: the extension's active check runs inside
+/// a WebProbe active scan (payload placed by WebProbe, request through
+/// the scan) and raises an issue; a stopped scan refuses its requests;
+/// its passive check runs in the passive scan; a menu action tours
+/// proxy(), scope(), siteMap(), repeater(), organizer(), intruder(),
+/// comparer(), decoder(), cookieJar() and collaborator() against the
+/// engine; a session rule invokes its session handling action; its
+/// proxy WebSocket handlers edit and drop frames; and its Intruder
+/// generator and processor feed a real attack.
+#[test]
+fn stage4_scan_checks_and_engine_calls() {
+    crate::test_checks();
+    // #1351: the extension logs ai().isEnabled(), expected false.
+    let _ai = crate::ext_ai::test_default_config();
+    let Some(dir) = stage_extension("Stage4Extension") else {
+        skip_without_java();
+        return;
+    };
+    let shared = crate::net::Shared::new();
+    let port = echo_responder();
+    let entry = |path: &str, resp: Option<&[u8]>| crate::net::HistEntry {
+        id: 1,
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port,
+        path: path.into(),
+        status: "200".into(),
+        req_raw: format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+            .into_bytes()
+            .into(),
+        resp_raw: resp.map(|r| r.to_vec().into()),
+        ..Default::default()
+    };
+    shared
+        .history
+        .push(entry("/hist", Some(b"HTTP/1.1 200 OK\r\n\r\nx")));
+    let opts = SidecarOptions {
+        headless: true,
+        startup: true,
+        data: None,
+        prefs_dir: Some(std::env::temp_dir().join("wp-prefs-stage4")),
+        tap: None,
+        library_jars: Vec::new(),
+        python: Default::default(),
+    };
+    let sc = Arc::new(
+        JavaSidecar::spawn_opts(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+            opts,
+        )
+        .expect("stage 4 loads"),
+    );
+    let u = eventually(|| {
+        sc.ui()
+            .filter(|u| u.active_checks == 1 && u.passive_checks == 1 && u.menu_providers == 1)
+    });
+    assert_eq!((u.active_checks, u.passive_checks), (1, 1));
+    crate::ext_host::with_host(&shared, |h| {
+        h.extensions.push(LoadedExtension {
+            enabled: true,
+            hooks: sc.clone(),
+            source: None,
+            launch: Default::default(),
+        });
+    });
+    // A stopped scan: the check's request is refused, nothing is sent.
+    struct Stopped(std::sync::atomic::AtomicUsize);
+    impl ScanHelper for Stopped {
+        fn send(&self, _: &[u8]) -> Option<Vec<u8>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            None
+        }
+        fn build(&self, _: usize, _: &[u8]) -> Option<Vec<u8>> {
+            Some(b"GET / HTTP/1.1\r\n\r\n".to_vec())
+        }
+        fn stopped(&self) -> bool {
+            true
+        }
+    }
+    let stopped = Stopped(Default::default());
+    let msg = ScanMessage {
+        request: b"GET /s?q=a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
+        response: None,
+        service: HttpService::new("h", 80, false),
+        points: vec![ScanPoint::new("q", "a", "PARAM_URL")],
+    };
+    assert!(sc.scan_active(&msg, &stopped).is_empty());
+    assert_eq!(
+        stopped.0.load(Ordering::SeqCst),
+        0,
+        "a stopped scan sends nothing for the extension"
+    );
+    // A real active scan of a reflecting page.
+    crate::scan::start_active_scan(shared.clone(), entry("/s?q=abc", None), &[], &[]);
+    let issue = eventually_for(240, || {
+        shared
+            .issues
+            .lock()
+            .iter()
+            .find(|i| i.name == "Stage4 reflection")
+            .cloned()
+    });
+    assert_eq!(
+        (
+            issue.sev.as_str(),
+            issue.confidence.as_str(),
+            issue.path.as_str()
+        ),
+        ("high", "Certain", "/s")
+    );
+    assert!(
+        issue
+            .detail
+            .contains("Reported by the extension Stage Four")
+            && !issue.evidence.is_empty(),
+        "{}",
+        issue.detail
+    );
+    assert!(
+        sc.errors().iter().any(|l| l
+            .starts_with("[out] active sent /s?q=st4%3cprobe%3e got 200")
+            || l.starts_with("[out] active sent /s?q=st4<probe> got 200")),
+        "{:#?}",
+        sc.errors()
+    );
+    // The passive check in the passive scan.
+    let v = crate::scan::passive_check_for(
+        &shared,
+        &entry(
+            "/p",
+            Some(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nthe secret"),
+        ),
+    );
+    assert!(
+        v.iter()
+            .any(|i| i.name == "Stage4 passive" && i.sev == "info")
+    );
+    // Engine calls.
+    let ctx = MenuContext {
+        tool: "Proxy".into(),
+        invocation: "PROXY_HISTORY".into(),
+        messages: vec![MenuMessage {
+            request: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
+            response: None,
+            service: HttpService::new("h", 80, false),
+        }],
+        editor: None,
+    };
+    shared.oob.stock([
+        ("st4one".to_string(), "st4one.oast.test".to_string()),
+        ("st4two".to_string(), "st4two.oast.test".to_string()),
+        ("st4three".to_string(), "st4three.oast.test".to_string()),
+    ]);
+    let items = sc.menu_items(&ctx);
+    assert!(sc.invoke_menu_item(&items[0].id).ok, "{:#?}", sc.errors());
+    // Extension output arrives on the JVM's stderr, read by its own
+    // thread: the reply can overtake it under load. Wait for the
+    // action's last line before reading the log.
+    let log = eventually(|| {
+        let log = sc.errors();
+        log.iter()
+            .any(|l| l.starts_with("[out] organizer="))
+            .then_some(log)
+    });
+    assert!(
+        log.iter().any(|l| l.starts_with("[out] sitemap=2 issues=")),
+        "{log:#?}"
+    );
+    for want in [
+        "[out] history=1 first=/hist filtered=1",
+        "[out] intercept=true",
+        "[out] scope=true,false",
+        "[out] cookies=sid",
+        "[out] organizer=1 /added NEW",
+        "[out] menu registered true ai=false",
+    ] {
+        assert!(
+            log.iter().any(|l| l == want),
+            "missing {want:?} in {log:#?}"
+        );
+    }
+    assert!(!shared.intercept.on.load(Ordering::SeqCst));
+    // Collaborator: payloads from WebProbe's pool, interactions it saw.
+    let pay = log
+        .iter()
+        .find(|l| l.starts_with("[out] payload="))
+        .expect("payload line")
+        .clone();
+    assert!(
+        pay.contains(".oast.test bare=") && pay.ends_with("server=oast.test"),
+        "{pay}"
+    );
+    let token = pay
+        .trim_start_matches("[out] payload=")
+        .split('.')
+        .next()
+        .unwrap()
+        .to_string();
+    shared
+        .oob
+        .observe(&[webprobe_collab::collaborator::Interaction {
+            id: 1,
+            at: 0,
+            source: "10.0.0.9".into(),
+            token: Some(token.clone()),
+            detail: webprobe_collab::collaborator::InteractionDetail::Dns(
+                webprobe_collab::collaborator::DnsInteraction {
+                    qname: format!("{token}.oast.test"),
+                    qtype: 1,
+                    raw_query: Vec::new(),
+                },
+            ),
+        }]);
+    let items = sc.menu_items(&ctx);
+    assert!(sc.invoke_menu_item(&items[1].id).ok);
+    let interactions = eventually(|| {
+        sc.errors()
+            .into_iter()
+            .find(|l| l.starts_with("[out] interactions="))
+    });
+    assert_eq!(
+        interactions,
+        format!("[out] interactions=1 type=DNS client=10.0.0.9 id={token}"),
+        "{:#?}",
+        sc.errors()
+    );
+    assert!(
+        shared
+            .repeaters
+            .lock()
+            .iter()
+            .any(|t| t.name == "From Stage4" && t.request.starts_with("GET /added HTTP/1.1"))
+    );
+    assert!(
+        shared
+            .issues
+            .lock()
+            .iter()
+            .any(|i| i.name == "Stage4 sitemap issue" && i.sev == "low")
+    );
+    use webprobe_support::ext::ToolSend;
+    assert_eq!(
+        shared.ui_events.tool_sends(),
+        vec![
+            ToolSend::Intruder {
+                request: "GET /?a=\u{a7}1\u{a7} HTTP/1.1\r\n\r\n".into(),
+                target: "https://site.test:8443".into(),
+                https: true,
+                tab_name: String::new(),
+            },
+            ToolSend::Comparer(b"left".to_vec()),
+            ToolSend::Comparer(b"right".to_vec()),
+            ToolSend::Decoder(b"to decode".to_vec()),
+        ]
+    );
+    // Intruder: the generator's payloads, through the processor (which
+    // changes one and skips another), drive an attack.
+    let u = sc.ui().unwrap();
+    assert_eq!(
+        (u.generators, u.processors),
+        (
+            vec!["Stage4 generator".to_string()],
+            vec!["Stage4 processor".to_string()]
+        )
+    );
+    assert_eq!(
+        crate::ext_calls::payload_generators(&shared),
+        ["Stage4 generator"]
+    );
+    let request =
+        format!("GET /i?q=\u{a7}base\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let mut sources = vec![webprobe_intruder::intruder::PayloadSource::Extension {
+        provider: "Stage4 generator".into(),
+        payloads: Vec::new(),
+    }];
+    crate::ext_calls::fill_extension_payloads(&shared, &request, &mut sources).unwrap();
+    let template = webprobe_intruder::intruder::Template::parse(&request).unwrap();
+    let mut specs = webprobe_intruder::intruder::resolve_specs(
+        &template,
+        webprobe_intruder::intruder::AttackType::Sniper,
+        &sources,
+    )
+    .unwrap();
+    crate::ext_calls::apply_extension_processors(
+        &shared,
+        &template,
+        &mut specs,
+        &["Stage4 processor".to_string()],
+    )
+    .unwrap();
+    let run = crate::intruder_run::start(
+        shared.clone(),
+        &request,
+        webprobe_intruder::intruder::AttackType::Sniper,
+        specs,
+        ("127.0.0.1".into(), port, false),
+        Default::default(),
+    )
+    .unwrap();
+    eventually(|| (!run.is_running()).then_some(()));
+    let mut got: Vec<String> = run
+        .snapshot_rows()
+        .iter()
+        .map(|r| {
+            String::from_utf8_lossy(r.response.as_deref().unwrap_or_default())
+                .rsplit("\r\n\r\n")
+                .next()
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "GET /i?q=base HTTP/1.1",
+            "GET /i?q=base-1-1-pbase HTTP/1.1",
+            "GET /i?q=base-3-1-pbase HTTP/1.1"
+        ],
+        "processor appends, and skips the second"
+    );
+    // M4 row 17: the generator is asked with each position's base value.
+    {
+        use webprobe_intruder::intruder::{AttackType, PayloadSource, SetSpec, Template};
+        let two = format!(
+            "GET /i?q=\u{a7}one\u{a7}&r=\u{a7}two\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        );
+        let template = Template::parse(&two).unwrap();
+        let mut sources = vec![PayloadSource::Extension {
+            provider: "Stage4 generator".into(),
+            payloads: Vec::new(),
+        }];
+        crate::ext_calls::fill_extension_payloads(&shared, &two, &mut sources).unwrap();
+        let specs_for = |kind: AttackType, sources: &[PayloadSource]| {
+            let mut specs =
+                webprobe_intruder::intruder::resolve_specs(&template, kind, sources).unwrap();
+            crate::ext_calls::apply_extension_generators(
+                &shared, &two, &template, kind, sources, &mut specs,
+            )
+            .unwrap();
+            specs
+        };
+        assert_eq!(
+            specs_for(AttackType::Sniper, &sources),
+            vec![SetSpec::PerPosition(vec![
+                vec!["one-1-2".to_string(), "one-2-2".into(), "one-3-2".into()],
+                vec!["two-1-2".to_string(), "two-2-2".into(), "two-3-2".into()],
+            ])],
+            "each sniper position gets payloads from its own base value"
+        );
+        assert_eq!(
+            specs_for(AttackType::BatteringRam, &sources),
+            vec![SetSpec::List(vec![
+                "one-1-2".to_string(),
+                "one-2-2".into(),
+                "one-3-2".into()
+            ])],
+            "battering ram uses the first position's base"
+        );
+        let two_sets = [sources[0].clone(), sources[0].clone()];
+        let mut filled = two_sets.to_vec();
+        crate::ext_calls::fill_extension_payloads(&shared, &two, &mut filled).unwrap();
+        let specs = specs_for(AttackType::Pitchfork, &filled);
+        assert_eq!(
+            specs,
+            vec![
+                SetSpec::List(vec![
+                    "one-1-2".to_string(),
+                    "one-2-2".into(),
+                    "one-3-2".into()
+                ]),
+                SetSpec::List(vec![
+                    "two-1-2".to_string(),
+                    "two-2-2".into(),
+                    "two-3-2".into()
+                ]),
+            ],
+            "set i is asked with position i's base"
+        );
+    }
+    // A payload processor on a Copy other payload set runs on the copied
+    // value only: the source keeps its own (here unprocessed) value.
+    let copy_request = format!(
+        "GET /i?q=\u{a7}a\u{a7}&r=\u{a7}b\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+    );
+    let copy_template = webprobe_intruder::intruder::Template::parse(&copy_request).unwrap();
+    let copy_sources = |items: &[&str]| {
+        vec![
+            webprobe_intruder::intruder::PayloadSource::SimpleList {
+                items: items.iter().map(|s| s.to_string()).collect(),
+            },
+            webprobe_intruder::intruder::PayloadSource::CopyOtherPayload { from_position: 1 },
+        ]
+    };
+    let mut specs = webprobe_intruder::intruder::resolve_specs(
+        &copy_template,
+        webprobe_intruder::intruder::AttackType::Pitchfork,
+        &copy_sources(&["x", "y"]),
+    )
+    .unwrap();
+    crate::ext_calls::apply_extension_processors(
+        &shared,
+        &copy_template,
+        &mut specs,
+        &[String::new(), "Stage4 processor".to_string()],
+    )
+    .unwrap();
+    let run = crate::intruder_run::start(
+        shared.clone(),
+        &copy_request,
+        webprobe_intruder::intruder::AttackType::Pitchfork,
+        specs,
+        ("127.0.0.1".into(), port, false),
+        Default::default(),
+    )
+    .unwrap();
+    eventually(|| (!run.is_running()).then_some(()));
+    let mut got: Vec<String> = run
+        .snapshot_rows()
+        .iter()
+        .map(|r| {
+            String::from_utf8_lossy(r.response.as_deref().unwrap_or_default())
+                .rsplit("\r\n\r\n")
+                .next()
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "GET /i?q=a&r=b HTTP/1.1",
+            "GET /i?q=x&r=x-pb HTTP/1.1",
+            "GET /i?q=y&r=y-pb HTTP/1.1"
+        ],
+        "the baseline request first, then the copy position processed (base of position 2) and the source not"
+    );
+    // A processor that skips a copied value is refused before any request.
+    let mut specs = webprobe_intruder::intruder::resolve_specs(
+        &copy_template,
+        webprobe_intruder::intruder::AttackType::Pitchfork,
+        &copy_sources(&["x", "x-2-"]),
+    )
+    .unwrap();
+    let err = crate::ext_calls::apply_extension_processors(
+        &shared,
+        &copy_template,
+        &mut specs,
+        &[String::new(), "Stage4 processor".to_string()],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            crate::ext_calls::PayloadError::CopyProcessorCount {
+                position: 2,
+                expected: 2,
+                got: 1,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    assert!(
+        matches!(
+            specs[1],
+            webprobe_intruder::intruder::SetSpec::Copy {
+                processed: None,
+                ..
+            }
+        ),
+        "a refused copy stays unprocessed and no attack is built"
+    );
+    let err = crate::ext_calls::apply_extension_processors(
+        &shared,
+        &copy_template,
+        &mut specs,
+        &[String::new(), "No such processor".to_string()],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        crate::ext_calls::PayloadError::NoProcessor("No such processor".into())
+    );
+    // A session rule invokes the extension's session handling action.
+    let mut rule = crate::net::SessionRule::new();
+    (rule.action, rule.value, rule.tools) = (
+        "invoke extension".into(),
+        "Stage4 session".into(),
+        vec!["Proxy".into()],
+    );
+    *shared.session.rules.lock() = vec![rule];
+    let out = crate::net::apply_session_rules(
+        &shared,
+        b"GET /sess HTTP/1.1\r\nHost: s.test\r\n\r\n",
+        80,
+        false,
+    )
+    .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out).contains("X-Stage4: token-0\r\n"),
+        "{}",
+        String::from_utf8_lossy(&out)
+    );
+    shared.session.rules.lock().clear();
+    // Proxy WebSocket handlers edit and drop messages; close is heard.
+    let watch = crate::net::WsWatch::open(
+        &shared,
+        shared
+            .ws
+            .next_socket
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        "ws.test",
+        80,
+        false,
+        b"GET /chat HTTP/1.1\r\nHost: ws.test\r\nUpgrade: websocket\r\n\r\n",
+    );
+    let mut st = crate::net::WsStream::watched(&watch);
+    drop(watch);
+    let out = crate::net::intercept_ws_stream(
+        &shared,
+        "ws.test",
+        &crate::net::build_ws_frame(0x81, b"hello", true),
+        &mut st,
+        true,
+    );
+    assert_eq!(crate::net::parse_ws_frame(&out).unwrap().2, b"hello+ext>");
+    assert!(
+        crate::net::intercept_ws_stream(
+            &shared,
+            "ws.test",
+            &crate::net::build_ws_frame(0x81, b"please drop", false),
+            &mut st,
+            false
+        )
+        .is_empty()
+    );
+    let out = crate::net::intercept_ws_stream(
+        &shared,
+        "ws.test",
+        &crate::net::build_ws_frame(0x82, &[1, 2], false),
+        &mut st,
+        false,
+    );
+    assert_eq!(crate::net::parse_ws_frame(&out).unwrap().2, [1, 2]);
+    // Held for the user: "received" handlers run before (the user sees
+    // "hi+ext"), "to be sent" handlers after the user's edit.
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared.ws.intercept_client.store(true, Ordering::SeqCst);
+    let held = std::thread::scope(|s| {
+        let relay = s.spawn(|| {
+            crate::net::intercept_ws_stream(
+                &shared,
+                "ws.test",
+                &crate::net::build_ws_frame(0x81, b"hi", true),
+                &mut st,
+                true,
+            )
+        });
+        let item = eventually(|| shared.intercept.queue.lock().pop());
+        assert_eq!(item.edited, "hi+ext");
+        item.tx.send(Some("user edit".into())).unwrap();
+        relay.join().unwrap()
+    });
+    assert_eq!(crate::net::parse_ws_frame(&held).unwrap().2, b"user edit>");
+    shared.intercept.on.store(false, Ordering::SeqCst);
+    drop(st);
+    eventually(|| {
+        sc.errors()
+            .iter()
+            .any(|l| l == "[out] ws closed")
+            .then_some(())
+    });
+    assert!(sc.errors().iter().any(|l| l == "[out] ws open /chat"));
+    let mut missing = vec![webprobe_intruder::intruder::PayloadSource::Extension {
+        provider: "Gone".into(),
+        payloads: Vec::new(),
+    }];
+    assert!(
+        crate::ext_calls::fill_extension_payloads(&shared, &request, &mut missing)
+            .unwrap_err()
+            .to_string()
+            .contains("Gone")
+    );
+    crate::ext_host::with_host(&shared, |h| h.extensions.clear());
     let _ = std::fs::remove_dir_all(dir);
 }
 

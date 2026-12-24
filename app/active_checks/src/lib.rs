@@ -4,11 +4,20 @@
 
 // The names the moved files know the engine by.
 #[cfg(test)]
-use webprobe_engine::{ai, api_defs, crawl_login, ext_calls, project, scan_library};
+use webprobe_engine::{ai, api_defs, crawl_login, ext_ai, ext_calls, intruder_run, project, scan_library};
 use webprobe_engine::{
-    audit_plan, crawl, ext_host, host_probe_state, net, resource_pool, scan_config, subdomains,
+    audit_plan, crawl, host_probe_state, net, resource_pool, scan_config, subdomains,
     tasks,
 };
+#[cfg(not(test))]
+use webprobe_engine::ext_host;
+/// The engine's extension host, with the tests of it that run real checks
+/// (their names are the ones the JVM gate runs).
+#[cfg(test)]
+mod ext_host {
+    mod tests;
+    pub use webprobe_engine::ext_host::*;
+}
 mod scan {
     #[cfg(test)]
     pub use crate::checks;
@@ -19,3 +28,11 @@ mod scan {
 
 pub mod checks;
 pub use checks::register;
+
+/// Every check, registered as a program registers them: what a test that
+/// runs a scan or an audit calls first.
+#[cfg(test)]
+pub(crate) fn test_checks() {
+    register();
+    webprobe_passive_checks::register();
+}

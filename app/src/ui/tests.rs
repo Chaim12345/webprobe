@@ -2492,6 +2492,8 @@ fn intruder_tabs_keep_their_own_attack() {
 /// and opens it in WebProbe's browser from the stored item.
 #[test]
 fn organizer_scan_and_browser_entries() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     let mut app = crate::App::new(net::Shared::in_memory());
     let id = app.shared.organizer().lock().add_with_service(
         "item",

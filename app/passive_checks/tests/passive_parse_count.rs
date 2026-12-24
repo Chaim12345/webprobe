@@ -116,6 +116,7 @@ fn parses(e: &HistEntry) -> u64 {
 
 #[test]
 fn passive_audit_parses_each_message_once() {
+    webprobe_passive_checks::register();
     let counts: Vec<(&str, u64)> = [
         ("GET 1 KB HTML", get_1k()),
         ("POST JSON", post_json()),

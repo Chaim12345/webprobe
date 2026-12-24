@@ -5003,6 +5003,8 @@ mod tests {
 
     #[test]
     fn disable_check_names_resolve_with_or_without_their_prefix() {
+        webprobe_active_checks::register();
+        webprobe_passive_checks::register();
         let ids = super::resolve_check_ids(&[
             "active.client-side-desync".to_string(),
             "client-side-desync".to_string(),

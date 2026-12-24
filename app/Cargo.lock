@@ -7187,6 +7187,7 @@ dependencies = [
  "webprobe-collab",
  "webprobe-engine",
  "webprobe-h2",
+ "webprobe-intruder",
  "webprobe-js-static",
  "webprobe-passive-checks",
  "webprobe-scan-state",
@@ -7545,7 +7546,9 @@ dependencies = [
  "serde-sarif",
  "serde_json",
  "time",
+ "webprobe-active-checks",
  "webprobe-core",
+ "webprobe-passive-checks",
 ]
 
 [[package]]

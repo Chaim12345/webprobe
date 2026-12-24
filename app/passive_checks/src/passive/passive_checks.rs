@@ -1843,6 +1843,7 @@ mod tests {
 
     #[test]
     fn registry_lists_every_passive_unit_once() {
+        crate::register();
         let cat = crate::scan::check_catalogue();
         for c in PASSIVE_CHECKS {
             assert_eq!(
@@ -2293,6 +2294,7 @@ mod tests {
     /// Each new check stops when the scan configuration switches it off.
     #[test]
     fn switching_a_check_off_stops_it() {
+        crate::register();
         retirejs::set_repository(repo());
         let shared = crate::net::Shared::new();
         let cases: Vec<(CheckDef, HistEntry)> = vec![
@@ -3701,6 +3703,7 @@ mod tests {
 
     #[test]
     fn switching_off_the_second_pass() {
+        crate::register();
         let shared = crate::net::Shared::new();
         let mut parent = ex(
             "/",
@@ -3799,6 +3802,7 @@ mod static_js_tests {
     /// is on, and each check can still be switched off on its own.
     #[test]
     fn the_static_js_checks_run_only_when_the_setting_is_on() {
+        crate::register();
         let raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<script>document.write(location.hash);</script>".to_vec();
         let entry = crate::net::HistEntry {
             id: 7,
@@ -3880,6 +3884,7 @@ mod static_js_tests {
 
     #[test]
     fn a_page_and_its_external_script_are_one_program_in_either_order() {
+        crate::register();
         let page = exchange(
             "/shop/p?id=1",
             "text/html",

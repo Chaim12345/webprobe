@@ -5,7 +5,6 @@
 mod agent_artex;
 #[cfg(feature = "agent")]
 mod agent_loop;
-mod ext_host;
 mod live_active;
 mod net_intercept_all_tests;
 mod net_shared_diagnostic_tests;

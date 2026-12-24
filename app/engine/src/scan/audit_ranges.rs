@@ -724,30 +724,6 @@ mod tests {
     }
 
     #[test]
-    fn a_passive_audit_sends_nothing() {
-        crate::scan::register_task_ops();
-        crate::scan::register_scan_hooks();
-        let shared = Shared::new();
-        let (port, hits) = origin();
-        let id = enqueue(
-            &shared,
-            "passive".into(),
-            entry(port, "/p?x=1", true),
-            Mode::Passive,
-            None,
-        );
-        finished(&shared, id);
-        assert_eq!(
-            hits.load(Ordering::SeqCst),
-            0,
-            "a passive audit sends no request"
-        );
-        let (points, note) = totals(&shared, &[id]);
-        assert_eq!(points, 0);
-        assert!(note.contains("no request was sent"), "{note}");
-    }
-
-    #[test]
     fn a_passive_audit_without_a_response_still_sends_nothing_and_says_so() {
         crate::scan::register_task_ops();
         crate::scan::register_scan_hooks();

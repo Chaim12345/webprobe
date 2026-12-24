@@ -1,7 +1,8 @@
 // Tests of `scan::audit_ranges::tests` that run real checks, and the helpers they use.
 
-use crate::audit_plan::{AuditPlan, Mode, Span, totals};
 use crate::checks::*;
+use crate::audit_plan::{Mode, Span};
+use crate::audit_plan::{AuditPlan, totals};
 use crate::tasks::TaskState;
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -77,6 +78,31 @@ fn finished(shared: &Shared, id: u64) {
         );
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn a_passive_audit_sends_nothing() {
+    crate::test_checks();
+    crate::scan::register_task_ops();
+    crate::scan::register_scan_hooks();
+    let shared = Shared::new();
+    let (port, hits) = origin();
+    let id = enqueue(
+        &shared,
+        "passive".into(),
+        entry(port, "/p?x=1", true),
+        Mode::Passive,
+        None,
+    );
+    finished(&shared, id);
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "a passive audit sends no request"
+    );
+    let (points, note) = totals(&shared, &[id]);
+    assert_eq!(points, 0);
+    assert!(note.contains("no request was sent"), "{note}");
 }
 
 #[test]

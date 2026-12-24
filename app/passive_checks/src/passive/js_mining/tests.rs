@@ -232,6 +232,7 @@ fn endpoints_are_reported_and_held_for_the_site_map() {
 
 #[test]
 fn a_scan_mines_scripts_only_with_the_webprobe_extra_checks() {
+    crate::register();
     let shared = crate::net::Shared::in_memory();
     let e = js(r#"fetch("/api/v2/orders")"#);
     let names = |v: Vec<ScanIssue>| {
