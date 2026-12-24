@@ -211,7 +211,7 @@ pub(super) fn records(
         .query_map(range, |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     let read: Option<Vec<StoredRow>> = (rows.iter())
-        .map(|bytes| serde_json::from_slice(bytes).ok())
+        .map(|bytes| super::from_row(bytes).ok())
         .collect();
     let Some(read) = read.filter(|read| read.len() == count) else {
         return Ok(None);

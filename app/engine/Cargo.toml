@@ -81,6 +81,9 @@ keyring = { version = "4", optional = true }
 # Packs and unpacks the messages of a project file: raw deflate as before, two
 # to three times faster than zlib.
 libdeflater = "1.27"
+# The dictionaries of a project file: short messages have most of their bytes in
+# common with each other, not with themselves.
+zstd-safe = { version = "8.4", default-features = false, features = ["std", "zdict_builder"] }
 
 [dev-dependencies]
 webprobe-h3 = { path = "../h3up", features = ["test-origin"] }
