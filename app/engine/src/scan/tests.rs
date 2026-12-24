@@ -638,7 +638,11 @@ fn a_payload_in_a_cookie_of_the_jar_is_sent() {
             let cookies = util::get_header(&util::parse_http(&buf[..n]).headers, "Cookie");
             let cookies = cookies.unwrap_or_default();
             let track = cookies.split("track=").nth(1).unwrap_or("").to_string();
-            log.lock().push(cookies);
+            // The client-side desync probe, a POST, has a connection of its
+            // own that takes no cookies from the jar.
+            if buf.starts_with(b"GET ") {
+                log.lock().push(cookies);
+            }
             let page = format!("<html><body><p>{track}</p></body></html>");
             let _ = write!(
                 s,
