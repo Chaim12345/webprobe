@@ -36,7 +36,7 @@ present | Dashboard | Rename task | the pencil beside the task's name
 missing | Dashboard | Detection methods | UG-19
 present | Logger|Dashboard | Query|Param count | the Logger's columns
 present | Logger|Dashboard | Start response timer | the Logger's column
-missing | Proxy | Start response timer | UG-19: Repeater's history and the Logger have it
+present | Proxy | Start response timer | a column of the history, off by default
 present | Organizer | Length | the Contents table's column
 present | Target|Settings | Include subdomains | a check box on each scope prefix
 present | Repeater | (Expand|Collapse) all|Expand | the Inspector's title row; a click on one section
@@ -71,7 +71,7 @@ present | Settings | Use the default Collaborator server|Use a private Collabora
 missing | Settings | Polling location \(optional\) | UG-19
 present | Settings | Schedule tasks | "Schedule task" in the engagement tools
 not planned | Settings | Show progress dialog during backups | a backup runs in the background and never stops the work
-missing | Settings | Open sessions tracer | UG-19
+present | Settings | Open sessions tracer | Sessions: what each rule did to a request, and why one did not act
 present | Settings | Description|Open cookie jar | Sessions
 missing | Settings | Prompt for credentials on platform authentication failure | UG-19
 present | Settings | Use SOCKS proxy|SOCKS proxy|No proxy configured\.|Upstream proxy servers|Domain hostname|Proxy port | Network > Connections: a rule for each destination, SOCKS5 included

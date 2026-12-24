@@ -745,3 +745,48 @@ fn an_audits_payload_stays_and_the_rest_is_refreshed() {
         expect("track=jar; sid=new", "rule")
     );
 }
+
+/// The tracer keeps, while it is on, what each rule did and why one did not
+/// act; a closed one keeps nothing.
+#[test]
+fn the_tracer_tells_what_each_rule_did() {
+    let shared = Shared::in_memory();
+    let mut off = rule("set header", "X-Off: 1", &["Scanner"]);
+    off.enabled = false;
+    let other = rule("set header", "X-Other: 1", &["Intruder"]);
+    let set = rule("set header", "X-Set: 1", &["Scanner"]);
+    let absent = rule("set parameter", "nothing=1", &["Scanner"]);
+    (shared.session.rules.lock()).extend([off, other, set, absent]);
+    let req = b"GET /a HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let apply = || {
+        apply_session_rules_for(&shared, &SendContext::capture(), "Scanner", req, 80, false)
+            .unwrap()
+    };
+    let tracer = &shared.session.tracer;
+    let untraced = apply();
+    assert!(tracer.traces().is_empty());
+
+    tracer.set_on(true);
+    let out = apply();
+    assert_eq!(out, untraced, "the tracer changes nothing");
+    let traces = tracer.traces();
+    let [trace] = &traces[..] else {
+        panic!("{traces:?}")
+    };
+    assert_eq!(
+        (trace.tool.as_str(), &trace.request[..]),
+        ("Scanner", &req[..])
+    );
+    let skipped: Vec<_> = trace.steps.iter().map(|s| s.skipped).collect();
+    let (is_off, not_here) = ("the rule is off", "the rule is not for this tool");
+    assert_eq!(skipped, [Some(is_off), Some(not_here), None, None]);
+    let set = &trace.steps[2];
+    assert_eq!(set.request.as_deref(), Some(&out[..]));
+    assert!(set.notes[0].contains("set X-Set header"), "{set:?}");
+    assert_eq!(trace.steps[3].request, None);
+
+    for _ in 0..session_trace::MAX_TRACES + 5 {
+        apply();
+    }
+    assert_eq!(tracer.traces().len(), session_trace::MAX_TRACES);
+}

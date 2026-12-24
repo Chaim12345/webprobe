@@ -751,7 +751,7 @@ fn logger_columns() -> [table::Column; LOGGER_COLUMNS] {
 
 /// Milliseconds from the request to the first byte of its response.
 fn logger_start_ms(e: &crate::logger::LogEntry) -> Option<u64> {
-    Some(e.timing?.start_nanos? / 1_000_000)
+    e.timing?.start_ms()
 }
 
 /// What the Logger shows of `e` in column `col` of [`logger_columns`].
