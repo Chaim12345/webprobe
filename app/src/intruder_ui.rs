@@ -1060,7 +1060,7 @@ pub fn stop(app: &mut App) {
 /// payloads, that (and the attack's start) runs on a worker thread: the UI
 /// never waits on the extension's JVM. `poll_preparing` installs it.
 pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
-    let template = intruder::Template::parse(request)?;
+    let template = intruder::Template::for_attack(request)?;
     let sources = effective_sources(app);
     let target = run::parse_target(&app.intr.target)
         .ok_or_else(|| "Enter a target such as https://example.com".to_string())?;

@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use webprobe_support::sync::Mutex;
 
 use crate::net;
+use webprobe_intruder::byte_text;
 use webprobe_intruder::intruder::{self, Attack, AttackType, RecursiveWalk, SetSpec, Template};
 
 // ---------- settings ----------
@@ -491,21 +492,24 @@ impl PayloadEncoding {
         {
             return raw;
         }
-        self.apply(payload).into_bytes()
+        byte_text::to_bytes(&self.apply(payload)).into_owned()
     }
 
     /// `payload` with every character of the set percent-encoded (each of
     /// its UTF-8 bytes, lowercase hex as Burp sends it, #894), the rest
-    /// unchanged.
+    /// unchanged. A payload byte that is not text (`byte_text`) is matched as
+    /// its Latin-1 character and encoded as the one byte.
     pub fn apply(&self, payload: &str) -> String {
         if !self.enabled {
             return payload.to_string();
         }
         let mut out = String::with_capacity(payload.len());
         for ch in payload.chars() {
-            if self.chars.contains(ch) {
+            let byte = byte_text::byte_of(ch);
+            if self.chars.contains(byte.map_or(ch, char::from)) {
                 let mut buf = [0u8; 4];
-                for b in ch.encode_utf8(&mut buf).bytes() {
+                let text = ch.encode_utf8(&mut buf).as_bytes();
+                for b in byte.as_ref().map_or(text, std::slice::from_ref) {
                     out.push_str(&format!("%{b:02x}"));
                 }
             } else {
@@ -813,6 +817,24 @@ pub fn payloads_reflected(
     payloads
         .iter()
         .map(|p| match p {
+            // Bytes that are not text have no place in the text view.
+            Some(p) if byte_text::has_bytes(p) => {
+                let body = if cfg.exclude_headers {
+                    &response[webprobe_support::util::parse_http(response)
+                        .head_len
+                        .min(response.len())..]
+                } else {
+                    response
+                };
+                let p = byte_text::to_bytes(p);
+                body.windows(p.len()).any(|w| {
+                    if cfg.case_sensitive {
+                        w == &p[..]
+                    } else {
+                        w.eq_ignore_ascii_case(&p)
+                    }
+                })
+            }
             Some(p) if !p.is_empty() => {
                 if cfg.case_sensitive {
                     hay.contains(p.as_str())
@@ -923,7 +945,7 @@ impl ResultRow {
         self.payloads
             .iter()
             .flatten()
-            .cloned()
+            .map(|p| byte_text::shown(p))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -935,7 +957,8 @@ impl ResultRow {
             out.push(self.payload_text());
         } else {
             for i in 0..sets {
-                out.push(self.payloads.get(i).cloned().flatten().unwrap_or_default());
+                let payload = self.payloads.get(i).and_then(Option::as_deref);
+                out.push(byte_text::shown(payload.unwrap_or_default()).into_owned());
             }
         }
         out.push(self.status.clone());
@@ -1409,7 +1432,7 @@ pub(crate) fn start_with_processor_within(
     settings: AttackSettings,
     (processor, processor_timeout): (Option<RecursiveProcessor>, Duration),
 ) -> Result<Arc<RunState>, StartError> {
-    let template = Template::parse(template_text)?;
+    let template = Template::for_attack(template_text)?;
     let positions = template.positions();
     if positions == 0 {
         return Err("no payload positions: mark at least one with §".into());
