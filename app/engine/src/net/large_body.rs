@@ -333,10 +333,11 @@ pub(super) fn serve<S: ProxyIo>(
         }
     };
     let head = String::from_utf8_lossy(&upload.head).to_ascii_lowercase();
-    if upload.held.is_empty() && super::http_io::expects_continue(&head) {
-        if super::http_io::tell_to_go_on(client).is_err() {
-            return true;
-        }
+    if upload.held.is_empty()
+        && super::http_io::expects_continue(&head)
+        && super::http_io::tell_to_go_on(client).is_err()
+    {
+        return true;
     }
     let head = std::mem::take(&mut upload.head);
     let state = ReqState::default();

@@ -510,7 +510,9 @@ fn apply_gives_a_cell_per_row_and_an_error_cell_for_a_throwing_row() {
     let script = r#"if (requestResponse.response().statusCode() == 500) throw new RuntimeException("no server header");
         return requestResponse.response().headerValue("Server");"#;
     let program = Program::compile(&java, &api, Kind::Column, script, LIMIT).unwrap();
-    let outcome = program.apply(Kind::Column, &rows, LIMIT).unwrap();
+    let outcome = program
+        .apply(Kind::Column, rows.into_iter().map(Ok), LIMIT)
+        .unwrap();
     assert_eq!(outcome.cells.len(), 2);
     assert!(
         matches!(&outcome.cells[0], (21, Cell::Text(text)) if text == "fixture"),

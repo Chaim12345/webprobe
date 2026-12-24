@@ -145,7 +145,7 @@ pub fn preserves_method(status: u16) -> bool {
     status == 307 || status == 308
 }
 
-pub(crate) use webprobe_support::redirect::request_path;
+pub(crate) use webprobe_core::redirect::request_path;
 
 /// Resolve a Location value against the service and request path that
 /// produced it (Zpj9.Zf). Returns the next service and origin-form path.
@@ -154,8 +154,8 @@ pub fn resolve_location(
     req_target: &str,
     location: &str,
 ) -> Option<(Service, String)> {
-    let from = webprobe_support::ext::HttpService::new(&origin.host, origin.port, origin.https);
-    let (to, path) = webprobe_support::redirect::resolve(&from, req_target, location)?;
+    let from = webprobe_core::ext::HttpService::new(&origin.host, origin.port, origin.https);
+    let (to, path) = webprobe_core::redirect::resolve(&from, req_target, location)?;
     Some((Service::new(&to.host, to.port, to.secure), path))
 }
 

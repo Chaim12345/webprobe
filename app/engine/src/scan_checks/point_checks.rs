@@ -539,7 +539,7 @@ impl SeenKeys {
                 let Some(resp) = store.entry(*id).and_then(|e| e.resp_raw.clone()) else {
                     continue;
                 };
-                for key in keys_in_body(status_body(&resp.to_vec()).1) {
+                for key in keys_in_body(status_body(&resp).1) {
                     if !self.keys.contains(&key) {
                         self.keys.push(key);
                     }

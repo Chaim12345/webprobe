@@ -6,6 +6,9 @@ name: Portability (Windows, macOS)
 
 # Hosted macOS runners are scarce, so a draft gets the Windows job only. Marking
 # it ready for review starts the macOS job, and so does every later push to it.
+# Pull requests use an Intel machine: GitHub often has no Arm one free and then
+# cancels the job without a verdict ("not acquired by Runner", CI-2). A run
+# started by hand uses the Arm one (macos-latest).
 
 on:
   pull_request:
@@ -42,8 +45,9 @@ jobs:
         # Marked ready: the draft already had its Windows job, so macOS only.
         os: >-
           ${{ fromJSON(
-          github.event.action == 'ready_for_review' && '["macos-latest"]'
+          github.event.action == 'ready_for_review' && '["macos-15-intel"]'
           || github.event.pull_request.draft && '["windows-latest"]'
+          || github.event_name == 'pull_request' && '["windows-latest", "macos-15-intel"]'
           || '["windows-latest", "macos-latest"]') }}
     defaults:
       run:
@@ -71,12 +75,10 @@ jobs:
           set -o pipefail
           cargo test --locked -p webprobe-engine --lib -- --test-threads=4 2>&1 | tee engine-tests.log
       # #1783: the desktop crate's own tests, on Windows, where a file that is
-      # open cannot be replaced. Not blocking until a first run has shown what
-      # fails there; then `continue-on-error` goes.
+      # open cannot be replaced.
       - name: Desktop tests
         id: desktop
         if: matrix.os == 'windows-latest' && !cancelled()
-        continue-on-error: true
         run: |
           set -o pipefail
           cargo test --locked -p webprobe --bin webprobe -- --test-threads=4 2>&1 | tee desktop-tests.log

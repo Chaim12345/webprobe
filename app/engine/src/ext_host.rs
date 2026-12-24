@@ -9499,10 +9499,14 @@ mod tests {
             payloads: Vec::new(),
         }];
         assert!(
-            crate::ext_calls::fill_extension_payloads(&shared, &request, &mut missing)
-                .unwrap_err()
-                .to_string()
-                .contains("Gone")
+            crate::ext_calls::fill_extension_payloads(
+                &shared,
+                std::str::from_utf8(request).unwrap(),
+                &mut missing
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("Gone")
         );
         crate::ext_host::with_host(&shared, |h| h.extensions.clear());
         let _ = std::fs::remove_dir_all(dir);
