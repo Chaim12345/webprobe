@@ -2277,7 +2277,7 @@
       "acceptance": "On a machine with no Java, loading a BApp works after one confirmation on each platform CI covers; a wrong hash or a cut-off download leaves nothing half-installed; a configured or installed JDK always wins.",
       "effort": "M",
       "status": "todo",
-      "notes": "GitHub issue #1753. Same pattern as the Montoya API jar and Jython (app/support/src/maven.rs). Bambdas need javac: settle JDK or JRE plus compiler first. 2026-12-22, batch 1: pinned Temurin 21 for six platforms, fetched only on a click or WEBPROBE_FETCH_JAVA=1; 7 tests (wrong size or hash leaves no directory, a configured JDK wins) run on a local archive. Open: one real download per platform. 2026-12-23: all six pinned Temurin 21 archives were downloaded from Adoptium's releases and matched their pinned size and SHA-256 (Linux, macOS and Windows; x64 and arm64). Open: one run through WebProbe's own fetch, unpack and load path on a machine with no Java."
+      "notes": "GitHub issue #1753. Same pattern as the Montoya API jar and Jython (app/support/src/maven.rs). Bambdas need javac: settle JDK or JRE plus compiler first. 2026-12-22, batch 1: pinned Temurin 21 for six platforms, fetched only on a click or WEBPROBE_FETCH_JAVA=1; 7 tests (wrong size or hash leaves no directory, a configured JDK wins) run on a local archive. Open: one real download per platform. 2026-12-23: all six pinned Temurin 21 archives were downloaded from Adoptium's releases and matched their pinned size and SHA-256 (Linux, macOS and Windows; x64 and arm64). Open: one run through WebProbe's own fetch, unpack and load path on a machine with no Java. 2026-12-24: shown on Linux in a sandbox without Java: refused without leave and left nothing; with it, fetched in 20 s, loaded sidecar/demo-ext; the next run reused it. Found and fixed: a Mac's /usr/bin/java counted as a Java when none is installed. Open: the same run on Windows and macOS (portability workflow, started by hand)."
     },
     {
       "id": "UG-1",
@@ -2616,8 +2616,8 @@
       "title": "API tab: builder, send, response, environments, history",
       "acceptance": "Import a collection, log in and send an authenticated request without typing a header; 2,000 requests draw under 2 ms.",
       "effort": "L",
-      "status": "todo",
-      "notes": "Two pull requests. After AC-1. 2026-12-22, batch 2: part 1 merged: collection tree, request tabs, builder, Send, response, variables, row menu, save from history (12 tests). 2026-12-23: the response pane fills its half and the split is saved (#1759). Open: environments editor, request history, drag to reorder, the 2 ms measurement (the timing test is ignored)."
+      "status": "done",
+      "notes": "Two pull requests. After AC-1. 2026-12-22, batch 2: part 1 merged: collection tree, request tabs, builder, Send, response, variables, row menu, save from history (12 tests). 2026-12-23: the response pane fills its half and the split is saved (#1759). Open: environments editor, request history, drag to reorder, the 2 ms measurement (the timing test is ignored). 2026-12-24: the environments editor, request history (20 sends per tab) and drag to reorder were merged earlier. Verified by the test an_imported_collection_signs_in_and_sends_with_what_it_got (import, sign in, send signed in, no header typed) and, in a release build, a_tree_of_2000_requests_draws_in_under_2_ms."
     },
     {
       "id": "AC-3",
@@ -2757,7 +2757,7 @@
       "acceptance": "Ten consecutive pull request runs that were not superseded finish with pass or fail.",
       "effort": "S",
       "status": "todo",
-      "notes": "A cancelled run reports no hosted runner acquired; the job limit is 90 minutes."
+      "notes": "A cancelled run reports no hosted runner acquired; the job limit is 90 minutes. 2026-12-24: pull requests use macos-15-intel, because GitHub cancelled the Arm jobs for lack of machines. Counting ten runs from #1982."
     },
     {
       "id": "CI-3",
@@ -2787,7 +2787,7 @@
       "acceptance": "continue-on-error is gone from the step \"Desktop tests\" of the workflow \"Portability (Windows, macOS)\" (.github/workflows/portability.yml), and the job is green without it.",
       "effort": "S",
       "status": "todo",
-      "notes": "Added with #1783, not blocking, because these tests had never run on Windows. After the first green run of that workflow remove continue-on-error; fix before that what the first run shows to fail."
+      "notes": "Added with #1783, not blocking, because these tests had never run on Windows. After the first green run of that workflow remove continue-on-error; fix before that what the first run shows to fail. 2026-12-24: continue-on-error is gone (#1982). The two failing tests waited 10 s for five refused connections, which Windows reports slowly. Open: the first green run."
     },
     {
       "id": "NX-3",
