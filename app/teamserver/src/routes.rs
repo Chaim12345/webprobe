@@ -692,7 +692,8 @@ fn snapshot(state: &ServerState, id: &str, account: &str) -> Response {
 
 /// `GET /v1/team/projects/{id}/annotations`: current annotation state and
 /// the sequence it reflects (§5), so a client resyncing from a snapshot
-/// knows which ops it still lacks. Any member may read.
+/// knows which ops it still lacks; `user` is the account asking, so a client
+/// can tell its own comments. Any member may read.
 fn annotations(state: &ServerState, id: &str, account: &str) -> Response {
     match store::role_of(&state.data_dir, id, account) {
         Ok(Some(_)) => {}
@@ -707,7 +708,7 @@ fn annotations(state: &ServerState, id: &str, account: &str) -> Response {
     let runtime = registry.get(id).expect("loaded above");
     Response::json(
         200,
-        json!({"seq": runtime.seq, "annotations": runtime.annotations}),
+        json!({"seq": runtime.seq, "annotations": runtime.annotations, "user": account}),
     )
 }
 
@@ -1291,6 +1292,7 @@ mod tests {
         );
         let body: serde_json::Value = serde_json::from_slice(&annotations.body).expect("json");
         assert_eq!(body["seq"], 1);
+        assert!(body["user"].is_string());
         let text = body.to_string();
         assert!(text.contains("looks odd"), "{text}");
         let denied = dispatch(

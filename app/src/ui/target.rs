@@ -3263,9 +3263,15 @@ pub(crate) fn run_site_menu(
             delete_site_rows(app, &history_ids, &crawl_ids);
         }
         "notes" => {
+            let team = crate::team_ui::row_map(app);
+            let text = if team.is_active() && clicked.item_uuid.is_some() {
+                (team.my_note_of(clicked.item_uuid.as_deref())).to_string()
+            } else {
+                clicked.note.clone().unwrap_or_default()
+            };
             app.target.note_edit = Some(crate::target_view::NoteEdit {
                 keys: keys.to_vec(),
-                text: clicked.note.clone().unwrap_or_default(),
+                text,
             });
         }
         "hl_none" => annotate_site_rows(app, keys, &Annotation::Highlight(None)),

@@ -3,13 +3,15 @@
 //! (R8: attach is from a clean session only; there is no merge), and keeps
 //! applying every op the server sequences. Annotation edits (history notes
 //! and highlights) go through the server while attached; everything else
-//! stays local. Phase 1 is online-only: when the feed drops, the client
-//! says why instead of editing stale state; there is no offline queue.
+//! stays local. Phase 1 is online-only: while the server is away the notes
+//! and highlights cannot be changed, and the views say why. Only edits made
+//! before the connection was lost wait here, until the server answers again.
 
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use webprobe_core::util;
-use webprobe_teamclient::ops::{OpRecord, OpRequest, ProjectRuntime};
+use webprobe_teamclient::ops::{Comment, OpRecord, OpRequest, ProjectRuntime};
 use webprobe_teamclient::{ClientError, Feed, Sequencer, TeamClient};
 
 use crate::App;
@@ -26,6 +28,12 @@ pub(crate) const HIGHLIGHT_NAMES: [&str; 9] = [
 /// default (TLS and real LAN binding are the F-26 hardening slice).
 pub const DEFAULT_TEAM_ADDR: &str = "127.0.0.1:8722";
 
+/// How long to wait after a batch that did not get through, and before the
+/// first and any later try to reach a server whose feed ended.
+const RETRY_POST: Duration = Duration::from_secs(5);
+const RETRY_FEED: Duration = Duration::from_secs(2);
+const RETRY_FEED_MAX: Duration = Duration::from_secs(60);
+
 /// A live team attachment: the UI-side copy of the server-sequenced
 /// state, the client for posts, and the channel the feed thread reports
 /// on. The ONE Attached session lives on the feed thread (R2): attaching
@@ -36,13 +44,20 @@ pub struct TeamState {
     client: TeamClient,
     project_id: String,
     address: String,
-    online: bool,
-    offline_reason: String,
+    /// The account this session acts as, once the server has said it.
+    me: Option<String>,
+    /// Why the feed is down, and why the last batch did not get through.
+    feed_error: Option<String>,
+    post_error: Option<String>,
     rx: mpsc::Receiver<FeedEvent>,
-    /// The edits made here that wait for the batch being posted.
-    outbox: Vec<Edit>,
+    /// Dropped with this state: the feed thread stops trying to reconnect.
+    _attached: mpsc::Sender<()>,
+    /// The edits made here that wait to be posted, oldest first.
+    outbox: Vec<Waiting>,
     /// The batch a worker is posting, and its answers.
-    posting: Option<(Vec<Edit>, mpsc::Receiver<Posted>)>,
+    posting: Option<(Vec<Waiting>, mpsc::Receiver<Posted>)>,
+    /// When to try again after a batch that did not get through.
+    retry_at: Option<Instant>,
     /// What the tables draw: rebuilt when the state or an edit changes.
     rows: std::sync::Arc<RowMap>,
     /// The audit log view: its user filter, the rows last loaded, and the
@@ -85,9 +100,9 @@ impl Edit {
     }
 
     /// The op that makes this edit on `state`; `None` when there is nothing
-    /// to change. The desktop shows one note per item, its newest live
-    /// comment, and that is the one an edit changes or removes (R5).
-    fn op(&self, state: &ProjectRuntime) -> Option<OpRequest> {
+    /// to change. A note edit changes or removes the newest live comment of
+    /// the user `me` (R5), never somebody else's (#1880).
+    fn op(&self, state: &ProjectRuntime, me: Option<&str>) -> Option<OpRequest> {
         let (item_uuid, op_id) = (self.item_uuid.clone(), webprobe_teamclient::new_op_id());
         let now = state.annotations.get(&item_uuid);
         match &self.value {
@@ -101,7 +116,8 @@ impl Edit {
                 })
             }
             EditValue::Note(body) => {
-                let comment = now.and_then(|a| a.comments.iter().rev().find(|c| !c.deleted));
+                let mine = |c: &&Comment| !c.deleted && Some(c.author.as_str()) == me;
+                let comment = now.and_then(|a| a.comments.iter().rev().find(mine));
                 match comment {
                     None if body.trim().is_empty() => None,
                     None => Some(OpRequest::AddComment {
@@ -127,14 +143,21 @@ impl Edit {
     }
 }
 
-/// What came of a posted batch: the ops the server sequenced, and the
-/// errors, the first unreachable one ending the batch.
+/// An edit in the queue.
+struct Waiting {
+    edit: Edit,
+    /// The op it was posted as when the answer did not come. The server may
+    /// have it: it is posted again as it is, and the server knows its id.
+    sent: Option<OpRequest>,
+}
+
+/// What came of a posted batch: the ops the server sequenced and those it
+/// refused, in order, up to the first that did not get through.
 #[derive(Default)]
 struct Posted {
     applied: Vec<OpRecord>,
-    errors: Vec<ClientError>,
-    /// Edits not tried after the server became unreachable.
-    skipped: usize,
+    refused: Vec<ClientError>,
+    lost: Option<ClientError>,
 }
 
 /// One audit page a worker fetched: its rows newest first, the cursor of
@@ -169,14 +192,14 @@ impl TeamState {
         &self.project_id
     }
 
-    /// False once the feed has dropped (phase 1: online-only).
-    pub fn online(&self) -> bool {
-        self.online
+    /// Why the server cannot be reached, when it cannot.
+    pub fn offline_reason(&self) -> Option<&str> {
+        (self.feed_error.as_deref()).or(self.post_error.as_deref())
     }
 
-    /// Why the feed dropped, when it did.
-    pub fn offline_reason(&self) -> &str {
-        &self.offline_reason
+    /// How many changes made here the server has not answered yet.
+    pub fn unsent(&self) -> usize {
+        self.outbox.len() + self.posting.as_ref().map_or(0, |(batch, _)| batch.len())
     }
 }
 
@@ -221,7 +244,13 @@ pub fn project_rows(list: &serde_json::Value) -> Vec<(String, String, String)> {
 #[derive(Default)]
 pub struct RowMap {
     active: bool,
+    /// Why nothing can be changed now, when the server is away.
+    blocked: Option<String>,
     notes: std::collections::BTreeMap<String, String>,
+    /// The user's own newest comment, which the note fields edit, and the
+    /// other comments with their authors, oldest first.
+    mine: std::collections::BTreeMap<String, String>,
+    others: std::collections::BTreeMap<String, Vec<(String, String)>>,
     highlights: std::collections::BTreeMap<String, u8>,
 }
 
@@ -238,14 +267,41 @@ impl RowMap {
             .map(String::as_str)
     }
 
+    /// Why the note fields are switched off, when they are.
+    pub fn blocked(&self) -> Option<&str> {
+        self.blocked.as_deref()
+    }
+
+    /// What a note field of the item starts with.
+    pub fn my_note_of(&self, item_uuid: Option<&str>) -> &str {
+        let mine = item_uuid.and_then(|uuid| self.mine.get(uuid));
+        mine.map_or("", String::as_str)
+    }
+
+    /// The other comments on the item, to show beside a note field.
+    pub fn show_others(&self, ui: &mut eframe::egui::Ui, item_uuid: Option<&str>) {
+        let others = item_uuid.and_then(|uuid| self.others.get(uuid));
+        for (author, body) in others.into_iter().flatten() {
+            let text = eframe::egui::RichText::new(format!("{author}: {body}"));
+            ui.label(text.size(12.0).color(crate::theme::ink_dim()));
+        }
+    }
+
     pub fn highlight_of(&self, item_uuid: Option<&str>) -> Option<u8> {
         item_uuid.and_then(|uuid| self.highlights.get(uuid).copied())
     }
 
-    /// The server's `state` with `edits`, made here since, on top.
-    fn new<'a>(state: &ProjectRuntime, edits: impl Iterator<Item = &'a Edit>) -> RowMap {
+    /// The server's `state` with `edits`, made here by `me` since, on top.
+    /// While the server is away (`offline` says why) their notes are marked.
+    fn new<'a>(
+        state: &ProjectRuntime,
+        me: Option<&str>,
+        edits: impl Iterator<Item = &'a Edit>,
+        offline: Option<&str>,
+    ) -> RowMap {
         let mut map = RowMap {
             active: true,
+            blocked: offline.map(offline_text),
             ..Default::default()
         };
         for (item_uuid, a) in &state.annotations {
@@ -254,11 +310,21 @@ impl RowMap {
             {
                 map.highlights.insert(item_uuid.clone(), index as u8);
             }
-            // The desktop shows one note per row: the newest live comment.
-            if let Some(c) = a.comments.iter().rev().find(|c| !c.deleted)
-                && !c.body.trim().is_empty()
-            {
+            // The tables show one note per row: the newest live comment.
+            for c in &a.comments {
+                if c.deleted || c.body.trim().is_empty() {
+                    continue;
+                }
                 map.notes.insert(item_uuid.clone(), c.body.clone());
+                let other = if Some(c.author.as_str()) == me {
+                    map.mine.insert(item_uuid.clone(), c.body.clone())
+                } else {
+                    Some(c.body.clone())
+                };
+                if let Some(body) = other {
+                    let others = map.others.entry(item_uuid.clone()).or_default();
+                    others.push((c.author.clone(), body));
+                }
             }
         }
         for edit in edits {
@@ -271,10 +337,16 @@ impl RowMap {
                     map.highlights.remove(&uuid);
                 }
                 EditValue::Note(text) if text.trim().is_empty() => {
-                    map.notes.remove(&uuid);
+                    map.mine.remove(&uuid);
+                    match map.others.get(&uuid).and_then(|o| o.last()) {
+                        Some((_, body)) => map.notes.insert(uuid, body.clone()),
+                        None => map.notes.remove(&uuid),
+                    };
                 }
                 EditValue::Note(text) => {
-                    map.notes.insert(uuid, text.clone());
+                    let mark = offline.map_or("", |_| " (not sent yet)");
+                    map.notes.insert(uuid.clone(), format!("{text}{mark}"));
+                    map.mine.insert(uuid, text.clone());
                 }
             }
         }
@@ -295,15 +367,30 @@ pub fn row_map(app: &App) -> std::sync::Arc<RowMap> {
 impl TeamState {
     fn refresh_rows(&mut self) {
         let posting = self.posting.iter().flat_map(|(batch, _)| batch);
-        let edits = posting.chain(&self.outbox);
-        self.rows = std::sync::Arc::new(RowMap::new(self.sequencer.runtime(), edits));
+        let edits = posting.chain(&self.outbox).map(|w| &w.edit);
+        self.rows = std::sync::Arc::new(RowMap::new(
+            self.sequencer.runtime(),
+            self.me.as_deref(),
+            edits,
+            self.offline_reason(),
+        ));
     }
 
     /// Queue `edits` and start posting them, unless a batch is on its way.
+    /// While the server is away they are refused: there is no offline work on
+    /// a shared project (F-26, section 9).
     fn send(&mut self, shared: &std::sync::Arc<webprobe_core::net::Shared>, edits: Vec<Edit>) {
-        self.outbox
-            .retain(|old| !edits.iter().any(|new| new.same_field(old)));
-        self.outbox.extend(edits);
+        if let Some(reason) = self.offline_reason() {
+            let (state, me) = (self.sequencer.runtime(), self.me.as_deref());
+            if edits.iter().any(|e| e.op(state, me).is_some()) {
+                feedback::toast(
+                    Level::Error,
+                    format!("Not changed. {}", offline_text(reason)),
+                );
+            }
+            return;
+        }
+        queue(&mut self.outbox, edits);
         self.post_next(shared);
         self.refresh_rows();
     }
@@ -311,15 +398,25 @@ impl TeamState {
     /// Post the waiting edits on a worker thread, one batch at a time, so
     /// that each op is made from the state the last batch left.
     fn post_next(&mut self, shared: &std::sync::Arc<webprobe_core::net::Shared>) {
-        if self.posting.is_some() || self.outbox.is_empty() {
+        // With a gap the state may lack a comment posted a moment ago, and
+        // the next edit of it would be added as another one.
+        if self.posting.is_some()
+            || self.outbox.is_empty()
+            || self.sequencer.has_gap()
+            || self.retry_at.is_some_and(|at| Instant::now() < at)
+        {
             return;
         }
-        let batch = std::mem::take(&mut self.outbox);
-        let state = self.sequencer.runtime();
-        let ops: Vec<OpRequest> = batch.iter().filter_map(|e| e.op(state)).collect();
-        if ops.is_empty() {
+        self.retry_at = None;
+        let batch = next_batch(
+            &mut self.outbox,
+            self.sequencer.runtime(),
+            self.me.as_deref(),
+        );
+        if batch.is_empty() {
             return;
         }
+        let ops: Vec<OpRequest> = batch.iter().filter_map(|w| w.sent.clone()).collect();
         let (client, project_id) = (self.client.clone(), self.project_id.clone());
         let (tx, rx) = mpsc::channel();
         let shared = shared.clone();
@@ -329,73 +426,179 @@ impl TeamState {
         });
         match spawned {
             Ok(_) => self.posting = Some((batch, rx)),
-            Err(e) => feedback::toast(Level::Error, format!("The change was not sent: {e}")),
+            Err(e) => self.not_sent(batch, e.to_string()),
         }
     }
 
+    /// Put a batch that did not get through back in front of the queue.
+    fn not_sent(&mut self, batch: Vec<Waiting>, reason: String) {
+        if self.offline_reason().is_none() {
+            let text = format!("{reason}. The last changes are sent when it answers again");
+            feedback::toast(Level::Warn, text);
+        }
+        self.post_error = Some(reason);
+        self.retry_at = Some(Instant::now() + RETRY_POST);
+        put_back(&mut self.outbox, batch);
+    }
+
     /// Take the answer to the posted batch. True when there was one.
-    fn take_posted(&mut self, shared: &std::sync::Arc<webprobe_core::net::Shared>) -> bool {
-        let posted = match self.posting.as_ref().map(|(_, rx)| rx.try_recv()) {
-            None | Some(Err(mpsc::TryRecvError::Empty)) => return false,
-            Some(Ok(posted)) => posted,
-            Some(Err(mpsc::TryRecvError::Disconnected)) => {
-                feedback::toast(Level::Error, "The change was not sent");
-                Posted::default()
-            }
+    fn take_posted(&mut self) -> bool {
+        let Some((mut batch, rx)) = self.posting.take() else {
+            return false;
         };
-        self.posting = None;
+        let posted = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                self.posting = Some((batch, rx));
+                return false;
+            }
+            Ok(posted) => posted,
+            Err(mpsc::TryRecvError::Disconnected) => Posted {
+                lost: Some(ClientError::Io("the change was not sent".into())),
+                ..Posted::default()
+            },
+        };
+        batch.drain(..(posted.applied.len() + posted.refused.len()).min(batch.len()));
         // Applied at once; the feed's redelivery folds idempotently (R2).
         for record in posted.applied {
+            self.me.get_or_insert_with(|| record.user.clone());
             self.sequencer.push(record);
         }
-        for e in posted.errors {
-            // Unreachable takes the session offline (phase 1 shows the
-            // reason); a rejection is the one change's.
-            if unreachable(&e) {
-                self.online = false;
-                self.offline_reason = e.to_string();
-                let mut text = self.offline_reason.clone();
-                if posted.skipped > 0 {
-                    text.push_str(&util::plurals(format!(
-                        "; {} more change(s) not sent",
-                        posted.skipped
-                    )));
-                }
-                feedback::toast(Level::Warn, text);
-            } else {
-                feedback::toast(Level::Error, e.to_string());
-            }
+        for e in posted.refused {
+            feedback::toast(Level::Error, e.to_string());
         }
-        self.post_next(shared);
+        match posted.lost {
+            Some(e) => self.not_sent(batch, e.to_string()),
+            None => self.post_error = None,
+        }
         true
     }
+}
+
+fn offline_text(reason: &str) -> String {
+    format!(
+        "The team server is away ({reason}): notes and highlights cannot be changed until it answers again"
+    )
+}
+
+/// Add `edits` to the queue. An edit replaces one of the same field that was
+/// never posted; one that may have reached the server stays before it.
+fn queue(outbox: &mut Vec<Waiting>, edits: Vec<Edit>) {
+    outbox.retain(|old| old.sent.is_some() || !edits.iter().any(|new| new.same_field(&old.edit)));
+    outbox.extend(edits.into_iter().map(|edit| Waiting { edit, sent: None }));
+}
+
+/// The edits to post next, each with its op: at most one per field, as the
+/// op of a second one depends on what the first one did.
+fn next_batch(outbox: &mut Vec<Waiting>, state: &ProjectRuntime, me: Option<&str>) -> Vec<Waiting> {
+    let mut batch: Vec<Waiting> = Vec::new();
+    let mut rest = std::mem::take(outbox).into_iter();
+    for mut next in rest.by_ref() {
+        if batch.iter().any(|w| w.edit.same_field(&next.edit)) {
+            outbox.push(next);
+            break;
+        }
+        next.sent = next.sent.or_else(|| next.edit.op(state, me));
+        if next.sent.is_some() {
+            batch.push(next);
+        }
+    }
+    outbox.extend(rest);
+    batch
+}
+
+/// Put `batch` back in front of the queue after its first op did not get
+/// through. That one may have reached the server; the others were not tried,
+/// so a newer edit of their field replaces them.
+fn put_back(outbox: &mut Vec<Waiting>, batch: Vec<Waiting>) {
+    let newer = std::mem::take(outbox);
+    for (i, mut waiting) in batch.into_iter().enumerate() {
+        if i > 0 {
+            waiting.sent = None;
+            if newer.iter().any(|n| n.edit.same_field(&waiting.edit)) {
+                continue;
+            }
+        }
+        outbox.push(waiting);
+    }
+    outbox.extend(newer);
 }
 
 fn unreachable(e: &ClientError) -> bool {
     matches!(e, ClientError::Connect { .. } | ClientError::Io(_))
 }
 
-/// Post `ops` in order. A rejected op does not stop the rest; an
+/// Post `ops` in order. A refused op does not stop the rest; an
 /// unreachable server does.
 fn post_all(
     ops: &[OpRequest],
     mut post: impl FnMut(&OpRequest) -> Result<OpRecord, ClientError>,
 ) -> Posted {
     let mut out = Posted::default();
-    for (i, op) in ops.iter().enumerate() {
+    for op in ops {
         match post(op) {
             Ok(record) => out.applied.push(record),
-            Err(e) => {
-                let stop = unreachable(&e);
-                out.errors.push(e);
-                if stop {
-                    out.skipped = ops.len() - i - 1;
-                    break;
-                }
+            Err(e) if unreachable(&e) => {
+                out.lost = Some(e);
+                break;
             }
+            Err(e) => out.refused.push(e),
         }
     }
     out
+}
+
+/// Follow the feed for the UI, and reconnect after the server was away. Ends
+/// with the attachment, or when the server refuses it.
+fn follow_feed(
+    mut attached: webprobe_teamclient::Attached,
+    tx: &mpsc::Sender<FeedEvent>,
+    detached: &mpsc::Receiver<()>,
+    shared: &webprobe_core::net::Shared,
+) {
+    let tell = |event| {
+        let heard = tx.send(event).is_ok();
+        shared.wake();
+        heard
+    };
+    let refused = |e: &ClientError| {
+        matches!(
+            e,
+            ClientError::Http {
+                status: 400..=499,
+                ..
+            }
+        )
+    };
+    loop {
+        let ended = attached.follow_events(|event| {
+            tell(match event {
+                Feed::Op(record) => FeedEvent::Op(record.clone()),
+                Feed::Resync(runtime) => FeedEvent::Resync(runtime.state_clone()),
+            })
+        });
+        // It ends without an error only when nobody listens any more.
+        let Err(e) = ended else { return };
+        if !tell(FeedEvent::Offline(e.to_string())) || refused(&e) {
+            return;
+        }
+        let mut wait = RETRY_FEED;
+        loop {
+            if detached.recv_timeout(wait) != Err(mpsc::RecvTimeoutError::Timeout) {
+                return;
+            }
+            match attached.reload_annotations() {
+                Ok(()) => break,
+                Err(e) if refused(&e) => {
+                    tell(FeedEvent::Offline(e.to_string()));
+                    return;
+                }
+                Err(_) => wait = (wait * 2).min(RETRY_FEED_MAX),
+            }
+        }
+        if !tell(FeedEvent::Resync(attached.runtime().state_clone())) {
+            return;
+        }
+    }
 }
 
 /// R8's clean-session rule: no project file, no history, no logger rows.
@@ -432,33 +635,28 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
     let data = data.map_err(|e| format!("the server snapshot did not parse: {e}"))?;
     crate::project_io::apply_project(app, &data, true);
 
+    let me = attached.user().map(str::to_string);
     let (tx, rx) = mpsc::channel();
+    let (alive, detached) = mpsc::channel();
+    let shared = app.shared.clone();
     util::spawn_named("team-feed", move || {
-        let mut attached = attached;
-        let ended = attached.follow_events(|event| {
-            let event = match event {
-                Feed::Op(record) => FeedEvent::Op(record.clone()),
-                Feed::Resync(runtime) => FeedEvent::Resync(runtime.state_clone()),
-            };
-            tx.send(event).is_ok()
-        });
-        let reason = match ended {
-            Ok(()) => "the team feed stopped".to_string(),
-            Err(e) => e.to_string(),
-        };
-        let _ = tx.send(FeedEvent::Offline(reason));
+        follow_feed(attached, &tx, &detached, &shared);
     });
+    let rows = RowMap::new(sequencer.runtime(), me.as_deref(), std::iter::empty(), None);
     app.proj.team = Some(TeamState {
         outbox: Vec::new(),
         posting: None,
-        rows: std::sync::Arc::new(RowMap::new(sequencer.runtime(), std::iter::empty())),
+        retry_at: None,
+        rows: std::sync::Arc::new(rows),
+        me,
         sequencer,
         client,
         project_id: project_id.to_string(),
         address: address.to_string(),
-        online: true,
-        offline_reason: String::new(),
+        feed_error: None,
+        post_error: None,
         rx,
+        _attached: alive,
         audit_user: String::new(),
         audit_rows: Vec::new(),
         audit_error: String::new(),
@@ -673,13 +871,8 @@ pub fn disconnect(app: &mut App) {
     feedback::toast(Level::Success, "Disconnected from the team server");
     // The batch on its way still arrives; what waited behind it does not.
     if !team.outbox.is_empty() {
-        feedback::toast(
-            Level::Warn,
-            util::plurals(format!(
-                "{} change(s) had not been sent yet",
-                team.outbox.len()
-            )),
-        );
+        let lost = format!("{} change(s) were not sent", team.outbox.len());
+        feedback::toast(Level::Warn, util::plurals(lost));
     }
 }
 
@@ -690,7 +883,7 @@ pub fn poll(app: &mut App) -> bool {
         return false;
     };
     let mut changed = team.take_audit_page();
-    let mut rows_changed = team.take_posted(&app.shared);
+    let mut rows_changed = team.take_posted();
     while let Ok(event) = team.rx.try_recv() {
         changed = true;
         match event {
@@ -701,15 +894,16 @@ pub fn poll(app: &mut App) -> bool {
             FeedEvent::Resync(runtime) => {
                 rows_changed = true;
                 team.sequencer.replace(runtime);
-                team.online = true;
-                team.offline_reason.clear();
+                (team.feed_error, team.post_error) = (None, None);
+                team.retry_at = None;
             }
             FeedEvent::Offline(reason) => {
-                team.online = false;
-                team.offline_reason = reason;
+                rows_changed = true;
+                team.feed_error = Some(reason);
             }
         }
     }
+    team.post_next(&app.shared);
     if rows_changed {
         team.refresh_rows();
     }
@@ -824,7 +1018,7 @@ mod tests {
     #[test]
     fn an_edit_becomes_the_op_the_state_needs() {
         let (state, note) = (state(), |t: &str| EditValue::Note(t.into()));
-        let op = |item: &str, value| edit(item, value).op(&state);
+        let op = |item: &str, value| edit(item, value).op(&state, Some("ana"));
         assert!(
             matches!(op("i1", note("new")), Some(OpRequest::EditComment { comment_uuid, .. }) if comment_uuid == "c1")
         );
@@ -837,6 +1031,13 @@ mod tests {
             Some(OpRequest::AddComment { .. })
         ));
         assert!(op("i1", note("old")).is_none() && op("i2", note("")).is_none());
+        // Bob's note is a comment of his own, beside ana's (#1880).
+        let bob = |value| edit("i1", value).op(&state, Some("bob"));
+        assert!(matches!(
+            bob(note("new")),
+            Some(OpRequest::AddComment { .. })
+        ));
+        assert!(bob(note("")).is_none());
         assert!(op("i1", EditValue::Highlight(Some(0))).is_none());
         assert!(matches!(
             op("i1", EditValue::Highlight(None)),
@@ -855,23 +1056,74 @@ mod tests {
             edit("i1", EditValue::Highlight(None)),
             edit("i2", EditValue::Highlight(Some(3))),
         ];
-        let rows = RowMap::new(&state(), std::iter::empty());
+        let me = Some("ana");
+        let rows = RowMap::new(&state(), me, std::iter::empty(), None);
         assert_eq!(rows.note_of(Some("i1")), Some("old"));
         assert_eq!(rows.highlight_of(Some("i1")), Some(0));
-        let rows = RowMap::new(&state(), edits.iter());
+        let rows = RowMap::new(&state(), me, edits.iter(), Some("gone"));
+        assert!(rows.blocked().is_some_and(|why| why.contains("gone")));
+        assert_eq!(rows.note_of(Some("i1")), Some("new (not sent yet)"));
+        assert_eq!(rows.my_note_of(Some("i1")), "new");
+        let rows = RowMap::new(&state(), me, edits.iter(), None);
+        assert!(rows.blocked().is_none());
         assert_eq!(rows.note_of(Some("i1")), Some("new"));
         assert_eq!(rows.highlight_of(Some("i1")), None);
         assert_eq!(rows.highlight_of(Some("i2")), Some(3));
+
+        // For bob, ana's comment is one to read, not to edit.
+        let own = [edit("i1", EditValue::Note("mine".into()))];
+        let rows = RowMap::new(&state(), Some("bob"), own.iter(), None);
+        assert_eq!(rows.my_note_of(Some("i1")), "mine");
+        assert_eq!(rows.others["i1"], [("ana".to_string(), "old".to_string())]);
+        let gone = [edit("i1", EditValue::Note(String::new()))];
+        let rows = RowMap::new(&state(), Some("bob"), gone.iter(), None);
+        assert_eq!(rows.note_of(Some("i1")), Some("old"));
     }
 
-    /// A rejected op does not stop the batch; an unreachable server does,
-    /// and what was not tried is counted.
+    /// #1880: what does not get through stays queued, in order. The op whose
+    /// answer is missing goes out again as it was; a newer edit waits for it,
+    /// and replaces one that was never tried.
+    #[test]
+    fn unsent_edits_wait_for_the_server() {
+        let state = ProjectRuntime::default();
+        let note = |item: &str, text: &str| edit(item, EditValue::Note(text.into()));
+        let bodies = |queue: &[Waiting]| -> Vec<String> {
+            let body = |w: &Waiting| match &w.edit.value {
+                EditValue::Note(text) => text.clone(),
+                other => format!("{other:?}"),
+            };
+            queue.iter().map(body).collect()
+        };
+        let mut outbox = Vec::new();
+        queue(
+            &mut outbox,
+            vec![note("i1", "a"), note("i2", "b"), note("i3", "")],
+        );
+        let batch = next_batch(&mut outbox, &state, None);
+        assert_eq!(bodies(&batch), ["a", "b"], "nothing to remove on i3");
+        assert!(outbox.is_empty());
+        let first = batch[0].sent.clone().unwrap();
+
+        // Typed while the batch was on its way; then the server is gone.
+        queue(&mut outbox, vec![note("i1", "a2"), note("i2", "b2")]);
+        put_back(&mut outbox, batch);
+        assert_eq!(bodies(&outbox), ["a", "a2", "b2"]);
+        queue(&mut outbox, vec![note("i1", "a3")]);
+        assert_eq!(bodies(&outbox), ["a", "b2", "a3"]);
+
+        let again = next_batch(&mut outbox, &state, None);
+        assert_eq!(bodies(&again), ["a", "b2"]);
+        assert_eq!(again[0].sent.as_ref().unwrap().op_id(), first.op_id());
+        assert_eq!(bodies(&outbox), ["a3"], "its op depends on the first");
+    }
+
+    /// A refused op does not stop the batch; an unreachable server does.
     #[test]
     fn a_batch_ends_when_the_server_is_unreachable() {
         let state = ProjectRuntime::default();
         let ops: Vec<_> = (0..5)
             .map(|i| edit(&format!("i{i}"), EditValue::Highlight(Some(1))))
-            .filter_map(|e| e.op(&state))
+            .filter_map(|e| e.op(&state, None))
             .collect();
         let mut n = 0;
         let posted = post_all(&ops, |_| {
@@ -881,6 +1133,7 @@ mod tests {
                 _ => ClientError::Parse("rejected".into()),
             })
         });
-        assert_eq!((n, posted.errors.len(), posted.skipped), (3, 3, 2));
+        assert_eq!((n, posted.refused.len()), (3, 2));
+        assert!(posted.lost.is_some());
     }
 }

@@ -1412,19 +1412,23 @@ let view = st.view();
                             .ui(ui, |ui| {
                                 if draft.as_ref().is_none_or(|(id, _)| *id != e.id) {
                                     let note = if team_rows.is_active() {
-                                        team_rows.note_of(e.item_uuid.as_deref()).unwrap_or("")
+                                        team_rows.my_note_of(e.item_uuid.as_deref())
                                     } else {
                                         &e.note
                                     };
                                     draft = Some((e.id, note.to_string()));
                                 }
                                 drafting = true;
+                                team_rows.show_others(ui, e.item_uuid.as_deref());
                                 let (_, text) = draft.as_mut().expect("set above");
-                                let edit = ui.add(
-                                    egui::TextEdit::singleline(text)
-                                        .hint_text("Note for this row")
-                                        .desired_width(240.0),
-                                );
+                                let edit = ui
+                                    .add_enabled(
+                                        team_rows.blocked().is_none(),
+                                        egui::TextEdit::singleline(text)
+                                            .hint_text("Note for this row")
+                                            .desired_width(240.0),
+                                    )
+                                    .on_disabled_hover_text(team_rows.blocked().unwrap_or(""));
                                 if edit.lost_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
                                 {

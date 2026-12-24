@@ -6,7 +6,8 @@
 //!
 //! Phase 1 is online-only: when the server cannot be reached the calls
 //! here fail and the UI disables the annotation controls with the reason
-//! shown; there is no offline edit queue.
+//! shown; there is no offline edit queue. An op whose answer was lost can be
+//! posted again as it was: the server knows its id.
 //!
 //! # Shared history
 //!
@@ -563,6 +564,22 @@ impl TeamClient {
                 message,
             });
         }
+        let (runtime, user) = self.annotation_state(project_id)?;
+        Ok(Attached {
+            client: self.clone(),
+            project_id: project_id.to_string(),
+            user,
+            runtime,
+            snapshot: snapshot.body,
+        })
+    }
+
+    /// The annotations as the server has them now, and the account the token
+    /// belongs to (`None` from a server that does not say).
+    fn annotation_state(
+        &self,
+        project_id: &str,
+    ) -> Result<(ProjectRuntime, Option<String>), ClientError> {
         let state = self.call_json(
             "GET",
             &format!("/v1/team/projects/{project_id}/annotations"),
@@ -577,12 +594,7 @@ impl TeamClient {
             annotations,
             ..Default::default()
         };
-        Ok(Attached {
-            client: self.clone(),
-            project_id: project_id.to_string(),
-            runtime,
-            snapshot: snapshot.body,
-        })
+        Ok((runtime, state["user"].as_str().map(str::to_string)))
     }
 }
 
@@ -591,6 +603,7 @@ impl TeamClient {
 pub struct Attached {
     client: TeamClient,
     project_id: String,
+    user: Option<String>,
     runtime: ProjectRuntime,
     snapshot: Vec<u8>,
 }
@@ -598,6 +611,11 @@ pub struct Attached {
 impl Attached {
     pub fn project_id(&self) -> &str {
         &self.project_id
+    }
+
+    /// The account this session acts as: the author of its comments.
+    pub fn user(&self) -> Option<&str> {
+        self.user.as_deref()
     }
 
     /// The sequenced state this session reflects (seq, items,
@@ -702,6 +720,15 @@ impl Attached {
         let fresh = self.client.attach(&self.project_id)?;
         self.runtime = fresh.runtime;
         self.snapshot = fresh.snapshot;
+        Ok(())
+    }
+
+    /// Take the server's annotation state again without its snapshot: the
+    /// baseline after the server was away.
+    pub fn reload_annotations(&mut self) -> Result<(), ClientError> {
+        let (runtime, user) = self.client.annotation_state(&self.project_id)?;
+        self.runtime = runtime;
+        self.user = user.or(self.user.take());
         Ok(())
     }
 
@@ -902,6 +929,12 @@ impl Sequencer {
         &self.runtime
     }
 
+    /// Whether a record waits for an earlier one that has not come yet: the
+    /// state lacks something this client already knows of.
+    pub fn has_gap(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Offer one record, from the feed or from a POST response.
     pub fn push(&mut self, record: OpRecord) {
         if record.seq <= self.runtime.seq {
@@ -1054,9 +1087,12 @@ mod tests {
         let listed = client.list_projects().expect("list over TLS");
         assert!(listed.to_string().contains(&id), "{listed}");
         let mut attached = client.attach(&id).expect("attach over TLS");
-        attached
+        let posted = attached
             .add_comment("item-a", "over tls")
             .expect("post over TLS");
+        assert_eq!(attached.user(), Some(posted.user.as_str()));
+        attached.reload_annotations().expect("reload over TLS");
+        assert_eq!(attached.seq(), posted.seq);
 
         let untrusting = webprobe_support::tls::verified_service_config_from(None).expect("config");
         let stranger = TeamClient::new(address, ana.as_str()).with_tls_config(untrusting);

@@ -1024,19 +1024,28 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         team.address(),
                         team.project_id()
                     ));
-                    if ui.button("Disconnect").clicked() {
+                    let disconnect = match team.unsent() {
+                        0 => "Disconnect".to_string(),
+                        n => webprobe_core::util::plurals(format!(
+                            "Disconnect and drop {n} unsent change(s)"
+                        )),
+                    };
+                    if ui.button(disconnect).clicked() {
                         action = Some(Box::new(|app| {
                             crate::team_ui::disconnect(app);
                             Ok(())
                         }));
                     }
                 });
-                if !team.online() {
-                    ui.label(
-                        RichText::new(format!("Offline: {}", team.offline_reason()))
-                            .size(12.0)
-                            .color(crate::theme::bad()),
-                    );
+                if let Some(reason) = team.offline_reason() {
+                    let mut text = format!("Offline: {reason}");
+                    if team.unsent() > 0 {
+                        text.push_str(&webprobe_core::util::plurals(format!(
+                            ". {} change(s) made before are sent when it answers again",
+                            team.unsent()
+                        )));
+                    }
+                    ui.label(RichText::new(text).size(12.0).color(crate::theme::bad()));
                 }
                 // F-26 section 7: who changed what, from the server's
                 // audit log.
