@@ -44,6 +44,16 @@ impl HttpService {
     }
 }
 
+/// Whether an installed extension's code runs (#1796). A switched-off one
+/// is listed by a stand-in that is `Off`, or `Changing` while the extension
+/// starts or stops behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunState {
+    Running,
+    Off,
+    Changing,
+}
+
 /// The hook surface an extension registers. Every method defaults to
 /// Continue with no edits, mirroring Montoya's default implementations.
 pub trait ProxyHooks: Send + Sync {
@@ -157,6 +167,11 @@ pub trait ProxyHooks: Send + Sync {
     /// to.
     fn ended_as_asked(&self) -> bool {
         false
+    }
+    /// [`RunState::Running`] for everything but a switched-off extension's
+    /// stand-in.
+    fn run_state(&self) -> RunState {
+        RunState::Running
     }
     /// The extension's Swing UI, for extensions that have one (Montoya).
     fn ui(&self) -> Option<ExtUi> {

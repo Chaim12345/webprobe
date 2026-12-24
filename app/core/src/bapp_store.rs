@@ -760,6 +760,7 @@ fn install(shared: &Arc<Shared>, b: &Bapp, with: &Install<'_>) -> Result<String,
         item.auto_reload = old.entry.auto_reload;
     }
     let source = item.source.clone();
+    let on = item.enabled;
     let loaded = match (with.start)(shared, item) {
         Ok(loaded) => loaded,
         Err(e) => {
@@ -786,7 +787,8 @@ fn install(shared: &Arc<Shared>, b: &Bapp, with: &Install<'_>) -> Result<String,
         Err(e) => shared.log(&format!("Could not save the extension list: {e}")),
     }
     shared.log(&format!(
-        "BApp Store: installed {name} (loaded as {loaded})"
+        "BApp Store: installed {name} ({} {loaded})",
+        if on { "loaded as" } else { "switched off:" }
     ));
     Ok(loaded)
 }

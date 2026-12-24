@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use webprobe_engine::agent::artex::{model::ToolSpec, suite};
-use webprobe_support::ext::{Installed, Kind};
+use webprobe_support::ext::{Installed, Kind, RunState};
 
 use crate::net::Shared;
 
@@ -32,7 +32,7 @@ pub fn register() {
     suite::register_extra(
         ToolSpec::new(
             "extension_list",
-            "The loaded extensions: name, kind, source, whether enabled, and their last error lines.",
+            "The installed extensions: name, kind, source, whether enabled and running, and their last error lines.",
             object(json!({}), &[]),
         ).reads(),
         extension_list,
@@ -82,6 +82,7 @@ fn extension_list(shared: &Arc<Shared>, _args: &Value) -> suite::ToolReply {
                 json!({
                     "name": e.hooks.extension_name(),
                     "enabled": e.enabled,
+                    "running": e.hooks.run_state() == RunState::Running,
                     "kind": e.source.as_ref().map(|s| kind_name(s.kind)),
                     "source": e.source.as_ref().map(|s| s.source.clone()),
                     "errors": e.hooks.errors(),
@@ -184,6 +185,31 @@ mod tests {
         }
         let load = specs.iter().find(|s| s.name == "extension_load").unwrap();
         assert!(load.hints.unwrap().destructive, "it runs the code it loads");
+    }
+
+    /// #1796: a switched-off extension is listed as not running and can be
+    /// taken off the list.
+    #[test]
+    fn a_switched_off_extension_is_listed_as_not_running() {
+        register();
+        let shared = Shared::in_memory();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let off = Installed {
+            kind: Kind::Process,
+            source: "/nonexistent/off".into(),
+            enabled: false,
+            ..Default::default()
+        };
+        crate::ext_store::start_in_background(&shared, off, move |r| tx.send(r).unwrap());
+        let name = rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let (_, list) = call(&shared, "extension_list", json!({}));
+        assert_eq!(list["extensions"][0]["name"], name);
+        assert_eq!(list["extensions"][0]["enabled"], false);
+        assert_eq!(list["extensions"][0]["running"], false);
+        let (ok, gone) = call(&shared, "extension_unload", json!({"name": name}));
+        assert!(ok, "{gone}");
+        let (_, list) = call(&shared, "extension_list", json!({}));
+        assert_eq!(list["extensions"], json!([]));
     }
 
     #[test]

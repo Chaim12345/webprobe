@@ -13,6 +13,10 @@ The extension list, with its order and enabled flags, is saved in the user
 config directory (`extensions.json`, next to `recent-projects.json`). It is
 loaded again at start-up. Set `WEBPROBE_NO_EXTENSIONS=1` to skip that.
 
+The "Loaded" box in the list switches an extension on or off. Off stops it,
+on starts it again, and it keeps its place in the list. An extension that is
+switched off is listed at start-up but not started, so none of its code runs.
+
 Montoya `.jar` extensions are a separate path. They run against Burp's own
 API classes in a sidecar JVM; choose "Java" in the same dialog.
 
