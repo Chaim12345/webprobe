@@ -264,3 +264,32 @@ fn a_rule_from_a_file_keeps_the_token_fresh_in_its_scope() {
     assert!(send("Repeater", "/api/save").contains("csrf=fresh2"));
     server.join().unwrap();
 }
+
+/// #1862: "After running the macro, invoke a Burp extension action handler"
+/// is a rule of its own, right behind the macro's and with its scope.
+#[test]
+fn an_extension_action_after_a_macro_is_a_rule_behind_it() {
+    let shared = Shared::in_memory();
+    let mut tree = file();
+    let rules = "/project_options/sessions/session_handling_rules/rules";
+    let run = &mut tree.pointer_mut(rules).unwrap()[1]["actions"][1];
+    run["invoke_extension_action"] = json!(true);
+    run["extension_action"] = json!("Sign");
+    let mut notes = Vec::new();
+    apply_session_rules(&tree, &shared, &mut notes);
+    assert!(notes.is_empty(), "{notes:?}");
+    let rules = shared.session.rules.lock().clone();
+    let got: Vec<_> = rules.iter().map(|r| (&*r.action, &*r.value)).collect();
+    assert_eq!(
+        got[1..3],
+        [("run macro", "Get a token"), ("invoke extension", "Sign")]
+    );
+    assert_eq!(
+        (&rules[1].name, &rules[1].tools),
+        (&rules[2].name, &rules[2].tools)
+    );
+    assert_eq!(
+        url_scope_json(&rules[1].urls),
+        url_scope_json(&rules[2].urls)
+    );
+}

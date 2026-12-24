@@ -32,15 +32,35 @@ impl HttpService {
         }
     }
 
-    /// `scheme://host[:port]`, the port omitted when it is the default.
-    pub fn origin(&self) -> String {
-        let scheme = if self.secure { "https" } else { "http" };
+    /// `host[:port]`, as a Host header has it: the port omitted when it is
+    /// the default, an IPv6 address in brackets.
+    pub fn authority(&self) -> String {
+        let host = if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
         let default = if self.secure { 443 } else { 80 };
         if self.port == default || self.port == 0 {
-            format!("{scheme}://{}", self.host)
+            host
         } else {
-            format!("{scheme}://{}:{}", self.host, self.port)
+            format!("{host}:{}", self.port)
         }
+    }
+
+    /// `scheme://host[:port]`, as [`Self::authority`] writes it.
+    pub fn origin(&self) -> String {
+        let scheme = if self.secure { "https" } else { "http" };
+        format!("{scheme}://{}", self.authority())
+    }
+
+    /// Whether both name one host, however it is written.
+    pub fn same_host(&self, other: &Self) -> bool {
+        let bare = |s: &Self| {
+            let host = s.host.trim_start_matches('[').trim_end_matches(']');
+            host.to_ascii_lowercase()
+        };
+        bare(self) == bare(other)
     }
 }
 
@@ -301,11 +321,14 @@ pub trait ProxyHooks: Send + Sync {
     fn ws_close(&self, _socket: u64) {}
     /// Run the extension's session handling action `name` on a request
     /// (session rule "invoke extension"); the request it returns is sent.
+    /// `_ran`: what the macro sent and got that ran for this request before,
+    /// if one did.
     fn session_action(
         &self,
         name: &str,
         _svc: &HttpService,
         _req: &[u8],
+        _ran: &[MenuMessage],
     ) -> Result<Vec<u8>, String> {
         Err(format!(
             "{} has no session handling action named {name}",

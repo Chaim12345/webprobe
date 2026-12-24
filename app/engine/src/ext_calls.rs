@@ -25,7 +25,8 @@ pub fn payload_generators(shared: &Shared) -> Vec<String> {
         .filter_map(|e| e.ui())
         .flat_map(|u| u.generators)
         .collect();
-    names.dedup();
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|name| seen.insert(name.clone()));
     names
 }
 
@@ -517,30 +518,57 @@ pub fn timing_json(t: webprobe_support::hist::Timing) -> Value {
     json!({ "sent": t.sent_ms, "start": t.start_nanos, "end": t.end_nanos })
 }
 
-/// A message an extension handed over, as a history entry.
+/// The first site map item of each URL, so that adding many does not read
+/// the whole map for each one.
+#[derive(Default)]
+struct SiteMapUrls {
+    at: webprobe_session::history::Cursor,
+    first: std::collections::HashMap<u64, u64>,
+}
+
+impl SiteMapUrls {
+    fn key(https: bool, host: &str, port: u16, path: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        (https, host.to_ascii_lowercase(), port, path).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// The first item for `path` on the service of `e`, and whether it has a
+    /// response.
+    fn held(&mut self, shared: &Shared, e: &HistEntry, path: &str) -> Option<(u64, bool)> {
+        let items = &shared.crawl.items;
+        let row = |r: &Row| Some((Self::key(r.https, r.host(), r.port, r.path()), r.id));
+        let new = items.read_new(&mut self.at, row).unwrap_or_else(|| {
+            // Items were removed or replaced: from the start again.
+            self.first.clear();
+            items.read_new(&mut self.at, row).unwrap_or_default()
+        });
+        for (key, id) in new {
+            self.first.entry(key).or_insert(id);
+        }
+        let id = self.first.get(&Self::key(e.https, &e.host, e.port, path))?;
+        let r = items.row(*id)?;
+        let same = r.https == e.https
+            && r.port == e.port
+            && r.host().eq_ignore_ascii_case(&e.host)
+            && r.path() == path;
+        same.then_some((r.id, r.has_response))
+    }
+}
+
+#[derive(Clone, Default)]
+struct SiteMapIndex(std::sync::Arc<webprobe_support::sync::Mutex<SiteMapUrls>>);
+
 /// Burp's site map holds one message per URL (golden montoya-scope): a
 /// later add fills a node that has no response yet and is otherwise
 /// ignored, and a URL with a query also gets a node without a response for
 /// its path.
 pub fn site_map_add(shared: &Shared, mut e: HistEntry) {
-    fn same(a: &Row, https: bool, host: &str, port: u16, path: &str) -> bool {
-        a.https == https
-            && a.port == port
-            && a.host().eq_ignore_ascii_case(host)
-            && a.path() == path
-    }
-    let held = |path: &str| {
-        let mut found = None;
-        shared.crawl.items.walk(Which::All, |r| {
-            if same(r, e.https, &e.host, e.port, path) {
-                found = Some((r.id, r.has_response));
-                return ControlFlow::Break(());
-            }
-            ControlFlow::Continue(())
-        });
-        found
-    };
-    if let Some((old, answered)) = held(&e.path) {
+    let index: SiteMapIndex = shared.tool_state.get_or_insert();
+    // Held to the end, so that two threads do not both add one URL.
+    let mut urls = index.0.lock();
+    if let Some((old, answered)) = urls.held(shared, &e, &e.path) {
         if !answered && e.resp_raw.is_some() {
             shared.crawl.items.update(old, |r| {
                 let id = r.id;
@@ -551,7 +579,7 @@ pub fn site_map_add(shared: &Shared, mut e: HistEntry) {
         return;
     }
     if let Some((base, _)) = e.path.split_once('?')
-        && held(base).is_none()
+        && urls.held(shared, &e, base).is_none()
     {
         let mut node = e.clone();
         node.req_raw = without_query(&e.req_raw).into();
@@ -887,53 +915,13 @@ fn split_head_body(req: &[u8]) -> (String, Vec<u8>) {
     }
 }
 
-fn resolve_location(
-    svc_cur: &webprobe_support::ext::HttpService,
-    req: &[u8],
-    loc: &str,
-) -> Option<(webprobe_support::ext::HttpService, String)> {
-    let loc = loc.split('#').next().unwrap_or(loc);
-    let (secure, rest) = if let Some(r) = loc.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = loc.strip_prefix("http://") {
-        (false, r)
-    } else if let Some(r) = loc.strip_prefix("//") {
-        (svc_cur.secure, r)
-    } else if loc.starts_with('/') {
-        return Some((svc_cur.clone(), loc.to_string()));
-    } else {
-        let head = String::from_utf8_lossy(req).into_owned();
-        let first = head.lines().next().unwrap_or("");
-        let cur = first.split_whitespace().nth(1).unwrap_or("/");
-        let dir = match cur.rfind('/') {
-            Some(i) => &cur[..=i],
-            None => "/",
-        };
-        return Some((svc_cur.clone(), format!("{dir}{loc}")));
-    };
-    let (auth, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], rest[i..].to_string()),
-        None => (rest, "/".to_string()),
-    };
-    let (host, port) = match auth.rsplit_once(':') {
-        Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
-            (h.to_string(), p.parse().ok()?)
-        }
-        _ => (auth.to_string(), if secure { 443 } else { 80 }),
-    };
-    Some((
-        webprobe_support::ext::HttpService::new(&host, port, secure),
-        path,
-    ))
-}
-
 /// Same origin: scheme, host (case-insensitive) and port all equal. A
 /// different port is a different origin.
 fn same_origin(
     a: &webprobe_support::ext::HttpService,
     b: &webprobe_support::ext::HttpService,
 ) -> bool {
-    a.secure == b.secure && a.port == b.port && a.host.eq_ignore_ascii_case(&b.host)
+    a.secure == b.secure && a.port == b.port && a.same_host(b)
 }
 
 /// The next hop for a redirect response under `opts` redirect mode, or
@@ -962,10 +950,12 @@ fn redirect_next(
             .eq_ignore_ascii_case("location")
             .then(|| v.trim().to_string())
     })?;
-    let (next_svc, next_path) = resolve_location(svc_cur, req, &location)?;
+    let (req_head, req_body) = split_head_body(req);
+    let target = req_head.split_whitespace().nth(1).unwrap_or("/");
+    let (next_svc, next_path) = webprobe_support::redirect::resolve(svc_cur, target, &location)?;
     let allowed = match mode {
         RedirectMode::Always => true,
-        RedirectMode::SameHost => next_svc.host.eq_ignore_ascii_case(&orig.host),
+        RedirectMode::SameHost => next_svc.same_host(orig),
         RedirectMode::InScope => {
             let url = format!("{}{}", next_svc.origin(), next_path);
             shared.scope.lock().in_scope(&url)
@@ -974,7 +964,6 @@ fn redirect_next(
     if !allowed {
         return None;
     }
-    let (req_head, req_body) = split_head_body(req);
     let mut parts = req_head.lines();
     let first = parts.next()?;
     let mut tokens = first.split_whitespace();
@@ -987,15 +976,13 @@ fn redirect_next(
     };
     let keep_body = new_method == method;
     let body: &[u8] = if keep_body { &req_body } else { &[] };
-    let authority = if next_svc.port == if next_svc.secure { 443 } else { 80 } {
-        next_svc.host.clone()
-    } else {
-        format!("{}:{}", next_svc.host, next_svc.port)
-    };
+    let authority = next_svc.authority();
     let mut out = format!("{new_method} {next_path} {version}\r\nHost: {authority}\r\n");
     // A hop to another origin (host, port or scheme) must not carry the
     // caller's credentials to a server it never named (#581).
     let cross_origin = !same_origin(svc_cur, &next_svc);
+    // A body that is kept is delimited as it was: by its length or its chunks.
+    let (mut chunked, mut length) = (false, !body.is_empty());
     for line in parts {
         let name = line
             .split(':')
@@ -1003,6 +990,8 @@ fn redirect_next(
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
+        chunked |= name == "transfer-encoding" && line.to_ascii_lowercase().contains("chunked");
+        length |= name == "content-length";
         if name == "host"
             || name == "content-length"
             || (!keep_body && (name == "content-type" || name == "transfer-encoding"))
@@ -1017,7 +1006,7 @@ fn redirect_next(
         out.push_str(line);
         out.push_str("\r\n");
     }
-    if keep_body && !body.is_empty() {
+    if keep_body && length && !chunked {
         out.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     out.push_str("\r\n");
@@ -1334,6 +1323,7 @@ pub fn dispatch(
         // montoya-websocket).
         "proxy.ws-history" => {
             let notes = shared.ws.annotations.lock().clone();
+            let services = shared.ws.known_services();
             // One pass takes both, so they are of the same history.
             let mut upgrade = std::collections::HashMap::new();
             let mut messages = Vec::new();
@@ -1351,6 +1341,7 @@ pub fn dispatch(
                 json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode,
                     "payload": w.text(), "bytes": util::b64_encode(&w.payload), "socket": w.socket,
                     "upgrade": upgrade.get(&w.socket),
+                    "secure": services.get(&w.socket).is_some_and(|(tls, _)| *tls),
                     "notes": ann.notes, "highlight": ann.colour_name()})
             });
             Ok(Value::Array(listed.collect()))
@@ -2694,6 +2685,90 @@ mod tests {
         assert!(redirect_next(&shared, &svc, &svc, req, ok, Some(RedirectMode::Always)).is_none());
         assert!(redirect_next(&shared, &svc, &svc, req, resp302, None).is_none());
     }
+    /// #1862: a kept body is delimited as it was, and a relative Location is
+    /// read against the path of the request, not its query.
+    #[test]
+    fn a_redirected_request_keeps_its_framing_and_finds_its_path() {
+        let shared = Shared::in_memory();
+        let svc = webprobe_support::ext::HttpService::new("127.0.0.1", 8080, false);
+        let next = |req: &str, location: &str| {
+            let resp = format!("HTTP/1.1 307 T\r\nLocation: {location}\r\n\r\n");
+            let mode = Some(RedirectMode::Always);
+            let (svc, req) =
+                redirect_next(&shared, &svc, &svc, req.as_bytes(), resp.as_bytes(), mode).unwrap();
+            (svc, String::from_utf8(req).unwrap())
+        };
+        let chunked = "POST /a/b?r=/x/y HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+        let (_, sent) = next(chunked, "../c");
+        assert!(sent.starts_with("POST /c HTTP/1.1\r\n"), "{sent}");
+        assert!(sent.contains("Transfer-Encoding: chunked\r\n"), "{sent}");
+        assert!(!sent.contains("Content-Length"), "{sent}");
+        let empty = "POST /a/b?r=/x/y HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\n\r\n";
+        let (_, sent) = next(empty, "c");
+        assert!(sent.starts_with("POST /a/c HTTP/1.1\r\n"), "{sent}");
+        assert!(sent.ends_with("Content-Length: 0\r\n\r\n"), "{sent}");
+        let (_, sent) = next(empty, "?page=2");
+        assert!(sent.starts_with("POST /a/b?page=2 HTTP/1.1\r\n"), "{sent}");
+        let (svc, sent) = next(empty, "HTTP://[::1]:81?q=1");
+        assert_eq!((&*svc.host, svc.port), ("::1", 81));
+        assert!(sent.starts_with("POST /?q=1 HTTP/1.1\r\nHost: [::1]:81\r\n"));
+    }
+
+    /// #1862: the index of the site map follows what is added, filled in and
+    /// removed.
+    #[test]
+    fn the_site_map_has_one_item_for_each_url() {
+        let shared = Shared::in_memory();
+        let item = |host: &str, path: &str, answered: bool| HistEntry {
+            host: host.into(),
+            port: 80,
+            path: path.into(),
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: answered.then(|| b"HTTP/1.1 200 OK\r\n\r\n".to_vec().into()),
+            ..Default::default()
+        };
+        let items = &shared.crawl.items;
+        site_map_add(&shared, item("a.test", "/x?q=1", false));
+        assert_eq!(items.len(), 2, "the URL and its path");
+        site_map_add(&shared, item("A.test", "/x?q=1", true));
+        site_map_add(&shared, item("a.test", "/x", true));
+        assert_eq!(items.len(), 2);
+        assert_eq!(items.count(Which::All, |r| r.has_response), 2);
+        site_map_add(&shared, item("b.test", "/x", true));
+        assert_eq!(items.len(), 3);
+        items.remove_where(|r| r.path() == "/x?q=1");
+        site_map_add(&shared, item("a.test", "/x?q=1", true));
+        site_map_add(&shared, item("b.test", "/x", true));
+        assert_eq!(items.len(), 3);
+    }
+
+    /// #1862: each name once, in the order the extensions have them.
+    #[test]
+    fn a_payload_generator_is_listed_once() {
+        struct Generators(&'static [&'static str]);
+        impl crate::ext_host::ProxyHooks for Generators {
+            fn extension_name(&self) -> &str {
+                self.0[0]
+            }
+            fn ui(&self) -> Option<webprobe_support::ext::ExtUi> {
+                Some(webprobe_support::ext::ExtUi {
+                    generators: self.0.iter().map(|g| g.to_string()).collect(),
+                    ..Default::default()
+                })
+            }
+        }
+        let shared = Shared::in_memory();
+        crate::ext_host::with_host(&shared, |host| {
+            for names in [&["b", "a"][..], &["c", "b"]] {
+                let loaded = crate::ext_host::LoadedExtension::new(Generators(names));
+                host.extensions.push(loaded);
+            }
+        });
+        assert_eq!(payload_generators(&shared), ["b", "a", "c"]);
+    }
+
     fn cred_req(host_line: &str) -> Vec<u8> {
         format!(
             "GET /old HTTP/1.1\r\nHost: {host_line}\r\nCookie: sid=secret\r\nAuthorization: Bearer tok\r\nProxy-Authorization: Basic cHJveHk=\r\nX-Keep: yes\r\n\r\n"

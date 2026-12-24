@@ -141,7 +141,7 @@ final class Engine {
                 String dir = Wire.str(m, "direction", "");
                 byte[] bytes = Wire.unb64(Wire.str(m, "bytes", ""));
                 String upgrade = Wire.str(m, "upgrade", "");
-                Messages.Svc svc = wsService(Wire.str(m, "host", ""));
+                Messages.Svc svc = wsService(Wire.str(m, "host", ""), Boolean.TRUE.equals(m.get("secure")));
                 Annotations ann = Messages.annotations(Wire.str(m, "notes", ""), MontoyaBridge.color(Wire.str(m, "highlight", "")));
                 out.add(Api.obj()
                         .on("id", a -> (int) Wire.num(m.get("id")))
@@ -160,18 +160,17 @@ final class Engine {
         return out;
     }
 
-    /** The service of a WebSockets history row's "host" ("name:port" or
-     *  "name"); the scheme is not stored, so it reads as plain. */
-    static Messages.Svc wsService(String host) {
+    /** The service of a WebSockets history row's "host" ("name:port" or "name"). */
+    static Messages.Svc wsService(String host, boolean secure) {
         int colon = host.lastIndexOf(':');
         if (colon > 0) {
             try {
-                return new Messages.Svc(host.substring(0, colon), Integer.parseInt(host.substring(colon + 1)), false);
+                return new Messages.Svc(host.substring(0, colon), Integer.parseInt(host.substring(colon + 1)), secure);
             } catch (NumberFormatException ignored) {
                 // Not a port: the whole value is the host.
             }
         }
-        return new Messages.Svc(host, 80, false);
+        return new Messages.Svc(host, secure ? 443 : 80, secure);
     }
 
     static void proxyApi(Api.Obj o) {
@@ -842,12 +841,13 @@ final class Engine {
     static final List<burp.api.montoya.http.sessions.SessionHandlingAction> SESSION_ACTIONS = new CopyOnWriteArrayList<>();
 
     /** "session-action": a session rule invokes action `name` on a request. */
-    static String sessionAction(int id, Map<String, Object> m) {
+    @SuppressWarnings("unchecked") static String sessionAction(int id, Map<String, Object> m) {
         String want = Wire.str(m, "name", "");
         for (var a : SESSION_ACTIONS) {
             if (!want.equals(names(List.of(a)).get(0))) continue;
             HttpRequest req = Ui.pair(m).request();
-            var data = Api.obj().on("request", x -> req).on("macroRequestResponses", x -> List.of())
+            List<HttpRequestResponse> ran = ((List<?>) m.getOrDefault("macro", List.of())).stream().map(o -> Ui.pair((Map<String, Object>) o)).toList();
+            var data = Api.obj().on("request", x -> req).on("macroRequestResponses", x -> ran)
                     .on("annotations", x -> Messages.annotations("", HighlightColor.NONE))
                     .as(burp.api.montoya.http.sessions.SessionHandlingActionData.class);
             var r = a.performAction(data);

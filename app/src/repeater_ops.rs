@@ -145,21 +145,7 @@ pub fn preserves_method(status: u16) -> bool {
     status == 307 || status == 308
 }
 
-/// Strip an absolute-form request target to its path.
-pub(crate) fn request_path(target: &str) -> &str {
-    let lower = target
-        .get(..8.min(target.len()))
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        let from = if lower.starts_with("https://") { 8 } else { 7 };
-        return target[from..]
-            .find('/')
-            .map(|i| &target[from + i..])
-            .unwrap_or("/");
-    }
-    target
-}
+pub(crate) use webprobe_support::redirect::request_path;
 
 /// Resolve a Location value against the service and request path that
 /// produced it (Zpj9.Zf). Returns the next service and origin-form path.
@@ -168,91 +154,9 @@ pub fn resolve_location(
     req_target: &str,
     location: &str,
 ) -> Option<(Service, String)> {
-    let mut loc = location.trim().to_string();
-    let (service, path) = if loc.is_empty() || loc.starts_with('?') || loc.starts_with('#') {
-        // Query-only references replace the query on the current path;
-        // fragment-only/empty references keep the current path and query.
-        let current = request_path(req_target).split('#').next().unwrap_or("/");
-        let resolved = if loc.starts_with('?') {
-            format!("{}{}", current.split('?').next().unwrap_or("/"), loc)
-        } else {
-            current.to_string()
-        };
-        (origin.clone(), resolved)
-    } else {
-        if loc.starts_with("//") {
-            loc = format!("{}:{loc}", if origin.https { "https" } else { "http" });
-        }
-        let lower = loc
-            .get(..8.min(loc.len()))
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let absolute = lower.starts_with("http://") || lower.starts_with("https://");
-        if absolute {
-            let https = lower.starts_with("https://");
-            let rest = &loc[if https { 8 } else { 7 }..];
-            let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-            let authority = &rest[..end];
-            let authority = authority.rsplit_once('@').map(|x| x.1).unwrap_or(authority);
-            if authority.is_empty() {
-                return None;
-            }
-            let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
-            let host = host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .to_string();
-            (Service::new(&host, port, https), rest[end..].to_string())
-        } else if loc.starts_with('/') {
-            (origin.clone(), loc)
-        } else {
-            // Relative to the directory of the request path (query dropped).
-            let base = request_path(req_target);
-            let base = base.split(['?', '#']).next().unwrap_or("/");
-            let dir = match base.rfind('/') {
-                Some(i) => &base[..=i],
-                None => "/",
-            };
-            (origin.clone(), format!("{dir}{loc}"))
-        }
-    };
-    let mut path = without_dot_segments(&path);
-    // URL.getFile(): the fragment never reaches the wire.
-    if let Some(i) = path.find('#') {
-        path.truncate(i);
-    }
-    if path.is_empty() {
-        path = "/".into();
-    }
-    if path.starts_with('?') {
-        path = format!("/{path}");
-    }
-    Some((service, path.replace(' ', "%20")))
-}
-
-/// A path with its `.` and `..` segments worked out, as a browser does
-/// before it sends the request; the query stays as it is.
-fn without_dot_segments(target: &str) -> String {
-    let end = target.find(['?', '#']).unwrap_or(target.len());
-    let (path, rest) = target.split_at(end);
-    if !path.split('/').any(|s| matches!(s, "." | "..")) {
-        return target.to_string();
-    }
-    let mut kept: Vec<&str> = Vec::new();
-    let mut segments = path.split('/').skip(1).peekable();
-    while let Some(segment) = segments.next() {
-        let dots = matches!(segment, "." | "..");
-        if segment == ".." {
-            kept.pop();
-        } else if !dots {
-            kept.push(segment);
-        }
-        // "/a/.." is the directory "/", with its slash.
-        if dots && segments.peek().is_none() {
-            kept.push("");
-        }
-    }
-    format!("/{}{rest}", kept.join("/"))
+    let from = webprobe_support::ext::HttpService::new(&origin.host, origin.port, origin.https);
+    let (to, path) = webprobe_support::redirect::resolve(&from, req_target, location)?;
+    Some((Service::new(&to.host, to.port, to.secure), path))
 }
 
 /// Headers a cross-site redirection keeps (Zs15's set, plus Referer when the

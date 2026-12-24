@@ -2401,7 +2401,13 @@ impl ProxyHooks for JavaSidecar {
         }
     }
 
-    fn session_action(&self, name: &str, svc: &HttpService, req: &[u8]) -> Result<Vec<u8>, String> {
+    fn session_action(
+        &self,
+        name: &str,
+        svc: &HttpService,
+        req: &[u8],
+        ran: &[MenuMessage],
+    ) -> Result<Vec<u8>, String> {
         let mut line = message_json(&MenuMessage {
             request: req.to_vec(),
             response: None,
@@ -2409,6 +2415,7 @@ impl ProxyHooks for JavaSidecar {
         });
         line["type"] = "session-action".into();
         line["name"] = name.into();
+        line["macro"] = ran.iter().map(message_json).collect();
         let reply = self
             .ask(line)
             .ok_or_else(|| format!("{} did not answer", self.name))?;
@@ -9264,6 +9271,20 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out)
         );
+        // After a macro the action has its exchanges (#1862). Nothing
+        // answers this one: its step has a request and no response.
+        shared.session.macros.lock().push(crate::net::Macro {
+            name: "before".into(),
+            request: "GET /token HTTP/1.1\nHost: 127.0.0.1:1\n\n".into(),
+        });
+        let mut before = crate::net::SessionRule::new();
+        (before.action, before.value) = ("run macro".into(), "before".into());
+        before.tools = vec!["Proxy".into()];
+        shared.session.rules.lock().insert(0, before);
+        let request = b"GET /sess HTTP/1.1\r\nHost: s.test\r\n\r\n";
+        let out = crate::net::apply_session_rules(&shared, request, 80, false).unwrap();
+        let out = String::from_utf8_lossy(&out);
+        assert!(out.contains("X-Stage4: token-1\r\n"), "{out}");
         shared.session.rules.lock().clear();
         // Proxy WebSocket handlers edit and drop messages; close is heard.
         let watch = crate::net::WsWatch::open(

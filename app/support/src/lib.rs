@@ -46,6 +46,7 @@ pub mod paths;
 pub mod payload_lists;
 #[cfg(test)]
 mod property_tests;
+pub mod redirect;
 pub mod sandbox;
 pub mod scan_filter;
 pub mod seq_bits;

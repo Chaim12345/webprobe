@@ -136,10 +136,10 @@ pub fn template_from(
     let (scheme, rest) = url
         .split_once("://")
         .ok_or_else(|| FuzzError(format!("not a URL: {url}")))?;
-    let (authority, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
-    };
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let (authority, target) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let slash = if target.starts_with('/') { "" } else { "/" };
+    let path = format!("{slash}{target}");
     if authority.contains(KEYWORD) {
         return Err(FuzzError(
             "FUZZ in the host name is not supported; put it in a Host header with -H".into(),
@@ -530,6 +530,16 @@ mod tests {
         assert!(r.ends_with("\r\n\r\nname=a b"), "{r}");
         assert!(r.contains("Content-Length: 8"), "{r}");
         assert!(template_from("http://FUZZ.h/", "GET", &[], None).is_err());
+        // #1862: a URL with a query and no path, and one with a fragment.
+        for (url, line) in [
+            ("http://h?q=FUZZ", "GET /?q=FUZZ HTTP/1.1\r\nHost: h\r\n"),
+            ("http://h/FUZZ#top", "GET /FUZZ HTTP/1.1\r\nHost: h\r\n"),
+            ("http://h", "GET / HTTP/1.1\r\nHost: h\r\n"),
+        ] {
+            let (origin, t) = template_from(url, "GET", &[], None).unwrap();
+            assert_eq!(origin, "http://h");
+            assert!(t.starts_with(line.as_bytes()), "{url}");
+        }
         assert!(
             run(
                 b"GET / HTTP/1.1\r\n\r\n",
