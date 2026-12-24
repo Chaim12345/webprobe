@@ -5,7 +5,7 @@
 //! path lands in slice 4). The op log (`ops.log`) arrives with slice 3.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -138,6 +138,19 @@ pub enum StoreError {
     HistoryBatchTooLarge(usize),
     #[error("the stored history batch of op {0} is missing or damaged")]
     HistoryDamaged(u64),
+    /// An append failed and what it wrote could not be taken back out. The
+    /// file must be read again, which repairs its end, before the next
+    /// append.
+    #[error("cannot write {}: {source}; the unfinished part is still in the file ({undo})", .path.display())]
+    Unfinished {
+        path: PathBuf,
+        source: std::io::Error,
+        undo: std::io::Error,
+    },
+    #[error(
+        "{} holds an operation at byte {offset} that this version of the server cannot read; it may come from a newer version", .path.display()
+    )]
+    UnknownOp { path: PathBuf, offset: usize },
 }
 
 pub(crate) fn io<'a>(
@@ -148,6 +161,39 @@ pub(crate) fn io<'a>(
         action,
         path: path.to_path_buf(),
         source,
+    }
+}
+
+/// Append to a log file and flush it: all of what `write` writes, or
+/// nothing. When the write or the flush fails (a full disk), the file is cut
+/// back to its old length, so the next append does not land after half a
+/// frame. Returns where the new bytes start.
+///
+/// The caller holds the lock that orders the writers of this file.
+pub(crate) fn append_whole(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<u64, StoreError> {
+    // Not append mode: Windows does not let such a handle cut the file.
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(io("open", path))?;
+    let start = file
+        .seek(std::io::SeekFrom::End(0))
+        .map_err(io("read", path))?;
+    let Err(source) = write(&mut file).and_then(|()| file.sync_data()) else {
+        return Ok(start);
+    };
+    match file.set_len(start).and_then(|()| file.sync_data()) {
+        Ok(()) => Err(io("write", path)(source)),
+        Err(undo) => Err(StoreError::Unfinished {
+            path: path.to_path_buf(),
+            source,
+            undo,
+        }),
     }
 }
 
