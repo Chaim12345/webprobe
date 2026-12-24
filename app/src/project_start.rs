@@ -1872,7 +1872,7 @@ mod tests {
             sending + 1,
             "its late response is stale"
         );
-        app.shared.rep.cancel();
+        app.shared.rep.cancel(tab);
         assert!(capture.load(Ordering::SeqCst), "live capture was stopped");
         assert!(
             discovery.stop.load(Ordering::SeqCst),

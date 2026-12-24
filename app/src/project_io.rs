@@ -920,7 +920,7 @@ fn stop_session_work(app: &mut App) {
     // Repeater: a send or a group send in flight is abandoned (a late
     // response is dropped), and WebSocket Repeater's connections, whose
     // tabs are about to go, are closed.
-    app.shared.rep.cancel();
+    app.shared.rep.cancel_all();
     crate::repeater_groups::cancel(app);
     // #1131: and dropped, so no session or reader outlives its tab.
     webprobe_core::ws_repeater::forget_all(&app.shared);

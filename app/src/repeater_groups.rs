@@ -69,6 +69,8 @@ pub struct GroupSend {
     pub cancel: Arc<AtomicBool>,
     pub running: Arc<AtomicBool>,
     pub name: String,
+    /// The tabs it sends: it writes their responses and history.
+    pub tabs: Vec<u64>,
 }
 
 /// The tab bar as tab ids, in order.
@@ -256,7 +258,7 @@ fn close_group_tabs(app: &mut crate::App, group: u64) {
     let ids = send_group::delete_group(&mut app.repeater.groups.groups, group);
     let mut gone = Vec::new();
     let mut reps = app.shared.repeaters.lock();
-    for id in ids {
+    for id in ids.iter().copied() {
         if let Some(pos) = reps.iter().position(|r| r.id == id) {
             let mut one = Vec::new();
             close_tabs(&mut reps, pos, CloseWhich::This, &mut one, || {
@@ -267,6 +269,9 @@ fn close_group_tabs(app: &mut crate::App, group: u64) {
     }
     drop(reps);
     remember_closed(&mut app.rops.closed, gone);
+    for id in ids {
+        app.shared.rep.cancel(id);
+    }
     if app.repeater.sel >= app.shared.repeaters.lock().len() {
         app.repeater.sel = app.shared.repeaters.lock().len().saturating_sub(1);
     }
@@ -529,9 +534,9 @@ pub(crate) fn group_sni(app: &crate::App, group: u64) -> Result<Option<String>, 
 /// run the matching sender on a worker thread, updating each tab with its
 /// result as it lands. Problems refuse the send with a toast naming them.
 pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
-    // #971 review: one send at a time. A tab send in flight and a group send
-    // would both write the same tab's response and history.
-    if app.shared.rep.is_busy() || is_sending(app) {
+    // #971 review: a tab send in flight and a group send would both write the
+    // same tab's response and history.
+    if is_sending(app) || member_is_sending(app, group) {
         feedback::toast(
             feedback::Level::Error,
             "Send group: wait for the send in progress, or cancel it",
@@ -601,6 +606,7 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
         cancel: cancel.clone(),
         running: running.clone(),
         name: name.clone(),
+        tabs: tabs.clone(),
     });
     let sh = app.shared.clone();
     feedback::toast(
@@ -699,6 +705,18 @@ pub fn is_sending(app: &crate::App) -> bool {
         .send
         .as_ref()
         .is_some_and(|s| s.running.load(Ordering::SeqCst))
+}
+
+/// Whether the group send in flight sends this tab.
+pub fn sends_tab(app: &crate::App, tab: u64) -> bool {
+    is_sending(app) && (app.repeater.groups.send.as_ref()).is_some_and(|s| s.tabs.contains(&tab))
+}
+
+/// Whether a tab of `group` waits for the answer of its own send.
+pub fn member_is_sending(app: &crate::App, group: u64) -> bool {
+    let groups = &app.repeater.groups.groups;
+    let group = groups.iter().find(|g| g.id == group);
+    group.is_some_and(|g| g.tabs.iter().any(|t| app.shared.rep.is_sending(*t)))
 }
 
 /// Clear the slot of a finished send; call once per frame.
@@ -897,27 +915,42 @@ mod tests {
         assert_eq!(members, [2, 4, 5]);
     }
 
-    /// #971 review: a group send refuses to start while a tab send is in
-    /// flight, and a tab send refuses while a group send runs, so the two
-    /// never write the same tab's response and history.
+    /// #971 review: a group send refuses to start while one of its tabs waits
+    /// for its own answer, and such a tab refuses while the group send runs, so
+    /// the two never write the same tab's response and history. Other tabs
+    /// are not held up (#1871).
     #[test]
     fn group_and_tab_sends_do_not_overlap() {
         let mut app = crate::App::new(crate::net::Shared::in_memory());
-        let _gen = app.shared.rep.begin(1);
-        send(&mut app, 1, GroupMode::Parallel);
+        let tab = app.shared.repeaters.lock()[0].id;
+        send_group::create_group(
+            &mut app.repeater.groups.groups,
+            &mut vec![tab],
+            700,
+            "g",
+            0,
+            &[tab],
+        )
+        .unwrap();
+        app.shared.rep.begin(tab);
+        assert!(member_is_sending(&app, 700));
+        send(&mut app, 700, GroupMode::Parallel);
         assert!(
             app.repeater.groups.send.is_none(),
             "a tab send is in flight"
         );
+        app.shared.rep.cancel(tab);
+        assert!(!member_is_sending(&app, 700));
 
-        let _ = app.shared.rep.cancel();
         app.repeater.groups.send = Some(GroupSend {
             cancel: Arc::new(AtomicBool::new(false)),
             running: Arc::new(AtomicBool::new(true)),
             name: "g".into(),
+            tabs: vec![tab],
         });
+        assert!(sends_tab(&app, tab) && !sends_tab(&app, tab + 1));
         crate::ui::repeater_send(&mut app);
-        assert!(!app.shared.rep.is_busy(), "the group send owns the tabs");
+        assert!(!app.shared.rep.is_busy(), "the group send owns the tab");
     }
 
     /// #971 review: with "Update Content-Length" on, a group send fixes each
