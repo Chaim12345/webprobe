@@ -6,7 +6,7 @@ use super::{Outcome, Placed, Schedule, Sent, TimedSend, TimingConfig, test_paylo
 use crate::scan::ScanSpeed;
 use ScanSpeed::{Fast as F, Normal as N, Thorough as T};
 
-/// One ping payload. All are quoted-style (`Zuwg`), so they are never tried
+/// One ping payload. All are quoted-style (`Zuwg`), which Burp never tries
 /// on an integer value, and all are appended to the value. `meta` is the
 /// shell metacharacter the issue text names (`Zwu8`): 1 pipe, 2 ampersand,
 /// 8 newline, 32 dollar; any other value reads "various shell
@@ -68,8 +68,12 @@ pub struct OsTimeHit<E> {
     pub sent: Sent<E>,
 }
 
-/// The ping list in order, skipped on an integer value; the first confirmed
-/// payload wins. Encoding flags are always 0 here (`Zx8l` passes 0).
+/// The ping list in order; the first confirmed payload wins. Encoding flags
+/// are always 0 here (`Zx8l` passes 0).
+///
+/// Burp tries none of them on an integer value. A shell reads what follows
+/// a number as it reads what follows a word, and a numeric id is the most
+/// common value there is, so only the Fast speed skips them (#1831).
 pub fn run_os_time_check<S: TimedSend>(
     s: &mut S,
     value: &str,
@@ -77,7 +81,7 @@ pub fn run_os_time_check<S: TimedSend>(
     sched: &Schedule,
     cfg: &TimingConfig,
 ) -> Outcome<OsTimeHit<S::Evidence>> {
-    if super::sql::value_is_integer(value) {
+    if speed == F && super::sql::value_is_integer(value) {
         return Outcome::Miss;
     }
     let cfg = TimingConfig {

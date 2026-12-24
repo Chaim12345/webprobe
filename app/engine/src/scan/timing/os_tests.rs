@@ -112,20 +112,21 @@ fn the_normal_list_is_burp_2026_11_3s_byte_for_byte() {
     );
 }
 
+/// #1831: `storeId=42` reaches a shell as `storeId=london` does. Only the
+/// Fast speed leaves numbers out.
 #[test]
-fn an_integer_value_is_never_tried() {
-    let mut sh = Shell { sent: vec![] };
-    assert!(matches!(
-        run_os_time_check(
-            &mut sh,
-            "42",
-            ScanSpeed::Thorough,
-            &Schedule::OS_PING,
-            &cfg()
-        ),
-        Outcome::Miss
-    ));
-    assert!(sh.sent.is_empty());
+fn an_integer_value_is_tried_unless_the_speed_is_fast() {
+    let run = |speed| {
+        let mut sh = Shell { sent: vec![] };
+        let out = run_os_time_check(&mut sh, "42", speed, &Schedule::OS_PING, &cfg());
+        (matches!(out, Outcome::Hit(_)), sh.sent)
+    };
+    assert_eq!(run(ScanSpeed::Fast), (false, Vec::new()));
+    for speed in [ScanSpeed::Normal, ScanSpeed::Thorough] {
+        let (found, sent) = run(speed);
+        assert!(found);
+        assert!(sent[0].starts_with("42|ping -n 21 "), "after the number");
+    }
 }
 
 #[test]
