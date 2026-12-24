@@ -4118,8 +4118,8 @@ mod tests {
                 let (items, sum, data): (i64, u32, Vec<u8>) = conn
                     .query_row(short, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                     .unwrap();
-                // Five items, each with a request, and the one response.
-                assert_eq!((items, sum, data.len()), (5, crc(&data), 6 * 4), "{harm:?}");
+                // Five items, each with a request and a response.
+                assert_eq!((items, sum, data.len()), (5, crc(&data), 10 * 4), "{harm:?}");
                 assert!(data.ends_with(&short_name(&BodyHash::of(&page()).0)));
             }
         }
