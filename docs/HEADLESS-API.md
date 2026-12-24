@@ -773,6 +773,10 @@ Postman:
   when it needs more than 64 MiB of memory. It can read a response body of up
   to 10 MiB. An error nothing in the script catches ends it there. The log
   says why and at which line, and what the script had done by then stands.
+  In a collection run it is a failed test, `pre-request script` or
+  `post-response script`, so the run ends with exit code 5. The request of a
+  pre-request script that failed is still sent, as in Postman; `--bail` ends
+  the run after it.
 
   **Send in the desktop's API tab** runs the same scripts in the same order
   (collection, folders, request) while "Run scripts on Send" is on, and the

@@ -371,6 +371,26 @@ impl RunRow {
             .count()
     }
 
+    /// Count each pre-request script that ended early as a failed test, as a
+    /// post-response one is: the request went out without what the script was
+    /// to do, such as signing it, and that must not pass by silence.
+    fn fail_broken_scripts(&mut self) {
+        let mut tests: Vec<TestLine> = self
+            .stopped
+            .iter()
+            .filter_map(|line| line.strip_prefix("pre-request script: "))
+            .map(|why| TestLine {
+                name: "pre-request script".into(),
+                outcome: TestOutcome::Failed(why.to_string()),
+            })
+            .collect();
+        tests.append(&mut self.tests);
+        self.tests = tests;
+        // The test says it now.
+        let stopped = &self.stopped;
+        self.notes.retain(|note| !stopped.contains(note));
+    }
+
     /// A test failed, or there was no response to test.
     pub fn failed(&self) -> bool {
         self.error.is_some() || self.failed_tests() > 0
@@ -1096,6 +1116,7 @@ pub fn run_collection(
             };
             let mut row = run_request(c, s, &mut vars, &read, gate, &mut sender, &scripting);
             row.iteration = iteration + 1;
+            row.fail_broken_scripts();
             let came = seen.take();
             for (name, value) in std::mem::take(&mut row.set) {
                 // A guess needs a value long enough not to blot out the rest.

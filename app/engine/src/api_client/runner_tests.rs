@@ -473,6 +473,33 @@ fn an_endless_script_fails_its_request_and_the_run_goes_on() {
     assert_eq!(report.to_json()["results"][0]["console"][0], "before");
 }
 
+/// A signing script that throws sends an unsigned request, as in Postman.
+#[test]
+fn a_pre_request_script_that_fails_fails_the_run() {
+    let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
+    let mut c = collection(vec![item("a", "GET", &format!("{origin}/a"), &[IS_OK])]);
+    c.pre_request_script = "missing.sign();".into();
+    let report = run(
+        &Shared::in_memory(),
+        &Job {
+            collection: c,
+            ..Job::default()
+        },
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1, "it is still sent");
+    assert!(report.failed());
+    let t = report.totals();
+    assert_eq!((t.passed, t.failed), (1, 1));
+    let row = &report.rows[0];
+    assert_eq!(row.tests[0].name, "pre-request script");
+    assert!(row.notes.is_empty(), "said once: {:?}", row.notes);
+    let xml = report.to_junit();
+    assert!(
+        xml.contains("name=\"pre-request script\"") && xml.contains("<failure message="),
+        "{xml}"
+    );
+}
+
 /// A collection can come from anyone, and its scripts can read the tokens.
 #[test]
 fn a_script_sends_to_the_collections_hosts_and_to_others_only_when_allowed() {
