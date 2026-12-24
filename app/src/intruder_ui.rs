@@ -4,6 +4,7 @@
 //! The logic lives in `intruder` and `intruder_run`; this file only draws.
 
 use crate::dialog::WindowExt as _;
+use crate::intruder_counts::{COUNTING, SetCount};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
@@ -60,9 +61,11 @@ pub struct IntruderExtra {
     pub large: Option<LargeAttack>,
     /// The Payload processing "Add" row (#891).
     pub rule_draft: RuleDraft,
-    /// The Payloads panel's counts after the processing rules, keyed by a
-    /// hash of the request, sets and rules ([`processed_counts`]).
-    counts_cache: std::cell::RefCell<Option<(u64, ProcessedCounts)>>,
+    /// What the Payloads panel shows, counted once for each change
+    /// ([`crate::intruder_counts`]).
+    pub(crate) counts: std::cell::RefCell<crate::intruder_counts::CountCache>,
+    /// A list file being read for "Load ...".
+    pub(crate) loading: Option<crate::intruder_counts::ListLoad>,
 }
 
 /// The rule the Payload processing "Add" row is making (#891): its type
@@ -482,7 +485,8 @@ impl Default for IntruderExtra {
             preparing: None,
             large: None,
             rule_draft: RuleDraft::default(),
-            counts_cache: std::cell::RefCell::new(None),
+            counts: Default::default(),
+            loading: None,
         }
     }
 }
@@ -965,7 +969,10 @@ pub fn source_config(ui: &mut Ui, src: &mut PayloadSource) {
 }
 
 /// The muted line under a payload configuration panel.
-pub fn generated_note(src: &PayloadSource) -> String {
+pub fn generated_note(src: &PayloadSource, count: &SetCount) -> String {
+    if let Some(e) = &count.error {
+        return e.clone();
+    }
     match src {
         PayloadSource::RecursiveGrep { .. } => {
             "Payloads are generated from responses while the attack runs".into()
@@ -982,11 +989,13 @@ pub fn generated_note(src: &PayloadSource) -> String {
         PayloadSource::NullPayloads {
             indefinite: true, ..
         } => "Payloads are generated until the attack is stopped".into(),
-        s => {
-            let made =
-                webprobe_core::util::plurals(format!("{} payload(s) will be generated", s.size()));
-            // The other types are listed in memory, up to the cap.
-            if s.len() == intruder::MAX_PAYLOADS && matches!(s.counted(), Ok(None)) {
+        _ if count.made == COUNTING => "Reading the file ...".into(),
+        _ => {
+            let made = webprobe_core::util::plurals(format!(
+                "{} payload(s) will be generated",
+                count.made
+            ));
+            if count.capped {
                 format!("{made}; this payload type makes no more than that")
             } else {
                 made
@@ -998,77 +1007,6 @@ pub fn generated_note(src: &PayloadSource) -> String {
 /// The payload sources the attack uses (`intruder::effective_sources`).
 pub fn effective_sources(app: &App) -> Vec<PayloadSource> {
     intruder::effective_sources(&app.intr.sets, &app.intr.sources)
-}
-
-/// "Request count:" for the Payloads dock (`intruder::request_count_fast`
-/// / `request_count_resolved`).
-pub fn request_count_text(app: &App) -> String {
-    if let Some((_, text)) = processed_counts(app) {
-        return text;
-    }
-    let sources = effective_sources(app);
-    // Fast path (runs every frame): plain lists count from `len()`.
-    if let Some(text) = intruder::request_count_fast(&app.intr.req, app.intr.attack, &sources) {
-        return text;
-    }
-    // Slow path: resolving regenerates every set (a brute forcer can be
-    // millions of payloads), so the answer is kept until the inputs change.
-    thread_local! {
-        static LAST: std::cell::RefCell<Option<(u64, String)>> = const { std::cell::RefCell::new(None) };
-    }
-    let kind = app.intr.attack;
-    let key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        app.intr.req.hash(&mut h);
-        format!("{kind:?}{sources:?}").hash(&mut h);
-        h.finish()
-    };
-    if let Some(hit) = LAST.with(|l| {
-        l.borrow()
-            .as_ref()
-            .filter(|(k, _)| *k == key)
-            .map(|(_, v)| v.clone())
-    }) {
-        return hit;
-    }
-    let text = intruder::request_count_resolved(&app.intr.req, kind, &sources);
-    LAST.with(|l| *l.borrow_mut() = Some((key, text.clone())));
-    text
-}
-
-/// Each set's processed payload count and the "Request count:" text
-/// ([`intruder::processed_counts`]).
-pub type ProcessedCounts = (Vec<Option<usize>>, String);
-
-/// The counts after the processing rules (#891 review), when a set's
-/// enabled rules can change how many payloads it has; `None` otherwise (the
-/// raw counts are right). Kept until the request, sets or rules change.
-pub fn processed_counts(app: &App) -> Option<ProcessedCounts> {
-    if !app
-        .intr
-        .rules
-        .iter()
-        .any(|r| intruder::rules_change_count(r))
-    {
-        return None;
-    }
-    let sources = effective_sources(app);
-    let kind = app.intr.attack;
-    let key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        app.intr.req.hash(&mut h);
-        format!("{kind:?}{sources:?}{:?}", app.intr.rules).hash(&mut h);
-        h.finish()
-    };
-    let cache = &app.intr.x.counts_cache;
-    if let Some((_, hit)) = cache.borrow().as_ref().filter(|(k, _)| *k == key) {
-        return Some(hit.clone());
-    }
-    let counts = intruder::processed_counts(&app.intr.req, kind, &sources, &app.intr.rules);
-    *cache.borrow_mut() = Some((key, counts.clone()));
-    Some(counts)
 }
 
 pub fn is_running(app: &App) -> bool {
@@ -1093,7 +1031,7 @@ pub fn stop(app: &mut App) {
 /// More than [`intruder::REQUEST_LIMIT`] requests are asked about first
 /// ([`large_attack_dialog`]).
 pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
-    match request_count_text(app).parse() {
+    match crate::intruder_counts::counts(app).requests.parse() {
         Ok(total) if total > intruder::REQUEST_LIMIT => {
             ask_first(app, request.to_string(), total);
             Ok(())

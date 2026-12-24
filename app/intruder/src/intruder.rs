@@ -23,7 +23,7 @@ use crate::numbers::{Dec, NumberFormat};
 
 pub const MARK: char = '§';
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AttackType {
     /// One set; each position in turn, the others keep their original text.
     Sniper,
@@ -569,7 +569,7 @@ const MAX_BRUTE_LEN: usize = 256;
 
 /// A number as typed in one of Numbers' fields. Older projects stored the
 /// bounds as integers, so both forms load.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Hash)]
 pub struct NumText(pub String);
 
 impl From<i64> for NumText {
@@ -676,7 +676,7 @@ fn sequential_numbers(from: Dec, to: Dec, step: Dec, format: NumberFormat) -> Co
 
 /// Where a payload set comes from. `generate` is deterministic: the same source
 /// always yields the same list, in the same order.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Hash)]
 pub enum PayloadSource {
     /// Payloads from a Montoya extension's generator (registered with
     /// `intruder().registerPayloadGeneratorProvider`): `payloads` are
@@ -2555,7 +2555,7 @@ pub fn resolve_sets(sources: &[PayloadSource]) -> Vec<Vec<String>> {
 }
 
 /// A calendar date as "YYYY-MM-DD". Older projects stored Unix seconds.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Hash)]
 pub struct DateText(pub String);
 
 impl DateText {
@@ -2604,7 +2604,9 @@ impl<'de> serde::Deserialize<'de> for DateText {
 }
 
 /// Burp's step units (Days, Weeks, Months, Years).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, Hash,
+)]
 pub enum DateUnit {
     #[default]
     Days,
@@ -3014,7 +3016,7 @@ fn dates_payloads(
 // ---------- payload processing (C-04) ----------
 
 /// The platforms of Burp's constructed-string encodings, in its list order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Hash)]
 pub enum Platform {
     JavaScript,
     SqlServer,
@@ -3064,7 +3066,7 @@ pub fn constructed_string(platform: Platform, s: &str) -> String {
 }
 
 /// One rule in an ordered payload-processing pipeline.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Hash)]
 pub enum Processor {
     AddPrefix(String),
     AddSuffix(String),
@@ -3655,7 +3657,7 @@ impl CompiledRules {
 
 /// One rule of a payload set's "Payload processing" list (#891): the rule and
 /// whether it is on (Burp's Enabled checkbox).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Hash)]
 pub struct ProcessingRule {
     #[serde(default = "rule_on")]
     pub enabled: bool,

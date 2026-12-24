@@ -3,7 +3,7 @@
 /// The most leading zeros a number is padded to.
 const MAX_PAD_DIGITS: usize = 512;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Hash)]
 pub enum NumberBase {
     Decimal,
     Hex,
