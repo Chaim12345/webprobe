@@ -61,6 +61,26 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked -p webprobe-engine --lib -- --test-threads=4 2>&1 | tee engine-tests.log
+      # #1783: the desktop crate's own tests, on Windows, where a file that is
+      # open cannot be replaced. Not blocking until a first run has shown what
+      # fails there; then `continue-on-error` goes.
+      - name: Desktop tests
+        id: desktop
+        if: matrix.os == 'windows-latest' && !cancelled()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --locked -p webprobe --bin webprobe -- --test-threads=4 2>&1 | tee desktop-tests.log
+      - name: Desktop test summary
+        if: matrix.os == 'windows-latest' && !cancelled()
+        run: |
+          {
+            echo "### Desktop tests on ${{ matrix.os }}: ${{ steps.desktop.outcome }}"
+            grep -E "^test result" desktop-tests.log || echo "no result line"
+            echo
+            echo "Failed:"
+            grep -E "^test .* FAILED$" desktop-tests.log | sed 's/^/- /' || echo "- none"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Engine test summary
         if: always()
         run: |

@@ -1309,42 +1309,6 @@ pub fn rnd_id(n: usize) -> String {
         .collect()
 }
 
-/// Write a file only its owner can read, replacing any existing file
-/// atomically. For files that hold credentials (API keys). On Unix the mode
-/// is 0600 from creation; an existing file's looser mode is not kept. The
-/// temporary file is created exclusively; if its name is taken the write
-/// fails and nothing is touched.
-pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".tmp-{}", std::process::id()));
-    let tmp = path.with_file_name(name);
-    // Exclusive create: a name someone else planted (a symlink, say) is
-    // never opened, followed or truncated.
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
-    let result = (|| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
-}
-
 /// Bodies that are not valid UTF-8, remembered when a captured request is
 /// turned into editor text (AR-09). The tools edit text; the lossy text of
 /// such a body is not the body. A send looks its body text up here and puts
@@ -1375,72 +1339,7 @@ fn body_start(raw: &[u8]) -> Option<usize> {
     raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
-/// Write `bytes` to `path` so that a failure leaves the old file as it was
-/// and nothing is exposed: the data goes to a new file in the same folder
-/// (mode 0600, created with `create_new`, so an existing file or symlink is
-/// never opened), then replaces `path` by rename (a symlink at `path` is
-/// replaced, not followed). For files that hold session tokens or other
-/// secrets, such as the Sequencer's exports. Limits: the 0600 mode is Unix
-/// only (elsewhere the file has the folder's permissions), and the write runs
-/// on the calling thread.
-pub fn write_private_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => std::path::Path::new("."),
-    };
-    if path.file_name().is_none() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "no file name",
-        ));
-    }
-    // A short temp name of its own (not built from the destination's name,
-    // which may be near the length limit), unique per call, and another
-    // name when one is taken (a stale or planted file).
-    let mut attempt = 0u32;
-    let (tmp, mut file) = loop {
-        let unique = format!(
-            ".wp-{:x}-{:x}-{:x}.tmp",
-            std::process::id(),
-            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            now_secs() ^ u64::from(attempt)
-        );
-        let tmp = dir.join(unique);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        match options.open(&tmp) {
-            Ok(f) => break (tmp, f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => {
-                attempt += 1;
-            }
-            Err(e) => return Err(e),
-        }
-    };
-    let result = (|| {
-        // The umask can clear owner bits of the mode given at creation.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok::<(), std::io::Error>(())
-    })();
-    drop(file);
-    if let Err(e) = result.and_then(|()| std::fs::rename(&tmp, path)) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
-}
+pub use crate::files::write_private_atomic;
 
 /// The body of raw request bytes when it is binary (its text view would
 /// lose bytes), else `None`. Used where the exact wire bytes are at hand,

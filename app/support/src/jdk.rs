@@ -152,7 +152,7 @@ pub fn ensure() -> Result<PathBuf, JdkError> {
             &root.join(pin.version),
         )
     });
-    let _ = std::fs::remove_file(&part);
+    let _ = crate::files::remove(&part);
     if let Ok(java) = &result {
         tracing::info!("Java installed at {}", java.display());
         *SEEN.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -314,7 +314,7 @@ fn verify_and_unpack(
         if dest.exists() {
             std::fs::remove_dir_all(dest).map_err(|e| io_error(dest, e))?;
         }
-        if let Err(e) = std::fs::rename(&staging, dest) {
+        if let Err(e) = crate::files::replace(&staging, dest) {
             return crate::paths::java_in(dest).ok_or_else(|| io_error(dest, e));
         }
         crate::paths::java_in(dest).ok_or(JdkError::NoJava)

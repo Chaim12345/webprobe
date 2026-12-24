@@ -24,7 +24,7 @@ use super::{
     first_line,
 };
 use crate::burp_origin::digest;
-use crate::project::{ProjectOrganizerItem, ProjectRepeater, place};
+use crate::project::{ProjectOrganizerItem, ProjectRepeater};
 
 mod annotate;
 mod fresh;
@@ -506,7 +506,7 @@ struct Temporary(PathBuf);
 
 impl Drop for Temporary {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = webprobe_support::files::remove(&self.0);
     }
 }
 
@@ -704,7 +704,7 @@ pub fn export_content<'a>(
     (record.length, record.next_free) = (target.length, target.next_free);
     drop(target);
 
-    place(&temporary.0, out).map_err(|e| {
+    webprobe_support::files::place(&temporary.0, out).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             exists()
         } else {

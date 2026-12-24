@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
 use webprobe_support::body::{Body, Packed, store_slice};
+use webprobe_support::files;
 use webprobe_support::sync::Mutex;
 
 /// The tables things are found in.
@@ -216,12 +217,12 @@ pub fn export(path: &Path, kept: &[Kept]) -> Result<(), ProjectError> {
         }
         write(&conn, kept).map_err(err)?;
         conn.close().map_err(|(_, source)| err(source))?;
-        super::place(&temporary, path).map_err(|source| ProjectError::Replace {
+        files::place(&temporary, path).map_err(|source| ProjectError::Replace {
             path: path.to_path_buf(),
             source,
         })
     })();
-    let _ = std::fs::remove_file(&temporary);
+    let _ = files::remove(&temporary);
     made
 }
 

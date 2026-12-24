@@ -156,6 +156,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use webprobe_support::files;
 use webprobe_upstream::upstream::UpstreamConfig;
 
 use crate::api_client::ProjectApiClient;
@@ -4042,7 +4043,7 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
             use std::os::unix::fs::PermissionsExt;
             if let Err(source) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
                 drop(file);
-                let _ = std::fs::remove_file(&temporary);
+                let _ = files::remove(&temporary);
                 return Err(ProjectError::CreateTemporary {
                     path: temporary.clone(),
                     source,
@@ -4065,7 +4066,7 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
         file.sync_all()
     })();
     if let Err(source) = written {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = files::remove(&temporary);
         return Err(ProjectError::WriteTemporary {
             path: temporary.clone(),
             source,
@@ -4078,7 +4079,7 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
         .is_ok_and(|meta| written_too_large(meta.len()))
     {
         drop(file);
-        let _ = std::fs::remove_file(&temporary);
+        let _ = files::remove(&temporary);
         return Err(ProjectError::TooLarge {
             path: path.to_path_buf(),
             max: MAX_PROJECT_FILE_BYTES,
@@ -4088,19 +4089,19 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
     // The temporary file is on the same filesystem as the destination.
     // Ordinary saves replace by rename.
     let installed = if new_only {
-        place(&temporary, path)
+        files::place(&temporary, path)
     } else {
-        std::fs::rename(&temporary, path)
+        files::replace(&temporary, path)
     };
     if let Err(source) = installed {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = files::remove(&temporary);
         return Err(ProjectError::Replace {
             path: path.to_path_buf(),
             source,
         });
     }
     if new_only {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = files::remove(&temporary);
     }
 
     // Persist the directory entry too; best effort, the file data is already
@@ -4260,8 +4261,11 @@ fn with_recovery(
 ) -> Result<ProjectData, ProjectError> {
     match read {
         Ok(data) => Ok(recovery_log::recover(path, data).0),
-        // Killed before the first save.
-        Err(e) if recovery_log::exists(path) && !path.exists() => {
+        // Killed before the first save, or while it ran: the file is empty then.
+        Err(e)
+            if recovery_log::exists(path)
+                && std::fs::metadata(path).map_or(true, |file| file.len() == 0) =>
+        {
             let blank = ProjectData {
                 project_id: String::new(),
                 ..ProjectData::new_project()
@@ -4796,36 +4800,6 @@ fn decode(bytes: &[u8], label: &str) -> Result<ProjectData, ProjectError> {
 }
 
 /// A unique sibling of the destination, so rename stays on one filesystem.
-/// Give the finished file `temporary` the name `out` without replacing a file
-/// that is there, a dangling link included: `AlreadyExists` then. It may keep
-/// its old name too.
-pub(crate) fn place(temporary: &Path, out: &Path) -> std::io::Result<()> {
-    place_with(temporary, out, |from, to| std::fs::hard_link(from, to))
-}
-
-/// [`place`], with what makes the hard link.
-fn place_with(
-    temporary: &Path,
-    out: &Path,
-    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    match link(temporary, out) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
-            // A file system without links (exFAT, some network drives): claim
-            // the name with an empty file of our own, which the rename then
-            // replaces.
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(out)?;
-            std::fs::rename(temporary, out).inspect_err(|_| {
-                let _ = std::fs::remove_file(out);
-            })
-        }
-        done => done,
-    }
-}
-
 fn temporary_path(path: &Path) -> Result<PathBuf, ProjectError> {
     if path.file_name().is_none() {
         return Err(ProjectError::NoFileName {
@@ -6596,26 +6570,6 @@ mod tests {
         assert_eq!(restored.scope.len(), original.scope.len());
         assert_eq!(restored.layout.tab, original.layout.tab);
         let _ = std::fs::remove_file(path);
-    }
-
-    /// #1838: a new project on a drive without hard links.
-    #[test]
-    fn a_file_is_placed_without_hard_links_and_never_over_another() {
-        let no_links = |_: &Path, _: &Path| Err(std::io::ErrorKind::Unsupported.into());
-        let (made, out) = (temporary_project("made"), temporary_project("placed"));
-        let _ = std::fs::remove_file(&out);
-        std::fs::write(&made, "new").unwrap();
-        place_with(&made, &out, no_links).unwrap();
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "new");
-        std::fs::write(&made, "newer").unwrap();
-        let refused = place_with(&made, &out, no_links).unwrap_err();
-        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "new");
-        // Nothing to place: the name is free again.
-        let _ = std::fs::remove_file(&out);
-        let _ = std::fs::remove_file(&made);
-        assert!(place_with(&made, &out, no_links).is_err());
-        assert!(!out.exists());
     }
 
     #[cfg(unix)]

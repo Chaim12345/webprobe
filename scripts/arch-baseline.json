@@ -4,6 +4,7 @@
     "allow_attributes": 0,
     "app_fields": 24,
     "console_prints_core": 0,
+    "direct_file_moves": 5,
     "history_lock_exposed": 0,
     "history_whole_copies": 2,
     "path_mounts_core": 8,
@@ -12,7 +13,7 @@
     "sidecar_java_lines": 11380,
     "test_ca_default_shared": 213,
     "thread_locals": 7,
-    "thread_sleeps": 25,
+    "thread_sleeps": 26,
     "thread_spawns": 3,
     "whole_items_in_views": 4
   }

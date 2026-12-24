@@ -620,7 +620,7 @@ pub fn merged_snapshot(
     let written = webprobe_engine::project::save_new(&scratch, &data)
         .map_err(StoreError::from)
         .and_then(|()| std::fs::read(&scratch).map_err(io("read", &scratch)));
-    let _ = std::fs::remove_file(&scratch);
+    let _ = webprobe_support::files::remove(&scratch);
     written
 }
 
