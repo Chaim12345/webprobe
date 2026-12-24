@@ -1549,11 +1549,6 @@ mod tests {
         app.log.store.lock().seen = 77;
         app.decoder.input = "previous secret".into();
         app.hist.sel = Some(77);
-        app.shared
-            .scan_cfg
-            .locations
-            .lock()
-            .insert("previous-project.test:80/".into());
         // Tools the project file does not hold.
         app.sequencer.requests.push(net::HistEntry {
             id: 77,
