@@ -7809,8 +7809,12 @@ mod tests {
             "/../../qa/burp-captures-2026-12-09/montoya-scanner/burp-2026.7.1-scanner.txt"
         ));
         let want: Vec<&str> = golden.lines().collect();
-        // The counting audits run side by side, each a task of its own, so any
-        // of them may be the host's first: one, and one that was audited.
+        // PER_HOST after the counting audits: Burp's line names "GET /", and
+        // any audited request will do here, as long as it is one, seen once.
+        // The audits run side by side, each a task of its own (#1428), in
+        // Burp too, so which is the host's first is a race, and a single
+        // recording does not prove an order. Keeping one in WebProbe could
+        // cost a host its check, when the audit chosen for it is stopped.
         let counted = |check: &str| {
             let head = format!("scan.after.counts.passive.{check} = [");
             got.iter()
