@@ -167,6 +167,9 @@ pub struct DomHit {
 pub struct DomProbeOutcome {
     pub hits: Vec<DomHit>,
     pub reflected: Option<String>,
+    /// The sink values whose query token the server's response held as well,
+    /// anywhere in it: the script may have read them from the page.
+    pub also_served: Vec<String>,
     pub stored: String,
     pub complete: bool,
     pub cancelled: bool,

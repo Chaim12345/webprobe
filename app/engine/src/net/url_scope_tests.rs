@@ -281,6 +281,17 @@ impl Read for Trickle<'_> {
     }
 }
 
+/// #1826: a stream of an HTTP/2 client may wait to be told as well.
+#[test]
+fn a_client_that_waits_before_its_body_is_noticed() {
+    let head = |version: &str| format!("post / {version}\r\nexpect: 100-continue\r\n\r\n");
+    for (version, waits) in [("http/1.1", true), ("http/2", true), ("http/1.0", false)] {
+        let head = head(version);
+        assert_eq!(super::http_io::expects_continue(&head), waits, "{version}");
+    }
+    assert!(!super::http_io::expects_continue("post / http/2\r\n\r\n"));
+}
+
 #[test]
 fn content_length_is_case_insensitive_and_rejects_garbage() {
     assert_eq!(

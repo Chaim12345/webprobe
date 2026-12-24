@@ -345,7 +345,16 @@ fn a_placeholder_is_filled_from_the_requests_own_macro_run() {
             _: &str,
             _: &webprobe_support::ext::HttpService,
             request: &[u8],
+            ran: &[webprobe_support::ext::MenuMessage],
         ) -> Result<Vec<u8>, String> {
+            // #1862: the action sees what this request's macro got.
+            let [step] = ran else {
+                panic!("one step ran: {ran:?}");
+            };
+            assert!(step.request.starts_with(b"GET /token "));
+            assert_eq!(step.service.host, "127.0.0.1");
+            let got = step.response.as_deref().unwrap();
+            assert!(got.ends_with(b"{\"token\":\"run-0\"}"));
             let shared = self.0.upgrade().ok_or("gone")?;
             assert!(run_macro(&shared, "token").is_some());
             Ok(request.to_vec())

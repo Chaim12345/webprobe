@@ -1,6 +1,8 @@
 // Split from net.rs (L5, issue #35). Bodies unchanged; visibility promoted
 // to pub where siblings across the split need access.
 
+use webprobe_support::ext::MenuMessage;
+
 use super::*;
 
 tool_slot!(
@@ -144,6 +146,8 @@ pub fn set_request_cookie(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
 /// What one macro step did.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MacroStepResult {
+    /// Where the request went.
+    pub service: webprobe_support::ext::HttpService,
     pub request: Vec<u8>,
     pub response: Option<Vec<u8>>,
     /// Parameters filled from a prior response or a preset value.
@@ -234,6 +238,7 @@ pub fn run_macro_steps(
         let captured = answer.as_ref().map(|a| a.captured.clone());
         answers.push(answer);
         results.push(MacroStepResult {
+            service: webprobe_support::ext::HttpService::new(&host, port, https),
             request,
             response,
             derived,
@@ -291,23 +296,38 @@ fn expand_from(last: &crate::macros::Answer, value: &str) -> String {
 /// Run a stored macro by name. Returns the last step's response, or `None`
 /// when the macro is unknown, empty, or a step got no response.
 pub fn run_macro(shared: &Shared, name: &str) -> Option<crate::macros::Answer> {
-    let text = shared
-        .session
-        .macros
-        .lock()
-        .iter()
+    run_macro_kept(shared, name).0
+}
+
+/// [`run_macro`], with what each step sent and got.
+fn run_macro_kept(
+    shared: &Shared,
+    name: &str,
+) -> (Option<crate::macros::Answer>, Vec<MenuMessage>) {
+    let text = (shared.session.macros.lock().iter())
         .find(|m| m.name == name)
-        .map(|m| m.request.clone())?;
-    let mut results = run_macro_text(shared, &text);
+        .map(|m| m.request.clone());
+    let Some(text) = text else {
+        return Default::default();
+    };
+    let results = run_macro_text(shared, &text);
     for (at, (step, result)) in crate::macros::parse(&text).iter().zip(&results).enumerate() {
         let missing = (step.derive.iter().map(|(name, _)| name.as_str()))
             .filter(|name| !result.derived.iter().any(|(n, _)| n == name));
         warn_unfilled(shared, &format!("Macro {name}, step {}", at + 1), missing);
     }
-    let last = results.pop()?;
-    let mut answer = crate::macros::Answer::from(last.response?.as_slice());
-    answer.captured = last.captured;
-    Some(answer)
+    let answer = results.last().and_then(|last| {
+        let mut answer = crate::macros::Answer::from(last.response.as_deref()?);
+        answer.captured.clone_from(&last.captured);
+        Some(answer)
+    });
+    let sent = results.into_iter().map(|step| MenuMessage {
+        request: step.request,
+        response: step.response,
+        service: step.service,
+        ..Default::default()
+    });
+    (answer, sent.collect())
 }
 
 /// Apply the proxy's session rules to a request before it is sent upstream.
@@ -361,6 +381,27 @@ fn rule_applies(
                 .any(|name| crate::macros::param_location(req, name).is_some()))
 }
 
+/// Whether a session rule for this proxied request, of which only the head
+/// is there, would look at its body, change it or send the request itself.
+pub(super) fn rules_need_body(
+    shared: &Shared,
+    head: &[u8],
+    default_port: u16,
+    https: bool,
+) -> bool {
+    let rules = shared.session.rules.lock().clone();
+    let (host, port) = host_of(&util::parse_http(head), default_port);
+    rules.into_iter().any(|mut rule| {
+        let head_only = matches!(
+            rule.action.as_str(),
+            "set header" | "set cookie" | "use cookie" | "use cookie jar"
+        ) && rule.named_params.is_empty();
+        // The parameters may be in the body: only the rest of the scope says.
+        rule.named_params.clear();
+        !head_only && rule_applies(shared, &rule, "Proxy", (&host, port, https), head)
+    })
+}
+
 /// Apply the enabled session rules whose tool, URL and parameter scope take
 /// the request, in order, to a request about to be sent.
 ///
@@ -372,6 +413,8 @@ fn rule_applies(
 /// * run macro: run the named macro first, then update the request's
 ///   cookies from the jar (which the macro's response has just fed) and its
 ///   parameters from the macro's last response
+/// * invoke extension: the extension's action changes the request; it sees
+///   what the macro of an earlier rule sent and got
 /// * check session: send the request as it stands and look for the rule's
 ///   expression in the response; when that shows the session is invalid,
 ///   run the named macro (a login) and update the request's cookies
@@ -406,15 +449,18 @@ pub fn apply_session_rules_for(
     };
     // What the last macro run for this request answered.
     let own = std::cell::RefCell::new(None::<crate::macros::Answer>);
+    // What it sent and got, for an extension action that comes after it.
+    let sent = std::cell::RefCell::new(Vec::<MenuMessage>::new());
     let fill = |value: &str| match own.borrow().as_ref() {
         Some(answer) => expand_from(answer, value),
         None => expand_placeholders(shared, value),
     };
     // Run the rule's macro and update the request from what it left.
     let after_macro = |rule: &SessionRule, out: &[u8]| {
-        let last = (!rule.value.is_empty())
-            .then(|| run_macro(shared, &rule.value))
-            .flatten();
+        let mut last = None;
+        if !rule.value.is_empty() {
+            (last, *sent.borrow_mut()) = run_macro_kept(shared, &rule.value);
+        }
         let mut out = from_jar(rule, out);
         if let Some(last) = &last {
             let mut unfilled = Vec::new();
@@ -506,7 +552,7 @@ pub fn apply_session_rules_for(
                     e.ui()
                         .is_some_and(|u| u.session_actions.contains(&rule.value))
                 }) {
-                    Some(e) => match e.session_action(&rule.value, &svc, &out) {
+                    Some(e) => match e.session_action(&rule.value, &svc, &out, &sent.borrow()) {
                         Ok(r) => {
                             out = r;
                             shared.log(&format!(

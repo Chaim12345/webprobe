@@ -1,6 +1,6 @@
 //! Public Bambda compilation/evaluation contract, with a real JVM.
 use std::{path::PathBuf, time::Duration};
-use webprobe_core::bambda::{Cell, Exchange, Kind, Program, Verdict};
+use webprobe_core::bambda::{Cell, Exchange, Kind, MAX_ROW_BYTES, Program, Verdict};
 
 fn runtime() -> (PathBuf, PathBuf) {
     let java = std::env::var_os("WEBPROBE_BAMBDA_TEST_JAVA")
@@ -196,7 +196,7 @@ fn successful_null_column_is_distinct_from_a_missing_error_value() {
 
 #[test]
 #[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
-fn raw_batch_limit_is_conservative_for_the_256_mib_heap() {
+fn the_largest_row_fits_the_256_mib_heap() {
     let (java, api) = runtime();
     let p = Program::compile(
         &java,
@@ -210,44 +210,77 @@ fn raw_batch_limit_is_conservative_for_the_256_mib_heap() {
     input.truncate(1);
     input[0].response = None;
     input[0].request = b"POST / HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec();
-    input[0].request.extend(vec![255; 1024 * 1024]);
+    input[0].request.extend(vec![255; MAX_ROW_BYTES]);
     assert!(matches!(
         p.evaluate(&input, LIMIT),
         Err(webprobe_core::bambda::Error::Limit(_))
     ));
     input[0].request = b"POST / HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec();
-    input[0].request.extend(vec![255; 1024 * 1024 - 1024]);
+    input[0].request.extend(vec![255; MAX_ROW_BYTES - 1024]);
     let out = p.evaluate(&input, LIMIT).unwrap();
-    assert_eq!(out[0].value, Some(serde_json::json!(1024 * 1024 - 1024)));
+    assert_eq!(out[0].value, Some(serde_json::json!(MAX_ROW_BYTES - 1024)));
 }
 
+/// #1799: a run of any length has one JVM, which a script can tell by what it
+/// left there, and rows too large or not there are left out.
 #[test]
 #[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
-fn chunked_snapshots_do_not_discard_rows_that_only_exceed_the_combined_cap() {
+fn a_long_run_is_one_jvm() {
     let (java, api) = runtime();
-    let p = Program::compile(
-        &java,
-        &api,
-        Kind::Column,
-        "return requestResponse.request().body().length();",
-        LIMIT,
-    )
-    .unwrap();
-    let mut input = rows();
-    for row in &mut input {
-        row.response = None;
-        row.request = b"POST / HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec();
-        row.request.extend(vec![255; 600_000]);
-    }
-    let mut too_large = input[0].clone();
-    too_large.id = 999;
-    too_large.request.extend(vec![0; 600_000]);
-    input.push(too_large);
-    let out = p.evaluate_chunked(&input, LIMIT).unwrap();
-    assert_eq!(out.rows.len(), 2);
-    assert_eq!(out.skipped_ids, vec![999]);
-    assert_eq!(out.rows[0].value, Some(serde_json::json!(600_000)));
-    assert_eq!(out.rows[1].value, Some(serde_json::json!(600_000)));
+    let script = r#"int n = Integer.getInteger("seen", 0) + 1;
+        System.setProperty("seen", "" + n);
+        return n;"#;
+    let p = Program::compile(&java, &api, Kind::Column, script, LIMIT).unwrap();
+    let rows = (1..=1_000u64).map(|id| match id {
+        500 => Err(id),
+        600 => Ok(Exchange {
+            id,
+            request: vec![b'a'; MAX_ROW_BYTES + 1],
+            ..rows().remove(1)
+        }),
+        _ => Ok(Exchange {
+            id,
+            ..rows().remove(0)
+        }),
+    });
+    let outcome = p.apply(Kind::Column, rows, LIMIT).unwrap();
+    assert_eq!(outcome.skipped, [500, 600]);
+    assert_eq!(outcome.cells.len(), 998);
+    assert_eq!(outcome.cells[0], (1, Cell::Text("1".into())));
+    assert_eq!(outcome.cells[997], (1_000, Cell::Text("998".into())));
+}
+
+/// #1799: a row that hangs or ends the JVM is that row's error, and the rows
+/// after it are evaluated; a script that keeps doing it fails the run.
+#[test]
+#[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
+fn a_row_that_ends_the_jvm_does_not_end_the_run() {
+    let (java, api) = runtime();
+    let script = r#"if (requestResponse.id() == 2) while (true) {}
+        if (requestResponse.id() == 4) Runtime.getRuntime().halt(3);
+        return true;"#;
+    let p = Program::compile(&java, &api, Kind::Filter, script, LIMIT).unwrap();
+    let rows = |ids: Vec<u64>| {
+        ids.into_iter().map(|id| {
+            Ok(Exchange {
+                id,
+                ..rows().remove(0)
+            })
+        })
+    };
+    let limit = Duration::from_secs(3);
+    let outcome = p
+        .apply(Kind::Filter, rows((1..=5).collect()), limit)
+        .unwrap();
+    let verdicts: Vec<Verdict> = outcome.verdicts.iter().map(|(_, v)| *v).collect();
+    use Verdict::{Failed, Pass};
+    assert_eq!(verdicts, [Pass, Failed, Pass, Failed, Pass]);
+    assert_eq!(outcome.row_errors, 2);
+    let always = p.apply(Kind::Filter, rows(vec![4; 9]), limit);
+    assert!(
+        matches!(&always, Err(webprobe_core::bambda::Error::Execution(e)) if e.contains("ended")),
+        "{always:?}"
+    );
 }
 
 #[test]
@@ -426,12 +459,11 @@ fn apply_folds_a_history_snapshot_into_one_verdict_per_row() {
         &history,
         webprobe_core::bambda::MAX_TABLE_ROWS,
     );
-    assert_eq!(snapshot.rows.len(), 3);
-    assert!(snapshot.skipped.is_empty());
+    assert_eq!(snapshot.rows().filter(Result::is_ok).count(), 3);
 
     let script = r#"return requestResponse.request().url().contains("/private");"#;
     let program = Program::compile(&java, &api, Kind::Filter, script, LIMIT).unwrap();
-    let outcome = program.apply(Kind::Filter, &snapshot.rows, LIMIT).unwrap();
+    let outcome = program.apply(Kind::Filter, snapshot.rows(), LIMIT).unwrap();
 
     let verdict = |id: u64| {
         outcome
@@ -478,7 +510,9 @@ fn apply_gives_a_cell_per_row_and_an_error_cell_for_a_throwing_row() {
     let script = r#"if (requestResponse.response().statusCode() == 500) throw new RuntimeException("no server header");
         return requestResponse.response().headerValue("Server");"#;
     let program = Program::compile(&java, &api, Kind::Column, script, LIMIT).unwrap();
-    let outcome = program.apply(Kind::Column, &rows, LIMIT).unwrap();
+    let outcome = program
+        .apply(Kind::Column, rows.into_iter().map(Ok), LIMIT)
+        .unwrap();
     assert_eq!(outcome.cells.len(), 2);
     assert!(
         matches!(&outcome.cells[0], (21, Cell::Text(text)) if text == "fixture"),

@@ -710,21 +710,30 @@ final class Messages {
     /** burp.Zmwp: a null note becomes "" when made, but setNotes(null) keeps
      *  null; a null colour is kept and counts as a highlight. Compared by value. */
     static Annotations annotations(String notes, HighlightColor color) {
-        return new Ann(notes == null ? "" : notes, color);
+        return new Ann(notes == null ? "" : notes, color, "");
+    }
+
+    /** The annotations of an item WebProbe lists: what is set on them is set on its row (#1864). */
+    static Annotations annotations(java.util.Map<String, Object> m) {
+        return new Ann(Wire.str(m, "notes", ""), MontoyaBridge.color(Wire.str(m, "highlight", "")), Wire.str(m, "row", ""));
     }
 
     static final class Ann implements Annotations {
+        private final String row;
         private String notes;
         private HighlightColor color;
 
-        Ann(String notes, HighlightColor color) { this.notes = notes; this.color = color; }
+        Ann(String notes, HighlightColor color, String row) { this.notes = notes; this.color = color; this.row = row; }
+        private void store(String what, Object value) {
+            if (!row.isEmpty()) Wire.call("row.annotate", "{\"row\":" + Wire.Json.esc(row) + ",\"" + what + "\":" + Wire.Json.esc(value == null ? "" : String.valueOf(value)) + "}");
+        }
 
         @Override public String notes() { return notes; }
         @Override public boolean hasNotes() { return notes != null && !notes.isEmpty(); }
         @Override public boolean hasHighlightColor() { return color != HighlightColor.NONE; }
-        @Override public void setNotes(String n) { notes = n; }
+        @Override public void setNotes(String n) { notes = n; store("notes", n); }
         @Override public HighlightColor highlightColor() { return color; }
-        @Override public void setHighlightColor(HighlightColor c) { color = c; }
+        @Override public void setHighlightColor(HighlightColor c) { color = c; store("highlight", c == null ? "" : c.name()); }
         @Override public Annotations withNotes(String n) { return annotations(n, color); }
         @Override public Annotations withHighlightColor(HighlightColor c) { return annotations(notes, c); }
         @Override public boolean equals(Object x) { return x instanceof Ann a && java.util.Objects.equals(a.notes, notes) && a.color == color; }

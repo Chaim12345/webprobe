@@ -6520,6 +6520,77 @@ mod api_tab_layout_tests {
         assert!(got.starts_with("GET /list/fixture-grant "), "{got}");
     }
 
+    /// AC-2's acceptance: import a collection, sign in with its first request
+    /// and send the second one signed in, without typing a header.
+    #[test]
+    fn an_imported_collection_signs_in_and_sends_with_what_it_got() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut got = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                let got = String::from_utf8_lossy(&got);
+                let (status, body) = if got.starts_with("GET /login ") {
+                    ("200 OK", r#"{"token":"fixture-grant"}"#)
+                } else if got.contains("\r\nAuthorization: Bearer fixture-grant\r\n") {
+                    ("200 OK", "signed in")
+                } else {
+                    ("401 Unauthorized", "who are you")
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let doc = serde_json::json!({
+            "info": {"name": "Shop", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{token}}", "type": "string"}]},
+            "variable": [{"key": "base", "value": origin}],
+            "item": [
+                {
+                    "name": "Sign in",
+                    "request": {"method": "GET", "url": "{{base}}/login", "auth": {"type": "noauth"}},
+                    "event": [{"listen": "test", "script": {"exec": [
+                        "pm.environment.set('token', pm.response.json().token)"
+                    ]}}],
+                },
+                {"name": "Orders of mine", "request": {"method": "GET", "url": "{{base}}/orders"}},
+            ],
+        });
+        let shared = net::Shared::in_memory();
+        crate::api_client::tree::import_text(&shared, &doc.to_string()).unwrap();
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        let ctx = egui::Context::default();
+        let mut answer = |name: &str| {
+            click(&mut app, &ctx, name);
+            click(&mut app, &ctx, "Send");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let at = app.rops.api.current;
+            while app.rops.api.tabs[at].send.busy() {
+                assert!(std::time::Instant::now() < deadline, "no answer");
+                std::thread::yield_now();
+                painted_frame(&ctx, Vec::new(), &mut app, show);
+            }
+            let response = app.rops.api.tabs[at].send.response.as_ref().unwrap();
+            // The body view is given an empty head before the body.
+            String::from_utf8_lossy(response.body_bytes().trim_ascii_start()).into_owned()
+        };
+        assert_eq!(answer("Orders of mine"), "who are you", "not signed in yet");
+        assert!(answer("Sign in").contains("fixture-grant"));
+        assert_eq!(answer("Orders of mine"), "signed in");
+    }
+
     #[test]
     fn an_imported_script_cannot_send_the_request_to_another_server() {
         let (origin, seen) = recorder();

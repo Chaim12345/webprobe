@@ -26,12 +26,25 @@ pub struct Issue {
 const MAX_EVIDENCE: usize = 5;
 
 /// An insertion point the check runs against.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct InsertionPoint {
     pub kind: InsertionPointKind,
     /// Parameter / header / cookie name; unused for whole-body points.
     pub name: String,
     pub base_value: String,
+    /// How a value gets into the request, for a point that its kind and name
+    /// do not place (a JSON value, a path folder).
+    pub place: Option<Place>,
+}
+
+/// Builds the base request with a value at one insertion point.
+#[derive(Clone)]
+pub struct Place(pub std::sync::Arc<dyn Fn(&str) -> RequestData + Send + Sync>);
+
+impl std::fmt::Debug for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Place")
+    }
 }
 
 /// What a sent request got back.
@@ -400,6 +413,10 @@ fn apply_payload(
     ip: &InsertionPoint,
     combined: &str,
 ) -> Result<(), ExecError> {
+    if let Some(place) = &ip.place {
+        *req = (place.0)(combined);
+        return Ok(());
+    }
     // The combined value is decoded; it goes back through the insertion
     // framework's URL encoding so a payload containing `&` or `=` stays
     // inside its own parameter instead of corrupting the siblings
@@ -773,6 +790,7 @@ mod tests {
             kind: InsertionPointKind::Query,
             name: "n".into(),
             base_value: "1".into(),
+            place: None,
         };
         let issues = run_definition(&def, &b, Some(&ip), &lab, None).unwrap();
         assert!(issues.is_empty());
@@ -799,6 +817,7 @@ mod tests {
             kind: InsertionPointKind::Query,
             name: "n".into(),
             base_value: "1".into(),
+            place: None,
         };
         let issues = run_definition(&def, &b, Some(&ip), &lab, None).unwrap();
         assert_eq!(issues.len(), 1);
@@ -831,6 +850,7 @@ mod tests {
             kind: InsertionPointKind::Body,
             name: "q".into(),
             base_value: "base".into(),
+            place: None,
         };
         let _ = run_definition(&def, &b, Some(&ip), &lab, None).unwrap();
         let sent = lab.sent.lock();
@@ -944,6 +964,7 @@ mod tests {
             kind: super::super::InsertionPointKind::Query,
             name: "q".into(),
             base_value: "base".into(),
+            place: None,
         };
         let _ = run_definition(&def, &b, Some(&ip), &lab, None).unwrap();
         let sent = lab.sent.lock();

@@ -178,12 +178,6 @@ fn action_from(
                 ));
             }
         }
-        if flag(action, "invoke_extension_action", false) {
-            let handler = text(action, "extension_action");
-            notes.push(format!(
-                "{kind}: the extension action {handler:?} after the macro is not run"
-            ));
-        }
     } else if kind == "use_cookies" {
         rule.action = "use cookie jar".into();
         rule.cookies = name_filter(action, "cookies");
@@ -248,7 +242,21 @@ pub(crate) fn rule_from(
     let actions = rule.get("actions").and_then(Value::as_array);
     let mut out = Vec::new();
     for action in actions.into_iter().flatten() {
-        if let Some(read) = action_from(action, serials, &mut found) {
+        let Some(read) = action_from(action, serials, &mut found) else {
+            continue;
+        };
+        // Burp's "After running the macro, invoke a Burp extension action
+        // handler": a rule of its own here, right behind the macro's.
+        let handler = text(action, "extension_action");
+        let after =
+            (flag(action, "invoke_extension_action", false) && !handler.is_empty()).then(|| {
+                SessionRule {
+                    action: "invoke extension".into(),
+                    value: handler.into(),
+                    ..SessionRule::new()
+                }
+            });
+        for read in std::iter::once(read).chain(after) {
             out.push(SessionRule {
                 enabled: flag(rule, "enabled", true) && flag(action, "enabled", true),
                 name: text(rule, "description").to_string(),

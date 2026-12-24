@@ -10,7 +10,7 @@ use webprobe_core::sync::Mutex;
 
 use eframe::egui;
 use webprobe_core::ext_host::{MenuContext, MenuItem, MenuMessage, MenuOutcome, ProxyHooks};
-use webprobe_core::net::{HistEntry, Shared};
+use webprobe_core::net::{HistEntry, HistRow, Shared};
 
 /// The items of one opened menu: asked for on a worker thread (a call into
 /// the extension's JVM), `None` until they arrive.
@@ -146,12 +146,24 @@ pub(crate) fn refresh_tab_off_ui(
     });
 }
 
-/// A history entry as a menu message.
-pub fn message_of(e: &HistEntry) -> MenuMessage {
+/// An item of the Proxy history, or of the crawler's when `crawled`, as a
+/// menu message.
+pub fn message_of(shared: &Shared, e: &HistEntry, crawled: bool) -> MenuMessage {
+    let (list, loads) = if crawled {
+        ("crawl", shared.crawl.items.loads())
+    } else {
+        ("history", shared.history.loads())
+    };
     MenuMessage {
         request: e.req_raw.to_vec(),
         response: e.resp_raw.as_ref().map(|r| r.to_vec()),
         service: webprobe_core::ext_host::HttpService::new(&e.host, e.port, e.https),
+        row: webprobe_core::ext_calls::row_name(list, loads, e.id),
+        annotations: webprobe_core::ext_host::Annotations {
+            notes: e.note.clone().unwrap_or_default(),
+            highlight: e.highlight,
+            ..Default::default()
+        },
     }
 }
 
@@ -210,8 +222,17 @@ pub fn ws_menu_context(shared: &Shared, e: &webprobe_core::net::WsEntry) -> Menu
             request: upgrade,
             response: Some(e.payload.to_vec()),
             service: webprobe_core::ext_host::HttpService::new(&host, port, tls),
+            row: webprobe_core::ext_calls::row_name("ws", shared.ws.history.loads(), e.id),
+            annotations: shared
+                .ws
+                .annotations
+                .lock()
+                .get(&e.id)
+                .cloned()
+                .unwrap_or_default(),
         }],
         editor: None,
+        ..Default::default()
     }
 }
 
@@ -226,6 +247,9 @@ fn key(ctx: &MenuContext) -> String {
         m.service.host.hash(&mut h);
         m.service.port.hash(&mut h);
         m.service.secure.hash(&mut h);
+        m.row.hash(&mut h);
+        m.annotations.notes.hash(&mut h);
+        m.annotations.highlight.hash(&mut h);
     }
     format!(
         "{}|{}|{:?}|{}",
@@ -237,9 +261,14 @@ fn key(ctx: &MenuContext) -> String {
 }
 
 /// The extensions' items for this menu (asked once per opened menu, on a
-/// worker thread); `None` while they are on their way.
-fn items(ui: &egui::Ui, shared: &Arc<Shared>, ctx: &MenuContext) -> Option<Found> {
-    let k = key(ctx);
+/// worker thread); `None` while they are on their way. `k` names the menu;
+/// what `make` gives makes its context, on the worker.
+fn items<Context: FnOnce() -> MenuContext + Send + 'static>(
+    ui: &egui::Ui,
+    shared: &Arc<Shared>,
+    k: String,
+    make: impl FnOnce() -> Context,
+) -> Option<Found> {
     let slot = CACHE.with(|c| {
         c.borrow()
             .as_ref()
@@ -257,8 +286,9 @@ fn items(ui: &egui::Ui, shared: &Arc<Shared>, ctx: &MenuContext) -> Option<Found
     if exts.is_empty() {
         *slot.lock() = Some(Vec::new());
     } else {
-        let (fill, ctx) = (Arc::clone(&slot), ctx.clone());
+        let (fill, context) = (Arc::clone(&slot), make());
         off_ui(shared, ui.ctx(), move || {
+            let ctx = context();
             let found: Found = exts
                 .into_iter()
                 .map(|e| {
@@ -280,7 +310,115 @@ fn items(ui: &egui::Ui, shared: &Arc<Shared>, ctx: &MenuContext) -> Option<Found
 /// (None: the menu's messages are read-only). Nothing is drawn when no
 /// extension adds items.
 pub fn submenu(ui: &mut egui::Ui, shared: &Arc<Shared>, ctx: &MenuContext, target: Option<&str>) {
-    let Some(found) = items(ui, shared, ctx) else {
+    let found = items(ui, shared, key(ctx), || {
+        let ctx = ctx.clone();
+        move || ctx
+    });
+    show_items(ui, shared, found, target);
+}
+
+/// [`submenu`] for an issue of a list in `tool` (Montoya `selectedIssues`).
+pub fn issue_submenu(
+    ui: &mut egui::Ui,
+    shared: &Arc<Shared>,
+    issue: &crate::scan::ScanIssue,
+    tool: &'static str,
+) {
+    let id = issue.id;
+    let key = format!(
+        "{tool}|issue|{id}|{}|{}|{}|{}|{}",
+        shared.history.loads(),
+        issue.name,
+        issue.sev,
+        issue.confidence,
+        issue.false_positive
+    );
+    let found = items(ui, shared, key, || {
+        let shared = Arc::clone(shared);
+        move || issue_context(&shared, id, tool)
+    });
+    show_items(ui, shared, found, None);
+}
+
+/// The context of an issue's menu. Where the issue is may have to be looked up
+/// in the history, so not for the UI thread.
+fn issue_context(shared: &Shared, id: u64, tool: &str) -> MenuContext {
+    let issue = shared.issues.lock().iter().find(|i| i.id == id).cloned();
+    let mut origins = webprobe_core::ext_host::IssueOrigins::new(shared);
+    MenuContext {
+        tool: tool.into(),
+        invocation: "SCANNER_RESULTS".into(),
+        issues: (issue.iter())
+            .map(|i| webprobe_core::ext_host::issue_json(i, &mut origins))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// Most items of the site map that extensions are given for one menu, and most
+/// bytes of their messages: all of it goes to each extension before the menu
+/// can show what it adds.
+pub(crate) const SITE_ITEMS: usize = 500;
+const SITE_BYTES: usize = 4 * 1024 * 1024;
+
+/// [`submenu`] for the items of the site map that `of` names. `find` looks
+/// them up on the worker, with whether each is the crawler's.
+pub(crate) fn site_submenu(
+    ui: &mut egui::Ui,
+    shared: &Arc<Shared>,
+    invocation: &'static str,
+    of: impl std::hash::Hash,
+    find: impl FnOnce(&Shared) -> Vec<(bool, HistRow)> + Send + 'static,
+) {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    of.hash(&mut h);
+    // A menu opened again is another menu: there may be new items, and other
+    // notes on the ones it had.
+    let frame = ui.ctx().cumulative_frame_nr();
+    let opened = ui.data_mut(|d| {
+        let id = egui::Id::unique("ext_site_menu");
+        let (seen, opened) = d.get_temp_mut_or_default::<(u64, u64)>(id);
+        if frame.wrapping_sub(*seen) > 1 {
+            *opened = frame;
+        }
+        *seen = frame;
+        *opened
+    });
+    let key = format!("Target|{invocation}|{opened}|{}", h.finish());
+    let found = items(ui, shared, key, || {
+        let shared = Arc::clone(shared);
+        move || site_context(&shared, invocation, &find(&shared))
+    });
+    show_items(ui, shared, found, None);
+}
+
+fn site_context(shared: &Shared, invocation: &str, found: &[(bool, HistRow)]) -> MenuContext {
+    let mut messages: Vec<MenuMessage> = Vec::new();
+    let mut bytes = 0;
+    for (crawled, e) in found.iter().take(SITE_ITEMS) {
+        bytes += e.req_raw.len() + e.resp_raw.as_ref().map_or(0, |r| r.len());
+        if bytes > SITE_BYTES && !messages.is_empty() {
+            break;
+        }
+        messages.push(message_of(shared, e, *crawled));
+    }
+    if messages.len() < found.len() {
+        shared.log(&format!(
+            "Extensions menu: extensions were given the first {} of the site map items it is for",
+            messages.len()
+        ));
+    }
+    MenuContext {
+        tool: "Target".into(),
+        invocation: invocation.into(),
+        messages,
+        ..Default::default()
+    }
+}
+
+fn show_items(ui: &mut egui::Ui, shared: &Arc<Shared>, found: Option<Found>, target: Option<&str>) {
+    let Some(found) = found else {
         ui.separator();
         ui.add_enabled(false, egui::Button::new("Extensions (loading...)"));
         return;
@@ -483,6 +621,99 @@ pub fn ws_editor_item(ui: &mut egui::Ui, shared: &Arc<Shared>, ctx: &MenuContext
 
 #[cfg(test)]
 mod tests {
+    /// #1864: the menu of an issue names it to extensions, with the URL it is
+    /// at, and no message.
+    #[test]
+    fn an_issue_menu_carries_the_issue() {
+        let shared = Shared::in_memory();
+        shared.issues.lock().push(crate::scan::ScanIssue {
+            id: 5,
+            name: "Reflected value".into(),
+            sev: "low".into(),
+            base_url: Some("https://a.test/x".into()),
+            ..Default::default()
+        });
+        let ctx = issue_context(&shared, 5, "Target");
+        assert_eq!((ctx.tool.as_str(), ctx.messages.len()), ("Target", 0));
+        assert_eq!(ctx.issues.len(), 1);
+        assert_eq!(ctx.issues[0]["name"], "Reflected value");
+        assert_eq!(ctx.issues[0]["baseUrl"], "https://a.test/x");
+        // Deleted while the menu was opening.
+        assert!(issue_context(&shared, 6, "Target").issues.is_empty());
+    }
+
+    /// #1864: extensions get the messages of every site map item a menu is
+    /// for, each with the row it is, up to a limit that is told.
+    #[test]
+    fn a_site_map_menu_carries_its_items() {
+        let shared = Shared::in_memory();
+        let row = |id: u64| HistEntry {
+            id,
+            host: "h.test".into(),
+            port: 80,
+            path: format!("/{id}"),
+            req_raw: format!("GET /{id} HTTP/1.1\r\n\r\n").into_bytes().into(),
+            ..Default::default()
+        };
+        for id in 1..=SITE_ITEMS as u64 + 1 {
+            shared.history.push(row(id));
+        }
+        shared.crawl.items.push(row(1));
+        let entry = |id| (false, shared.history.entry(id).unwrap());
+        let crawled = (true, shared.crawl.items.entry(1).unwrap());
+        let ctx = site_context(&shared, "SITE_MAP_TABLE", &[entry(2), crawled]);
+        assert_eq!(
+            (ctx.tool.as_str(), ctx.invocation.as_str()),
+            ("Target", "SITE_MAP_TABLE")
+        );
+        let requests: Vec<&[u8]> = ctx.messages.iter().map(|m| &m.request[..]).collect();
+        assert_eq!(
+            requests,
+            [
+                &b"GET /2 HTTP/1.1\r\n\r\n"[..],
+                &b"GET /1 HTTP/1.1\r\n\r\n"[..]
+            ]
+        );
+        assert_ne!(ctx.messages[0].row, ctx.messages[1].row);
+        let told = |shared: &Shared| {
+            let events = shared.events.lock();
+            events
+                .iter()
+                .any(|l| l.contains("were given the first 500"))
+        };
+        assert!(!told(&shared));
+        let all: Vec<_> = (1..=SITE_ITEMS as u64 + 1).map(entry).collect();
+        let ctx = site_context(&shared, "SITE_MAP_TREE", &all);
+        assert_eq!(ctx.messages.len(), SITE_ITEMS);
+        assert!(told(&shared));
+    }
+
+    /// #1864: an item's menu message names its row, and a note given since is
+    /// another menu.
+    #[test]
+    fn a_menu_message_names_its_row() {
+        let shared = Shared::in_memory();
+        let mut entry = HistEntry {
+            id: 9,
+            note: Some("mine".into()),
+            highlight: Some(2),
+            ..Default::default()
+        };
+        let of = |e: &HistEntry, crawled| MenuContext {
+            messages: vec![message_of(&shared, e, crawled)],
+            ..Default::default()
+        };
+        let first = of(&entry, false);
+        let message = &first.messages[0];
+        let loads = shared.history.loads();
+        assert_eq!(message.row, format!("history:{loads}:9"));
+        assert_eq!(message.annotations.notes, "mine");
+        assert_eq!(message.annotations.highlight, Some(2));
+        assert!(of(&entry, true).messages[0].row.starts_with("crawl:"));
+        entry.note = None;
+        assert_ne!(key(&first), key(&of(&entry, false)));
+    }
+
     use super::*;
     use std::sync::{Condvar, Mutex as StdMutex};
     use std::time::{Duration, Instant};
@@ -526,8 +757,10 @@ mod tests {
                 request: b"GET /chat HTTP/1.1\r\n\r\n".to_vec(),
                 response: Some(b"hi".to_vec()),
                 service: webprobe_core::ext_host::HttpService::new(host, port, secure),
+                ..Default::default()
             }],
             editor: None,
+            ..Default::default()
         };
         let base = key(&ctx("a.test", 80, false));
         assert_eq!(base, key(&ctx("a.test", 80, false)));

@@ -1140,8 +1140,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             stamp,
             || {
                 webprobe_core::bambda_rows::log_snapshot(
-                    &store.lock().logger,
-                    &shared.history,
+                    &shared,
                     webprobe_core::bambda::MAX_TABLE_ROWS,
                 )
             },
@@ -2120,8 +2119,10 @@ crate::table::copy_menu(ui);
                                             service: webprobe_core::ext_host::HttpService::new(
                                                 &host, port, https,
                                             ),
+                                            ..Default::default()
                                         }],
                                         editor: None,
+                                        ..Default::default()
                                     })
                                 });
                             }

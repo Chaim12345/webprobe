@@ -1594,6 +1594,19 @@ pub fn site_map_menu(
         app.target.open_window();
         ui.close();
     }
+    let (of, under) = (origin.to_string(), branch.to_string());
+    let node = (origin, branch);
+    crate::ext_menu::site_submenu(ui, &app.shared, "SITE_MAP_TREE", node, move |shared| {
+        let most = crate::ext_menu::SITE_ITEMS + 1;
+        let newest = |store: &ProxyHistory, which| {
+            store.newest(which, most, |e: &Row| is_in_branch(e, &of, &under))
+        };
+        let browsed = newest(&shared.history, Which::Proxied);
+        let crawled = newest(&shared.crawl.items, Which::All);
+        (browsed.into_iter().map(|e| (false, e)))
+            .chain(crawled.into_iter().map(|e| (true, e)))
+            .collect()
+    });
     ui.separator();
     // WebProbe's own guides, as Proxy history's documentation entry opens.
     if ui.button("Site map documentation").clicked() {

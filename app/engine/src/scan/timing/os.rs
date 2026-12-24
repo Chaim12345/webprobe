@@ -73,7 +73,8 @@ pub struct OsTimeHit<E> {
 ///
 /// Burp tries none of them on an integer value. A shell reads what follows
 /// a number as it reads what follows a word, and a numeric id is the most
-/// common value there is, so only the Fast speed skips them (#1831).
+/// common value there is, so every speed tries them (#1831). At the Fast
+/// speed that is one payload.
 pub fn run_os_time_check<S: TimedSend>(
     s: &mut S,
     value: &str,
@@ -81,9 +82,6 @@ pub fn run_os_time_check<S: TimedSend>(
     sched: &Schedule,
     cfg: &TimingConfig,
 ) -> Outcome<OsTimeHit<S::Evidence>> {
-    if speed == F && super::sql::value_is_integer(value) {
-        return Outcome::Miss;
-    }
     let cfg = TimingConfig {
         encode_flags: 0,
         ..*cfg

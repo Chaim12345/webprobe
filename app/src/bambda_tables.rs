@@ -21,7 +21,7 @@ use webprobe_core::bambda_rows::{Snapshot, Stamp};
 // 60s, not 15s: a cold JVM + javac start can exceed 15s on a loaded host,
 // which made the first compile attempt fail spuriously (#678).
 const COMPILE_DEADLINE: Duration = Duration::from_secs(60);
-const BATCH_DEADLINE: Duration = Duration::from_secs(10);
+const ROW_DEADLINE: Duration = Duration::from_secs(10);
 
 /// A run publishes a distinct version, so a view can key its row cache on it.
 static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
@@ -87,7 +87,7 @@ pub struct Applied {
     pub stamp: Stamp,
     /// Rows the script saw.
     pub rows: usize,
-    /// Rows left out because one exchange was larger than a whole batch.
+    /// Rows left out: too large for a script, or without their messages.
     pub skipped: usize,
     pub row_errors: usize,
     pub version: u64,
@@ -258,22 +258,11 @@ fn run(
     snapshot: &Snapshot,
     cancelled: Arc<AtomicBool>,
 ) -> Result<Outcome, String> {
-    let kind = choice.function.kind();
-    if snapshot.rows.is_empty() {
-        // Compile anyway: a syntax error must still be reported with no rows.
-        let _ = compile(choice, cancelled)?;
-        return Ok(Outcome::interpret(
-            kind,
-            Vec::new(),
-            snapshot.skipped.clone(),
-        ));
-    }
+    // With no rows too: a syntax error must still be reported.
     let program = compile(choice, cancelled)?;
-    let mut outcome = program
-        .apply(kind, &snapshot.rows, BATCH_DEADLINE)
-        .map_err(|e| e.to_string())?;
-    outcome.skipped.extend(snapshot.skipped.iter().copied());
-    Ok(outcome)
+    program
+        .apply(choice.function.kind(), snapshot.rows(), ROW_DEADLINE)
+        .map_err(|e| e.to_string())
 }
 
 fn compile(choice: &Choice, cancelled: Arc<AtomicBool>) -> Result<Program, String> {
@@ -508,7 +497,7 @@ fn summary(ui: &mut Ui, apply: &TableApply, current: Stamp) {
             line.push_str(&format!(", {} hidden", applied.hidden()));
         }
         if applied.skipped > 0 {
-            line.push_str(&format!(", {} oversized skipped", applied.skipped));
+            line.push_str(&format!(", {} skipped", applied.skipped));
         }
         if applied.row_errors > 0 {
             line.push_str(&webprobe_core::util::plurals(format!(

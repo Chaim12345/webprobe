@@ -1,7 +1,13 @@
 //! A loopback forward proxy that confines a headless browser to one target
-//! and sends what it requests the way WebProbe sends everything else: through
-//! the upstream proxy or SOCKS server that is set for the host, and to the
-//! address a hostname override gives (#1828).
+//! and sends what it requests the way WebProbe sends everything else (#1828):
+//! in the task's resource pool, over the upstream proxy or SOCKS server that
+//! is set for the host, to the address a hostname override gives, with the
+//! host's client certificate and platform authentication.
+//!
+//! For that it opens the browser's TLS, as the proxy listener does. The
+//! requests stay the browser's own: they go out under no tool, so the cookie
+//! jar, session rules and extensions leave them alone. A cleartext WebSocket
+//! is passed on as it is and takes no place in the pool.
 //!
 //! Requests to the target are forwarded and every other host is refused with
 //! 403. Obscura reports no POST bodies over DevTools and does not route
@@ -9,20 +15,28 @@
 //! (docs/parity/2026-11-24-obscura-evaluation.md, re-measured on 0.2.9), so
 //! the bodies the proxy forwards fill in the ones DevTools left out.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use crate::net::{ProxyIo, ReadOutcome, SendContext};
+use crate::resource_pool::{self, ScanPermit};
+use webprobe_support::streaming::{BodyMode, ResponseSink, is_event_stream};
 use webprobe_support::sync::Mutex;
+use webprobe_support::{io_traits::Preloaded, util};
 use webprobe_upstream::upstream;
 
-/// Most bytes of one request head.
-const MAX_HEAD: usize = 64 * 1024;
 /// Most bytes of one forwarded request body.
 const MAX_BODY: usize = 8 * 1024 * 1024;
-/// How long one connection may stay silent.
+/// How long one connection may stay silent, and an answer may take.
 const IDLE: Duration = Duration::from_secs(30);
+/// How long an event stream may stay silent. The browser asks for it again;
+/// the crawl does not end while one is read.
+const STREAM_IDLE: Duration = Duration::from_secs(5);
+/// The first byte of a TLS connection.
+const TLS_HANDSHAKE: u8 = 0x16;
 
 /// Most forwarded requests one crawl remembers.
 const MAX_FORWARDED: usize = 20_000;
@@ -50,17 +64,19 @@ pub fn hop_header(name: &str) -> bool {
 /// The proxy for one crawl. [`Confine::serve`] runs until [`Confine::stop`].
 pub struct Confine {
     shared: Arc<crate::net::Shared>,
-    /// The crawl's own connect and read timeouts.
-    timeouts: webprobe_support::dns::TaskOverrides,
+    /// What the browser's requests are sent with.
+    ctx: SendContext,
     listener: TcpListener,
     /// The one `host:port` requests may reach, lower case.
     allow: String,
     /// The target's other ports may be reached too.
     any_port: bool,
+    /// The browser accepts a certificate of ours, so its TLS is opened here.
+    opens_tls: bool,
     stop: AtomicBool,
-    /// A connection towards the target was made.
+    /// The target answered, or a tunnel to it was made.
     reached: AtomicBool,
-    /// Why the last connection was not.
+    /// Why it last was not.
     failed: Mutex<Option<String>>,
     forwarded: Mutex<Vec<Forwarded>>,
 }
@@ -101,22 +117,26 @@ fn host_and_port(authority: &str) -> Option<(&str, u16)> {
 
 impl Confine {
     /// A proxy on a free loopback port that forwards only to `start_url`'s
-    /// authority, or to every port of its host with `any_port`. It works for
-    /// the task of the thread that makes it.
+    /// authority, or to every port of its host with `any_port`. A browser
+    /// that refuses unknown certificates (not `opens_tls`) gets a tunnel for
+    /// HTTPS, past the pool and the settings for a TLS host. The proxy works
+    /// for the task of the thread that makes it.
     pub fn new(
         shared: &Arc<crate::net::Shared>,
         start_url: &str,
         any_port: bool,
+        opens_tls: bool,
     ) -> std::io::Result<Confine> {
         let allow = authority_of(start_url)
             .ok_or_else(|| std::io::Error::other("start URL has no authority"))?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         Ok(Confine {
             shared: shared.clone(),
-            timeouts: crate::net::SendContext::capture().task_timeouts,
+            ctx: SendContext::capture().for_browser(IDLE),
             listener,
             allow,
             any_port,
+            opens_tls,
             stop: AtomicBool::new(false),
             reached: AtomicBool::new(false),
             failed: Mutex::new(None),
@@ -152,24 +172,22 @@ impl Confine {
         authority == self.allow || self.any_port && host(authority) == host(&self.allow)
     }
 
-    /// A connection for `authority` over the transport set for its host. As
-    /// a `tunnel` it carries bytes to the target itself; otherwise an HTTP
-    /// upstream proxy is what answers on it.
-    fn dial(&self, authority: &str, tunnel: bool) -> Option<(TcpStream, upstream::UpstreamConfig)> {
+    fn failed(&self, why: impl ToString) {
+        *self.failed.lock() = Some(why.to_string());
+    }
+
+    /// A connection that carries bytes to `authority` itself, over the
+    /// transport set for its host.
+    fn dial(&self, authority: &str) -> Option<TcpStream> {
         let (host, port) = host_and_port(authority)?;
         let config = self.shared.upstream_for(host);
-        let connected = if tunnel {
-            upstream::connect_tls_target_for(&config, host, port, self.timeouts)
-        } else {
-            upstream::connect_target_for(&config, host, port, self.timeouts)
-        };
-        match connected {
+        match upstream::connect_tls_target_for(&config, host, port, self.ctx.task_timeouts) {
             Ok(conn) => {
                 self.reached.store(true, Ordering::SeqCst);
-                Some((conn, config))
+                Some(conn)
             }
             Err(e) => {
-                *self.failed.lock() = Some(e.to_string());
+                self.failed(e);
                 None
             }
         }
@@ -191,124 +209,248 @@ impl Confine {
     }
 
     fn handle(&self, mut client: TcpStream) {
+        // The pool and the stop are those of the crawl's task.
+        let _context = self.ctx.install();
         let _ = client.set_read_timeout(Some(IDLE));
-        let Some((head, rest)) = read_head(&mut client) else {
-            return;
-        };
-        let text = String::from_utf8_lossy(&head).into_owned();
-        let mut lines = text.split("\r\n");
-        let first = lines.next().unwrap_or("");
-        let mut parts = first.split(' ');
-        let (method, target, version) = (
-            parts.next().unwrap_or(""),
-            parts.next().unwrap_or(""),
-            parts.next().unwrap_or("HTTP/1.1"),
-        );
-        if method.eq_ignore_ascii_case("CONNECT") {
-            let auth = target.to_ascii_lowercase();
-            if !self.admits(&auth) {
+        let mut pending = Vec::new();
+        while let Some(req) = next_request(&mut client, &mut pending) {
+            let first = util::parse_http(&req).first;
+            let target = first.split(' ').nth(1).unwrap_or("");
+            if first.starts_with("CONNECT ") {
+                let authority = target.to_ascii_lowercase();
+                if self.admits(&authority) {
+                    self.connect(client, pending, &authority);
+                } else {
+                    refuse(&mut client);
+                }
+                return;
+            }
+            let authority = authority_of(target)
+                .filter(|a| self.admits(a) && target.to_ascii_lowercase().starts_with("http://"));
+            let Some(authority) = authority else {
                 refuse(&mut client);
                 return;
-            }
-            let Some((upstream, _)) = self.dial(&auth, true) else {
-                bad_gateway(&mut client);
-                return;
             };
-            // A tunnel may be quiet for as long as the page keeps it.
-            for conn in [&client, &upstream] {
-                let _ = conn.set_read_timeout(None);
-            }
-            if client
-                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                .is_err()
-            {
+            let req = util::remove_header(&req, "Proxy-Connection");
+            let req = util::origin_form(&req);
+            if !self.exchange(&mut client, false, &authority, &req) {
                 return;
             }
-            if !rest.is_empty() && (&upstream).write_all(&rest).is_err() {
-                return;
-            }
-            tunnel(client, upstream);
-            return;
         }
-        let authority = authority_of(target).filter(|a| self.admits(a));
-        let Some(authority) =
-            authority.filter(|_| target.to_ascii_lowercase().starts_with("http://"))
-        else {
-            refuse(&mut client);
+    }
+
+    /// Serve a CONNECT to `authority`; `pending` came behind it.
+    fn connect(&self, mut client: TcpStream, pending: Vec<u8>, authority: &str) {
+        const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
+        let established = self.opens_tls && client.write_all(ESTABLISHED).is_ok();
+        if established {
+            let mut first = [0];
+            let first = match pending.first() {
+                Some(byte) => *byte,
+                None if matches!(client.peek(&mut first), Ok(1)) => first[0],
+                None => return,
+            };
+            if first == TLS_HANDSHAKE {
+                return self.serve_tls(Preloaded::new(pending, client), authority);
+            }
+        }
+        let Some(mut upstream) = self.dial(authority) else {
+            if !established {
+                bad_gateway(&mut client);
+            }
             return;
         };
-        let headers: Vec<(String, String)> = lines
-            .filter(|l| !l.is_empty())
-            .filter_map(|l| l.split_once(':'))
-            .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-            .collect();
-        let chunked = headers.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
-        });
-        if chunked {
-            let _ = client.write_all(b"HTTP/1.1 411 Length Required\r\nContent-Length: 0\r\n\r\n");
-            return;
+        // A tunnel may be quiet for as long as the page keeps it.
+        for conn in [&client, &upstream] {
+            let _ = conn.set_read_timeout(None);
         }
-        let length = headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-            .and_then(|(_, v)| v.parse::<usize>().ok())
-            .unwrap_or(0);
-        if length > MAX_BODY {
-            let _ =
-                client.write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\n\r\n");
-            return;
-        }
-        let mut body = rest;
-        body.truncate(length);
-        while body.len() < length {
-            let mut buf = vec![0u8; (length - body.len()).min(64 * 1024)];
-            match client.read(&mut buf) {
-                Ok(0) | Err(_) => return,
-                Ok(n) => body.extend_from_slice(&buf[..n]),
-            }
-        }
+        if (established || client.write_all(ESTABLISHED).is_ok())
+            && upstream.write_all(&pending).is_ok()
         {
-            let mut log = self.forwarded.lock();
-            if log.len() < MAX_FORWARDED {
-                log.push(Forwarded {
-                    method: method.to_string(),
-                    url: target.to_string(),
-                    headers: headers
-                        .iter()
-                        .filter(|(k, _)| !hop_header(k))
-                        .cloned()
-                        .collect(),
-                    body: String::from_utf8_lossy(&body).into_owned(),
-                });
+            tunnel(client, upstream);
+        }
+    }
+
+    /// The browser's HTTPS connection to `authority`, opened here.
+    fn serve_tls(&self, client: Preloaded<TcpStream>, authority: &str) {
+        let (host, port) = crate::net::split_h_p(authority, 443);
+        let conn = (self.shared.mitm.server_config(&host))
+            .and_then(|config| rustls::ServerConnection::new(config).map_err(|e| e.to_string()));
+        let conn = match conn {
+            Ok(conn) => conn,
+            Err(e) => return self.failed(e),
+        };
+        let mut tls = rustls::StreamOwned::new(conn, client);
+        let mut pending = Vec::new();
+        while let Some(req) = next_request(&mut tls, &mut pending) {
+            let upgrade = util::get_header(&util::parse_http(&req).headers, "Upgrade");
+            if upgrade.is_some_and(|v| v.eq_ignore_ascii_case("websocket")) {
+                let mut client = Preloaded::new(pending, tls);
+                self.websocket(&mut client, (&host, port), &req);
+                tls = client.into_inner();
+                break;
+            }
+            if !self.exchange(&mut tls, true, authority, &req) {
+                break;
             }
         }
-        let path = target
-            .split_once("://")
-            .map(|x| x.1)
-            .and_then(|r| r.find('/').map(|i| &r[i..]))
-            .unwrap_or("/");
-        let mut out = format!("{method} {path} {version}\r\n");
-        for (k, v) in &headers {
-            let lower = k.to_ascii_lowercase();
-            if lower.starts_with("proxy-") || lower == "connection" || lower == "keep-alive" {
-                continue;
+        tls.conn.send_close_notify();
+        let _ = tls.flush();
+    }
+
+    /// Send one request of the browser and give it the answer. Whether the
+    /// connection takes another one. No answer closes it: what the browser
+    /// is given is recorded as the target's.
+    fn exchange<S: ProxyIo>(
+        &self,
+        client: &mut S,
+        https: bool,
+        authority: &str,
+        req: &[u8],
+    ) -> bool {
+        self.remember(https, authority, req);
+        let Some(place) = resource_pool::place(&self.shared, &self.ctx) else {
+            return false;
+        };
+        let (host, port) = crate::net::split_h_p(authority, if https { 443 } else { 80 });
+        let mut answer = Answer {
+            client: &mut *client,
+            place: Some(place),
+            stop: &self.stop,
+            streams: false,
+        };
+        let send = if https {
+            crate::net::send_tls_raw_with
+        } else {
+            crate::net::send_raw_with
+        };
+        let up = send(&self.shared, &self.ctx, &host, port, req, Some(&mut answer));
+        let streamed = answer.streams;
+        drop(answer);
+        let Some(resp) = up.resp else {
+            if let Some(why) = up.error {
+                self.failed(why);
             }
-            out.push_str(&format!("{k}: {v}\r\n"));
-        }
-        out.push_str("Connection: close\r\n\r\n");
-        let Some((mut upstream, config)) = self.dial(&authority, false) else {
-            bad_gateway(&mut client);
+            return false;
+        };
+        self.reached.store(true, Ordering::SeqCst);
+        resource_pool::run_pool_state(&self.shared).observe(&resp);
+        !streamed
+            && client.write_all(&resp).is_ok()
+            && client.flush().is_ok()
+            && up.reusable
+            && crate::net::response_headers_allow_reuse(&resp)
+            && crate::net::request_keeps_alive(req)
+    }
+
+    /// Pass a WebSocket over TLS on: the upgrade `req`, then the bytes of
+    /// both sides as they are.
+    fn websocket<S: ProxyIo>(&self, client: &mut S, (host, port): (&str, u16), req: &[u8]) {
+        let Some(place) = resource_pool::place(&self.shared, &self.ctx) else {
             return;
         };
-        let _ = upstream.set_read_timeout(Some(IDLE));
-        let (host, port) = host_and_port(&authority).unwrap_or_default();
-        let head = upstream::absolute_form_request(&config, out.as_bytes(), host, port);
-        if upstream.write_all(&head).is_err() || upstream.write_all(&body).is_err() {
+        let opened = crate::net::stream_client_connect(&self.shared, host, port, true, req);
+        drop(place);
+        match opened {
+            Ok((mut server, head)) => {
+                self.reached.store(true, Ordering::SeqCst);
+                if client.write_all(&head).is_ok()
+                    && client.flush().is_ok()
+                    && util::parse_http(&head).status == "101"
+                {
+                    relay(client, &mut server, &self.stop);
+                }
+            }
+            Err(e) => self.failed(e),
+        }
+    }
+
+    /// Keep a request for [`Confine::forwarded`]. Not one of a browser whose
+    /// DevTools report it whole (Chromium, which may reach any port).
+    fn remember(&self, https: bool, authority: &str, req: &[u8]) {
+        let mut log = self.forwarded.lock();
+        if self.any_port || log.len() >= MAX_FORWARDED {
             return;
         }
-        let _ = std::io::copy(&mut upstream, &mut client);
+        let req = webprobe_codec::codec::normalize_request(req);
+        let parts = util::parse_http(&req);
+        let path = parts.first.split(' ').nth(1).unwrap_or("/");
+        let (scheme, port) = if https {
+            ("https", ":443")
+        } else {
+            ("http", ":80")
+        };
+        let authority = authority.strip_suffix(port).unwrap_or(authority);
+        log.push(Forwarded {
+            method: parts.method.clone(),
+            url: format!("{scheme}://{authority}{path}"),
+            headers: (parts.headers.iter())
+                .filter(|(k, _)| !hop_header(k))
+                .cloned()
+                .collect(),
+            body: String::from_utf8_lossy(&req[parts.head_len.min(req.len())..]).into_owned(),
+        });
+    }
+}
+
+/// The answer to one request of the browser. A stream of events, or a body
+/// too large to hold, goes on as it arrives; and since such a stream may last
+/// as long as its page, it gives its place in the pool back once it has begun.
+struct Answer<'a, S> {
+    client: &'a mut S,
+    place: Option<ScanPermit>,
+    stop: &'a AtomicBool,
+    streams: bool,
+}
+
+impl<S: Write> ResponseSink for Answer<'_, S> {
+    fn head(&mut self, head: &[u8]) -> BodyMode {
+        if !is_event_stream(head) {
+            return BodyMode::Buffer;
+        }
+        self.place = None;
+        self.streams = true;
+        BodyMode::Stream
+    }
+
+    fn oversized(&mut self, _head: &[u8]) -> bool {
+        self.streams = true;
+        true
+    }
+
+    fn wire(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.client.write_all(bytes)?;
+        self.client.flush()
+    }
+
+    fn payload(&mut self, _bytes: &[u8]) {}
+
+    fn end(&mut self, _complete: bool) {}
+
+    fn idle_timeout_ms(&self) -> Option<u64> {
+        Some(STREAM_IDLE.as_millis() as u64)
+    }
+
+    fn cancelled(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    fn streamed(&self) -> bool {
+        self.streams
+    }
+}
+
+/// The browser's next request on `client`; None ends the connection.
+fn next_request<S: ProxyIo>(client: &mut S, pending: &mut Vec<u8>) -> Option<Vec<u8>> {
+    match crate::net::read_client_request(client, pending, MAX_BODY).ok()? {
+        ReadOutcome::Message(req) => Some(req),
+        ReadOutcome::TooLarge(_) => {
+            let _ = client.write_all(
+                b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            None
+        }
+        _ => None,
     }
 }
 
@@ -323,21 +465,37 @@ fn refuse(client: &mut TcpStream) {
     );
 }
 
-/// The request head (through the blank line) and any bytes read past it.
-fn read_head(conn: &mut TcpStream) -> Option<(Vec<u8>, Vec<u8>)> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            let rest = buf.split_off(i + 4);
-            return Some((buf, rest));
+/// Copy the bytes of two connections both ways until one closes or `stop`.
+fn relay<C: ProxyIo, U: ProxyIo>(client: &mut C, server: &mut U, stop: &AtomicBool) {
+    let _ = client.set_nonblocking_io(true);
+    let _ = server.set_nonblocking_io(true);
+    let mut chunk = [0u8; 16384];
+    while !stop.load(Ordering::SeqCst) {
+        let mut moved = false;
+        for to_server in [true, false] {
+            let read = if to_server {
+                client.read(&mut chunk)
+            } else {
+                server.read(&mut chunk)
+            };
+            let sent = match read {
+                Ok(0) => return,
+                Ok(n) if to_server => crate::net::write_nonblocking(server, &chunk[..n]),
+                Ok(n) => crate::net::write_nonblocking(client, &chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(_) => return,
+            };
+            if sent.is_err() {
+                return;
+            }
+            moved = true;
         }
-        if buf.len() > MAX_HEAD {
-            return None;
-        }
-        match conn.read(&mut chunk) {
-            Ok(0) | Err(_) => return None,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        if !moved {
+            let sockets: Vec<_> = [client.socket(), server.socket()]
+                .into_iter()
+                .flatten()
+                .collect();
+            crate::net::wait_readable(&sockets, Duration::from_millis(250));
         }
     }
 }
@@ -362,6 +520,11 @@ fn tunnel(client: TcpStream, upstream: TcpStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::{Shared, platform_auth, read_request, read_response_head};
+    use rustls::{ClientConnection, ServerConnection, StreamOwned};
+    use std::io::Read;
+
+    const PASSWORD: &str = "pass";
 
     #[test]
     fn authority_gets_the_scheme_default_port() {
@@ -407,6 +570,7 @@ mod tests {
             &crate::net::Shared::in_memory(),
             &format!("http://127.0.0.1:{port}/"),
             false,
+            true,
         )
         .unwrap();
         let proxy = confine.port();
@@ -414,30 +578,21 @@ mod tests {
             s.spawn(|| confine.serve());
             s.spawn(move || {
                 let (mut c, _) = l.accept().unwrap();
-                let (head, mut rest) = read_head(&mut c).unwrap();
-                // The body may come in a later segment than the head.
-                let mut buf = [0u8; 16];
-                while rest.len() < 3 {
-                    match c.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => rest.extend_from_slice(&buf[..n]),
-                    }
-                }
-                let head = String::from_utf8(head).unwrap();
+                let head = String::from_utf8(read_request(&mut c).unwrap()).unwrap();
                 assert!(head.starts_with("POST /api?x=1 HTTP/1.1\r\n"), "{head}");
                 assert!(head.contains("Connection: close"), "{head}");
                 assert!(
                     !head.to_ascii_lowercase().contains("proxy-connection"),
                     "{head}"
                 );
-                assert_eq!(rest, b"k=v");
+                assert!(head.ends_with("\r\n\r\nk=v"), "{head}");
                 c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
                     .unwrap();
             });
             let resp = send(
                 proxy,
                 &format!(
-                    "POST http://127.0.0.1:{port}/api?x=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nProxy-Connection: keep-alive\r\nContent-Length: 3\r\n\r\nk=v"
+                    "POST http://127.0.0.1:{port}/api?x=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nProxy-Connection: keep-alive\r\nConnection: close\r\nContent-Length: 3\r\n\r\nk=v"
                 ),
             );
             assert!(resp.ends_with("ok"), "{resp}");
@@ -462,7 +617,8 @@ mod tests {
     }
 
     /// #1828: an upstream proxy gets the plain request in its own form and
-    /// carries the tunnel; the other ports of the target count as it.
+    /// carries the tunnel a browser gets that wants no certificate of ours;
+    /// the other ports of the target count as it.
     #[test]
     fn requests_and_tunnels_go_through_the_upstream_proxy() {
         let (l, port) = origin();
@@ -473,16 +629,15 @@ mod tests {
             port: port.to_string(),
             ..Default::default()
         };
-        let confine = Confine::new(&shared, "https://shop.test/", true).unwrap();
+        let confine = Confine::new(&shared, "https://shop.test/", true, false).unwrap();
         let proxy = confine.port();
         std::thread::scope(|s| {
             s.spawn(|| confine.serve());
             let asked = s.spawn(move || {
                 [(); 2].map(|()| {
                     let (mut c, _) = l.accept().unwrap();
-                    let (head, _) = read_head(&mut c).unwrap();
+                    let head = String::from_utf8(read_request(&mut c).unwrap()).unwrap();
                     c.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
-                    let head = String::from_utf8(head).unwrap();
                     head.lines().next().unwrap().to_string()
                 })
             });
@@ -504,5 +659,205 @@ mod tests {
             confine.stop();
         });
         assert_eq!(confine.unreached(), None);
+    }
+
+    /// The browser's TLS connection to localhost:`port` through `proxy`.
+    fn browser(shared: &Shared, proxy: u16, port: u16) -> StreamOwned<ClientConnection, TcpStream> {
+        let mut tcp = TcpStream::connect(("127.0.0.1", proxy)).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        write!(tcp, "CONNECT localhost:{port} HTTP/1.1\r\n\r\n").unwrap();
+        let answer = read_response_head(&mut tcp).unwrap();
+        assert!(answer.starts_with(b"HTTP/1.1 200"));
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(shared.mitm.ca_der()).unwrap();
+        let config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let name = "localhost".try_into().unwrap();
+        StreamOwned::new(ClientConnection::new(Arc::new(config), name).unwrap(), tcp)
+    }
+
+    /// #1828: a site that wants a client certificate and a login gets both
+    /// from the browser's requests, each of which has a place in the pool.
+    #[test]
+    fn https_requests_have_the_certificate_the_login_and_a_place_in_the_pool() {
+        let (l, port) = origin();
+        let shared = Shared::in_memory();
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(shared.mitm.ca_der()).unwrap();
+        *shared.egress.tls_roots.lock() = roots.clone();
+        (shared.egress.client_certs.lock()).push(crate::net::ClientCertRule {
+            host_pattern: "localhost".into(),
+            cert_pem,
+            key_pem,
+            ..Default::default()
+        });
+        let login = platform_auth::Credential {
+            destination_host: "localhost".into(),
+            auth_type: "basic".into(),
+            username: "user".into(),
+            password: PASSWORD.into(),
+            ..Default::default()
+        };
+        platform_auth::set(
+            &shared,
+            platform_auth::PlatformAuth {
+                do_platform_authentication: true,
+                credentials: vec![login],
+            },
+        );
+        let config = (shared.mitm)
+            .server_config_with_client_auth("localhost", roots)
+            .unwrap();
+        let start = format!("https://localhost:{port}/");
+        let confine = Confine::new(&shared, &start, false, true).unwrap();
+        let served = std::thread::scope(|s| {
+            s.spawn(|| confine.serve());
+            let served = s.spawn(|| {
+                let mut served = Vec::new();
+                for tcp in l.incoming().take(6) {
+                    let tcp = tcp.unwrap();
+                    // One left idle in WebProbe's pool is given up for the next.
+                    tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let conn = ServerConnection::new(config.clone()).unwrap();
+                    let mut tls = StreamOwned::new(conn, tcp);
+                    while let Ok(req) = read_request(&mut tls) {
+                        let req = String::from_utf8(req).unwrap();
+                        let Some(first) = req.lines().next() else {
+                            break;
+                        };
+                        let answer = if req.contains("\r\nAuthorization: Basic ") {
+                            let placed = resource_pool::scan_permits(&shared).in_flight();
+                            served.push((first.to_string(), placed));
+                            "200 OK\r\nContent-Length: 2\r\n\r\nok"
+                        } else {
+                            "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\n\r\n"
+                        };
+                        write!(tls, "HTTP/1.1 {answer}").unwrap();
+                        tls.flush().unwrap();
+                        if served.len() == 2 {
+                            return served;
+                        }
+                    }
+                }
+                served
+            });
+            let mut page = browser(&shared, confine.port(), port);
+            write!(page, "GET /a HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n").unwrap();
+            let head = read_response_head(&mut page).unwrap_or_default();
+            let mut body = [0; 2];
+            let _ = page.read_exact(&mut body);
+            let _ = write!(
+                page,
+                "POST /b HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\nContent-Length: 3\r\n\r\nk=v"
+            );
+            let mut second = Vec::new();
+            let _ = page.read_to_end(&mut second);
+            // A server still waiting ends, whatever went wrong.
+            for _ in 0..6 {
+                let _ = TcpStream::connect(("127.0.0.1", port));
+            }
+            confine.stop();
+            assert!(
+                head.starts_with(b"HTTP/1.1 200"),
+                "{:?}",
+                confine.unreached()
+            );
+            assert_eq!(&body, b"ok");
+            assert!(second.ends_with(b"\r\n\r\nok"));
+            served.join().unwrap()
+        });
+        let line = |request: &str| (format!("{request} HTTP/1.1"), 1);
+        assert_eq!(served, [line("GET /a"), line("POST /b")]);
+        assert_eq!(resource_pool::scan_permits(&shared).in_flight(), 0);
+        let seen: Vec<_> = (confine.forwarded().into_iter())
+            .map(|f| (f.method, f.url, f.body))
+            .collect();
+        let seen: Vec<_> = (seen.iter())
+            .map(|(m, u, b)| (m.as_str(), u.strip_prefix(&start), b.as_str()))
+            .collect();
+        assert_eq!(seen, [("GET", Some("a"), ""), ("POST", Some("b"), "k=v")]);
+    }
+
+    /// An event stream goes on as it arrives. It may last as long as its
+    /// page, so it leaves the pool to the other requests.
+    #[test]
+    fn an_event_stream_goes_on_and_gives_its_place_back() {
+        let (l, port) = origin();
+        let shared = Shared::in_memory();
+        let start = format!("http://127.0.0.1:{port}/");
+        let confine = Confine::new(&shared, &start, true, true).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| confine.serve());
+            let (seen, was_seen) = std::sync::mpsc::channel::<()>();
+            s.spawn(move || {
+                let (mut c, _) = l.accept().unwrap();
+                read_request(&mut c).unwrap();
+                c.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: 1\n\n",
+                )
+                .unwrap();
+                let _ = was_seen.recv_timeout(Duration::from_secs(20));
+            });
+            let mut page = TcpStream::connect(("127.0.0.1", confine.port())).unwrap();
+            page.set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            write!(
+                page,
+                "GET {start}events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+            )
+            .unwrap();
+            let head = read_response_head(&mut page).unwrap_or_default();
+            let mut event = [0; 9];
+            let _ = page.read_exact(&mut event);
+            let placed = resource_pool::scan_permits(&shared).in_flight();
+            drop(seen);
+            confine.stop();
+            assert!(head.starts_with(b"HTTP/1.1 200"));
+            assert_eq!(&event, b"data: 1\n\n");
+            assert_eq!(placed, 0);
+        });
+    }
+
+    /// A WebSocket over TLS is passed on both ways.
+    #[test]
+    fn a_secure_websocket_is_passed_on() {
+        let (l, port) = origin();
+        let shared = Shared::in_memory();
+        let config = shared.mitm.server_config("localhost").unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(shared.mitm.ca_der()).unwrap();
+        *shared.egress.tls_roots.lock() = roots;
+        let start = format!("https://localhost:{port}/");
+        let confine = Confine::new(&shared, &start, true, true).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| confine.serve());
+            s.spawn(move || {
+                let tcp = l.accept().unwrap().0;
+                let mut tls = StreamOwned::new(ServerConnection::new(config).unwrap(), tcp);
+                read_request(&mut tls).unwrap();
+                tls.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+                    .unwrap();
+                let mut said = [0; 2];
+                tls.read_exact(&mut said).unwrap();
+                tls.write_all(if &said == b"hi" { b"yo" } else { b"no" }).unwrap();
+                tls.flush().unwrap();
+            });
+            let mut page = browser(&shared, confine.port(), port);
+            write!(page, "GET /ws HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n").unwrap();
+            let head = read_response_head(&mut page).unwrap_or_default();
+            let _ = page.write_all(b"hi");
+            let mut answer = [0; 2];
+            let _ = page.read_exact(&mut answer);
+            drop(page);
+            confine.stop();
+            assert!(
+                head.starts_with(b"HTTP/1.1 101"),
+                "{:?}",
+                confine.unreached()
+            );
+            assert_eq!(&answer, b"yo");
+        });
     }
 }

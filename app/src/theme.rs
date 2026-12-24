@@ -1138,6 +1138,7 @@ pub fn apply_current(ctx: &egui::Context) {
     }
     let prefs = crate::ui_prefs::get();
     apply_as(ctx, palette, density, scale);
+    webprobe_core::ext_calls::set_dark_theme(ctx.global_style().visuals.dark_mode);
     let style_ptr = std::sync::Arc::as_ptr(&ctx.global_style()) as usize;
     *LAST_APPLIED.lock().unwrap_or_else(|p| p.into_inner()) = Some((key, prefs, style_ptr));
 }

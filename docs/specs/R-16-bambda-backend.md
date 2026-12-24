@@ -2,7 +2,7 @@
 
 ## Status
 
-This file describes the evaluator backend. The next milestone adds a library/editor and explicit preview, documented in [R-16-bambda-library-preview.md](R-16-bambda-library-preview.md). Table application landed 2026-11-28 (#253): `Program::apply` and `Outcome::interpret` fold one batch into a filter verdict or a custom-column cell per row, and `webprobe_core::bambda_rows` builds the bounded per-table snapshots. Automatic execution on new traffic is still not implemented: a table run is explicit and covers the newest 200 rows.
+This file describes the evaluator backend. The next milestone adds a library/editor and explicit preview, documented in [R-16-bambda-library-preview.md](R-16-bambda-library-preview.md). Table application landed 2026-11-28 (#253): `Program::apply` and `Outcome::interpret` fold a run into a filter verdict or a custom-column cell per row, and `webprobe_core::bambda_rows` takes the per-table snapshots, whose rows are read one at a time on the worker. Automatic execution on new traffic is still not implemented: a table run is explicit and covers the newest 100,000 rows.
 
 ## Contract
 
@@ -13,9 +13,9 @@ PortSwigger documents Java snippets, not JavaScript:
 
 `webprobe_core::bambda::Program::compile` wraps the snippet, compiles it with a real JDK against the supplied Montoya API jar and WebProbe's existing bridge, and returns javac diagnostics on failure. Annotation processing is disabled. Compilation does not evaluate the snippet. The same compiled program can evaluate multiple snapshots.
 
-`Program::evaluate` starts a fresh JVM per batch and returns one `RowResult` per input, in input order. Booleans, finite numbers and null retain their JSON types; other column objects become strings. A row exception is reported for that row and does not stop later rows. A process failure, incomplete result set, deadline or output limit fails the entire batch instead of returning a partial table.
+`Program::each` starts one JVM for a run and gives it a row at a time, as a line of JSON on its standard input; the result of a row comes back before the next is made, so a run of any length holds one row (#1799). A script's static state therefore lasts for the run. `Program::evaluate` returns one `RowResult` per input, in input order. Booleans, finite numbers and null retain their JSON types; other column objects become strings. A row exception is reported for that row and does not stop later rows. A row that passes the deadline or ends the JVM is that row's error too, and a new JVM takes the rows after it; the fourth such row fails the run, as an output limit does at once. A failed run returns nothing rather than a partial table.
 
-The input explicitly contains host, port, TLS flag, row id, raw request bytes and an optional raw response. Byte arrays are not converted through UTF-8. Row ids cross the wire as decimal strings to avoid the existing bridge JSON parser's floating-point number precision limit. The Montoya `id()` accessor is an int and reports an error when the recorded id does not fit it.
+The input explicitly contains host, port, TLS flag, row id, raw request bytes and an optional raw response. Bytes travel as base64 and are not converted through UTF-8. Row ids cross the wire as decimal strings to avoid the existing bridge JSON parser's floating-point number precision limit. The Montoya `id()` accessor is an int and reports an error when the recorded id does not fit it.
 
 Missing metadata is not invented. In particular, this milestone does not claim original-versus-final request/response, annotations, listener port, timing or MIME classification. Unsupported bridge calls fail as row errors. Other Montoya methods retain the existing bridge's coverage and limitations.
 
@@ -27,7 +27,7 @@ Use a JDK 17 or newer and a compatible Montoya API jar. Tested with Temurin JDK 
 
 Scripts are trusted local Java code. The JVM can access the user's files and network. This is not a security sandbox, and a UI must explain that before executing imported code. Do not execute a downloaded script automatically.
 
-Call compilation/evaluation from a worker, never from an egui frame or proxy callback. A JVM has a 256 MiB heap cap; each stdout/stderr stream is capped at 8 MiB, source at 128 KiB, batches at 10,000 rows and JSON input at 16 MiB. The aggregate raw request/response/host cap is 1 MiB, reduced from the initial 4 MiB proposal to leave room for the JSON parser and message copies inside the 256 MiB heap. A real-JVM regression evaluates a near-cap batch of 0xFF bytes (worst-case four-character JSON byte tokens) under that heap cap and rejects an over-cap batch before launch. Column strings are capped at 65,536 characters; row error messages at 4,096 characters. Compilation and evaluation take separate explicit process deadlines. The evaluation deadline is per batch, across all rows, not per row. A slow row can exhaust the whole batch deadline; in that case the entire batch fails with Timeout and no partial results are returned. Bounded serialization and temporary-file writing occur before the JVM deadline starts. On Unix, cleanup stops the process group; other platforms also kill the direct child. Temporary source/classes/input live under owner-only directories on Unix and are removed when their owner drops.
+Call compilation/evaluation from a worker, never from an egui frame or proxy callback. A JVM has a 256 MiB heap cap; a result is capped at 8 MiB and source at 128 KiB. A row (request, response, the versions before an edit, host) is capped at 8 MiB, which a real-JVM regression evaluates under that heap; a larger one is skipped and counted. Column strings are capped at 65,536 characters; row error messages at 4,096 characters. Compilation and evaluation take separate explicit process deadlines. The evaluation deadline is per row, and the start of the JVM has its own. On Unix, cleanup stops the process group; other platforms also kill the direct child. Temporary source and classes live under owner-only directories on Unix and are removed when their owner drops.
 
 A heap cap does not bound native allocations or all effects of trusted Java code. A program that deliberately escapes its process group can outlive Unix group cleanup. Windows descendant-process cleanup has not been verified.
 
@@ -72,7 +72,7 @@ heads the detail and keeps two findings on one location apart.
 Where it runs:
 
 - Desktop: Bambda library, "New passive scan check", then "Run check on HTTP
-  history and report issues" (newest 200 exchanges).
+  history and report issues" (newest 100,000 exchanges).
 - `webprobe-headless proxy --bambda-check FILE`: every recorded exchange.
 - `webprobe-headless scan URL --bambda-check FILE`: every exchange the scan
   recorded, after the audit ends.

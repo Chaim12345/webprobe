@@ -1726,6 +1726,11 @@ fn message_json(m: &MenuMessage) -> serde_json::Value {
     if let Some(r) = &m.response {
         v["response"] = webprobe_support::util::b64_encode(r).into();
     }
+    if !m.row.is_empty() {
+        v["row"] = m.row.as_str().into();
+        v["notes"] = m.annotations.notes.as_str().into();
+        v["highlight"] = m.annotations.colour_name().into();
+    }
     v
 }
 
@@ -2108,7 +2113,7 @@ impl ProxyHooks for JavaSidecar {
             return Vec::new();
         }
         let mut line = serde_json::json!({
-            "type": "menu", "tool": ctx.tool, "invocation": ctx.invocation,
+            "type": "menu", "tool": ctx.tool, "invocation": ctx.invocation, "issues": ctx.issues,
             "messages": ctx.messages.iter().map(message_json).collect::<Vec<_>>(),
         });
         if let Some((context, start, end, caret)) = &ctx.editor {
@@ -2225,6 +2230,7 @@ impl ProxyHooks for JavaSidecar {
             request: msg.request.clone(),
             response: msg.response.clone(),
             service: msg.service.clone(),
+            ..Default::default()
         });
         line["type"] = "scan-active".into();
         line["id"] = id.into();
@@ -2287,6 +2293,7 @@ impl ProxyHooks for JavaSidecar {
             request: msg.request.clone(),
             response: msg.response.clone(),
             service: msg.service.clone(),
+            ..Default::default()
         });
         if self.life.is_dead() {
             return Vec::new();
@@ -2363,6 +2370,7 @@ impl ProxyHooks for JavaSidecar {
             request: upgrade.to_vec(),
             response: None,
             service: svc.clone(),
+            ..Default::default()
         });
         line["type"] = "ws-open".into();
         line["socket"] = socket.into();
@@ -2403,14 +2411,22 @@ impl ProxyHooks for JavaSidecar {
         }
     }
 
-    fn session_action(&self, name: &str, svc: &HttpService, req: &[u8]) -> Result<Vec<u8>, String> {
+    fn session_action(
+        &self,
+        name: &str,
+        svc: &HttpService,
+        req: &[u8],
+        ran: &[MenuMessage],
+    ) -> Result<Vec<u8>, String> {
         let mut line = message_json(&MenuMessage {
             request: req.to_vec(),
             response: None,
             service: svc.clone(),
+            ..Default::default()
         });
         line["type"] = "session-action".into();
         line["name"] = name.into();
+        line["macro"] = ran.iter().map(message_json).collect();
         let reply = self
             .ask(line)
             .ok_or_else(|| format!("{} did not answer", self.name))?;
@@ -3439,6 +3455,7 @@ mod tests {
             request: msg("/dropped").request,
             response: msg("/dropped").response,
             service: HttpService::new("h", 80, false),
+            ..Default::default()
         });
         line["type"] = "scan-passive".into();
         line["id"] = id.into();
@@ -4980,12 +4997,14 @@ mod tests {
             request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
             response: None,
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         let editor = MenuContext {
             tool: "Repeater".into(),
             invocation: "MESSAGE_EDITOR_REQUEST".into(),
             messages: vec![msg.clone()],
             editor: Some(("REQUEST".into(), 4, 6, 4)),
+            ..Default::default()
         };
         let out = sc.invoke_hotkey(&keys[0].id, &editor);
         assert!(out.ok, "{:#?}", sc.errors());
@@ -5000,6 +5019,7 @@ mod tests {
             invocation: "PROXY_HISTORY".into(),
             messages: vec![msg],
             editor: None,
+            ..Default::default()
         };
         let out = sc.invoke_hotkey(&keys[1].id, &row);
         assert_eq!((out.ok, out.request), (true, None));
@@ -5073,8 +5093,10 @@ mod tests {
                 request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
                 response: None,
                 service: HttpService::new("qa.test", 80, false),
+                ..Default::default()
             }],
             editor: None,
+            ..Default::default()
         };
         assert!(sc.invoke_hotkey(&keys[0].id, &row).ok, "{:#?}", sc.errors());
         // The nine changes made one more call.
@@ -5968,6 +5990,117 @@ mod tests {
         );
     }
 
+    /// #1864: what an extension sets on the annotations of a listed item is
+    /// set on its row, and a copy made of them is not.
+    #[test]
+    fn montoya_annotations_set_on_listed_items_are_kept() {
+        let Some(dir) = stage_extension("AnnotateExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        shared.history.push(crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port: 18951,
+            path: "/one".into(),
+            req_raw: b"GET /one HTTP/1.1\r\nHost: 127.0.0.1:18951\r\n\r\n"
+                .to_vec()
+                .into(),
+            ..Default::default()
+        });
+        shared
+            .ws
+            .history
+            .push(webprobe_session::ws_history::WsEntry {
+                id: 7,
+                ts: 0,
+                host: "127.0.0.1:18951".into(),
+                direction: "client -> server".into(),
+                opcode: "text".into(),
+                payload: b"hello".to_vec().into(),
+                socket: 1,
+            });
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("annotate done"))
+                .then_some(())
+        });
+        // Menus: the row's own notes are read and set, for an HTTP item and a
+        // WebSocket message, and an issue list's menu names the issue.
+        eventually(|| (sc.ui()?.menu_providers > 0).then_some(()));
+        let message = |row: String| MenuMessage {
+            request: b"GET /one HTTP/1.1\r\nHost: 127.0.0.1:18951\r\n\r\n".to_vec(),
+            service: HttpService::new("127.0.0.1", 18951, false),
+            row,
+            annotations: Annotations {
+                notes: "shown".into(),
+                highlight: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let row = crate::ext_calls::row_name("history", shared.history.loads(), 1);
+        sc.menu_items(&MenuContext {
+            tool: "Proxy".into(),
+            invocation: "PROXY_HISTORY".into(),
+            messages: vec![message(row)],
+            ..Default::default()
+        });
+        let row = crate::ext_calls::row_name("ws", shared.ws.history.loads(), 7);
+        sc.menu_items(&MenuContext {
+            tool: "Proxy".into(),
+            invocation: "WEBSOCKET_HISTORY:client".into(),
+            messages: vec![message(row)],
+            ..Default::default()
+        });
+        sc.menu_items(&MenuContext {
+            tool: "Target".into(),
+            invocation: "SCANNER_RESULTS".into(),
+            issues: vec![serde_json::json!({
+                "id": 1, "name": "Mine", "severity": "low", "confidence": "Firm",
+                "type": 1, "baseUrl": "https://a.test/x",
+            })],
+            ..Default::default()
+        });
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("annotate issue="))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("annotate ").map(|i| l[i + 9..].to_string()))
+            .filter(|l| !l.starts_with("theme="))
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(
+            got,
+            [
+                "contains=true",
+                "again=seen \"/one\",CYAN",
+                "done",
+                "menu=shown,RED",
+                "issue=Mine,LOW,https://a.test/x,true",
+            ]
+        );
+        let row = shared.history.get(1).expect("the row");
+        assert_eq!(row.note.as_deref(), Some("from the menu"));
+        assert_eq!(row.highlight, Some(4));
+        let frame = shared.ws.annotations.lock()[&7].clone();
+        assert_eq!((frame.notes.as_str(), frame.highlight), ("frame", Some(0)));
+    }
+
     /// proxy().history() items as Burp 2026.7.3 builds them (burp.Ziv6,
     /// qa/burp-captures-2026-12-09/proxy-history/): request() and
     /// finalRequest() are the edited request; response() and
@@ -6140,6 +6273,7 @@ mod tests {
             request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
             response: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec()),
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         let captions: Vec<String> = sc
             .open_in_editors(&http, "Repeater")
@@ -6151,6 +6285,7 @@ mod tests {
             request: b"GET /chat HTTP/1.1\r\nHost: qa.test\r\nUpgrade: websocket\r\n\r\n".to_vec(),
             response: Some(b"hello".to_vec()),
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         assert_eq!(sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client").len(), 1);
         eventually(|| sc.ui().filter(|u| u.made_editors == 3));
@@ -6159,6 +6294,7 @@ mod tests {
             invocation: "MESSAGE_EDITOR_REQUEST".into(),
             messages: vec![http.clone()],
             editor: None,
+            ..Default::default()
         };
         let items = sc.menu_items(&ctx);
         let drop = items
@@ -6209,12 +6345,14 @@ mod tests {
             request: b"GET /x HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec(),
             response: None,
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         assert!(!sc.open_in_editors(&http, "Repeater").is_empty());
         let ws = MenuMessage {
             request: b"GET /chat HTTP/1.1\r\nHost: qa.test\r\nUpgrade: websocket\r\n\r\n".to_vec(),
             response: Some(b"hello".to_vec()),
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         assert_eq!(sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client").len(), 1);
         let u = eventually(|| sc.ui().filter(|u| u.made_editors == 2));
@@ -6233,6 +6371,7 @@ mod tests {
             invocation: "MESSAGE_EDITOR_REQUEST".into(),
             messages: vec![http.clone()],
             editor: None,
+            ..Default::default()
         };
         let click = |label: &str| {
             let items = sc.menu_items(&ctx);
@@ -6306,12 +6445,14 @@ mod tests {
             request: req.clone(),
             response: None,
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         let ctx = MenuContext {
             tool: "Repeater".into(),
             invocation: "MESSAGE_EDITOR_REQUEST".into(),
             messages: vec![msg.clone()],
             editor: Some(("REQUEST".into(), 4, 6, 4)),
+            ..Default::default()
         };
         let items = sc.menu_items(&ctx);
         assert_eq!(
@@ -6340,6 +6481,7 @@ mod tests {
             request: b"GET /chat HTTP/1.1\r\nHost: qa.test\r\nUpgrade: websocket\r\n\r\n".to_vec(),
             response: Some(b"hello ws".to_vec()),
             service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
         };
         assert_eq!(sc.ui().unwrap().ws_editors, 1);
         assert_eq!(
@@ -8906,8 +9048,10 @@ mod tests {
                 request: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
                 response: None,
                 service: HttpService::new("h", 80, false),
+                ..Default::default()
             }],
             editor: None,
+            ..Default::default()
         };
         shared.oob.stock([
             ("st4one".to_string(), "st4one.oast.test".to_string()),
@@ -9266,6 +9410,20 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out)
         );
+        // After a macro the action has its exchanges (#1862). Nothing
+        // answers this one: its step has a request and no response.
+        shared.session.macros.lock().push(crate::net::Macro {
+            name: "before".into(),
+            request: "GET /token HTTP/1.1\nHost: 127.0.0.1:1\n\n".into(),
+        });
+        let mut before = crate::net::SessionRule::new();
+        (before.action, before.value) = ("run macro".into(), "before".into());
+        before.tools = vec!["Proxy".into()];
+        shared.session.rules.lock().insert(0, before);
+        let request = b"GET /sess HTTP/1.1\r\nHost: s.test\r\n\r\n";
+        let out = crate::net::apply_session_rules(&shared, request, 80, false).unwrap();
+        let out = String::from_utf8_lossy(&out);
+        assert!(out.contains("X-Stage4: token-1\r\n"), "{out}");
         shared.session.rules.lock().clear();
         // Proxy WebSocket handlers edit and drop messages; close is heard.
         let watch = crate::net::WsWatch::open(
@@ -9341,10 +9499,14 @@ mod tests {
             payloads: Vec::new(),
         }];
         assert!(
-            crate::ext_calls::fill_extension_payloads(&shared, &request, &mut missing)
-                .unwrap_err()
-                .to_string()
-                .contains("Gone")
+            crate::ext_calls::fill_extension_payloads(
+                &shared,
+                std::str::from_utf8(request).unwrap(),
+                &mut missing
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("Gone")
         );
         crate::ext_host::with_host(&shared, |h| h.extensions.clear());
         let _ = std::fs::remove_dir_all(dir);

@@ -1162,7 +1162,9 @@ mod seq_tests {
 
     fn wait_for_outcome(app: &App) {
         let outcome = app.sequencer.live_outcome.clone().unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // Windows takes 2 s to report a refused connection on the loopback,
+        // and a capture ends after MOST_FAILURES of them.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while outcome.lock().is_none() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
