@@ -61,7 +61,9 @@ the run keeps its normal code, and standard error says what happened. Code 6
 goes before 4 and 5, which say that the run completed; the messages about the
 threshold and the tests are still printed. In a `scan` the reports and the
 project file are written before the process ends with it. A run whose extension
-does not load ends before it sends anything.
+does not load ends before it sends anything; earlier versions ended it with
+code 1. An extension that unloads itself is not missing. One whose restart is
+still under way at the end of the run is.
 
 The threshold check runs last, after the project file and every report
 are written, so a breached run still uploads its artifacts.
