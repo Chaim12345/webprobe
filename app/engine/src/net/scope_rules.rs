@@ -599,6 +599,9 @@ enum PatternMatcher {
     /// scope" wrote this for a site on any port (#1825), so saved projects
     /// hold it for sites on 3000 or 8080.
     Origin(UrlParts),
+    /// An exclude rule with a path and no port: that path on every port of
+    /// the host. A rule that keeps requests back errs on that side.
+    PathOnAnyPort(UrlParts),
 }
 
 /// A URL as the simple rules see it. A pattern that is no whole URL looks
@@ -636,7 +639,7 @@ impl<'a> UrlText<'a> {
 }
 
 impl PatternMatcher {
-    fn new(pattern: &str, is_regex: bool) -> Option<Self> {
+    fn new(pattern: &str, is_regex: bool, include: bool) -> Option<Self> {
         if is_regex {
             Some(regex::Regex::new(pattern).map_or(Self::Never, Self::Regex))
         } else if pattern.contains("://")
@@ -646,6 +649,8 @@ impl PatternMatcher {
             p.file = p.file.to_ascii_lowercase();
             Some(if is_bare_origin(pattern) {
                 Self::Origin(p)
+            } else if !include && !names_port(pattern) {
+                Self::PathOnAnyPort(p)
             } else {
                 Self::UrlPrefix(p)
             })
@@ -658,15 +663,15 @@ impl PatternMatcher {
         let same_host = |u: &UrlParts, p: &UrlParts| {
             u.secure == p.secure && u.host.eq_ignore_ascii_case(&p.host)
         };
+        let under = |u: &UrlParts, p: &UrlParts| {
+            same_host(u, p) && u.file.to_ascii_lowercase().starts_with(&p.file)
+        };
         let parts = url.parts.as_ref();
         match self {
             Self::Literal(needle) => url.any(|text| text.contains(needle.as_str())),
             Self::Regex(re) => url.any(|text| re.is_match(text)),
-            Self::UrlPrefix(p) => parts.is_some_and(|u| {
-                same_host(u, p)
-                    && u.port == p.port
-                    && u.file.to_ascii_lowercase().starts_with(&p.file)
-            }),
+            Self::UrlPrefix(p) => parts.is_some_and(|u| u.port == p.port && under(u, p)),
+            Self::PathOnAnyPort(p) => parts.is_some_and(|u| under(u, p)),
             Self::Origin(p) => parts.is_some_and(|u| same_host(u, p)),
             Self::Never => false,
         }
@@ -676,8 +681,16 @@ impl PatternMatcher {
 /// `scheme://host` with no port, path or query.
 fn is_bare_origin(pattern: &str) -> bool {
     let rest = pattern.trim().split_once("://").map_or("", |x| x.1);
-    let after_host = rest.rfind(']').map_or(rest, |i| &rest[i..]);
-    !after_host.contains([':', '/', '?', '#'])
+    !rest.contains(['/', '?', '#']) && !names_port(pattern)
+}
+
+/// The URL `pattern` gives a port, be it the default one.
+fn names_port(pattern: &str) -> bool {
+    let rest = pattern.trim().split_once("://").map_or("", |x| x.1);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // An IPv6 address has colons of its own.
+    let after_host = authority.rfind(']').map_or(authority, |i| &authority[i..]);
+    after_host.contains(':')
 }
 
 impl ScopeRules {
@@ -687,9 +700,11 @@ impl ScopeRules {
             .iter()
             .filter(|r| r.enabled && !r.pattern.trim().is_empty())
             .filter_map(|r| {
-                PatternMatcher::new(&r.pattern, r.is_regex).map(|matcher| CompiledScopeRule {
-                    include: r.include,
-                    matcher,
+                PatternMatcher::new(&r.pattern, r.is_regex, r.include).map(|matcher| {
+                    CompiledScopeRule {
+                        include: r.include,
+                        matcher,
+                    }
                 })
             })
             .collect();
@@ -910,7 +925,7 @@ impl ScopeRules {
     pub fn push(&mut self, rule: ScopeRule) {
         if rule.enabled
             && !rule.pattern.trim().is_empty()
-            && let Some(matcher) = PatternMatcher::new(&rule.pattern, rule.is_regex)
+            && let Some(matcher) = PatternMatcher::new(&rule.pattern, rule.is_regex, rule.include)
         {
             self.compiled.push(CompiledScopeRule {
                 include: rule.include,
@@ -1493,6 +1508,21 @@ mod tests {
         let mut from_url = ScopeRules::default();
         from_url.add_url("http://localhost", true);
         assert!(asked(&from_url, 80) && !asked(&from_url, 3000), "as Burp");
+
+        // An exclude without a port holds on every port.
+        let but = |pattern: &str| {
+            ScopeRules::new(vec![
+                ScopeRule::include("http://localhost", false),
+                ScopeRule {
+                    include: false,
+                    ..ScopeRule::include(pattern, false)
+                },
+            ])
+        };
+        assert!(!asked(&but("http://localhost/x"), 80) && !asked(&but("http://localhost/x"), 3000));
+        assert!(asked(&but("http://localhost/y"), 3000));
+        let one_port = but("http://localhost:3000/x");
+        assert!(!asked(&one_port, 3000) && asked(&one_port, 3001) && asked(&one_port, 80));
 
         let mut v6 = ScopeRules::default();
         v6.add_origin(false, "::1", 3000);

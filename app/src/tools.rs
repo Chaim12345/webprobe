@@ -669,7 +669,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     }
     hint(
         ui,
-        "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins. http://host is that host on every port, http://host:3000 only on that one, and http://host/ only on the default port.",
+        "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins. http://host is that host on every port, http://host:3000 only on that one, and http://host/ only on the default port. An exclude rule without a port holds on every port.",
     );
 }
 
