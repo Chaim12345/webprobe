@@ -4078,11 +4078,10 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
         });
     }
 
-    // A hard link atomically creates the destination only if it does not
-    // exist, including a dangling symlink. The temporary file is on the same
-    // filesystem as the destination. Ordinary saves still replace by rename.
+    // The temporary file is on the same filesystem as the destination.
+    // Ordinary saves replace by rename.
     let installed = if new_only {
-        std::fs::hard_link(&temporary, path)
+        place(&temporary, path)
     } else {
         std::fs::rename(&temporary, path)
     };
@@ -4783,6 +4782,36 @@ fn decode(bytes: &[u8], label: &str) -> Result<ProjectData, ProjectError> {
 }
 
 /// A unique sibling of the destination, so rename stays on one filesystem.
+/// Give the finished file `temporary` the name `out` without replacing a file
+/// that is there, a dangling link included: `AlreadyExists` then. It may keep
+/// its old name too.
+pub(crate) fn place(temporary: &Path, out: &Path) -> std::io::Result<()> {
+    place_with(temporary, out, |from, to| std::fs::hard_link(from, to))
+}
+
+/// [`place`], with what makes the hard link.
+fn place_with(
+    temporary: &Path,
+    out: &Path,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match link(temporary, out) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            // A file system without links (exFAT, some network drives): claim
+            // the name with an empty file of our own, which the rename then
+            // replaces.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(out)?;
+            std::fs::rename(temporary, out).inspect_err(|_| {
+                let _ = std::fs::remove_file(out);
+            })
+        }
+        done => done,
+    }
+}
+
 fn temporary_path(path: &Path) -> Result<PathBuf, ProjectError> {
     if path.file_name().is_none() {
         return Err(ProjectError::NoFileName {
@@ -6547,6 +6576,26 @@ mod tests {
         assert_eq!(restored.scope.len(), original.scope.len());
         assert_eq!(restored.layout.tab, original.layout.tab);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// #1838: a new project on a drive without hard links.
+    #[test]
+    fn a_file_is_placed_without_hard_links_and_never_over_another() {
+        let no_links = |_: &Path, _: &Path| Err(std::io::ErrorKind::Unsupported.into());
+        let (made, out) = (temporary_project("made"), temporary_project("placed"));
+        let _ = std::fs::remove_file(&out);
+        std::fs::write(&made, "new").unwrap();
+        place_with(&made, &out, no_links).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "new");
+        std::fs::write(&made, "newer").unwrap();
+        let refused = place_with(&made, &out, no_links).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "new");
+        // Nothing to place: the name is free again.
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&made);
+        assert!(place_with(&made, &out, no_links).is_err());
+        assert!(!out.exists());
     }
 
     #[cfg(unix)]

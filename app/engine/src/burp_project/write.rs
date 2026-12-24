@@ -24,7 +24,7 @@ use super::{
     first_line,
 };
 use crate::burp_origin::digest;
-use crate::project::{ProjectOrganizerItem, ProjectRepeater};
+use crate::project::{ProjectOrganizerItem, ProjectRepeater, place};
 
 mod annotate;
 mod fresh;
@@ -734,25 +734,6 @@ pub fn export_content<'a>(
     report.origin = origin.cloned().unwrap_or_default();
     report.origin.add_copy(record);
     Ok(report)
-}
-
-/// Give the finished file its name without replacing a file that appeared
-/// meanwhile: `AlreadyExists` then.
-fn place(temporary: &Path, out: &Path) -> std::io::Result<()> {
-    match std::fs::hard_link(temporary, out) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
-            // A file system without links: claim the name with an empty file
-            // of our own, which the rename then replaces.
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(out)?;
-            std::fs::rename(temporary, out).inspect_err(|_| {
-                let _ = std::fs::remove_file(out);
-            })
-        }
-        done => done,
-    }
 }
 
 /// The length a file of `length` bytes grows to so that `end` fits: doubled,
