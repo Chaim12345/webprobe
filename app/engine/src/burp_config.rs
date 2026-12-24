@@ -3220,7 +3220,20 @@ pub fn match_replace_from_options(
         };
         let is_regex = match entry.get("category").and_then(Value::as_str) {
             Some("regex") => true,
-            Some("literal") | None => false,
+            Some("literal") => false,
+            // Older Burp versions have `is_simple_match` in place of the
+            // category: true is literal, false is a regex (#1820).
+            None => match entry.get("is_simple_match") {
+                None => false,
+                Some(Value::Bool(simple)) => !simple,
+                Some(_) => {
+                    notes.push(format!(
+                        "match and replace rule {} has an is_simple_match that is not true or false; skipped",
+                        i + 1
+                    ));
+                    continue;
+                }
+            },
             Some(other) => {
                 notes.push(format!(
                     "match and replace rule {} has category \"{other}\"; skipped",
@@ -5091,6 +5104,29 @@ mod tests {
         let (r2, s2) = match_replace_from_options(&tree, &mut notes).unwrap();
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!((r2, s2), (req, resp));
+    }
+
+    #[test]
+    fn match_replace_import_reads_the_older_is_simple_match_key() {
+        let rule = |extra: Value| {
+            let mut rule = json!({"rule_type": "request_header", "string_match": "^A.*$"});
+            let fields = extra.as_object().unwrap().clone();
+            rule.as_object_mut().unwrap().extend(fields);
+            rule
+        };
+        let tree = json!({"proxy": {"match_replace_rules": [
+            rule(json!({"is_simple_match": false})),
+            rule(json!({"is_simple_match": true})),
+            rule(json!({"is_simple_match": true, "category": "regex"})),
+            rule(json!({})),
+            rule(json!({"is_simple_match": "no"})),
+        ]}});
+        let mut notes = Vec::new();
+        let (req, _) = match_replace_from_options(&tree, &mut notes).unwrap();
+        let regex: Vec<bool> = req.iter().map(|r| r.is_regex).collect();
+        assert_eq!(regex, [true, false, true, false]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("rule 5"), "{notes:?}");
     }
 
     #[test]
