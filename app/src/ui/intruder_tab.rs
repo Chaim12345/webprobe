@@ -214,9 +214,6 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
             .push(intruder::PayloadSource::SimpleList { items: Vec::new() });
     }
     let needed = app.intr.attack.sets_needed(positions).max(1);
-    let bases: Vec<String> = intruder::Template::parse(&app.intr.req)
-        .map(|t| t.position_values().to_vec())
-        .unwrap_or_default();
 
     let side_w = if app.intr.dock < 3 { 400.0 } else { 0.0 };
     egui_extras::StripBuilder::new(ui)
@@ -369,6 +366,9 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                         egui::ScrollArea::vertical().id_salt("intr_payloads").auto_shrink([false, false]).show(ui, |ui| {
                             ui.add_space(4.0);
                             let set_n = app.intr.set_sel.min(needed - 1);
+                            // #891 review: after skip rules and Make unique.
+                            let counted = crate::intruder_counts::counts(app);
+                            let of_set = counted.sets.get(set_n).cloned().unwrap_or_default();
                             egui::Grid::new("intr_pl").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                                 ui.label(RichText::new("Payload position:").size(12.5).color(theme::ink()));
                                 egui::ComboBox::from_id_salt("intr_set").selected_text(if needed == 1 && matches!(app.intr.attack, intruder::AttackType::Sniper | intruder::AttackType::BatteringRam) { "All payload positions".to_string() } else { format!("{}", set_n + 1) }).show_ui(ui, |ui| {
@@ -388,23 +388,11 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                     }
                                 });
                                 ui.end_row();
-                                // #891 review: after skip rules and Make unique.
-                                let count = crate::intruder_ui::processed_counts(app)
-                                    .and_then(|(n, _)| n.get(set_n).copied().flatten())
-                                    .map(|n| n.to_string())
-                                    .unwrap_or_else(|| {
-                                        payload_count(
-                                            &app.intr.sets[set_n],
-                                            &app.intr.sources[set_n],
-                                            bases.get(set_n).map_or("", String::as_str),
-                                        )
-                                    });
-                                let reqs = crate::intruder_ui::request_count_text(app);
                                 ui.label(RichText::new("Payload count:").size(12.5).color(theme::ink()));
-                                ui.label(RichText::new(count).size(12.5).color(theme::ink_dim()));
+                                ui.label(RichText::new(of_set.count.as_str()).size(12.5).color(theme::ink_dim()));
                                 ui.end_row();
                                 ui.label(RichText::new("Request count:").size(12.5).color(theme::ink()));
-                                ui.label(RichText::new(reqs).size(12.5).color(theme::ink_dim()));
+                                ui.label(RichText::new(counted.requests.as_str()).size(12.5).color(theme::ink_dim()));
                                 ui.end_row();
                             });
                             ui.add_space(10.0);
@@ -415,11 +403,12 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                     crate::intruder_ui::extension_source_config(ui, provider, &names);
                                 }
                             } else if !matches!(app.intr.sources[set_n], intruder::PayloadSource::SimpleList { .. }) {
-                                payload_source_config(ui, &mut app.intr.sources[set_n]);
+                                payload_source_config(ui, &mut app.intr.sources[set_n], &of_set);
                             } else {
                             ui.label(RichText::new("This payload type lets you configure a simple list of strings that are used as payloads.").size(12.0).color(theme::ink_dim()));
                             ui.add_space(6.0);
                             ui.horizontal_top(|ui| {
+                                let mut load = false;
                                 ui.vertical(|ui| {
                                     ui.set_width(96.0);
                                     let set = &mut app.intr.sets[set_n];
@@ -427,12 +416,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                         app.intr.paste_pending = true;
                                     }
                                     if ui.add_sized([90.0, 22.0], egui::Button::new("Load ...")).on_hover_text("Load a newline-separated file (path below)").clicked() {
-                                        if let Ok(t) = std::fs::read_to_string(app.intr.load_path.trim()) {
-                                            if !set.is_empty() && !set.ends_with('\n') { set.push('\n'); }
-                                            set.push_str(&t);
-                                        } else {
-                                            feedback::toast(feedback::Level::Error, "Could not read the payload file");
-                                        }
+                                        load = true;
                                     }
                                     if ui.add_sized([90.0, 22.0], egui::Button::new("Remove")).on_hover_text("Remove the last payload").clicked() {
                                         let mut lines: Vec<&str> = set.lines().collect();
@@ -474,6 +458,9 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                         .0
                                         .on_hover_text("Add every entry of a predefined list. {domain} and {file} are placeholders: replace them with a Match/replace processing rule.");
                                 });
+                                if load {
+                                    crate::intruder_counts::load(app, set_n);
+                                }
                                 let set = &mut app.intr.sets[set_n];
                                 egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).fill(theme::surface()).show(ui, |ui| {
                                     ui.add(egui::TextEdit::multiline(set).font(egui::TextStyle::Monospace).desired_rows(8).desired_width(ui.available_width() - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))));
@@ -489,7 +476,12 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                 }
                                 ui.add(egui::TextEdit::singleline(&mut app.intr.add).hint_text("Enter a new item").desired_width(ui.available_width() - 8.0));
                             });
-                            if let Some(note) = outer_spaces_note(&app.intr.sets[set_n]) {
+                            // They are sent, and cannot be seen in the list.
+                            if of_set.outer_spaces > 0 {
+                                let note = webprobe_core::util::plurals(format!(
+                                    "{} item(s) with a space or tab at the start or end, sent as typed",
+                                    of_set.outer_spaces
+                                ));
                                 ui.horizontal(|ui| {
                                     ui.add_space(100.0);
                                     ui.label(RichText::new(note).size(12.0).color(theme::ink_hint()));
@@ -601,32 +593,12 @@ fn high_rate_window(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-/// "Payload count:" of a set before its processing rules.
-fn payload_count(text: &str, source: &intruder::PayloadSource, base: &str) -> String {
-    match source {
-        intruder::PayloadSource::SimpleList { .. } => {
-            text.lines().filter(|l| !l.is_empty()).count().to_string()
-        }
-        s if s.uses_position_base() => s.generate_for_base(base).len().to_string(),
-        s => s.size().to_string(),
-    }
-}
-
-/// Spaces at the start or end of a list item are sent with it and cannot be
-/// seen in the list, so they are counted under it. Not for a very long list:
-/// this runs on every frame.
-fn outer_spaces_note(list: &str) -> Option<String> {
-    let spaced = |l: &&str| l.starts_with([' ', '\t']) || l.ends_with([' ', '\t']);
-    let n = (list.len() <= 1 << 20).then(|| list.lines().filter(spaced).count())?;
-    (n > 0).then(|| {
-        webprobe_core::util::plurals(format!(
-            "{n} item(s) with a space or tab at the start or end, sent as typed"
-        ))
-    })
-}
-
 /// Burp's per-type payload configuration panels for the generated types.
-pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSource) {
+pub(crate) fn payload_source_config(
+    ui: &mut Ui,
+    src: &mut intruder::PayloadSource,
+    count: &crate::intruder_counts::SetCount,
+) {
     use intruder::PayloadSource as P;
     fn note(ui: &mut Ui, t: &str) {
         ui.label(RichText::new(t).size(12.0).color(theme::ink_dim()));
@@ -999,7 +971,7 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
     }
     ui.add_space(4.0);
     ui.label(
-        RichText::new(crate::intruder_ui::generated_note(src))
+        RichText::new(crate::intruder_ui::generated_note(src, count))
             .size(12.0)
             .color(theme::ink_hint()),
     );

@@ -81,6 +81,7 @@ mod issue_view;
 mod jwt_tab;
 mod kept_ui;
 use webprobe_core::intruder_run;
+mod intruder_counts;
 mod intruder_history;
 mod intruder_ui;
 use webprobe_core::logger;
@@ -440,6 +441,7 @@ impl eframe::App for App {
         project_io::drain_save_results(self);
         tools::drain_tool_sends(self);
         intruder_ui::poll_preparing(self);
+        intruder_counts::poll_load(self);
         for text in crate::ext_menu::drain_status() {
             feedback::toast(feedback::Level::Info, text);
         }
