@@ -4,8 +4,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 345 |
-| missing | 35 |
+| present | 347 |
+| missing | 33 |
 | not planned | 46 |
 | not a control | 15 |
 
@@ -119,9 +119,9 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | column | MIME type | Proxy > HTTP history | the walk did not open it; the text is in the code of the interface |
 | present | column | IP | Proxy > HTTP history | the walk did not open it; the text is in the code of the interface |
 | present | column | Listener port | Proxy > HTTP history | the walk did not open it; the text is in the code of the interface |
+| present | column | Start response timer | Proxy > HTTP history | a column of the history, off by default |
 | present | context menu item | Remove from scope | Proxy > HTTP history [menu on table [#, Host, Method, URL...]] | the walk did not open it; the text is in the code of the interface |
 | present | column | Item | Proxy > Match and replace | the walk did not open it; the text is in the code of the interface |
-| missing | column | Start response timer | Proxy > HTTP history | UG-19: Repeater's history and the Logger have it |
 | not a control | context menu item | Highlight > 127.0.0.1 | Proxy > HTTP history [menu on table [#, Host, Method, URL...]] | the menu's last entry is named after the host in the table |
 
 ## Intruder
@@ -381,6 +381,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | radio | Use a private Collaborator server: | Settings [Settings] > Settings > Project > Collaborator | one field for the server, with the public ones to choose from |
 | present | label | Server location | Settings [Settings] > Settings > Project > Collaborator | one field for the server, with the public ones to choose from |
 | present | label | Schedule tasks | Settings [Settings] > Settings > Project > Tasks | "Schedule task" in the engagement tools |
+| present | button | Open sessions tracer | Settings [Settings] > Settings > Sessions | Sessions: what each rule did to a request, and why one did not act |
 | present | check box | Use SOCKS proxy | Settings [Settings] > Settings > Network > Connections | Network > Connections: a rule for each destination, SOCKS5 included |
 | present | label | No proxy configured. | Settings [Settings] > Settings > Network > Connections | Network > Connections: a rule for each destination, SOCKS5 included |
 | present | label | TLS negotiation workarounds | Settings [Settings] > Settings > Network > TLS | "Legacy TLS hosts" |
@@ -474,7 +475,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | button | Select file ... | Settings [Settings] > Settings > Extensions > Core extension settings | the browse button beside the path |
 | missing | check box | Remove tags | Settings [Settings] > Settings > Tools | UG-19: script and object tags have a switch, others do not |
 | missing | label | Polling location (optional) | Settings [Settings] > Settings > Project > Collaborator | UG-19 |
-| missing | button | Open sessions tracer | Settings [Settings] > Settings > Sessions | UG-19 |
 | missing | check box | Prompt for credentials on platform authentication failure | Settings [Settings] > Settings > Network > Connections | UG-19 |
 | missing | column | Intermediate CA | Settings [Settings] > Settings > Network > TLS | UG-19 |
 | missing | column | Wrap text | Settings [Settings] > Settings > User interface > Side panel | UG-19: one switch for all, not one for each widget |
