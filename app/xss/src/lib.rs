@@ -434,13 +434,29 @@ pub fn renders_as_markup(response: &[u8]) -> bool {
         || kind == "application/x-javascript")
 }
 
-/// How many reflections of one value are looked at.
-const MAX_REFLECTIONS: usize = 64;
+/// How many places of one value are looked at whatever the page's size.
+const MIN_PLACES: usize = 64;
+/// How much of a page is read again for the places after those: each place
+/// is classified from the start of the page.
+const MAX_REREAD: usize = 64 << 20;
+
+/// Where `text` is in `body`, in page order.
+fn places<'a>(body: &'a str, text: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let mut read = 0;
+    body.match_indices(text)
+        .map(|(at, _)| at)
+        .enumerate()
+        .take_while(move |(n, at)| {
+            read += *at;
+            *n < MIN_PLACES || read <= MAX_REREAD
+        })
+        .map(|(_, at)| at)
+}
 
 /// The contexts a value is reflected in, in page order and once each.
 fn reflection_contexts(body: &str, marker: &str) -> Vec<u8> {
     let mut contexts = Vec::new();
-    for (pos, _) in body.match_indices(marker).take(MAX_REFLECTIONS) {
+    for pos in places(body, marker) {
         let context = classify(body, pos);
         if !contexts.contains(&context) {
             contexts.push(context);
@@ -489,12 +505,12 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
         for &context in &contexts {
             for t in xss_templates(context) {
                 match attempts.iter_mut().find(|(sent, _)| *sent == t.template) {
-                    Some((_, places)) => places.push(context),
+                    Some((_, made_for)) => made_for.push(context),
                     None => attempts.push((t.template, vec![context])),
                 }
             }
         }
-        for (template, places) in attempts {
+        for (template, made_for) in attempts {
             let (m, m2) = (rnd(), rnd());
             let expanded = template
                 .replace("{P}", XSS_POCS[0])
@@ -511,14 +527,12 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
                     continue;
                 }
                 let body = body_of(&r);
-                let hit = body
-                    .match_indices(&expanded)
-                    .take(MAX_REFLECTIONS)
-                    .map(|(at, _)| match contexts.as_slice() {
+                let hit = places(&body, &expanded)
+                    .map(|at| match contexts.as_slice() {
                         [only] => *only,
                         _ => classify(&body, at),
                     })
-                    .find(|at| places.contains(at));
+                    .find(|context| made_for.contains(context));
                 if let Some(context) = hit {
                     return Some(XssHit {
                         payload: v,
@@ -766,6 +780,25 @@ mod tests {
         let literal = |v: &str| page(format!("<script>f(`{}`)</script>", angle(v)));
         let hit = run_xss_check("q", literal).expect("a template literal");
         assert!(hit.payload.contains("${alert(1)}"), "{}", hit.payload);
+    }
+
+    /// A list that shows the value many times, encoded, before a script has it.
+    #[test]
+    fn a_place_after_many_others_is_tried() {
+        let hit = run_xss_check("q", |v| {
+            let text = v.replace('<', "&lt;").replace('>', "&gt;");
+            let rows = format!("<li>{}</li>", html_escape(v)).repeat(300);
+            Some(
+                format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{rows}<script>var s=\"{text}\";</script>")
+                    .into_bytes(),
+            )
+        })
+        .expect("the script after the list");
+        assert_eq!(hit.context, 16);
+        // A large page is not read again for every place.
+        let big = format!("{}zz", " ".repeat(10_000)).repeat(1_000);
+        let looked_at = places(&big, "zz").count();
+        assert!((MIN_PLACES..1_000).contains(&looked_at), "{looked_at}");
     }
 
     /// A payload for a script that comes back as it is in plain text, while
