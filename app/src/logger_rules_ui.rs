@@ -497,7 +497,7 @@ mod tests {
             (app.log.table.sort_col, app.log.table.sort_asc) = (col, ascending);
             let push = |app: &App, n: u64| {
                 let entry = LogEntry {
-                    status: if n % 4 == 0 { "404" } else { "200" }.into(),
+                    status: if n.is_multiple_of(4) { "404" } else { "200" }.into(),
                     path: format!("/a?id={}", n * 7 % 5),
                     ..Default::default()
                 };
