@@ -65,6 +65,11 @@ does not load ends before it sends anything; earlier versions ended it with
 code 1. An extension that unloads itself is not missing. One whose restart is
 still under way at the end of the run is.
 
+The extensions of a run have 60 seconds in all to load, or what
+`--extension-timeout SECONDS` says. The first use of Java in a data directory
+is not part of that: WebProbe compiles its bridge then, and downloads a JDK if
+`WEBPROBE_FETCH_JAVA=1` allows it. That may take ten minutes.
+
 The threshold check runs last, after the project file and every report
 are written, so a breached run still uploads its artifacts.
 

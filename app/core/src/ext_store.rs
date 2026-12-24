@@ -621,6 +621,31 @@ pub fn reload_changed(
     reloaded
 }
 
+/// How long the first use of Java may take: a JDK of 200 MB may be downloaded
+/// first, and WebProbe's bridge is compiled.
+const PREPARE_LIMIT: Duration = Duration::from_secs(600);
+
+/// Get ready what every Java extension needs, within [`PREPARE_LIMIT`].
+fn prepare_java() -> Result<(), StartError> {
+    use crate::ext_host::SidecarError;
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::util::spawn_contained("ext_prepare", move || {
+        let _ = tx.send(crate::ext_host::prepare_java());
+    });
+    let done = rx.recv_timeout(PREPARE_LIMIT).unwrap_or_else(|e| {
+        Err(SidecarError::Resource(match e {
+            std::sync::mpsc::RecvTimeoutError::Timeout => format!(
+                "Java was not ready for extensions within {} s",
+                PREPARE_LIMIT.as_secs()
+            ),
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                "getting Java ready for extensions stopped without a result".into()
+            }
+        }))
+    });
+    done.map_err(StartError::Java)
+}
+
 /// Put `fresh` in the place of the extension with `hooks`, which is unloaded.
 /// False when that one was removed meanwhile: then `fresh` is not wanted.
 fn put_in_place(
@@ -1031,7 +1056,8 @@ pub fn egress_note(plan: &[Installed]) -> Option<String> {
 }
 
 /// Load a plan and wait for it: each extension is started in turn, all
-/// within `timeout`, and always without a window (a batch run never opens
+/// within `timeout` (what the first use of Java needs is done before and has a
+/// limit of its own), and always without a window (a batch run never opens
 /// one). `Ok` lists the names that loaded; `Err` lists every extension that
 /// did not (a missing file, a load error, a timeout), so the caller can stop
 /// before any traffic is sent. An extension that is still starting when the
@@ -1042,7 +1068,6 @@ pub fn load_headless(
     plan: &[Installed],
     timeout: Duration,
 ) -> Result<Vec<String>, Vec<String>> {
-    let deadline = std::time::Instant::now() + timeout;
     let mut names = Vec::new();
     // A jar that is not a file is known before anything starts: report every
     // such path at once and start nothing.
@@ -1060,6 +1085,13 @@ pub fn load_headless(
         watch_for_changes(shared);
     }
     restart_when_stopped(shared);
+    if let Some(item) = plan.iter().find(|i| i.kind == Kind::Java)
+        && let Err(e) = prepare_java()
+    {
+        return Err(vec![format!("{} {}: {e}", item.kind.label(), item.source)]);
+    }
+    // From here on the time is the extensions' own.
+    let deadline = std::time::Instant::now() + timeout;
     for item in plan {
         let what = format!("{} {}", item.kind.label(), item.source);
         let (tx, rx) = std::sync::mpsc::channel();

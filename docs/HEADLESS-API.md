@@ -149,6 +149,10 @@ the WebProbe process. Do not expose the API beyond loopback without a key.
 `extension_list` and `extension_unload` always work. `extension_load` starts
 code from a path the caller names, so it is refused unless the process was
 started with `--allow-extension-load` (`api`, `mcp`, `tool`, `webprobe-mcp`).
+It waits `timeout_seconds` (60 by default) for the extension to start. The first
+Java extension in a data directory can take longer, by ten minutes at most:
+WebProbe compiles its bridge first, and downloads a JDK if
+`WEBPROBE_FETCH_JAVA=1` allows it. Give the call a timeout that allows for that.
 
 ## Content discovery
 

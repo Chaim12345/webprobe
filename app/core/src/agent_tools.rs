@@ -45,7 +45,7 @@ pub fn register() {
                 json!({
                     "source": {"type": "string", "description": "the .jar path, the command line, or the extension.toml path"},
                     "kind": {"type": "string", "description": "java, process or wasm; default by file extension"},
-                    "timeout_seconds": {"type": "integer", "description": "how long to wait for it to start, default 60"},
+                    "timeout_seconds": {"type": "integer", "description": "how long to wait for it to start, default 60; the first Java extension may take up to ten minutes longer, while WebProbe gets Java ready"},
                 }),
                 &["source"],
             ),

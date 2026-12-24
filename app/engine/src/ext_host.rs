@@ -765,6 +765,41 @@ impl From<SidecarError> for String {
     }
 }
 
+/// What every extension's JVM needs and none brings along.
+struct JavaTools {
+    java: std::path::PathBuf,
+    api_jar: std::path::PathBuf,
+    /// The bridge, compiled.
+    classes: std::path::PathBuf,
+}
+
+/// Find them. The first time that can take minutes: the user may have allowed
+/// a download of the JDK, and the bridge is compiled. After that they are kept.
+fn java_tools() -> Result<JavaTools, SidecarError> {
+    let java = webprobe_support::jdk::java_fetching()
+        .map_err(|e| SidecarError::Resource(e.to_string()))?;
+    let fetch_error = webprobe_support::maven::ensure_extension_apis();
+    let api_jar = webprobe_support::paths::montoya_jar().map_err(|m| {
+        SidecarError::Resource(match &fetch_error {
+            Some(e) => format!("{m} ({e})"),
+            None => m.to_string(),
+        })
+    })?;
+    let classes = webprobe_support::paths::montoya_bridge_classes(&java, &api_jar)
+        .map_err(SidecarError::Resource)?;
+    Ok(JavaTools {
+        java,
+        api_jar,
+        classes,
+    })
+}
+
+/// Have ready what every Java extension needs, so that a limit on loading one
+/// measures that extension and not the first use of Java.
+pub fn prepare_java() -> Result<(), SidecarError> {
+    java_tools().map(|_| ())
+}
+
 impl JavaSidecar {
     /// Launch without a host link (sendRequest fails, events go only to
     /// the Errors pane).
@@ -793,17 +828,11 @@ impl JavaSidecar {
             return Err(SidecarError::JarNotFound(ext_jar.to_string()));
         }
         // After the jar check: a wrong path never starts a Java download.
-        let java = webprobe_support::jdk::java_fetching()
-            .map_err(|e| SidecarError::Resource(e.to_string()))?;
-        let fetch_error = webprobe_support::maven::ensure_extension_apis();
-        let api_jar = webprobe_support::paths::montoya_jar().map_err(|m| {
-            SidecarError::Resource(match &fetch_error {
-                Some(e) => format!("{m} ({e})"),
-                None => m.to_string(),
-            })
-        })?;
-        let classes = webprobe_support::paths::montoya_bridge_classes(&java, &api_jar)
-            .map_err(SidecarError::Resource)?;
+        let JavaTools {
+            java,
+            api_jar,
+            classes,
+        } = java_tools()?;
         let mut cmd = Command::new(&java);
         webprobe_support::child_env::restore(&mut cmd);
         // The bridge talks to WebProbe in UTF-8 whatever the locale is:
@@ -7788,6 +7817,29 @@ mod tests {
             "/../../qa/burp-captures-2026-12-09/montoya-scanner/burp-2026.7.1-scanner.txt"
         ));
         let want: Vec<&str> = golden.lines().collect();
+        // PER_HOST after the counting audits: Burp's line names "GET /", and
+        // any audited request will do here, as long as it is one, seen once.
+        // The audits run side by side, each a task of its own (#1428), in
+        // Burp too, so which is the host's first is a race, and a single
+        // recording does not prove an order. Keeping one in WebProbe could
+        // cost a host its check, when the audit chosen for it is stopped.
+        let counted = |check: &str| {
+            let head = format!("scan.after.counts.passive.{check} = [");
+            got.iter()
+                .find_map(|l| l.strip_prefix(&head)?.strip_suffix(']'))
+                .unwrap_or_default()
+        };
+        let audited: Vec<&str> = counted("PER_REQUEST")
+            .split(", ")
+            .filter_map(|l| Some(l.rsplit_once(" x")?.0))
+            .collect();
+        let one_of_them = counted("PER_HOST")
+            .strip_suffix(" x1")
+            .is_some_and(|first| audited.contains(&first));
+        let same = |w: &str, g: &str| {
+            let per_host = "scan.after.counts.passive.PER_HOST = ";
+            w == g || (one_of_them && w.starts_with(per_host) && g.starts_with(per_host))
+        };
         let diffs: Vec<String> = want
             .iter()
             .zip(
@@ -7795,7 +7847,7 @@ mod tests {
                     .map(String::as_str)
                     .chain(std::iter::repeat("<missing>")),
             )
-            .filter(|&(w, g)| *w != g)
+            .filter(|&(w, g)| !same(w, g))
             .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
             .collect();
         assert!(
