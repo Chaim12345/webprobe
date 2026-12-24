@@ -191,11 +191,8 @@ fn oversized_head_and_body_limits_still_error() {
     let mut r = RequestReader::new();
     assert!(r.read_next(&mut script(&huge, 16_384)).is_err());
     let big = b"POST / HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n";
-    assert!(
-        RequestReader::new()
-            .read_next(&mut script(big, 16_384))
-            .is_err()
-    );
+    let read = RequestReader::new().read_message(&mut script(big, 16_384));
+    assert!(matches!(read, Ok(ReadOutcome::TooLarge(_))));
 }
 
 // ---------------------------------------------------------- end to end

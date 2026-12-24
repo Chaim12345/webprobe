@@ -240,10 +240,10 @@ fn cached_build(
         crate::util::rnd_id(8)
     )));
     build(java, api, script, &staging.0)?;
-    if std::fs::rename(&staging.0, &dir).is_err() && !is_complete(&dir) {
+    if webprobe_support::files::replace(&staging.0, &dir).is_err() && !is_complete(&dir) {
         // What is in the way is not a build that can be used.
         let _ = std::fs::remove_dir_all(&dir);
-        if let Err(e) = std::fs::rename(&staging.0, &dir)
+        if let Err(e) = webprobe_support::files::replace(&staging.0, &dir)
             && !is_complete(&dir)
         {
             return Err(ActiveError::Io(format!("{}: {e}", dir.display())));
