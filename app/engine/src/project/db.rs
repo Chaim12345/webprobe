@@ -540,44 +540,92 @@ fn sweep_bodies(
     .map_err(&err)
 }
 
+/// The first bytes of a message's name, as `history_names` has them.
+fn short_name(hash: &[u8; 32]) -> [u8; 4] {
+    [hash[0], hash[1], hash[2], hash[3]]
+}
+
+/// The short names of the messages that the records `texts` name, one after the
+/// other: a tenth of the records or less.
+fn short_names(texts: &[u8]) -> Vec<u8> {
+    (webprobe_session::history::messages_in(texts).iter())
+        .flat_map(|named| short_name(&named.hash))
+        .collect()
+}
+
+const PUT_NAMES: &str = "INSERT OR REPLACE INTO history_names(key, items, texts, crc, data) VALUES (?1, ?2, ?3, ?4, ?5)";
+
 /// Take out of `dropped` the bodies that items of the index name. `blocks` are
 /// all of it, as this save left them. False when a block is missing, damaged or
 /// lists another number of items: it then says nothing about what is unused.
+///
+/// A block is read when its short names have one of `dropped`, or when it has no
+/// short names that were made from it: an older build does not write them. They
+/// are written then.
 fn keep_indexed(
     conn: &rusqlite::Connection,
     blocks: &[IndexBlock],
     dropped: &mut HashSet<BodyHash>,
 ) -> Result<bool, rusqlite::Error> {
     use rusqlite::OptionalExtension as _;
+    let short: HashSet<[u8; 4]> = dropped.iter().map(|hash| short_name(&hash.0)).collect();
+    // To be read, and whether its short names are to be written.
+    let mut to_read: Vec<(IndexBlock, bool)> = Vec::new();
+    {
+        let mut read = conn.prepare(
+            "SELECT n.crc, n.data FROM history_names n JOIN history_texts t ON t.key = n.key
+             WHERE n.key = ?1 AND n.items = ?2 AND n.texts = t.crc",
+        )?;
+        for block in blocks {
+            let names: Option<(u32, Vec<u8>)> = read
+                .query_row(rusqlite::params![block.0, block.1 as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
+            match names.filter(|(sum, names)| crc(names) == *sum) {
+                Some((_, names)) => {
+                    if names.as_chunks().0.iter().any(|name| short.contains(name)) {
+                        to_read.push((*block, false));
+                    }
+                }
+                None => to_read.push((*block, true)),
+            }
+        }
+    }
     let mut read = conn.prepare("SELECT crc, data FROM history_texts WHERE key = ?1")?;
-    for some in blocks.chunks(INDEX_BLOCKS) {
-        let mut stored: Vec<(usize, u32, Vec<u8>)> = Vec::with_capacity(some.len());
-        for block in some {
+    let mut put_names = conn.prepare(PUT_NAMES)?;
+    for some in to_read.chunks(INDEX_BLOCKS) {
+        let mut stored: Vec<(IndexBlock, bool, u32, Vec<u8>)> = Vec::with_capacity(some.len());
+        for (block, unnamed) in some {
             let row = read
-                .query_row([block.0], |r| Ok((block.1, r.get(0)?, r.get(1)?)))
+                .query_row([block.0], |r| Ok((*block, *unnamed, r.get(0)?, r.get(1)?)))
                 .optional()?;
             let Some(row) = row else { return Ok(false) };
             stored.push(row);
         }
         let looking_for = &*dropped;
-        let used = par_map_all(stored, |(items, sum, records)| {
+        let used = par_map_all(stored, |(block, unnamed, sum, records)| {
             let whole =
-                crc(&records) == sum && webprobe_session::history::are_records(&records, items);
+                crc(&records) == sum && webprobe_session::history::are_records(&records, block.1);
             whole.then(|| {
                 let named = webprobe_session::history::messages_in(&records).into_iter();
-                (named.map(|named| BodyHash(named.hash)))
+                let used = (named.map(|named| BodyHash(named.hash)))
                     .filter(|hash| looking_for.contains(hash))
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (used, unnamed.then(|| (block, sum, short_names(&records))))
             })
         });
         for used in used {
-            let Some(used) = used else { return Ok(false) };
+            let Some((used, names)) = used else {
+                return Ok(false);
+            };
             for hash in used {
                 dropped.remove(&hash);
             }
-        }
-        if dropped.is_empty() {
-            break;
+            if let Some((block, texts, names)) = names {
+                let row = rusqlite::params![block.0, block.1 as i64, texts, crc(&names), names];
+                put_names.execute(row)?;
+            }
         }
     }
     Ok(true)
@@ -932,7 +980,9 @@ struct IndexList {
 /// The form of the index this build writes. `history_index` has the lines of
 /// each block, deflated, one block after the other in the file: they are all
 /// that is read before the table is shown. `history_texts` has what
-/// [`webprobe_session::history::encode_records`] makes of each block.
+/// [`webprobe_session::history::encode_records`] makes of each block, and
+/// `history_names` the first bytes of each message name in it, with the
+/// checksum of the records they are from.
 const RECORDS: u8 = 3;
 
 fn pack_lines(lines: &[u8]) -> Vec<u8> {
@@ -1006,8 +1056,10 @@ fn write_index(
     let err = db_error(path);
     let (old_order, old_blocks) = old;
     if old_blocks.is_empty() {
-        tx.execute_batch("DELETE FROM history_index; DELETE FROM history_texts;")
-            .map_err(&err)?;
+        tx.execute_batch(
+            "DELETE FROM history_index; DELETE FROM history_texts; DELETE FROM history_names;",
+        )
+        .map_err(&err)?;
     }
     // The blocks there are, by the key of their first item.
     let mut at = 0;
@@ -1050,7 +1102,7 @@ fn write_index(
         at = end;
     }
     let live: HashSet<i64> = blocks.iter().map(|b| b.0).collect();
-    for table in ["history_index", "history_texts"] {
+    for table in ["history_index", "history_texts", "history_names"] {
         let mut delete = tx
             .prepare(&format!("DELETE FROM {table} WHERE key = ?1"))
             .map_err(&err)?;
@@ -1065,6 +1117,7 @@ fn write_index(
         .map_err(&err)
     };
     let (mut put_lines, mut put_texts) = (insert("history_index")?, insert("history_texts")?);
+    let mut put_names = tx.prepare(PUT_NAMES).map_err(&err)?;
     let mut stored_row = tx
         .prepare("SELECT row FROM history WHERE key = ?1")
         .map_err(&err)?;
@@ -1089,6 +1142,7 @@ fn write_index(
             blocks,
             || (),
             |(), (key, range, names)| {
+                let count = range.len();
                 let items = history.items(range);
                 let entries: Vec<HistEntry> = items.iter().map(|item| item.to_entry()).collect();
                 let stored = items.iter().zip(names).map(|(item, names)| {
@@ -1110,14 +1164,18 @@ fn write_index(
                         None => chunk.push(e),
                     }
                 }
-                (key, pack_lines(&chunk.encode()), records)
+                let short = short_names(&records);
+                (key, count, pack_lines(&chunk.encode()), records, short)
             },
         );
-        for (key, lines, texts) in made {
+        for (key, count, lines, texts, short) in made {
             all_lines.push((key, lines));
+            let sum = crc(&texts);
             put_texts
-                .execute(rusqlite::params![key, crc(&texts), texts])
+                .execute(rusqlite::params![key, sum, texts])
                 .map_err(&err)?;
+            let row = rusqlite::params![key, count as i64, sum, crc(&short), short];
+            put_names.execute(row).map_err(&err)?;
         }
     }
     for (key, lines) in all_lines {
@@ -1731,7 +1789,9 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
          CREATE TABLE IF NOT EXISTS history_index(key INTEGER PRIMARY KEY, crc INTEGER NOT NULL,
              data BLOB NOT NULL);
          CREATE TABLE IF NOT EXISTS history_texts(key INTEGER PRIMARY KEY, crc INTEGER NOT NULL,
-             data BLOB NOT NULL);",
+             data BLOB NOT NULL);
+         CREATE TABLE IF NOT EXISTS history_names(key INTEGER PRIMARY KEY, items INTEGER NOT NULL,
+             texts INTEGER NOT NULL, crc INTEGER NOT NULL, data BLOB NOT NULL);",
     )
     .map_err(&err)?;
     let on_disk: Option<String> = tx
@@ -4014,9 +4074,9 @@ mod tests {
     }
 
     /// A deletion asks the index which messages others use (DL-11). An item of
-    /// another block has one of them, and that block is whole, damaged or gone:
-    /// the message stays each time, and one that nobody uses
-    /// goes.
+    /// another block has one of them, and that block or its short names are
+    /// whole, damaged, gone or not from each other: the message stays each time,
+    /// and one that nobody uses goes. Short names that were no use are made anew.
     #[test]
     fn a_deletion_asks_the_index_and_trusts_only_a_whole_one() {
         let last = index::ROWS as u64 + 5;
@@ -4024,6 +4084,10 @@ mod tests {
             None,
             Some("UPDATE history_texts SET data = zeroblob(64) WHERE key = 2"),
             Some("DELETE FROM history_texts WHERE key = 2"),
+            Some("UPDATE history_names SET data = zeroblob(length(data)) WHERE key = 2"),
+            Some("UPDATE history_names SET texts = texts + 1, data = x'' WHERE key = 2"),
+            Some("UPDATE history_names SET items = items + 1 WHERE key = 2"),
+            Some("DELETE FROM history_names WHERE key = 2"),
         ];
         for harm in harm {
             let dir = TestDir::new();
@@ -4047,6 +4111,17 @@ mod tests {
             let back = load(&path).unwrap().history;
             let kept = back[last as usize - 2].response.as_ref().unwrap();
             assert_eq!(&kept[..], &page()[..], "{harm:?}");
+            if harm.is_none_or(|harm| harm.contains("history_names")) {
+                let conn = rusqlite::Connection::open(&path).unwrap();
+                let short = "SELECT n.items, n.crc, n.data FROM history_names n
+                    JOIN history_texts t ON t.key = n.key AND t.crc = n.texts WHERE n.key = 2";
+                let (items, sum, data): (i64, u32, Vec<u8>) = conn
+                    .query_row(short, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .unwrap();
+                // Five items, each with a request, and the one response.
+                assert_eq!((items, sum, data.len()), (5, crc(&data), 6 * 4), "{harm:?}");
+                assert!(data.ends_with(&short_name(&BodyHash::of(&page()).0)));
+            }
         }
     }
 
