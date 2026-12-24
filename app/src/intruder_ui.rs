@@ -21,8 +21,23 @@ use crate::theme;
 
 /// (generator / processor calls into the sidecar): its result, and the
 /// flag Stop sets so it never starts.
+/// What preparing an attack came to.
+pub(crate) enum Prepared {
+    /// It runs; the sources come back with the payloads extensions made.
+    Started(Arc<RunState>, Vec<PayloadSource>),
+    /// Nothing is sent yet: it would send this many requests.
+    Ask(usize),
+}
+
+/// An attack of more than `REQUEST_LIMIT` requests, waiting for a yes.
+pub struct LargeAttack {
+    request: String,
+    total: usize,
+    shown: bool,
+}
+
 type Preparing = (
-    std::sync::mpsc::Receiver<Result<(Arc<RunState>, Vec<PayloadSource>), String>>,
+    std::sync::mpsc::Receiver<Result<(Prepared, String), String>>,
     Arc<std::sync::atomic::AtomicBool>,
 );
 
@@ -41,6 +56,8 @@ pub struct IntruderExtra {
     /// (generator / processor calls into the sidecar): its result, and the
     /// flag Stop sets so it never starts.
     pub(crate) preparing: Option<Preparing>,
+    /// The attack [`large_attack_dialog`] asks about.
+    pub large: Option<LargeAttack>,
     /// The Payload processing "Add" row (#891).
     pub rule_draft: RuleDraft,
     /// The Payloads panel's counts after the processing rules, keyed by a
@@ -463,6 +480,7 @@ impl Default for IntruderExtra {
                 .to_string_lossy()
                 .into_owned(),
             preparing: None,
+            large: None,
             rule_draft: RuleDraft::default(),
             counts_cache: std::cell::RefCell::new(None),
         }
@@ -961,7 +979,19 @@ pub fn generated_note(src: &PayloadSource) -> String {
         s if s.uses_position_base() => {
             "Payloads are generated from the base value of each payload position".into()
         }
-        s => webprobe_core::util::plurals(format!("{} payload(s) will be generated", s.len())),
+        PayloadSource::NullPayloads {
+            indefinite: true, ..
+        } => "Payloads are generated until the attack is stopped".into(),
+        s => {
+            let made =
+                webprobe_core::util::plurals(format!("{} payload(s) will be generated", s.size()));
+            // The other types are listed in memory, up to the cap.
+            if s.len() == intruder::MAX_PAYLOADS && matches!(s.counted(), Ok(None)) {
+                format!("{made}; this payload type makes no more than that")
+            } else {
+                made
+            }
+        }
     }
 }
 
@@ -1059,7 +1089,55 @@ pub fn stop(app: &mut App) {
 /// against `app.intr_target`. When an extension makes or processes the
 /// payloads, that (and the attack's start) runs on a worker thread: the UI
 /// never waits on the extension's JVM. `poll_preparing` installs it.
+///
+/// More than [`intruder::REQUEST_LIMIT`] requests are asked about first
+/// ([`large_attack_dialog`]).
 pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
+    match request_count_text(app).parse() {
+        Ok(total) if total > intruder::REQUEST_LIMIT => {
+            ask_first(app, request.to_string(), total);
+            Ok(())
+        }
+        _ => begin_attack(app, request, false),
+    }
+}
+
+fn ask_first(app: &mut App, request: String, total: usize) {
+    app.intr.x.large = Some(LargeAttack {
+        request,
+        total,
+        shown: false,
+    });
+}
+
+/// The question before a very large attack (every frame).
+pub fn large_attack_dialog(app: &mut App, ctx: &egui::Context) {
+    let id = egui::Id::unique("confirm_large_attack");
+    let Some(large) = &mut app.intr.x.large else {
+        return;
+    };
+    if !std::mem::replace(&mut large.shown, true) {
+        crate::confirm::open(ctx, id);
+    }
+    let total = large.total;
+    let yes = crate::confirm::show(ctx, id, || {
+        crate::confirm::Confirm {
+        title: "Start attack".into(),
+        question: format!("This attack sends {total} requests. Start it?"),
+        detail: "Every result is kept in memory. The capture filter in Settings keeps only the ones you want.".into(),
+        action: "Start attack".into(),
+    }
+    });
+    if yes
+        && let Some(large) = app.intr.x.large.take()
+        && let Err(e) = begin_attack(app, &large.request, true)
+    {
+        crate::feedback::toast(crate::feedback::Level::Error, e);
+    }
+}
+
+/// [`start_attack`], with `asked` once the user said yes to a large attack.
+fn begin_attack(app: &mut App, request: &str, asked: bool) -> Result<(), String> {
     let template = intruder::Template::for_attack(request)?;
     let sources = effective_sources(app);
     let target = run::parse_target(&app.intr.target)
@@ -1077,7 +1155,8 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         app.intr.rules.clone(),
     );
     let request = request.to_string();
-    let prepare = move || -> Result<(Arc<RunState>, Vec<PayloadSource>), String> {
+    let asked_request = request.clone();
+    let prepare = move || -> Result<Prepared, String> {
         let mut sources = sources;
         webprobe_core::ext_calls::fill_extension_payloads(&shared, &request, &mut sources)?;
         // The fetched list is what the project saves. expand_runtime below
@@ -1126,25 +1205,31 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         let recursive =
             webprobe_core::ext_calls::recursive_processor(&shared, &template, &specs, &procs)?;
         let recursive = run::with_processing_rules(recursive, &specs, &rules, &bases);
+        // Sets that were only counted now (an extension's, processed ones).
+        let total = intruder::count_specs(kind, template.positions(), &specs).unwrap_or(0);
+        if !asked && total > intruder::REQUEST_LIMIT {
+            return Ok(Prepared::Ask(total));
+        }
         let state =
             run::start_with_processor(shared, &request, kind, specs, target, settings, recursive)
                 .map_err(|e| e.to_string())?;
-        Ok((state, fetched))
+        Ok(Prepared::Started(state, fetched))
     };
     // Extension calls and Collaborator minting can both wait on a slow
-    // supplier: those attacks are prepared on a worker thread, never the UI.
+    // supplier, and a word list can be large: those attacks are prepared on a worker thread, never the UI.
     let uses_extension = effective_sources(app).iter().any(|s| {
         matches!(
             s,
-            PayloadSource::Extension { .. } | PayloadSource::CollaboratorPayloads { .. }
+            PayloadSource::Extension { .. }
+                | PayloadSource::CollaboratorPayloads { .. }
+                | PayloadSource::RuntimeFile { .. }
         )
     }) || app.intr.ext_proc.iter().any(|p| !p.is_empty())
         // #891 review: processing a long list is not done on the UI thread.
         || app.intr.rules.iter().flatten().any(|r| r.enabled);
     if !uses_extension {
-        let (state, fetched) = prepare()?;
-        intruder::remember_extension_payloads(&mut app.intr.sources, &fetched);
-        install_attack(app, state);
+        let prepared = prepare()?;
+        finish_preparing(app, prepared, asked_request);
         return Ok(());
     }
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1155,12 +1240,12 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         // Stop before the payloads arrive: the attack never starts.
         let result = prepare();
         if cancelled.load(Ordering::SeqCst) {
-            if let Ok((r, _)) = &result {
+            if let Ok(Prepared::Started(r, _)) = &result {
                 r.stop.store(true, Ordering::SeqCst);
             }
             return;
         }
-        let _ = tx.send(result);
+        let _ = tx.send(result.map(|prepared| (prepared, asked_request)));
         shared.wake();
     });
     app.intr.x.preparing = Some((rx, cancel));
@@ -1174,10 +1259,9 @@ pub fn poll_preparing(app: &mut App) {
         return;
     };
     match rx.try_recv() {
-        Ok(Ok((state, fetched))) => {
+        Ok(Ok((prepared, request))) => {
             app.intr.x.preparing = None;
-            intruder::remember_extension_payloads(&mut app.intr.sources, &fetched);
-            install_attack(app, state);
+            finish_preparing(app, prepared, request);
         }
         Ok(Err(e)) => {
             app.intr.x.preparing = None;
@@ -1185,6 +1269,16 @@ pub fn poll_preparing(app: &mut App) {
         }
         Err(std::sync::mpsc::TryRecvError::Empty) => {}
         Err(std::sync::mpsc::TryRecvError::Disconnected) => app.intr.x.preparing = None,
+    }
+}
+
+fn finish_preparing(app: &mut App, prepared: Prepared, request: String) {
+    match prepared {
+        Prepared::Started(state, fetched) => {
+            intruder::remember_extension_payloads(&mut app.intr.sources, &fetched);
+            install_attack(app, state);
+        }
+        Prepared::Ask(total) => ask_first(app, request, total),
     }
 }
 
