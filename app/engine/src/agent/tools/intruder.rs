@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 
 use webprobe_support::util;
 
+use webprobe_intruder::byte_text;
 use webprobe_intruder::intruder::{self, AttackType, Template};
 
 use crate::net::Shared;
@@ -1182,7 +1183,7 @@ pub fn attack(
             },
         };
         let k = i + 1;
-        let request = util::update_content_length(attack.request.as_bytes());
+        let request = util::update_content_length(&parsed.render_wire(&attack.payloads));
         let out = send_request(
             shared,
             ctx,
@@ -1255,7 +1256,7 @@ pub fn attack(
 /// row keeps its `pos N payload "x"` form, the other types list every
 /// position.
 fn placed(payloads: &[Option<String>]) -> String {
-    let shown = |p: &str| -> String { p.chars().take(PAYLOAD_SHOWN).collect() };
+    let shown = |p: &str| -> String { byte_text::shown(p).chars().take(PAYLOAD_SHOWN).collect() };
     let set: Vec<(usize, &str)> = payloads
         .iter()
         .enumerate()

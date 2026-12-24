@@ -15,6 +15,8 @@ use std::collections::HashSet;
 use webprobe_codec::decoder_ops::{self, Op};
 use webprobe_support::util;
 
+use crate::byte_text;
+
 pub const MARK: char = '§';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +193,59 @@ impl Template {
         Ok(Self { literals, defaults })
     }
 
+    /// [`Template::parse`] for an attack: a body that is binary, and that the
+    /// editor therefore shows with U+FFFD in it, gets its captured bytes back
+    /// around the positions. Without this a payload in one part of a file
+    /// upload sent the file as U+FFFD characters.
+    pub fn for_attack(text: &str) -> Result<Self, IntruderError> {
+        let mut template = Self::parse(text)?;
+        if !text.contains('\u{fffd}') {
+            return Ok(template);
+        }
+        let plain = template.render(&vec![None; template.positions()]);
+        let Some(body) = util::binary_body_of(plain.as_bytes()) else {
+            return Ok(template);
+        };
+        // The text view has one U+FFFD for each invalid sequence.
+        let mut lost = Vec::new();
+        for chunk in body.utf8_chunks() {
+            lost.extend(
+                chunk
+                    .valid()
+                    .chars()
+                    .filter(|c| *c == '\u{fffd}')
+                    .map(|_| None),
+            );
+            if !chunk.invalid().is_empty() {
+                lost.push(Some(byte_text::from_bytes(chunk.invalid())));
+            }
+        }
+        let head = plain.matches('\u{fffd}').count().saturating_sub(lost.len());
+        let mut lost = std::iter::repeat_n(None, head).chain(lost);
+        let count = template.defaults.len();
+        for i in 0..template.literals.len() {
+            for part in [
+                Some(&mut template.literals[i]),
+                (i < count).then(|| &mut template.defaults[i]),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if part.contains('\u{fffd}') {
+                    let mut out = String::with_capacity(part.len());
+                    for c in part.chars() {
+                        match (c == '\u{fffd}').then(|| lost.next().flatten()).flatten() {
+                            Some(bytes) => out.push_str(&bytes),
+                            None => out.push(c),
+                        }
+                    }
+                    *part = out;
+                }
+            }
+        }
+        Ok(template)
+    }
+
     pub fn positions(&self) -> usize {
         self.defaults.len()
     }
@@ -227,20 +282,27 @@ impl Template {
         out
     }
 
+    /// The request as it is on the wire, with payloads as an attack holds
+    /// them.
+    pub fn render_wire(&self, payloads: &[Option<String>]) -> Vec<u8> {
+        let bytes: Vec<_> = payloads
+            .iter()
+            .map(|p| p.as_deref().map(byte_text::to_bytes))
+            .collect();
+        self.render_bytes(&bytes.iter().map(Option::as_deref).collect::<Vec<_>>())
+    }
+
     /// [`Template::render`] with payloads as bytes, so a payload that is
     /// not text reaches the request unchanged (AR-09).
     pub fn render_bytes(&self, values: &[Option<&[u8]>]) -> Vec<u8> {
         let mut out = Vec::new();
         for (i, literal) in self.literals.iter().enumerate() {
-            out.extend_from_slice(literal.as_bytes());
+            out.extend_from_slice(&byte_text::to_bytes(literal));
             if let Some(default) = self.defaults.get(i) {
-                out.extend_from_slice(
-                    values
-                        .get(i)
-                        .copied()
-                        .flatten()
-                        .unwrap_or(default.as_bytes()),
-                );
+                match values.get(i).copied().flatten() {
+                    Some(value) => out.extend_from_slice(value),
+                    None => out.extend_from_slice(&byte_text::to_bytes(default)),
+                }
             }
         }
         out
@@ -654,9 +716,14 @@ impl Dec {
     }
 
     fn from_f64(v: f64) -> Dec {
-        // Shortest text that reads back as v, like BigDecimal.valueOf.
-        let text = format!("{v:?}");
-        Dec::parse(&text).unwrap_or(Dec::ZERO)
+        // Shortest text that reads back as v, like BigDecimal.valueOf, and
+        // without an exponent (`{v:?}` writes 1e16), which parse does not read.
+        // Text too long for parse is a whole number of 37 digits or more, or
+        // a fraction that rounds to zero in any format.
+        Dec::parse(&v.to_string()).unwrap_or(Dec {
+            mant: v as i128,
+            scale: 0,
+        })
     }
 }
 
@@ -1293,13 +1360,14 @@ fn custom_iterations(lists: &[Vec<String>], separators: &[String]) -> Vec<String
 
 /// Burp's byte view of a string (ISO-8859-1; wider characters become '?').
 fn latin1_bytes(s: &str) -> Vec<u8> {
-    s.chars()
+    byte_text::shown(s)
+        .chars()
         .map(|c| if (c as u32) < 256 { c as u8 } else { b'?' })
         .collect()
 }
 
-/// The inverse of `latin1_bytes`: one character per byte. Bytes above 0x7F
-/// become U+0080..U+00FF, which the runner sends UTF-8 encoded.
+/// The inverse of `latin1_bytes`: one character per byte, as text. A payload
+/// that has to go out as these bytes is made with [`byte_text::from_bytes`].
 fn latin1_string(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| b as char).collect()
 }
@@ -1315,13 +1383,12 @@ fn hex_pair(bytes: &[u8], at: usize) -> Option<u8> {
 /// burp.Zcc8: byte position outer, selected bits inner (LSB first). In hex
 /// mode positions are hex pairs; pairs that are not hex are skipped and the
 /// flipped byte is written back as two lower-case hex digits.
-fn bit_flips(base: &str, hex: bool, mask: u8) -> Vec<String> {
-    let bytes = latin1_bytes(base);
+fn bit_flips(bytes: &[u8], hex: bool, mask: u8) -> Vec<String> {
     let positions = if hex { bytes.len() / 2 } else { bytes.len() };
     let mut out = Vec::new();
     for p in 0..positions {
         let decoded = if hex {
-            match hex_pair(&bytes, 2 * p) {
+            match hex_pair(bytes, 2 * p) {
                 Some(v) => Some(v),
                 None => continue,
             }
@@ -1333,7 +1400,7 @@ fn bit_flips(base: &str, hex: bool, mask: u8) -> Vec<String> {
             if mask & b == 0 {
                 continue;
             }
-            let mut v = bytes.clone();
+            let mut v = bytes.to_vec();
             match decoded {
                 Some(d) => {
                     let h = format!("{:02x}", d ^ b);
@@ -1342,7 +1409,7 @@ fn bit_flips(base: &str, hex: bool, mask: u8) -> Vec<String> {
                 }
                 None => v[p] ^= b,
             }
-            out.push(latin1_string(&v));
+            out.push(byte_text::from_bytes(&v));
         }
     }
     out
@@ -1795,20 +1862,24 @@ impl PayloadSource {
     }
 
     /// `generate` with `base` standing in for "base value of payload position".
+    /// The bit flipper and the frobber change the bytes the request holds
+    /// there, so a character outside ASCII is all of its UTF-8 bytes.
     pub fn generate_for_base(&self, position_base: &str) -> Vec<String> {
         match self {
             PayloadSource::BitFlipper {
                 base: None,
                 hex,
                 mask,
-            } => bit_flips(position_base, *hex, *mask),
+            } => bit_flips(&byte_text::to_bytes(position_base), *hex, *mask),
             PayloadSource::EcbBlockShuffler {
                 base: None,
                 hex,
                 block_size,
                 extra,
             } => ecb_shuffles(position_base, *hex, *block_size, extra),
-            PayloadSource::CharacterFrobber { base: None } => frob(position_base),
+            PayloadSource::CharacterFrobber { base: None } => {
+                frob(&byte_text::to_bytes(position_base))
+            }
             other => other.generate(),
         }
     }
@@ -1929,7 +2000,9 @@ impl PayloadSource {
                 .flat_map(|i| case_forms(i, *no_change, *lower, *upper, *propername, *proper_name))
                 .take(MAX_PAYLOADS)
                 .collect(),
-            PayloadSource::CharacterFrobber { base } => frob(base.as_deref().unwrap_or("")),
+            PayloadSource::CharacterFrobber { base } => {
+                frob(&latin1_bytes(base.as_deref().unwrap_or("")))
+            }
             PayloadSource::CustomIterator { lists, separators } => {
                 custom_iterations(lists, separators)
             }
@@ -1951,7 +2024,7 @@ impl PayloadSource {
             }
             PayloadSource::RecursiveGrep { initial, .. } => vec![initial.clone()],
             PayloadSource::BitFlipper { base, hex, mask } => {
-                bit_flips(base.as_deref().unwrap_or(""), *hex, *mask)
+                bit_flips(&latin1_bytes(base.as_deref().unwrap_or("")), *hex, *mask)
             }
             PayloadSource::UsernameGenerator {
                 items,
@@ -2735,13 +2808,12 @@ fn one_usize() -> usize {
 
 /// Burp's frobber over its byte view of `base`: one payload per byte, that
 /// byte raised by one and wrapped, as Java's byte++ does.
-fn frob(base: &str) -> Vec<String> {
-    let bytes = latin1_bytes(base);
+fn frob(bytes: &[u8]) -> Vec<String> {
     (0..bytes.len().min(MAX_PAYLOADS))
         .map(|i| {
-            let mut v = bytes.clone();
+            let mut v = bytes.to_vec();
             v[i] = v[i].wrapping_add(1);
-            latin1_string(&v)
+            byte_text::from_bytes(&v)
         })
         .collect()
 }
@@ -2762,7 +2834,9 @@ fn character_blocks(base: &str, min_len: usize, max_len: usize, step: usize) -> 
             budget = budget.saturating_sub(*len);
             fits
         })
-        .map(|len| latin1_string(&bytes.iter().copied().cycle().take(len).collect::<Vec<u8>>()))
+        .map(|len| {
+            byte_text::from_bytes(&bytes.iter().copied().cycle().take(len).collect::<Vec<u8>>())
+        })
         .collect()
 }
 
@@ -3341,93 +3415,98 @@ fn java_replace_all(re: &regex::Regex, text: &str, replacement: &str) -> Option<
     Some(out)
 }
 
-/// Apply `rules` in order to one payload. `None` means a skip rule matched.
-/// Invalid regexes and undecodable Base64 leave the payload unchanged instead
-/// of failing the whole attack.
-pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
-    let mut current = payload.to_string();
-    for rule in rules {
-        match rule {
-            Processor::AddRaw { before: true } => current = format!("{payload}{current}"),
-            Processor::AddRaw { before: false } => current.push_str(payload),
-            // burp.Zu_r / burp.Zwt4: cut on Burp's byte view.
-            Processor::SubstringLen { offset, length } => {
-                let bytes = burp_bytes(&current);
-                let start = (*offset).min(bytes.len());
-                let end = start.saturating_add(*length).min(bytes.len());
-                current = latin1_string(&bytes[start..end]);
-            }
-            Processor::ReverseSubstring { offset, length } => {
-                let bytes = burp_bytes(&current);
-                let end = bytes.len().saturating_sub(*offset);
-                current = latin1_string(&bytes[end.saturating_sub(*length)..end]);
-            }
-            Processor::UrlDecode => {
-                current = latin1_string(&burp_url_decode(&burp_bytes(&current)))
-            }
-            Processor::HtmlDecode => {
-                current = latin1_string(&burp_html_decode(&burp_bytes(&current)))
-            }
-            Processor::HexDecode => {
-                current = latin1_string(&burp_hex_decode(&burp_bytes(&current)))
-            }
-            Processor::AddPrefix(prefix) => current = format!("{prefix}{current}"),
-            Processor::AddSuffix(suffix) => current = format!("{current}{suffix}"),
-            Processor::MatchReplace { regex, replacement } => {
-                if let Ok(re) = regex::Regex::new(regex)
-                    && let Some(replaced) = java_replace_all(&re, &current, replacement)
-                {
-                    current = replaced;
-                }
-            }
-            Processor::Substring { start, end } => current = substring(&current, *start, *end),
-            Processor::Reverse => current = current.chars().rev().collect(),
-            // Burp changes ASCII letters only (É stays É).
-            Processor::Lowercase => current = current.to_ascii_lowercase(),
-            Processor::Uppercase => current = current.to_ascii_uppercase(),
-            Processor::Propername => current = proper_name_form(&current, true),
-            Processor::ProperNameKeep => current = proper_name_form(&current, false),
-            Processor::Base64Encode => current = util::b64_encode(&burp_bytes(&current)),
-            Processor::Base64Decode => match burp_base64_decode(&burp_bytes(&current)) {
-                Some(decoded) => current = latin1_string(&decoded),
-                // Burp's rule pipeline is one try block: a rule that throws
-                // ends it, and the payload keeps the value it had so far.
-                None => break,
-            },
-            Processor::UrlEncodeAll => current = url_encode_all(&current),
-            Processor::UrlEncodeKey => current = util::url_encode_key(&current),
-            Processor::HtmlEncode => current = util::html_encode(&current),
-            Processor::UrlEncodeAllUnicode => current = url_encode_all_unicode(&current),
-            Processor::HtmlEncodeAll => current = html_encode_all(&current, HtmlAll::Named),
-            Processor::HtmlEncodeAllNumeric => {
-                current = html_encode_all(&current, HtmlAll::Decimal)
-            }
-            Processor::HtmlEncodeAllHex => current = html_encode_all(&current, HtmlAll::Hex),
-            Processor::HexEncode => current = util::hex_encode(&burp_bytes(&current)),
-            Processor::Constructed(platform) => current = constructed_string(*platform, &current),
-            Processor::Md5 => current = digest(Op::Md5, &current),
-            Processor::Sha1 => current = digest(Op::Sha1, &current),
-            Processor::Sha256 => current = digest(Op::Sha256, &current),
-            Processor::Hash(name) => {
-                if let Some(spec) = webprobe_support::hash_list::by_label(name)
-                    && let Ok(hex) =
-                        webprobe_support::hash_list::digest_hex(spec, &burp_bytes(&current))
-                {
-                    current = hex;
-                }
-            }
-            Processor::SkipIfMatches { regex } => {
-                if regex::Regex::new(regex).is_ok_and(|re| re.is_match(&current)) {
-                    return None;
-                }
-            }
-            Processor::ReplaceBase => current = current.replace("{base}", ""),
-            Processor::MakeUnique { .. }
-            | Processor::ReplaceCollaborator { .. }
-            | Processor::InvokeExtension { .. } => {}
-        }
+/// What a decoding rule makes of a payload: the decoded bytes, which are sent
+/// as they are, or the payload itself when there was nothing to decode.
+fn decoded(payload: &str, decode: fn(&[u8]) -> Vec<u8>) -> String {
+    let bytes = burp_bytes(&byte_text::shown(payload));
+    let out = decode(&bytes);
+    if out == bytes {
+        payload.to_string()
+    } else {
+        byte_text::from_bytes(&out)
     }
-    Some(current)
+}
+
+/// `cut` on Burp's byte view: a character is one byte there, and one beyond
+/// Latin-1 its low byte.
+fn cut_bytes(payload: &str, cut: impl FnOnce(&[u8]) -> &[u8]) -> String {
+    let shown = byte_text::shown(payload);
+    let bytes = burp_bytes(&shown);
+    let kept = cut(&bytes);
+    if byte_text::has_bytes(payload) || shown.chars().any(|c| c as u32 > 0xFF) {
+        byte_text::from_bytes(kept)
+    } else {
+        latin1_string(kept)
+    }
+}
+
+/// Apply `rules` in order to one payload. `None` means a skip rule matched.
+/// Invalid regexes leave the payload unchanged instead of failing the whole
+/// attack; undecodable Base64 ends the rules with the value so far.
+pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
+    CompiledRules::lenient(rules).run_payload(payload)
+}
+
+/// One rule that needs nothing but the payload. `Err` with the payload as it
+/// is where Burp's rule throws: no later rule runs on it.
+fn map_rule(rule: &Processor, payload: String) -> Result<String, String> {
+    // Rules read the characters Burp shows; a payload of bytes stays one.
+    let text = |f: &dyn Fn(&str) -> String| byte_text::on_shown(&payload, f);
+    Ok(match rule {
+        Processor::SubstringLen { offset, length } => cut_bytes(&payload, |bytes| {
+            let start = (*offset).min(bytes.len());
+            &bytes[start..start.saturating_add(*length).min(bytes.len())]
+        }),
+        Processor::ReverseSubstring { offset, length } => cut_bytes(&payload, |bytes| {
+            let end = bytes.len().saturating_sub(*offset);
+            &bytes[end.saturating_sub(*length)..end]
+        }),
+        Processor::UrlDecode => decoded(&payload, burp_url_decode),
+        Processor::HtmlDecode => decoded(&payload, burp_html_decode),
+        Processor::HexDecode => decoded(&payload, burp_hex_decode),
+        Processor::Base64Decode => {
+            match burp_base64_decode(&burp_bytes(&byte_text::shown(&payload))) {
+                Some(bytes) => byte_text::from_bytes(&bytes),
+                None => return Err(payload),
+            }
+        }
+        Processor::AddPrefix(prefix) => text(&|p| format!("{prefix}{p}")),
+        Processor::AddSuffix(suffix) => text(&|p| format!("{p}{suffix}")),
+        Processor::Substring { start, end } => substring(&payload, *start, *end),
+        Processor::Reverse => payload.chars().rev().collect(),
+        // Burp changes ASCII letters only (É stays É).
+        Processor::Lowercase => payload.to_ascii_lowercase(),
+        Processor::Uppercase => payload.to_ascii_uppercase(),
+        Processor::Propername => proper_name_form(&payload, true),
+        Processor::ProperNameKeep => proper_name_form(&payload, false),
+        Processor::Base64Encode => text(&|p| util::b64_encode(&burp_bytes(p))),
+        Processor::UrlEncodeAll => text(&url_encode_all),
+        Processor::UrlEncodeKey => text(&util::url_encode_key),
+        Processor::HtmlEncode => text(&util::html_encode),
+        Processor::UrlEncodeAllUnicode => text(&url_encode_all_unicode),
+        Processor::HtmlEncodeAll => text(&|p| html_encode_all(p, HtmlAll::Named)),
+        Processor::HtmlEncodeAllNumeric => text(&|p| html_encode_all(p, HtmlAll::Decimal)),
+        Processor::HtmlEncodeAllHex => text(&|p| html_encode_all(p, HtmlAll::Hex)),
+        Processor::HexEncode => text(&|p| util::hex_encode(&burp_bytes(p))),
+        Processor::Constructed(platform) => text(&|p| constructed_string(*platform, p)),
+        Processor::Md5 => text(&|p| digest(Op::Md5, p)),
+        Processor::Sha1 => text(&|p| digest(Op::Sha1, p)),
+        Processor::Sha256 => text(&|p| digest(Op::Sha256, p)),
+        Processor::Hash(name) => {
+            let bytes = burp_bytes(&byte_text::shown(&payload));
+            webprobe_support::hash_list::by_label(name)
+                .and_then(|spec| webprobe_support::hash_list::digest_hex(spec, &bytes).ok())
+                .unwrap_or(payload)
+        }
+        // Compiled to steps of their own (see `CompiledRules::new`).
+        Processor::MatchReplace { .. }
+        | Processor::SkipIfMatches { .. }
+        | Processor::AddRaw { .. }
+        | Processor::ReplaceBase
+        | Processor::MakeUnique { .. }
+        | Processor::ReplaceCollaborator { .. }
+        | Processor::InvokeExtension { .. } => payload,
+    })
 }
 
 /// Apply the pipeline to a whole set: skip rules drop payloads, and a
@@ -3490,6 +3569,27 @@ impl Step {
     }
 }
 
+/// A payload on its way through the rules.
+#[derive(Clone)]
+struct InRules {
+    /// As it was before any rule (for "Add raw payload").
+    raw: String,
+    now: String,
+    /// A rule failed on it: Burp's pipeline is one try block, so no later rule
+    /// runs and the payload keeps the value it had so far.
+    ended: bool,
+}
+
+impl InRules {
+    fn new(payload: &str) -> Self {
+        InRules {
+            raw: payload.to_string(),
+            now: payload.to_string(),
+            ended: false,
+        }
+    }
+}
+
 /// A processing pipeline ready to run over a set.
 pub struct CompiledRules(Vec<Step>);
 
@@ -3547,58 +3647,64 @@ impl CompiledRules {
             .any(|s| matches!(s, Step::Base | Step::Extension(_)))
     }
 
-    /// One payload through `steps` (no batch step among them), `current`
-    /// being what earlier steps made of `raw`; `None` when a skip rule
-    /// matched.
-    fn one(steps: &[Step], raw: &str, current: &str, base: &str) -> Option<String> {
-        let mut current = current.to_string();
+    /// One payload through `steps` (no batch step among them); `None` when a
+    /// skip rule matched.
+    fn one(steps: &[Step], mut item: InRules, base: &str) -> Option<InRules> {
         for step in steps {
+            if item.ended {
+                break;
+            }
             match step {
-                Step::Raw(true) => current = format!("{raw}{current}"),
-                Step::Raw(false) => current.push_str(raw),
-                Step::Base => current = current.replace("{base}", base),
-                Step::Map(rule) => current = process(&current, std::slice::from_ref(rule))?,
+                Step::Raw(true) => item.now.insert_str(0, &item.raw),
+                Step::Raw(false) => item.now.push_str(&item.raw),
+                Step::Base => item.now = item.now.replace("{base}", base),
+                Step::Map(rule) => {
+                    item.now = map_rule(rule, item.now).unwrap_or_else(|now| {
+                        item.ended = true;
+                        now
+                    });
+                }
                 Step::Replace(re, replacement) => {
-                    if let Some(replaced) = java_replace_all(re, &current, replacement) {
-                        current = replaced;
-                    }
+                    item.now = byte_text::on_shown(&item.now, |now| {
+                        java_replace_all(re, now, replacement).unwrap_or_else(|| now.to_string())
+                    });
                 }
                 Step::Skip(re) => {
-                    if re.is_match(&current) {
+                    if re.is_match(&byte_text::shown(&item.now)) {
                         return None;
                     }
                 }
                 Step::Unique(_) | Step::Collaborator(..) | Step::Extension(_) | Step::Nothing => {}
             }
         }
-        Some(current)
+        Some(item)
     }
 
-    /// A batch step over `(raw, processed)` pairs.
+    /// A batch step over the payloads that still go through the rules.
     fn batch(
         step: &Step,
-        current: Vec<(String, String)>,
+        mut items: Vec<InRules>,
         env: &RuleEnv,
-    ) -> Result<Vec<(String, String)>, RuleError> {
-        Ok(match step {
+    ) -> Result<Vec<InRules>, RuleError> {
+        match step {
             Step::Unique(max) => {
                 let mut seen = HashSet::new();
-                let mut out: Vec<_> = current
-                    .into_iter()
-                    .filter(|(_, p)| seen.insert(p.clone()))
-                    .collect();
+                items.retain(|item| seen.insert(item.now.clone()));
                 if *max > 0 {
-                    out.truncate(*max);
+                    items.truncate(*max);
                 }
-                out
             }
             Step::Collaborator(re, include_location) => {
                 let Some(mint) = env.mint else {
-                    return Ok(current);
+                    return Ok(items);
                 };
-                let wanted: usize = current.iter().map(|(_, p)| re.find_iter(p).count()).sum();
+                let wanted: usize = items
+                    .iter()
+                    .filter(|item| !item.ended)
+                    .map(|item| re.find_iter(&item.now).count())
+                    .sum();
                 if wanted == 0 {
-                    return Ok(current);
+                    return Ok(items);
                 }
                 let minted = mint(wanted)?;
                 if minted.len() < wanted {
@@ -3608,41 +3714,47 @@ impl CompiledRules {
                     )));
                 }
                 let mut next = minted.into_iter();
-                current
-                    .into_iter()
-                    .map(|(raw, p)| {
-                        let replaced = re
-                            .replace_all(&p, |_: &regex::Captures| {
-                                let (id, full) = next.next().unwrap_or_default();
-                                if *include_location { full } else { id }
-                            })
-                            .into_owned();
-                        (raw, replaced)
-                    })
-                    .collect()
+                for item in items.iter_mut().filter(|item| !item.ended) {
+                    item.now = re
+                        .replace_all(&item.now, |_: &regex::Captures| {
+                            let (id, full) = next.next().unwrap_or_default();
+                            if *include_location { full } else { id }
+                        })
+                        .into_owned();
+                }
             }
             Step::Extension(name) => {
                 let Some(extension) = env.extension else {
-                    return Ok(current);
+                    return Ok(items);
                 };
-                let values: Vec<String> = current.iter().map(|(_, p)| p.clone()).collect();
+                let values: Vec<String> = items
+                    .iter()
+                    .filter(|item| !item.ended)
+                    .map(|item| item.now.clone())
+                    .collect();
                 let out = extension(name, &values, env.base)
                     .map_err(|e| RuleError(format!("Invoke Burp extension \"{name}\": {}", e.0)))?;
                 if out.len() == values.len() {
-                    current
-                        .into_iter()
-                        .zip(out)
-                        .map(|((raw, _), p)| (raw, p))
-                        .collect()
+                    for (item, now) in items.iter_mut().filter(|item| !item.ended).zip(out) {
+                        item.now = now;
+                    }
                 } else {
                     // Some were skipped: which raw value goes with which
                     // result is unknown, so later Add raw rules see the
                     // extension's value.
-                    out.into_iter().map(|p| (p.clone(), p)).collect()
+                    items.retain(|item| item.ended);
+                    items.splice(0..0, out.iter().map(|p| InRules::new(p)));
                 }
             }
-            _ => current,
-        })
+            _ => {}
+        }
+        Ok(items)
+    }
+
+    /// One payload through every rule but the batch ones; `None` when a skip
+    /// rule matched.
+    fn run_payload(&self, payload: &str) -> Option<String> {
+        Self::one(&self.0, InRules::new(payload), "").map(|item| item.now)
     }
 
     /// The whole set through the pipeline, each batch step at its place.
@@ -3653,26 +3765,25 @@ impl CompiledRules {
 
     /// As [`CompiledRules::run_set`], with what the rules need from outside.
     pub fn run_set_in(&self, set: &[String], env: &RuleEnv) -> Result<Vec<String>, RuleError> {
-        // (raw, processed so far): Add raw payload needs the raw value.
-        let mut current: Vec<(String, String)> =
-            set.iter().map(|p| (p.clone(), p.clone())).collect();
+        let mut items: Vec<InRules> = set.iter().map(|p| InRules::new(p)).collect();
         let mut start = 0;
         for (i, step) in self.0.iter().enumerate() {
             if !step.is_batch() {
                 continue;
             }
             let stage = &self.0[start..i];
-            current = current
+            items = items
                 .into_iter()
-                .filter_map(|(raw, p)| Self::one(stage, &raw, &p, env.base).map(|p| (raw, p)))
+                .filter_map(|item| Self::one(stage, item, env.base))
                 .collect();
-            current = Self::batch(step, current, env)?;
+            items = Self::batch(step, items, env)?;
             start = i + 1;
         }
         let stage = &self.0[start..];
-        Ok(current
-            .iter()
-            .filter_map(|(raw, p)| Self::one(stage, raw, p, env.base))
+        Ok(items
+            .into_iter()
+            .filter_map(|item| Self::one(stage, item, env.base))
+            .map(|item| item.now)
             .collect())
     }
 
@@ -3686,22 +3797,21 @@ impl CompiledRules {
     /// An extension that skips the payload, or a step that fails, leaves it
     /// as it was.
     pub fn run_one_in(&self, payload: &str, env: &RuleEnv) -> String {
-        let mut current = payload.to_string();
+        let mut item = InRules::new(payload);
         for step in &self.0 {
             if matches!(step, Step::Skip(_) | Step::Unique(_)) {
                 continue;
             }
-            current = if step.is_batch() {
-                Self::batch(step, vec![(payload.to_string(), current.clone())], env)
+            let next = if step.is_batch() {
+                Self::batch(step, vec![item.clone()], env)
                     .ok()
                     .and_then(|mut v| v.pop())
-                    .map_or(current, |(_, p)| p)
             } else {
-                Self::one(std::slice::from_ref(step), payload, &current, env.base)
-                    .unwrap_or(current)
+                Self::one(std::slice::from_ref(step), item.clone(), env.base)
             };
+            item = next.unwrap_or(item);
         }
-        current
+        item.now
     }
 }
 
@@ -4291,8 +4401,8 @@ pub fn remember_extension_payloads(live: &mut [PayloadSource], fetched: &[Payloa
 }
 
 /// The payload sources an attack uses (the Payloads panel): a "Simple
-/// list" takes its items from the set's text, one per line, trimmed, blank
-/// lines dropped; every other type is used as configured. A set without a
+/// list" takes its items from the set's text, one per line with the spaces it
+/// has (`' OR 1=1-- ` needs its last one), empty lines dropped; every other type is used as configured. A set without a
 /// configured type is a simple list (the panel's default).
 pub fn effective_sources(set_texts: &[String], sources: &[PayloadSource]) -> Vec<PayloadSource> {
     set_texts
@@ -4302,8 +4412,8 @@ pub fn effective_sources(set_texts: &[String], sources: &[PayloadSource]) -> Vec
             None | Some(PayloadSource::SimpleList { .. }) => PayloadSource::SimpleList {
                 items: text
                     .lines()
-                    .map(|l| l.trim().to_string())
                     .filter(|l| !l.is_empty())
+                    .map(str::to_string)
                     .collect(),
             },
             Some(other) => other.clone(),
@@ -4467,6 +4577,147 @@ pub fn order_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A payload as the results table shows it.
+    fn shown(payload: String) -> String {
+        byte_text::shown(&payload).into_owned()
+    }
+
+    /// Payloads as they go out.
+    fn wire(payloads: &[String]) -> Vec<Vec<u8>> {
+        payloads
+            .iter()
+            .map(|p| byte_text::to_bytes(p).into_owned())
+            .collect()
+    }
+
+    /// #1807: rules after one that made bytes read them as Burp does, and
+    /// text that no rule decoded stays UTF-8.
+    #[test]
+    fn rules_keep_decoded_bytes_and_text_apart() {
+        let sent = |payload: &str, rules: &[Processor]| {
+            byte_text::to_bytes(&process(payload, rules).unwrap()).into_owned()
+        };
+        assert_eq!(sent("4f8=", &[Processor::Base64Decode]), b"\xe1\xff");
+        assert_eq!(sent("%e9\u{e9}", &[Processor::UrlDecode]), b"\xe9\xe9");
+        assert_eq!(sent("\u{e9}", &[Processor::UrlDecode]), b"\xc3\xa9");
+        let then = |rule| sent("4f8=", &[Processor::Base64Decode, rule]);
+        assert_eq!(then(Processor::Base64Encode), b"4f8=");
+        assert_eq!(then(Processor::HexEncode), b"e1ff");
+        assert_eq!(then(Processor::Reverse), b"\xff\xe1");
+        assert_eq!(then(Processor::AddRaw { before: true }), b"4f8=\xe1\xff");
+        assert_eq!(
+            then(Processor::MatchReplace {
+                regex: "\u{e1}".into(),
+                replacement: "\u{e2}".into()
+            }),
+            b"\xe2\xff"
+        );
+        assert_eq!(
+            process(
+                "4f8=",
+                &[
+                    Processor::Base64Decode,
+                    Processor::SkipIfMatches {
+                        regex: "\u{ff}$".into()
+                    }
+                ]
+            ),
+            None
+        );
+    }
+
+    /// #1807: a decode that fails ends the rules of that payload, also when a
+    /// whole set runs through them.
+    #[test]
+    fn a_failed_base64_decode_ends_the_rules_for_that_payload() {
+        let rules = [
+            Processor::Base64Decode,
+            Processor::AddSuffix("s".into()),
+            Processor::MakeUnique { max: 0 },
+            Processor::Uppercase,
+        ];
+        assert_eq!(process_set(&set(&["YQ==", "a!"]), &rules), ["AS", "a!"]);
+        assert_eq!(one_for_one("a!", &rules), "a!");
+    }
+
+    /// #1807: `{v:?}` writes a float from 1e16 up with an exponent, which was
+    /// read as 0.
+    #[test]
+    fn random_numbers_are_not_zero_from_1e16_up() {
+        for (from, to, digits) in [
+            ("10000000000000000", "90000000000000000", 17),
+            (
+                "1000000000000000000000000000000",
+                "9000000000000000000000000000000",
+                31,
+            ),
+            (
+                "100000000000000000000000000000000000",
+                "900000000000000000000000000000000000",
+                36,
+            ),
+        ] {
+            let numbers = PayloadSource::Numbers {
+                random: true,
+                from: from.into(),
+                to: to.into(),
+                step: "1".into(),
+                how_many: 20,
+                base: NumberBase::Decimal,
+                min_digits: 0,
+                max_int_digits: 127,
+                fraction_digits: 0,
+                max_fraction_digits: 0,
+            };
+            for n in numbers.generate() {
+                assert_eq!(n.len(), digits, "{n} is between {from} and {to}");
+            }
+        }
+        assert_eq!(Dec::from_f64(0.00001), Dec::parse("0.00001").unwrap());
+    }
+
+    /// #1807: the text around a position keeps the bytes of a captured binary
+    /// body, before and after the payload and inside the marked value.
+    #[test]
+    fn an_attack_keeps_a_binary_body_around_its_positions() {
+        let raw =
+            b"POST /\xff HTTP/1.1\r\nHost: h\r\n\r\nname=ab&f=\x89\xff\xfePNG\xef\xbf\xbd\xc3";
+        util::remember_binary_body(raw);
+        let text = String::from_utf8_lossy(raw).into_owned();
+        let marked = text
+            .replace("ab", "\u{a7}ab\u{a7}")
+            .replace("PNG", "\u{a7}PNG\u{a7}");
+        let template = Template::for_attack(&marked).unwrap();
+        // The request line is text: what the editor shows there is sent.
+        let head = "POST /\u{fffd} HTTP/1.1\r\nHost: h\r\n\r\n".as_bytes();
+        let body = |name: &[u8], png: &[u8]| {
+            [
+                head,
+                b"name=",
+                name,
+                b"&f=\x89\xff\xfe",
+                png,
+                b"\xef\xbf\xbd\xc3",
+            ]
+            .concat()
+        };
+        assert_eq!(template.render_bytes(&[None, None]), body(b"ab", b"PNG"));
+        assert_eq!(
+            template.render_wire(&[Some("x y".into()), None]),
+            body(b"x y", b"PNG")
+        );
+        assert_eq!(
+            template.render_bytes(&[None, Some(b"\xfd")]),
+            body(b"ab", b"\xfd")
+        );
+        // Without a capture the text is all there is.
+        let unknown = "POST / HTTP/1.1\r\n\r\n\u{a7}a\u{a7}\u{fffd}never captured";
+        assert_eq!(
+            Template::for_attack(unknown).unwrap(),
+            Template::parse(unknown).unwrap()
+        );
+    }
 
     fn set(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -5157,7 +5408,7 @@ mod tests {
     #[test]
     fn substrings_cut_burps_byte_view() {
         // burp.Zu_r / Zwt4 on bytes: U+20AC is the single byte 0xAC to Burp.
-        let cut = |rule| process("a\u{20ac}bc", &[rule]).unwrap();
+        let cut = |rule| shown(process("a\u{20ac}bc", &[rule]).unwrap());
         assert_eq!(
             cut(Processor::SubstringLen {
                 offset: 1,
@@ -5194,7 +5445,7 @@ mod tests {
         let f = PayloadSource::CharacterFrobber {
             base: Some("a\u{ff}".into()),
         };
-        assert_eq!(f.generate(), ["b\u{ff}", "a\u{0}"]);
+        assert_eq!(wire(&f.generate()), [&b"b\xff"[..], b"a\0"]);
         // Burp's default operates on each position's base value.
         let base_value = PayloadSource::CharacterFrobber { base: None };
         assert!(base_value.uses_position_base());
@@ -5371,7 +5622,7 @@ mod tests {
         assert_eq!(process("hi", &[Processor::HexEncode]).unwrap(), "6869");
         // #1118: Decode, Modify case and Hash, as Burp's own functions return
         // them (called by reflection, Burp 2026.7.1).
-        let one = |v: &str, p: Processor| process(v, &[p]);
+        let one = |v: &str, p: Processor| process(v, &[p]).map(shown);
         assert_eq!(
             one("%61%3c%26%e9+x", Processor::UrlDecode).unwrap(),
             "a<&\u{e9} x"
@@ -5922,8 +6173,8 @@ mod tests {
             mask: 0xFF,
         };
         assert_eq!(
-            all.generate(),
-            ["@", "C", "E", "I", "Q", "a", "\u{1}", "\u{C1}"]
+            wire(&all.generate()),
+            [b"@", b"C", b"E", b"I", b"Q", b"a", b"\x01", b"\xC1"]
         );
         assert_eq!(all.len(), 8);
         let two = PayloadSource::BitFlipper {
@@ -6538,7 +6789,7 @@ mod tests {
         assert_eq!(
             v[0],
             PayloadSource::SimpleList {
-                items: vec!["a".into(), "b".into()]
+                items: vec![" a ".into(), " b".into()]
             }
         );
         assert_eq!(

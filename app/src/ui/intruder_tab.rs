@@ -445,14 +445,20 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                             });
                             ui.horizontal(|ui| {
                                 ui.add_space(100.0);
-                                if ui.add_sized([90.0, 22.0], egui::Button::new("Add")).clicked() && !app.intr.add.trim().is_empty() {
+                                if ui.add_sized([90.0, 22.0], egui::Button::new("Add")).clicked() && !app.intr.add.is_empty() {
                                     let set = &mut app.intr.sets[set_n];
                                     if !set.is_empty() && !set.ends_with('\n') { set.push('\n'); }
-                                    set.push_str(app.intr.add.trim());
+                                    set.push_str(&app.intr.add);
                                     app.intr.add.clear();
                                 }
                                 ui.add(egui::TextEdit::singleline(&mut app.intr.add).hint_text("Enter a new item").desired_width(ui.available_width() - 8.0));
                             });
+                            if let Some(note) = outer_spaces_note(&app.intr.sets[set_n]) {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(100.0);
+                                    ui.label(RichText::new(note).size(12.0).color(theme::ink_hint()));
+                                });
+                            }
                             ui.horizontal(|ui| {
                                 ui.add_space(100.0);
                                 let w = ui.available_width() - 8.0;
@@ -506,6 +512,19 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
 
     // Burp opens each attack in its own results window.
     crate::intruder_history::results_window(app, ui.ctx());
+}
+
+/// Spaces at the start or end of a list item are sent with it and cannot be
+/// seen in the list, so they are counted under it. Not for a very long list:
+/// this runs on every frame.
+fn outer_spaces_note(list: &str) -> Option<String> {
+    let spaced = |l: &&str| l.starts_with([' ', '\t']) || l.ends_with([' ', '\t']);
+    let n = (list.len() <= 1 << 20).then(|| list.lines().filter(spaced).count())?;
+    (n > 0).then(|| {
+        webprobe_core::util::plurals(format!(
+            "{n} item(s) with a space or tab at the start or end, sent as typed"
+        ))
+    })
 }
 
 /// Burp's per-type payload configuration panels for the generated types.
