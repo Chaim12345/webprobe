@@ -35,7 +35,7 @@ use super::kept::Kept;
 use super::{HistoryItems, ProjectData, ProjectError, ProjectHistory};
 use base64::Engine as _;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::Read as _;
 use std::ops::{ControlFlow, Range};
@@ -568,9 +568,12 @@ fn keep_indexed(
     dropped: &mut HashSet<BodyHash>,
 ) -> Result<bool, rusqlite::Error> {
     use rusqlite::OptionalExtension as _;
-    let short: HashSet<[u8; 4]> = dropped.iter().map(|hash| short_name(&hash.0)).collect();
-    // To be read, and whether its short names are to be written.
-    let mut to_read: Vec<(IndexBlock, bool)> = Vec::new();
+    // To be read, with the short names that it has; none are to be written.
+    let mut to_read: VecDeque<(IndexBlock, Option<Vec<u8>>)> = VecDeque::new();
+    let may_name = |names: &[u8], short: &HashSet<[u8; 4]>| {
+        names.as_chunks().0.iter().any(|name| short.contains(name))
+    };
+    let mut short: HashSet<[u8; 4]> = dropped.iter().map(|hash| short_name(&hash.0)).collect();
     {
         let mut read = conn.prepare(
             "SELECT n.crc, n.data FROM history_names n JOIN history_texts t ON t.key = n.key
@@ -582,23 +585,29 @@ fn keep_indexed(
                     Ok((r.get(0)?, r.get(1)?))
                 })
                 .optional()?;
-            match names.filter(|(sum, names)| crc(names) == *sum) {
-                Some((_, names)) => {
-                    if names.as_chunks().0.iter().any(|name| short.contains(name)) {
-                        to_read.push((*block, false));
-                    }
-                }
-                None => to_read.push((*block, true)),
+            let names = names.and_then(|(sum, names)| (crc(&names) == sum).then_some(names));
+            if (names.as_ref()).is_none_or(|names| may_name(names, &short)) {
+                to_read.push_back((*block, names));
             }
         }
     }
     let mut read = conn.prepare("SELECT crc, data FROM history_texts WHERE key = ?1")?;
     let mut put_names = conn.prepare(PUT_NAMES)?;
-    for some in to_read.chunks(INDEX_BLOCKS) {
-        let mut stored: Vec<(IndexBlock, bool, u32, Vec<u8>)> = Vec::with_capacity(some.len());
-        for (block, unnamed) in some {
+    // A message that many items have is found in the first blocks, and the
+    // others are not read for it: so there are few of them at first.
+    let mut at_once = 4;
+    while !to_read.is_empty() {
+        let mut stored: Vec<(IndexBlock, bool, u32, Vec<u8>)> = Vec::with_capacity(at_once);
+        while stored.len() < at_once
+            && let Some((block, names)) = to_read.pop_front()
+        {
+            if names.as_ref().is_some_and(|names| !may_name(names, &short)) {
+                continue;
+            }
             let row = read
-                .query_row([block.0], |r| Ok((*block, *unnamed, r.get(0)?, r.get(1)?)))
+                .query_row([block.0], |r| {
+                    Ok((block, names.is_none(), r.get(0)?, r.get(1)?))
+                })
                 .optional()?;
             let Some(row) = row else { return Ok(false) };
             stored.push(row);
@@ -627,6 +636,8 @@ fn keep_indexed(
                 put_names.execute(row)?;
             }
         }
+        short = dropped.iter().map(|hash| short_name(&hash.0)).collect();
+        at_once = (at_once * 2).min(INDEX_BLOCKS);
     }
     Ok(true)
 }
@@ -1596,6 +1607,27 @@ pub(super) fn adopt(history: &HistoryItems, rows: &Shot) {
     }
 }
 
+/// The places in `old` of the items that `new` does not have, when `new` is the
+/// rest of `old` in the same order and then items that were not in it. `None`
+/// when an item has another place among the others. Both have an item once.
+fn removed(old: &[i64], new: &[i64]) -> Option<Vec<usize>> {
+    let mut rest = new.iter().peekable();
+    let gone: Vec<usize> = (old.iter().enumerate())
+        .filter(|(_, key)| rest.next_if_eq(key).is_none())
+        .map(|(at, _)| at)
+        .collect();
+    let keys: HashSet<i64> = gone.iter().map(|at| old[*at]).collect();
+    (!rest.any(|key| keys.contains(key))).then_some(gone)
+}
+
+/// `all` without those at the places `gone`, which are in order.
+fn without<'a, T>(all: &'a [T], gone: &'a [usize]) -> impl Iterator<Item = &'a T> {
+    let mut gone = gone.iter().peekable();
+    (all.iter().enumerate())
+        .filter(move |(at, _)| gone.next_if_eq(&at).is_none())
+        .map(|(_, one)| one)
+}
+
 /// Row keys: the item ids when they are unique, else positions.
 fn keys(ids: &[u64]) -> Vec<i64> {
     let unique = || {
@@ -1828,26 +1860,25 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
             tx.execute("DELETE FROM history", []).map_err(&err)?;
         }
         let old_order = previous.as_ref().map_or(&[][..], |w| &w.order);
-        // The usual save only adds items at the end: the old rows then keep
-        // their places, and nothing is looked up or rebuilt for them.
-        let appended = previous.is_some() && keys.starts_with(old_order);
+        // The usual save adds items at the end or takes some out: the others
+        // are in the order they were in, and nothing is looked up for them.
+        let removed = previous.as_ref().and_then(|_| removed(old_order, &keys));
         let moved: HashMap<i64, u64> = match &known {
-            Some(known) if !appended => (old_order.iter().copied())
+            Some(known) if removed.is_none() => (old_order.iter().copied())
                 .zip(known.iter().copied())
                 .collect(),
             _ => HashMap::new(),
         };
         let changed: Vec<bool> = match (&signatures, &known) {
-            (Some(now), Some(known)) => (now.iter().enumerate())
-                .map(|(at, now)| {
-                    let old = if appended {
-                        known.get(at)
-                    } else {
-                        moved.get(&keys[at])
-                    };
-                    old != Some(now)
-                })
-                .collect(),
+            (Some(now), Some(known)) => match &removed {
+                Some(removed) => {
+                    let mut stayed = without(known, removed);
+                    now.iter().map(|now| stayed.next() != Some(now)).collect()
+                }
+                None => (now.iter().zip(&keys))
+                    .map(|(now, key)| moved.get(key) != Some(now))
+                    .collect(),
+            },
             _ => vec![true; keys.len()],
         };
         let mut put = tx
@@ -1920,13 +1951,18 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         times.index = lap(&mut clock);
         bodies.add_all(path, source, wanted)?;
         times.bodies = lap(&mut clock);
-        if !moved.is_empty() {
-            let kept: HashSet<i64> = keys.iter().copied().collect();
+        if !fresh {
+            let gone: Vec<i64> = if let Some(removed) = &removed {
+                removed.iter().map(|at| old_order[*at]).collect()
+            } else {
+                let kept: HashSet<i64> = keys.iter().copied().collect();
+                (moved.into_keys().filter(|key| !kept.contains(key))).collect()
+            };
             let mut drop_row = tx
                 .prepare("DELETE FROM history WHERE key = ?1")
                 .map_err(&err)?;
-            for key in moved.keys().filter(|key| !kept.contains(key)) {
-                dropped.extend(named_before(*key)?);
+            for key in gone {
+                dropped.extend(named_before(key)?);
                 drop_row.execute([key]).map_err(&err)?;
             }
         }
@@ -1939,16 +1975,22 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
             sweep_bodies(&tx, path, &readers)?;
         }
         times.unused = lap(&mut clock);
-        // The order: appended to when the old one is a prefix of the new one
-        // (the usual case: items are added at the end), else rewritten. A
-        // save of a long history that adds a few items then writes a few
-        // rows here, not one for every item.
-        let from = if appended {
-            old_order.len()
-        } else {
-            tx.execute("DELETE FROM history_order", []).map_err(&err)?;
-            0
+        // The order is written from the first item on that is not where it
+        // was. A save of a long history that adds a few items, or deletes some
+        // of the last, then writes a few rows here, not one for every item.
+        let from = match (&previous, &removed) {
+            (None, _) => 0,
+            (_, Some(removed)) => removed.first().copied().unwrap_or(old_order.len()),
+            _ => (old_order.iter().zip(&keys))
+                .take_while(|(old, new)| old == new)
+                .count(),
         };
+        if from == 0 {
+            tx.execute("DELETE FROM history_order", []).map_err(&err)?;
+        } else if from < old_order.len() {
+            let rest = "DELETE FROM history_order WHERE seq >= ?1";
+            tx.execute(rest, [from as i64]).map_err(&err)?;
+        }
         let mut order = tx
             .prepare("INSERT INTO history_order(seq, key) VALUES (?1, ?2)")
             .map_err(&err)?;
@@ -4085,6 +4127,80 @@ mod tests {
                 let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
                 assert_eq!(mode & 0o777, 0o600);
             }
+        }
+    }
+
+    /// What a save takes the items to be that are gone, and those that stay.
+    #[test]
+    fn the_items_that_are_gone_are_found_in_order() {
+        let old = [1, 2, 3, 4, 5];
+        for (new, gone) in [
+            (&[1, 2, 3, 4, 5][..], Some(vec![])),
+            (&[1, 2, 3, 4, 5, 9], Some(vec![])),
+            (&[2, 4, 9, 8], Some(vec![0, 2, 4])),
+            (&[1, 2, 3], Some(vec![3, 4])),
+            (&[], Some(vec![0, 1, 2, 3, 4])),
+            (&[9], Some(vec![0, 1, 2, 3, 4])),
+            // Another place, or something new between them.
+            (&[2, 1, 3, 4, 5], None),
+            (&[1, 2, 9, 3, 4, 5], None),
+        ] {
+            assert_eq!(removed(&old, new), gone, "{new:?}");
+            if let Some(gone) = gone {
+                let stay: Vec<i64> = without(&old, &gone).copied().collect();
+                assert!(new.starts_with(&stay), "{new:?}");
+            }
+        }
+    }
+
+    /// Items deleted, added, changed and moved, save after save: the file has
+    /// what the session has, in its order, as one written from the start does.
+    #[test]
+    fn deletions_anywhere_leave_the_file_as_a_new_one_would_be() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let mut data = ProjectData {
+            history: (1..=40).map(|n| entry(n, "")).collect::<Vec<_>>().into(),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        type Change = fn(&mut ProjectData);
+        let changes: [Change; 7] = [
+            |d| drop(d.history.remove(39)),
+            |d| drop(d.history.remove(0)),
+            |d| {
+                d.history.remove(20);
+                d.history.remove(5);
+                d.history.push(entry(50, "new"));
+            },
+            |d| {
+                d.history.remove(7);
+                d.history[8].note = Some("changed".into());
+            },
+            |d| {
+                let moved = d.history.remove(3);
+                d.history.push(moved);
+            },
+            |d| drop(d.history.remove(35)),
+            |d| d.history.push(entry(51, "last")),
+        ];
+        for (n, change) in changes.into_iter().enumerate() {
+            change(&mut data);
+            save(&path, &data, false).unwrap();
+            let rows = |path: &Path| -> Vec<(i64, i64, Vec<u8>)> {
+                let conn = rusqlite::Connection::open(path).unwrap();
+                let sql = "SELECT o.seq, o.key, h.row FROM history_order o
+                    JOIN history h ON h.key = o.key ORDER BY o.seq";
+                let mut all = conn.prepare(sql).unwrap();
+                let rows = all.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+                rows.unwrap().map(Result::unwrap).collect()
+            };
+            let new = dir.0.join(format!("new{n}.wpdb"));
+            save(&new, &data, false).unwrap();
+            assert_eq!(rows(&path).len(), data.history.len(), "change {n}");
+            assert!(rows(&path) == rows(&new), "change {n}");
+            assert_eq!(body_rows(&path), body_rows(&new), "change {n}");
+            assert!(read_index(&path).unwrap().is_some(), "change {n}");
         }
     }
 
