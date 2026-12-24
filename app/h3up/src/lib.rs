@@ -11,16 +11,23 @@
 //! [`Pool`] keeps the connections open between sends (one per endpoint,
 //! TLS name and TLS policy), so a run of requests does one QUIC handshake.
 
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::{Buf, Bytes};
 
-/// The longest a QUIC handshake may take. Kept short: where UDP is blocked
-/// the handshake gets no answer at all, and the caller then falls back to
-/// TCP after this long, not after the whole deadline.
+/// The longest the QUIC handshake may take, over all of the endpoint's
+/// addresses. Kept short: where UDP is blocked the handshake gets no answer
+/// at all, and the caller then falls back to TCP after this long, not after
+/// the whole deadline.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long one address may be silent before the next is tried beside it
+/// (RFC 8305 §5 recommends 250 ms). A closed UDP port is as silent as a slow
+/// one, so waiting out each address in turn would use up
+/// [`CONNECT_TIMEOUT`] on the first.
+const NEXT_ADDRESS_AFTER: Duration = Duration::from_millis(250);
 
 /// The largest response body read; past it the call fails.
 pub const MAX_BODY: usize = 64 * 1024 * 1024;
@@ -176,8 +183,9 @@ pub fn send_timed(
     tls: &rustls::ClientConfig,
     deadline: Duration,
 ) -> Result<Timed, H3Error> {
+    let started = std::time::Instant::now();
     let req = parse_request(raw)?;
-    let addr = resolve(host, port)?;
+    let addrs = resolve(host, port, deadline)?;
     let quic = quic_config(tls)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -189,8 +197,9 @@ pub fn send_timed(
     // has the request.
     let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = sent.clone();
+    let left = deadline.saturating_sub(started.elapsed());
     let result = rt.block_on(async move {
-        tokio::time::timeout(deadline, exchange(addr, &server_name, quic, req, &flag))
+        tokio::time::timeout(left, exchange(&addrs, &server_name, quic, req, &flag))
             .await
             .map_err(|_| H3Error::Timeout)?
     });
@@ -203,13 +212,13 @@ pub fn send_timed(
 }
 
 async fn exchange(
-    addr: SocketAddr,
+    addrs: &[SocketAddr],
     server_name: &str,
     quic: quinn::crypto::rustls::QuicClientConfig,
     req: Parsed,
     sent: &std::sync::atomic::AtomicBool,
 ) -> Result<Timed, H3Error> {
-    let open = connect(addr, server_name, quic).await?;
+    let (_, open) = connect_any(addrs, server_name, quic).await?;
     let mut sender = open.sender.clone();
     let result = request(&mut sender, server_name, req, sent).await;
     drop(sender);
@@ -239,10 +248,51 @@ impl Open {
     }
 }
 
+/// Connects to the first of `addrs` that answers, tried in their order: the
+/// next one starts when the one before has failed or has been silent for
+/// [`NEXT_ADDRESS_AFTER`]. Returns the address too. Without a connection the
+/// error is the first that says more than "timed out".
+async fn connect_any(
+    addrs: &[SocketAddr],
+    server_name: &str,
+    quic: quinn::crypto::rustls::QuicClientConfig,
+) -> Result<(SocketAddr, Open), H3Error> {
+    let quic = Arc::new(quic);
+    let mut rest = addrs.iter().copied();
+    let mut tries = tokio::task::JoinSet::new();
+    let mut error = H3Error::Timeout;
+    let until = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+    loop {
+        if let Some(addr) = rest.next() {
+            let (name, quic) = (server_name.to_string(), quic.clone());
+            tries.spawn(async move { (addr, connect(addr, &name, quic).await) });
+        }
+        let wake = if rest.len() > 0 {
+            until.min(tokio::time::Instant::now() + NEXT_ADDRESS_AFTER)
+        } else {
+            until
+        };
+        match tokio::time::timeout_at(wake, tries.join_next()).await {
+            Ok(Some(Ok((addr, Ok(open))))) => return Ok((addr, open)),
+            Ok(Some(Ok((_, Err(e))))) => {
+                if matches!(error, H3Error::Timeout) {
+                    error = e;
+                }
+            }
+            Ok(Some(Err(e))) => return Err(H3Error::Quic(e.to_string())),
+            // Every address was tried and failed.
+            Ok(None) => return Err(error),
+            Err(_) if tokio::time::Instant::now() >= until => return Err(error),
+            // Silent so far: the next address starts beside it.
+            Err(_) => {}
+        }
+    }
+}
+
 async fn connect(
     addr: SocketAddr,
     server_name: &str,
-    quic: quinn::crypto::rustls::QuicClientConfig,
+    quic: Arc<quinn::crypto::rustls::QuicClientConfig>,
 ) -> Result<Open, H3Error> {
     let q = |e: &dyn std::fmt::Display| H3Error::Quic(e.to_string());
     let h = |e: &dyn std::fmt::Display| H3Error::H3(e.to_string());
@@ -252,12 +302,9 @@ async fn connect(
         (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
     };
     let mut endpoint = quinn::Endpoint::client(bind).map_err(|e| q(&e))?;
-    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+    endpoint.set_default_client_config(quinn::ClientConfig::new(quic));
     let connecting = endpoint.connect(addr, server_name).map_err(|e| q(&e))?;
-    let conn = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
-        .await
-        .map_err(|_| H3Error::Timeout)?
-        .map_err(|e| q(&e))?;
+    let conn = connecting.await.map_err(|e| q(&e))?;
     let quic = conn.clone();
     let (mut driver, sender) = h3::client::new(h3_quinn::Connection::new(conn))
         .await
@@ -417,28 +464,33 @@ impl Pool {
             tls_key,
         } = *to;
         let fresh_err = |e| (false, e);
+        let started = std::time::Instant::now();
         let req = parse_request(raw).map_err(fresh_err)?;
-        let addr = resolve(host, port).map_err(fresh_err)?;
+        let addrs = resolve(host, port, deadline).map_err(fresh_err)?;
         let rt = self.runtime().map_err(fresh_err)?;
-        let key: PoolKey = (addr, server_name.to_string(), tls_key.to_string());
+        let key = |addr| -> PoolKey { (addr, server_name.to_string(), tls_key.to_string()) };
         let pooled = {
             let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-            open.get(&key).filter(|o| o.usable()).cloned()
+            addrs.iter().find_map(|addr| {
+                let key = key(*addr);
+                let conn = open.get(&key).filter(|o| o.usable())?.clone();
+                Some((key, conn))
+            })
         };
-        let started = std::time::Instant::now();
         let reused = pooled.is_some();
-        let conn = match pooled {
-            Some(conn) => conn,
+        let (key, conn) = match pooled {
+            Some(pooled) => pooled,
             None => {
                 let quic = quic_config(tls).map_err(fresh_err)?;
-                let name = server_name.to_string();
-                let fresh = rt
-                    .block_on(async move {
-                        tokio::time::timeout(deadline, connect(addr, &name, quic))
+                let left = deadline.saturating_sub(started.elapsed());
+                let (addr, fresh) = rt
+                    .block_on(async {
+                        tokio::time::timeout(left, connect_any(&addrs, server_name, quic))
                             .await
                             .map_err(|_| H3Error::Timeout)?
                     })
                     .map_err(fresh_err)?;
+                let key = key(addr);
                 let fresh = Arc::new(fresh);
                 let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
                 open.retain(|_, o| o.usable());
@@ -448,7 +500,7 @@ impl Pool {
                     open.remove(&evict);
                 }
                 open.insert(key.clone(), fresh.clone());
-                fresh
+                (key, fresh)
             }
         };
         let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -493,12 +545,18 @@ impl Drop for Pool {
     }
 }
 
-fn resolve(host: &str, port: u16) -> Result<SocketAddr, H3Error> {
-    (host, port)
-        .to_socket_addrs()
-        .map_err(|_| H3Error::Resolve(host.to_string()))?
-        .next()
-        .ok_or_else(|| H3Error::Resolve(host.to_string()))
+/// The endpoint's addresses as every other connection gets them: the user's
+/// hostname overrides, the lookup cache and the address preference apply
+/// (#1804). Waits no longer than `deadline`.
+fn resolve(host: &str, port: u16, deadline: Duration) -> Result<Vec<SocketAddr>, H3Error> {
+    // Zero milliseconds would mean "no limit".
+    let ms = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX);
+    match webprobe_support::dns::resolve(host, port, ms.max(1)) {
+        Ok(addrs) if !addrs.is_empty() => Ok(addrs),
+        Ok(_) => Err(H3Error::Resolve(host.to_string())),
+        // The text starts with "dns <host>: ".
+        Err(e) => Err(H3Error::Resolve(e.trim_start_matches("dns ").to_string())),
+    }
 }
 
 fn quic_config(
