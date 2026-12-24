@@ -5676,7 +5676,7 @@ fn request_smuggling_check_reports_h2_te_over_https() {
 /// One stand-alone server that reads chunked bodies by the book and closes
 /// the connection on a chunk size that is none. `closed` counts those.
 fn closes_on_a_bad_chunk(closed: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> u16 {
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{BufRead, BufReader, Write};
     /// None: the body breaks the rules, or the client went away.
     fn read_body(r: &mut impl BufRead, chunked: bool, length: usize) -> Option<()> {
         if !chunked {
