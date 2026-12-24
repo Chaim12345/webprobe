@@ -57,6 +57,8 @@ mod check_interface;
 mod graphql_probe;
 pub mod host_response;
 mod registered;
+#[cfg(test)]
+mod registered_tests;
 /// The smuggling and desync checks on one chosen request.
 pub mod smuggling_probe;
 mod smuggling_send;

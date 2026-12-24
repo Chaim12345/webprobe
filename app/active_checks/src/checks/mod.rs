@@ -140,6 +140,8 @@ mod insertion_tests;
 #[cfg(test)]
 mod named_vuln_tests;
 #[cfg(test)]
+mod registration_tests;
+#[cfg(test)]
 mod scan_tests;
 #[cfg(test)]
 mod smuggling_probe_tests;
