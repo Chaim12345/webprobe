@@ -1,19 +1,21 @@
-//! A loopback forward proxy that confines a headless browser to one target.
+//! A loopback forward proxy that confines a headless browser to one target
+//! and sends what it requests the way WebProbe sends everything else: through
+//! the upstream proxy or SOCKS server that is set for the host, and to the
+//! address a hostname override gives (#1828).
 //!
-//! Chromium is confined to the target with `--host-resolver-rules`; Obscura
-//! has no such switch, and over DevTools it neither reports POST bodies nor
-//! routes stylesheets through `Fetch` interception
-//! (docs/parity/2026-11-24-obscura-evaluation.md, re-measured on 0.2.9).
-//! Its `--proxy` does carry every request, so the browser crawl points it
-//! here: requests to the target's authority are forwarded, every other host
-//! is refused with 403, and the bodies the proxy forwards fill in the POST
-//! bodies DevTools left out.
+//! Requests to the target are forwarded and every other host is refused with
+//! 403. Obscura reports no POST bodies over DevTools and does not route
+//! stylesheets through `Fetch` interception
+//! (docs/parity/2026-11-24-obscura-evaluation.md, re-measured on 0.2.9), so
+//! the bodies the proxy forwards fill in the ones DevTools left out.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use webprobe_support::sync::Mutex;
+use webprobe_upstream::upstream;
 
 /// Most bytes of one request head.
 const MAX_HEAD: usize = 64 * 1024;
@@ -47,10 +49,19 @@ pub fn hop_header(name: &str) -> bool {
 
 /// The proxy for one crawl. [`Confine::serve`] runs until [`Confine::stop`].
 pub struct Confine {
+    shared: Arc<crate::net::Shared>,
+    /// The crawl's own connect and read timeouts.
+    timeouts: webprobe_support::dns::TaskOverrides,
     listener: TcpListener,
     /// The one `host:port` requests may reach, lower case.
     allow: String,
+    /// The target's other ports may be reached too.
+    any_port: bool,
     stop: AtomicBool,
+    /// A connection towards the target was made.
+    reached: AtomicBool,
+    /// Why the last connection was not.
+    failed: Mutex<Option<String>>,
     forwarded: Mutex<Vec<Forwarded>>,
 }
 
@@ -82,17 +93,33 @@ pub fn authority_of(url: &str) -> Option<String> {
     }
 }
 
+/// The host and port of an [`authority_of`].
+fn host_and_port(authority: &str) -> Option<(&str, u16)> {
+    let (host, port) = authority.rsplit_once(':')?;
+    Some((host, port.parse().ok()?))
+}
+
 impl Confine {
     /// A proxy on a free loopback port that forwards only to `start_url`'s
-    /// authority.
-    pub fn new(start_url: &str) -> std::io::Result<Confine> {
+    /// authority, or to every port of its host with `any_port`. It works for
+    /// the task of the thread that makes it.
+    pub fn new(
+        shared: &Arc<crate::net::Shared>,
+        start_url: &str,
+        any_port: bool,
+    ) -> std::io::Result<Confine> {
         let allow = authority_of(start_url)
             .ok_or_else(|| std::io::Error::other("start URL has no authority"))?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         Ok(Confine {
+            shared: shared.clone(),
+            timeouts: crate::net::SendContext::capture().task_timeouts,
             listener,
             allow,
+            any_port,
             stop: AtomicBool::new(false),
+            reached: AtomicBool::new(false),
+            failed: Mutex::new(None),
             forwarded: Mutex::new(Vec::new()),
         })
     }
@@ -110,6 +137,42 @@ impl Confine {
     /// The requests forwarded so far, oldest first.
     pub fn forwarded(&self) -> Vec<Forwarded> {
         self.forwarded.lock().clone()
+    }
+
+    /// Why nothing the browser asked for reached the target, when nothing did.
+    pub fn unreached(&self) -> Option<String> {
+        if self.reached.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.failed.lock().clone()
+    }
+
+    fn admits(&self, authority: &str) -> bool {
+        let host = |a| host_and_port(a).map(|x| x.0);
+        authority == self.allow || self.any_port && host(authority) == host(&self.allow)
+    }
+
+    /// A connection for `authority` over the transport set for its host. As
+    /// a `tunnel` it carries bytes to the target itself; otherwise an HTTP
+    /// upstream proxy is what answers on it.
+    fn dial(&self, authority: &str, tunnel: bool) -> Option<(TcpStream, upstream::UpstreamConfig)> {
+        let (host, port) = host_and_port(authority)?;
+        let config = self.shared.upstream_for(host);
+        let connected = if tunnel {
+            upstream::connect_tls_target_for(&config, host, port, self.timeouts)
+        } else {
+            upstream::connect_target_for(&config, host, port, self.timeouts)
+        };
+        match connected {
+            Ok(conn) => {
+                self.reached.store(true, Ordering::SeqCst);
+                Some((conn, config))
+            }
+            Err(e) => {
+                *self.failed.lock() = Some(e.to_string());
+                None
+            }
+        }
     }
 
     /// Accept and serve connections, each on its own scoped thread, until
@@ -143,14 +206,18 @@ impl Confine {
         );
         if method.eq_ignore_ascii_case("CONNECT") {
             let auth = target.to_ascii_lowercase();
-            if auth != self.allow {
+            if !self.admits(&auth) {
                 refuse(&mut client);
                 return;
             }
-            let Ok(upstream) = TcpStream::connect(&auth) else {
-                let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+            let Some((upstream, _)) = self.dial(&auth, true) else {
+                bad_gateway(&mut client);
                 return;
             };
+            // A tunnel may be quiet for as long as the page keeps it.
+            for conn in [&client, &upstream] {
+                let _ = conn.set_read_timeout(None);
+            }
             if client
                 .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 .is_err()
@@ -163,12 +230,13 @@ impl Confine {
             tunnel(client, upstream);
             return;
         }
-        if authority_of(target).as_deref() != Some(self.allow.as_str())
-            || !target.to_ascii_lowercase().starts_with("http://")
-        {
+        let authority = authority_of(target).filter(|a| self.admits(a));
+        let Some(authority) =
+            authority.filter(|_| target.to_ascii_lowercase().starts_with("http://"))
+        else {
             refuse(&mut client);
             return;
-        }
+        };
         let headers: Vec<(String, String)> = lines
             .filter(|l| !l.is_empty())
             .filter_map(|l| l.split_once(':'))
@@ -230,16 +298,23 @@ impl Confine {
             out.push_str(&format!("{k}: {v}\r\n"));
         }
         out.push_str("Connection: close\r\n\r\n");
-        let Ok(mut upstream) = TcpStream::connect(&self.allow) else {
-            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+        let Some((mut upstream, config)) = self.dial(&authority, false) else {
+            bad_gateway(&mut client);
             return;
         };
         let _ = upstream.set_read_timeout(Some(IDLE));
-        if upstream.write_all(out.as_bytes()).is_err() || upstream.write_all(&body).is_err() {
+        let (host, port) = host_and_port(&authority).unwrap_or_default();
+        let head = upstream::absolute_form_request(&config, out.as_bytes(), host, port);
+        if upstream.write_all(&head).is_err() || upstream.write_all(&body).is_err() {
             return;
         }
         let _ = std::io::copy(&mut upstream, &mut client);
     }
+}
+
+fn bad_gateway(client: &mut TcpStream) {
+    let _ = client
+        .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
 }
 
 fn refuse(client: &mut TcpStream) {
@@ -328,7 +403,12 @@ mod tests {
     #[test]
     fn forwards_the_target_records_bodies_and_refuses_other_hosts() {
         let (l, port) = origin();
-        let confine = Confine::new(&format!("http://127.0.0.1:{port}/")).unwrap();
+        let confine = Confine::new(
+            &crate::net::Shared::in_memory(),
+            &format!("http://127.0.0.1:{port}/"),
+            false,
+        )
+        .unwrap();
         let proxy = confine.port();
         std::thread::scope(|s| {
             s.spawn(|| confine.serve());
@@ -379,5 +459,50 @@ mod tests {
                 body: "k=v".into(),
             }]
         );
+    }
+
+    /// #1828: an upstream proxy gets the plain request in its own form and
+    /// carries the tunnel; the other ports of the target count as it.
+    #[test]
+    fn requests_and_tunnels_go_through_the_upstream_proxy() {
+        let (l, port) = origin();
+        let shared = crate::net::Shared::in_memory();
+        *shared.egress.upstream.lock() = upstream::UpstreamConfig {
+            kind: upstream::UpstreamKind::Http,
+            host: "127.0.0.1".into(),
+            port: port.to_string(),
+            ..Default::default()
+        };
+        let confine = Confine::new(&shared, "https://shop.test/", true).unwrap();
+        let proxy = confine.port();
+        std::thread::scope(|s| {
+            s.spawn(|| confine.serve());
+            let asked = s.spawn(move || {
+                [(); 2].map(|()| {
+                    let (mut c, _) = l.accept().unwrap();
+                    let (head, _) = read_head(&mut c).unwrap();
+                    c.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+                    let head = String::from_utf8(head).unwrap();
+                    head.lines().next().unwrap().to_string()
+                })
+            });
+            send(
+                proxy,
+                "GET http://shop.test:8080/a HTTP/1.1\r\nHost: shop.test:8080\r\n\r\n",
+            );
+            let tunnel = send(proxy, "CONNECT shop.test:443 HTTP/1.1\r\n\r\n");
+            assert!(tunnel.starts_with("HTTP/1.1 200"), "{tunnel}");
+            assert_eq!(
+                asked.join().unwrap(),
+                [
+                    "GET http://shop.test:8080/a HTTP/1.1",
+                    "CONNECT shop.test:443 HTTP/1.1"
+                ]
+            );
+            let off = send(proxy, "CONNECT shop.test.evil.example:443 HTTP/1.1\r\n\r\n");
+            assert!(off.starts_with("HTTP/1.1 403"), "{off}");
+            confine.stop();
+        });
+        assert_eq!(confine.unreached(), None);
     }
 }
