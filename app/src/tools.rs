@@ -1836,7 +1836,6 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
         let mut jar = serde_json::json!({});
         {
             use webprobe_core::burp_config::session_rules;
-            scope_notes.extend(session_rules::macro_export_notes(&macros));
             let rules = app.shared.session.rules.lock().clone();
             let j = app.shared.session.cookie_jar.lock();
             webprobe_core::burp_config::add_cookie_jar_options(&mut jar, &j.update_from);

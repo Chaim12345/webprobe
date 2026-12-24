@@ -3920,6 +3920,7 @@ mod dialog_key_tests {
             // Drawn by the frame loop in main.rs, after the tabs.
             crate::intruder_history::show(app, ui.ctx());
             crate::extensions_ui::show_ai_consent(app, ui.ctx());
+            crate::extensions_ui::show_java_ask(app, ui.ctx());
         });
         out.drop_without_applying_deltas();
     }
@@ -4189,6 +4190,15 @@ mod dialog_key_tests {
                         .push_back(("ext".into(), tx));
                 },
                 |a, _| !a.ext.ai_consent.pending.lock().unwrap().is_empty(),
+            ),
+            case(
+                "Java needed",
+                Tab::Dashboard,
+                |a, _| {
+                    let (tx, _rx) = std::sync::mpsc::channel();
+                    *a.ext.java_ask.pending.lock().unwrap() = Some(tx);
+                },
+                |a, _| a.ext.java_ask.pending.lock().unwrap().is_some(),
             ),
             case(
                 "New live task",

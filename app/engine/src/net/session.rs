@@ -176,7 +176,26 @@ fn warn_unfilled<'a>(shared: &Shared, who: &str, names: impl Iterator<Item = &'a
 /// `noaccept` turn those off per step. Stops at the first step with no
 /// response.
 pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
-    let (results, last) = run_macro_steps(
+    let (results, last) = send_macro(shared, text);
+    keep_answer(shared, last.as_ref());
+    results
+}
+
+/// What [`expand_placeholders`] reads from now on.
+fn keep_answer(shared: &Shared, last: Option<&crate::macros::Answer>) {
+    if let Some(last) = last {
+        let slot = shared.tool_state.get_or_insert::<MacroLastResponse>();
+        slot.lock().clone_from(last);
+    }
+}
+
+/// [`run_macro_text`] without keeping its answer; the last step's comes with
+/// the results.
+fn send_macro(
+    shared: &Shared,
+    text: &str,
+) -> (Vec<MacroStepResult>, Option<crate::macros::Answer>) {
+    run_macro_steps(
         &crate::macros::parse(text),
         &shared.session.cookie_jar,
         &mut |host, port, https, request| {
@@ -189,14 +208,7 @@ pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
                 send_raw_with(shared, &ctx, host, port, request, None).resp
             }
         },
-    );
-    if let Some(resp) = last {
-        *shared
-            .tool_state
-            .get_or_insert::<MacroLastResponse>()
-            .lock() = resp;
-    }
-    results
+    )
 }
 
 /// How a macro step is sent: host, port, whether to use TLS and the request;
@@ -296,11 +308,14 @@ fn expand_from(last: &crate::macros::Answer, value: &str) -> String {
 /// Run a stored macro by name. Returns the last step's response, or `None`
 /// when the macro is unknown, empty, or a step got no response.
 pub fn run_macro(shared: &Shared, name: &str) -> Option<crate::macros::Answer> {
-    run_macro_kept(shared, name).0
+    let (last, _) = send_stored_macro(shared, name);
+    keep_answer(shared, last.as_ref());
+    last
 }
 
-/// [`run_macro`], with what each step sent and got.
-fn run_macro_kept(
+/// [`run_macro`] without keeping its answer, and with what each step sent
+/// and got.
+fn send_stored_macro(
     shared: &Shared,
     name: &str,
 ) -> (Option<crate::macros::Answer>, Vec<MenuMessage>) {
@@ -310,17 +325,12 @@ fn run_macro_kept(
     let Some(text) = text else {
         return Default::default();
     };
-    let results = run_macro_text(shared, &text);
+    let (results, answer) = send_macro(shared, &text);
     for (at, (step, result)) in crate::macros::parse(&text).iter().zip(&results).enumerate() {
         let missing = (step.derive.iter().map(|(name, _)| name.as_str()))
             .filter(|name| !result.derived.iter().any(|(n, _)| n == name));
         warn_unfilled(shared, &format!("Macro {name}, step {}", at + 1), missing);
     }
-    let answer = results.last().and_then(|last| {
-        let mut answer = crate::macros::Answer::from(last.response.as_deref()?);
-        answer.captured.clone_from(&last.captured);
-        Some(answer)
-    });
     let sent = results.into_iter().map(|step| MenuMessage {
         request: step.request,
         response: step.response,
@@ -411,13 +421,15 @@ pub(super) fn rules_need_body(
 /// * use cookie: reuse the newest Set-Cookie value of that name from history
 /// * use cookie jar: put the jar's cookies for this URL on the request
 /// * run macro: run the named macro first, then update the request's
-///   cookies from the jar (which the macro's response has just fed) and its
-///   parameters from the macro's last response
+///   cookies from the jar (which the macro's response has just fed), its
+///   parameters from the macro's last response and its headers from that
+///   response's custom parameters
 /// * invoke extension: the extension's action changes the request; it sees
 ///   what the macro of an earlier rule sent and got
-/// * check session: send the request as it stands and look for the rule's
-///   expression in the response; when that shows the session is invalid,
-///   run the named macro (a login) and update the request's cookies
+/// * check session: send the request as it stands, or run the check's own
+///   macro, and look for the rule's expression in the response; when that
+///   shows the session is invalid, run the named macro (a login) and update
+///   the request's cookies. When it is valid, `stop_if_valid` ends the rules
 ///
 /// A `{name}` in a value is filled from the macro that ran for this request,
 /// if one did: requests of other threads run the same macros meanwhile, and
@@ -459,7 +471,8 @@ pub fn apply_session_rules_for(
     let after_macro = |rule: &SessionRule, out: &[u8]| {
         let mut last = None;
         if !rule.value.is_empty() {
-            (last, *sent.borrow_mut()) = run_macro_kept(shared, &rule.value);
+            (last, *sent.borrow_mut()) = send_stored_macro(shared, &rule.value);
+            keep_answer(shared, last.as_ref());
         }
         let mut out = from_jar(rule, out);
         if let Some(last) = &last {
@@ -475,6 +488,22 @@ pub fn apply_session_rules_for(
                     None => unfilled.push(name),
                 }
             }
+            // Burp's "parameters and headers": a header the request has takes
+            // the custom parameter of its name.
+            for (name, value) in &last.captured {
+                let headers = util::parse_http(&out).headers;
+                let Some((header, _)) = headers.iter().find(|(h, _)| h.eq_ignore_ascii_case(name))
+                else {
+                    continue;
+                };
+                // A line break would start another header.
+                if rule.params.admits(name)
+                    && ctx.sets_header(&out, header)
+                    && !value.contains(['\r', '\n'])
+                {
+                    out = util::replace_or_add_header(&out, header, value);
+                }
+            }
             // A rule for every parameter there may be is not about each one.
             if rule.params.only {
                 let who = format!("Session rule '{}'", rule.name);
@@ -486,6 +515,35 @@ pub fn apply_session_rules_for(
             *own.borrow_mut() = last;
         }
         (out, ran)
+    };
+    // What "check session" does about an invalid session.
+    let recover = |rule: &SessionRule, out: &[u8]| {
+        if rule.value == BROWSER_RECOVERY {
+            shared.log(&format!(
+                "Session rule '{}': session invalid, waiting for an in-browser login to {host}",
+                rule.name
+            ));
+            let ok = shared.session.browser_recovery.ask(
+                &host,
+                &rule.name,
+                BROWSER_RECOVERY_WAIT,
+                || shared.wake(),
+            );
+            shared.log(&format!(
+                "Session rule '{}': in-browser recovery {}",
+                rule.name,
+                if ok { "done" } else { "cancelled" }
+            ));
+            return from_jar(rule, out);
+        }
+        let (out, ok) = after_macro(rule, out);
+        shared.log(&format!(
+            "Session rule '{}': session invalid, macro {} {}",
+            rule.name,
+            rule.value,
+            if ok { "ran" } else { "did not run" }
+        ));
+        out
     };
     for rule in rules {
         if !rule_applies(shared, &rule, tool, (&host, port, https), &out) {
@@ -581,6 +639,25 @@ pub fn apply_session_rules_for(
                     if ok { "ok" } else { "failed" }
                 ));
             }
+            "check session" if !rule.check_how.by_macro.is_empty() => {
+                let by_macro = &rule.check_how.by_macro;
+                // Not kept: a `{name}` stands for what a login answered.
+                let (answer, _) = send_stored_macro(shared, by_macro);
+                let Some(invalid) =
+                    answer.and_then(|a| session_invalid(shared, &rule, a.response()))
+                else {
+                    shared.log(&format!(
+                        "Session rule '{}': the session was not checked with macro {by_macro}",
+                        rule.name
+                    ));
+                    continue;
+                };
+                if invalid {
+                    out = recover(&rule, &out);
+                } else if rule.check_how.stop_if_valid {
+                    break;
+                }
+            }
             "check session" => {
                 let probe_ctx = SendContext::capture().for_session();
                 let probe = if https {
@@ -609,40 +686,32 @@ pub fn apply_session_rules_for(
                             .into(),
                     );
                 }
-                let found = !rule.check.is_empty()
-                    && String::from_utf8_lossy(&crate::macros::plain(&resp))
-                        .to_ascii_lowercase()
-                        .contains(&rule.check.to_ascii_lowercase());
-                let invalid = found == rule.check_invalid_on_match;
-                if invalid && rule.value == BROWSER_RECOVERY {
-                    shared.log(&format!("Session rule '{}': session invalid, waiting for an in-browser login to {host}", rule.name));
-                    let ok = shared.session.browser_recovery.ask(
-                        &host,
-                        &rule.name,
-                        BROWSER_RECOVERY_WAIT,
-                        || shared.wake(),
-                    );
-                    out = from_jar(&rule, &out);
-                    shared.log(&format!(
-                        "Session rule '{}': in-browser recovery {}",
-                        rule.name,
-                        if ok { "done" } else { "cancelled" }
-                    ));
-                } else if invalid {
-                    let ok;
-                    (out, ok) = after_macro(&rule, &out);
-                    shared.log(&format!(
-                        "Session rule '{}': session invalid, macro {} {}",
-                        rule.name,
-                        rule.value,
-                        if ok { "ran" } else { "did not run" }
-                    ));
+                match session_invalid(shared, &rule, &crate::macros::plain(&resp)) {
+                    Some(true) => out = recover(&rule, &out),
+                    Some(false) if rule.check_how.stop_if_valid => break,
+                    _ => {}
                 }
             }
             _ => {}
         }
     }
     Ok(out)
+}
+
+/// Whether `response` (its body decoded) shows an invalid session. None, and
+/// a line in the log, when the rule's expression is not a valid one: then
+/// nothing is known about the session.
+fn session_invalid(shared: &Shared, rule: &SessionRule, response: &[u8]) -> Option<bool> {
+    match rule.check_how.finds(&rule.check, response) {
+        Ok(found) => Some(found == rule.check_invalid_on_match),
+        Err(why) => {
+            shared.log(&format!(
+                "Session rule '{}': the expression to look for is not valid: {why}",
+                rule.name
+            ));
+            None
+        }
+    }
 }
 
 /// Run the "post-request macro" rules for a request that was just sent.

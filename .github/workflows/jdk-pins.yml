@@ -1,0 +1,85 @@
+name: jdk-pins
+
+# #1753: WebProbe offers to download Java when an extension needs it and none
+# is installed. Every week this checks that each pinned archive
+# (app/support/src/jdk_pins.rs) is still there with its size and SHA-256, and
+# runs the real download and unpacking on Linux, Windows and macOS.
+
+on:
+  schedule:
+    # Mondays 05:17 UTC, staggered off the top of the hour.
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - app/support/src/jdk.rs
+      - app/support/src/jdk_pins.rs
+      - .github/workflows/jdk-pins.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jdk-pins-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  archives:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Every pinned archive has its size and SHA-256
+        run: |
+          python3 - <<'EOF'
+          import hashlib, re, sys, urllib.request
+          text = open("app/support/src/jdk_pins.rs").read()
+          pins = re.findall(r'size: ([\d_]+),\s*sha256: "(\w+)",\s*url: "([^"]+)"', text)
+          bad = 0 if len(pins) == 6 else 1
+          print(f"{len(pins)} pins")
+          for size, sha256, url in pins:
+              got, digest = 0, hashlib.sha256()
+              try:
+                  with urllib.request.urlopen(url, timeout=60) as r:
+                      while block := r.read(1 << 20):
+                          got += len(block)
+                          digest.update(block)
+              except OSError as e:
+                  print(f"::error::{url}: {e}")
+                  bad += 1
+                  continue
+              ok = got == int(size.replace("_", "")) and digest.hexdigest() == sha256
+              bad += not ok
+              print("ok" if ok else f"::error::not the pinned file ({got} bytes, {digest.hexdigest()}):", url)
+          sys.exit(1 if bad else 0)
+          EOF
+
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          save-if: ${{ github.event_name == 'schedule' }}
+      - name: Download, unpack and run the pinned build
+        env:
+          WEBPROBE_DATA_DIR: ${{ runner.temp }}/webprobe-data
+        run: |
+          set -o pipefail
+          cargo +1.100.0 test --locked -p webprobe-support --lib the_pinned_build_downloads_and_runs -- --ignored | tee install.log
+          grep -q '1 passed' install.log
