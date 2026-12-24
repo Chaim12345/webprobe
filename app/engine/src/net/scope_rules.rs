@@ -967,6 +967,19 @@ impl ScopeRules {
         }
     }
 
+    /// [`in_scope`](Self::in_scope) for an item that does not say which
+    /// port it was on: the two default ports and those the rules name.
+    pub fn in_scope_on_some_port(&self, host: &str, path: &str) -> bool {
+        let named = self.compiled.iter().filter_map(|r| match &r.matcher {
+            PatternMatcher::UrlPrefix(p) => Some(p.port),
+            _ => None,
+        });
+        [443, 80].into_iter().chain(named).any(|port| {
+            self.in_scope_exchange(true, host, port, path)
+                || self.in_scope_exchange(false, host, port, path)
+        })
+    }
+
     /// The one-shot transport's port checkpoint (F-22, the CEO ruling on
     /// the #1345 review's finding 1): on a non-default port only an
     /// advanced include rule that explicitly names the port satisfies the

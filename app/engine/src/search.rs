@@ -611,10 +611,7 @@ impl Run<'_> {
                             let origin = crate::crawl::origin_of(base).unwrap_or_default();
                             scope.in_scope(&format!("{origin}{}", issue.path))
                         }
-                        None => {
-                            scope.in_scope_exchange(true, &issue.host, 443, &issue.path)
-                                || scope.in_scope_exchange(false, &issue.host, 80, &issue.path)
-                        }
+                        None => scope.in_scope_on_some_port(&issue.host, &issue.path),
                     };
                 if in_scope {
                     // An issue's own words are searched whatever message
@@ -1164,6 +1161,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ids, [1, 3]);
+    }
+
+    /// An issue without a base URL does not say which port it was on: one of
+    /// a site on port 3000 is found when the scope names that port (#1825).
+    #[test]
+    fn an_issue_without_a_port_is_looked_for_on_the_scopes_ports() {
+        let shared = seeded();
+        shared.issues.lock().push(ScanIssue {
+            id: 9,
+            name: "Portless finding".into(),
+            host: "app.example".into(),
+            path: "/issue".into(),
+            ..Default::default()
+        });
+        let mut opts = SearchOptions::text("Portless finding");
+        opts.in_scope_only = true;
+        let found = |site: &str, port| {
+            let mut scope = ScopeRules::default();
+            scope.add_origin(false, site, port);
+            let mut n = 0;
+            let progress = SearchProgress::default();
+            search(&shared, &opts, &scope, &progress, &mut |_| {
+                n += 1;
+                true
+            })
+            .unwrap();
+            n
+        };
+        assert_eq!(found("app.example", 3000), 1);
+        assert_eq!(found("app.example", 80), 1);
+        assert_eq!(found("other.example", 3000), 0);
     }
 
     #[test]
