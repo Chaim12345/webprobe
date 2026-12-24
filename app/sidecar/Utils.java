@@ -240,7 +240,7 @@ final class Utils {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (GZIPInputStream z = new GZIPInputStream(new ByteArrayInputStream(in))) {
             byte[] buf = new byte[4096];
-            for (int n; (n = z.read(buf)) != -1; ) out.write(buf, 0, n);
+            for (int n; out.size() < 1 << 26 && (n = z.read(buf)) != -1; ) out.write(buf, 0, n); // at most 64 MB
         } catch (java.io.EOFException e) {
             return out.toByteArray();
         } catch (java.io.IOException e) {
@@ -276,7 +276,7 @@ final class Utils {
         ByteArrayOutputStream out = new ByteArrayOutputStream(in.length);
         byte[] buf = new byte[1024];
         try {
-            while (!inf.finished()) {
+            while (!inf.finished() && out.size() < 1 << 26) { // at most 64 MB
                 int n = inf.inflate(buf);
                 if (n == 0) break;
                 out.write(buf, 0, n);
