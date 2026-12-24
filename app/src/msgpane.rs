@@ -2982,9 +2982,7 @@ pub fn inspector_ex(
         }
     });
     if let Some(version) = switched {
-        return Some(
-            crate::reqfmt::with_version(&String::from_utf8_lossy(req), version).into_bytes(),
-        );
+        return Some(insp::with_version(req, version));
     }
     let edit = applied?;
     let out = insp::apply(req, &edit);

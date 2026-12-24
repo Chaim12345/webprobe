@@ -28,11 +28,14 @@
 mod issue_texts;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io;
+use std::ops::Range;
 use std::path::Path;
+use webprobe_core::body::Body;
 use webprobe_core::history::{ProxyHistory, Which};
 
 use webprobe_core::scan::ScanIssue;
-use webprobe_core::util::html_encode;
+use webprobe_core::util::{html_encode, sanitize_issue_html};
 
 /// Report file type (burp.Zwiu HTML / XML).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,13 +369,18 @@ impl KnowledgeBase {
 // ---------------------------------------------------------------------------
 // Report model
 
-/// One request/response pair attached to an issue.
+/// One request/response pair attached to an issue. The messages are handles
+/// to the ones the issue or the history has, not copies (#1815).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Evidence {
     pub method: String,
-    pub request: Vec<u8>,
-    pub response: Option<Vec<u8>>,
+    pub request: Body,
+    pub response: Option<Body>,
     pub redirected: bool,
+    /// What was selected in the messages when the issue was recorded by hand,
+    /// as byte ranges (start, end).
+    pub request_marks: Vec<(usize, usize)>,
+    pub response_marks: Vec<(usize, usize)>,
 }
 
 /// One issue with everything a report needs.
@@ -579,18 +587,21 @@ pub fn build_report_issues(
                                 x.request.split(|b| *b == b' ').next().unwrap_or_default(),
                             )
                             .into_owned(),
-                            request: x.request.to_vec(),
-                            response: x.response.as_ref().map(|r| r.to_vec()),
+                            request: x.request.clone().into(),
+                            response: x.response.clone().map(Body::from),
                             redirected: false,
+                            request_marks: x.request_marks.clone(),
+                            response_marks: x.response_marks.clone(),
                         })
                         .collect()
                 } else {
                     ev.map(|e| {
                         vec![Evidence {
                             method: e.method.clone(),
-                            request: e.req_raw.to_vec(),
-                            response: e.resp_raw.as_deref().map(<[u8]>::to_vec),
-                            redirected: false,
+                            // One in a project file is read when it is written.
+                            request: e.req_raw.unread(),
+                            response: e.resp_raw.as_ref().map(Body::unread),
+                            ..Default::default()
                         }]
                     })
                     .unwrap_or_default()
@@ -598,6 +609,69 @@ pub fn build_report_issues(
             }
         })
         .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Output
+
+/// Report text on its way to a file. It goes there a part at a time, so a
+/// report with many large messages is never in memory as a whole (#1815).
+struct Out<'a> {
+    text: String,
+    to: &'a mut dyn io::Write,
+    bytes: u64,
+    /// The first error; nothing is written after it.
+    failed: io::Result<()>,
+}
+
+impl<'a> Out<'a> {
+    const PART: usize = 64 * 1024;
+
+    fn new(to: &'a mut dyn io::Write) -> Self {
+        Out {
+            text: String::new(),
+            to,
+            bytes: 0,
+            failed: Ok(()),
+        }
+    }
+
+    fn push_str(&mut self, s: &str) {
+        self.text.push_str(s);
+        if self.text.len() >= Self::PART {
+            self.pass_on();
+        }
+    }
+
+    fn push(&mut self, c: char) {
+        self.text.push(c);
+    }
+
+    fn pass_on(&mut self) {
+        if self.failed.is_ok() {
+            self.failed = self.to.write_all(self.text.as_bytes());
+            self.bytes += self.text.len() as u64;
+        }
+        self.text.clear();
+    }
+
+    /// The number of bytes written, all of them.
+    fn finish(mut self) -> io::Result<u64> {
+        self.pass_on();
+        self.failed?;
+        self.to.flush()?;
+        Ok(self.bytes)
+    }
+}
+
+/// What `write` writes, as text.
+fn as_text(write: impl FnOnce(&mut Out<'_>)) -> String {
+    let mut bytes = Vec::new();
+    let mut out = Out::new(&mut bytes);
+    write(&mut out);
+    // Writing to memory does not fail.
+    let _ = out.finish();
+    String::from_utf8(bytes).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -683,9 +757,10 @@ const XML_DTD: &[&str] = &[
     "]>",
 ];
 
-/// Burp's character filter for CDATA content (Zfkt.ZG): bytes below 0x20
+/// Burp's character filter for messages in CDATA (Zfkt.ZG): bytes below 0x20
 /// other than TAB/LF/CR, and every byte >= 0x80 (negative as a Java byte),
-/// become '.'.
+/// become '.'. Burp runs all text through it. The document is UTF-8, so
+/// WebProbe's names, paths and details keep their characters ([`xml_chars`]).
 fn xml_byte(b: u8) -> char {
     match b {
         9 | 10 | 13 => b as char,
@@ -694,10 +769,39 @@ fn xml_byte(b: u8) -> char {
     }
 }
 
+/// Text without the characters an XML document cannot hold, which are '.'.
+pub(crate) fn xml_chars(s: &str) -> String {
+    let allowed = |c: char| match c {
+        '\t' | '\n' | '\r' => true,
+        '\u{fffe}' | '\u{ffff}' => false,
+        c => !c.is_control(),
+    };
+    s.chars()
+        .map(|c| if allowed(c) { c } else { '.' })
+        .collect()
+}
+
+/// An element with text of WebProbe's own in CDATA.
+fn xml_text_element(out: &mut Out<'_>, indent: &str, tag: &str, text: &str) {
+    xml_cdata(out, indent, tag, None, &xml_chars(text));
+}
+
+/// An element with a message in CDATA.
+fn xml_message_element(
+    out: &mut Out<'_>,
+    indent: &str,
+    tag: &str,
+    attrs: Option<&str>,
+    data: &[u8],
+) {
+    let text: String = data.iter().map(|&b| xml_byte(b)).collect();
+    xml_cdata(out, indent, tag, attrs, &text);
+}
+
 /// Zfkt.Zn: `indent<tag attrs>` + CDATA sections + `</tag>\r\n`. A section is
 /// closed after every `]]>` occurrence's first `]`, so the terminator never
 /// appears inside one section. Empty data writes no CDATA at all.
-fn xml_cdata_element(out: &mut String, indent: &str, tag: &str, attrs: Option<&str>, data: &[u8]) {
+fn xml_cdata(out: &mut Out<'_>, indent: &str, tag: &str, attrs: Option<&str>, text: &str) {
     out.push_str(indent);
     out.push('<');
     out.push_str(tag);
@@ -707,14 +811,13 @@ fn xml_cdata_element(out: &mut String, indent: &str, tag: &str, attrs: Option<&s
     }
     out.push('>');
     let mut start = 0;
-    while start < data.len() {
-        let end = data[start..]
-            .windows(3)
-            .position(|w| w == b"]]>")
+    while start < text.len() {
+        let end = text[start..]
+            .find("]]>")
             .map(|p| start + p + 1)
-            .unwrap_or(data.len());
+            .unwrap_or(text.len());
         out.push_str("<![CDATA[");
-        out.extend(data[start..end].iter().map(|&b| xml_byte(b)));
+        out.push_str(&text[start..end]);
         out.push_str("]]>");
         start = end;
     }
@@ -727,7 +830,8 @@ fn xml_cdata_element(out: &mut String, indent: &str, tag: &str, attrs: Option<&s
 /// (host, ip). Burp writes them unescaped; escaping is a no-op for normal
 /// hostnames and keeps the document well-formed for hostile ones.
 fn xml_text(s: &str) -> String {
-    s.replace('&', "&amp;")
+    xml_chars(s)
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
@@ -766,7 +870,10 @@ pub fn export_time(secs: u64) -> String {
 
 /// Burp's issue export (Zb2g.Zm). `export_time` is the exportTime attribute.
 pub fn xml_report(issues: &[ReportIssue], o: &ReportOptions, export_time: &str) -> String {
-    let mut out = String::new();
+    as_text(|out| write_xml(issues, o, export_time, out))
+}
+
+fn write_xml(issues: &[ReportIssue], o: &ReportOptions, export_time: &str, out: &mut Out<'_>) {
     if o.base64 {
         out.push_str("<?xml version=\"1.0\"?>\r\n");
     } else {
@@ -794,14 +901,14 @@ pub fn xml_report(issues: &[ReportIssue], o: &ReportOptions, export_time: &str) 
             is.serial
         ));
         out.push_str(&format!("{i2}<type>{}</type>\r\n", is.type_index));
-        xml_cdata_element(&mut out, i2, "name", None, is.name.as_bytes());
+        xml_text_element(out, i2, "name", &is.name);
         out.push_str(&format!(
             "{i2}<host ip=\"{}\">{}</host>\r\n",
             xml_text(&is.ip),
             xml_text(&is.origin)
         ));
-        xml_cdata_element(&mut out, i2, "path", None, is.path.as_bytes());
-        xml_cdata_element(&mut out, i2, "location", None, is.location.as_bytes());
+        xml_text_element(out, i2, "path", &is.path);
+        xml_text_element(out, i2, "location", &is.location);
         out.push_str(&format!(
             "{i2}<severity>{}</severity>\r\n",
             is.severity_label()
@@ -826,28 +933,22 @@ pub fn xml_report(issues: &[ReportIssue], o: &ReportOptions, export_time: &str) 
         ];
         for (on, tag, val) in sections {
             if let (true, Some(v)) = (on, val) {
-                xml_cdata_element(&mut out, i2, tag, None, v.as_bytes());
+                xml_text_element(out, i2, tag, v);
             }
         }
         if let (true, Some(d)) = (o.issue_detail, &is.detail) {
-            xml_cdata_element(&mut out, i2, "issueDetail", None, html_encode(d).as_bytes());
+            xml_text_element(out, i2, "issueDetail", &sanitize_issue_html(d));
         }
         if let (true, Some(d)) = (o.remediation_detail, &is.remediation_detail) {
-            xml_cdata_element(
-                &mut out,
-                i2,
-                "remediationDetail",
-                None,
-                html_encode(d).as_bytes(),
-            );
+            xml_text_element(out, i2, "remediationDetail", &sanitize_issue_html(d));
         }
         // Zpa6.Zc: one requestresponse per message pair, when either side is
         // included and present. XML has no "relevant extract": Burp's wizard
         // switches it to full (Zrac.ZX), so any non-Omit mode writes it all.
         for ev in &is.evidence {
-            let req = (o.requests != MessageMode::Omit).then_some(&ev.request);
+            let req = (o.requests != MessageMode::Omit).then(|| ev.request.unread());
             let resp = if o.responses != MessageMode::Omit {
-                ev.response.as_ref()
+                ev.response.as_ref().map(Body::unread)
             } else {
                 None
             };
@@ -857,20 +958,20 @@ pub fn xml_report(issues: &[ReportIssue], o: &ReportOptions, export_time: &str) 
             out.push_str(i2);
             out.push_str("<requestresponse>\r\n");
             if let Some(r) = req {
-                let r = limited(r, o.request_limit);
+                let r = limited(&r, o.request_limit);
                 let method = xml_text(&ev.method);
                 if o.base64 {
                     let b = webprobe_core::util::b64_encode(r);
-                    xml_cdata_element(
-                        &mut out,
+                    xml_message_element(
+                        out,
                         i3,
                         "request",
                         Some(&format!("method=\"{method}\" base64=\"true\"")),
                         b.as_bytes(),
                     );
                 } else {
-                    xml_cdata_element(
-                        &mut out,
+                    xml_message_element(
+                        out,
                         i3,
                         "request",
                         Some(&format!("method=\"{method}\" base64=\"false\"")),
@@ -879,18 +980,12 @@ pub fn xml_report(issues: &[ReportIssue], o: &ReportOptions, export_time: &str) 
                 }
             }
             if let Some(r) = resp {
-                let r = limited(r, o.response_limit);
+                let r = limited(&r, o.response_limit);
                 if o.base64 {
                     let b = webprobe_core::util::b64_encode(r);
-                    xml_cdata_element(
-                        &mut out,
-                        i3,
-                        "response",
-                        Some("base64=\"true\""),
-                        b.as_bytes(),
-                    );
+                    xml_message_element(out, i3, "response", Some("base64=\"true\""), b.as_bytes());
                 } else {
-                    xml_cdata_element(&mut out, i3, "response", Some("base64=\"false\""), r);
+                    xml_message_element(out, i3, "response", Some("base64=\"false\""), r);
                 }
                 out.push_str(&format!(
                     "{i3}<responseRedirected>{}</responseRedirected>\r\n",
@@ -904,7 +999,6 @@ pub fn xml_report(issues: &[ReportIssue], o: &ReportOptions, export_time: &str) 
         out.push_str("</issue>\r\n");
     }
     out.push_str("</issues>\r\n");
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1074,36 +1168,145 @@ fn sev_class(label: &str) -> String {
     format!("sev_{}", label.to_ascii_lowercase().replace(' ', "_"))
 }
 
+/// How much of a body a "relevant extract" shows when nothing in it is known
+/// to be the proof, and how much around each place that is.
+const EXTRACT_BODY: usize = 1024;
+const EXTRACT_AROUND: usize = 240;
+/// Places shown of one message.
+const EXTRACT_PLACES: usize = 4;
+
 /// The message as it appears in the report: lossy text, limited, and for
-/// "relevant extract" the head plus the start of the body (scan issues carry
-/// no highlight markers, so there is no narrower extract to take).
-fn message_text(data: &[u8], mode: MessageMode, limit: Option<usize>) -> Option<String> {
-    const EXTRACT_BODY: usize = 1024;
-    let data = limited(data, limit);
+/// "relevant extract" the head and the parts of the body around `proof`
+/// (#1815), or the start of the body.
+fn message_text(
+    data: &[u8],
+    mode: MessageMode,
+    limit: Option<usize>,
+    proof: impl FnOnce(&[u8]) -> Vec<Range<usize>>,
+) -> Option<String> {
     match mode {
         MessageMode::Omit => None,
-        MessageMode::Full => Some(String::from_utf8_lossy(data).into_owned()),
+        MessageMode::Full => Some(String::from_utf8_lossy(limited(data, limit)).into_owned()),
         MessageMode::Extract => {
-            let head = webprobe_core::util::find_head_end(data)
-                .unwrap_or(data.len())
-                .min(data.len());
-            let body = &data[head..];
-            let mut s = String::from_utf8_lossy(&data[..head]).into_owned();
-            s.push_str(&String::from_utf8_lossy(
-                &body[..body.len().min(EXTRACT_BODY)],
-            ));
-            if body.len() > EXTRACT_BODY {
-                s.push_str(&format!(
-                    "\n...[{} more bytes]...",
-                    body.len() - EXTRACT_BODY
-                ));
+            let mut left = limit.filter(|n| *n > 0).unwrap_or(usize::MAX);
+            let mut s = String::new();
+            let mut at = 0;
+            let more = |n: usize| format!("\n...[{n} more bytes]...");
+            for part in extract(data, &proof(data)) {
+                if left == 0 {
+                    break;
+                }
+                if part.start > at {
+                    s.push_str(&more(part.start - at));
+                    s.push('\n');
+                }
+                at = part.end.min(part.start.saturating_add(left));
+                left -= at - part.start;
+                s.push_str(&String::from_utf8_lossy(&data[part.start..at]));
+            }
+            if at < data.len() {
+                s.push_str(&more(data.len() - at));
             }
             Some(s)
         }
     }
 }
 
-fn summary_table_html(issues: &[ReportIssue], o: &ReportOptions, out: &mut String) {
+/// The parts of a message an extract shows, in order.
+fn extract(data: &[u8], proof: &[Range<usize>]) -> Vec<Range<usize>> {
+    let head = webprobe_core::util::find_head_end(data)
+        .unwrap_or(data.len())
+        .min(data.len());
+    // Not in the middle of a character.
+    let inside = |at: usize| at < data.len() && data[at] & 0xc0 == 0x80;
+    let mut start = (head + EXTRACT_BODY).min(data.len());
+    while inside(start) {
+        start += 1;
+    }
+    if data.len() == start || proof.iter().all(|p| p.end <= start) {
+        return std::iter::once(0..start).collect();
+    }
+    let mut places: Vec<&Range<usize>> = proof.iter().filter(|p| p.end > head).collect();
+    places.sort_by_key(|p| p.start);
+    let mut parts: Vec<Range<usize>> = std::iter::once(0..head).collect();
+    for place in places.into_iter().take(EXTRACT_PLACES) {
+        let mut from = place.start.saturating_sub(EXTRACT_AROUND).max(head);
+        let mut to = place.end.min(place.start + EXTRACT_BODY) + EXTRACT_AROUND;
+        while from > head && inside(from) {
+            from -= 1;
+        }
+        while inside(to) {
+            to += 1;
+        }
+        let to = to.min(data.len());
+        match parts.last_mut() {
+            Some(last) if from <= last.end => last.end = last.end.max(to),
+            _ => parts.push(from..to),
+        }
+    }
+    parts
+}
+
+/// What to look for in the messages of an issue, best first: what its detail
+/// names in bold (the payload, the text that was matched), and then the values
+/// that were sent.
+fn proof_words(detail: Option<&str>, request: &[u8]) -> [Vec<String>; 2] {
+    use webprobe_core::inspector::{Section, sections};
+    let named = detail
+        .unwrap_or_default()
+        .split("<b>")
+        .skip(1)
+        .filter_map(|s| Some(webprobe_core::util::html_decode(s.split_once("</b>")?.0)))
+        .filter(|word| word.len() >= 4)
+        .collect();
+    // A plain short word is in many pages.
+    let telling = |v: &String| {
+        v.len() >= 8 || (v.len() >= 4 && !v.bytes().all(|b| b.is_ascii_alphanumeric()))
+    };
+    let sent = sections(request, None)
+        .into_iter()
+        .filter(|(section, _)| matches!(section, Section::Query | Section::Body))
+        .flat_map(|(_, items)| items)
+        .map(|(_, value)| value)
+        .filter(telling)
+        .collect();
+    let mut words: [Vec<String>; 2] = [named, sent];
+    for list in &mut words {
+        list.sort_by_key(|word| std::cmp::Reverse(word.len()));
+    }
+    words
+}
+
+/// Where the proof of the issue is in `data`: the parts marked by hand, or
+/// the places of the best words that are in the body.
+fn proof_in(data: &[u8], marks: &[(usize, usize)], words: &[Vec<String>; 2]) -> Vec<Range<usize>> {
+    if !marks.is_empty() {
+        let inside = |&(a, b): &(usize, usize)| (a < b && b <= data.len()).then_some(a..b);
+        return marks.iter().filter_map(inside).collect();
+    }
+    let head = webprobe_core::util::find_head_end(data)
+        .unwrap_or(data.len())
+        .min(data.len());
+    let mut found: Vec<Range<usize>> = Vec::new();
+    for list in words {
+        for word in list {
+            let mut from = head;
+            while found.len() < EXTRACT_PLACES
+                && let Some(at) = webprobe_core::util::find_sub(&data[from..], word.as_bytes())
+            {
+                let place = from + at..from + at + word.len();
+                from = place.end;
+                found.push(place);
+            }
+        }
+        if !found.is_empty() {
+            break;
+        }
+    }
+    found
+}
+
+fn summary_table_html(issues: &[ReportIssue], o: &ReportOptions, out: &mut Out<'_>) {
     let mut counts = [[0usize; 3]; 5];
     for i in issues {
         let row = if i.false_positive {
@@ -1155,7 +1358,7 @@ fn summary_table_html(issues: &[ReportIssue], o: &ReportOptions, out: &mut Strin
     out.push_str("</table>\n");
 }
 
-fn bar_chart_html(issues: &[ReportIssue], o: &ReportOptions, out: &mut String) {
+fn bar_chart_html(issues: &[ReportIssue], o: &ReportOptions, out: &mut Out<'_>) {
     let mut counts = [0usize; 5];
     for i in issues {
         counts[if i.false_positive {
@@ -1191,7 +1394,7 @@ fn number(path: &[usize]) -> String {
         .join(".")
 }
 
-fn toc_html(sections: &[Section], prefix: &mut Vec<usize>, levels: u8, out: &mut String) {
+fn toc_html(sections: &[Section], prefix: &mut Vec<usize>, levels: u8, out: &mut Out<'_>) {
     for (n, s) in sections.iter().enumerate() {
         prefix.push(n + 1);
         let depth = prefix.len() - 1;
@@ -1211,10 +1414,10 @@ fn toc_html(sections: &[Section], prefix: &mut Vec<usize>, levels: u8, out: &mut
 /// An issue's own text: HTML in which only plain formatting tags count, as in
 /// the issue view (#1786).
 fn detail_html(text: &str) -> String {
-    webprobe_core::util::sanitize_issue_html(text).replace('\n', "<br>")
+    sanitize_issue_html(text).replace('\n', "<br>")
 }
 
-fn issue_body_html(is: &ReportIssue, o: &ReportOptions, out: &mut String) {
+fn issue_body_html(is: &ReportIssue, o: &ReportOptions, out: &mut Out<'_>) {
     out.push_str("<h2>Summary</h2>\n<table class=\"summary_table\">\n");
     out.push_str(&format!(
         "<tr><td>Severity:&nbsp;&nbsp;</td><td><b class=\"{}\">&nbsp;{}&nbsp;</b></td></tr>\n",
@@ -1259,22 +1462,27 @@ fn issue_body_html(is: &ReportIssue, o: &ReportOptions, out: &mut String) {
     }
     let many = is.evidence.len() > 1;
     for (n, ev) in is.evidence.iter().enumerate() {
+        // Handles of its own: a message read from a project file goes again.
+        let request = ev.request.unread();
+        let words = proof_words(is.detail.as_deref(), &request);
         let suffix = if many {
             format!(" {}", n + 1)
         } else {
             String::new()
         };
-        if let Some(t) = message_text(&ev.request, o.requests, o.request_limit) {
+        if let Some(t) = message_text(&request, o.requests, o.request_limit, |data| {
+            proof_in(data, &ev.request_marks, &words)
+        }) {
             out.push_str(&format!(
                 "<h2>Request{suffix}</h2>\n<div class=\"rr_div\">{}</div>\n",
                 html_encode(&t)
             ));
         }
-        if let Some(t) = ev
-            .response
-            .as_ref()
-            .and_then(|r| message_text(r, o.responses, o.response_limit))
-        {
+        if let Some(t) = ev.response.as_ref().and_then(|r| {
+            message_text(&r.unread(), o.responses, o.response_limit, |data| {
+                proof_in(data, &ev.response_marks, &words)
+            })
+        }) {
             out.push_str(&format!(
                 "<h2>Response{suffix}</h2>\n<div class=\"rr_div\">{}</div>\n",
                 html_encode(&t)
@@ -1283,7 +1491,7 @@ fn issue_body_html(is: &ReportIssue, o: &ReportOptions, out: &mut String) {
     }
 }
 
-fn type_info_html(is: &ReportIssue, o: &ReportOptions, out: &mut String) {
+fn type_info_html(is: &ReportIssue, o: &ReportOptions, out: &mut Out<'_>) {
     // Knowledge-base text is trusted HTML (as Burp embeds it).
     let parts: [(bool, &str, &Option<String>); 4] = [
         (o.issue_background, "Issue background", &is.background),
@@ -1313,7 +1521,7 @@ fn body_html(
     issues: &[ReportIssue],
     o: &ReportOptions,
     prefix: &mut Vec<usize>,
-    out: &mut String,
+    out: &mut Out<'_>,
 ) {
     for (n, s) in sections.iter().enumerate() {
         prefix.push(n + 1);
@@ -1350,45 +1558,51 @@ fn body_html(
 
 /// Burp-style HTML report. `generated` is shown in the footer.
 pub fn html_report(issues: &[ReportIssue], o: &ReportOptions, generated: &str) -> String {
+    as_text(|out| write_html(issues, o, generated, out))
+}
+
+fn write_html(issues: &[ReportIssue], o: &ReportOptions, generated: &str, out: &mut Out<'_>) {
     let title = html_encode(&o.title);
-    let mut out = format!(
+    out.push_str(&format!(
         "<!DOCTYPE html>\n<html>\n<head>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n<title>{title}</title>\n<style type=\"text/css\">\n{HTML_STYLE}\n</style>\n</head>\n<body>\n<div id=\"container\">\n<div class=\"title\"><div class=\"brand\">WebProbe</div>\n<h1>{title}</h1></div>\n"
-    );
+    ));
     if o.summary_table {
-        summary_table_html(issues, o, &mut out);
+        summary_table_html(issues, o, out);
     }
     if o.bar_chart {
-        bar_chart_html(issues, o, &mut out);
+        bar_chart_html(issues, o, out);
     }
     let sections = outline(issues, o.organization);
     out.push_str("<div class=\"rule\"></div>\n<h1>Contents</h1>\n");
     if sections.is_empty() {
         out.push_str("<span class=\"TEXT\">No issues match the selected report options.</span>\n");
     }
-    toc_html(
-        &sections,
-        &mut Vec::new(),
-        o.toc_levels.clamp(1, 3),
-        &mut out,
-    );
-    body_html(&sections, issues, o, &mut Vec::new(), &mut out);
+    toc_html(&sections, &mut Vec::new(), o.toc_levels.clamp(1, 3), out);
+    body_html(&sections, issues, o, &mut Vec::new(), out);
     out.push_str(&format!(
         "<div class=\"rule\"></div>\n<span class=\"TEXT\">Report generated by WebProbe at {}.</span>\n</div>\n</body>\n</html>\n",
         html_encode(generated)
     ));
-    out
 }
 
-/// The HTML or XML report, or `None` for SARIF: the SARIF module writes
-/// that one and the crate root picks the format, so this module does not
-/// depend on the SARIF module (which uses the types here).
-pub fn render_markup(issues: &[ReportIssue], o: &ReportOptions, now_secs: u64) -> Option<String> {
+/// Write the HTML or XML report to `to` and return its size, or `None` for
+/// SARIF: the SARIF module writes that one and the crate root picks the
+/// format, so this module does not depend on the SARIF module (which uses the
+/// types here).
+pub fn write_markup(
+    issues: &[ReportIssue],
+    o: &ReportOptions,
+    now_secs: u64,
+    to: &mut dyn io::Write,
+) -> Option<io::Result<u64>> {
     let when = export_time(now_secs);
+    let mut out = Out::new(to);
     match o.format {
-        ReportFormat::Html => Some(html_report(issues, o, &when)),
-        ReportFormat::Xml => Some(xml_report(issues, o, &when)),
-        ReportFormat::Sarif => None,
+        ReportFormat::Html => write_html(issues, o, &when, &mut out),
+        ReportFormat::Xml => write_xml(issues, o, &when, &mut out),
+        ReportFormat::Sarif => return None,
     }
+    Some(out.finish())
 }
 
 #[cfg(test)]
@@ -1528,9 +1742,9 @@ mod tests {
             remediation_detail: None,
             evidence: vec![Evidence {
                 method: "GET".into(),
-                request: b"GET /search?q=1 HTTP/1.1\r\nHost: 127.0.0.1:3000\r\n\r\n".to_vec(),
-                response: Some(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<script>alert(1)</script>]]>tail".to_vec()),
-                redirected: false,
+                request: b"GET /search?q=1 HTTP/1.1\r\nHost: 127.0.0.1:3000\r\n\r\n".into(),
+                response: Some(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<script>alert(1)</script>]]>tail".into()),
+                ..Default::default()
             }],
         }
     }
@@ -1627,7 +1841,7 @@ mod tests {
     #[test]
     fn xml_without_base64_splits_cdata_and_maps_bytes() {
         let mut is = rissue(1, 1, 1, "N", "/");
-        is.evidence[0].response = Some(b"HTTP/1.1 200 OK\r\n\r\na]]>b\x00\x01\xff\tz".to_vec());
+        is.evidence[0].response = Some(b"HTTP/1.1 200 OK\r\n\r\na]]>b\x00\x01\xff\tz".into());
         let o = ReportOptions {
             format: ReportFormat::Xml,
             base64: false,
@@ -1756,7 +1970,7 @@ mod tests {
         let mut is = rissue(1, 0, 0, "A", "/");
         let mut resp = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
         resp.extend(std::iter::repeat_n(b'x', 3000));
-        is.evidence[0].response = Some(resp);
+        is.evidence[0].response = Some(resp.into());
         let h = html_report(&[is.clone()], &ReportOptions::default(), "now");
         assert!(h.contains("...[1976 more bytes]..."));
         let o = ReportOptions {
@@ -1767,6 +1981,137 @@ mod tests {
         let h = html_report(&[is], &o, "now");
         assert!(!h.contains("<h2>Request"));
         assert!(!h.contains("<h2>Response"));
+    }
+
+    /// #1815: an extract shows the proof, wherever in the body it is.
+    #[test]
+    fn html_extract_is_around_the_proof() {
+        let filler = |n: usize| "é".repeat(n);
+        let response = |middle: &str| -> Body {
+            let (a, b) = (filler(3000), filler(2001));
+            format!("HTTP/1.1 200 OK\r\n\r\nSTART{a}{middle}{b}END").into()
+        };
+        let extract = |is: ReportIssue| {
+            let h = html_report(&[is], &ReportOptions::default(), "now");
+            let shown = h.split("<h2>Response</h2>").nth(1).unwrap();
+            let shown = shown.split("</div>").next().unwrap().to_string();
+            assert!(
+                !shown.contains("&#65533;"),
+                "cut inside a character: {shown}"
+            );
+            assert!(shown.len() < 8 * 1024, "{}", shown.len());
+            shown
+        };
+        // The payload the detail names.
+        let mut is = rissue(1, 0, 0, "A", "/");
+        is.detail = Some("The payload <b>&lt;zq9&gt;</b> was submitted in <b>q</b>.".into());
+        is.evidence[0].response = Some(response("<zq9>"));
+        let shown = extract(is.clone());
+        assert!(
+            shown.contains("&lt;zq9&gt;") && !shown.contains("START"),
+            "{shown}"
+        );
+        assert_eq!(shown.matches("more bytes]...").count(), 2, "{shown}");
+        // A value that was sent, when the detail names nothing that is there.
+        is.detail = Some("The value was returned.".into());
+        is.evidence[0].request = b"GET /?q=%3Czq9%3E&page=1 HTTP/1.1\r\n\r\n".into();
+        assert!(extract(is.clone()).contains("&lt;zq9&gt;"));
+        // What the user selected goes before both.
+        is.evidence[0].response = Some(response("<zq9>"));
+        let end = is.evidence[0].response.as_ref().unwrap().len();
+        is.evidence[0].response_marks = vec![(end - 3, end)];
+        let shown = extract(is.clone());
+        assert!(shown.contains("END") && !shown.contains("zq9"), "{shown}");
+        // Nothing found: the start, as before.
+        is.evidence[0].response_marks.clear();
+        is.evidence[0].response = Some(response("other"));
+        assert!(extract(is).contains("START"));
+    }
+
+    #[test]
+    fn a_limit_holds_for_what_an_extract_shows() {
+        let data = [b"H: 1\r\n\r\n".as_slice(), &[b'x'; 5000]].concat();
+        let place = 4000..4010;
+        let text = |limit| {
+            message_text(&data, MessageMode::Extract, Some(limit), |_| {
+                std::iter::once(place.clone()).collect()
+            })
+        };
+        assert_eq!(
+            text(6).as_deref(),
+            Some("H: 1\r\n\n...[5002 more bytes]...")
+        );
+        let shown = text(18).unwrap();
+        assert_eq!(shown.matches('x').count(), 10, "{shown}");
+    }
+
+    /// #1815: the document is UTF-8, so only messages go through Burp's filter.
+    #[test]
+    fn xml_text_keeps_its_characters() {
+        let mut is = rissue(1, 0, 0, "Émigré <b>", "/caf\u{e9}\u{0}");
+        is.detail = Some("The value <b>naïve</b> <script>".into());
+        is.evidence[0].response = Some("HTTP/1.1 200 OK\r\n\r\né".into());
+        let o = ReportOptions {
+            format: ReportFormat::Xml,
+            base64: false,
+            ..Default::default()
+        };
+        let x = xml_report(&[is], &o, "t");
+        assert!(x.contains("<name><![CDATA[Émigré <b>]]></name>"), "{x}");
+        assert!(x.contains("<path><![CDATA[/café.]]></path>"), "{x}");
+        assert!(
+            x.contains("<issueDetail><![CDATA[The value <b>naïve</b> &lt;script&gt;]]>"),
+            "{x}"
+        );
+        assert!(x.contains("\r\n\r\n..]]></response>"), "{x}");
+    }
+
+    /// #1815: a report goes out in parts, and an error of the disk comes back.
+    #[test]
+    fn a_large_report_is_written_in_parts() {
+        struct Disk {
+            parts: Vec<usize>,
+            room: usize,
+        }
+        impl io::Write for Disk {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                if self.parts.iter().sum::<usize>() + b.len() > self.room {
+                    return Err(io::Error::other("full"));
+                }
+                self.parts.push(b.len());
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let issues: Vec<ReportIssue> = (0..40)
+            .map(|n| {
+                let mut is = rissue(n, 0, 0, "A", "/");
+                is.evidence[0].response = Some(vec![b'x'; 50_000].into());
+                is
+            })
+            .collect();
+        for format in [ReportFormat::Html, ReportFormat::Xml] {
+            let o = ReportOptions {
+                format,
+                responses: MessageMode::Full,
+                ..Default::default()
+            };
+            let mut disk = Disk {
+                parts: Vec::new(),
+                room: usize::MAX,
+            };
+            let bytes = write_markup(&issues, &o, 0, &mut disk).unwrap().unwrap();
+            assert_eq!(bytes, disk.parts.iter().sum::<usize>() as u64);
+            assert!(bytes > 40 * 50_000, "{bytes}");
+            assert!(disk.parts.iter().all(|n| *n < 200_000), "{:?}", disk.parts);
+            let mut full = Disk {
+                parts: Vec::new(),
+                room: 300_000,
+            };
+            assert!(write_markup(&issues, &o, 0, &mut full).unwrap().is_err());
+        }
     }
 
     #[test]

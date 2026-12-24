@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WsRule {
     pub enabled: bool,
-    /// "client_to_server" or "server_to_client".
+    /// "client_to_server", "server_to_client" or "both". A rule with
+    /// another type, from an imported file, applies to nothing.
     pub rule_type: String,
     pub string_match: String,
     pub string_replace: String,
@@ -45,12 +46,22 @@ impl WsRule {
         }
     }
 
-    pub fn to_server(&self) -> bool {
-        self.rule_type == "client_to_server"
+    pub fn applies_to(&self, to_server: bool) -> bool {
+        match self.rule_type.as_str() {
+            "both" => true,
+            "client_to_server" => to_server,
+            "server_to_client" => !to_server,
+            _ => false,
+        }
     }
 
-    pub fn applies_to(&self, to_server: bool) -> bool {
-        self.rule_type == "both" || self.to_server() == to_server
+    pub fn type_is_known(&self) -> bool {
+        self.applies_to(true) || self.applies_to(false)
+    }
+
+    /// Whether the match can be used: a literal, or a regex that compiles.
+    pub fn pattern_is_valid(&self) -> bool {
+        CompiledWsRules::new(vec![self.clone()]).pattern_is_valid(0)
     }
 
     /// The label Burp's rule table shows for the type.
@@ -101,6 +112,16 @@ impl CompiledWsRules {
 
     pub fn rules(&self) -> &[WsRule] {
         &self.rules
+    }
+
+    /// Whether the match of rule `i` can be used. One that cannot leaves every
+    /// message as it is, so whoever shows the rules has to say so.
+    pub fn pattern_is_valid(&self, i: usize) -> bool {
+        self.rules.get(i).is_none_or(|r| {
+            r.is_simple_match
+                || r.string_match.is_empty()
+                || (self.text[i].is_some() && self.binary[i].is_some())
+        })
     }
 
     pub fn into_rules(self) -> Vec<WsRule> {
@@ -238,6 +259,27 @@ mod tests {
         ] {
             assert!(v.get(k).is_some(), "{k}");
         }
+    }
+
+    /// #1810: a rule that cannot work can be told from one that can.
+    #[test]
+    fn an_unusable_rule_applies_to_nothing_and_says_so() {
+        let mut bad = WsRule::new(true, "a(", "x");
+        assert!(bad.pattern_is_valid(), "a literal");
+        bad.is_simple_match = false;
+        assert!(!bad.pattern_is_valid());
+        let unknown = WsRule {
+            rule_type: "both_ways".into(),
+            ..WsRule::new(true, "a", "x")
+        };
+        assert!(!unknown.type_is_known() && WsRule::new(false, "a", "x").type_is_known());
+        let rules = CompiledWsRules::new(vec![bad, unknown, WsRule::new(true, "a", "b")]);
+        assert_eq!(
+            [0, 1, 2, 3].map(|i| rules.pattern_is_valid(i)),
+            [false, true, true, true]
+        );
+        assert_eq!(rules.apply(true, false, b"a("), Some(b"b(".to_vec()));
+        assert_eq!(rules.apply(false, false, b"a("), None);
     }
 
     #[test]

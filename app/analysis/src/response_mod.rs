@@ -53,6 +53,14 @@ static SCRIPT: LazyLock<Regex> =
     LazyLock::new(|| re(r"<script\b[^>]*>.*?</script\s*>|<script\b[^>]*/>"));
 static OBJECT: LazyLock<Regex> = LazyLock::new(|| re(r"<object\b[^>]*>.*?</object\s*>"));
 static SECURE_FLAG: LazyLock<Regex> = LazyLock::new(|| re(r";\s*secure\s*(;|$)"));
+/// The attributes a browser takes only together with `Secure`: it refuses
+/// the whole cookie when one of them is there without it.
+static NEEDS_SECURE: LazyLock<Regex> =
+    LazyLock::new(|| re(r#";\s*(?:samesite\s*=\s*"?none"?|partitioned)\s*(;|$)"#));
+/// A cookie whose name promises `Secure`. A browser refuses it without.
+static SECURE_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^set-cookie:\s*__(?:secure|host)-"));
+static META_TAG: LazyLock<Regex> = LazyLock::new(|| tag("meta"));
+static UPGRADE: LazyLock<Regex> = LazyLock::new(|| re(r"\bupgrade-insecure-requests\s*;?"));
 
 const HIGHLIGHT: &[u8] = b" style=\"border: 2px solid #e00; background: #ff9\"";
 
@@ -169,6 +177,48 @@ fn strip(drop: impl Fn(&[u8]) -> bool) -> impl Fn(&[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// A Set-Cookie line that a browser also takes over plain HTTP.
+fn without_secure(line: &[u8]) -> Vec<u8> {
+    let mut out = line.to_vec();
+    if !SECURE_FLAG.is_match(&out) || SECURE_NAME.is_match(&out) {
+        return out;
+    }
+    for flag in [&SECURE_FLAG, &NEEDS_SECURE] {
+        while flag.is_match(&out) {
+            out = flag.replace(&out, &b"$1"[..]).into_owned();
+        }
+    }
+    while out.last().is_some_and(|b| *b == b' ' || *b == b';') {
+        out.pop();
+    }
+    out
+}
+
+/// A Content-Security-Policy line without `upgrade-insecure-requests`, which
+/// turns http links back into https ones. None when nothing is left of it.
+fn without_upgrade(line: &[u8]) -> Option<Vec<u8>> {
+    if !UPGRADE.is_match(line) {
+        return Some(line.to_vec());
+    }
+    let colon = line.iter().position(|b| *b == b':')? + 1;
+    let policies: Vec<Vec<u8>> = line[colon..]
+        .split(|b| *b == b',')
+        .map(|policy| {
+            let keep = |d: &&[u8]| {
+                !d.trim_ascii()
+                    .eq_ignore_ascii_case(b"upgrade-insecure-requests")
+            };
+            let left: Vec<&[u8]> = policy.split(|b| *b == b';').filter(keep).collect();
+            left.join(&b';')
+        })
+        .filter(|policy| !policy.trim_ascii().is_empty())
+        .collect();
+    if policies.is_empty() {
+        return None;
+    }
+    Some([&line[..colon], &policies.join(&b',')].concat())
+}
+
 impl ResponseModification {
     pub fn any(&self) -> bool {
         *self
@@ -209,11 +259,18 @@ impl ResponseModification {
             if lower.starts_with(b"content-type:") {
                 is_html = lower.windows(4).any(|w| w == b"html");
             } else if self.remove_secure_flag_from_cookies && lower.starts_with(b"set-cookie:") {
-                while SECURE_FLAG.is_match(&out) {
-                    out = SECURE_FLAG.replace(&out, &b"$1"[..]).into_owned();
-                }
-                while out.last().is_some_and(|b| *b == b' ' || *b == b';') {
-                    out.pop();
+                out = without_secure(line);
+            } else if self.convert_https_links_to_http
+                && lower.starts_with(b"strict-transport-security:")
+            {
+                // It would send the browser back to https for the whole site.
+                continue;
+            } else if self.convert_https_links_to_http
+                && lower.starts_with(b"content-security-policy:")
+            {
+                match without_upgrade(line) {
+                    Some(left) => out = left,
+                    None => continue,
                 }
             } else if self.convert_https_links_to_http
                 && lower.starts_with(b"location:")
@@ -270,6 +327,14 @@ impl ResponseModification {
         if self.convert_https_links_to_http {
             static HTTPS: LazyLock<Regex> = LazyLock::new(|| re(r"(http)s(://)"));
             b = HTTPS.replace_all(&b, &b"$1$2"[..]).into_owned();
+            b = in_tags(&b, &META_TAG, |tag| {
+                let policy = tag
+                    .to_ascii_lowercase()
+                    .windows(23)
+                    .any(|w| w == b"content-security-policy");
+                (policy && UPGRADE.is_match(tag))
+                    .then(|| UPGRADE.replace_all(tag, &b""[..]).into_owned())
+            });
         }
         if b == body {
             new_head.extend_from_slice(body);
@@ -391,6 +456,84 @@ mod tests {
         });
         assert!(out.contains("Set-Cookie: a=1; HttpOnly\r\n"), "{out}");
         assert!(out.contains("Set-Cookie: b=2; Path=/\r\n"), "{out}");
+    }
+
+    fn head_after(m: ResponseModification, headers: &str) -> String {
+        let r = format!("HTTP/1.1 200 OK\r\n{headers}\r\n");
+        let out = text(&m.apply(r.as_bytes()));
+        out["HTTP/1.1 200 OK\r\n".len()..].to_string()
+    }
+
+    /// #1820: a browser refuses `SameSite=None` and `Partitioned` without
+    /// `Secure`, and the `__Secure-` and `__Host-` names.
+    #[test]
+    fn a_cookie_without_its_secure_flag_is_one_the_browser_takes() {
+        let m = ResponseModification {
+            remove_secure_flag_from_cookies: true,
+            ..Default::default()
+        };
+        for (cookie, want) in [
+            ("a=1; SameSite=None; Secure", "a=1"),
+            ("a=1; Secure; samesite = none; Path=/", "a=1; Path=/"),
+            (
+                "a=1; Path=/; Secure; HttpOnly; SameSite=None; Partitioned",
+                "a=1; Path=/; HttpOnly",
+            ),
+            ("a=1; Secure; SameSite=Lax", "a=1; SameSite=Lax"),
+            ("a=1; SameSite=None", "a=1; SameSite=None"),
+            ("__Host-a=1; Path=/; Secure", "__Host-a=1; Path=/; Secure"),
+            ("__Secure-a=1; Secure", "__Secure-a=1; Secure"),
+        ] {
+            assert_eq!(
+                head_after(m, &format!("Set-Cookie: {cookie}\r\n")),
+                format!("Set-Cookie: {want}\r\n\r\n")
+            );
+        }
+    }
+
+    /// #1820: with the links converted, nothing tells the browser to go back
+    /// to https.
+    #[test]
+    fn converted_links_are_not_upgraded_again() {
+        let m = ResponseModification {
+            convert_https_links_to_http: true,
+            ..Default::default()
+        };
+        for (headers, want) in [
+            (
+                "Strict-Transport-Security: max-age=1\r\nX: 1\r\n",
+                "X: 1\r\n",
+            ),
+            (
+                "Content-Security-Policy: upgrade-insecure-requests\r\nX: 1\r\n",
+                "X: 1\r\n",
+            ),
+            (
+                "content-security-policy: default-src 'self'; Upgrade-Insecure-Requests; img-src *\r\n",
+                "content-security-policy: default-src 'self'; img-src *\r\n",
+            ),
+            (
+                "Content-Security-Policy: upgrade-insecure-requests, img-src *\r\n",
+                "Content-Security-Policy: img-src *\r\n",
+            ),
+            (
+                "Content-Security-Policy: img-src https:\r\n",
+                "Content-Security-Policy: img-src https:\r\n",
+            ),
+        ] {
+            assert_eq!(head_after(m, headers), format!("{want}\r\n"));
+            let off = ResponseModification {
+                remove_object_tags: true,
+                ..Default::default()
+            };
+            assert_eq!(head_after(off, headers), format!("{headers}\r\n"));
+        }
+        let page = r#"<meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests; img-src *"><p>upgrade-insecure-requests</p>"#;
+        let out = text(&m.apply(&html(page)));
+        assert!(
+            out.ends_with(r#"content=" img-src *"><p>upgrade-insecure-requests</p>"#),
+            "{out}"
+        );
     }
 
     /// Attribute names are matched as names: the same word inside another

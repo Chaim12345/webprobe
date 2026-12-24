@@ -251,20 +251,23 @@ pub(crate) fn interim_responses(app: &mut App, ui: &mut Ui) {
 /// still means the same list, so a new line is not eaten while typing.
 fn header_list(ui: &mut Ui, id: &str, names: &mut Vec<String>) {
     let id = egui::Id::unique(id);
-    let parse = |t: &str| crate::tools::legacy_host_lines(t);
-    let mut text: String = ui
-        .data_mut(|d| d.get_temp::<String>(id))
-        .filter(|t| parse(t) == *names)
-        .unwrap_or_else(|| names.join("\n"));
-    ui.add(
-        egui::TextEdit::multiline(&mut text)
-            .desired_rows(4)
-            .desired_width(320.0)
-            .hint_text("one header name per line, for example Sec-Fetch-Mode")
-            .font(egui::TextStyle::Monospace),
+    let read = |text: &str| Some(crate::tools::legacy_host_lines(text));
+    crate::widgets::typed(
+        ui,
+        id,
+        names,
+        |n| n.join("\n"),
+        read,
+        |ui, text| {
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .desired_rows(4)
+                    .desired_width(320.0)
+                    .hint_text("one header name per line, for example Sec-Fetch-Mode")
+                    .font(egui::TextStyle::Monospace),
+            )
+        },
     );
-    *names = parse(&text);
-    ui.data_mut(|d| d.insert_temp(id, text));
 }
 
 pub fn message_editor_page(ui: &mut Ui) {

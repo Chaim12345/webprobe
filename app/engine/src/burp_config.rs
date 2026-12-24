@@ -1689,8 +1689,9 @@ pub fn ws_intercept_from_options(
 
 /// `proxy.ws_match_replace_rules` in an options tree (top level or under
 /// `project_options`): `None` when the key is absent. An entry that is not
-/// a rule, or whose `rule_type` is not `client_to_server` or
-/// `server_to_client`, is reported and skipped (#633 row 2).
+/// a rule, or whose `rule_type` is not `client_to_server`,
+/// `server_to_client` or WebProbe's `both`, is reported and skipped (#633
+/// row 2). A rule with a regex that does not compile is kept and reported.
 pub fn ws_rules_from_options(
     json: &Value,
     notes: &mut Vec<String>,
@@ -1705,12 +1706,13 @@ pub fn ws_rules_from_options(
     let mut out = Vec::new();
     for (i, item) in items.iter().enumerate() {
         match serde_json::from_value::<webprobe_session::ws_rules::WsRule>(item.clone()) {
-            Ok(rule)
-                if matches!(
-                    rule.rule_type.as_str(),
-                    "client_to_server" | "server_to_client"
-                ) =>
-            {
+            Ok(rule) if rule.type_is_known() => {
+                if !rule.pattern_is_valid() {
+                    notes.push(format!(
+                        "WebSocket match and replace rule {} has an invalid regex; kept, it does not apply until fixed",
+                        i + 1
+                    ));
+                }
                 out.push(rule);
             }
             Ok(rule) => notes.push(format!(
@@ -3245,7 +3247,20 @@ pub fn match_replace_from_options(
         };
         let is_regex = match entry.get("category").and_then(Value::as_str) {
             Some("regex") => true,
-            Some("literal") | None => false,
+            Some("literal") => false,
+            // Older Burp versions have `is_simple_match` in place of the
+            // category: true is literal, false is a regex (#1820).
+            None => match entry.get("is_simple_match") {
+                None => false,
+                Some(Value::Bool(simple)) => !simple,
+                Some(_) => {
+                    notes.push(format!(
+                        "match and replace rule {} has an is_simple_match that is not true or false; skipped",
+                        i + 1
+                    ));
+                    continue;
+                }
+            },
             Some(other) => {
                 notes.push(format!(
                     "match and replace rule {} has category \"{other}\"; skipped",
@@ -5217,6 +5232,29 @@ mod tests {
         let (r2, s2) = match_replace_from_options(&tree, &mut notes).unwrap();
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!((r2, s2), (req, resp));
+    }
+
+    #[test]
+    fn match_replace_import_reads_the_older_is_simple_match_key() {
+        let rule = |extra: Value| {
+            let mut rule = json!({"rule_type": "request_header", "string_match": "^A.*$"});
+            let fields = extra.as_object().unwrap().clone();
+            rule.as_object_mut().unwrap().extend(fields);
+            rule
+        };
+        let tree = json!({"proxy": {"match_replace_rules": [
+            rule(json!({"is_simple_match": false})),
+            rule(json!({"is_simple_match": true})),
+            rule(json!({"is_simple_match": true, "category": "regex"})),
+            rule(json!({})),
+            rule(json!({"is_simple_match": "no"})),
+        ]}});
+        let mut notes = Vec::new();
+        let (req, _) = match_replace_from_options(&tree, &mut notes).unwrap();
+        let regex: Vec<bool> = req.iter().map(|r| r.is_regex).collect();
+        assert_eq!(regex, [true, false, true, false]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("rule 5"), "{notes:?}");
     }
 
     #[test]

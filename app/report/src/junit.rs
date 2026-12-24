@@ -5,11 +5,13 @@
 //! an issue the user classified as a false positive is skipped. One test
 //! case per issue, one suite per report.
 
-use crate::report::{ReportIssue, SEVERITIES};
+use crate::report::{ReportIssue, SEVERITIES, xml_chars};
 
-/// XML text with the five predefined entities escaped.
+/// XML text with the five predefined entities escaped. A control character
+/// from a payload would make the whole file unreadable, so it is a '.'.
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
+    xml_chars(s)
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
@@ -136,6 +138,17 @@ mod tests {
         // The Medium issue fails, the Low one does not.
         assert_eq!(xml.matches("<failure ").count(), 1, "{xml}");
         assert!(xml.contains("Medium, Certain"), "{xml}");
+    }
+
+    /// #1815: a NUL or a vertical tab from a payload is not allowed in XML.
+    #[test]
+    fn control_characters_do_not_reach_the_file() {
+        let mut bad = issue(0, false);
+        bad.path = "/a\u{0}b".into();
+        bad.detail = Some("x\u{b}y\u{1b}[0m é\tz\n\u{fffe}".into());
+        let xml = junit_report(&[bad], 0);
+        assert!(xml.contains("http://app.test/a.b"), "{xml}");
+        assert!(xml.contains(">x.y.[0m é\tz\n.</failure>"), "{xml}");
     }
 
     #[test]

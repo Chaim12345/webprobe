@@ -78,6 +78,18 @@ pub fn is_public_suffix(domain: &str) -> bool {
     psl::suffix_str(domain).is_some_and(|suffix| suffix.eq_ignore_ascii_case(domain))
 }
 
+/// How many cookies one site may have, as in browsers. A site is a registrable
+/// domain (`example.co.uk`) with everything under it.
+pub const MAX_SITE_COOKIES: usize = 180;
+
+/// The site `domain` belongs to; an address or a public suffix is its own.
+fn site_of(domain: &str) -> &str {
+    if is_ip(domain) {
+        return domain;
+    }
+    psl::domain_str(domain).unwrap_or(domain)
+}
+
 /// RFC 6265 5.1.3: the host is the domain, or a subdomain of it.
 pub fn domain_matches(host: &str, domain: &str) -> bool {
     host == domain
@@ -190,7 +202,7 @@ impl CookieJar {
         let Some((name, value)) = parts.next().and_then(|nv| nv.split_once('=')) else {
             return false;
         };
-        let (name, value) = (name.trim(), value.trim().trim_matches('"'));
+        let (name, value) = (name.trim(), value.trim());
         if name.is_empty() {
             return false;
         }
@@ -240,8 +252,28 @@ impl CookieJar {
         if c.expires.is_some_and(|e| e <= now) {
             return true;
         }
+        let site = site_of(&c.domain).to_string();
         self.cookies.push(c);
+        self.bound_site(&site, now);
         true
+    }
+
+    /// Keep a site within [`MAX_SITE_COOKIES`]: a site that sets a new name on
+    /// every response would fill the jar without end. Expired cookies go
+    /// first, then the ones set longest ago.
+    fn bound_site(&mut self, site: &str, now: u64) {
+        let of_site = |c: &Cookie| domain_matches(&c.domain, site);
+        let count = |jar: &Self| jar.cookies.iter().filter(|c| of_site(c)).count();
+        if count(self) <= MAX_SITE_COOKIES {
+            return;
+        }
+        self.purge_expired(now);
+        let mut excess = count(self).saturating_sub(MAX_SITE_COOKIES);
+        self.cookies.retain(|c| {
+            let goes = excess > 0 && of_site(c);
+            excess -= usize::from(goes);
+            !goes
+        });
     }
 
     /// Store every Set-Cookie of a response. Returns how many were accepted.
@@ -303,8 +335,9 @@ impl CookieJar {
 
     /// The request with the jar's cookies for its URL: a cookie the request
     /// already carries takes the jar's value, the others are appended, and
-    /// cookies the jar does not know are left alone. Unchanged when the jar
-    /// has nothing for this URL.
+    /// cookies the jar does not know are left alone. A name the jar has for
+    /// two paths is sent twice, the longer path first, as browsers do.
+    /// Unchanged when the jar has nothing for this URL.
     pub fn apply(&self, request: &[u8], host: &str, https: bool, now: u64) -> Vec<u8> {
         self.apply_some(request, host, https, now, |_| true)
     }
@@ -332,18 +365,37 @@ impl CookieJar {
         while pieces.last().is_some_and(|p| p.trim().is_empty()) {
             pieces.pop();
         }
-        for c in jar {
-            let name_of = |p: &String| p.split_once('=').map(|(name, _)| name.to_string());
-            let held =
-                (pieces.iter_mut()).find(|p| name_of(p).is_some_and(|name| name.trim() == c.name));
-            match held {
-                // The name with the blank before it.
-                Some(p) => *p = format!("{}={}", name_of(p).unwrap_or_default(), c.value),
-                None => {
-                    let space = if pieces.is_empty() { "" } else { " " };
-                    pieces.push(format!("{space}{}={}", c.name, c.value));
+        // Where the next pair of a name is looked for: after the one before.
+        let mut after: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for c in &jar {
+            let name = c.name.as_str();
+            let from = after.get(name).copied();
+            let start = from.unwrap_or(0);
+            // The name with the blank before it.
+            let held = (pieces[start..].iter().enumerate()).find_map(|(i, p)| {
+                let (written, _) = p.split_once('=')?;
+                (written.trim() == name).then(|| (start + i, written.to_string()))
+            });
+            let at = match (held, from) {
+                (Some((at, written)), _) => {
+                    pieces[at] = format!("{written}={}", c.value);
+                    at
                 }
-            }
+                // The request has fewer of this name than the jar.
+                (None, Some(from)) => {
+                    pieces.insert(from, format!(" {name}={}", c.value));
+                    for place in after.values_mut().filter(|place| **place > from) {
+                        *place += 1;
+                    }
+                    from
+                }
+                (None, None) => {
+                    let space = if pieces.is_empty() { "" } else { " " };
+                    pieces.push(format!("{space}{name}={}", c.value));
+                    pieces.len() - 1
+                }
+            };
+            after.insert(name, at + 1);
         }
         let value = pieces.join(";");
         webprobe_support::util::replace_or_add_header(request, "Cookie", &value)
@@ -556,6 +608,79 @@ mod tests {
         // Another host gets nothing and the bytes are untouched.
         let other = b"GET / HTTP/1.1\r\nHost: other.test\r\nCookie: a=1\r\n\r\n";
         assert_eq!(jar.apply(other, "other.test", false, NOW), other.to_vec());
+    }
+
+    /// #1810: a browser sends the value as it was set, quotes and all.
+    #[test]
+    fn a_quoted_value_keeps_its_quotes() {
+        let mut jar = CookieJar::default();
+        assert!(jar.set_cookie("h.test", "/", "q=\"a b\"; Path=/", NOW));
+        let out = jar.apply(
+            b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n",
+            "h.test",
+            false,
+            NOW,
+        );
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("Cookie: q=\"a b\"\r\n"), "{out}");
+    }
+
+    /// #1810: one name on two paths is two cookies.
+    #[test]
+    fn the_same_name_on_two_paths_is_sent_twice() {
+        let mut jar = CookieJar::default();
+        jar.set_cookie("h.test", "/", "sid=root; Path=/", NOW);
+        jar.set_cookie("h.test", "/", "sid=admin; Path=/admin", NOW);
+        jar.set_cookie("h.test", "/", "x=1; Path=/", NOW);
+        let sent = |path: &str, cookie: &str| {
+            let cookie = if cookie.is_empty() {
+                String::new()
+            } else {
+                format!("Cookie: {cookie}\r\n")
+            };
+            let req = format!("GET {path} HTTP/1.1\r\nHost: h.test\r\n{cookie}\r\n");
+            let out = String::from_utf8(jar.apply(req.as_bytes(), "h.test", false, NOW)).unwrap();
+            let line = out.lines().find(|l| l.starts_with("Cookie: ")).unwrap();
+            line["Cookie: ".len()..].to_string()
+        };
+        assert_eq!(sent("/admin", ""), "sid=admin; sid=root; x=1");
+        assert_eq!(sent("/", ""), "sid=root; x=1");
+        // Each takes the place of the one the request has; a pair of its own
+        // and a word without a value stay.
+        assert_eq!(
+            sent("/admin", "a=1; sid=old; flag; x=0"),
+            "a=1; sid=admin; sid=root; flag; x=1"
+        );
+        assert_eq!(
+            sent("/admin", "sid=old; a=1; sid=older"),
+            "sid=admin; a=1; sid=root; x=1"
+        );
+    }
+
+    /// #1810: a new name on every response does not fill the jar.
+    #[test]
+    fn a_site_keeps_a_bounded_number_of_cookies() {
+        let mut jar = CookieJar::default();
+        jar.set_cookie("other.test", "/", "stays=1", NOW);
+        jar.set_cookie("a.site.test", "/", "short=1; Max-Age=5", NOW);
+        for i in 0..MAX_SITE_COOKIES {
+            let host = if i % 2 == 0 {
+                "a.site.test"
+            } else {
+                "b.site.test"
+            };
+            jar.set_cookie(host, "/", &format!("n{i}=1"), NOW + 10);
+        }
+        // The expired one made room: nothing else had to go.
+        assert_eq!(jar.cookies.len(), MAX_SITE_COOKIES + 1);
+        assert!(jar.cookies.iter().any(|c| c.name == "n0"));
+        jar.set_cookie("a.site.test", "/", "new=1", NOW + 10);
+        assert_eq!(jar.cookies.len(), MAX_SITE_COOKIES + 1);
+        let has = |name: &str| jar.cookies.iter().any(|c| c.name == name);
+        assert!(has("stays") && has("new") && has("n1") && !has("n0"));
+        assert_eq!(site_of("a.b.example.co.uk"), "example.co.uk");
+        assert_eq!(site_of("10.0.0.1"), "10.0.0.1");
+        assert_eq!(site_of("localhost"), "localhost");
     }
 
     #[test]

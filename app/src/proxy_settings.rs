@@ -3,7 +3,7 @@
 // interception rules table.
 
 use crate::dialog::WindowExt as _;
-use crate::widgets::{RowAct, RowMenu};
+use crate::widgets::{RowAct, RowMenu, settled};
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
@@ -613,23 +613,19 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         }
     }
     ui.label(RichText::new("TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).").size(12.5).color(theme::ink_dim()));
-    let mut text = app.shared.egress.tls_bypass.lock().join("\n");
-    if ui
-        .add(
-            egui::TextEdit::multiline(&mut text)
+    let fields = |ui: &mut Ui, hosts: &mut Vec<String>| {
+        crate::tools::lines_field(ui, "tls_pass_through_text", hosts, |text| {
+            egui::TextEdit::multiline(text)
                 .desired_rows(3)
                 .desired_width(420.0)
-                .hint_text("*.bank.example"),
-        )
-        .changed()
-    {
-        *app.shared.egress.tls_bypass.lock() = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect();
-    }
+                .hint_text("*.bank.example")
+        });
+    };
+    let shared = app.shared.clone();
+    let saved = shared.egress.tls_bypass.lock().clone();
+    settled(ui, "tls_pass_through", &saved, fields, move |hosts| {
+        *shared.egress.tls_bypass.lock() = hosts;
+    });
 }
 
 /// Burp's "Request interception rules" table with Add / Remove / Up / Down.
@@ -882,53 +878,61 @@ pub fn streaming_responses(app: &mut App, ui: &mut Ui) {
             .size(12.0)
             .color(theme::ink_dim()),
     );
-    let mut s = app.shared.streaming().lock().clone();
-    let before = s.clone();
-    let mut text = s.urls.join("\n");
-    ui.label(
-        RichText::new("Streaming URL prefixes (one per line):")
-            .size(12.5)
-            .color(theme::ink()),
-    );
-    if ui
-        .add(
-            egui::TextEdit::multiline(&mut text)
-                .desired_rows(3)
-                .desired_width(520.0)
-                .hint_text("https://example.com/events"),
-        )
-        .changed()
-    {
-        // Lines as typed (a blank one is ignored by the rule but kept so
-        // Enter starts a new line).
-        s.urls = text
-            .split('\n')
-            .map(|l| l.trim_end_matches('\r').to_string())
-            .collect();
-        if s.urls.iter().all(String::is_empty) {
-            s.urls.clear();
+    let fields = |ui: &mut Ui, s: &mut webprobe_core::streaming::StreamSettings| {
+        let mut text = s.urls.join("\n");
+        ui.label(
+            RichText::new("Streaming URL prefixes (one per line):")
+                .size(12.5)
+                .color(theme::ink()),
+        );
+        if ui
+            .add(
+                egui::TextEdit::multiline(&mut text)
+                    .desired_rows(3)
+                    .desired_width(520.0)
+                    .hint_text("https://example.com/events"),
+            )
+            .changed()
+        {
+            // Lines as typed (a blank one is ignored by the rule but kept so
+            // Enter starts a new line).
+            s.urls = text
+                .split('\n')
+                .map(|l| l.trim_end_matches('\r').to_string())
+                .collect();
+            if s.urls.iter().all(String::is_empty) {
+                s.urls.clear();
+            }
         }
-    }
-    ui.checkbox(
-        &mut s.event_stream,
-        "Treat responses with the text/event-stream MIME type as streaming",
+        ui.checkbox(
+            &mut s.event_stream,
+            "Treat responses with the text/event-stream MIME type as streaming",
+        );
+        ui.checkbox(
+            &mut s.store,
+            "Store streaming responses (may result in large temp files)",
+        );
+        ui.add_enabled(
+            s.store,
+            egui::Checkbox::new(
+                &mut s.strip_chunked,
+                "Strip chunked encoding metadata in streaming responses",
+            ),
+        );
+    };
+    let shared = app.shared.clone();
+    let before = shared.streaming().lock().clone();
+    settled(
+        ui,
+        "streaming_responses",
+        &before.clone(),
+        fields,
+        move |s| {
+            // Only what was edited here: the page works on a copy, and the
+            // settings may have changed since it was taken.
+            shared.streaming().lock().apply_edit(&before, &s);
+        },
     );
-    ui.checkbox(
-        &mut s.store,
-        "Store streaming responses (may result in large temp files)",
-    );
-    ui.add_enabled(
-        s.store,
-        egui::Checkbox::new(
-            &mut s.strip_chunked,
-            "Strip chunked encoding metadata in streaming responses",
-        ),
-    );
-    if s != before {
-        // Only what was edited here: the page works on a copy, and the
-        // settings may have changed since it was taken.
-        app.shared.streaming().lock().apply_edit(&before, &s);
-    }
 }
 
 /// Burp's "WebSocket match and replace rules" (Zcgm): enabled, type
@@ -964,116 +968,139 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
             .rules_in_scope_only
             .store(in_scope, std::sync::atomic::Ordering::SeqCst);
     }
-    let mut rules = app.shared.ws.rules.lock().rules().to_vec();
-    let before = rules.clone();
-    let mut action: Option<(usize, i32)> = None;
-    let edit_id = egui::Id::unique("ws_mr_edit");
-    let mut editing: Option<(usize, WsRule)> = ui.data(|d| d.get_temp(edit_id)).flatten();
-    let mut menu = RowMenu::new("ws_mr_rules");
-    egui::Grid::new("ws_mr_rules")
-        .striped(crate::ui_prefs::striped())
-        .num_columns(7)
-        .spacing([8.0, 3.0])
-        .show(ui, |ui| {
-            // #941: Burp's columns: Enabled, Direction, Match, Replace,
-            // Type (Literal / Regex), Comment. Rows edit in place.
-            for h in WS_RULE_COLUMNS {
-                ui.label(RichText::new(h).size(12.0).color(theme::ink_faint()));
-            }
-            ui.end_row();
-            for (i, r) in rules.iter_mut().enumerate() {
-                ui.checkbox(&mut r.enabled, "");
-                let mut kind = r.rule_type.clone();
-                egui::ComboBox::from_id_salt(("ws_mr_type", i))
-                    .selected_text(r.type_label())
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut kind,
-                            "client_to_server".to_string(),
-                            "Client to server",
-                        );
-                        ui.selectable_value(
-                            &mut kind,
-                            "server_to_client".to_string(),
-                            "Server to client",
-                        );
-                        ui.selectable_value(&mut kind, "both".to_string(), "Both directions");
-                    });
-                r.rule_type = kind;
-                ui.add(egui::TextEdit::singleline(&mut r.string_match).desired_width(160.0));
-                ui.add(egui::TextEdit::singleline(&mut r.string_replace).desired_width(160.0));
-                egui::ComboBox::from_id_salt(("ws_mr_match_type", i))
-                    .selected_text(if r.is_simple_match {
-                        "Literal"
-                    } else {
-                        "Regex"
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut r.is_simple_match, true, "Literal");
-                        ui.selectable_value(&mut r.is_simple_match, false, "Regex");
-                    });
-                ui.add(egui::TextEdit::singleline(&mut r.comment).desired_width(140.0));
-                ui.horizontal(|ui| {
-                    // #941 review: Burp's Edit opens the rule in a dialog.
-                    if ui.small_button("Edit").clicked() {
-                        editing = Some((i, r.clone()));
-                    }
-                    if ui.small_button("Up").clicked() {
-                        action = Some((i, -1));
-                    }
-                    if ui.small_button("Down").clicked() {
-                        action = Some((i, 1));
-                    }
-                    if ui.small_button("Remove").clicked() {
-                        action = Some((i, 0));
-                    }
-                });
-                menu.row(ui, i, || {
-                    [&*r.string_match, &r.string_replace, &r.comment].join("\t")
-                });
-                ui.end_row();
-            }
-        });
-    if let Some(chosen) = menu.show(ui, rules.len(), RowAct::RULES) {
-        chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
-        // The open dialog names its rule by place.
-        if chosen.act != RowAct::Toggle {
-            editing = None;
-        }
-    }
-    if ui
-        .button("Add")
-        .on_hover_text("Add a new match/replace rule")
-        .clicked()
-    {
-        rules.push(WsRule::new(true, "", ""));
-    }
-    if let Some((i, rule)) = editing.take() {
-        match ws_rule_dialog(ui.ctx(), rule) {
-            WsEdit::Open(rule) => editing = Some((i, rule)),
-            WsEdit::Ok(rule) => {
-                if let Some(slot) = rules.get_mut(i) {
-                    *slot = rule;
+    let (saved, valid) = {
+        let held = app.shared.ws.rules.lock();
+        let valid: Vec<bool> = (0..held.rules().len())
+            .map(|i| held.pattern_is_valid(i))
+            .collect();
+        (held.rules().to_vec(), valid)
+    };
+    let fields = |ui: &mut Ui, rules: &mut Vec<WsRule>| {
+        let mut action: Option<(usize, i32)> = None;
+        let edit_id = egui::Id::unique("ws_mr_edit");
+        let mut editing: Option<(usize, WsRule)> = ui.data(|d| d.get_temp(edit_id)).flatten();
+        let mut menu = RowMenu::new("ws_mr_rules");
+        egui::Grid::new("ws_mr_rules")
+            .striped(crate::ui_prefs::striped())
+            .num_columns(7)
+            .spacing([8.0, 3.0])
+            .show(ui, |ui| {
+                // #941: Burp's columns: Enabled, Direction, Match, Replace,
+                // Type (Literal / Regex), Comment. Rows edit in place.
+                for h in WS_RULE_COLUMNS {
+                    ui.label(RichText::new(h).size(12.0).color(theme::ink_faint()));
                 }
+                ui.end_row();
+                for (i, r) in rules.iter_mut().enumerate() {
+                    ui.checkbox(&mut r.enabled, "");
+                    let mut kind = r.rule_type.clone();
+                    egui::ComboBox::from_id_salt(("ws_mr_type", i))
+                        .selected_text(r.type_label())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut kind,
+                                "client_to_server".to_string(),
+                                "Client to server",
+                            );
+                            ui.selectable_value(
+                                &mut kind,
+                                "server_to_client".to_string(),
+                                "Server to client",
+                            );
+                            ui.selectable_value(&mut kind, "both".to_string(), "Both directions");
+                        });
+                    r.rule_type = kind;
+                    ui.add(egui::TextEdit::singleline(&mut r.string_match).desired_width(160.0));
+                    ui.add(egui::TextEdit::singleline(&mut r.string_replace).desired_width(160.0));
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt(("ws_mr_match_type", i))
+                            .selected_text(if r.is_simple_match {
+                                "Literal"
+                            } else {
+                                "Regex"
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut r.is_simple_match, true, "Literal");
+                                ui.selectable_value(&mut r.is_simple_match, false, "Regex");
+                            });
+                        if !valid.get(i).copied().unwrap_or(true) {
+                            invalid_regex(ui);
+                        }
+                    });
+                    ui.add(egui::TextEdit::singleline(&mut r.comment).desired_width(140.0));
+                    ui.horizontal(|ui| {
+                        // #941 review: Burp's Edit opens the rule in a dialog.
+                        if ui.small_button("Edit").clicked() {
+                            editing = Some((i, r.clone()));
+                        }
+                        if ui.small_button("Up").clicked() {
+                            action = Some((i, -1));
+                        }
+                        if ui.small_button("Down").clicked() {
+                            action = Some((i, 1));
+                        }
+                        if ui.small_button("Remove").clicked() {
+                            action = Some((i, 0));
+                        }
+                    });
+                    menu.row(ui, i, || {
+                        [&*r.string_match, &r.string_replace, &r.comment].join("\t")
+                    });
+                    ui.end_row();
+                }
+            });
+        if let Some(chosen) = menu.show(ui, rules.len(), RowAct::RULES) {
+            chosen.apply(rules, |r| r.enabled = !r.enabled);
+            // The open dialog names its rule by place.
+            if chosen.act != RowAct::Toggle {
+                editing = None;
             }
-            WsEdit::Cancel => {}
         }
-    }
-    ui.data_mut(|d| d.insert_temp(edit_id, editing.clone()));
-    if let Some((i, d)) = action {
-        match d {
-            0 => {
-                rules.remove(i);
-                ui.data_mut(|d| d.insert_temp::<Option<(usize, WsRule)>>(edit_id, None));
+        if ui
+            .button("Add")
+            .on_hover_text("Add a new match/replace rule, switched off until you tick it")
+            .clicked()
+        {
+            rules.push(WsRule::new(false, "", ""));
+        }
+        if let Some((i, rule)) = editing.take() {
+            match ws_rule_dialog(ui.ctx(), rule) {
+                WsEdit::Open(rule) => editing = Some((i, rule)),
+                WsEdit::Ok(rule) => {
+                    if let Some(slot) = rules.get_mut(i) {
+                        *slot = rule;
+                    }
+                }
+                WsEdit::Cancel => {}
             }
-            -1 if i > 0 => rules.swap(i, i - 1),
-            1 if i + 1 < rules.len() => rules.swap(i, i + 1),
-            _ => {}
         }
-    }
-    if rules != before {
-        *app.shared.ws.rules.lock() = webprobe_core::ws_rules::CompiledWsRules::new(rules);
-    }
+        ui.data_mut(|d| d.insert_temp(edit_id, editing.clone()));
+        if let Some((i, d)) = action {
+            match d {
+                0 => {
+                    rules.remove(i);
+                    ui.data_mut(|d| d.insert_temp::<Option<(usize, WsRule)>>(edit_id, None));
+                }
+                -1 if i > 0 => rules.swap(i, i - 1),
+                1 if i + 1 < rules.len() => rules.swap(i, i + 1),
+                _ => {}
+            }
+        }
+    };
+    let shared = app.shared.clone();
+    settled(ui, "ws_match_replace", &saved, fields, move |rules| {
+        *shared.ws.rules.lock() = webprobe_core::ws_rules::CompiledWsRules::new(rules);
+    });
+}
+
+/// Next to a rule whose regex does not compile: it changes no message.
+fn invalid_regex(ui: &mut Ui) {
+    ui.label(
+        RichText::new("invalid regex")
+            .size(12.0)
+            .color(theme::bad()),
+    )
+    .on_hover_text("The rule does not apply until its match is a valid regular expression.");
 }
 
 /// What the WebSocket rule dialog did this frame.
@@ -1090,6 +1117,7 @@ pub(crate) fn ws_rule_dialog(
 ) -> WsEdit {
     let mut out = None;
     let mut open = true;
+    let valid = rule.pattern_is_valid();
     crate::dialog::window("Edit WebSocket match/replace rule")
         .id(egui::Id::unique("ws_mr_edit_window"))
         .resizable(false)
@@ -1126,6 +1154,9 @@ pub(crate) fn ws_rule_dialog(
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut rule.is_simple_match, true, "Literal");
                         ui.radio_value(&mut rule.is_simple_match, false, "Regex");
+                        if !valid {
+                            invalid_regex(ui);
+                        }
                     });
                     ui.end_row();
                     ui.label("Comment:");
@@ -1133,7 +1164,7 @@ pub(crate) fn ws_rule_dialog(
                     ui.end_row();
                 });
             ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
+                if ui.add_enabled(valid, egui::Button::new("OK")).clicked() {
                     out = Some(true);
                 }
                 if ui.button("Cancel").clicked() {

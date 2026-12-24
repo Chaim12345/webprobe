@@ -66,7 +66,7 @@ fn report_write(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
     ));
     let kb = report::KnowledgeBase::discover();
     let items = report::build_report_issues(&chosen, &known, &kb);
-    let text = if junit {
+    let bytes = if junit {
         let fail_at = match args.get("fail_on").and_then(Value::as_str) {
             None => 0,
             Some(name) => ["high", "medium", "low", "info"]
@@ -74,16 +74,17 @@ fn report_write(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
                 .position(|s| s.eq_ignore_ascii_case(name))
                 .ok_or_else(|| format!("report_write: unknown fail_on '{name}'"))?,
         };
-        crate::junit::junit_report(&items, fail_at)
+        let text = crate::junit::junit_report(&items, fail_at);
+        std::fs::write(path, &text).map(|()| text.len() as u64)
     } else {
-        crate::render(&items, &options, webprobe_core::util::now_secs())
-    };
-    std::fs::write(path, &text).map_err(|e| format!("could not write {path}: {e}"))?;
+        crate::write_file(&items, &options, webprobe_core::util::now_secs(), path)
+    }
+    .map_err(|e| format!("could not write {path}: {e}"))?;
     Ok(json!({
         "path": path,
         "format": if junit { "junit" } else { options.format.extension() },
         "issues": items.len(),
-        "bytes": text.len(),
+        "bytes": bytes,
     })
     .to_string())
 }

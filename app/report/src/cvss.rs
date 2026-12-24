@@ -6,7 +6,7 @@
 //! privileges; user interaction where the attack rides a victim's
 //! browser). An issue type with no real security impact of its own - a
 //! hygiene note like "Robots.txt file" - has no vector and the report
-//! shows no CVSS row for it. Extension and BCheck issue names are not in
+//! shows no CVSS row for it. The names of extension and BCheck issues are not in
 //! the table and get no row either: we do not invent scores for checks we
 //! did not write.
 //!
@@ -15,12 +15,57 @@
 
 /// The vector for a built-in issue type, when one is assigned.
 pub fn vector_for(issue_name: &str) -> Option<&'static str> {
-    // Sorted by name. Vectors follow the weakness class, not Burp's
-    // severity: Burp rates some of these higher or lower than CVSS does.
-    let v = match issue_name {
+    listed(issue_name).filter(|v| *v != NONE)
+}
+
+/// No vector on purpose: the type has no impact of its own (a missing
+/// hardening header, a fact about the site, a place worth testing), or the
+/// impact is known only to whoever wrote the check.
+const NONE: &str = "";
+
+// The vectors many types share, by what an attacker gets. The reason to
+// differ from Burp's severity: that one also weighs how likely the case is.
+/// Runs code or commands on the server, or reads and changes all its data.
+const TAKE_OVER: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H";
+/// Acts as any user: forged tokens, guessed sessions.
+const ANY_USER: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N";
+/// The same, but the attacker must be on the network path or needs luck.
+const ANY_USER_HARD: &str = "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N";
+/// Acts as a user who follows the attacker's link.
+const VICTIM: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N";
+const VICTIM_HARD: &str = "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:H/A:N";
+/// Reads what a user who follows the attacker's link can read.
+const VICTIM_READ: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N";
+const VICTIM_READ_HARD: &str = "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:H/I:N/A:N";
+/// Runs script in a victim's page.
+const SCRIPT: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N";
+/// The same, but only where the page has what the attack builds on.
+const SCRIPT_HARD: &str = "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:C/C:L/I:L/A:N";
+/// Sends a victim to another site, or loads one into the page.
+const LURE: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:N/I:L/A:N";
+/// Changes a little of what a victim's page does.
+const NUDGE: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N";
+/// Reads much, a little, or reads and changes a little.
+const READ: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N";
+const LEAK: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N";
+const SOME: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N";
+const SOME_HARD: &str = "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N";
+const LEAK_HARD: &str = "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N";
+/// Takes some of the server's capacity.
+const LOAD: &str = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L";
+
+/// The table: [`NONE`] for a type that has no vector on purpose, and no value
+/// for a name it does not know.
+fn listed(issue_name: &str) -> Option<&'static str> {
+    // The three forms of a DOM-based type differ in where the data comes
+    // from, not in what it does.
+    let dom = issue_name
+        .replace("(reflected DOM-based)", "(DOM-based)")
+        .replace("(stored DOM-based)", "(DOM-based)");
+    let v = match dom.as_str() {
         "ASP.NET ViewState without MAC enabled" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
         "ASP.NET version disclosure" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
-        "Base64-encoded data in parameter" => return None,
+        "Base64-encoded data in parameter" => NONE,
         "CORS misconfiguration: arbitrary origin reflected" => {
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N"
         }
@@ -39,16 +84,16 @@ pub fn vector_for(issue_name: &str) -> Option<&'static str> {
         }
         "Cacheable HTTPS response" => "CVSS:3.1/AV:P/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
         "Cleartext submission of password" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
-        "Content security policy (CSP) header not set" => return None,
-        "Content security policy: allowlisted script resources" => return None,
-        "Content security policy: allows clickjacking" => return None,
-        "Content security policy: allows form hijacking" => return None,
+        "Content security policy (CSP) header not set" => NONE,
+        "Content security policy: allowlisted script resources" => NONE,
+        "Content security policy: allows clickjacking" => NONE,
+        "Content security policy: allows form hijacking" => NONE,
         "Content security policy: allows untrusted script execution" => {
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
         }
-        "Content security policy: allows untrusted style execution" => return None,
-        "Content security policy: malformed syntax" => return None,
-        "Content security policy: not enforced" => return None,
+        "Content security policy: allows untrusted style execution" => NONE,
+        "Content security policy: malformed syntax" => NONE,
+        "Content security policy: not enforced" => NONE,
         "Content type incorrectly stated" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
         "Content type is not specified" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
         "Cookie scoped to parent domain" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N",
@@ -56,32 +101,32 @@ pub fn vector_for(issue_name: &str) -> Option<&'static str> {
         "Cookie prefix requirements not met" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
         "Cookie without SameSite attribute" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N",
         "Credit card numbers disclosed" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-        "Cross-domain POST" => return None,
+        "Cross-domain POST" => NONE,
         "Cross-domain Referer leakage" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
         "Cross-domain script include" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
         "Database connection string disclosed" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
         "Directory listing" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
-        "Duplicate cookies set" => return None,
+        "Duplicate cookies set" => NONE,
         "Email addresses disclosed" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
         "Error message or stack trace in response (WebProbe)" => {
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
         }
         "Exposed .env file" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
         "Exposed .git directory" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-        "File upload functionality" => return None,
+        "File upload functionality" => NONE,
         "Frameable response (potential Clickjacking)" => {
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N"
         }
-        "GraphQL endpoint found" => return None,
+        "GraphQL endpoint found" => NONE,
         "HTML does not specify charset" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
         "HTML uses unrecognized charset" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
         "JWT private key disclosed" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
         "JWT weak HMAC secret" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-        "Long redirection response" => return None,
+        "Long redirection response" => NONE,
         "Mixed content" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N",
-        "Multiple content types specified" => return None,
+        "Multiple content types specified" => NONE,
         "OS command injection" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
-        "OpenAPI definition found (passive scan check)" => return None,
+        "OpenAPI definition found (passive scan check)" => NONE,
         "Password field with autocomplete enabled" => {
             "CVSS:3.1/AV:P/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
         }
@@ -89,14 +134,16 @@ pub fn vector_for(issue_name: &str) -> Option<&'static str> {
         "Password returned in later response" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
         "Password submitted using GET method" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
         "Password value set in cookie" => "CVSS:3.1/AV:P/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-        "Permissions policy header not set" => return None,
+        "Permissions policy header not set" => NONE,
         "Private IP addresses disclosed" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
         "Private key disclosed" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-        "Referrer-Policy header not set" => return None,
-        "Robots.txt file" => return None,
+        "Referrer-Policy header not set" => NONE,
+        "Robots.txt file" => NONE,
         "SMTP header injection" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N",
         "SQL injection" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
-        "SQL statement in request parameter" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        // Seen in the traffic, not proven: a query the server runs as it is sent
+        // has an issue of its own when a check confirms it.
+        "SQL statement in request parameter" => NONE,
         "Session cookie without SameSite protection" => {
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N"
         }
@@ -118,10 +165,198 @@ pub fn vector_for(issue_name: &str) -> Option<&'static str> {
         "TLS cookie without secure flag set" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
         "Unencrypted communications" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N",
         "Vulnerable JavaScript dependency" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
-        "X-Content-Type-Options header missing" => return None,
+        "X-Content-Type-Options header missing" => NONE,
         "X-Powered-By header discloses technology" => {
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"
         }
+
+        // Injection on the server.
+        "SQL injection (second order)"
+        | "Shellshock command injection"
+        | "Struts Content-Type header remote code execution"
+        | "React Server Components remote code execution (React2Shell)"
+        | "PHP code injection"
+        | "Perl code injection"
+        | "Python code injection"
+        | "Ruby code injection"
+        | "Server-side JavaScript code injection"
+        | "Unidentified code injection"
+        | "Expression Language injection"
+        | "Server-side template injection"
+        | "SSI injection"
+        | "Insecure deserialization" => TAKE_OVER,
+        "Log4Shell remote code execution" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+        "NoSQL injection" => ANY_USER,
+        "LDAP injection" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+        "XPath injection" | "File path traversal" | "File path manipulation" => READ,
+        "XML injection"
+        | "Server-side parameter pollution (REST path)"
+        | "Server-side parameter pollution (query string)"
+        | "Server-side parameter pollution (structured data)"
+        | "LLM prompt injection" => SOME,
+        "XML external entity injection" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:L",
+        "XML entity expansion" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H",
+        "Server-side prototype pollution" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "HTTP PUT method is enabled" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
+        "HTTP request smuggling" => ANY_USER_HARD,
+        "ASP.NET debugging enabled" => LEAK,
+        "ASP.NET tracing enabled" => READ,
+        "HTTP TRACE method is enabled"
+        | "Active probe: TRACE method enabled (cross-site tracing)" => {
+            "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N"
+        }
+
+        // The server sends requests for the attacker. A DNS lookup or a mail
+        // alone shows that it can be made to, not what it reaches.
+        "Server-side request forgery (in-band)" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N",
+        "External service interaction (HTTP)" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:L/I:N/A:N",
+        "Out-of-band resource load (HTTP)" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:L/I:L/A:N",
+        "External service interaction (DNS)" | "External service interaction (SMTP)" => NONE,
+
+        // Access control. These were found with an account, except where the
+        // name says that none is needed.
+        "Broken access control" | "Insecure direct object reference" => {
+            "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+        }
+        "Privilege escalation via forged client-side state" => {
+            "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N"
+        }
+        "Mass assignment" => "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:N/I:H/A:N",
+        "Race condition (single-packet)" => "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:N/I:H/A:N",
+        "API authentication not enforced" => READ,
+        "Access control bypass via spoofed client IP header" => SOME,
+        "Spoofable client IP address" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N",
+        "Older API version still served" => LEAK,
+
+        // In a victim's browser.
+        "Cross-site scripting (reflected)"
+        | "Cross-site scripting (stored)"
+        | "Cross-site scripting (DOM-based)"
+        | "Active probe: value of parameter appears stored"
+        | "Active probe: DOM-based cross-site scripting (reflected)"
+        | "JavaScript injection (DOM-based)"
+        | "Client-side template injection"
+        | "HTTP response header injection" => SCRIPT,
+        "Client-side prototype pollution"
+        | "Document domain manipulation (DOM-based)"
+        | "Path-relative style sheet import" => SCRIPT_HARD,
+        "Client-side SQL injection (DOM-based)"
+        | "WebSocket URL poisoning (DOM-based)"
+        | "Host header injection"
+        | "OAuth state parameter missing" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:L/A:N",
+        "Client-side XPath injection (DOM-based)"
+        | "Local file path manipulation (DOM-based)"
+        | "Flash cross-domain policy"
+        | "Silverlight cross-domain policy" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
+        "CSS injection (reflected)" | "CSS injection (stored)" => {
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:N/A:N"
+        }
+        "Open redirection (DOM-based)"
+        | "Open redirection (reflected)"
+        | "Open redirection (stored)" => LURE,
+        "Ajax request header manipulation (DOM-based)"
+        | "Client-side JSON injection (DOM-based)"
+        | "Cookie manipulation (DOM-based)"
+        | "DOM data manipulation (DOM-based)"
+        | "HTML5 web message manipulation (DOM-based)"
+        | "Link manipulation (DOM-based)"
+        | "Link manipulation (reflected)"
+        | "Link manipulation (stored)"
+        | "Client-side HTTP parameter pollution (reflected)"
+        | "Client-side HTTP parameter pollution (stored)"
+        | "GraphQL content type not validated" => NUDGE,
+        "HTML5 storage manipulation (DOM-based)"
+        | "Active probe: attacker-set header value reflected (header manipulation)" => {
+            "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:N"
+        }
+        "Denial of service (DOM-based)" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:L",
+        "Form action hijacking (reflected)"
+        | "Form action hijacking (stored)"
+        | "Cross-origin resource sharing: arbitrary origin trusted"
+        | "Web cache deception" => VICTIM_READ,
+        "Cross-origin resource sharing: all subdomains trusted"
+        | "Cross-origin resource sharing: unencrypted origin trusted"
+        | "OAuth PKCE absent or downgraded"
+        | "OAuth implicit flow" => VICTIM_READ_HARD,
+        "Cross-site request forgery" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:H/A:N",
+        "Cross-site WebSocket hijacking"
+        | "Password reset poisoning"
+        | "OAuth redirect_uri validation bypass" => VICTIM,
+        "Client-side desync" | "Session fixation" | "Password reset token leaked via Referer" => {
+            VICTIM_HARD
+        }
+        "Web cache poisoning" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:C/C:L/I:L/A:N",
+
+        // Accounts, sessions and tokens.
+        "JWT signature not verified"
+        | "JWT none algorithm supported"
+        | "JWT signature truncated at null byte"
+        | "JWT arbitrary jku header supported"
+        | "JWT arbitrary x5u header supported"
+        | "JWT self-signed JWK header supported"
+        | "Predictable session token"
+        | "Predictable password reset token"
+        | "Password reset token disclosed in response" => ANY_USER,
+        "Password reset token with insufficient entropy"
+        | "Password reset link over unencrypted HTTP" => ANY_USER_HARD,
+        "Password reset token without expiry"
+        | "Reusable password reset token"
+        | "Session not invalidated after logout"
+        | "TLS certificate"
+        | "Block cipher in ECB mode applied to input" => SOME_HARD,
+        "JWT credential insufficiently protected" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        "Authentication attempts not rate limited" => SOME,
+        "Password reset requests not rate limited"
+        | "GraphQL query batching enabled"
+        | "GraphQL query depth not limited" => LOAD,
+        "Deprecated TLS protocol version supported" | "Weak hash algorithm applied to input" => {
+            LEAK_HARD
+        }
+        // Whoever reads the stored passwords has the database already.
+        "Password stored in plaintext" => "CVSS:3.1/AV:N/AC:L/PR:H/UI:N/S:U/C:H/I:N/A:N",
+        "Password hash with insufficient computational effort" => {
+            "CVSS:3.1/AV:N/AC:H/PR:H/UI:N/S:U/C:H/I:N/A:N"
+        }
+
+        // What the site gives away.
+        "Secret in script" => READ,
+        "Username enumeration"
+        | "GraphQL introspection enabled"
+        | "GraphQL suggestions enabled"
+        | "GraphQL debug information disclosed"
+        | "Sensitive fields in API response"
+        | "Backup file"
+        | "Source map referenced by script" => LEAK,
+
+        // Behaviour and content worth a look. A flaw that comes of it is an
+        // issue of its own.
+        "Active probe: permissive HTTP methods advertised via OPTIONS"
+        | "Hidden HTTP 2"
+        | "Input returned in response (reflected)"
+        | "Input returned in response (stored)"
+        | "Suspicious input transformation (reflected)"
+        | "Suspicious input transformation (stored)"
+        | "Cross-origin resource sharing"
+        | "Browser cross-site scripting filter disabled"
+        | "Request URL override"
+        | "Referer-dependent response"
+        | "User agent-dependent response"
+        | "GraphQL endpoint discovered"
+        | "OpenAPI definition found (active scan check)"
+        | "Hidden parameter"
+        | "Hidden request header"
+        | "Hidden cookie"
+        | "Endpoints named in script"
+        | "Subdomains named in script"
+        | "Cloud storage and API addresses in script"
+        | "npm packages named in script" => NONE,
+        // Keys for checking signatures are public.
+        "Json Web Key Set disclosed" => NONE,
+        // Only whoever wrote the check or the issue knows its impact.
+        "Extension generated issue"
+        | "BCheck generated issue"
+        | "Bambda generated issue"
+        | "Manually generated issue" => NONE,
         _ => return None,
     };
     Some(v)
@@ -202,26 +437,38 @@ mod tests {
         }
     }
 
+    /// #1815: every type WebProbe can report is in the table, with a vector
+    /// that scores or without one on purpose.
     #[test]
-    fn every_table_entry_parses_and_scores() {
-        // A representative sweep: every named arm above returns Some and
-        // its vector is well formed.
-        for name in [
-            "SQL injection",
-            "Exposed .git directory",
-            "Cookie without HttpOnly flag set",
-            "Robots.txt file",
-            "Something we never heard of",
-        ] {
-            if let Some(v) = vector_for(name) {
-                assert!(base_score(v).is_some(), "{name}: {v}");
-                assert!(v.starts_with("CVSS:3.1/"), "{name}: {v}");
+    fn every_issue_type_is_listed_and_every_vector_scores() {
+        let kb = crate::report::KnowledgeBase::built_in();
+        assert!(kb.entries.len() > 200, "{}", kb.entries.len());
+        let missing: Vec<&str> = (kb.entries.values())
+            .map(|e| e.name.as_str())
+            .filter(|name| listed(name).is_none())
+            .collect();
+        assert!(missing.is_empty(), "not in the table: {missing:#?}");
+        for e in kb.entries.values() {
+            let vector = vector_for(&e.name);
+            if let Some(v) = vector {
+                let score = base_score(v).expect(v);
+                assert!(v.starts_with("CVSS:3.1/") && score > 0.0, "{}: {v}", e.name);
+            }
+            // Burp's severity weighs more than CVSS does, but a High that has
+            // no score would look like an oversight in a report.
+            if e.typical_severity.as_deref() == Some("High") {
+                assert!(vector.is_some(), "{} is High and has no vector", e.name);
             }
         }
-        assert!(
-            vector_for("Robots.txt file").is_none(),
-            "hygiene note, no vector"
-        );
-        assert!(vector_for("Something we never heard of").is_none());
+    }
+
+    #[test]
+    fn a_name_the_table_does_not_know_has_no_vector() {
+        assert!(listed("Robots.txt file").is_some() && vector_for("Robots.txt file").is_none());
+        assert!(listed("Something we never heard of").is_none());
+        for form in ["DOM-based", "reflected DOM-based", "stored DOM-based"] {
+            let v = vector_for(&format!("Cross-site scripting ({form})"));
+            assert_eq!(v.and_then(base_score), Some(6.1), "{form}");
+        }
     }
 }

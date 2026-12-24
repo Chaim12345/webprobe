@@ -3434,7 +3434,8 @@ mod tests {
         let text = json!({"proxy": {"ws_match_replace_rules": [
             {"enabled": true, "rule_type": "client_to_server", "string_match": "ping", "string_replace": "pong", "is_simple_match": true, "comment": "c"},
             {"enabled": true, "rule_type": "both_ways", "string_match": "a", "string_replace": "b", "is_simple_match": true},
-            {"enabled": "yes"}
+            {"enabled": "yes"},
+            {"enabled": true, "rule_type": "both", "string_match": "a(", "string_replace": "b", "is_simple_match": false}
         ]}})
         .to_string();
         dispatch(
@@ -3445,8 +3446,9 @@ mod tests {
         )
         .unwrap();
         let rules = shared.ws.rules.lock().rules().to_vec();
-        assert_eq!(rules.len(), 1);
+        assert_eq!(rules.len(), 2);
         assert_eq!(rules[0].string_replace, "pong");
+        assert_eq!(rules[1].rule_type, "both");
         let again = export(&shared);
         assert_eq!(
             again["proxy"]["ws_match_replace_rules"][0]["string_match"],
@@ -3460,7 +3462,8 @@ mod tests {
         assert!(
             log.contains("rule 2 has unknown type \"both_ways\"")
                 && log.contains("rule 3 is not a rule")
-                && log.contains("1 WebSocket match and replace rule(s)"),
+                && log.contains("rule 4 has an invalid regex")
+                && log.contains("2 WebSocket match and replace rule(s)"),
             "{log}"
         );
     }

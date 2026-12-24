@@ -4,7 +4,7 @@ pub(crate) use crate::repeater_groups::{CloseWhich, ClosedTab, close_tabs, new_t
 pub(crate) use crate::reqfmt::is_http2;
 use crate::reqfmt::paste_line_breaks;
 #[cfg(test)]
-use crate::reqfmt::{encode_typed, live_url_encode, with_protocol};
+use crate::reqfmt::{encode_typed, live_url_encode};
 // B-09 history view). Pure functions live here with their tests; ui.rs only
 // wires them to widgets.
 //
@@ -6207,18 +6207,24 @@ mod protocol_tests {
     #[test]
     fn protocol_control_rewrites_the_version_and_picks_the_send_mode() {
         let r = "GET /a HTTP/1.1\r\nHost: h\r\n\r\n";
-        let h2 = with_protocol(r, true);
+        // As the Inspector's Protocol control does it.
+        let with_version = |request: &str, version: &str| {
+            let request = request.as_bytes();
+            let bytes = webprobe_core::inspector::with_version(request, version);
+            String::from_utf8(bytes).unwrap()
+        };
+        let h2 = with_version(r, "HTTP/2");
         assert_eq!(h2, "GET /a HTTP/2\r\nHost: h\r\n\r\n");
         assert!(is_http2(&h2) && !is_http2(r));
-        assert_eq!(with_protocol(&h2, false), r);
+        assert_eq!(with_version(&h2, "HTTP/1.1"), r);
         assert_eq!(http2_choice(&h2, false, true).want_h2, Some(true));
         assert_eq!(http2_choice(r, false, true).want_h2, Some(false));
         assert_eq!(http2_choice(r, true, true).want_h2, None);
         // #1318: WebProbe's HTTP/3 entry rewrites the version to HTTP/3 and
         // sends over HTTP/3 only, whatever the ALPN override says.
-        let h3 = crate::reqfmt::with_version(r, "HTTP/3");
+        let h3 = with_version(r, "HTTP/3");
         assert!(crate::reqfmt::is_http3(&h3) && !is_http2(&h3));
-        assert_eq!(crate::reqfmt::with_version(&h3, "HTTP/1.1"), r);
+        assert_eq!(with_version(&h3, "HTTP/1.1"), r);
         for alpn in [false, true] {
             let c = http2_choice(&h3, alpn, true);
             assert!(c.force_h3 && !c.force_h2 && c.want_h2.is_none());

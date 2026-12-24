@@ -29,8 +29,8 @@ fn hardening_report_boundary_keeps_probe_order_and_missing_response() {
     assert_eq!(result[0].evidence.len(), 2);
     assert_eq!(result[0].evidence[0].method, "POST");
     assert_eq!(
-        result[0].evidence[0].request,
-        issues[0].evidence[0].request.as_ref()
+        result[0].evidence[0].request[..],
+        issues[0].evidence[0].request[..]
     );
     assert!(result[0].evidence[0].response.is_none());
     assert_eq!(result[0].evidence[1].response.as_deref(), Some(&b""[..]));

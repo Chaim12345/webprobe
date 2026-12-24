@@ -3,7 +3,7 @@
 // local Collaborator, project persistence, and the extension blocker.
 
 use crate::dialog::WindowExt as _;
-use crate::widgets::{RowAct, RowMenu};
+use crate::widgets::{RowAct, RowMenu, settled, typed};
 use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, RichText, Ui};
@@ -584,89 +584,90 @@ fn scope_load_window(ctx: &egui::Context, st: &mut ScopeTablesUi) {
 
 fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     let saved = app.shared.scope.lock().rules().to_vec();
-    let mut rules = saved.clone();
-    let mut remove = None;
-    let mut menu = RowMenu::new("scope");
-    egui::Grid::new("scope_grid")
-        .striped(crate::ui_prefs::striped())
-        .num_columns(5)
-        .show(ui, |ui| {
-            for (i, rule) in rules.iter_mut().enumerate() {
-                ui.checkbox(&mut rule.enabled, "");
-                let mode = if rule.include { "include" } else { "exclude" };
-                if ui
-                    .selectable_label(
-                        false,
-                        RichText::new(mode).size(12.0).color(theme::ink_faint()),
-                    )
-                    .clicked()
-                {
-                    rule.include = !rule.include;
+    let fields = |ui: &mut Ui, rules: &mut Vec<net::ScopeRule>| {
+        let mut remove = None;
+        let mut menu = RowMenu::new("scope");
+        egui::Grid::new("scope_grid")
+            .striped(crate::ui_prefs::striped())
+            .num_columns(5)
+            .show(ui, |ui| {
+                for (i, rule) in rules.iter_mut().enumerate() {
+                    ui.checkbox(&mut rule.enabled, "");
+                    let mode = if rule.include { "include" } else { "exclude" };
+                    if ui
+                        .selectable_label(
+                            false,
+                            RichText::new(mode).size(12.0).color(theme::ink_faint()),
+                        )
+                        .clicked()
+                    {
+                        rule.include = !rule.include;
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut rule.pattern)
+                            .desired_width(150.0)
+                            .hint_text("host/path")
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    if ui
+                        .selectable_label(
+                            rule.is_regex,
+                            RichText::new("regex").size(12.0).color(if rule.is_regex {
+                                theme::accent()
+                            } else {
+                                theme::ink_faint()
+                            }),
+                        )
+                        .clicked()
+                    {
+                        rule.is_regex = !rule.is_regex;
+                    }
+                    if ui.button("x").clicked() {
+                        remove = Some(i);
+                    }
+                    menu.row(ui, i, || rule.pattern.clone());
+                    ui.end_row();
                 }
-                ui.add(
-                    egui::TextEdit::singleline(&mut rule.pattern)
-                        .desired_width(150.0)
-                        .hint_text("host/path")
-                        .font(egui::TextStyle::Monospace),
-                );
-                if ui
-                    .selectable_label(
-                        rule.is_regex,
-                        RichText::new("regex").size(12.0).color(if rule.is_regex {
-                            theme::accent()
-                        } else {
-                            theme::ink_faint()
-                        }),
-                    )
-                    .clicked()
-                {
-                    rule.is_regex = !rule.is_regex;
-                }
-                if ui.button("x").clicked() {
-                    remove = Some(i);
-                }
-                menu.row(ui, i, || rule.pattern.clone());
-                ui.end_row();
+            });
+        if let Some(i) = remove {
+            rules.remove(i);
+        }
+        if let Some(chosen) = menu.show(ui, rules.len(), RowAct::SWITCHED) {
+            chosen.apply(rules, |r| r.enabled = !r.enabled);
+        }
+        // A blank rule selects nothing and an invalid regex never matches: say
+        // so, or the rule silently does nothing.
+        for (i, rule) in rules.iter().enumerate() {
+            if !rule.enabled {
+                continue;
             }
-        });
-    if let Some(i) = remove {
-        rules.remove(i);
-    }
-    if let Some(chosen) = menu.show(ui, rules.len(), RowAct::SWITCHED) {
-        chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
-    }
-    // A blank rule selects nothing and an invalid regex never matches: say
-    // so, or the rule silently does nothing.
-    for (i, rule) in rules.iter().enumerate() {
-        if !rule.enabled {
-            continue;
+            if rule.pattern.trim().is_empty() {
+                hint(ui, &format!("Rule {}: empty pattern, ignored.", i + 1));
+            } else if rule.is_regex
+                && let Err(e) = regex::Regex::new(&rule.pattern)
+            {
+                ui.colored_label(
+                    theme::accent(),
+                    format!("Rule {}: invalid regex, never matches ({e})", i + 1),
+                );
+            }
         }
-        if rule.pattern.trim().is_empty() {
-            hint(ui, &format!("Rule {}: empty pattern, ignored.", i + 1));
-        } else if rule.is_regex
-            && let Err(e) = regex::Regex::new(&rule.pattern)
-        {
-            ui.colored_label(
-                theme::accent(),
-                format!("Rule {}: invalid regex, never matches ({e})", i + 1),
-            );
+        if ui.button("+ scope rule").clicked() {
+            rules.push(net::ScopeRule::include("", false));
         }
-    }
-    if ui.button("+ scope rule").clicked() {
-        rules.push(net::ScopeRule::include("", false));
-    }
-    // Recompile only on an actual edit: this runs every frame.
-    if rules != saved {
+    };
+    let (shared, from) = (app.shared.clone(), saved.clone());
+    settled(ui, "scope_rules", &saved, fields, move |rules| {
         // As in the advanced editor: never onto a scope that changed
-        // since this frame's copy was taken.
-        let mut scope = app.shared.scope.lock();
-        if scope.rules() != saved.as_slice() || scope.advanced_mode() {
+        // since this copy was taken.
+        let mut scope = shared.scope.lock();
+        if scope.rules() != from.as_slice() || scope.advanced_mode() {
             return;
         }
         *scope = net::ScopeRules::with_advanced(rules, scope.advanced_rules().to_vec(), false);
         drop(scope);
-        webprobe_core::ext_host::scope_changed(&app.shared);
-    }
+        webprobe_core::ext_host::scope_changed(&shared);
+    });
     hint(
         ui,
         "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins. http://host is that host on every port, http://host:3000 only on that one, and http://host/ only on the default port. An exclude rule without a port holds on every port.",
@@ -878,9 +879,7 @@ pub fn connection_timeouts(ui: &mut Ui) {
         "Values are in seconds. Zero or blank: never time out. The domain name resolution \
          values are how long a successful or failed lookup is reused before it is made again.",
     );
-    let before = dns::project_timeouts();
-    let mut t = before;
-    {
+    let fields = |ui: &mut Ui, t: &mut dns::Timeouts| {
         let rows: [(&str, &mut u64); 5] = [
             ("Normal", &mut t.normal_timeout),
             ("Open-ended responses", &mut t.open_ended_response_timeout),
@@ -900,30 +899,25 @@ pub fn connection_timeouts(ui: &mut Ui) {
             .show(ui, |ui| {
                 for (label, ms) in rows {
                     ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
-                    let mut text = if *ms == 0 {
-                        String::new()
-                    } else if *ms % 1000 == 0 {
-                        (*ms / 1000).to_string()
-                    } else {
-                        format!("{}", *ms as f64 / 1000.0)
-                    };
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut text)
-                            .desired_width(80.0)
-                            .font(egui::TextStyle::Monospace),
-                    );
-                    if edit.changed()
-                        && let Some(v) = parse_timeout_secs(&text)
-                    {
-                        *ms = v;
-                    }
+                    let id = egui::Id::unique(("connection_timeout", label));
+                    typed(ui, id, ms, timeout_text, parse_timeout_secs, |ui, text| {
+                        ui.add(
+                            egui::TextEdit::singleline(text)
+                                .desired_width(80.0)
+                                .font(egui::TextStyle::Monospace),
+                        )
+                    });
                     ui.end_row();
                 }
             });
-    }
-    if t != before {
-        dns::set_project_timeouts(t);
-    }
+    };
+    settled(
+        ui,
+        "connection_timeouts",
+        &dns::project_timeouts(),
+        fields,
+        dns::set_project_timeouts,
+    );
 }
 
 /// Settings > Network > TLS negotiation (`ssl.negotiation`): the
@@ -1038,31 +1032,51 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
              Hosts listed here are kept with the project and refused until a build has it."
         },
     );
-    let hosts_id = egui::Id::unique("legacy_tls_hosts_text");
-    let listed = now.legacy_tls_hosts.join("\n");
-    // The text as typed is kept while it still means the same list, so a
-    // trailing new line is not eaten while the next host is typed.
-    let mut text: String = ui
-        .data_mut(|d| d.get_temp::<String>(hosts_id))
-        .filter(|t| legacy_host_lines(t) == now.legacy_tls_hosts)
-        .unwrap_or(listed);
-    ui.add(
-        egui::TextEdit::multiline(&mut text)
-            .desired_rows(3)
-            .desired_width(320.0)
-            .hint_text("old-appliance.example\n*.plant.example")
-            .font(egui::TextStyle::Monospace),
-    );
-    now.legacy_tls_hosts = legacy_host_lines(&text);
-    ui.data_mut(|d| d.insert_temp(hosts_id, text));
-    if now != before
-        && let Err(e) = webprobe_core::net::set_tls_negotiation(&app.shared, now)
-    {
+    let fields = |ui: &mut Ui, hosts: &mut Vec<String>| {
+        lines_field(ui, "legacy_tls_hosts_text", hosts, |text| {
+            egui::TextEdit::multiline(text)
+                .desired_rows(3)
+                .desired_width(320.0)
+                .hint_text("old-appliance.example\n*.plant.example")
+                .font(egui::TextStyle::Monospace)
+        });
+    };
+    let shared = app.shared.clone();
+    let saved = &before.legacy_tls_hosts;
+    settled(ui, "legacy_tls_hosts", saved, fields, move |hosts| {
+        let mut now = webprobe_core::net::tls_negotiation(&shared);
+        now.legacy_tls_hosts = hosts;
+        put_tls_negotiation(&shared, now);
+    });
+    if now != before {
+        put_tls_negotiation(&app.shared, now);
+    }
+}
+
+fn put_tls_negotiation(shared: &net::Shared, now: webprobe_core::tls::TlsNegotiation) {
+    if let Err(e) = webprobe_core::net::set_tls_negotiation(shared, now) {
         crate::feedback::toast(
             crate::feedback::Level::Error,
             format!("TLS negotiation not changed: {e}"),
         );
     }
+}
+
+/// A list with one entry per line; a new line is not eaten while typing.
+pub(crate) fn lines_field(
+    ui: &mut Ui,
+    id: &str,
+    lines: &mut Vec<String>,
+    field: impl for<'t> FnOnce(&'t mut String) -> egui::TextEdit<'t>,
+) {
+    typed(
+        ui,
+        egui::Id::unique(id),
+        lines,
+        |lines| lines.join("\n"),
+        |text| Some(legacy_host_lines(text)),
+        |ui, text| ui.add(field(text)),
+    );
 }
 
 /// The hosts in the legacy TLS box: one per line, blanks dropped.
@@ -1092,79 +1106,81 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
          which later requests to that server share; the domain and the name of this computer \
          are for NTLM. Passwords are saved in the project file.",
     );
-    let before = platform_auth::settings(&app.shared);
-    let mut now = before.clone();
-    ui.checkbox(
-        &mut now.do_platform_authentication,
-        "Do platform authentication",
-    );
-    let mut remove = None;
-    let mut menu = RowMenu::new("platform_authentication");
-    egui::Grid::new("platform_authentication")
-        .num_columns(8)
-        .spacing([8.0, 4.0])
-        .show(ui, |ui| {
-            for (i, row) in now.credentials.iter_mut().enumerate() {
-                ui.checkbox(&mut row.enabled, "").on_hover_text("Enabled");
-                ui.add(
-                    egui::TextEdit::singleline(&mut row.destination_host)
-                        .hint_text("destination host")
-                        .desired_width(180.0)
-                        .font(egui::TextStyle::Monospace),
-                );
-                egui::ComboBox::from_id_salt(("platform_auth_type", i))
-                    .width(80.0)
-                    .selected_text(row.auth_type.clone())
-                    .show_ui(ui, |ui| {
-                        for kind in ["basic", "NTLM_V2", "NTLM_V1", "digest"] {
-                            ui.selectable_value(&mut row.auth_type, kind.to_string(), kind);
-                        }
-                    });
-                ui.add(
-                    egui::TextEdit::singleline(&mut row.username)
-                        .hint_text("username")
-                        .desired_width(120.0),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut row.password)
-                        .hint_text("password")
-                        .password(true)
-                        .desired_width(120.0),
-                );
-                let ntlm = row.auth_type.to_ascii_uppercase().starts_with("NTLM");
-                for (text, hint) in [
-                    (&mut row.domain, "domain"),
-                    (&mut row.domain_hostname, "computer name"),
-                ] {
-                    ui.add_enabled(
-                        ntlm,
-                        egui::TextEdit::singleline(text)
-                            .hint_text(hint)
-                            .desired_width(100.0),
+    let fields = |ui: &mut Ui, now: &mut platform_auth::PlatformAuth| {
+        ui.checkbox(
+            &mut now.do_platform_authentication,
+            "Do platform authentication",
+        );
+        let mut remove = None;
+        let mut menu = RowMenu::new("platform_authentication");
+        egui::Grid::new("platform_authentication")
+            .num_columns(8)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                for (i, row) in now.credentials.iter_mut().enumerate() {
+                    ui.checkbox(&mut row.enabled, "").on_hover_text("Enabled");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut row.destination_host)
+                            .hint_text("destination host")
+                            .desired_width(180.0)
+                            .font(egui::TextStyle::Monospace),
                     );
+                    egui::ComboBox::from_id_salt(("platform_auth_type", i))
+                        .width(80.0)
+                        .selected_text(row.auth_type.clone())
+                        .show_ui(ui, |ui| {
+                            for kind in ["basic", "NTLM_V2", "NTLM_V1", "digest"] {
+                                ui.selectable_value(&mut row.auth_type, kind.to_string(), kind);
+                            }
+                        });
+                    ui.add(
+                        egui::TextEdit::singleline(&mut row.username)
+                            .hint_text("username")
+                            .desired_width(120.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut row.password)
+                            .hint_text("password")
+                            .password(true)
+                            .desired_width(120.0),
+                    );
+                    let ntlm = row.auth_type.to_ascii_uppercase().starts_with("NTLM");
+                    for (text, hint) in [
+                        (&mut row.domain, "domain"),
+                        (&mut row.domain_hostname, "computer name"),
+                    ] {
+                        ui.add_enabled(
+                            ntlm,
+                            egui::TextEdit::singleline(text)
+                                .hint_text(hint)
+                                .desired_width(100.0),
+                        );
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                    // Without the password.
+                    menu.row(ui, i, || {
+                        [&*row.destination_host, &row.auth_type, &row.username].join("\t")
+                    });
+                    ui.end_row();
                 }
-                if ui.small_button("Remove").clicked() {
-                    remove = Some(i);
-                }
-                // Without the password.
-                menu.row(ui, i, || {
-                    [&*row.destination_host, &row.auth_type, &row.username].join("\t")
-                });
-                ui.end_row();
-            }
-        });
-    if let Some(i) = remove {
-        now.credentials.remove(i);
-    }
-    if let Some(chosen) = menu.show(ui, now.credentials.len(), RowAct::SWITCHED) {
-        chosen.apply(&mut now.credentials, |r| r.enabled = !r.enabled);
-    }
-    if ui.button("Add").clicked() {
-        now.credentials.push(platform_auth::Credential::default());
-    }
-    if now != before {
-        platform_auth::set(&app.shared, now);
-    }
+            });
+        if let Some(i) = remove {
+            now.credentials.remove(i);
+        }
+        if let Some(chosen) = menu.show(ui, now.credentials.len(), RowAct::SWITCHED) {
+            chosen.apply(&mut now.credentials, |r| r.enabled = !r.enabled);
+        }
+        if ui.button("Add").clicked() {
+            now.credentials.push(platform_auth::Credential::default());
+        }
+    };
+    let shared = app.shared.clone();
+    let saved = platform_auth::settings(&shared);
+    settled(ui, "platform_authentication", &saved, fields, move |now| {
+        platform_auth::set(&shared, now);
+    });
 }
 
 /// Settings > Project > Logging: the files each tool's requests and
@@ -1177,42 +1193,44 @@ pub fn traffic_logging(app: &mut App, ui: &mut Ui) {
          it; \"All tools\" takes every tool's. Leave a field blank to log nothing. The files hold \
          whatever credentials the traffic carries and are created readable by you only.",
     );
-    let before = traffic_log::settings(&app.shared);
-    let mut now = before.clone();
-    egui::Grid::new("traffic_logging")
-        .num_columns(3)
-        .spacing([12.0, 4.0])
-        .show(ui, |ui| {
-            ui.label("");
-            ui.label(RichText::new("Requests").size(12.5).strong());
-            ui.label(RichText::new("Responses").size(12.5).strong());
-            ui.end_row();
-            let (rq, rs) = (&mut now.requests, &mut now.responses);
-            let rows: [(&str, &mut String, &mut String); 7] = [
-                ("All tools", &mut rq.all_tools, &mut rs.all_tools),
-                ("Proxy", &mut rq.proxy, &mut rs.proxy),
-                ("Scanner", &mut rq.scanner, &mut rs.scanner),
-                ("Intruder", &mut rq.intruder, &mut rs.intruder),
-                ("Repeater", &mut rq.repeater, &mut rs.repeater),
-                ("Sequencer", &mut rq.sequencer, &mut rs.sequencer),
-                ("Extensions", &mut rq.extender, &mut rs.extender),
-            ];
-            for (label, request, response) in rows {
-                ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
-                for file in [request, response] {
-                    ui.add(
-                        egui::TextEdit::singleline(file)
-                            .hint_text("/path/to/file.log")
-                            .desired_width(240.0)
-                            .font(egui::TextStyle::Monospace),
-                    );
-                }
+    let fields = |ui: &mut Ui, now: &mut traffic_log::TrafficLogging| {
+        egui::Grid::new("traffic_logging")
+            .num_columns(3)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("");
+                ui.label(RichText::new("Requests").size(12.5).strong());
+                ui.label(RichText::new("Responses").size(12.5).strong());
                 ui.end_row();
-            }
-        });
-    if now != before {
-        traffic_log::set(&app.shared, now);
-    }
+                let (rq, rs) = (&mut now.requests, &mut now.responses);
+                let rows: [(&str, &mut String, &mut String); 7] = [
+                    ("All tools", &mut rq.all_tools, &mut rs.all_tools),
+                    ("Proxy", &mut rq.proxy, &mut rs.proxy),
+                    ("Scanner", &mut rq.scanner, &mut rs.scanner),
+                    ("Intruder", &mut rq.intruder, &mut rs.intruder),
+                    ("Repeater", &mut rq.repeater, &mut rs.repeater),
+                    ("Sequencer", &mut rq.sequencer, &mut rs.sequencer),
+                    ("Extensions", &mut rq.extender, &mut rs.extender),
+                ];
+                for (label, request, response) in rows {
+                    ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
+                    for file in [request, response] {
+                        ui.add(
+                            egui::TextEdit::singleline(file)
+                                .hint_text("/path/to/file.log")
+                                .desired_width(240.0)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                    }
+                    ui.end_row();
+                }
+            });
+    };
+    let shared = app.shared.clone();
+    let saved = traffic_log::settings(&shared);
+    settled(ui, "traffic_logging", &saved, fields, move |now| {
+        traffic_log::set(&shared, now);
+    });
 }
 
 /// `from` laid over `into`: objects merge key by key, anything else
@@ -1243,67 +1261,81 @@ pub fn hostname_resolution(ui: &mut Ui) {
         "Requests to a listed hostname connect to its IP address instead of the one DNS gives. \
          A row applies when it is enabled and its address is a valid IPv4 or IPv6 address.",
     );
-    let before = dns::hostname_overrides();
-    let mut rows = before.clone();
-    let mut remove = None;
-    let mut menu = RowMenu::new("hostname_resolution");
-    egui::Grid::new("hostname_resolution")
-        .num_columns(4)
-        .spacing([8.0, 4.0])
-        .show(ui, |ui| {
-            for (i, row) in rows.iter_mut().enumerate() {
-                ui.checkbox(&mut row.enabled, "").on_hover_text("Enabled");
-                ui.add(
-                    egui::TextEdit::singleline(&mut row.hostname)
-                        .hint_text("hostname")
-                        .desired_width(220.0)
-                        .font(egui::TextStyle::Monospace),
-                );
-                let valid = row.ip_address.trim().is_empty()
-                    || dns::HostnameOverride {
-                        enabled: true,
-                        hostname: "x".into(),
-                        ip_address: row.ip_address.clone(),
+    let fields = |ui: &mut Ui, rows: &mut Vec<dns::HostnameOverride>| {
+        let mut remove = None;
+        let mut menu = RowMenu::new("hostname_resolution");
+        egui::Grid::new("hostname_resolution")
+            .num_columns(4)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                for (i, row) in rows.iter_mut().enumerate() {
+                    ui.checkbox(&mut row.enabled, "").on_hover_text("Enabled");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut row.hostname)
+                            .hint_text("hostname")
+                            .desired_width(220.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    let valid = row.ip_address.trim().is_empty()
+                        || dns::HostnameOverride {
+                            enabled: true,
+                            hostname: "x".into(),
+                            ip_address: row.ip_address.clone(),
+                        }
+                        .address()
+                        .is_some();
+                    ui.add(
+                        egui::TextEdit::singleline(&mut row.ip_address)
+                            .hint_text("IP address")
+                            .desired_width(160.0)
+                            .font(egui::TextStyle::Monospace)
+                            .text_color(if valid {
+                                theme::ink()
+                            } else {
+                                theme::issue_colour("High")
+                            }),
+                    )
+                    .on_hover_text(if valid {
+                        "The address requests to this host connect to"
+                    } else {
+                        "Not an IPv4 or IPv6 address: this row is not applied"
+                    });
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
                     }
-                    .address()
-                    .is_some();
-                ui.add(
-                    egui::TextEdit::singleline(&mut row.ip_address)
-                        .hint_text("IP address")
-                        .desired_width(160.0)
-                        .font(egui::TextStyle::Monospace)
-                        .text_color(if valid {
-                            theme::ink()
-                        } else {
-                            theme::issue_colour("High")
-                        }),
-                )
-                .on_hover_text(if valid {
-                    "The address requests to this host connect to"
-                } else {
-                    "Not an IPv4 or IPv6 address: this row is not applied"
-                });
-                if ui.small_button("Remove").clicked() {
-                    remove = Some(i);
+                    menu.row(ui, i, || format!("{}\t{}", row.hostname, row.ip_address));
+                    ui.end_row();
                 }
-                menu.row(ui, i, || format!("{}\t{}", row.hostname, row.ip_address));
-                ui.end_row();
-            }
-        });
-    if let Some(i) = remove {
-        rows.remove(i);
-    }
-    if let Some(chosen) = menu.show(ui, rows.len(), RowAct::SWITCHED) {
-        chosen.apply(&mut rows, |r| r.enabled = !r.enabled);
-    }
-    if ui.button("Add").clicked() {
-        rows.push(dns::HostnameOverride {
-            enabled: true,
-            ..Default::default()
-        });
-    }
-    if rows != before {
-        dns::set_hostname_overrides(rows);
+            });
+        if let Some(i) = remove {
+            rows.remove(i);
+        }
+        if let Some(chosen) = menu.show(ui, rows.len(), RowAct::SWITCHED) {
+            chosen.apply(rows, |r| r.enabled = !r.enabled);
+        }
+        if ui.button("Add").clicked() {
+            rows.push(dns::HostnameOverride {
+                enabled: true,
+                ..Default::default()
+            });
+        }
+    };
+    let saved = dns::hostname_overrides();
+    settled(
+        ui,
+        "hostname_resolution",
+        &saved,
+        fields,
+        dns::set_hostname_overrides,
+    );
+}
+
+/// A timeout in ms as its field shows it: seconds, blank for never.
+fn timeout_text(ms: &u64) -> String {
+    match *ms {
+        0 => String::new(),
+        ms if ms % 1000 == 0 => (ms / 1000).to_string(),
+        ms => (ms as f64 / 1000.0).to_string(),
     }
 }
 
@@ -1325,67 +1357,72 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
             .size(14.0)
             .strong(),
     );
-    let mut config = app.shared.egress.upstream.lock().clone();
-    ui.horizontal(|ui| {
-        let kinds = [
-            ("direct", UpstreamKind::None),
-            ("HTTP proxy", UpstreamKind::Http),
-            ("SOCKS5", UpstreamKind::Socks5),
-        ];
-        for (name, kind) in kinds {
-            let sel = config.kind == kind;
-            if ui
-                .selectable_label(
-                    sel,
-                    RichText::new(name).size(12.5).color(if sel {
-                        theme::accent()
-                    } else {
-                        theme::ink_faint()
-                    }),
-                )
-                .clicked()
-            {
-                config.kind = kind;
+    let fields = |ui: &mut Ui, config: &mut crate::upstream::UpstreamConfig| {
+        ui.horizontal(|ui| {
+            let kinds = [
+                ("direct", UpstreamKind::None),
+                ("HTTP proxy", UpstreamKind::Http),
+                ("SOCKS5", UpstreamKind::Socks5),
+            ];
+            for (name, kind) in kinds {
+                let sel = config.kind == kind;
+                if ui
+                    .selectable_label(
+                        sel,
+                        RichText::new(name).size(12.5).color(if sel {
+                            theme::accent()
+                        } else {
+                            theme::ink_faint()
+                        }),
+                    )
+                    .clicked()
+                {
+                    config.kind = kind;
+                }
             }
-        }
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("host").size(12.0).color(theme::ink_faint()));
+            ui.add(
+                egui::TextEdit::singleline(&mut config.host)
+                    .desired_width(180.0)
+                    .font(egui::TextStyle::Monospace),
+            );
+            ui.label(RichText::new("port").size(12.0).color(theme::ink_faint()));
+            ui.add(
+                egui::TextEdit::singleline(&mut config.port)
+                    .desired_width(70.0)
+                    .font(egui::TextStyle::Monospace),
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("username")
+                    .size(12.0)
+                    .color(theme::ink_faint()),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut config.username)
+                    .desired_width(130.0)
+                    .font(egui::TextStyle::Monospace),
+            );
+            ui.label(
+                RichText::new("password")
+                    .size(12.0)
+                    .color(theme::ink_faint()),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut config.password)
+                    .desired_width(130.0)
+                    .font(egui::TextStyle::Monospace),
+            );
+        });
+    };
+    let shared = app.shared.clone();
+    let saved = shared.egress.upstream.lock().clone();
+    settled(ui, "upstream", &saved, fields, move |config| {
+        *shared.egress.upstream.lock() = config;
     });
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("host").size(12.0).color(theme::ink_faint()));
-        ui.add(
-            egui::TextEdit::singleline(&mut config.host)
-                .desired_width(180.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        ui.label(RichText::new("port").size(12.0).color(theme::ink_faint()));
-        ui.add(
-            egui::TextEdit::singleline(&mut config.port)
-                .desired_width(70.0)
-                .font(egui::TextStyle::Monospace),
-        );
-    });
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("username")
-                .size(12.0)
-                .color(theme::ink_faint()),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut config.username)
-                .desired_width(130.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        ui.label(
-            RichText::new("password")
-                .size(12.0)
-                .color(theme::ink_faint()),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut config.password)
-                .desired_width(130.0)
-                .font(egui::TextStyle::Monospace),
-        );
-    });
-    *app.shared.egress.upstream.lock() = config;
     hint(
         ui,
         "HTTP routing uses absolute-form requests and CONNECT for TLS; SOCKS5 supports username/password authentication.",
@@ -1399,97 +1436,107 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
             .size(13.0)
             .strong(),
     );
-    let mut rules = app.shared.egress.rules.lock().clone();
-    let mut remove = None;
-    let mut swap = None;
-    let mut menu = RowMenu::new("upstream_rules");
-    egui::Grid::new("upstream_rules")
-        .num_columns(9)
-        .spacing([8.0, 4.0])
-        .show(ui, |ui| {
-            for h in [
-                "On",
-                "Destination host",
-                "Type",
-                "Proxy host",
-                "Port",
-                "Username",
-                "Password",
-                "",
-                "",
-            ] {
-                ui.label(RichText::new(h).size(12.0).color(theme::ink_faint()));
-            }
-            ui.end_row();
-            let n = rules.len();
-            for (i, r) in rules.iter_mut().enumerate() {
-                ui.checkbox(&mut r.enabled, "");
-                ui.add(
-                    egui::TextEdit::singleline(&mut r.destination)
-                        .hint_text("*.example.com")
-                        .desired_width(150.0),
-                );
-                egui::ComboBox::from_id_salt(("upstream_rule_kind", i))
-                    .selected_text(match r.config.kind {
-                        UpstreamKind::None => "direct",
-                        UpstreamKind::Http => "HTTP",
-                        UpstreamKind::Socks5 => "SOCKS5",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut r.config.kind, UpstreamKind::None, "direct");
-                        ui.selectable_value(&mut r.config.kind, UpstreamKind::Http, "HTTP");
-                        ui.selectable_value(&mut r.config.kind, UpstreamKind::Socks5, "SOCKS5");
-                    });
-                ui.add(egui::TextEdit::singleline(&mut r.config.host).desired_width(120.0));
-                ui.add(egui::TextEdit::singleline(&mut r.config.port).desired_width(50.0));
-                ui.add(egui::TextEdit::singleline(&mut r.config.username).desired_width(90.0));
-                ui.add(
-                    egui::TextEdit::singleline(&mut r.config.password)
-                        .password(true)
-                        .desired_width(90.0),
-                );
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(i > 0, egui::Button::new("Up").small())
-                        .clicked()
-                    {
-                        swap = Some((i, i - 1));
-                    }
-                    if ui
-                        .add_enabled(i + 1 < n, egui::Button::new("Down").small())
-                        .clicked()
-                    {
-                        swap = Some((i, i + 1));
-                    }
-                });
-                if ui.small_button("Remove").clicked() {
-                    remove = Some(i);
+    let fields = |ui: &mut Ui, rules: &mut Vec<crate::upstream::UpstreamRule>| {
+        let mut remove = None;
+        let mut swap = None;
+        let mut menu = RowMenu::new("upstream_rules");
+        egui::Grid::new("upstream_rules")
+            .num_columns(9)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                for h in [
+                    "On",
+                    "Destination host",
+                    "Type",
+                    "Proxy host",
+                    "Port",
+                    "Username",
+                    "Password",
+                    "",
+                    "",
+                ] {
+                    ui.label(RichText::new(h).size(12.0).color(theme::ink_faint()));
                 }
-                // Without the password.
-                menu.row(ui, i, || {
-                    let c = &r.config;
-                    [&*r.destination, &c.host, &c.port, &c.username].join("\t")
-                });
                 ui.end_row();
-            }
-        });
-    if let Some((a, b)) = swap {
-        rules.swap(a, b);
-    }
-    if let Some(i) = remove {
-        rules.remove(i);
-    }
-    if let Some(chosen) = menu.show(ui, rules.len(), RowAct::RULES) {
-        chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
-    }
-    if ui.small_button("Add rule").clicked() {
-        rules.push(crate::upstream::UpstreamRule {
-            enabled: true,
-            destination: "*".into(),
-            config: Default::default(),
-        });
-    }
-    *app.shared.egress.rules.lock() = rules;
+                let n = rules.len();
+                for (i, r) in rules.iter_mut().enumerate() {
+                    ui.checkbox(&mut r.enabled, "");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut r.destination)
+                            .hint_text("*.example.com")
+                            .desired_width(150.0),
+                    );
+                    egui::ComboBox::from_id_salt(("upstream_rule_kind", i))
+                        .selected_text(match r.config.kind {
+                            UpstreamKind::None => "direct",
+                            UpstreamKind::Http => "HTTP",
+                            UpstreamKind::Socks5 => "SOCKS5",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut r.config.kind, UpstreamKind::None, "direct");
+                            ui.selectable_value(&mut r.config.kind, UpstreamKind::Http, "HTTP");
+                            ui.selectable_value(&mut r.config.kind, UpstreamKind::Socks5, "SOCKS5");
+                        });
+                    ui.add(egui::TextEdit::singleline(&mut r.config.host).desired_width(120.0));
+                    ui.add(egui::TextEdit::singleline(&mut r.config.port).desired_width(50.0));
+                    ui.add(egui::TextEdit::singleline(&mut r.config.username).desired_width(90.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut r.config.password)
+                            .password(true)
+                            .desired_width(90.0),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(i > 0, egui::Button::new("Up").small())
+                            .clicked()
+                        {
+                            swap = Some((i, i - 1));
+                        }
+                        if ui
+                            .add_enabled(i + 1 < n, egui::Button::new("Down").small())
+                            .clicked()
+                        {
+                            swap = Some((i, i + 1));
+                        }
+                    });
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                    // Without the password.
+                    menu.row(ui, i, || {
+                        let c = &r.config;
+                        [&*r.destination, &c.host, &c.port, &c.username].join("\t")
+                    });
+                    ui.end_row();
+                }
+            });
+        if let Some((a, b)) = swap {
+            rules.swap(a, b);
+        }
+        if let Some(i) = remove {
+            rules.remove(i);
+        }
+        if let Some(chosen) = menu.show(ui, rules.len(), RowAct::RULES) {
+            chosen.apply(rules, |r| r.enabled = !r.enabled);
+        }
+        // Switched off: it would send every host past the proxy above.
+        let add = ui.small_button("Add rule");
+        if add
+            .on_hover_text("Add a rule, switched off until you tick it")
+            .clicked()
+        {
+            rules.push(crate::upstream::UpstreamRule {
+                enabled: false,
+                destination: "*".into(),
+                config: Default::default(),
+            });
+        }
+    };
+    let shared = app.shared.clone();
+    let saved = shared.egress.rules.lock().clone();
+    settled(ui, "upstream_rules", &saved, fields, move |rules| {
+        *shared.egress.rules.lock() = rules;
+    });
 }
 
 // ================= WebSocket history =================

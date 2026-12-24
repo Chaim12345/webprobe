@@ -113,6 +113,7 @@ mod repaint;
 mod repeater_groups;
 mod repeater_ops;
 mod report;
+mod sequencer_run;
 mod sequencer_ui;
 mod sessions_ui;
 use webprobe_core::rules;
@@ -393,6 +394,10 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return;
         }
+        // Before anything is drawn: a click on "Run" or another page finds
+        // the settings as they were just typed (#1873).
+        widgets::settle(ctx);
+        authz_view::settle(&mut self.target.authz, &self.shared, ctx);
         // Montoya project(): the extension bridge learns which file is open.
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
         project_io::keep_recovery_log(self);
