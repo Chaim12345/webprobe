@@ -1444,8 +1444,15 @@ final class Engine {
 
     // ------------------------------------------------------------ collaborator()
 
-    /** Payload ids per client secret key (this JVM's lifetime). */
+    /** Payload ids per client secret key made in this JVM. The project's
+     *  extension data has them too, for a client that is restored later;
+     *  these stay when another project is opened. */
     static final Map<String, List<String>> CLIENT_IDS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The server a client's payloads point to, "" when it made none. */
+    private static String serverOf(String key) {
+        return Persist.savedCollaborator("String", key) instanceof String s ? s : "";
+    }
 
     static burp.api.montoya.collaborator.Collaborator collaborator() {
         return Api.obj()
@@ -1478,7 +1485,11 @@ final class Engine {
         Map<String, Object> r = (Map<String, Object>) Wire.call("collab.payload",
                 customData == null ? null : "{\"customData\":" + Wire.Json.esc(customData) + "}");
         String id = Wire.str(r, "id", ""), full = Wire.str(r, "payload", ""), domain = Wire.str(r, "server", "");
-        if (key != null) CLIENT_IDS.computeIfAbsent(key, k -> new CopyOnWriteArrayList<>()).add(id);
+        if (key != null) {
+            CLIENT_IDS.computeIfAbsent(key, k -> new CopyOnWriteArrayList<>()).add(id);
+            Persist.child(Persist.collaborator(), key).put("String", id, customData == null ? "" : customData);
+            if (!domain.equals(serverOf(key))) Persist.collaborator().put("String", key, domain);
+        }
         boolean bare = false;
         for (Object o : Messages.many(opts.length == 0 ? new Object[0] : new Object[] { opts[opts.length - 1] })) if (String.valueOf(o).equals("WITHOUT_SERVER_LOCATION")) bare = true;
         String text = bare ? full.split("\\.")[0] : full;
@@ -1498,9 +1509,17 @@ final class Engine {
     static List<Object> interactions(String key) {
         List<Object> out = new ArrayList<>();
         StringBuilder arr = new StringBuilder("[");
-        for (String id : CLIENT_IDS.getOrDefault(key, List.of())) arr.append(arr.length() > 1 ? "," : "").append(Wire.Json.esc(id));
+        Persist.Store saved = Persist.savedCollaborator("ChildObject", key) instanceof Persist.Store s ? s : new Persist.Store();
+        java.util.Set<String> ids = new java.util.LinkedHashSet<>(CLIENT_IDS.getOrDefault(key, List.of()));
+        ids.addAll(saved.keys("String"));
+        for (String id : ids) arr.append(arr.length() > 1 ? "," : "").append(Wire.Json.esc(id));
         Object r = Wire.call("collab.interactions", "{\"ids\":" + arr + "]}");
-        if (r instanceof List<?> l) for (Object o : l) out.add(interaction((Map<String, Object>) o));
+        if (r instanceof List<?> l) for (Object o : l) {
+            Map<String, Object> m = (Map<String, Object>) o;
+            // WebProbe keeps a payload's custom data until it ends.
+            if (saved.get("String", Wire.str(m, "token", "")) instanceof String custom) m.putIfAbsent("customData", custom);
+            out.add(interaction(m));
+        }
         return out;
     }
 
@@ -1508,8 +1527,12 @@ final class Engine {
         String type = Wire.str(m, "type", "DNS");
         Object idObj = Api.obj().text(Wire.str(m, "token", "")).as(burp.api.montoya.collaborator.InteractionId.class);
         java.time.ZonedDateTime at = java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochSecond((long) Wire.num(m.get("time"))), java.time.ZoneOffset.UTC);
+        // "192.0.2.1:53", "[2001:db8::1]:53", or an address alone.
         String client = Wire.str(m, "client", "0.0.0.0");
-        String ip = client.contains(":") && client.indexOf(':') == client.lastIndexOf(':') ? client.substring(0, client.indexOf(':')) : client;
+        int colon = client.lastIndexOf(':');
+        boolean withPort = client.contains("]:") || colon >= 0 && client.indexOf(':') == colon;
+        String ip = (withPort ? client.substring(0, colon) : client).replaceAll("[\\[\\]]", "");
+        int port = withPort && client.substring(colon + 1).matches("[0-9]{1,5}") ? Integer.parseInt(client.substring(colon + 1)) : 0;
         Object dns = !type.equals("DNS") ? null : Api.obj()
                 .on("queryType", a -> dnsType((int) Wire.num(m.get("qtype"))))
                 .on("query", a -> Messages.bytes(Wire.unb64(Wire.str(m, "query", ""))))
@@ -1527,7 +1550,7 @@ final class Engine {
                 .on("type", a -> burp.api.montoya.collaborator.InteractionType.valueOf(type))
                 .on("timeStamp", a -> at)
                 .on("clientIp", a -> java.net.InetAddress.getByName(ip))
-                .on("clientPort", a -> 0)
+                .on("clientPort", a -> port)
                 .on("dnsDetails", a -> java.util.Optional.ofNullable(dns))
                 .on("httpDetails", a -> java.util.Optional.ofNullable(http))
                 .on("smtpDetails", a -> java.util.Optional.ofNullable(smtp))
@@ -1551,7 +1574,8 @@ final class Engine {
                 .on("getInteractions", a -> {
                     List<Object> out = new ArrayList<>();
                     burp.api.montoya.collaborator.InteractionFilter f = (burp.api.montoya.collaborator.InteractionFilter) a[0];
-                    for (Object i : interactions(key)) if (f.matches(null, (burp.api.montoya.collaborator.Interaction) i)) out.add(i);
+                    var server = (burp.api.montoya.collaborator.CollaboratorServer) server(serverOf(key));
+                    for (Object i : interactions(key)) if (f.matches(server, (burp.api.montoya.collaborator.Interaction) i)) out.add(i);
                     return out;
                 })
                 .on("server", a -> {
