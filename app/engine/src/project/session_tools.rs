@@ -130,7 +130,7 @@ fn session_tab(shared: &Shared, tab: &ProjectRepeater) -> Option<RepTab> {
             .map(|sent| {
                 std::sync::Arc::new(RepHistoryEntry {
                     request: sent.request.clone(),
-                    response: sent.response_bytes(),
+                    response: RepHistoryEntry::kept(sent.response_bytes().as_deref()),
                     status: sent.status.clone(),
                     request_body: sent.request_body(),
                 })

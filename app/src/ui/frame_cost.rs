@@ -797,7 +797,7 @@ fn guard_render_screens(app: &mut App, ctx: &egui::Context, page: u64) {
                     result_line: String::new(),
                     history: vec![std::sync::Arc::new(net::RepHistoryEntry {
                         request,
-                        response,
+                        response: net::RepHistoryEntry::kept(response.as_deref()),
                         status: String::new(),
                         request_body: None,
                     })],

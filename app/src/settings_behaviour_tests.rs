@@ -357,7 +357,7 @@ fn a_repeater_tab_names_the_interim_responses_of_the_request_shown() {
         for _ in 0..2 {
             let sent = net::RepHistoryEntry {
                 request: tab.request.clone(),
-                response: tab.response.clone(),
+                response: net::RepHistoryEntry::kept(tab.response.as_deref()),
                 status: String::new(),
                 request_body: None,
             };
