@@ -663,6 +663,55 @@ mod tests {
         );
     }
 
+    /// #1788: only the length is written, whatever the rest of the head is.
+    #[test]
+    fn content_length_leaves_every_other_byte() {
+        let odd = b"POST  /a b HTTP/1.1\r\nHost : h\r\nno colon\r\nX: 1\n\
+            Y:\t\xff\xfe  \r\nFolded: a\r\n\tb\r\n";
+        for (line, stamped) in [
+            ("Content-Length: 9\r\n", "Content-Length: 3\r\n"),
+            ("content-length :9 \r\n", "content-length :3 \r\n"),
+            ("Content-Length:\r\n 9\r\n", "Content-Length:\r\n 3\r\n"),
+            ("Content-Length:\r\n", "Content-Length: 3\r\n"),
+            ("Content-Length: \r\n", "Content-Length: 3 \r\n"),
+            ("", "Content-Length: 3\r\n"),
+            // The first of two that are both wrong.
+            (
+                "Content-Length: 9\r\nContent-Length: 8\r\n",
+                "Content-Length: 3\r\nContent-Length: 8\r\n",
+            ),
+            // One that is right is left alone, as it is written.
+            ("Content-Length: 003\r\n", "Content-Length: 003\r\n"),
+            (
+                "Content-Length: 9\r\nContent-Length: 3\r\n",
+                "Content-Length: 9\r\nContent-Length: 3\r\n",
+            ),
+            // Chunked, also where the header is malformed.
+            (
+                "Transfer-Encoding : chunked\r\n",
+                "Transfer-Encoding : chunked\r\n",
+            ),
+            (
+                "Transfer-Encoding:\r\n\tChunked\r\nContent-Length: 9\r\n",
+                "Transfer-Encoding:\r\n\tChunked\r\nContent-Length: 9\r\n",
+            ),
+        ] {
+            let message = |line: &str| [&odd[..], line.as_bytes(), b"\r\nabc"].concat();
+            assert_eq!(
+                update_content_length(&message(line))
+                    .escape_ascii()
+                    .to_string(),
+                message(stamped).escape_ascii().to_string(),
+                "{line:?}"
+            );
+        }
+        // Text that looks like a header in the first line is not one.
+        assert_eq!(
+            update_content_length(b"Content-Length: 9\r\n\r\nabc"),
+            b"Content-Length: 9\r\nContent-Length: 3\r\n\r\nabc".to_vec()
+        );
+    }
+
     /// A-04: obsolete line folding (RFC 9112 §5.2) is joined into one value.
     #[test]
     fn folded_header_lines_are_joined() {
@@ -895,23 +944,91 @@ mod process_tree_tests {
 /// Burp's "Update Content-Length": restamp the header to the body length
 /// (added when the message has a body but no header). Messages without a
 /// head/body separator are returned unchanged.
+///
+/// Only the length itself is written. Every other byte of the head stays as
+/// it was typed, also where it is malformed on purpose (#1788). A header
+/// that is right already is kept as it is, and of a repeated one that is
+/// nowhere right the first is changed.
 pub fn update_content_length(raw: &[u8]) -> Vec<u8> {
     let Some(head_end) = find_sub(raw, b"\r\n\r\n").map(|i| i + 4) else {
         return raw.to_vec();
     };
     let body_len = raw.len() - head_end;
-    let head = String::from_utf8_lossy(&raw[..head_end]);
-    let has_cl = head
-        .lines()
-        .any(|l| l.to_ascii_lowercase().starts_with("content-length:"));
-    let chunked = head.lines().any(|l| {
-        l.to_ascii_lowercase().starts_with("transfer-encoding:")
-            && l.to_ascii_lowercase().contains("chunked")
+    let fields = header_fields(&raw[..head_end - 2]);
+    let named = |name: &str| {
+        let name = name.as_bytes().to_vec();
+        fields
+            .iter()
+            .filter(move |(n, _)| raw[n.clone()].eq_ignore_ascii_case(&name))
+            .map(|(_, value)| value.clone())
+    };
+    let chunked = named("Transfer-Encoding").any(|value| {
+        raw[value]
+            .to_ascii_lowercase()
+            .windows(b"chunked".len())
+            .any(|w| w == b"chunked")
     });
-    if chunked || (!has_cl && body_len == 0) {
+    let right = |value: std::ops::Range<usize>| {
+        std::str::from_utf8(&raw[value]).is_ok_and(|v| v.parse::<usize>() == Ok(body_len))
+    };
+    if chunked || named("Content-Length").any(right) {
         return raw.to_vec();
     }
-    replace_or_add_header(raw, "Content-Length", &body_len.to_string())
+    let (at, text) = match named("Content-Length").next() {
+        // An empty value stands right behind the colon.
+        Some(v) if v.is_empty() => (v, format!(" {body_len}")),
+        Some(v) => (v, body_len.to_string()),
+        None if body_len == 0 => return raw.to_vec(),
+        None => (
+            head_end - 2..head_end - 2,
+            format!("Content-Length: {body_len}\r\n"),
+        ),
+    };
+    [&raw[..at.start], text.as_bytes(), &raw[at.end..]].concat()
+}
+
+/// Where the name and the value of each header line of `head` (first line,
+/// then header lines) stand, without the white space around them. A folded
+/// value goes on to its last line. Lines without a colon are left out.
+fn header_fields(head: &[u8]) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let trimmed = |mut at: std::ops::Range<usize>| {
+        // The end first: a value of white space only is empty at its colon.
+        while at.start < at.end && head[at.end - 1].is_ascii_whitespace() {
+            at.end -= 1;
+        }
+        while at.start < at.end && head[at.start].is_ascii_whitespace() {
+            at.start += 1;
+        }
+        at
+    };
+    let mut fields: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> = Vec::new();
+    // Whether the line before was a header, which a folded line goes on.
+    let mut open = false;
+    let mut start = 0;
+    for (n, line) in head.split_inclusive(|&b| b == b'\n').enumerate() {
+        let end = start + line.len();
+        if n > 0 && matches!(line.first(), Some(b' ' | b'\t')) {
+            if open && let Some((_, value)) = fields.last_mut() {
+                let more = trimmed(start..end);
+                if value.is_empty() && !more.is_empty() {
+                    *value = more;
+                } else if !more.is_empty() {
+                    value.end = more.end;
+                }
+            }
+        } else if n > 0 {
+            let colon = line.iter().position(|&b| b == b':');
+            open = colon.is_some();
+            if let Some(colon) = colon {
+                fields.push((
+                    trimmed(start..start + colon),
+                    trimmed(start + colon + 1..end),
+                ));
+            }
+        }
+        start = end;
+    }
+    fields
 }
 
 /// Read until EOF, at most `cap` bytes: more is an error naming `what`
