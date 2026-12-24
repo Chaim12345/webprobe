@@ -159,6 +159,7 @@ mod ui;
 mod ui_prefs;
 mod ui_prefs_ui;
 mod undo;
+mod update_check;
 mod widgets;
 mod ws_rows;
 use webprobe_core::upstream;
@@ -1002,6 +1003,10 @@ fn main() {
             webprobe_core::paths::Lookup::process().data_dir().display()
         );
         return;
+    }
+    if let Some(missing) = gl_env::missing_libraries() {
+        eprintln!("{missing}");
+        std::process::exit(1);
     }
     // As Burp, a project file that does not exist yet is created (its
     // folder must exist); a directory or an unreachable folder is refused.
