@@ -183,6 +183,12 @@ pub use webprobe_engine::host_probe_state;
 /// and the browser crawl driver. The desktop app and the headless runner
 /// call this once at start-up, before the first `net::Shared`; calling it
 /// twice is harmless (each seam keeps its first registration).
+///
+/// The scan checks are not registered here: they are in crates above the
+/// engine that core does not depend on, so that a change in a check does not
+/// compile core again. A program that scans also calls
+/// `webprobe_active_checks::register` and `webprobe_passive_checks::register`;
+/// without them an audit fails with an error.
 pub fn register_runtime() {
     scan::register_scan_hooks();
     scan::register_task_ops();
