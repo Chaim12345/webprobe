@@ -2771,10 +2771,15 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
             if advanced_mode {
                 // An expression that is there but is not text must not read
                 // as empty, which matches anything: the rule is left out.
-                if ["protocol", "host", "port", "file"]
-                    .iter()
-                    .any(|k| entry.get(*k).is_some_and(|v| !v.is_string()))
-                {
+                let unread = (["protocol", "host", "port", "file"].iter())
+                    .any(|k| entry.get(*k).is_some_and(|v| !v.is_string()));
+                if unread && !include {
+                    // Left out, it would let through what the file excludes.
+                    notes.push(format!(
+                        "target.scope.{list}[{i}] has a field that is not text; it excludes whatever its other fields match"
+                    ));
+                }
+                if unread && include {
                     notes.push(format!(
                         "target.scope.{list}[{i}] has a field that is not text; ignored"
                     ));
@@ -2853,25 +2858,26 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
     Some(scope)
 }
 
+/// Any labels before the host of a prefix with `include_subdomains`: only host
+/// labels, nothing from a query string or a path can stand in for them.
+const SUBDOMAINS: &str = "([A-Za-z0-9_-]+\\.)*";
+/// The end of a host that nothing follows in the prefix.
+const HOST_END: &str = "([/:?#]|$)";
+/// The start of a prefix that names no protocol: Burp takes it for both.
+const EITHER_SCHEME: &str = "https?://";
+
 /// The regex a Burp simple-scope `prefix` becomes: the URL must start with
 /// it. A prefix that ends in the host (no path) must end at a host boundary,
-/// so `http://corp.test` does not admit `http://corp.test.evil.example`.
-/// With `subdomains`, host labels may come before the host, and only host
-/// labels: nothing from a query string or a path can stand in for them.
+/// so `http://corp.test` does not admit `http://corp.test.evil.example`. The
+/// scope recognises it ([`burp_prefix_of`]) and also compares the port.
 pub fn prefix_pattern(prefix: &str, subdomains: bool) -> String {
-    let boundary = |rest: &str| {
-        if rest.contains('/') { "" } else { "([/:?#]|$)" }
+    let (scheme, rest) = match prefix.split_once("://") {
+        Some((scheme, rest)) => (format!("{}://", regex::escape(scheme)), rest),
+        None => (EITHER_SCHEME.to_string(), prefix),
     };
-    match prefix.split_once("://") {
-        Some((scheme, rest)) if subdomains => format!(
-            "^{}://([A-Za-z0-9_-]+\\.)*{}{}",
-            regex::escape(scheme),
-            regex::escape(rest),
-            boundary(rest)
-        ),
-        Some((_, rest)) => format!("^{}{}", regex::escape(prefix), boundary(rest)),
-        None => format!("^{}", regex::escape(prefix)),
-    }
+    let labels = if subdomains { SUBDOMAINS } else { "" };
+    let end = if rest.contains('/') { "" } else { HOST_END };
+    format!("^{scheme}{labels}{}{end}", regex::escape(rest))
 }
 
 /// The Burp prefix a simple rule stands for, with its `include_subdomains`:
@@ -2897,13 +2903,26 @@ pub fn burp_prefix_of(rule: &crate::net::ScopeRule) -> Option<(String, bool)> {
         out
     };
     let body = rule.pattern.strip_prefix('^')?;
-    let body = body.strip_suffix("([/:?#]|$)").unwrap_or(body);
-    let (candidate, subdomains) = match body.split_once("://([A-Za-z0-9_-]+\\.)*") {
-        Some((scheme, rest)) => (format!("{}://{}", unescape(scheme), unescape(rest)), true),
-        None => (unescape(body), false),
+    let body = body.strip_suffix(HOST_END).unwrap_or(body);
+    let (scheme, rest) = match body.strip_prefix(EITHER_SCHEME) {
+        Some(rest) => (None, rest),
+        None => {
+            let (scheme, rest) = body.split_once("://")?;
+            (Some(scheme), rest)
+        }
     };
-    (is_url_start(&candidate) && prefix_pattern(&candidate, subdomains) == rule.pattern)
-        .then_some((candidate, subdomains))
+    let (rest, subdomains) = match rest.strip_prefix(SUBDOMAINS) {
+        Some(rest) => (unescape(rest), true),
+        None => (unescape(rest), false),
+    };
+    let prefix = match scheme {
+        Some(scheme) => format!("{}://{rest}", unescape(scheme)),
+        None if rest.is_empty() || rest.contains("://") => return None,
+        None => rest,
+    };
+    ((scheme.is_none() || is_url_start(&prefix))
+        && prefix_pattern(&prefix, subdomains) == rule.pattern)
+        .then_some((prefix, subdomains))
 }
 
 /// The sub-trees of `options` named by dotted `paths` (Burp's
@@ -4566,7 +4585,9 @@ mod tests {
         let host_only = json!({"target": {"scope": {"include": [
             {"enabled": true, "prefix": "http://corp.test", "include_subdomains": true}]}}});
         let h = scope_from_options(&host_only, &mut Vec::new()).unwrap();
-        assert!(h.in_scope("http://corp.test") && h.in_scope("http://a.corp.test:8080/x"));
+        assert!(h.in_scope("http://corp.test") && h.in_scope("http://a.corp.test/x"));
+        // Burp takes the scheme's port (golden montoya-scope, include.b).
+        assert!(!h.in_scope("http://a.corp.test:8080/x"));
         assert!(!h.in_scope("http://corp.test.evil.example/"));
         // What was read is written back as the same prefixes, and reads back the same.
         let mut out = json!({});
@@ -4601,6 +4622,64 @@ mod tests {
             notes.iter().all(|n| n.contains("the include rule")),
             "{notes:?}"
         );
+    }
+
+    /// #1848: Burp takes a prefix without a protocol for both. It matched
+    /// nothing here, so an excluded page was requested.
+    #[test]
+    fn a_prefix_without_a_protocol_is_for_both() {
+        let read = |scope: Value| {
+            scope_from_options(&json!({"target": {"scope": scope}}), &mut Vec::new()).unwrap()
+        };
+        let scope = read(json!({
+            "include": [{"prefix": "app.test"}, {"prefix": "corp.test:8443/a", "include_subdomains": true}],
+            "exclude": [{"prefix": "app.test/admin"}],
+        }));
+        for inside in [
+            "http://app.test/",
+            "https://app.test/x",
+            "http://app.test:3000/x",
+            "https://eu.corp.test:8443/a/b",
+        ] {
+            assert!(scope.in_scope(inside), "{inside}");
+        }
+        for outside in [
+            "http://app.test/admin/x",
+            "https://app.test/admin",
+            "http://app.test:3000/admin",
+            "http://app.test.evil.test/",
+            "http://www.app.test/",
+            "http://evil.test/?u=http://app.test/",
+            "https://corp.test/a",
+            "https://corp.test:8443/b",
+        ] {
+            assert!(!scope.in_scope(outside), "{outside}");
+        }
+        assert!(scope.excludes("http://app.test:3000/admin"));
+        // And back to the same prefixes.
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        let written = &out["target"]["scope"];
+        assert_eq!(written["include"][0]["prefix"], "app.test");
+        assert_eq!(written["include"][1]["prefix"], "corp.test:8443/a");
+        assert_eq!(written["include"][1]["include_subdomains"], true);
+        assert_eq!(written["exclude"][0]["prefix"], "app.test/admin");
+    }
+
+    /// #1848: what an exclude says and cannot be read excludes more, not
+    /// nothing.
+    #[test]
+    fn an_exclude_that_cannot_be_read_does_not_widen_the_scope() {
+        let mut notes = Vec::new();
+        let scope = scope_from_options(
+            &json!({"target": {"scope": {"advanced_mode": true,
+                "include": [{"host": "^(a|b)\\.test$"}],
+                "exclude": [{"host": "^a\\.test$", "file": 7}]}}}),
+            &mut notes,
+        )
+        .unwrap();
+        assert!(!scope.in_scope("http://a.test/x") && scope.in_scope("http://b.test/x"));
+        assert!(notes.iter().any(|n| n.contains("exclude[0]")), "{notes:?}");
     }
 
     /// #893 item 6 (decided 2026-12-09): a literal exclude that is a URL

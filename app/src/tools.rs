@@ -671,6 +671,10 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
         ui,
         "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.",
     );
+    hint(
+        ui,
+        "A URL without a port, http://host/, is for port 80 (https: 443); http://host:3000/ is for that one. http://host with nothing after it, and an exclude rule without a port, are for every port.",
+    );
 }
 
 // ================= Client TLS certificates =================

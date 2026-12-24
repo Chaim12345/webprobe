@@ -1111,7 +1111,7 @@ fn lengthless(buf: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::scope_rules::{AdvancedScopeRule, ScopeProtocol};
+    use crate::net::scope_rules::{AdvancedScopeRule, ScopeProtocol, ScopeRule};
     use std::net::TcpListener;
 
     /// One accepted connection's received bytes, for assertions.
@@ -1547,11 +1547,11 @@ mod tests {
         });
         let shared = Shared::new();
         let log = MemoryIntentLog::default();
-        // Simple mode: the host name matches, but no simple rule can name
-        // the port, and a port-less rule matches nothing on a non-default
-        // port (CEO ruling on the #1345 review's finding 1).
-        let mut simple = ScopeRules::default();
-        simple.add_origin(false, "127.0.0.1", port);
+        // Simple mode: the rule is for every port of the host, and a rule that
+        // does not name the port matches nothing on a non-default port (CEO
+        // ruling on the #1345 review's finding 1).
+        let simple = ScopeRules::new(vec![ScopeRule::include("http://127.0.0.1", false)]);
+        assert!(simple.in_scope_exchange(false, "127.0.0.1", port, "/"));
         let outcome = execute(
             &shared,
             &log,
@@ -1572,8 +1572,11 @@ mod tests {
         // Default ports are scheme-implied and need no rule.
         assert!(simple.include_names_port(false, "127.0.0.1", 80, "/"));
         assert!(simple.include_names_port(true, "127.0.0.1", 443, "/"));
-        // A simple rule carries no port: nothing on a non-default port.
+        // A rule without its port: nothing on a non-default port.
         assert!(!simple.include_names_port(false, "127.0.0.1", 8080, "/"));
+        simple.add_origin(false, "127.0.0.1", 8080);
+        assert!(simple.include_names_port(false, "127.0.0.1", 8080, "/"));
+        assert!(!simple.include_names_port(false, "127.0.0.1", 9090, "/"));
         // An advanced rule names its port.
         let adv = ScopeRules::with_advanced(
             vec![],

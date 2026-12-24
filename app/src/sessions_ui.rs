@@ -392,15 +392,20 @@ fn own_scope(ui: &mut Ui, scope: &mut net::ScopeRules) {
             ui.push_id(i, |ui| {
                 ui.horizontal(|ui| {
                     changed |= sense(ui, &mut rule.enabled, &mut rule.include);
+                    let read = burp_prefix_of(rule);
+                    // One from a Burp file may name no protocol.
+                    let either_scheme = rule.is_regex
+                        && (read.as_ref()).is_some_and(|(prefix, _)| !prefix.contains("://"));
                     let (mut prefix, mut subdomains) =
-                        burp_prefix_of(rule).unwrap_or_else(|| (rule.pattern.clone(), false));
+                        read.unwrap_or_else(|| (rule.pattern.clone(), false));
                     let mut edited = field(ui, &mut prefix, "https://example.com/path", 330.0);
                     edited |= ui.checkbox(&mut subdomains, "Subdomains").changed();
                     if edited {
                         changed = true;
                         // A prefix that is not a URL yet is kept as typed.
-                        rule.is_regex =
-                            prefix.starts_with("http://") || prefix.starts_with("https://");
+                        rule.is_regex = prefix.starts_with("http://")
+                            || prefix.starts_with("https://")
+                            || either_scheme && !prefix.trim().is_empty();
                         rule.pattern = if rule.is_regex {
                             prefix_pattern(&prefix, subdomains)
                         } else {

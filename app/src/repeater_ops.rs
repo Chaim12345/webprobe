@@ -1484,7 +1484,11 @@ pub fn ws_direction_label(direction: &str) -> &'static str {
 }
 
 /// Whether one WebSockets history row passes the filter.
-pub fn ws_row_visible(f: &WsFilter, e: &net::WsEntry, in_scope: impl Fn(&str) -> bool) -> bool {
+pub fn ws_row_visible(
+    f: &WsFilter,
+    e: &net::WsEntry,
+    in_scope: impl Fn(&net::WsEntry) -> bool,
+) -> bool {
     if f.hide_outgoing && e.direction == "client -> server" {
         return false;
     }
@@ -1494,7 +1498,7 @@ pub fn ws_row_visible(f: &WsFilter, e: &net::WsEntry, in_scope: impl Fn(&str) ->
     if f.hide_control && matches!(e.opcode.as_str(), "ping" | "pong" | "close") {
         return false;
     }
-    if f.in_scope_only && !in_scope(&e.host) {
+    if f.in_scope_only && !in_scope(e) {
         return false;
     }
     if f.term.is_empty() {
@@ -3758,10 +3762,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     let shared = app.shared.clone();
     let history = &shared.ws.history;
     app.bambdas.ensure_loaded();
-    let scope = |host: &str| {
-        burp_in_scope(&shared, &format!("http://{host}/"))
-            || burp_in_scope(&shared, &format!("https://{host}/"))
-    };
+    let scope = |e: &net::WsEntry| net::ws_in_scope(&shared, e.socket, &e.host);
     let st = &mut app.rops;
     // Filter bar, as Burp's "Filter settings: ..." strip.
     let f = st.ws_filter.clone();

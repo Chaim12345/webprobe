@@ -445,8 +445,10 @@ fn out_of_scope_drop_comes_before_an_extensions_early_answer() {
         let origin = TcpListener::bind("127.0.0.1:0").unwrap();
         origin.set_nonblocking(true).unwrap();
         let port = origin.local_addr().unwrap().port();
-        *shared.scope.lock() =
-            ScopeRules::new(vec![ScopeRule::include("http://127.0.0.1/in", false)]);
+        *shared.scope.lock() = ScopeRules::new(vec![ScopeRule::include(
+            format!("http://127.0.0.1:{port}/in"),
+            false,
+        )]);
         super::set_out_of_scope_requests(
             &shared,
             super::OutOfScopeRequests {

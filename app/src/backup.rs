@@ -74,11 +74,11 @@ pub fn keep_in_scope(data: &mut ProjectData, scope: &ScopeRules) {
         .retain(|h| inside(h.https, &h.host, h.port, &h.path));
     data.logger
         .retain(|e| inside(e.https, &e.host, e.port, &e.path));
-    // A WebSocket message records only its host.
-    data.websockets.retain(|w| {
-        scope.in_scope(&format!("https://{}/", w.host))
-            || scope.in_scope(&format!("http://{}/", w.host))
-    });
+    let services: std::collections::HashMap<u64, (bool, u16)> =
+        (webprobe_core::project::ws_service_tuples(&data.websocket_services).into_iter())
+            .map(|(socket, tls, port)| (socket, (tls, port)))
+            .collect();
+    (data.websockets).retain(|w| scope.in_scope_socket(&w.host, services.get(&w.socket).copied()));
 }
 
 /// Whether the session is a project that can be backed up: the cases the

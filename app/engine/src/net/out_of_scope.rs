@@ -173,8 +173,10 @@ mod tests {
         let send = |path: &str| send_raw(&shared, "127.0.0.1", port, &get(path, port));
 
         // Off (the default): everything is sent, whatever the scope.
-        *shared.scope.lock() =
-            ScopeRules::new(vec![ScopeRule::include("http://127.0.0.1/in", false)]);
+        *shared.scope.lock() = ScopeRules::new(vec![ScopeRule::include(
+            format!("http://127.0.0.1:{port}/in"),
+            false,
+        )]);
         assert!(send("/off").resp.is_some());
 
         // Suite scope, simple rules: in is sent, out is dropped.

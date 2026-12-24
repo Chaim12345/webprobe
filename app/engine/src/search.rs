@@ -640,12 +640,10 @@ impl Run<'_> {
                     .as_deref()
                     .is_none_or(|u| !u.starts_with("http://"));
                 let in_scope = !self.opts.in_scope_only
-                    || self
-                        .scope
-                        .in_scope_exchange(true, &issue.host, 443, &issue.path)
-                    || self
-                        .scope
-                        .in_scope_exchange(false, &issue.host, 80, &issue.path);
+                    || match &issue.base_url {
+                        Some(url) => self.scope.in_scope(url),
+                        None => self.scope.in_scope_host(&issue.host, &issue.path),
+                    };
                 if in_scope {
                     // An issue's own words are searched whatever message
                     // locations are chosen; its evidence follows them.
@@ -709,10 +707,10 @@ impl Run<'_> {
     }
 
     fn websockets(&mut self, shared: &Shared) {
+        let services = shared.ws.known_services();
         shared.ws.history.walk_by(BATCH, |w| {
-            let in_scope = !self.opts.in_scope_only
-                || self.scope.in_scope(&format!("http://{}/", w.host))
-                || self.scope.in_scope(&format!("https://{}/", w.host));
+            let service = services.get(&w.socket).copied();
+            let in_scope = !self.opts.in_scope_only || self.scope.in_scope_socket(&w.host, service);
             if in_scope {
                 // A message has no head: what the client sent is
                 // searched as a request body, what the server sent as a

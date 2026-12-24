@@ -560,7 +560,8 @@ pub fn ws_message(
         changed = true;
     }
     let mut hold = ws_should_hold(shared, client_to_server)
-        && (!shared.ws.intercept_in_scope.load(Ordering::SeqCst) || ws_in_scope(shared, host));
+        && (!shared.ws.intercept_in_scope.load(Ordering::SeqCst)
+            || ws_in_scope(shared, st.socket, host));
     let watch = st.watch.clone();
     let mut ann = webprobe_support::ext::Annotations::default();
     if let Some(w) = &watch {
@@ -586,7 +587,8 @@ pub fn ws_message(
     }
     // WebSocket match and replace (Proxy settings), before interception as
     // for HTTP messages.
-    if (!shared.ws.rules_in_scope_only.load(Ordering::SeqCst) || ws_in_scope(shared, host))
+    if (!shared.ws.rules_in_scope_only.load(Ordering::SeqCst)
+        || ws_in_scope(shared, st.socket, host))
         && let Some(new) = shared
             .ws
             .rules
@@ -666,9 +668,10 @@ pub fn ws_message(
     Ok(build_ws_frame(0x80 | opcode, &payload, client_to_server))
 }
 
-/// Whether a WebSocket host is in the Target scope (either scheme).
-pub fn ws_in_scope(shared: &Shared, host: &str) -> bool {
-    in_scope(shared, &format!("http://{host}/")) || in_scope(shared, &format!("https://{host}/"))
+/// Whether the WebSocket connection `socket` to `host` is in the Target scope.
+pub fn ws_in_scope(shared: &Shared, socket: u64, host: &str) -> bool {
+    let service = shared.ws.service_of(socket);
+    shared.scope.lock().in_scope_socket(host, service)
 }
 
 /// One upgraded WebSocket connection: its id (history rows), the
