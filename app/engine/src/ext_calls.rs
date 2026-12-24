@@ -1118,8 +1118,13 @@ fn audit_mode(shared: &Shared, name: Option<&str>) -> Result<crate::audit_plan::
 /// `Audit.addRequest` / `addRequestResponse`: queue an active audit of this
 /// exact exchange as a Dashboard task (it can be paused and cancelled
 /// there). A request with no response is sent once first, because the
-/// audit compares against the response. Returns the task id.
-fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, AuditAddError> {
+/// audit compares against the response. Returns the task id. `asker` is the
+/// extension's link: the audit starts when the extension is listed.
+fn audit_add(
+    shared: &std::sync::Arc<Shared>,
+    args: &Value,
+    asker: &std::sync::Weak<crate::ext_host::HostLink>,
+) -> Result<Value, AuditAddError> {
     let mut entry = entry_of(args).ok_or(AuditAddError::NoRequest)?;
     let mode = audit_mode(shared, args["mode"].as_str())
         .map_err(|e| AuditAddError::Refused(e.to_string()))?;
@@ -1157,7 +1162,8 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
         let config = crate::scan_config::run_config(shared).lock().clone();
         crate::scan::burp_point_count(&String::from_utf8_lossy(&entry.req_raw), &config)
     };
-    let id = crate::tasks::enqueue_audit(
+    let (engine, asker) = (std::sync::Arc::downgrade(shared), asker.clone());
+    let id = crate::tasks::enqueue_audit_when(
         shared,
         name,
         entry,
@@ -1168,6 +1174,13 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
             note: String::new(),
             count,
         },
+        // One that is gone, or never loaded, has no checks to wait for.
+        Box::new(move || {
+            asker.strong_count() == 0
+                || engine
+                    .upgrade()
+                    .is_none_or(|shared| crate::ext_host::is_listed(&shared, asker.as_ptr().addr()))
+        }),
     );
     Ok(json!(id))
 }
@@ -1302,7 +1315,7 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
         std::sync::Arc::downgrade(shared),
         std::sync::Arc::downgrade(shared),
     );
-    std::sync::Arc::new(crate::ext_host::HostLink {
+    std::sync::Arc::new_cyclic(|this| crate::ext_host::HostLink {
         send: Box::new(move |svc, req, opts| {
             let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
             send_with_opts_timed(&shared, svc, req, opts).map_err(|e| e.to_string())
@@ -1318,16 +1331,19 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
                 }
             }
         }),
-        call: Box::new(move |ext, op, args| {
-            let shared = c.upgrade().ok_or("WebProbe is shutting down")?;
-            // Starting a crawl needs an owned handle for its thread.
-            if op == "scanner.start-crawl" {
-                return start_crawl(&shared, args).map_err(|e| e.to_string());
+        call: Box::new({
+            let this = this.clone();
+            move |ext, op, args| {
+                let shared = c.upgrade().ok_or("WebProbe is shutting down")?;
+                // Starting a crawl needs an owned handle for its thread.
+                if op == "scanner.start-crawl" {
+                    return start_crawl(&shared, args).map_err(|e| e.to_string());
+                }
+                if op == "scanner.audit-add" {
+                    return audit_add(&shared, args, &this).map_err(|e| e.to_string());
+                }
+                dispatch(&shared, ext, op, args).map_err(String::from)
             }
-            if op == "scanner.audit-add" {
-                return audit_add(&shared, args).map_err(|e| e.to_string());
-            }
-            dispatch(&shared, ext, op, args).map_err(String::from)
         }),
         ws: Box::new(move |svc, handshake| match d.upgrade() {
             Some(shared) => {
