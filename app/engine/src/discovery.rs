@@ -1397,9 +1397,9 @@ mod tests {
         };
         Run {
             pace: Pacer::new(cfg.rate_limit, cfg.time_limit_secs),
+            steady: Steady::new(send, &cfg.match_status),
             cfg,
             host_header: "example.test".into(),
-            send,
             prog,
         }
         .run();

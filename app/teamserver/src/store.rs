@@ -735,12 +735,6 @@ fn append_event(pdir: &Path, meta: &mut ProjectMeta, event: &AuditEvent) -> Resu
     write_json_atomic(&pdir.join(META_FILE), meta).map_err(io("write", &pdir.join(META_FILE)))
 }
 
-/// Write `bytes` to `path` through a flushed sibling temp file and a
-/// rename, so a reader sees the old file or the whole new one.
-fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    write_private_atomic(path, bytes)
-}
-
 /// The fewest records `--audit-max-records` accepts. Every move to an
 /// archive starts the live log with one link record, so a smaller cap
 /// would archive on every append.

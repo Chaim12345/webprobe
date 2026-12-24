@@ -1119,22 +1119,10 @@ mod trailer_frame_tests {
             (no_last_chunk, true),
             (bad_chunk, true),
         ] {
-            let mut conn = Conn {
-                handler: Arc::new(|_, _| {}),
-                dec: hpack::Decoder::new(),
-                streams: HashMap::new(),
-                last_stream: 1,
-                opened: 1,
-                resets: 0,
-                settings_seen: true,
-                peer_initial_window: DEFAULT_WINDOW,
-                peer_max_frame: DEFAULT_MAX_FRAME,
-                send_window: DEFAULT_WINDOW,
-                recv_window: DEFAULT_WINDOW,
-                block: None,
-                goaway_received: false,
-                out: Vec::new(),
-            };
+            let mut conn = Conn::new(Arc::new(|_, _| {}), mpsc::sync_channel(1).0);
+            conn.last_stream = 1;
+            conn.opened = 1;
+            conn.settings_seen = true;
             let (tx, rx) = mpsc::sync_channel(1);
             let mut s = stream("GET");
             s.rx = Some(rx);

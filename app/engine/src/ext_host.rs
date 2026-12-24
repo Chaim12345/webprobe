@@ -5315,6 +5315,8 @@ mod tests {
                     }
                     other => panic!("{other}"),
                 }),
+                ws: no_websockets(),
+                pool: Box::new(|_| None),
             });
             let opts = SidecarOptions {
                 headless: true,
