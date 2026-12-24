@@ -6,6 +6,7 @@ use crate::App;
 use crate::net;
 use crate::theme::{self};
 use crate::tools::hint;
+use webprobe_core::byte_text;
 
 // ================= Sequencer =================
 
@@ -36,6 +37,14 @@ fn extract_token(response: &[u8], mode: usize, selector: &str) -> Option<Vec<u8>
                 .map(|m| m.as_str().as_bytes().to_vec())
         }
     }
+}
+
+/// A token file for the editor. Bytes that are not UTF-8 stay, and are
+/// analysed, as they are in the file.
+fn read_tokens(path: &str) -> std::io::Result<String> {
+    let cap = crate::util::MAX_TEXT_FILE_BYTES;
+    let bytes = crate::util::read_capped(&mut std::fs::File::open(path)?, cap, path)?;
+    Ok(byte_text::from_wire(&bytes))
 }
 
 fn add_sequencer_sample(app: &mut App, sample: Vec<u8>) {
@@ -524,11 +533,11 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                         )
                         .clicked()
                     {
-                        match std::fs::read_to_string(app.sequencer.load_path.trim()) {
+                        match read_tokens(app.sequencer.load_path.trim()) {
                             Ok(t) => app.sequencer.manual.push_str(&t),
-                            Err(_) => crate::feedback::toast(
+                            Err(e) => crate::feedback::toast(
                                 crate::feedback::Level::Error,
-                                "Could not read the token file",
+                                format!("Could not read the token file: {e}"),
                             ),
                         }
                     }
@@ -583,7 +592,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                         .lines()
                         .filter(|l| !l.trim().is_empty())
                     {
-                        add_sequencer_sample(app, line.trim().as_bytes().to_vec());
+                        add_sequencer_sample(app, byte_text::to_bytes(line.trim()).into_owned());
                     }
                     crate::sequencer_run::start_afresh(app);
                 }

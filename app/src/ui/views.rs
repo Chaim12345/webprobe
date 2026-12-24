@@ -663,9 +663,9 @@ pub(crate) fn organizer_entry(item: &crate::organizer::OrganizerItem) -> net::Hi
         https,
         path,
         status,
-        resp_len: item.response.len(),
-        req_raw: item.request.as_bytes().to_vec().into(),
-        resp_raw: (!item.response.is_empty()).then(|| item.response.as_bytes().to_vec().into()),
+        resp_len: item.response_bytes().len(),
+        req_raw: item.request_bytes().to_vec().into(),
+        resp_raw: (!item.response.is_empty()).then(|| item.response_bytes().to_vec().into()),
         ..Default::default()
     }
 }
@@ -1577,27 +1577,6 @@ crate::table::copy_menu(ui);
 
 /// Saved request/response collection view. The tab name is jar-grounded:
 /// build 52685 `burp.Zr86` setText("Organizer") (Zr86.java:612).
-/// The service an Organizer item's request was sent to, from its Host
-/// header (items store raw request text only).
-fn organizer_service(request: &str) -> webprobe_core::ext_host::HttpService {
-    let host_line = request
-        .lines()
-        .find_map(|l| {
-            let (n, v) = l.split_once(':')?;
-            n.trim()
-                .eq_ignore_ascii_case("host")
-                .then(|| v.trim().to_string())
-        })
-        .unwrap_or_default();
-    let (host, port) = match host_line.rsplit_once(':') {
-        Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
-            (h.to_string(), p.parse().unwrap_or(80))
-        }
-        _ => (host_line, 80),
-    };
-    webprobe_core::ext_host::HttpService::new(&host, port, false)
-}
-
 pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
     organizer_modals(app, ui.ctx());
     // Burp's Organizer (Community 2026.11.2, measured): a Collections rail
@@ -2186,6 +2165,7 @@ crate::table::copy_menu(ui);
                                     .cloned()
                             {
                                 crate::ext_menu::hotkeys(ui, &app.shared, "ORGANIZER_ENTRIES", None, move || {
+                                    let (host, port, https) = item.http_service();
                                     Some(webprobe_core::ext_host::MenuContext {
                                         tool: "Organizer".into(),
                                         // No dedicated InvocationType for the
@@ -2193,10 +2173,12 @@ crate::table::copy_menu(ui);
                                         // bridge falls back to PROXY_HISTORY.
                                         invocation: "ORGANIZER_ENTRIES".into(),
                                         messages: vec![webprobe_core::ext_host::MenuMessage {
-                                            request: item.request.as_bytes().to_vec(),
+                                            request: item.request_bytes().to_vec(),
                                             response: (!item.response.is_empty())
-                                                .then(|| item.response.as_bytes().to_vec()),
-                                            service: organizer_service(&item.request),
+                                                .then(|| item.response_bytes().to_vec()),
+                                            service: webprobe_core::ext_host::HttpService::new(
+                                                &host, port, https,
+                                            ),
                                         }],
                                         editor: None,
                                     })
@@ -2256,9 +2238,9 @@ crate::table::copy_menu(ui);
                                 .size(egui_extras::Size::remainder())
                                 .horizontal(|mut s2| {
                                     let req = (!item.request.is_empty())
-                                        .then(|| item.request.as_bytes());
+                                        .then(|| item.request_bytes());
                                     let resp = (!item.response.is_empty())
-                                        .then(|| item.response.as_bytes());
+                                        .then(|| item.response_bytes());
                                     s2.cell(|ui| {
                                         crate::msgpane::message_pane(
                                             ui,
@@ -2416,13 +2398,23 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                 .iter()
                 .filter(|i| Some(i.collection) == c.map(|c| c.id))
                 .map(|i| {
-                    serde_json::json!({
+                    let mut shared = serde_json::json!({
                         "name": i.name,
                         "note": i.note,
                         "request": i.request,
                         "response": i.response,
                         "created": i.created,
-                    })
+                    });
+                    // The exact bytes of a message that is not text.
+                    for (key, raw) in [
+                        ("request_b64", &i.request_raw),
+                        ("response_b64", &i.response_raw),
+                    ] {
+                        if let Some(raw) = raw {
+                            shared[key] = util::b64_encode(raw).into();
+                        }
+                    }
+                    shared
                 })
                 .collect();
             c.map(|c| {

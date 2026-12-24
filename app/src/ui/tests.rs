@@ -576,6 +576,60 @@ mod suite {
         );
     }
 
+    /// #1878: the page sends the message it was made from, or says what
+    /// differs; the body is not split at "&" whatever its type.
+    #[test]
+    fn a_csrf_page_follows_the_type_of_the_body() {
+        let page = |method: &str, kind: &str, body: &[u8]| {
+            let mut raw = format!("{method} /c HTTP/1.1\r\nHost: h\r\n").into_bytes();
+            if !kind.is_empty() {
+                raw.extend_from_slice(format!("Content-Type: {kind}\r\n").as_bytes());
+            }
+            raw.extend_from_slice(b"\r\n");
+            raw.extend_from_slice(body);
+            crate::ui::csrf_poc_html(&crate::net::HistEntry {
+                method: method.into(),
+                host: "h".into(),
+                port: 80,
+                path: "/c".into(),
+                req_raw: raw.into(),
+                ..Default::default()
+            })
+        };
+        let form = page("POST", "application/x-www-form-urlencoded", b"a=1+2%2B3&b");
+        assert!(form.contains("name=\"a\" value=\"1 2+3\""), "{form}");
+        assert!(form.contains("name=\"b\" value=\"\""), "{form}");
+        assert_eq!(form.matches("<!--").count(), 1, "{form}");
+        assert!(!form.contains("enctype"), "{form}");
+
+        let json = page("PUT", "application/json", br#"{"q":"a&b-->"}"#);
+        assert!(json.contains("enctype=\"text/plain\""), "{json}");
+        assert!(
+            json.contains("name=\"{&quot;q&quot;:&quot;a&amp;b--&gt;&quot;}\" value=\"\""),
+            "{json}"
+        );
+        // The method, the type and the added "=".
+        assert_eq!(json.matches("<!--").count(), 4, "{json}");
+
+        let multipart = b"--B\r\nContent-Disposition: form-data; name=\"n\"\r\n\r\nx&y\r\n\
+            --B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.png\"\r\n\
+            Content-Type: image/png\r\n\r\n\xff\x00\r\n--B--\r\n";
+        let parts = page("POST", "multipart/form-data; boundary=B", multipart);
+        assert!(parts.contains("enctype=\"multipart/form-data\""), "{parts}");
+        assert!(parts.contains("name=\"n\" value=\"x&amp;y\""), "{parts}");
+        assert!(parts.contains("type=\"file\" name=\"f\""), "{parts}");
+        assert!(parts.contains("atob(\"/wA=\")"), "{parts}");
+        assert!(
+            parts.contains("new File([bytes], \"a.png\", { type: \"image/png\" })"),
+            "{parts}"
+        );
+        assert!(parts.contains("elements[1].files"), "{parts}");
+        assert_eq!(parts.matches("<!--").count(), 1, "{parts}");
+
+        let binary = page("POST", "application/octet-stream", b"\xff\xfe=");
+        assert!(binary.contains("not UTF-8 text"), "{binary}");
+    }
+
     #[test]
     fn add_marker_wraps_the_selection() {
         assert_eq!(
@@ -1494,6 +1548,49 @@ fn send_to_organizer_hotkey_files_the_repeater_tab_or_the_history_selection() {
     app.hist.sel = None;
     run_shortcut(&mut app, idx);
     assert_eq!(app.shared.organizer().lock().len(), 1);
+}
+
+/// #1878: two tabs that read the same go to the Organizer, and on from it,
+/// each with its own bytes.
+#[test]
+fn repeater_tabs_with_the_same_text_keep_their_bytes_in_the_organizer() {
+    let mut app = crate::App::new(net::Shared::in_memory());
+    let raw = |byte: u8| {
+        let mut raw = b"POST /org-1878 HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\n\r\n".to_vec();
+        raw.push(byte);
+        raw
+    };
+    for byte in [0xff, 0xfe] {
+        let entry = net::HistEntry {
+            host: "h".into(),
+            port: 8443,
+            https: true,
+            req_raw: raw(byte).into(),
+            ..Default::default()
+        };
+        super::actions::send_entry_to_repeater(&mut app, &entry);
+    }
+    let last = app.repeater.sel;
+    for (tab, byte) in [(last - 1, 0xff), (last, 0xfe)] {
+        app.repeater.sel = tab;
+        app.shared.repeaters.lock()[tab].response = Some(b"HTTP/1.1 200 OK\r\n\r\n\x89".to_vec());
+        assert!(crate::repeater_ops::tab_to_organizer(&app));
+        let entry = crate::repeater_ops::tab_entry(&app).unwrap();
+        assert_eq!(entry.req_raw.to_vec(), raw(byte));
+    }
+    let items = app.shared.organizer().lock().items.clone();
+    let [first, second] = &items[..] else {
+        panic!("{items:?}");
+    };
+    assert_eq!(first.request, second.request, "the texts are the same");
+    for (item, byte) in [(first, 0xff), (second, 0xfe)] {
+        assert_eq!(item.request_bytes(), raw(byte));
+        assert!(item.response_bytes().ends_with(b"\x89"));
+        assert_eq!(item.http_service(), ("h".to_string(), 8443, true));
+        let entry = super::views::organizer_entry(item);
+        assert_eq!(entry.req_raw.to_vec(), raw(byte));
+        assert!(entry.resp_raw.unwrap().ends_with(b"\x89"));
+    }
 }
 
 /// Burp's Ctrl+Shift+L and Ctrl+Shift+O open the Logger and Organizer tabs.

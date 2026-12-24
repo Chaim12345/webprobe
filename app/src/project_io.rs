@@ -257,7 +257,9 @@ impl Recorded {
         data.issues = (self.issues.iter())
             .map(project::ProjectIssue::from_issue)
             .collect();
-        data.organizer = (self.organizer.iter()).map(project_organizer_of).collect();
+        data.organizer = (self.organizer.iter())
+            .map(project::saved_organizer_item)
+            .collect();
         for (tab, (response, history)) in data.repeaters.iter_mut().zip(self.repeater) {
             (tab.response, tab.response_b64) =
                 project::ProjectRepeater::encode_response(response.as_deref());
@@ -274,26 +276,6 @@ impl Recorded {
             attack.attack.results = project_results_of(&run);
         }
         data
-    }
-}
-
-fn project_organizer_of(o: &crate::organizer::OrganizerItem) -> project::ProjectOrganizerItem {
-    project::ProjectOrganizerItem {
-        id: o.id,
-        timestamp: o.created,
-        title: o.name.clone(),
-        host: String::new(),
-        path: String::new(),
-        request: o.request.to_string(),
-        response: Some(o.response.to_string()),
-        comment: o.note.clone(),
-        collection: o.collection,
-        status: o.status.name().into(),
-        highlight: o.highlight,
-        service_host: o.service_host.clone(),
-        service_port: o.service_port,
-        service_https: o.service_https,
-        tool: o.tool.clone(),
     }
 }
 
@@ -1756,21 +1738,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     org.items = data
         .organizer
         .iter()
-        .map(|o| crate::organizer::OrganizerItem {
-            id: o.id,
-            name: o.title.clone(),
-            note: o.comment.clone(),
-            request: o.request.as_str().into(),
-            response: o.response.as_deref().unwrap_or_default().into(),
-            created: o.timestamp,
-            collection: o.collection,
-            status: crate::organizer::Status::from_name(&o.status),
-            highlight: o.highlight,
-            service_host: o.service_host.clone(),
-            service_port: o.service_port,
-            service_https: o.service_https,
-            tool: o.tool.clone(),
-        })
+        .map(project::session_organizer_item)
         .collect();
     org.collections = data
         .organizer_collections

@@ -1099,6 +1099,14 @@ pub fn selected_text(text: &str, sel: Option<(usize, usize)>) -> Option<String> 
     Some(text.chars().skip(a).take(b - a).collect())
 }
 
+/// The request of a history entry as it was sent.
+fn sent_bytes(e: &net::RepHistoryEntry) -> Vec<u8> {
+    match (&e.request_body, e.request.find("\r\n\r\n")) {
+        (Some(body), Some(head)) => [&e.request.as_bytes()[..head + 4], body].concat(),
+        _ => e.request.as_bytes().to_vec(),
+    }
+}
+
 /// "Save entire history": every exchange of a tab, oldest first, each under
 /// a numbered line. A binary request body is written as it was captured.
 pub fn history_dump<E: std::borrow::Borrow<net::RepHistoryEntry>>(history: &[E]) -> Vec<u8> {
@@ -1106,13 +1114,7 @@ pub fn history_dump<E: std::borrow::Borrow<net::RepHistoryEntry>>(history: &[E])
     for (i, e) in history.iter().enumerate() {
         let e = e.borrow();
         out.extend_from_slice(format!("===== {} of {} =====\r\n", i + 1, history.len()).as_bytes());
-        match (&e.request_body, e.request.find("\r\n\r\n")) {
-            (Some(body), Some(head)) => {
-                out.extend_from_slice(&e.request.as_bytes()[..head + 4]);
-                out.extend_from_slice(body);
-            }
-            _ => out.extend_from_slice(e.request.as_bytes()),
-        }
+        out.extend_from_slice(&sent_bytes(e));
         out.extend_from_slice(b"\r\n\r\n");
         if let Some(response) = &e.response {
             out.extend_from_slice(response);
@@ -1277,8 +1279,8 @@ pub(crate) fn python_for_tab(req: &str, svc: &Service) -> String {
 /// The request sent before the latest one in a tab's send history.
 pub fn previous_request<E: std::borrow::Borrow<net::RepHistoryEntry>>(
     history: &[E],
-) -> Option<String> {
-    (history.iter().rev().nth(1)).map(|e| e.borrow().request.clone())
+) -> Option<Vec<u8>> {
+    (history.iter().rev().nth(1)).map(|e| sent_bytes(e.borrow()))
 }
 
 /// The response before the latest one in a tab's send history.
@@ -2877,7 +2879,8 @@ pub fn load_redirect(app: &mut crate::App) -> bool {
 /// The selected tab as a history-shaped entry (scanner, sequencer).
 pub fn tab_entry(app: &crate::App) -> Option<net::HistEntry> {
     let (req, svc, resp) = current_tab(app)?;
-    let parts = util::parse_http(req.as_bytes());
+    let req = wire_of(app, &req);
+    let parts = util::parse_http(&req);
     let status = resp
         .as_deref()
         .map(|r| {
@@ -2897,11 +2900,47 @@ pub fn tab_entry(app: &crate::App) -> Option<net::HistEntry> {
         path: request_path(&parts.path).to_string(),
         status,
         resp_len: resp.as_ref().map(|r| r.len()).unwrap_or(0),
-        req_raw: req.into_bytes().into(),
+        req_raw: req.into(),
         resp_raw: resp.map(Into::into),
         ts: util::now_secs(),
         ..Default::default()
     })
+}
+
+/// The bytes behind the selected tab's request text `req`: its own binary
+/// body, whatever another tab with the same text holds.
+fn wire_of(app: &crate::App, req: &str) -> Vec<u8> {
+    match selected_tab_id(app) {
+        Some(tab) => app.repeater.wire(tab, req),
+        None => util::restore_binary_body(req.as_bytes()),
+    }
+}
+
+/// Store the selected tab's exchange in the Organizer; false with no tab.
+pub(crate) fn tab_to_organizer(app: &crate::App) -> bool {
+    let (name, request, response, host, port, https) = {
+        let reps = app.shared.repeaters.lock();
+        let Some(tab) = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1))) else {
+            return false;
+        };
+        // A tab with no usable target keeps its Host header as the only hint.
+        let (host, port, https) = Service::of_tab(&tab.host, tab.port, tab.https)
+            .map_or((String::new(), 80, false), |s| (s.host, s.port, s.https));
+        (
+            tab.request.lines().next().unwrap_or_default().to_string(),
+            app.repeater.wire(tab.id, &tab.request),
+            tab.response.clone().unwrap_or_default(),
+            host,
+            port,
+            https,
+        )
+    };
+    let organizer_slot = app.shared.organizer();
+    let mut org = organizer_slot.lock();
+    let service = (host.as_str(), port, https);
+    let id = org.add_exchange(&name, "", &request, &response, util::now_secs(), service);
+    org.set_tool(id, "Repeater");
+    true
 }
 
 /// #1334: where an editor selection sits in the request bytes, as one byte
@@ -2949,10 +2988,6 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         toast(Level::Warn, "The Repeater tab has no request with a target");
         return true;
     };
-    let resp_text = resp
-        .as_deref()
-        .map(|r| String::from_utf8_lossy(r).into_owned())
-        .unwrap_or_default();
     match action {
         RepAction::CreateIssue | RepAction::AddToIssue => {
             if let Some(e) = tab_entry(app) {
@@ -2998,8 +3033,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::ToComparerRequest => {
-            app.comparer
-                .push_bytes(&crate::util::restore_binary_body(req.as_bytes()));
+            app.comparer.push_bytes(&wire_of(app, &req));
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToComparerResponse => {
@@ -3007,16 +3041,11 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToDecoder => {
-            app.decoder.input = req.into_bytes();
+            app.decoder.input = wire_of(app, &req);
             app.tab = Tab::Decoder;
         }
         RepAction::ToOrganizer => {
-            let first = req.lines().next().unwrap_or("").to_string();
-            let organizer_slot = app.shared.organizer();
-            let mut org = organizer_slot.lock();
-            let id = org.add(&first, "", &req, &resp_text, util::now_secs());
-            org.set_tool(id, "Repeater");
-            drop(org);
+            tab_to_organizer(app);
             toast(Level::Success, "Sent to Organizer");
         }
         RepAction::ChangeMethod => {
@@ -3216,7 +3245,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .and_then(|t| previous_request(&t.history));
             match previous {
                 Some(prev) => {
-                    app.comparer.push_pair(prev.as_bytes(), req.as_bytes());
+                    app.comparer.push_pair(&prev, &wire_of(app, &req));
                     app.tab = Tab::Comparer;
                     toast(
                         Level::Success,
@@ -3238,9 +3267,9 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .map(|t| t.id)
                 .unwrap_or(0);
             let name = format!("repeater-{id}-{}.http", util::now_secs());
-            let mut bytes = req.into_bytes();
+            let mut bytes = wire_of(app, &req);
             bytes.extend_from_slice(b"\r\n\r\n");
-            bytes.extend_from_slice(resp_text.as_bytes());
+            bytes.extend_from_slice(resp.as_deref().unwrap_or_default());
             // #1702: ask where; nothing is written until a path is chosen.
             crate::save_as::ask(vec![(name, bytes)]);
         }
@@ -5451,7 +5480,7 @@ mod tests {
         assert_eq!(previous_request(&[r("a")]), None);
         assert_eq!(
             previous_request(&[r("a"), r("b"), r("c")]),
-            Some("b".to_string())
+            Some(b"b".to_vec())
         );
     }
 

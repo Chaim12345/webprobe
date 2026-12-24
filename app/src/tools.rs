@@ -1624,7 +1624,7 @@ pub fn drain_tool_sends(app: &mut App) {
                 // Send to Intruder tab.
                 app.intr
                     .tab_for_send(Some(tab_name).filter(|n| !n.trim().is_empty()));
-                app.intr.req = crate::reqfmt::request_for_tools(request.as_bytes());
+                app.intr.req = crate::reqfmt::request_for_tools(&request);
                 app.intr.https = https;
                 if !target.is_empty() {
                     app.intr.target = target;
@@ -4223,6 +4223,7 @@ mod save_restore_tests {
     /// trip (review finding: no round-trip test covered them).
     #[test]
     fn organizer_collections_round_trip() {
+        const RAW: &[u8] = b"POST /raw HTTP/1.1\r\n\r\n\xff\xfe";
         let dir = std::env::temp_dir().join(format!("wp-org-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("p.json").to_string_lossy().into_owned();
@@ -4239,6 +4240,8 @@ mod save_restore_tests {
                 let kept = org.add("Login", "auth flow", "POST /login HTTP/1.1", "200 OK", 10);
                 let moved = org.add("Upload", "", "POST /up HTTP/1.1", "201", 20);
                 org.move_item(moved, coll);
+                // #1878: a binary message is saved as its bytes.
+                org.add_exchange("Raw", "", RAW, RAW, 30, ("h", 80, false));
                 (coll, kept, moved)
             };
             save_project(&mut app, true).unwrap();
@@ -4247,6 +4250,8 @@ mod save_restore_tests {
             restore_project(&mut fresh, true);
             let organizer_slot = fresh.shared.organizer();
             let org = organizer_slot.lock();
+            let raw = org.items.last().unwrap();
+            assert_eq!((raw.request_bytes(), raw.response_bytes()), (RAW, RAW));
             let _ = tx.send((
                 org.collections
                     .iter()

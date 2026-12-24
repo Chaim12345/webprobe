@@ -1600,15 +1600,19 @@ fn intern(label: &str) -> &'static str {
 }
 
 pub(crate) fn send_row_to_repeater(app: &mut App, r: &ResultRow, target: &(String, u16, bool)) {
-    let mut reps = app.shared.repeaters.lock();
     let id = app.shared.rep.new_tab_id();
+    // The tab keeps the bytes of a binary body, as one from history does.
+    crate::util::remember_binary_body(&r.request);
+    let request = String::from_utf8_lossy(&r.request).into_owned();
+    app.repeater.capture_body(id, &request);
+    let mut reps = app.shared.repeaters.lock();
     reps.push(crate::net::RepTab {
         id,
         name: id.to_string(),
         host: target.0.clone(),
         port: target.1,
         https: target.2,
-        request: String::from_utf8_lossy(&r.request).into_owned(),
+        request,
         response: None,
         result_line: String::new(),
         history: Vec::new(),

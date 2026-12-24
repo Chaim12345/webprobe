@@ -13,12 +13,17 @@ const DEFAULT_COLLECTION: &str = "DEFAULT";
 
 /// What makes two items the same one: where the request went, and its text.
 pub(in crate::burp_project) fn organizer_key(item: &ProjectOrganizerItem) -> u64 {
+    // The bytes of a message that is not text, else its text.
+    let request = match &item.request_b64 {
+        Some(bytes) => bytes.as_bytes().to_vec(),
+        None => without_returns(&item.request),
+    };
     digest(&[
         b"organizer",
         item.service_host.as_bytes(),
         &item.service_port.to_be_bytes(),
         &[u8::from(item.service_https)],
-        &without_returns(&item.request),
+        &request,
     ])
 }
 
@@ -98,11 +103,11 @@ impl Target<'_> {
         number: i32,
         context: &mut Context,
     ) -> Result<u64, BurpExportError> {
-        let response = item.response.as_deref().filter(|r| !r.is_empty());
+        let response = item.response_bytes();
         let entry = exchange(
             (&item.service_host, item.service_port, item.service_https),
-            item.request.as_bytes().to_vec(),
-            response.map(|r| r.as_bytes().to_vec()),
+            item.request_bytes(),
+            response.clone(),
         );
         let service = self.service(&entry, context)?;
         let url = self.new_url(service, entry.path.as_bytes())?;
@@ -126,8 +131,8 @@ impl Target<'_> {
             (3, vec![protocol(&entry.req_raw)]),
             (
                 4,
-                match response {
-                    Some(response) => self.new_bytes(response.as_bytes())?,
+                match &response {
+                    Some(response) => self.new_bytes(response)?,
                     None => ptr(0),
                 },
             ),
@@ -141,12 +146,7 @@ impl Target<'_> {
             (12, status.to_be_bytes().to_vec()),
             (13, long(time)),
             (14, vec![state]),
-            (
-                15,
-                mime_code(response.map(str::as_bytes))
-                    .to_be_bytes()
-                    .to_vec(),
-            ),
+            (15, mime_code(response.as_deref()).to_be_bytes().to_vec()),
             (16, self.new_text(DEFAULT_COLLECTION)?),
             // Milliseconds to the response's start and end: not kept.
             (17, int(0)),

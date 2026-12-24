@@ -107,7 +107,11 @@ pub fn url_encode_key(s: &str) -> String {
 }
 
 pub fn url_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
+    String::from_utf8_lossy(&url_decode_bytes(s.as_bytes())).into_owned()
+}
+
+/// [`url_decode`] of bytes, to the bytes they stand for.
+pub fn url_decode_bytes(bytes: &[u8]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -129,7 +133,7 @@ pub fn url_decode(s: &str) -> String {
             i += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 /// The longest text between `<` and `>` of a safe tag: the longest name plus

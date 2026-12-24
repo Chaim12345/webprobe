@@ -106,6 +106,10 @@ pub struct OrganizerItem {
     /// The messages are shared, so that a copy of the item is cheap.
     pub request: Arc<str>,
     pub response: Arc<str>,
+    /// The exact bytes of a message that is not UTF-8 text, whose text above
+    /// is only a view of it. `request_bytes` and `response_bytes` read both.
+    pub request_raw: Option<Arc<[u8]>>,
+    pub response_raw: Option<Arc<[u8]>>,
     pub created: u64,
     /// Owning collection id; 0 is the built-in Inbox.
     pub collection: u64,
@@ -146,7 +150,24 @@ fn count_pairs(text: &str, sep: char) -> usize {
         .count()
 }
 
+/// The text of a message, and its bytes when the text cannot hold them.
+fn text_and_bytes(message: &[u8]) -> (Arc<str>, Option<Arc<[u8]>>) {
+    let text = String::from_utf8_lossy(message);
+    let raw = matches!(text, std::borrow::Cow::Owned(_)).then(|| message.into());
+    (text.as_ref().into(), raw)
+}
+
 impl OrganizerItem {
+    /// The request as it was sent.
+    pub fn request_bytes(&self) -> &[u8] {
+        (self.request_raw.as_deref()).unwrap_or(self.request.as_bytes())
+    }
+
+    /// The response as it was received; empty when there is none.
+    pub fn response_bytes(&self) -> &[u8] {
+        (self.response_raw.as_deref()).unwrap_or(self.response.as_bytes())
+    }
+
     /// The row's text in each of [`COLUMNS`], given its parsed columns.
     pub fn cells(&self, c: &ItemColumns, time: impl Fn(u64) -> String) -> [String; 10] {
         [
@@ -457,15 +478,40 @@ impl Organizer {
         service_port: u16,
         service_https: bool,
     ) -> u64 {
+        self.add_exchange(
+            name,
+            note,
+            request.as_bytes(),
+            response.as_bytes(),
+            now,
+            (service_host, service_port, service_https),
+        )
+    }
+
+    /// Store an exchange as its exact bytes, with the service (host, port,
+    /// TLS) it was captured against; an empty host means unknown.
+    pub fn add_exchange(
+        &mut self,
+        name: &str,
+        note: &str,
+        request: &[u8],
+        response: &[u8],
+        now: u64,
+        (service_host, service_port, service_https): (&str, u16, bool),
+    ) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         self.inbox_new = self.inbox_new.saturating_add(1);
+        let (request, request_raw) = text_and_bytes(request);
+        let (response, response_raw) = text_and_bytes(response);
         self.items.push(OrganizerItem {
             id,
             name: name.to_string(),
             note: note.to_string(),
-            request: request.into(),
-            response: response.into(),
+            request,
+            response,
+            request_raw,
+            response_raw,
             created: now,
             collection: 0,
             status: Status::New,
@@ -599,6 +645,24 @@ impl Default for Organizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1878: a message that is not text keeps its bytes, also in a copy.
+    #[test]
+    fn a_binary_message_keeps_its_bytes() {
+        let mut o = Organizer::new();
+        let request = b"POST /up HTTP/1.1\r\nHost: h\r\n\r\n\xff\x00\xfe";
+        let service = ("h", 8443, true);
+        let id = o.add_exchange("up", "", request, b"HTTP/1.1 200 OK\r\n\r\nok", 1, service);
+        let copy = o.copy_item(id, 0).unwrap();
+        for id in [id, copy] {
+            let item = o.get(id).unwrap();
+            assert_eq!(item.request_bytes(), request);
+            assert!(item.request.ends_with("\u{fffd}\0\u{fffd}"));
+            assert_eq!(item.response_bytes(), b"HTTP/1.1 200 OK\r\n\r\nok");
+            assert!(item.response_raw.is_none(), "text is held once");
+            assert_eq!(item.http_service(), ("h".to_string(), 8443, true));
+        }
+    }
 
     /// #931 review: the CSV has the Contents table's columns and values,
     /// then the notes.
