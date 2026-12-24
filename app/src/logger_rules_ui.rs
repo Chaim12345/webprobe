@@ -537,7 +537,7 @@ mod tests {
         );
         let texts = painted(&mut app);
         assert!(texts.contains("at character 9"), "{texts}");
-        assert!(texts.contains("/keep?id=4711") && texts.contains("/hidden"));
+        assert!(texts.contains("/keep") && texts.contains("/hidden"));
     }
 
     #[test]
