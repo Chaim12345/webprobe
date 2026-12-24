@@ -219,6 +219,24 @@ pub fn run(
     in_scope: &InScope<'_>,
     stop: &AtomicBool,
 ) -> Result<SubdomainRun, SubdomainError> {
+    let system = |name: &str| -> Vec<String> {
+        (name, 0)
+            .to_socket_addrs()
+            .map(|it| it.map(|a| a.ip().to_string()).collect())
+            .unwrap_or_default()
+    };
+    run_with(domain, cfg, fetch, in_scope, &system, stop)
+}
+
+/// [`run`] with the addresses of a name from `resolve`.
+fn run_with(
+    domain: &str,
+    cfg: &SubdomainConfig,
+    fetch: &Fetch<'_>,
+    in_scope: &InScope<'_>,
+    resolve: &(dyn Fn(&str) -> Vec<String> + Sync),
+    stop: &AtomicBool,
+) -> Result<SubdomainRun, SubdomainError> {
     let domain = domain
         .trim()
         .trim_start_matches("*.")
@@ -263,10 +281,7 @@ pub fn run(
                         out_of_scope: false,
                     };
                     if cfg.resolve || cfg.probe {
-                        let mut addrs: Vec<String> = (name.as_str(), 0)
-                            .to_socket_addrs()
-                            .map(|it| it.map(|a| a.ip().to_string()).collect())
-                            .unwrap_or_default();
+                        let mut addrs = resolve(name);
                         addrs.sort();
                         addrs.dedup();
                         sub.addresses = addrs;
@@ -402,24 +417,24 @@ mod tests {
             (!url.contains("/v1/") && !url.contains("crt.sh"))
                 .then(|| b"HTTP/1.1 200 OK\r\n\r\n<title>x</title>".to_vec())
         };
-        // Names under localhost resolve to this machine.
         let cfg = SubdomainConfig {
-            extra: vec!["in".into(), "out".into(), "notapp.localhost".into()],
+            extra: vec!["in".into(), "out".into(), "notcorp.test".into()],
             ..Default::default()
         };
-        let in_scope = |url: &str| url.starts_with("http://in.app.localhost");
+        let in_scope = |url: &str| url.starts_with("http://in.corp.test");
+        let resolve = |_: &str| vec!["192.0.2.1".to_string()];
         let stop = AtomicBool::new(false);
-        let got = run("app.localhost", &cfg, &fetch, &in_scope, &stop).unwrap();
+        let got = run_with("corp.test", &cfg, &fetch, &in_scope, &resolve, &stop).unwrap();
         let probes: Vec<String> = (asked.into_inner().into_iter())
-            .filter(|url| url.contains("localhost/"))
+            .filter(|url| url.contains("corp.test/"))
             .collect();
-        assert_eq!(probes, ["http://in.app.localhost/"]);
+        assert_eq!(probes, ["http://in.corp.test/"]);
         let of = |name: &str| got.found.iter().find(|s| s.name == name).unwrap();
-        assert!(!of("in.app.localhost").out_of_scope);
-        assert_eq!(of("in.app.localhost").status, Some(200));
-        assert!(of("out.app.localhost").out_of_scope && of("app.localhost").out_of_scope);
+        assert!(!of("in.corp.test").out_of_scope);
+        assert_eq!(of("in.corp.test").status, Some(200));
+        assert!(of("out.corp.test").out_of_scope && of("corp.test").out_of_scope);
         // A word that only ends in the same letters is no name of the domain.
-        assert!(got.found.iter().all(|s| s.name != "notapp.localhost"));
-        of("notapp.localhost.app.localhost");
+        assert!(got.found.iter().all(|s| s.name != "notcorp.test"));
+        of("notcorp.test.corp.test");
     }
 }
