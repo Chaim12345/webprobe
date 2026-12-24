@@ -131,33 +131,6 @@ pub(crate) fn paste_line_breaks(buffer: &str, pasted: &str) -> String {
     out
 }
 
-/// The request with its request line's version switched: HTTP/2 or
-/// HTTP/1.1 (Burp's Inspector "Protocol" control).
-#[cfg(test)]
-pub(crate) fn with_protocol(req: &str, http2: bool) -> String {
-    with_version(req, if http2 { "HTTP/2" } else { "HTTP/1.1" })
-}
-
-/// The request with its request line's version set to `version`
-/// (`HTTP/1.1`, `HTTP/2`, or WebProbe's `HTTP/3`, #1318).
-pub(crate) fn with_version(req: &str, version: &str) -> String {
-    let (first, rest) = match req.find('\n') {
-        Some(i) => (&req[..i], &req[i..]),
-        None => (req, ""),
-    };
-    let cr = first.ends_with('\r');
-    let words: Vec<&str> = first.trim_end_matches('\r').split_whitespace().collect();
-    if words.len() < 2 {
-        return req.to_string();
-    }
-    format!(
-        "{} {} {version}{}{rest}",
-        words[0],
-        words[1],
-        if cr { "\r" } else { "" }
-    )
-}
-
 /// True when a request is written as HTTP/3 (#1318: WebProbe's HTTP/3 entry
 /// in Repeater's protocol control).
 pub(crate) fn is_http3(req: &str) -> bool {
