@@ -374,9 +374,10 @@ Collections (Zyy field 1, Zyg) are not imported; items land in the Inbox.
 `scripts/burp-append-check.py` (history), `scripts/burp-tools-check.py` (the
 rest) and `app/engine/src/burp_project/write.rs` with its modules write this
 layout; change them together. Burp has accepted plain HTTP/1 history items from
-the first script and from the Rust writer (see "Confirmed by Burp"). Everything
-else in this section is worked out from the 4 MiB project and the code, and has
-not been opened in Burp yet.
+the first script and from the Rust writer (see "Confirmed by Burp"), and, on
+2026-12-23, an export of every kind: annotations, site map entries, issues, a
+Repeater tab and an Organizer item. Not shown to Burp yet: a history item with
+no response, an HTTP/2 message, and an edited request or response pair (#1761).
 
 **What may be written.** A copy of a project Burp wrote, never the original,
 with a schema version on the writer's checked list (231), one segment, and a
@@ -602,9 +603,13 @@ map does not follow the history: see "A site map entry".
 
 A new project is the records below, all empty; everything else is then added to
 it as to a copy. `scripts/burp-new-check.py` and
-`burp_project/write/fresh.rs` write it, record by record, from this section. No
-file written this way has been opened in Burp yet: "needed" is read from the
-2026.7.1 code (I), and the shapes are those of the 2026.11.3 file (C).
+`burp_project/write/fresh.rs` write it, record by record, from this section.
+"Needed" is read from the 2026.7.1 code (I), and the shapes are those of the
+2026.11.3 file (C). Burp 2026.11.3 opened files of both writers on 2026-12-23
+with no error or repair prompt; it asks once about a project of another
+installation. In the script's files every kind was in place. In the Rust
+writer's file the history rows, highlight and note were; its site map, issues,
+Repeater and Organizer were not looked at once Burp had finished loading.
 
 **What Burp needs.** On opening, Burp calls a project corrupt when one of these
 is null: the root, root 8, the site map's fields 0 to 3, the Proxy history's 0
