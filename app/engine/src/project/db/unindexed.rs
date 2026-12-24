@@ -9,8 +9,11 @@
 //! items, more than memory holds, that was a read from the disk for each.
 
 use super::filed::{Pass, look_up};
-use super::{BATCH_BYTES, BodyHash, Inflater, Names, StoredRow, par_map, par_map_all};
+use super::{
+    BATCH_BYTES, BodyHash, Inflater, Names, StoredRow, par_map, par_map_all, parse_row, raw,
+};
 use crate::project::DerivedFields;
+use crate::project::kept::Kept;
 use std::collections::HashMap;
 use std::sync::Arc;
 use webprobe_session::history::index::{Chunk, ROWS, Strings, Types};
@@ -229,13 +232,13 @@ pub(super) fn records(
 pub(super) struct Found {
     /// The lines and the records of each block, as they would be stored.
     pub blocks: Vec<(Chunk, Body)>,
-    /// How many items are not in them, because their rows are damaged or gone.
-    pub left_out: usize,
+    /// The rows of the items that are not in them: damaged, or gone.
+    pub left_out: Vec<Kept>,
 }
 
 /// The items of the file in their order. `None` when they are not listed by
 /// their ids: the project is then read whole. A row that cannot be read is
-/// left out and counted: one of a million must not keep the project closed
+/// left out and handed over: one of a million must not keep the project closed
 /// (#1838).
 pub(super) fn list(conn: &rusqlite::Connection) -> Result<Option<Found>, rusqlite::Error> {
     let empty = BodyHash::of(&[]);
@@ -253,10 +256,10 @@ pub(super) fn list(conn: &rusqlite::Connection) -> Result<Option<Found>, rusqlit
     )?;
     let mut found = all.query([])?;
     let mut parts = Vec::new();
-    let mut left_out = 0;
+    let mut left_out = Vec::new();
     let mut at = 0i64;
     loop {
-        let mut rows: Vec<(i64, Vec<u8>)> = Vec::new();
+        let mut rows: Vec<(i64, Option<Vec<u8>>)> = Vec::new();
         while rows.len() < BLOCKS * ROWS
             && let Some(row) = found.next()?
         {
@@ -264,9 +267,7 @@ pub(super) fn list(conn: &rusqlite::Connection) -> Result<Option<Found>, rusqlit
                 return Ok(None);
             }
             at += 1;
-            // Empty when the row is gone, which reads as a damaged one.
-            let bytes = row.get_ref(2)?.as_blob().unwrap_or_default();
-            rows.push((row.get(1)?, bytes.to_vec()));
+            rows.push((row.get(1)?, raw(row.get_ref(2)?)));
         }
         if rows.is_empty() {
             return Ok(Some(Found {
@@ -274,18 +275,24 @@ pub(super) fn list(conn: &rusqlite::Connection) -> Result<Option<Found>, rusqlit
                 left_out,
             }));
         }
-        let taken = rows.len();
         let read = par_map(
             rows,
             || (),
-            |(), (key, bytes)| Some((key, serde_json::from_slice::<StoredRow>(&bytes).ok()?)),
+            |(), (key, bytes)| (key, parse_row::<StoredRow>(key, bytes.as_deref())),
         );
-        let read: Vec<(i64, StoredRow)> = read.into_iter().flatten().collect();
-        if (read.iter()).any(|(key, row)| row.item.id.cast_signed() != *key) {
-            return Ok(None);
+        let mut sound = Vec::with_capacity(read.len());
+        for (key, row) in read {
+            match row {
+                Ok(row) if row.item.id.cast_signed() != key => return Ok(None),
+                Ok(row) => sound.push(row),
+                // Listed by their numbers, so the key is the number.
+                Err(kept) => left_out.push(Kept {
+                    item: Some(key.cast_unsigned()),
+                    ..*kept
+                }),
+            }
         }
-        left_out += taken - read.len();
-        let mut read: Vec<StoredRow> = read.into_iter().map(|(_, row)| row).collect();
+        let mut read = sound;
         for row in &read {
             known.complete(conn, &row.hashes())?;
         }

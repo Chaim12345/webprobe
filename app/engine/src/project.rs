@@ -14,6 +14,7 @@
 
 pub mod db;
 pub mod hold;
+pub mod kept;
 pub mod recovery_log;
 pub(crate) mod session_tools;
 
@@ -3380,6 +3381,10 @@ pub struct ProjectData {
     /// those of history items, for the few that had any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interim_responses: Vec<ProjectInterim>,
+    /// What an earlier open could not read, as it was found ([`kept`]). A
+    /// database has it in a table of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<kept::Kept>,
 }
 
 /// The interim heads of one history item.
@@ -3509,6 +3514,7 @@ impl Default for ProjectData {
             tool_settings: Default::default(),
             burp_origin: None,
             interim_responses: Vec::new(),
+            kept: Vec::new(),
         }
     }
 }
@@ -3713,6 +3719,7 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         project_id: String::new(),
         recovered: 0,
         burp_origin: None,
+        kept: Vec::new(),
         intruder: blank.intruder,
         // #1253: saved attacks are project content.
         intruder_attacks: Vec::new(),
@@ -4350,6 +4357,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         authz: (*crate::authz::current(shared)).clone(),
         tool_settings: crate::tool_settings::get(shared),
         burp_origin: crate::burp_origin::origin(shared),
+        kept: kept::of(shared).to_vec(),
         repeaters: session_tools::repeaters_of(shared, true),
         organizer: session_tools::organizer_of(shared),
         organizer_collections: session_tools::collections_of(shared),
@@ -4381,6 +4389,11 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         cookie_jar: now.cookie_jar,
         api_client: now.api_client,
         burp_origin: now.burp_origin.or_else(|| base.burp_origin.clone()),
+        kept: if now.kept.is_empty() {
+            base.kept.clone()
+        } else {
+            now.kept
+        },
         logger_filter: ProjectLoggerFilter {
             rules: now.logger_filter.rules,
             ..base.logger_filter.clone()
@@ -4616,6 +4629,7 @@ pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectDa
     ProjectAuditLogEntry::restore(shared, &data.audit_log);
     crate::api_client::replace(shared, data.api_client.clone());
     crate::burp_origin::set_origin(shared, data.burp_origin.clone());
+    kept::replace(shared, data.kept.clone());
     crate::jwt_keys::replace(shared, data.jwt_keys.clone());
     crate::authz::replace(shared, data.authz.clone());
     shared
@@ -6052,6 +6066,12 @@ mod tests {
                 numbers: vec![(1, 9, 1)],
                 ..Default::default()
             }),
+            kept: vec![kept::Kept::row(
+                7,
+                None,
+                Some(b"{\"item\":{\"id\":7,\xff"),
+                "cut off".into(),
+            )],
         }
     }
 

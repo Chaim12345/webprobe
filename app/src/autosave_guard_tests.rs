@@ -40,6 +40,47 @@ fn clear_notices() {
     crate::feedback::drain(&mut t);
 }
 
+/// #1838: what an open could not read goes through the desktop's own lists of
+/// what a project has, both ways, so an autosave does not lose it.
+#[test]
+fn what_could_not_be_read_stays_in_the_file_across_autosaves() {
+    use webprobe_core::project::{self, ProjectData, kept::Kept};
+    let name = format!("wp-ag-kept-{:08x}", rand::random::<u32>());
+    let dir = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["p.wpdb", "p.json"] {
+        let path = dir.join(file);
+        let kept = vec![Kept {
+            id: 5,
+            source: "history".into(),
+            key: "3".into(),
+            item: Some(3),
+            reason: "cut off".into(),
+            found: 1,
+            codec: None,
+            raw_len: None,
+            data: Some(b"{\x00\xff".to_vec().into()),
+        }];
+        let data = ProjectData {
+            kept: kept.clone(),
+            ..Default::default()
+        };
+        project::save(&path, &data).unwrap();
+        let mut app = App::new(net::Shared::in_memory());
+        app.proj.path = path.display().to_string();
+        project_io::restore_project(&mut app, true);
+        for _ in 0..2 {
+            push_history(&mut app);
+            project_io::autosave_project(&mut app);
+            project::wait_for_saves();
+        }
+        let back = project::load(&path).unwrap();
+        assert_eq!(back.kept, kept, "{file}");
+        assert!(!back.history.is_empty(), "{file}: it was saved");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #1838: red while the copy counted as saved because a file was there. The
 /// older copy cannot be saved over: it is no database.
 #[test]

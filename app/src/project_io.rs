@@ -823,6 +823,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
         ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
         api_client: (*webprobe_core::api_client::current(&app.shared)).clone(),
         burp_origin: webprobe_core::burp_project::origin(&app.shared),
+        kept: project::kept::of(&app.shared).to_vec(),
         jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
         authz: (*webprobe_core::authz::current(&app.shared)).clone(),
         ..project::ProjectData::default()
@@ -1206,6 +1207,7 @@ pub(crate) fn apply_project_with(
             .collect();
         webprobe_core::api_client::replace(&app.shared, data.api_client.clone());
         webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
+        project::kept::replace(&app.shared, data.kept.clone());
         webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());
         webprobe_core::authz::replace(&app.shared, data.authz.clone());
         // Cross-response passive state belongs to the project it was built in.
@@ -1994,6 +1996,7 @@ pub fn project_controls(app: &mut App, ui: &mut Ui) {
     if project::db::has_older_layout(std::path::Path::new(&app.proj.path)) {
         hint(ui, OLDER_LAYOUT);
     }
+    crate::kept_ui::controls(app, ui);
     burp_options_json(app, ui);
 }
 

@@ -79,6 +79,7 @@ mod history_filter;
 use webprobe_core::intruder;
 mod issue_view;
 mod jwt_tab;
+mod kept_ui;
 use webprobe_core::intruder_run;
 mod intruder_history;
 mod intruder_ui;
