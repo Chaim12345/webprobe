@@ -515,6 +515,21 @@ fn export_url(r: &SavedRequest) -> Value {
     Value::Object(o)
 }
 
+/// The Content-Type header a raw body needs in the document: Postman keeps a
+/// language only, which says no more than a few plain types.
+fn content_type_header(r: &SavedRequest) -> Option<Param> {
+    let Body::Raw { content_type, .. } = &r.body else {
+        return None;
+    };
+    let said = raw_language(content_type).map_or("", raw_content_type);
+    let written = r
+        .headers
+        .iter()
+        .any(|h| h.enabled && h.name.eq_ignore_ascii_case("content-type"));
+    (!written && !content_type.trim().eq_ignore_ascii_case(said))
+        .then(|| Param::new("Content-Type", content_type.as_str()))
+}
+
 fn export_request(r: &SavedRequest) -> Value {
     let mut request = Map::new();
     let method = if r.method.is_empty() {
@@ -523,7 +538,9 @@ fn export_request(r: &SavedRequest) -> Value {
         &r.method
     };
     request.insert("method".into(), json!(method));
-    request.insert("header".into(), rows(&r.headers));
+    let mut headers = r.headers.clone();
+    headers.extend(content_type_header(r));
+    request.insert("header".into(), rows(&headers));
     if let Some(body) = export_body(&r.body) {
         request.insert("body".into(), body);
     }
