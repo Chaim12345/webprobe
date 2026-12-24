@@ -947,7 +947,7 @@ fn needs_java<S: AsRef<str>>(jvm: impl IntoIterator<Item = S>) -> Option<u32> {
 /// without the places in the code where there are others.
 fn load_failure_lines(lines: &std::collections::VecDeque<String>) -> Vec<String> {
     let place = |l: &&String| {
-        let l = l.trim_start();
+        let l = l.strip_prefix("[error] ").unwrap_or(l).trim_start();
         l.starts_with("at ") || (l.starts_with("... ") && l.ends_with(" more"))
     };
     let last = |lines: Vec<&String>| -> Vec<String> {
@@ -5083,6 +5083,7 @@ mod tests {
             "\tat java.base/java.lang.ClassLoader.defineClass1(Native Method)",
             "\tat java.base/java.util.ServiceLoader$3.hasNext(ServiceLoader.java:1393)",
             "\t... 3 more",
+            "[error] \tat RequestEngineExtension.check(RequestEngineExtension.java:65)",
         ]
         .map(String::from)
         .into();
@@ -5091,7 +5092,7 @@ mod tests {
         assert_eq!(needs_java(&said), Some(21));
         assert_eq!(needs_java(["java.lang.NoClassDefFoundError: x"]), None);
         let only_places = lines.iter().skip(1).cloned().collect();
-        assert_eq!(load_failure_lines(&only_places).len(), 3);
+        assert_eq!(load_failure_lines(&only_places).len(), 4);
         // Starting from a jar that is not there says so (or, without a JDK
         // here, that the JVM is missing).
         match JavaSidecar::spawn("/no/such/extension.jar") {

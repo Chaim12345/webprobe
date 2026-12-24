@@ -25,3 +25,8 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 filter = 'test(/render_page::tests::/)'
 test-group = "browser"
 slow-timeout = { period = "60s", terminate-after = 4 }
+
+# A whole audit on one thread: 75 s alone, up to 105 s in a full run.
+[[profile.default.overrides]]
+filter = 'test(characterisation_active_scan_issue_list)'
+slow-timeout = { period = "60s", terminate-after = 5 }
