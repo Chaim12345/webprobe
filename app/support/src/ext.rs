@@ -284,6 +284,9 @@ pub trait ProxyHooks: Send + Sync {
     }
     /// Replace the extension's saved data (a project was loaded).
     fn restore_data(&self, _data: &serde_json::Value) {}
+    /// Another project was opened: what the extension's scan checks reported
+    /// before is not in its issue list (#1854).
+    fn project_opened(&self) {}
     /// Unload now: the extension's unloading handlers run and it stops
     /// (#881: at app exit, while WebProbe is still running). Calling it
     /// again does nothing.

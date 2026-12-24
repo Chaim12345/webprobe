@@ -733,7 +733,11 @@ final class Legacy {
         private int count;
         private boolean capLogged;
 
+        Memory() { MEMORIES.add(this); }
+
         Batch batch() { return new Batch(); }
+
+        synchronized void clear() { byPath.clear(); superseded.clear(); count = 0; }
 
         /** Remembered and reserved issues at path that nothing replaced. */
         List<Object> compareSet(String path) {
@@ -819,6 +823,8 @@ final class Legacy {
         }
     }
 
+    static final List<Memory> MEMORIES = new java.util.concurrent.CopyOnWriteArrayList<>();
+
     /** The accepted issues of the last legacy check call on this thread, not
      *  yet handed to WebProbe (#962). */
     private static final ThreadLocal<Memory.Batch> UNDELIVERED = new ThreadLocal<>();
@@ -864,14 +870,9 @@ final class Legacy {
     /** An issue's URL without query and fragment: the "same URL path" Burp
      *  consolidates on. The scheme and host are case-insensitive, the path is
      *  not. A null URL compares as empty. */
-    private static String urlPath(String url) {
+    static String urlPath(String url) {
         if (url == null) return "";
-        int cut = url.length();
-        for (char c : new char[] { '?', '#' }) {
-            int at = url.indexOf(c);
-            if (at >= 0 && at < cut) cut = at;
-        }
-        String u = url.substring(0, cut);
+        String u = url.split("[?#]", 2)[0];
         int scheme = u.indexOf("://");
         if (scheme >= 0) {
             int slash = u.indexOf('/', scheme + 3);
