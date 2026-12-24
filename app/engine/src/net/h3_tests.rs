@@ -246,3 +246,83 @@ fn a_forced_http3_send_needs_a_direct_route() {
     let err = up.error.expect("refused");
     assert!(err.contains("upstream proxy"), "{err}");
 }
+
+/// #1805: Repeater shows an HTTP/3 event stream as it arrives. The origin
+/// sends its second event only when the first has been shown.
+#[test]
+fn repeater_shows_an_http3_stream_as_it_arrives() {
+    let (h3_port, _, go) = webprobe_h3::test_origin::event_origin();
+    let tcp = closed_tcp_port();
+    let shared = advertised(tcp, h3_port, false);
+    let ctx = crate::net::SendContext::capture().with_http2(Some(forced_h3()));
+    let shown = std::sync::Mutex::new(Vec::new());
+    let progress = |bytes: &[u8], _: bool| {
+        shown
+            .lock()
+            .unwrap()
+            .push(String::from_utf8_lossy(bytes).into_owned());
+        if String::from_utf8_lossy(bytes).contains("data: event") {
+            go();
+        }
+    };
+    let settings = shared.streaming().lock().clone();
+    let mut sink = webprobe_support::streaming::LiveSink::new(
+        "https://localhost/h3/item",
+        settings,
+        &|| false,
+        &progress,
+    );
+    let up = crate::net::send_tls_raw_with(&shared, &ctx, "localhost", tcp, GET, Some(&mut sink));
+    assert_eq!(up.protocol, "HTTP/3", "{:?}", up.error);
+    assert!(sink.complete());
+    let shown = shown.into_inner().unwrap();
+    assert!(shown[0].starts_with("HTTP/1.1 200"), "{shown:?}");
+    assert_eq!(shown[1..], ["data: event 1\n\n", "data: event 2\n\n"]);
+}
+
+/// #1805: a proxied one reaches the client as it arrives, and history whole.
+#[test]
+fn the_proxy_passes_an_http3_stream_on_as_it_arrives() {
+    let (h3_port, _, go) = webprobe_h3::test_origin::event_origin();
+    let tcp = closed_tcp_port();
+    let shared = advertised(tcp, h3_port, true);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut accepted, _) = listener.accept().unwrap();
+    let sh = shared.clone();
+    let served = std::thread::spawn(move || {
+        let req = format!(
+            "GET /h3/events HTTP/1.1\r\nHost: localhost:{tcp}\r\nConnection: close\r\n\r\n"
+        );
+        engine::upstream_and_deliver(
+            &sh,
+            &mut accepted,
+            req.into_bytes(),
+            tcp,
+            true,
+            ReqState::default(),
+        );
+    });
+    client
+        .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+        .unwrap();
+    let mut seen = Vec::new();
+    let mut byte = [0u8; 1];
+    for event in ["event 1", "event 2"] {
+        while !String::from_utf8_lossy(&seen).contains(event) {
+            client.read_exact(&mut byte).expect(event);
+            seen.push(byte[0]);
+        }
+        go();
+    }
+    served.join().unwrap();
+    let e = shared
+        .history
+        .newest(webprobe_session::history::Which::All, 1, |e| {
+            e.path() == "/h3/events"
+        })
+        .pop()
+        .expect("recorded");
+    let raw = e.resp_raw.clone().unwrap();
+    assert!(raw.ends_with(b"data: event 1\n\ndata: event 2\n\n"));
+}
