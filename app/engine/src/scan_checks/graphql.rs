@@ -2451,9 +2451,11 @@ impl PointCheck for PhpCodeInjection {
                 with_multipart_part(&cx.req, *index, content, Some(fname), Some(ct)).as_bytes(),
             )
         };
+        // Each redirect is relative to the request it answered.
+        let mut at = cx.parts.path.clone();
         let follow = |loc: &str| -> Option<Vec<u8>> {
-            let path = same_origin_path(loc, cx.entry.https, &cx.host_hdr, &cx.parts.path)?;
-            rec.send(cx, "", get_request_like(&cx.req, &path).as_bytes())
+            at = same_origin_path(loc, cx.entry.https, &cx.host_hdr, &at)?;
+            rec.send(cx, "", get_request_like(&cx.req, &at).as_bytes())
         };
         let hit = active_checks::run_php_echo_check(
             orig,

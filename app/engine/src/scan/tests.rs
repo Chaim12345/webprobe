@@ -4997,6 +4997,113 @@ fn hardening_same_origin_rejects_cross_origin_and_non_network_links() {
     }
 }
 
+/// #1858: a link a check follows leads where a browser goes, and nowhere
+/// else.
+#[test]
+fn followed_links_resolve_as_in_a_browser() {
+    let mut wrong = Vec::new();
+    for (link, want) in [
+        ("?step=2", Some("/a/page?step=2")),
+        ("/x#top", Some("/x")),
+        ("next?b=1#top", Some("/a/next?b=1")),
+        ("https://h.test:443/x", Some("/x")),
+        ("//h.test:443/x", Some("/x")),
+        ("https://h.test?x=1", Some("/?x=1")),
+        ("https://h.test#top", Some("/")),
+        ("HTTPS://H.Test/X", Some("/X")),
+        // Dot segments, never above the root; a query keeps its own.
+        ("../up/./x", Some("/up/x")),
+        ("../../../x", Some("/x")),
+        ("/b/../x?to=../y", Some("/x?to=../y")),
+        ("https://h.test/b/../x", Some("/x")),
+        ("..", Some("/")),
+        // An address in the query is no address of the link.
+        (
+            "/go?next=https://evil.test/",
+            Some("/go?next=https://evil.test/"),
+        ),
+        (
+            "go?next=https://evil.test/",
+            Some("/a/go?next=https://evil.test/"),
+        ),
+        // The host is what follows the user information.
+        ("https://user:pw@h.test/x", Some("/x")),
+        ("https://h.test@evil.test/x", None),
+        ("https://h.test:443@evil.test/x", None),
+        // A path that starts with two slashes is no other host.
+        ("https://h.test//evil.test/x", Some("//evil.test/x")),
+        // Browsers read a backslash as a slash.
+        ("/\\evil.test/x", None),
+        ("//evil.test/x", None),
+        ("https://evil.test:443/x", None),
+        ("https://h.test:8443/x", None),
+        ("http://h.test/x", None),
+        ("http://h.test:443/x", None),
+        ("mailto:a@h.test", None),
+        ("tel:123", None),
+        ("blob:https://h.test/1", None),
+        ("", None),
+        ("  ", None),
+        ("#top", None),
+    ] {
+        let got = same_origin_path(link, true, "h.test", "/a/page?q=old");
+        if got.as_deref() != want {
+            wrong.push((link, got, want));
+        }
+    }
+    assert!(wrong.is_empty(), "link, got, want: {wrong:#?}");
+}
+
+/// #1858: the scanned origin as the Host header and the request spell it.
+#[test]
+fn followed_links_compare_origins_not_spellings() {
+    let mut wrong = Vec::new();
+    for (https, host, base, link, want) in [
+        (true, "h.test:443", "/a", "https://h.test/x", Some("/x")),
+        (false, "h.test", "/a", "http://h.test:80/x", Some("/x")),
+        (false, "h.test:80", "/a", "//H.TEST/x", Some("/x")),
+        (true, "h.test:80", "/a", "https://h.test/x", None),
+        (
+            true,
+            "[::1]:8443",
+            "/a/b",
+            "https://[::1]:8443/x",
+            Some("/x"),
+        ),
+        (
+            true,
+            "[::1]:443",
+            "/a/b",
+            "https://[0:0:0:0:0:0:0:1]/x",
+            Some("/x"),
+        ),
+        (true, "[::1]:8443", "/a/b", "c", Some("/a/c")),
+        (true, "[::1]:8443", "/a/b", "https://[::1]/x", None),
+        (true, "[::1]:8443", "/a/b", "https://[::2]:8443/x", None),
+        // No Host header, or one the URL standard has no form for.
+        (false, "", "/a/b", "c", Some("/a/c")),
+        (false, "", "/a/b", "/c", Some("/c")),
+        (false, "", "/a/b", "http://a/c", None),
+        (false, "[fe80::1%eth0]", "/a/b", "c", Some("/a/c")),
+        // A request in absolute form, and one without a path.
+        (false, "h.test", "http://h.test/a/b?q=1", "c", Some("/a/c")),
+        (
+            false,
+            "h.test",
+            "/a/b?u=http://o.test/p/q",
+            "c",
+            Some("/a/c"),
+        ),
+        (false, "h.test", "", "c", Some("/c")),
+    ] {
+        let got = same_origin_path(link, https, host, base);
+        if got.as_deref() != want {
+            wrong.push((host, base, link, got, want));
+        }
+    }
+    assert!(wrong.is_empty(), "host, base, link, got, want: {wrong:#?}");
+}
+
 #[test]
 fn hardening_get_request_keeps_session_but_removes_all_body_framing() {
     let req = "POST /old HTTP/1.0\r\nHost: h.test\r\nCookie: sid=abc\r\nAuthorization: Bearer token\r\ncOnTeNt-LeNgTh: 99\r\nCONTENT-TYPE: text/plain\r\ntransfer-encoding: chunked\r\nX-Custom: yes\r\n\r\nsecret-body";
