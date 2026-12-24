@@ -637,7 +637,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        let host = |shared: &net::Shared| test_target(shared).map(|e| e.host().to_string());
+        let host = |shared: &net::Shared| test_target(shared).map(|e| e.host.to_string());
         assert_eq!(
             host(&shared).as_deref(),
             Some("out.test"),

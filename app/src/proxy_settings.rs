@@ -295,7 +295,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
 
 /// A listener left port `was`, for port `now` or for good: its redirect goes
 /// with it, unless another listener still has the old port.
-fn move_redirect(shared: &net::Shared, was: u16, now: Option<u16>) {
+fn move_redirect(shared: &std::sync::Arc<net::Shared>, was: u16, now: Option<u16>) {
     let used = net::listener_specs(shared).iter().any(|s| s.port == was)
         || shared
             .listen
