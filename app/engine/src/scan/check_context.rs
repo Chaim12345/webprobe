@@ -29,9 +29,6 @@ pub struct Baseline {
 /// Count one finished scan request. The planned total is an estimate (it
 /// predates several check families), so it is raised whenever the count
 /// passes it: the UI never shows more done than total.
-/// BCheck active checks (R-14) run through the same scan context.
-pub use crate::scan::bcheck_checks::run_bcheck_checks;
-
 pub fn bump_progress(shared: &Shared) {
     shared.scan.bump_progress();
 }

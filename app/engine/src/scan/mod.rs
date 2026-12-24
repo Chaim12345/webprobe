@@ -69,6 +69,14 @@ mod passive_entry;
 pub use passive_entry::*;
 
 pub mod bcheck_checks;
+/// The scan context and the check interfaces: below both the driver and the
+/// checks.
+mod check_context;
+mod check_interface;
+mod stored_base;
+pub use check_context::*;
+pub use check_interface::*;
+pub use stored_base::*;
 mod engine;
 mod hooks;
 pub mod moved_params;

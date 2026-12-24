@@ -234,7 +234,7 @@ pub fn start_active_scan_collecting(
                         .item_failed
                         .store(failed, Ordering::SeqCst);
                     checks::run_extension_checks(&cx, &points);
-                    checks::run_bcheck_checks(&cx, &points);
+                    super::bcheck_checks::run_bcheck_checks(&cx, &points);
                 });
                 // A scan on its own runs stage A4 now; a batch runs it once its
                 // last item is done (`run_stored_stage_claimed`).
