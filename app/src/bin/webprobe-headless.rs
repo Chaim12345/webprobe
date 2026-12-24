@@ -2857,7 +2857,8 @@ fn scan_urls(mut args: Vec<String>) {
     );
     report_stopped_extensions(&shared);
     // Roadmap F-24: with --baseline, compare against that project's stored
-    // issues by the engine's merge key (name, host, path, pervasive id).
+    // issues by the engine's merge key (name, host, path, pervasive id) and
+    // the place an active check found them at.
     let baseline_diff = baseline.map(|(path, known)| {
         let d = webprobe_report::diff::diff(&known, &issues);
         eprintln!(
