@@ -25,6 +25,20 @@ fn line_starts(rows: impl IntoIterator<Item = (f32, bool)>) -> Vec<(usize, f32)>
     out
 }
 
+/// How far below the top of a row of `text` its number in `number` goes, for
+/// both to stand on one baseline.
+pub(crate) fn baseline_drop(ui: &egui::Ui, text: &egui::FontId, number: &egui::FontId) -> f32 {
+    let baseline = |font: &egui::FontId| {
+        ui.painter()
+            .layout_no_wrap("0".into(), font.clone(), egui::Color32::PLACEHOLDER)
+            .rows
+            .first()
+            .and_then(|r| r.glyphs.first().map(|g| r.pos.y + g.pos.y))
+            .unwrap_or(0.0)
+    };
+    baseline(text) - baseline(number)
+}
+
 /// Paint the numbers for `galley` (drawn at `galley_pos`) into the gutter
 /// `rect`, whose number column is `width` wide, and the border after it.
 pub(crate) fn paint_line_numbers(
@@ -36,13 +50,14 @@ pub(crate) fn paint_line_numbers(
 ) {
     let ec = theme::editor_colours();
     let font = egui::FontId::monospace(theme::mono_size() - 1.0);
+    let drop = baseline_drop(ui, &egui::FontId::monospace(theme::mono_size()), &font);
     let rows = galley
         .rows
         .iter()
         .map(|r| (r.rect().top(), r.ends_with_newline));
     for (n, top) in line_starts(rows) {
         ui.painter().text(
-            egui::pos2(rect.left() + width - 2.0, galley_pos.y + top + 1.0),
+            egui::pos2(rect.left() + width - 2.0, galley_pos.y + top + drop),
             egui::Align2::RIGHT_TOP,
             n.to_string(),
             font.clone(),

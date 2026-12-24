@@ -984,48 +984,66 @@ pub fn process_exists(pid: u32) -> bool {
 pub fn kill_marked(marker: &str) {
     #[cfg(unix)]
     for p in processes_with(marker) {
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", &p.to_string()])
-            .output();
+        if let Some(pid) = unix_pid(p) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
     }
     #[cfg(not(unix))]
     let _ = marker;
 }
 
+#[cfg(unix)]
+fn unix_pid(pid: u32) -> Option<rustix::process::Pid> {
+    // Not 0: that is this process's own group.
+    rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)
+}
+
 /// End a process group started with `own_process_group` (SIGTERM, then
 /// SIGKILL after `grace`), plus any stragglers that still carry `marker` in
 /// their command line (a browser's unique --user-data-dir), which catches
-/// helpers that moved to another group.
+/// helpers that moved to another group. On Windows the process and those it
+/// started are ended at once.
 pub fn kill_process_tree(pid: u32, marker: Option<&str>, grace: std::time::Duration) {
     #[cfg(unix)]
     {
-        let group = format!("-{pid}");
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", "--", &group])
-            .output();
-        let t0 = std::time::Instant::now();
-        while t0.elapsed() < grace {
-            let alive = std::process::Command::new("kill")
-                .args(["-0", "--", &group])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            if !alive {
-                break;
+        use rustix::process::{Signal, kill_process_group, test_kill_process_group};
+        if let Some(group) = unix_pid(pid) {
+            let _ = kill_process_group(group, Signal::TERM);
+            let t0 = std::time::Instant::now();
+            while t0.elapsed() < grace && test_kill_process_group(group).is_ok() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            let _ = kill_process_group(group, Signal::KILL);
         }
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", "--", &group])
-            .output();
         if let Some(m) = marker {
             kill_marked(m);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = (pid, marker, grace);
+        let _ = (marker, grace);
+        // Part of every Windows; by its path, so no other program of that
+        // name is run.
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let taskkill = std::path::Path::new(&system).join("System32\\taskkill.exe");
+        let _ = std::process::Command::new(taskkill)
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .output();
     }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (pid, marker, grace);
+}
+
+/// [`kill_process_tree`] for a child of this process, which is waited for.
+/// The child itself is killed in any case, so the wait ends.
+pub fn end_child(
+    child: &mut std::process::Child,
+    marker: Option<&str>,
+    grace: std::time::Duration,
+) {
+    kill_process_tree(child.id(), marker, grace);
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Other processes whose command line contains `marker`: from /proc where
@@ -1075,6 +1093,32 @@ mod ps_tests {
             super::ps_matches(text, "--user-data-dir=/tmp/wp-7", 999),
             vec![412]
         );
+    }
+}
+
+#[cfg(test)]
+mod end_child_tests {
+    /// #1791: the wait after it ends on every system.
+    #[test]
+    fn an_ended_child_does_not_keep_the_wait() {
+        let mut cmd = if cfg!(windows) {
+            let mut cmd = std::process::Command::new("cmd");
+            cmd.args(["/C", "ping -n 120 127.0.0.1"]);
+            cmd
+        } else {
+            let mut cmd = std::process::Command::new("sleep");
+            cmd.arg("120");
+            cmd
+        };
+        cmd.stdout(std::process::Stdio::piped());
+        super::own_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let mut out = child.stdout.take().unwrap();
+        let t0 = std::time::Instant::now();
+        super::end_child(&mut child, None, std::time::Duration::from_millis(200));
+        // The pipe closes once the last process that holds it is gone.
+        std::io::Read::read_to_end(&mut out, &mut Vec::new()).unwrap();
+        assert!(t0.elapsed() < std::time::Duration::from_secs(60));
     }
 }
 
@@ -1790,6 +1834,55 @@ pub fn restore_binary_body(request: &[u8]) -> Vec<u8> {
         Some((start, body)) => [&request[..start], body.as_slice()].concat(),
         None => request.to_vec(),
     }
+}
+
+/// Java's `Matcher.replaceAll` replacement syntax in the `regex` crate's:
+/// `$n` takes as many digits as name an existing group (`$1abc` is group 1
+/// then "abc", where the crate would read a group named "1abc"), `\x` is a
+/// literal x, `${name}` stays.
+pub fn java_replacement(rep: &str, groups: usize) -> String {
+    let b: Vec<char> = rep.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            '\\' if i + 1 < b.len() => {
+                if b[i + 1] == '$' {
+                    out.push_str("$$");
+                } else {
+                    out.push(b[i + 1]);
+                }
+                i += 2;
+            }
+            '$' if i + 1 < b.len() && b[i + 1].is_ascii_digit() => {
+                let mut n = b[i + 1].to_digit(10).unwrap_or(0) as usize;
+                let mut j = i + 2;
+                while j < b.len() && b[j].is_ascii_digit() {
+                    let next = n * 10 + b[j].to_digit(10).unwrap_or(0) as usize;
+                    if next >= groups {
+                        break;
+                    }
+                    n = next;
+                    j += 1;
+                }
+                out.push_str(&format!("${{{n}}}"));
+                i = j;
+            }
+            '$' if i + 1 < b.len() && b[i + 1] == '{' => {
+                out.push('$');
+                i += 1;
+            }
+            '$' => {
+                out.push_str("$$");
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// burp.Zc1o, the URL-parameter encoder (URL / body parameters, cookies and

@@ -144,6 +144,20 @@ pub fn write_atomic(path: &Path, journal: &AgentJournal) -> io::Result<()> {
     Ok(())
 }
 
+/// Write the journal to `path`, which must not exist yet. The journal is an
+/// agent task's only record, so a new task never takes an old one's file.
+pub fn create_new(path: &Path, journal: &AgentJournal) -> io::Result<()> {
+    use std::io::Write;
+    let bytes = serde_json::to_vec_pretty(journal)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(&bytes)?;
+    file.sync_all()
+}
+
 /// Read a journal back.
 pub fn read(path: &Path) -> io::Result<AgentJournal> {
     let bytes = std::fs::read(path)?;

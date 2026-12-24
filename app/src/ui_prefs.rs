@@ -126,6 +126,11 @@ pub struct SyntaxColors {
     pub param_value: Option<Rgb>,
     /// Quoted strings in bodies.
     pub literal_string: Option<Rgb>,
+    /// Tags in XML and HTML, selectors in styles.
+    pub tag_name: Option<Rgb>,
+    /// Words of a body's language.
+    pub keyword: Option<Rgb>,
+    pub comment: Option<Rgb>,
 }
 
 /// Shape, spacing and motion.
@@ -981,13 +986,9 @@ fn finite_or(v: f32, fallback: f32) -> f32 {
 }
 
 pub fn config_path() -> std::path::PathBuf {
-    // Next to hotkeys.json (shortcuts.rs): $XDG_CONFIG_HOME/webprobe, else
-    // ~/.config/webprobe.
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("webprobe")
+    // Next to hotkeys.json (shortcuts.rs).
+    webprobe_core::paths::config_dir()
+        .unwrap_or_else(|| "webprobe".into())
         .join("ui.json")
 }
 

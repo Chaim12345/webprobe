@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use webprobe_engine::project::{self, ProjectData, ProjectError};
-use webprobe_support::files::write_atomic;
+use webprobe_support::files::write_private_atomic;
 use webprobe_support::util::now_secs;
 
 use crate::{hex_lower, random_bytes};
@@ -228,7 +228,7 @@ pub(crate) fn write_json_atomic<T: Serialize>(
     value: &T,
 ) -> Result<(), std::io::Error> {
     let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    webprobe_support::util::write_private_atomic(path, &bytes)
+    write_private_atomic(path, &bytes)
 }
 
 /// Design D4: the server never stores client-cert private keys. Embedded
@@ -738,7 +738,7 @@ fn append_event(pdir: &Path, meta: &mut ProjectMeta, event: &AuditEvent) -> Resu
 /// Write `bytes` to `path` through a flushed sibling temp file and a
 /// rename, so a reader sees the old file or the whole new one.
 fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    webprobe_support::util::write_private_atomic(path, bytes)
+    write_private_atomic(path, bytes)
 }
 
 /// The fewest records `--audit-max-records` accepts. Every move to an
@@ -790,7 +790,7 @@ pub fn enforce_audit_retention(
     let name = archive_name(first_seq, tail.seq);
     let archive = pdir.join(&name);
     let live = std::fs::read(&path).map_err(io("read", &path))?;
-    write_atomic(&archive, &live).map_err(io("write", &archive))?;
+    write_private_atomic(&archive, &live).map_err(io("write", &archive))?;
     let mut meta = load_meta(&pdir)?;
     let seq = meta.next_audit_seq.max(tail.seq + 1);
     let record = serde_json::json!({
@@ -809,7 +809,7 @@ pub fn enforce_audit_retention(
         source,
     })?;
     line.push(b'\n');
-    write_atomic(&path, &line).map_err(io("write", &path))?;
+    write_private_atomic(&path, &line).map_err(io("write", &path))?;
     meta.next_audit_seq = seq + 1;
     write_json_atomic(&pdir.join(META_FILE), &meta).map_err(io("write", &pdir.join(META_FILE)))?;
     Ok(Some(name))

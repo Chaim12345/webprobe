@@ -314,7 +314,7 @@ pub fn code_time_detail(
             quote.context()
         ),
         None => format!(
-            "The {point_bold} appears to be vulnerable to code injection attacks. The submitted value appears to be placed into a dynamically evaluated statement, within {} context. Burp was unable to confirm precisely which server-side technology is being used, but it appears to be an interpreted language with similarities to Perl or PHP.",
+            "The {point_bold} appears to be vulnerable to code injection attacks. The submitted value appears to be placed into a dynamically evaluated statement, within {} context. WebProbe was unable to confirm precisely which server-side technology is being used, but it appears to be an interpreted language with similarities to Perl or PHP.",
             quote.context()
         ),
     };

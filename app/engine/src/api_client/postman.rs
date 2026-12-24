@@ -7,7 +7,7 @@ use super::raw::{split_query, url_parts};
 use super::{
     ApiClientError, Auth, Body, Collection, Folder, Item, Param, Part, PartValue, SavedRequest,
 };
-use crate::api_defs::{postman_script, scalar};
+use crate::api_defs::{auth_field, postman_script, scalar};
 use crate::api_workbench::parse_headers;
 use serde_json::{Map, Value, json};
 
@@ -48,20 +48,6 @@ fn param(row: &Value) -> Param {
 
 fn params(v: &Value, key: &str) -> Vec<Param> {
     list(v, key).map(param).collect()
-}
-
-/// One field of an auth: v2.1 writes a list of `{key, value}`, v2.0 an
-/// object.
-fn auth_field(auth: &Value, kind: &str, name: &str) -> String {
-    match auth.get(kind) {
-        Some(Value::Array(rows)) => rows
-            .iter()
-            .find(|p| p.get("key").and_then(Value::as_str) == Some(name))
-            .map(|p| text(p, "value"))
-            .unwrap_or_default(),
-        Some(o) => text(o, name),
-        None => String::new(),
-    }
 }
 
 fn import_auth(holder: &Value) -> Auth {

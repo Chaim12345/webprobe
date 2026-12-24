@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use crate::h2::{
     DEFAULT_MAX_FRAME, DEFAULT_WINDOW, FLAG_ACK, FLAG_END_HEADERS, FLAG_END_STREAM,
@@ -79,7 +80,32 @@ pub type Handler = Arc<dyn Fn(Vec<u8>, ResponseWriter) + Send + Sync>;
 pub struct ResponseWriter {
     tx: mpsc::SyncSender<Vec<u8>>,
     closed: Arc<AtomicBool>,
+    // Last: dropped after `tx`, so the loop it wakes sees the end.
+    wake: Wake,
 }
+
+/// Ends the connection loop's idle wait: after each write of a handler and,
+/// on drop, when its response is over.
+struct Wake(mpsc::SyncSender<()>);
+
+impl Wake {
+    fn now(&self) {
+        // One wake waiting to be seen is enough.
+        let _ = self.0.try_send(());
+    }
+}
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        self.now();
+    }
+}
+
+/// First wait of the connection loop after progress. The wait doubles while
+/// nothing comes, so a request is seen after at most about as long as the
+/// connection has been quiet, and never more than [`MAX_IDLE`] late.
+const MIN_IDLE: Duration = Duration::from_micros(250);
+const MAX_IDLE: Duration = Duration::from_millis(30);
 
 impl Write for ResponseWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -94,6 +120,7 @@ impl Write for ResponseWriter {
             self.tx.send(piece.to_vec()).map_err(|_| {
                 std::io::Error::new(ErrorKind::BrokenPipe, "the HTTP/2 connection closed")
             })?;
+            self.wake.now();
         }
         Ok(piece.len())
     }
@@ -166,13 +193,16 @@ struct Conn {
     out: Vec<u8>,
     /// The stream that framed a response last: the next turn starts after it.
     served: u32,
+    /// Handed to every handler's writer.
+    wake: mpsc::SyncSender<()>,
 }
 
 /// Serve one HTTP/2 connection whose preface may still be unread. `io`
 /// must be non-blocking (or return `WouldBlock`/`TimedOut` when idle); it
 /// returns when the peer closes, after GOAWAY, or on an I/O error.
 pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
-    let mut conn = Conn::new(handler);
+    let (wake, woken) = mpsc::sync_channel::<()>(1);
+    let mut conn = Conn::new(handler, wake);
     conn.dec.set_max_table_size(HEADER_TABLE_SIZE);
     // Our SETTINGS: MAX_CONCURRENT_STREAMS, MAX_HEADER_LIST_SIZE, ENABLE_PUSH 0.
     let mut settings = Vec::new();
@@ -188,7 +218,7 @@ pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
     let mut inbuf: Vec<u8> = Vec::new();
     let mut preface_done = false;
     let mut chunk = vec![0u8; 16384];
-    let mut backoff = IdleBackoff::standard();
+    let mut backoff = IdleBackoff::new(MIN_IDLE, MAX_IDLE);
     let result: Result<(), ConnError> = loop {
         let mut progressed = false;
         match io.read(&mut chunk) {
@@ -260,7 +290,8 @@ pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
             break Ok(());
         }
         if let Some(wait) = backoff.observe(progressed) {
-            std::thread::sleep(wait);
+            // A handler with output ends the wait early.
+            let _ = woken.recv_timeout(wait);
         }
     };
     if let Err(ConnError(code, _why)) = result {
@@ -278,7 +309,7 @@ pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
                 }
                 Ok(_) => break,
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
-                    std::thread::sleep(std::time::Duration::from_millis(2))
+                    std::thread::sleep(Duration::from_millis(2))
                 }
                 Err(_) => break,
             }
@@ -350,7 +381,7 @@ fn encode_field(out: &mut Vec<u8>, name: &str, value: impl AsRef<[u8]>) {
 }
 
 impl Conn {
-    fn new(handler: Handler) -> Self {
+    fn new(handler: Handler, wake: mpsc::SyncSender<()>) -> Self {
         Conn {
             handler,
             dec: hpack::Decoder::new(),
@@ -367,6 +398,7 @@ impl Conn {
             goaway_received: false,
             out: Vec::new(),
             served: 0,
+            wake,
         }
     }
 
@@ -683,6 +715,7 @@ impl Conn {
         let writer = ResponseWriter {
             tx,
             closed: Arc::clone(&s.closed),
+            wake: Wake(self.wake.clone()),
         };
         let handler = Arc::clone(&self.handler);
         webprobe_support::util::spawn_contained("h2_server", move || handler(raw, writer));
@@ -1030,6 +1063,9 @@ impl webprobe_support::io_traits::ProxyIo for ResponseWriter {
 }
 
 #[cfg(test)]
+mod wake_tests;
+
+#[cfg(test)]
 mod trailer_frame_tests {
     use super::*;
 
@@ -1184,7 +1220,7 @@ mod trailer_frame_tests {
     fn large_responses_take_turns_and_wait_for_the_socket() {
         const LEN: usize = 6 * 1024 * 1024;
         let body: Vec<u8> = (0..LEN).map(|i| (i / 7 % 251) as u8).collect();
-        let mut conn = Conn::new(Arc::new(|_, _| {}));
+        let mut conn = Conn::new(Arc::new(|_, _| {}), mpsc::sync_channel(1).0);
         conn.send_window = MAX_WINDOW;
         for id in [1, 3] {
             let mut s = stream("GET");

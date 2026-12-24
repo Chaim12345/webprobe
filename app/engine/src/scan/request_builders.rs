@@ -253,25 +253,37 @@ pub fn with_body(req: &str, body: &str) -> String {
     .into_owned()
 }
 
-pub fn replace_param(path: &str, name: &str, new_value: &str) -> String {
-    let Some(qpos) = path.find('?') else {
-        return path.to_string();
-    };
-    let (base, query) = path.split_at(qpos);
-    let query = &query[1..];
-    let parts: Vec<String> = query
+/// `path` with a new value for the parameter `name`, the one at
+/// `occurrence` (from 0) when the query string repeats it.
+pub fn replace_param(path: &str, name: &str, occurrence: usize, new_value: &str) -> String {
+    match path.split_once('?') {
+        Some((base, query)) => format!(
+            "{base}?{}",
+            replace_pair_value(query, name, occurrence, new_value)
+        ),
+        None => path.to_string(),
+    }
+}
+
+/// [`replace_param`] on the `name=value&...` text itself (a query string or
+/// a form body). Every other pair stays as it is written.
+pub fn replace_pair_value(pairs: &str, name: &str, occurrence: usize, new_value: &str) -> String {
+    let mut before = 0;
+    let parts: Vec<String> = pairs
         .split('&')
         .map(|kv| {
-            let mut it = kv.splitn(2, '=');
-            let k = it.next().unwrap_or("");
-            if k == name {
-                format!("{}={}", k, new_value)
+            if kv.is_empty() || kv.split('=').next() != Some(name) {
+                return kv.to_string();
+            }
+            before += 1;
+            if before == occurrence + 1 {
+                format!("{name}={new_value}")
             } else {
                 kv.to_string()
             }
         })
         .collect();
-    format!("{base}?{}", parts.join("&"))
+    parts.join("&")
 }
 
 pub fn rebuild_with_path(req: &str, new_path: &str) -> String {

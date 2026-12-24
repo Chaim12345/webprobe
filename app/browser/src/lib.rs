@@ -15,7 +15,7 @@ fn burp_bundled_browsers() -> Vec<std::path::PathBuf> {
         };
         for e in entries.flatten() {
             let p = e.path();
-            let chrome = p.join("chrome");
+            let chrome = p.join(format!("chrome{}", std::env::consts::EXE_SUFFIX));
             if !chrome.is_file() {
                 continue;
             }
@@ -80,6 +80,10 @@ fn browser_candidates() -> Vec<String> {
             v.push(p.into());
         }
     }
+    v.extend(
+        (webprobe_core::paths::installed_browsers().into_iter())
+            .map(|p| p.to_string_lossy().into_owned()),
+    );
     v
 }
 

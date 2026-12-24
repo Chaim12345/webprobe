@@ -533,3 +533,65 @@ fn post_request_macros_do_not_change_the_outer_reusable_outcome() {
         );
     }
 }
+
+/// #1806: during an audit no rule and no jar changes what a check put in,
+/// or puts back the cookie a check left out.
+#[test]
+fn an_audits_payload_stays_and_the_rest_is_refreshed() {
+    let shared = Shared::in_memory();
+    for cookie in ["sid=new", "track=jar"] {
+        let mut jar = shared.session.cookie_jar.lock();
+        jar.set_cookie("h", "/", cookie, 0);
+    }
+    let request = |cookies: &str, token: &str| {
+        format!("GET /?token={token}&id=1 HTTP/1.1\r\nHost: h\r\nCookie: {cookies}\r\n\r\n")
+            .into_bytes()
+    };
+    *shared.session.rules.lock() = vec![
+        rule("set parameter", "token=rule", &["Scanner"]),
+        rule("use cookie jar", "", &["Scanner"]),
+    ];
+    let sent = |raw: &[u8]| {
+        let ctx = std::thread::scope(|s| {
+            let ctx = SendContext::capture();
+            s.spawn(move || {
+                let _carried = ctx.install();
+                SendContext::capture()
+            })
+            .join()
+            .unwrap()
+        });
+        let raw = jar_request(&shared, &ctx, "h", false, raw);
+        let raw = session_request(&shared, &ctx, 80, false, raw).unwrap();
+        String::from_utf8(raw.into_owned()).unwrap()
+    };
+    let _tool = tool_scope("Scanner");
+    let base = request("sid=old; track=seen", "old");
+    let expect = |cookies: &str, token: &str| String::from_utf8(request(cookies, token)).unwrap();
+    {
+        let _audit = audit_of(&base);
+        for (given, want) in [
+            // Nothing changed: all of it is brought up to date.
+            (
+                ("sid=old; track=seen", "old"),
+                ("sid=new; track=jar", "rule"),
+            ),
+            // A payload, also one that reads as another cookie.
+            (("sid=old; track='", "old"), ("sid=new; track='", "rule")),
+            (
+                ("sid=old; track=a;b;c=d", "old"),
+                ("sid=new; track=a;b;c=d", "rule"),
+            ),
+            (("sid=old; track=seen", "'"), ("sid=new; track=jar", "'")),
+            // Left out on purpose.
+            (("track=seen", "old"), ("track=jar", "rule")),
+        ] {
+            assert_eq!(sent(&request(given.0, given.1)), expect(want.0, want.1));
+        }
+    }
+    // Outside an audit (a crawl) the jar and the rules decide.
+    assert_eq!(
+        sent(&request("track='", "'")),
+        expect("track=jar; sid=new", "rule")
+    );
+}

@@ -13,7 +13,7 @@
     "sidecar_java_lines": 11380,
     "test_ca_default_shared": 213,
     "thread_locals": 7,
-    "thread_sleeps": 26,
+    "thread_sleeps": 25,
     "thread_spawns": 3,
     "whole_items_in_views": 4
   }

@@ -38,6 +38,12 @@ pub const SETTINGS_MAX_FRAME_SIZE: u16 = 0x5;
 
 pub const DEFAULT_WINDOW: i64 = 65_535;
 pub const DEFAULT_MAX_FRAME: usize = 16_384;
+/// What a server may send us before it waits for a WINDOW_UPDATE, for each
+/// stream and for the connection. A download gets at most one window a
+/// round trip, so the protocol's 64 KB default holds it to about 1.3 MB/s
+/// at 50 ms (#1803). Nothing is set aside for it: frames are read one at a
+/// time, and what is not read yet stays with the socket.
+const RECV_WINDOW: u32 = 4 * 1024 * 1024;
 /// Frames larger than this can never be legal (24-bit length field is smaller),
 /// so treat it as a hard ceiling for anything we allocate.
 const MAX_FRAME: usize = 0xFF_FFFF;
@@ -67,15 +73,14 @@ pub fn write_frame<W: Write>(
             "frame too large",
         ));
     }
-    let mut head = [0u8; 9];
-    head[0] = (len >> 16) as u8;
-    head[1] = (len >> 8) as u8;
-    head[2] = len as u8;
-    head[3] = ty;
-    head[4] = flags;
-    head[5..9].copy_from_slice(&stream.to_be_bytes());
-    w.write_all(&head)?;
-    w.write_all(payload)?;
+    // One write for head and payload: over TLS each write is a record and a
+    // system call of its own.
+    let mut frame = Vec::with_capacity(9 + len);
+    frame.extend_from_slice(&(len as u32).to_be_bytes()[1..]);
+    frame.extend_from_slice(&[ty, flags]);
+    frame.extend_from_slice(&stream.to_be_bytes());
+    frame.extend_from_slice(payload);
+    w.write_all(&frame)?;
     w.flush()
 }
 
@@ -304,6 +309,8 @@ struct StreamRx {
     got_headers: bool,
     done: bool,
     stream_window: i64,
+    /// DATA received that no WINDOW_UPDATE has given back to this stream.
+    unacked: u32,
     /// What the response sink chose once the head was in (None: no sink
     /// or not asked yet; buffered responses keep `None`).
     mode: Option<webprobe_support::streaming::BodyMode>,
@@ -338,6 +345,7 @@ impl StreamRx {
             got_headers: false,
             done: false,
             stream_window,
+            unacked: 0,
             mode: None,
             client_gone: false,
             first_at: None,
@@ -645,6 +653,10 @@ pub struct Conn<S> {
     retired: bool,
     /// Peer's SETTINGS_MAX_CONCURRENT_STREAMS once observed.
     peer_max_streams: Option<u32>,
+    /// DATA received that no connection WINDOW_UPDATE has given back yet.
+    unacked: u32,
+    /// The peer closed its side under a WINDOW_UPDATE: no more are sent.
+    credit_lost: bool,
     /// Called once per exchange, with the sink's idle limit in
     /// milliseconds, when the sink chose to stream the response: the owner
     /// of the socket sets its read timeout (this type only reads and
@@ -690,6 +702,8 @@ impl<S: Read + Write> Conn<S> {
             committed: false,
             retired: false,
             peer_max_streams: None,
+            unacked: 0,
+            credit_lost: false,
             stream_idle: None,
             stream_idle_applied: false,
             last_timing: None,
@@ -726,12 +740,18 @@ impl<S: Read + Write> Conn<S> {
         if self.preface_sent {
             return Ok(());
         }
-        self.io
-            .write_all(PREFACE)
+        // Our SETTINGS: ENABLE_PUSH=0 (id 0x2) and the streams' window. The
+        // connection's window has no setting: a WINDOW_UPDATE raises it.
+        let mut settings = vec![0, 2, 0, 0, 0, 0];
+        settings.extend_from_slice(&SETTINGS_INITIAL_WINDOW_SIZE.to_be_bytes());
+        settings.extend_from_slice(&RECV_WINDOW.to_be_bytes());
+        let more = RECV_WINDOW - DEFAULT_WINDOW as u32;
+        let mut hello = PREFACE.to_vec();
+        write_frame(&mut hello, FRAME_SETTINGS, 0, 0, &settings)
+            .and_then(|()| write_frame(&mut hello, FRAME_WINDOW_UPDATE, 0, 0, &more.to_be_bytes()))
+            .and_then(|()| self.io.write_all(&hello))
+            .and_then(|()| self.io.flush())
             .map_err(|e| StreamError::fatal(format!("h2 preface: {e}")))?;
-        // Our SETTINGS: ENABLE_PUSH=0 (id 0x2), INITIAL_WINDOW_SIZE default.
-        write_frame(&mut self.io, FRAME_SETTINGS, 0, 0, &[0, 2, 0, 0, 0, 0])
-            .map_err(|e| StreamError::fatal(format!("h2 settings: {e}")))?;
         self.preface_sent = true;
         Ok(())
     }
@@ -1494,28 +1514,38 @@ impl<S: Read + Write> Conn<S> {
                     }
                     s.done = true;
                 }
-                if !f.payload.is_empty() && !self.retired {
+                if !f.payload.is_empty() && !self.credit_lost {
                     // Flow control counts the whole DATA payload, padding
                     // included, and must be replenished or a body larger
-                    // than the initial window stalls. Connection credit is
-                    // replenished even for the stream-final DATA frame: the
-                    // connection is pooled and its receive window is shared
-                    // by every later stream, so skipping final frames would
-                    // drain it over successive requests.
-                    let inc = (f.payload.len() as u32).to_be_bytes();
-                    let mut credit = write_frame(&mut self.io, FRAME_WINDOW_UPDATE, 0, 0, &inc);
+                    // than the window stalls: once half of it is used, so a
+                    // server seldom waits and most responses need no
+                    // WINDOW_UPDATE. Connection credit is replenished even
+                    // for the stream-final DATA frame: the connection is
+                    // pooled and its receive window is shared by every later
+                    // stream, so skipping final frames would drain it over
+                    // successive requests. A retired connection still
+                    // finishes its exchange, so it gets credit too.
+                    let mut credit = Vec::new();
+                    take_credit(&mut credit, &mut self.unacked, 0, f.payload.len());
                     // Stream credit is pointless after END_STREAM: the peer
                     // already closed the stream and often the connection.
-                    if credit.is_ok() && f.flags & FLAG_END_STREAM == 0 {
-                        credit = write_frame(&mut self.io, FRAME_WINDOW_UPDATE, 0, f.stream, &inc);
+                    if f.flags & FLAG_END_STREAM == 0 {
+                        take_credit(&mut credit, &mut s.unacked, f.stream, f.payload.len());
                     }
-                    if credit.is_err() {
+                    if !credit.is_empty()
+                        && self
+                            .io
+                            .write_all(&credit)
+                            .and_then(|()| self.io.flush())
+                            .is_err()
+                    {
                         // The peer closed its side under the WINDOW_UPDATE.
                         // What it already sent (the rest of the body, a
                         // gRPC trailer) may still be waiting to be read, so
                         // reading goes on: a read that finds the connection
                         // gone fails the exchange then. The connection
                         // takes no further writes and is never reused.
+                        self.credit_lost = true;
                         self.retired = true;
                     }
                 }
@@ -1523,6 +1553,16 @@ impl<S: Read + Write> Conn<S> {
             _ => unreachable!("only stream frames reach here"),
         }
         Ok(())
+    }
+}
+
+/// Count `n` received DATA bytes in `unacked` and, once half of
+/// [`RECV_WINDOW`] is used, add the WINDOW_UPDATE that gives them back.
+fn take_credit(out: &mut Vec<u8>, unacked: &mut u32, stream: u32, n: usize) {
+    *unacked += n as u32;
+    if *unacked >= RECV_WINDOW / 2 {
+        let _ = write_frame(out, FRAME_WINDOW_UPDATE, 0, stream, &unacked.to_be_bytes());
+        *unacked = 0;
     }
 }
 
@@ -2582,13 +2622,16 @@ mod tests {
         );
         conn.start_request(&req).unwrap();
         let out = conn.into_inner().0;
-        // Skip the preface and our SETTINGS frame: the block frames follow.
+        // Skip the preface, our SETTINGS and the connection's window: the
+        // block frames follow.
         let mut buf = &out[PREFACE.len()..];
-        let (settings, used) = parse_frame(buf, DEFAULT_MAX_FRAME)
-            .expect("frame within the advertised limit")
-            .expect("a whole frame");
-        assert_eq!(settings.ty, FRAME_SETTINGS);
-        buf = &buf[used..];
+        for ty in [FRAME_SETTINGS, FRAME_WINDOW_UPDATE] {
+            let (opening, used) = parse_frame(buf, DEFAULT_MAX_FRAME)
+                .expect("frame within the advertised limit")
+                .expect("a whole frame");
+            assert_eq!((opening.ty, opening.stream), (ty, 0));
+            buf = &buf[used..];
+        }
         let sink = Sink(buf.to_vec());
         // Replay the frames: HEADERS, then CONTINUATIONs, all on stream 1,
         // every payload within the peer's limit, END_HEADERS on the last only.
@@ -2910,18 +2953,24 @@ mod tests {
         let mut enc = Encoder::new();
         let head = enc.encode(vec![(b":status".as_ref(), b"200".as_ref())]);
         let trailer = enc.encode(vec![(b"grpc-status".as_ref(), b"0".as_ref())]);
+        // Enough DATA that the client gives credit, and more after that.
+        let filler = vec![b'.'; DEFAULT_MAX_FRAME];
+        let mut frames: Vec<(u8, u8, u32, &[u8])> = vec![
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, FLAG_END_HEADERS, 1, &head),
+        ];
+        for _ in 0..RECV_WINDOW as usize / 2 / filler.len() {
+            frames.push((FRAME_DATA, 0, 1, &filler));
+        }
+        frames.push((FRAME_DATA, 0, 1, b"payload"));
+        frames.push((
+            FRAME_HEADERS,
+            FLAG_END_HEADERS | FLAG_END_STREAM,
+            1,
+            &trailer,
+        ));
         let io = ClosedAfterRequest {
-            input: Cursor::new(server_bytes(&[
-                (FRAME_SETTINGS, 0, 0, &[]),
-                (FRAME_HEADERS, FLAG_END_HEADERS, 1, &head),
-                (FRAME_DATA, 0, 1, b"payload"),
-                (
-                    FRAME_HEADERS,
-                    FLAG_END_HEADERS | FLAG_END_STREAM,
-                    1,
-                    &trailer,
-                ),
-            ])),
+            input: Cursor::new(server_bytes(&frames)),
             closed: false,
         };
         let mut conn = Conn::new(io);
@@ -2936,12 +2985,13 @@ mod tests {
 
     #[test]
     fn final_data_frames_replenish_the_connection_window() {
-        // Six 15 KB single-DATA responses: 90 KB total exceeds the 65 535
+        // 300 single-DATA responses of 15 KB: 4.5 MB in all exceeds the
         // connection window, so the client must keep sending connection-level
         // WINDOW_UPDATE increments even though every DATA frame is the final
         // frame of its stream.
+        const RESPONSES: u32 = 300;
         let mut frames: Vec<(u8, u8, u32, Vec<u8>)> = vec![(FRAME_SETTINGS, 0, 0, Vec::new())];
-        for i in 0..6u32 {
+        for i in 0..RESPONSES {
             let sid = 2 * i + 1;
             let mut enc = Encoder::new();
             let hb = enc.encode(vec![(b":status".as_ref(), b"200".as_ref())]);
@@ -2953,7 +3003,7 @@ mod tests {
             .map(|(t, f, s, p)| (*t, *f, *s, p.as_slice()))
             .collect();
         let mut conn = Conn::new(scripted(&refs));
-        for _ in 0..6 {
+        for _ in 0..RESPONSES {
             let resp = conn.exchange(&get_request(), None).expect("exchange");
             assert!(resp.starts_with(b"HTTP/1.1 200"));
             assert_eq!(
@@ -2986,9 +3036,14 @@ mod tests {
             pos += 9 + len;
         }
         assert_eq!(pos, out.len());
-        assert_eq!(
-            conn_wu, 90_000,
-            "connection window not replenished for final DATA frames"
+        // What the server may still send. Without the credit of the final
+        // frames it would be below zero.
+        let received = 15_000 * RESPONSES;
+        assert!(received > RECV_WINDOW);
+        let left = DEFAULT_WINDOW + i64::from(conn_wu) - i64::from(received);
+        assert!(
+            (i64::from(RECV_WINDOW / 2)..=i64::from(RECV_WINDOW)).contains(&left),
+            "connection window not replenished for final DATA frames: {left}"
         );
         assert!(conn.idle());
     }
@@ -3113,3 +3168,6 @@ mod tests {
 #[cfg(test)]
 #[path = "h2_coverage_tests.rs"]
 mod coverage_tests;
+
+#[cfg(test)]
+mod window_tests;

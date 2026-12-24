@@ -599,6 +599,96 @@ fn a_requests_own_noauth_keeps_the_workspace_auth_off() {
     assert!(text(&raw).contains("Authorization: Bearer abc"));
 }
 
+/// #1844: every auth type in both of Postman's forms, by what is sent. A type
+/// the scan cannot apply uses the scan's own auth and says so.
+#[test]
+fn a_requests_own_auth_is_sent_or_a_note_says_why_not() {
+    use serde_json::json;
+    let own = |auth: Value| {
+        let coll = json!({"info": {"schema": "https://schema.getpostman.com/json/collection/v2.0.0/collection.json"},
+            "item": [{"name": "a", "request": {"method": "GET", "url": "http://h/a", "auth": auth}}]});
+        let ws = ApiWorkspace {
+            auth: ApiAuth::Bearer {
+                token: "SCAN".into(),
+            },
+            ..ApiWorkspace::default()
+        };
+        let (ops, merged) = load_definition(&coll.to_string(), None, &ws).unwrap();
+        let mut vars = Vars::from_workspace(&merged);
+        let raw = prepare(&ops[0], &merged, &mut vars, &mut Vec::new());
+        (text(&raw), ops[0].notes.clone())
+    };
+    for (kind, fields, sent) in [
+        (
+            "bearer",
+            json!({"token": "OWN"}),
+            "Authorization: Bearer OWN\r\n",
+        ),
+        (
+            "basic",
+            json!({"username": "u", "password": "p"}),
+            "Authorization: Basic dTpw\r\n",
+        ),
+        (
+            "apikey",
+            json!({"key": "X-K", "value": "v", "in": "header"}),
+            "X-K: v\r\n",
+        ),
+        (
+            "oauth2",
+            json!({"accessToken": "T"}),
+            "Authorization: Bearer T\r\n",
+        ),
+        (
+            "oauth2",
+            json!({"accessToken": "T", "headerPrefix": "Token ", "addTokenTo": "header"}),
+            "Authorization: Token T\r\n",
+        ),
+        (
+            "oauth2",
+            json!({"accessToken": "T", "addTokenTo": "queryParams"}),
+            "GET /a?access_token=T HTTP/1.1\r\n",
+        ),
+    ] {
+        let rows: Vec<Value> = fields
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| json!({"key": k, "value": v}))
+            .collect();
+        for form in [fields, Value::Array(rows)] {
+            let mut auth = json!({"type": kind});
+            auth[kind] = form;
+            let (raw, notes) = own(auth.clone());
+            assert!(raw.contains(sent), "{auth}: {raw}");
+            assert!(!raw.contains("SCAN") && notes.is_empty(), "{auth}: {raw}");
+        }
+    }
+    for kind in ["digest", "awsv4", "hawk", "ntlm", "oauth1", "oauth2"] {
+        let (raw, notes) = own(json!({"type": kind}));
+        assert!(raw.contains("Authorization: Bearer SCAN\r\n"), "{raw}");
+        assert!(notes[0].contains(kind), "{notes:?}");
+    }
+    let (raw, notes) = own(json!({"type": "noauth"}));
+    assert!(!raw.contains("Authorization") && notes.is_empty(), "{raw}");
+}
+
+/// A collection's auth that cannot be applied, with none set for the scan.
+#[test]
+fn a_collection_auth_that_is_not_supported_is_told() {
+    let coll = r#"{"info": {"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "auth": {"type": "digest"},
+        "item": [{"name": "a", "request": {"method": "GET", "url": "http://h/a"}}]}"#;
+    let (ops, _) = load_definition(coll, None, &ApiWorkspace::default()).unwrap();
+    assert!(ops[0].notes[0].contains("digest"), "{:?}", ops[0].notes);
+    let ws = ApiWorkspace {
+        auth: ApiAuth::Bearer { token: "t".into() },
+        ..ApiWorkspace::default()
+    };
+    let (ops, merged) = load_definition(coll, None, &ws).unwrap();
+    assert!(ops[0].notes.is_empty() && merged.auth == ws.auth);
+}
+
 /// An endpoint that refuses even a fresh credential costs one login.
 #[test]
 fn an_endpoint_that_refuses_a_fresh_token_is_not_refreshed_for_again() {

@@ -2694,6 +2694,14 @@ fn scan_urls(mut args: Vec<String>) {
         webprobe_core::api_workbench::session::install(&shared, ops, ws, &run, &mut |line| {
             eprintln!("{file}: {line}")
         });
+        if run.entries.iter().all(|e| e.resp_raw.is_none())
+            && webprobe_core::api_workbench::enabled(ops, ws)
+                .next()
+                .is_some()
+        {
+            eprintln!("{file}: no answer to any of its operations, so the scan ends here");
+            std::process::exit(1);
+        }
         api_tests_failed += run.failed();
         api_test_cases.extend(run.tests.iter().map(|t| {
             use webprobe_core::api_workbench::TestOutcome;
@@ -2914,15 +2922,15 @@ fn scan_urls(mut args: Vec<String>) {
     if failed {
         std::process::exit(1);
     }
-    // Without this a wrong address passes for a clean scan (#1868).
-    if !answered {
-        eprintln!("webprobe-headless: no target gave a response, so the scan tested nothing");
-        end_run(&shared, EXIT_NO_ANSWER);
-    }
     // A scan that was stopped has no verdict: it ends as the signal would
     // have ended it, whatever the checks below would say.
     if let Some(sig) = signals.stopped_by() {
         std::process::exit(128 + sig);
+    }
+    // Without this a wrong address passes for a clean scan (#1868).
+    if !answered {
+        eprintln!("webprobe-headless: no target gave a response, so the scan tested nothing");
+        end_run(&shared, EXIT_NO_ANSWER);
     }
     // The threshold gate runs last, after every artifact is written, so a
     // CI run keeps its reports on a breach.
@@ -2959,6 +2967,7 @@ fn scan_urls(mut args: Vec<String>) {
             end_run(&shared, 4);
         }
     }
+    end_run(&shared, 0);
 }
 
 /// Ends a scan on Ctrl+C or SIGTERM (`docker stop`, a CI time limit): the
@@ -3013,7 +3022,6 @@ impl ScanSignals {
             .find(|(_, seen)| seen.load(Ordering::SeqCst))
             .map(|(sig, _)| *sig)
     }
-    end_run(&shared, 0);
 }
 
 /// #985: the operations `decode` accepts, one per line.
@@ -3160,11 +3168,13 @@ fn subdomains_cmd(mut args: Vec<String>) {
     }
     let shared = net::Shared::new();
     configure(&shared, &flags, Vec::new(), None);
+    let scope = shared.scope.lock().clone();
     let start = Instant::now();
     match sd::run_on(
         shared,
         &args[0],
         &cfg,
+        &|url| scope.admits_found(url),
         &std::sync::atomic::AtomicBool::new(false),
     ) {
         Ok(done) => {
@@ -3184,10 +3194,13 @@ fn subdomains_cmd(mut args: Vec<String>) {
                             .as_ref()
                             .map(|u| format!("{u} [{}]", s.status.unwrap_or(0)))
                             .unwrap_or_default(),
-                        s.title
-                            .as_ref()
-                            .map(|t| format!(" {t}"))
-                            .unwrap_or_default()
+                        if s.out_of_scope {
+                            "not probed: out of scope".to_string()
+                        } else {
+                            (s.title.as_ref())
+                                .map(|t| format!(" {t}"))
+                                .unwrap_or_default()
+                        }
                     );
                 }
             }
@@ -3243,12 +3256,13 @@ fn recon_cmd(mut args: Vec<String>) {
     }
     let shared = net::Shared::new();
     configure(&shared, &flags, certs, None);
+    let scope = shared.scope.lock().clone();
     let start = Instant::now();
     let r = rc::run_on(
         shared,
         &args[0],
         &cfg,
-        &|_| true,
+        &|url| scope.admits_found(url),
         &std::sync::atomic::AtomicBool::new(false),
     )
     .unwrap_or_else(|e| {
@@ -3287,14 +3301,25 @@ fn recon_cmd(mut args: Vec<String>) {
             for c in &h.content {
                 println!("   content  {c}");
             }
+            if h.scripts_out_of_scope > 0 {
+                println!(
+                    "   scripts not read, out of scope: {}",
+                    h.scripts_out_of_scope
+                );
+            }
         }
     }
     eprintln!(
         "{}",
         webprobe_core::util::plurals(format!(
-            "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}, in {:.1}s",
+            "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}{}, in {:.1}s",
             r.subdomains.len(),
             r.hosts.len(),
+            if r.out_of_scope > 0 {
+                format!(" ({} not probed: out of scope)", r.out_of_scope)
+            } else {
+                String::new()
+            },
             if r.over_limit > 0 {
                 format!(" ({} more over --max-hosts)", r.over_limit)
             } else {
@@ -4499,7 +4524,8 @@ fn discover_cmd(mut args: Vec<String>) {
         export_ca(&shared, &dir);
     }
     let start = Instant::now();
-    let result = webprobe_core::discovery::run_to_end(shared.clone(), &origin, cfg, |f| {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let result = webprobe_core::discovery::run_to_end(shared.clone(), &origin, cfg, &never, |f| {
         let url = format!("{origin}{}", f.path);
         if json {
             println!(

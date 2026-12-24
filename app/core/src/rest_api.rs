@@ -395,6 +395,7 @@ fn tools_call(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>, body:
             json!({"error": "tool is required"}),
         );
     };
+    let name = name.to_string();
     let args = value.get("args").cloned().unwrap_or_else(|| json!({}));
     let origins: Vec<String> = value
         .get("origins")
@@ -410,14 +411,63 @@ fn tools_call(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>, body:
     let project = value
         .get("project")
         .and_then(Value::as_str)
-        .unwrap_or("api");
+        .unwrap_or("api")
+        .to_string();
     let goal = value
         .get("goal")
         .and_then(Value::as_str)
-        .unwrap_or("api tool call");
-    let result =
-        crate::agent::artex::catalog::call(shared, task, project, goal, &origins, name, args);
-    respond(stream, 200, "OK", result);
+        .unwrap_or("api tool call")
+        .to_string();
+    // The tool runs beside this thread, which watches the connection: a call
+    // nobody waits for any more is stopped (#1842).
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (stop, shared) = (cancel.clone(), shared.clone());
+    let (answer, answered) = std::sync::mpsc::channel();
+    let started = crate::util::try_spawn_named("rest-api-tool", move || {
+        let caller = crate::agent::artex::catalog::Caller {
+            task,
+            project: &project,
+            goal: &goal,
+            origins: &origins,
+            cancel,
+        };
+        let result = crate::agent::artex::catalog::run(&shared, &caller, &name, args);
+        let _ = answer.send(result);
+    });
+    let failed = json!({"error": "the tool call ended with an internal error"});
+    if started.is_err() {
+        return respond(stream, 500, "Internal Server Error", failed);
+    }
+    loop {
+        match answered.recv_timeout(std::time::Duration::from_millis(250)) {
+            Ok(result) => return respond(stream, 200, "OK", result),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if client_gone(stream) {
+                    stop.store(true, Ordering::SeqCst);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return respond(stream, 500, "Internal Server Error", failed);
+            }
+        }
+    }
+}
+
+/// Whether the client closed the connection it waits on.
+#[cfg(feature = "agent")]
+fn client_gone(stream: &std::net::TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let seen = stream.peek(&mut [0u8; 1]);
+    let _ = stream.set_nonblocking(false);
+    match seen {
+        Ok(n) => n == 0,
+        Err(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+        ),
+    }
 }
 
 /// The key is a path prefix (Burp's API style). Returns the path without
@@ -1478,6 +1528,54 @@ mod tests {
         assert_eq!(code, 200);
         assert_eq!(body["ok"], true);
         assert_eq!(body["tool"], "project_info");
+    }
+
+    /// #1842: a tool call stops when the client that waits for it goes away.
+    #[cfg(feature = "agent")]
+    #[test]
+    fn a_tool_call_ends_with_its_client() {
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}/", target.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in target.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = s.read(&mut [0u8; 65536]);
+                    std::thread::park_timeout(std::time::Duration::from_millis(20));
+                    let _ = s.write_all(b"HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n");
+                });
+            }
+        });
+        let api = keyed_api();
+        let (shared, port) = start_test_server(&api);
+        let calls = || {
+            let args = json!({});
+            let out =
+                crate::agent::artex::catalog::call(&shared, 0, "t", "g", &[], "scan_status", args);
+            let status: Value = serde_json::from_str(out["content"].as_str().unwrap()).unwrap();
+            status["calls"].as_array().unwrap().len()
+        };
+        let wait_for = |n: usize| {
+            let started = std::time::Instant::now();
+            while calls() != n {
+                assert!(started.elapsed().as_secs() < 30, "still {} calls", calls());
+                std::thread::yield_now();
+            }
+        };
+        let words: Vec<String> = (0..50_000).map(|i| format!("w{i}")).collect();
+        let body = json!({"tool": "discover_content", "origins": [origin],
+            "args": {"url": origin, "words": words, "threads": 2}})
+        .to_string();
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            client,
+            "POST /{}/v0.1/tools/call HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            api.keys[0],
+            body.len()
+        )
+        .unwrap();
+        wait_for(1);
+        drop(client);
+        wait_for(0);
     }
 
     /// F-28: the snapshot lists scans and issues, severity-then-recency,

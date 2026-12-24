@@ -768,16 +768,11 @@ pub fn send_tls_inner(
     // A pooled HTTP/2 connection answers on its next odd stream. Pooling is
     // off entirely when keep-alive is disabled or the sender pinned HTTP/1;
     // a dead socket, a GOAWAY connection or a retired connection is dropped.
-    let mut h2conn = if keep_h2 && want_h2 != Some(false) && !custom_sni && !force_h2 {
+    let h2conn = if keep_h2 && want_h2 != Some(false) && !custom_sni && !force_h2 {
         shared.egress.h2_pool.lock().remove(&h2key)
     } else {
         None
     };
-    if let Some(c) = h2conn.as_mut()
-        && (!c.idle() || !c.get_mut().writable())
-    {
-        h2conn = None;
-    }
     if let Some(mut conn) = h2conn {
         conn.get_mut().apply_caller_timeouts(ctx.task_timeouts);
         // The connection is out of the pool, so this is the only send on it:

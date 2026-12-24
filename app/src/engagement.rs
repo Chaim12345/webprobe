@@ -284,33 +284,42 @@ impl ToolJob {
             format!("Finding subdomains of {domain} (asks Cert Spotter and crt.sh)"),
             format!("Subdomains | {domain}"),
             "Answer",
-            move |stop| match sd::run_on(shared, &d, &sd::SubdomainConfig::default(), stop) {
-                Ok(run) => {
-                    let mut rows: Rows = run
-                        .found
-                        .iter()
-                        .map(|s| {
-                            (
-                                s.url.clone().unwrap_or_else(|| s.name.clone()),
-                                format!(
-                                    "{} {} {}\n\nAddresses: {}",
-                                    s.name,
-                                    s.status
-                                        .map(|x| x.to_string())
-                                        .unwrap_or_else(|| "-".into()),
-                                    s.title.clone().unwrap_or_default(),
-                                    s.addresses.join(", ")
-                                ),
-                            )
-                        })
-                        .collect();
-                    rows.insert(
-                        0,
-                        (d.clone(), format!("Sources: {}", run.sources.join(", "))),
-                    );
-                    rows
+            move |stop| {
+                let scope = shared.clone();
+                let in_scope = |url: &str| scope.scope.lock().admits_found(url);
+                let cfg = sd::SubdomainConfig::default();
+                match sd::run_on(shared, &d, &cfg, &in_scope, stop) {
+                    Ok(run) => {
+                        let mut rows: Rows = run
+                            .found
+                            .iter()
+                            .map(|s| {
+                                (
+                                    s.url.clone().unwrap_or_else(|| s.name.clone()),
+                                    format!(
+                                        "{} {} {}\n\nAddresses: {}",
+                                        s.name,
+                                        s.status
+                                            .map(|x| x.to_string())
+                                            .unwrap_or_else(|| "-".into()),
+                                        if s.out_of_scope {
+                                            "not probed: out of scope".to_string()
+                                        } else {
+                                            s.title.clone().unwrap_or_default()
+                                        },
+                                        s.addresses.join(", ")
+                                    ),
+                                )
+                            })
+                            .collect();
+                        rows.insert(
+                            0,
+                            (d.clone(), format!("Sources: {}", run.sources.join(", "))),
+                        );
+                        rows
+                    }
+                    Err(e) => vec![(d.clone(), e.to_string())],
                 }
-                Err(e) => vec![(d.clone(), e.to_string())],
             },
         )
     }
@@ -330,7 +339,9 @@ impl ToolJob {
                     discover: true,
                     ..Default::default()
                 };
-                match rc::run_on(shared, &u, &cfg, &|_| true, stop) {
+                let scope = shared.clone();
+                let in_scope = |url: &str| scope.scope.lock().admits_found(url);
+                match rc::run_on(shared, &u, &cfg, &in_scope, stop) {
                     Ok(r) => {
                         let mut rows: Rows = Vec::new();
                         for h in &r.hosts {
@@ -368,9 +379,23 @@ impl ToolJob {
                             for c in &h.content {
                                 rows.push((h.url.clone(), format!("Content: {c}")));
                             }
+                            if h.scripts_out_of_scope > 0 {
+                                rows.push((
+                                    h.url.clone(),
+                                    format!(
+                                        "Scripts not read, out of scope: {}",
+                                        h.scripts_out_of_scope
+                                    ),
+                                ));
+                            }
                         }
                         if rows.is_empty() {
-                            rows.push((u.clone(), "No answer from the site.".into()));
+                            let why = if r.out_of_scope > 0 {
+                                "Not requested: out of scope."
+                            } else {
+                                "No answer from the site."
+                            };
+                            rows.push((u.clone(), why.into()));
                         }
                         rows
                     }

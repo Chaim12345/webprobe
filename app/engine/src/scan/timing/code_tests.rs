@@ -217,7 +217,7 @@ fn the_details_follow_burps_wording() {
         "{x}",
         "T.",
     );
-    assert!(u.starts_with("The B appears to be vulnerable to code injection attacks. The submitted value appears to be placed into a dynamically evaluated statement, within a double-quoted context. Burp was unable"));
+    assert!(u.starts_with("The B appears to be vulnerable to code injection attacks. The submitted value appears to be placed into a dynamically evaluated statement, within a double-quoted context. WebProbe was unable"));
     assert_eq!(
         Lang::Unidentified.issue_name(),
         "Unidentified code injection"

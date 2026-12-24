@@ -43,7 +43,9 @@ Two things to know:
   `repeater_send`, `intruder_attack`, `exchange_read`, `history_list`,
   `history_search` and `scanner_passive` only touch hosts inside the
   `origins` of the call, and with no origins they touch nothing. This is
-  the guard rail the built-in agent runs under. `history_rows` and
+  the guard rail the built-in agent runs under. `scan_start` and
+  `crawl_start` go by the project's Target scope when one is set, and the
+  call's `origins` can narrow it but not widen it. `history_rows` and
   `history_read` are not bounded by it: they read what was captured and
   send nothing.
 - **`history_search` is the Search tool's engine.** `q` alone is a
@@ -68,9 +70,17 @@ Two things to know:
   an error.
 - **A target on a port other than 80 or 443 needs `scope_add_urls`.** The
   sending tools reach such a port only through a scope rule that names it,
-  and a plain-text rule from `scope_add` does not. The sending tools also
-  report a refused send (for example `ScopeRejected`) in `content` with
-  `ok` true, so read the text.
+  and a plain-text rule from `scope_add` does not. It turns advanced scope
+  control on and copies the simple rules to advanced ones; it refuses when
+  an exclude rule can't be copied. A send that is refused (for example
+  `ScopeRejected`) has `ok` false and says why in `content`.
+- **Calls with the same `task` share one exploration graph.** What
+  `record_fact`, `report_finding`, `add_intent`, `add_hint`, `set_goals` and
+  `set_constraints` write is there for the next call until WebProbe ends or
+  `project_open` opens another project. Without `task` it is task 0's.
+- **A running call can be stopped.** `scan_status` without an id lists the
+  running calls under `calls`, and `scan_cancel` takes the number as `call`.
+  Over the REST API a call also stops when its client closes the connection.
 
 ## MCP
 
@@ -475,7 +485,8 @@ like subfinder plus httpx:
    crt.sh. Names from `--wordlist` are added.
 2. Each name is resolved.
 3. Resolving names are asked for `/` over HTTPS, then HTTP, for status and
-   page title.
+   page title. A name outside the Target scope is not asked: it is listed
+   as "not probed: out of scope" (`out_of_scope` in the JSON).
 
 **The domain is sent to Cert Spotter and crt.sh.** Nothing else goes to a
 third party; the probes go to the subdomains themselves. Options:
@@ -484,8 +495,10 @@ third party; the probes go to the subdomains themselves. Options:
 - `--threads N` (default 32)
 - `--json`
 
-The agent tool refuses an out-of-scope domain and drops probe results for
-sites outside scope.
+The scope is the project's in the desktop and the last `--config-file`'s
+`target.scope` on the command line. The agent tool goes by the call's
+`origins` and the project's exclude rules, and refuses an out-of-scope
+domain.
 
 ## Recon pipeline
 
@@ -506,9 +519,9 @@ feroxbuster pipeline does:
    2000; 0 means no cap). The desktop item always runs this pass.
 
 **A domain is sent to Cert Spotter and crt.sh**, as in `subdomains`; a URL
-sends nothing to a third party. The agent tool refuses an out-of-scope
-target and looks only at live sites in scope. `--json` prints the whole
-report.
+sends nothing to a third party. The scope is asked
+as in `subdomains`, before every request to a site or a script. Stop also
+ends the content pass. `--json` prints the whole report.
 
 ## Content discovery inside a scan
 
@@ -732,6 +745,14 @@ sent for its baseline and audited. The desktop app has the same scan:
 Dashboard > New scan > API-only scan. Agents have it as the `api_scan_start`
 tool, and `api_operations` lists the operations without sending anything.
 
+A request is what the definition says: paths keep a trailing slash, server
+variables take their defaults, a `servers` list on a path or an operation
+counts there, and a body has the content type the definition names (JSON,
+form, multipart, XML or text). Any other type is sent with an empty body when
+the definition has no example of it, and a note says so. A Postman request
+whose URL can't be read is left out with a note. When none of the operations
+gets an answer, the command ends with exit code 1.
+
 Around the definition, a workspace sets up what a tester would set up in
 Postman:
 
@@ -749,6 +770,9 @@ Postman:
   request. Its values may use variables. A
   collection's own auth, and a folder's or request's, is used when the
   workspace sets none. A request's `noauth` is kept.
+  From an OAuth 2.0 auth the token Postman saved is sent. A request with an
+  auth type that isn't supported (Digest, AWS, Hawk, NTLM, OAuth 1.0) is
+  sent with the workspace's auth, and the log says so.
 - **Bulk parameters.** `name=value` or `name:value` lines. Each sets that
   parameter wherever it appears: the query string, a form body, or a JSON
   body at any depth. A line starting with `//` or `#` is off.
@@ -1093,12 +1117,12 @@ optional `delay_ms` between them).
 | `ca_certificate` | The proxy's CA certificate as PEM, for a client or browser to trust. |
 | `collaborator_interactions` | The DNS, HTTP and SMTP interactions seen so far for the given payload ids. |
 | `collaborator_payload` | A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions. |
-| `compare` | Compare two history exchanges by status, length and body bytes. |
+| `compare` | Compare two history exchanges in task scope by status, length and body. first_diff is an offset in the bodies; same_response also compares the headers. |
 | `bypass_forbidden` | 401/403 bypass testing (403 Bypasser style): path tricks, override headers and methods on a forbidden URL. |
 | `cookie_jar_clear` | Remove every cookie from the jar. |
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
 | `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
-| `crawl_start` | Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id. |
+| `crawl_start` | Queue a crawl (site-map discovery, no auditing) from one or more URLs. A URL outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id. |
 | `decode` | Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input. |
 | `discover_content` | Content discovery (Burp's Discover content, feroxbuster-style): brute-force files and directories under a URL with word lists, skip soft 404s, walk directories in parallel, follow links, and add hits to the site map. Runs to the end and returns the results. |
 | `discover_params` | Hidden parameter discovery (x8 / Param Miner style) on a URL or a history item; returns each name with what changed. |
@@ -1113,7 +1137,7 @@ optional `delay_ms` between them).
 | `fast_send_results` | The high-rate attack's rows, or one row's request and response, credentials hidden. |
 | `fast_send_start` | Send one request with many payloads over reused connections, pipelined, through a gate or from a sandboxed script. In scope only; at most 500 requests a second and 50,000 in all. |
 | `fast_send_status` | How the high-rate attack stands: state, requests sent and answered, rate, limits and the script's log. |
-| `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids this task touched. |
+| `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids: for an agent those its task touched, over the API any in the call's origins. |
 | `fuzz` | Keyword fuzzing (ffuf style) with matchers, filters and auto-calibration. |
 | `get_worker_output` | The last result a worker wrote for one intent. |
 | `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
@@ -1162,21 +1186,21 @@ optional `delay_ms` between them).
 | `repeater_send` | Send a raw request through the one-shot port under task scope, optionally from an existing Repeater tab. Records history. |
 | `report_finding` | Record a confirmed vulnerability with reproducible evidence. |
 | `report_write` | Write the Issues list as a report file: Burp's HTML report or XML issue export, SARIF 2.1.0, or JUnit XML. The format follows the file extension (.html, .xml, .sarif) unless format says otherwise; JUnit needs format "junit". |
-| `scan_cancel` | Cancel a task and stop its work. |
+| `scan_cancel` | Cancel a task and stop its work, or stop a tool call that is still running, such as discover_content or fuzz: give id or call. |
 | `scan_pause` | Pause a queued or running task. |
 | `scan_ports` | TCP port scan with service identification (RustScan style), limited to in-scope ports. |
 | `scan_remove` | Remove a finished, cancelled or queued task from the list. |
 | `scan_rename` | Give a task a new name; the project keeps it. |
 | `scan_resume` | Resume a paused task. |
-| `scan_start` | Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). Returns the task id. |
-| `scan_status` | One task's progress by id, or every task when no id is given. |
+| `scan_start` | Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). A target outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id. |
+| `scan_status` | One task's progress by id, or every task when no id is given, with the tool calls that are running now (calls: number, tool, task, seconds). |
 | `crawl_live_status` | What the crawl browser is doing now: page address, title, last action, pages loaded and queued, requests seen. With `frame: true` also the newest picture of the page (`frame_base64`, JPEG). Asking for a picture makes a running crawl take them for the next few seconds, so the first call may return none: call again. Pictures need the Chromium engine (`engine` in the answer says which one runs); with the engine left on automatic, a crawl started within a few seconds of a `frame: true` call uses Chromium. Pictures are never stored in the project. |
 | `scanner_passive` | Run the passive checks over one exchange; sends nothing. |
-| `scope_add` | Add a Target scope rule. |
-| `scope_add_urls` | Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on. Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it. |
-| `scope_list` | The task scope snapshot. |
+| `scope_add` | Add a simple Target scope rule. For a URL on a port other than 80 or 443, or while advanced scope control is on, use scope_add_urls: a simple rule does not count there, and the answer's note says so. |
+| `scope_add_urls` | Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on (the simple rules are copied to advanced ones then). Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it. |
+| `scope_list` | The scope of this call: one rule for each of the origins it was given. target_scope_list shows the Target scope, which bounds the sending tools too. |
 | `scope_remove` | Remove every scope rule whose pattern matches exactly. |
-| `send_one` | Send one exact HTTP request to an in-scope host. Pass the request as "request" (plain text, preferred) or "request_b64" (base64). Every line must end with CRLF; a bare LF inside "request" is fixed for you. |
+| `send_one` | Send one exact HTTP request to an in-scope host. Pass the request as "request" (plain text, preferred) or "request_b64" (base64). Every line must end with CRLF; a bare LF in the request line and headers is fixed for you, and the body is sent as written. |
 | `sequencer_analyze` | Sequencer's analysis of a list of tokens: count, unique tokens, entropy per character, effective alphabet, chi-square and numeric statistics. |
 | `set_constraints` | Record an operation constraint (allow or deny). |
 | `set_goals` | Add goals the task must reach. |

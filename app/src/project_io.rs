@@ -5,12 +5,11 @@ use crate::intruder_ui::{attack_name, attack_of};
 
 use std::sync::atomic::Ordering;
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 
 use crate::App;
 use crate::net;
 use crate::project;
-use crate::theme;
 use crate::tools::{burp_options_json, hint};
 use webprobe_core::history::Prepared;
 
@@ -78,7 +77,6 @@ pub fn keep_recovery_log(app: &mut App) {
     }
     if !crate::autosave_enabled()
         || app.proj.path.is_empty()
-        || app.proj.path_edited
         || app.proj.chooser.open
         || app.proj.load_failed
         || app.proj.restoring_at_start()
@@ -127,9 +125,6 @@ fn report_save_result(
     match result {
         Ok(()) => {
             app.proj.status = format!("saved {target}");
-            if app.proj.path == target {
-                app.proj.path_edited = false;
-            }
             // Issue #571: say it every time keys went into the file. #698 f:
             // the written snapshot decides, not the live opt-in toggle.
             if keys_written {
@@ -1050,7 +1045,7 @@ pub(crate) fn apply_project_with(
         // The log is the outgoing session's; `keep_recovery_log` starts one
         // for this project.
         project::recovery_log::stop(&app.shared);
-        app.proj.path_edited = false;
+        app.proj.path_draft = None;
         app.proj.restored = project::recovery_log::Known::of(data);
         if let Some(text) = project::recovery_log::notice(data) {
             app.shared.log(&text);
@@ -1972,28 +1967,6 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
 pub const OLDER_LAYOUT: &str = "This file has the older layout: Save as under a new name ending in .wpdb writes the faster one.";
 
 pub fn project_controls(app: &mut App, ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Project file")
-                .size(12.0)
-                .color(theme::ink_faint()),
-        );
-        let field = crate::file_chooser::path_field(
-            ui,
-            "project_save_as",
-            &mut app.proj.path,
-            "/path/to/project.json",
-            360.0,
-            crate::file_chooser::Mode::Save,
-        );
-        app.proj.path_edited |= field.changed();
-        if ui.button("Save project").clicked() {
-            let _ = save_project(app, false);
-        }
-        if ui.button("Restore project").clicked() {
-            restore_project(app, false);
-        }
-    });
     if !app.proj.status.is_empty() {
         hint(ui, &app.proj.status);
     }

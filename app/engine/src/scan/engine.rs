@@ -179,6 +179,7 @@ pub fn start_active_scan_collecting(
         move || {
             let _caller = caller.install();
             let _tool = crate::net::tool_scope("Scanner");
+            let _audited = crate::net::audit_of(&entry.req_raw);
             // scanner.audit_project_option_overrides: the audit's own timeouts,
             // carried to worker threads with the send context.
             let _timeouts = crate::scan_config::run_config(&shared)
@@ -1525,9 +1526,9 @@ fn crawl_run(
                     // Only the start origin is crawled and audited, whatever
                     // the browser was led to request.
                     let start = crate::crawl::origin_of(url).unwrap_or_default();
+                    let scope = crate::crawl::CrawlScope::of(shared, url);
                     for r in seen.into_iter().filter(|r| {
-                        crate::crawl::same_origin(&r.url, &start)
-                            && !crate::crawl::excluded(shared, &r.url)
+                        crate::crawl::same_origin(&r.url, &start) && scope.follows(&r.url)
                     }) {
                         let path = r
                             .url
@@ -1544,12 +1545,15 @@ fn crawl_run(
                         }
                     }
                 }
-                Err(_) => shared.event(
-                    Level::Error,
-                    "crawl.browser.failed",
-                    "Browser crawl unavailable; static crawl only",
-                    &[],
-                ),
+                Err(why) => {
+                    shared.event(
+                        Level::Error,
+                        "crawl.browser.failed",
+                        "Browser crawl unavailable; static crawl only",
+                        &[],
+                    );
+                    shared.log(&format!("Browser crawl of {url}: {why}"));
+                }
             }
         }
         let items = first_seen_items(&mut audited, items);
@@ -1651,8 +1655,12 @@ fn discovered_content_items(
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
-        let found =
-            crate::recon::quick_discover(shared.clone(), &origin, DISCOVER_CONTENT_MAX_REQUESTS);
+        let found = crate::recon::quick_discover(
+            shared.clone(),
+            &origin,
+            DISCOVER_CONTENT_MAX_REQUESTS,
+            &shared.scan.run().stop.flag(),
+        );
         shared.event(
             Level::Info,
             "crawl.discover.finished",
@@ -1726,7 +1734,8 @@ fn guessed_param_items(
             max_requests: DISCOVER_PARAMS_MAX_REQUESTS,
             ..Default::default()
         };
-        let stop = std::sync::atomic::AtomicBool::new(false);
+        // The run's own stop, so that Stop ends the guess of this page too.
+        let stop = shared.scan.run().stop.flag();
         let Ok(run) = pd::run_on(shared.clone(), &origin, &e.req_raw, &cfg, &stop) else {
             continue;
         };
@@ -2103,6 +2112,52 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
 #[cfg(test)]
 mod g11_tests {
     use super::*;
+
+    /// #1837: Stop ends the parameter guess of the page it is on.
+    #[test]
+    fn a_stop_ends_the_parameter_guess() {
+        let shared = crate::net::Shared::in_memory();
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (scan, count) = (shared.clone(), seen.clone());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 65536];
+                let n = s.read(&mut buf).unwrap_or(0);
+                if count.fetch_add(1, Ordering::SeqCst) + 1 == 5 {
+                    scan.scan.run().stop.store(true, Ordering::SeqCst);
+                }
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                // The page prints its URL, so every batch is searched.
+                let url = request.split(' ').nth(1).unwrap_or("");
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{url}",
+                        url.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let page = HistEntry {
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/".into(),
+            status: "200".into(),
+            req_raw: format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        };
+        guessed_param_items(&shared, &[page], &mut Default::default());
+        // What was on the wire at the stop, one request a thread, may end.
+        let threads = crate::param_discovery::ParamConfig::default().threads;
+        let seen = seen.load(Ordering::SeqCst);
+        assert!((5..5 + threads).contains(&seen), "{seen} requests");
+    }
 
     /// crawl_strategy "more complete" / "most complete": an overloaded URL
     /// (one path, a page per parameter value) is crawled per value, so a

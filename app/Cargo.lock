@@ -7410,6 +7410,7 @@ dependencies = [
  "rustls",
  "thiserror 2.0.21",
  "tokio",
+ "webprobe-support",
 ]
 
 [[package]]

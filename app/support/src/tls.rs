@@ -107,7 +107,7 @@ pub fn import_ca(
     }
     if let Err(e) = write_private(dir, &file, saved.as_bytes()) {
         if let Some(backup) = kept {
-            let _ = std::fs::remove_file(backup);
+            let _ = crate::files::remove(&backup);
         }
         return Err(format!("{}: {e}", file.display()));
     }
@@ -188,18 +188,13 @@ struct CaSeed {
     not_after: i64,
 }
 
-/// Where the CA is kept: $WEBPROBE_CA_DIR, else $XDG_CONFIG_HOME/webprobe or
-/// ~/.config/webprobe.
+/// Where the CA is kept: $WEBPROBE_CA_DIR, else with the settings
+/// ([`crate::paths::config_dir`]).
 pub fn default_ca_dir() -> Option<std::path::PathBuf> {
     if let Some(d) = std::env::var_os("WEBPROBE_CA_DIR") {
         return Some(d.into());
     }
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
-        })?;
-    Some(base.join("webprobe"))
+    crate::paths::config_dir()
 }
 
 /// "Regenerate CA certificate": set the stored CA aside (renamed, not

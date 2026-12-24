@@ -224,6 +224,7 @@ use std::io::BufReader;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use webprobe_intruder::byte_text;
 use webprobe_support::sync::Mutex;
 
 use crate::ext_lane::{Caller, Lanes, Progress, Refused};
@@ -2186,7 +2187,7 @@ impl ProxyHooks for JavaSidecar {
         template: &[u8],
         base: &str,
     ) -> Result<Vec<String>, String> {
-        let line = serde_json::json!({"type": "intruder-generate", "provider": provider, "request": webprobe_support::util::b64_encode(template), "base": base});
+        let line = serde_json::json!({"type": "intruder-generate", "provider": provider, "request": webprobe_support::util::b64_encode(template), "base": byte_text::shown(base)});
         let reply = self
             .ask(line)
             .ok_or_else(|| format!("{} did not answer", self.name))?;
@@ -2209,21 +2210,31 @@ impl ProxyHooks for JavaSidecar {
         payloads: &[String],
         base: &str,
     ) -> Result<Vec<String>, String> {
-        let line = serde_json::json!({"type": "intruder-process", "processor": processor, "payloads": payloads, "base": base});
+        // Extensions read a byte of a payload as its Latin-1 character.
+        let shown: Vec<_> = payloads.iter().map(|p| byte_text::shown(p)).collect();
+        let line = serde_json::json!({"type": "intruder-process", "processor": processor, "payloads": shown, "base": byte_text::shown(base)});
         let reply = self
             .ask(line)
             .ok_or_else(|| format!("{} did not answer", self.name))?;
         if let Some(e) = reply["error"].as_str() {
             return Err(e.to_string());
         }
-        Ok(reply["payloads"]
+        let mut out: Vec<String> = reply["payloads"]
             .as_array()
             .map(|a| {
                 a.iter()
                     .filter_map(|v| v.as_str().map(str::to_string))
                     .collect()
             })
-            .unwrap_or_default())
+            .unwrap_or_default();
+        if out.len() == payloads.len() {
+            for (new, old) in out.iter_mut().zip(payloads) {
+                if byte_text::has_bytes(old) {
+                    *new = byte_text::from_shown(new);
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn ws_open(&self, socket: u64, svc: &HttpService, upgrade: &[u8]) -> bool {

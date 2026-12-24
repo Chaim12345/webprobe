@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 use webprobe_support::sync::Mutex;
 
 use crate::net;
+use webprobe_intruder::byte_text;
+use webprobe_intruder::intruder::Matrix;
 use webprobe_intruder::intruder::{self, Attack, AttackType, RecursiveWalk, SetSpec, Template};
 
 // ---------- settings ----------
@@ -491,21 +493,24 @@ impl PayloadEncoding {
         {
             return raw;
         }
-        self.apply(payload).into_bytes()
+        byte_text::to_bytes(&self.apply(payload)).into_owned()
     }
 
     /// `payload` with every character of the set percent-encoded (each of
     /// its UTF-8 bytes, lowercase hex as Burp sends it, #894), the rest
-    /// unchanged.
+    /// unchanged. A payload byte that is not text (`byte_text`) is matched as
+    /// its Latin-1 character and encoded as the one byte.
     pub fn apply(&self, payload: &str) -> String {
         if !self.enabled {
             return payload.to_string();
         }
         let mut out = String::with_capacity(payload.len());
         for ch in payload.chars() {
-            if self.chars.contains(ch) {
+            let byte = byte_text::byte_of(ch);
+            if self.chars.contains(byte.map_or(ch, char::from)) {
                 let mut buf = [0u8; 4];
-                for b in ch.encode_utf8(&mut buf).bytes() {
+                let text = ch.encode_utf8(&mut buf).as_bytes();
+                for b in byte.as_ref().map_or(text, std::slice::from_ref) {
                     out.push_str(&format!("%{b:02x}"));
                 }
             } else {
@@ -813,6 +818,24 @@ pub fn payloads_reflected(
     payloads
         .iter()
         .map(|p| match p {
+            // Bytes that are not text have no place in the text view.
+            Some(p) if byte_text::has_bytes(p) => {
+                let body = if cfg.exclude_headers {
+                    &response[webprobe_support::util::parse_http(response)
+                        .head_len
+                        .min(response.len())..]
+                } else {
+                    response
+                };
+                let p = byte_text::to_bytes(p);
+                body.windows(p.len()).any(|w| {
+                    if cfg.case_sensitive {
+                        w == &p[..]
+                    } else {
+                        w.eq_ignore_ascii_case(&p)
+                    }
+                })
+            }
             Some(p) if !p.is_empty() => {
                 if cfg.case_sensitive {
                     hay.contains(p.as_str())
@@ -923,7 +946,7 @@ impl ResultRow {
         self.payloads
             .iter()
             .flatten()
-            .cloned()
+            .map(|p| byte_text::shown(p))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -935,7 +958,8 @@ impl ResultRow {
             out.push(self.payload_text());
         } else {
             for i in 0..sets {
-                out.push(self.payloads.get(i).cloned().flatten().unwrap_or_default());
+                let payload = self.payloads.get(i).and_then(Option::as_deref);
+                out.push(byte_text::shown(payload.unwrap_or_default()).into_owned());
             }
         }
         out.push(self.status.clone());
@@ -1142,7 +1166,8 @@ pub struct RunState {
     pub paused: AtomicBool,
     pub stop: AtomicBool,
     pub done: AtomicUsize,
-    /// Requests planned; `None` while recursive grep keeps going.
+    /// Requests planned; `None` with recursive grep, or null payloads that
+    /// continue until the attack is stopped.
     pub total: Option<usize>,
     pub rows: Mutex<Vec<Arc<ResultRow>>>,
     /// Probe tasks deliver their rows over this channel (issue #42);
@@ -1210,7 +1235,7 @@ impl RunState {
                 total.map(|t| t.to_string()).unwrap_or_else(|| "?".into())
             ),
             (true, false, Some(t)) => format!("Attack running: {done} of {t}"),
-            (true, false, None) => format!("Attack running: {done} requests (recursive grep)"),
+            (true, false, None) => format!("Attack running: {done} requests"),
             (false, _, _) if self.error.lock().is_some() => format!(
                 "Stopped: payload processor failed: {}",
                 self.error.lock().clone().unwrap_or_default()
@@ -1287,7 +1312,7 @@ impl RunState {
 /// The attack's request source: a precomputed matrix or a recursive walk.
 enum Source {
     Matrix {
-        attacks: Vec<Attack>,
+        attacks: Matrix,
         next: AtomicUsize,
     },
     Recursive {
@@ -1450,19 +1475,20 @@ pub(crate) fn start_with_processor_within(
     settings: AttackSettings,
     (processor, processor_timeout): (Option<RecursiveProcessor>, Duration),
 ) -> Result<Arc<RunState>, StartError> {
-    let template = Template::parse(template_text)?;
+    let template = Template::for_attack(template_text)?;
     let positions = template.positions();
-    if positions == 0 {
-        return Err("no payload positions: mark at least one with §".into());
-    }
     crate::conversion_tags::check_template(&shared, &template).map_err(|e| e.to_string())?;
-    let sets = kind.sets_needed(positions);
+    // Without a position only null payloads work, which `Matrix::new` checks.
+    let sets = kind.sets_needed(positions).max(1);
     if specs.len() < sets {
         return Err(format!("{} needs {sets} payload set(s)", kind.label()).into());
     }
     let state_template = template.clone();
     let (source, total, workers) = match RecursiveWalk::new(kind, &specs[..sets]) {
         Some(walk) => {
+            if positions == 0 {
+                return Err(intruder::IntruderError::NoPositions.into());
+            }
             if !settings.grep_extract.enabled || settings.grep_extract.items.is_empty() {
                 return Err(
                     "\"extract grep\" items must be defined to use recursive grep payloads.".into(),
@@ -1481,10 +1507,15 @@ pub(crate) fn start_with_processor_within(
             )
         }
         None => {
-            let attacks =
-                intruder::requests_specs(&template, kind, &specs, intruder::REQUEST_LIMIT)?;
-            let total = attacks.len();
-            let workers = settings.pool.max_concurrent.clamp(1, 999).min(total.max(1));
+            // Only the sets are in memory; each request is made when it is
+            // sent. The desktop asks first about more than `REQUEST_LIMIT`.
+            let attacks = Matrix::new(&template, kind, &specs)?;
+            let total = attacks.total();
+            let workers = settings
+                .pool
+                .max_concurrent
+                .clamp(1, 999)
+                .min(total.unwrap_or(usize::MAX).max(1));
             (
                 Source::Matrix {
                     attacks,
@@ -1492,11 +1523,7 @@ pub(crate) fn start_with_processor_within(
                 },
                 // Requests planned, including the baseline (request 0) when
                 // the template's method allows one.
-                Some(if baseline_allowed(&template) {
-                    total + 1
-                } else {
-                    total
-                }),
+                total.map(|n| n + usize::from(baseline_allowed(&template))),
                 workers,
             )
         }
@@ -1530,7 +1557,7 @@ pub(crate) fn start_with_processor_within(
         kind.label(),
         total
             .map(|t| t.to_string())
-            .unwrap_or_else(|| "recursive".into())
+            .unwrap_or_else(|| "an open number of".into())
     ));
     let source = Arc::new(source);
     // Throttle: the next permitted request start time and the request count.
@@ -1873,7 +1900,7 @@ impl Dispatch<'_> {
         self.state.stop.load(Ordering::SeqCst)
     }
 
-    async fn matrix(&self, attacks: &[Attack], next: &AtomicUsize) {
+    async fn matrix(&self, attacks: &Matrix, next: &AtomicUsize) {
         let mut probes = tokio::task::JoinSet::new();
         loop {
             if self.paused_out().await {
@@ -1885,7 +1912,7 @@ impl Dispatch<'_> {
                 break;
             }
             let i = next.fetch_add(1, Ordering::SeqCst);
-            let Some(attack) = attacks.get(i).cloned() else {
+            let Some(attack) = attacks.attack(i) else {
                 break;
             };
             if self.napped(self.throttle_wait()).await {

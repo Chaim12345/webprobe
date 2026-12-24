@@ -365,23 +365,12 @@ pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
 fn request_to_intruder(app: &mut App, req: String, host: &str, port: u16, https: bool) {
     // #663: a new tab unless the current one is still empty, as in Burp.
     app.intr.tab_for_send(None);
-    let service = Service::of_tab(host, port, https);
-    app.intr.target = service.as_ref().map(Service::origin).unwrap_or_default();
-    if let Some(service) = service {
-        let sent = util::get_header(&util::parse_http(req.as_bytes()).headers, "Host");
-        let default = if https { 443 } else { 80 };
-        let same = sent.is_some_and(|sent| {
-            let (host, port) = net::split_h_p(&sent, default);
-            Service::new(&host, port, https)
-                .authority()
-                .eq_ignore_ascii_case(&service.authority())
-        });
-        if !same {
-            app.intr.update_host = false;
-        }
-    }
     app.intr.req = req;
     app.intr.https = https;
+    app.intr.target = Service::of_tab(host, port, https)
+        .map(|service| service.origin())
+        .unwrap_or_default();
+    app.intr.keep_other_host_header();
     app.tab = Tab::Intruder;
 }
 

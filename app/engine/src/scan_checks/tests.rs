@@ -668,6 +668,79 @@ fn every_burp_issue_name_has_a_type() {
     }
 }
 
+/// A server whose pages redirect as `to` says, and the paths it was asked for.
+fn redirecting_lab(
+    to: impl Fn(&str) -> Option<&'static str> + Send + Sync + 'static,
+) -> (
+    u16,
+    std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>,
+) {
+    let seen = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, move |_method, path, _raw| {
+        log.lock().push(path.to_string());
+        match to(path) {
+            Some(location) => format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+            None => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into(),
+        }
+    });
+    (port, seen)
+}
+
+/// #1858: a check's redirects reach the page the site sent it to, each
+/// resolved against the request that was redirected.
+#[test]
+fn a_check_follows_redirects_as_a_browser_does() {
+    let (port, seen) = redirecting_lab(|path| match path {
+        "/a/page" => Some("?step=2"),
+        "/a/page?step=2" => Some("../b/./c#top"),
+        "/b/c" => Some("//other.test/x"),
+        _ => None,
+    });
+    let cx = timing_gate_tests::ctx(&crate::net::Shared::in_memory(), port);
+    let chain = cx.send_following(&format!(
+        "GET /a/page HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+    ));
+    assert_eq!(chain.len(), 3);
+    assert_eq!(*seen.lock(), ["/a/page", "/a/page?step=2", "/b/c"]);
+}
+
+/// #1858: the PHP check's second redirect is relative to the first one's
+/// page, not to the upload form.
+#[test]
+fn the_php_check_follows_a_chain_of_relative_redirects() {
+    let (port, seen) = redirecting_lab(|path| match path {
+        "/form/upload" => Some("/files/list"),
+        "/files/list" => Some("?new=1"),
+        "/files/list?new=1" => Some("last"),
+        _ => None,
+    });
+    let body = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--b--\r\n";
+    let issues = lab_scan(
+        port,
+        &["active.php-code-injection"],
+        "POST",
+        "/form/upload",
+        format!(
+            "POST /form/upload HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(issues.is_empty(), "{issues:?}");
+    let seen = seen.lock();
+    assert!(
+        seen.ends_with(&[
+            "/files/list".into(),
+            "/files/list?new=1".into(),
+            "/files/last".into()
+        ]),
+        "{seen:?}"
+    );
+}
+
 #[test]
 fn kind_applicability() {
     let pt = |kind: IpKind| InsertionPoint::new(kind, "x", "v");

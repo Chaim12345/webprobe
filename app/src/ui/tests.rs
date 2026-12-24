@@ -2198,12 +2198,12 @@ fn organizer_copy_and_export_entries() {
     let mut app = app;
     let ctx = egui::Context::default();
     super::views::organizer_item_action(&mut app, &ctx, id, "scope");
-    assert!(
-        app.shared
-            .scope
-            .lock()
-            .in_scope("https://lab.local/anything")
-    );
+    {
+        let scope = app.shared.scope.lock();
+        assert!(scope.in_scope("https://lab.local:8443/anything"));
+        // The site on the default port is another one (#1825).
+        assert!(!scope.in_scope("https://lab.local/anything"));
+    }
     app.org.sel = Some(id);
     super::views::organizer_item_action(&mut app, &ctx, id, "delete");
     assert!(app.shared.organizer().lock().get(id).is_none());
@@ -2260,6 +2260,21 @@ fn send_to_intruder_keeps_the_destination_and_the_host_header() {
             (app.intr.target.as_str(), app.intr.update_host),
             (target, true)
         );
+    }
+
+    // An extension names the target itself.
+    for (header, update_host) in [("other.test", false), ("lab.local", true)] {
+        app.shared
+            .ui_events
+            .push(webprobe_core::ext_calls::ToolSend::Intruder {
+                request: format!("GET /x HTTP/1.1\r\nHost: {header}\r\n\r\n"),
+                target: "http://lab.local".into(),
+                https: false,
+                tab_name: String::new(),
+            });
+        crate::tools::drain_tool_sends(&mut app);
+        assert_eq!(app.intr.target, "http://lab.local");
+        assert_eq!(app.intr.update_host, update_host, "{header}");
     }
 
     // The copied forms name the same place.

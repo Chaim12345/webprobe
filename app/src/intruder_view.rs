@@ -59,6 +59,26 @@ pub struct IntruderTabs {
 }
 
 impl IntruderView {
+    /// For a request just put in the tab: when its Host header names another
+    /// place than the target, it is sent with that header (#1870).
+    pub fn keep_other_host_header(&mut self) {
+        use crate::{net, repeater_ops::Service, util};
+        let default = if self.https { 443 } else { 80 };
+        let authority = |text: &str| {
+            let (host, port) = net::split_h_p(text, default);
+            Service::new(&host, port, self.https)
+                .authority()
+                .to_ascii_lowercase()
+        };
+        let Some((_, target)) = self.target.split_once("://") else {
+            return;
+        };
+        let sent = util::get_header(&util::parse_http(self.req.as_bytes()).headers, "Host");
+        if sent.map(|sent| authority(&sent)) != Some(authority(target.trim_end_matches('/'))) {
+            self.update_host = false;
+        }
+    }
+
     fn ensure_tabs(&mut self) {
         if self.tabs.names.is_empty() {
             self.tabs.names = vec!["1".into()];

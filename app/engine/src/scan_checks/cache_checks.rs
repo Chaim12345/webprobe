@@ -393,7 +393,7 @@ impl WebCachePoisoning {
             )
         };
         let detail = format!(
-            "The application appears to support the use of a custom HTTP header to override the {}.<br><br>Burp added the following headers to the request:<br><br>{}<br><br>{tail}",
+            "The application appears to support the use of a custom HTTP header to override the {}.<br><br>WebProbe added the following headers to the request:<br><br>{}<br><br>{tail}",
             probe.kind.label(),
             util::html_encode(&headers_text(&probe.headers)).replace('\n', "<br>")
         );
@@ -429,7 +429,7 @@ impl WebCachePoisoning {
             )
         };
         let detail = format!(
-            "The application supports the use of a custom HTTP header to override the {}, and uses a cache that can be manipulated into saving responses that have been influenced by this header.<br><br>Burp added the following headers to the request:<br><br>{}<br><br>{result}. Burp then resent the request without these headers and got the same response, indicating that it had been cached.",
+            "The application supports the use of a custom HTTP header to override the {}, and uses a cache that can be manipulated into saving responses that have been influenced by this header.<br><br>WebProbe added the following headers to the request:<br><br>{}<br><br>{result}. WebProbe then resent the request without these headers and got the same response, indicating that it had been cached.",
             probe.kind.label(),
             util::html_encode(&headers_text(&probe.headers)).replace('\n', "<br>")
         );
@@ -975,7 +975,7 @@ impl RequestCheck for UnkeyedInputPoisoning {
             let (how, confidence) = match &found {
                 Unkeyed::Poisoned { canary } => (
                     format!(
-                        "Burp sent the value {canary} in the {kind}, and the response reflected it. Requests that then carried different values in the {kind} received the same response containing {canary}, so the cache had stored it and served it to them."
+                        "WebProbe sent the value {canary} in the {kind}, and the response reflected it. Requests that then carried different values in the {kind} received the same response containing {canary}, so the cache had stored it and served it to them."
                     ),
                     "Certain",
                 ),

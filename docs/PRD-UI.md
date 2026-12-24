@@ -63,7 +63,7 @@ checked against the reference app before it is marked ✅.
 | ID | Requirement | Acceptance | Status | Tasks |
 |---|---|---|---|---|
 | UI-ME-01 | Views: Pretty, Raw, Hex (all), Render (responses); optional Params/Headers/Cookies tabs | Switching keeps scroll and selection | ✅ | B-02, B-03, E-01 |
-| UI-ME-02 | Pretty printing for JSON, XML, HTML | Reformat on view, never alters the sent bytes | 🚧 missing: XML and HTML pretty-printing | B-03 |
+| UI-ME-02 | Pretty printing for JSON, XML, HTML | Reformat on view, never alters the sent bytes | ✅ also JSONP, server-sent events, packed JavaScript and CSS, forms and multipart bodies | B-03 |
 | UI-ME-03 | Toolbar toggles: hide non-printing characters, word wrap, show `\n`, menu | Four icon buttons | ✅ | B-02 |
 | UI-ME-04 | Line numbers, syntax highlighting, font size | Gutter, token colours, size control | ✅ | B-02 |
 | UI-ME-05 | Search bar with next/previous and highlight count, case and regex options | `0 highlights` readout | 🚧 missing: regex option in the editor search bar | B-02, E-06 |

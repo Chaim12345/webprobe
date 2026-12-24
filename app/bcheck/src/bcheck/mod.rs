@@ -1,6 +1,7 @@
 //! BCheck definition language: lexer, parser, AST and validation.
 //!
-//! Grammar source: PortSwigger "BCheck definition reference" (v2-beta).
+//! Grammar source: PortSwigger "BCheck definition reference" (v2-beta, which
+//! also reads v1-beta).
 //! Structure rules enforced here:
 //! - a `metadata` block is mandatory and must come first;
 //! - optional `run for each` then `define` blocks follow metadata;
@@ -14,11 +15,16 @@ use std::cell::Cell;
 use std::fmt;
 
 pub mod exec;
+mod pattern;
 pub mod runner;
+
+pub use pattern::{Pattern, PatternError};
 
 // Shared across the mutually recursive interpolation/expression parsers, so a
 // nested string cannot reset the budget. Each thread parses independently.
 const MAX_NESTING: usize = 64;
+/// Comparisons, `and`s, `or`s and `not`s in one condition.
+const MAX_CONDITION_NODES: usize = 256;
 thread_local! {
     static NESTING: Cell<usize> = const { Cell::new(0) };
 }
@@ -103,6 +109,8 @@ pub enum Expr {
     Str(Interpol),
     /// Integer literal (function args such as `random_str(10)`).
     Int(i64),
+    /// The regex of `regex_replace`, written as a string.
+    Regex(Box<Pattern>),
     /// `null` literal (allowed in `run for each` lists).
     Null,
 }
@@ -211,7 +219,7 @@ pub enum Stmt {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Condition {
-    Matches(Expr, Interpol),
+    Matches(Expr, Pattern),
     Differs(Expr, Expr),
     In(Expr, Expr),
     Is(Expr, Expr),
@@ -273,7 +281,6 @@ enum Tok {
     LBrace,
     RBrace,
     Dot,
-    Newline,
 }
 
 #[derive(Debug, Clone)]
@@ -288,11 +295,9 @@ fn lex(src: &str) -> Result<Vec<Lexed>, BcheckError> {
     let mut line = 1usize;
     while let Some(&c) = chars.peek() {
         match c {
+            // A line break never ends anything in a BCheck: a condition or a
+            // list may go on over it.
             '\n' => {
-                out.push(Lexed {
-                    tok: Tok::Newline,
-                    line,
-                });
                 line += 1;
                 chars.next();
             }
@@ -454,25 +459,62 @@ fn lex(src: &str) -> Result<Vec<Lexed>, BcheckError> {
 // Interpolated-string parts
 // ---------------------------------------------------------------------------
 
-/// Split raw string contents into text and `{expr}` holes. Escapes are
-/// resolved here (`\{` stays a literal brace; `\n`, `\s`, ... become their
-/// characters in interpolatable strings).
+/// Add what the escape `\` + `next` stands for in a string that is not a
+/// regex. `\` escapes a quote, a brace and itself; `\n`, `\r`, `\t`, `\s`,
+/// `\b` and `\f` are control characters (`\s` a space) in an interpolatable
+/// string only. Any other `\` is an ordinary character: the literal string
+/// `"\s"` is two characters.
+fn push_escape(text: &mut String, next: Option<char>, interpolatable: bool) {
+    let c = match next {
+        Some(c @ ('"' | '`' | '{' | '}' | '\\')) => c,
+        Some('n') if interpolatable => '\n',
+        Some('r') if interpolatable => '\r',
+        Some('t') if interpolatable => '\t',
+        Some('s') if interpolatable => ' ',
+        Some('b') if interpolatable => '\u{8}',
+        Some('f') if interpolatable => '\u{c}',
+        other => {
+            text.push('\\');
+            text.extend(other);
+            return;
+        }
+    };
+    text.push(c);
+}
+
+/// Split raw string contents into text and `{expr}` holes, with the escapes
+/// resolved ([`push_escape`]).
 fn parse_interpol(raw: &str, interpolatable: bool, line: usize) -> Result<Interpol, BcheckError> {
+    parse_parts(raw, interpolatable, line, push_escape)
+}
+
+/// A regex: like [`parse_interpol`], with every escape left as written for
+/// the regex engine, and compiled here so that a bad one is refused when the
+/// check is loaded.
+fn parse_pattern(raw: &str, interpolatable: bool, line: usize) -> Result<Pattern, BcheckError> {
+    let text = parse_parts(raw, interpolatable, line, |text, next, _| {
+        text.push('\\');
+        text.extend(next);
+    })?;
+    Pattern::new(text).map_err(|e| BcheckError {
+        line,
+        message: e.to_string(),
+    })
+}
+
+fn parse_parts(
+    raw: &str,
+    interpolatable: bool,
+    line: usize,
+    escape: fn(&mut String, Option<char>, bool),
+) -> Result<Interpol, BcheckError> {
     let _nesting = NestingGuard::enter(line)?;
     let mut parts = Vec::new();
     let mut text = String::new();
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\\' {
-            match chars.next() {
-                Some(next) => {
-                    // The reference's only escape rule ("use \ to escape
-                    // characters", e.g. `\{`) takes the escaped character
-                    // verbatim; both string kinds do the same.
-                    text.push(next);
-                }
-                None => text.push('\\'),
-            }
+            escape(&mut text, chars.next(), interpolatable);
             continue;
         }
         if interpolatable && c == '{' {
@@ -683,8 +725,18 @@ impl<'a> HoleParser<'a> {
                                     self.next();
                                     break;
                                 }
-                                Some(_) => {
-                                    args.push(self.expr()?);
+                                Some(next) => {
+                                    args.push(match next {
+                                        Tok::Str {
+                                            raw,
+                                            interpolatable,
+                                        } if name == "regex_replace" && args.len() == 1 => {
+                                            self.next();
+                                            let p = parse_pattern(raw, *interpolatable, self.line)?;
+                                            Expr::Regex(Box::new(p))
+                                        }
+                                        _ => self.expr()?,
+                                    });
                                     match self.next() {
                                         Some(Tok::Comma) => continue,
                                         Some(Tok::RParen) => break,
@@ -796,11 +848,6 @@ impl Parser {
         }
         t
     }
-    fn skip_newlines(&mut self) {
-        while matches!(self.peek(), Some(Tok::Newline)) {
-            self.pos += 1;
-        }
-    }
     fn err<T>(&self, msg: impl Into<String>) -> Result<T, BcheckError> {
         Err(BcheckError {
             line: self.line(),
@@ -830,15 +877,12 @@ impl Parser {
         }
     }
     fn definition(&mut self) -> Result<Definition, BcheckError> {
-        self.skip_newlines();
         let metadata = self.metadata()?;
-        self.skip_newlines();
         let mut run_for_each = Vec::new();
         let mut define = Vec::new();
         // optional `run for each:` then optional `define:` (docs place
         // run-for-each first; accept either order, enforce before given).
         loop {
-            self.skip_newlines();
             match self.peek() {
                 Some(Tok::Ident(s)) if s == "run" => {
                     self.next();
@@ -855,9 +899,7 @@ impl Parser {
                 _ => break,
             }
         }
-        self.skip_newlines();
         let (given, body) = self.given_block()?;
-        self.skip_newlines();
         if self.pos < self.toks.len() {
             return self.err("unexpected content after the check body");
         }
@@ -879,7 +921,6 @@ impl Parser {
         let mut author = None;
         let mut tags = Vec::new();
         loop {
-            self.skip_newlines();
             match self.peek() {
                 Some(Tok::Ident(k)) if is_metadata_key(k) => {
                     let key = k.clone();
@@ -916,7 +957,10 @@ impl Parser {
 
     fn string_value(&mut self) -> Result<String, BcheckError> {
         match self.next() {
-            Some(Tok::Str { raw, .. }) => Ok(unescape_literal(&raw)),
+            Some(Tok::Str {
+                raw,
+                interpolatable,
+            }) => Ok(unescape(&raw, interpolatable)),
             other => self.err(format!("expected string, got {other:?}")),
         }
     }
@@ -925,7 +969,6 @@ impl Parser {
     fn var_decls(&mut self, multi: bool) -> Result<Vec<VarDecl>, BcheckError> {
         let mut decls = Vec::new();
         loop {
-            self.skip_newlines();
             // a decl line: Ident Eq
             let is_decl = matches!(self.peek(), Some(Tok::Ident(_)))
                 && matches!(self.toks.get(self.pos + 1).map(|l| &l.tok), Some(Tok::Eq));
@@ -935,12 +978,10 @@ impl Parser {
             let decl_line = self.line();
             let name = self.ident()?;
             self.expect(Tok::Eq)?;
-            self.skip_newlines();
             let mut values = vec![self.value()?];
             if multi {
                 while matches!(self.peek(), Some(Tok::Comma)) {
                     self.next();
-                    self.skip_newlines();
                     // trailing comma before a new decl or the next block
                     if matches!(self.peek(), Some(Tok::Ident(_)))
                         && matches!(self.toks.get(self.pos + 1).map(|l| &l.tok), Some(Tok::Eq))
@@ -1014,7 +1055,6 @@ impl Parser {
                         line: start_line,
                     });
                 }
-                Some(Tok::Newline) => {}
                 Some(t) => inner.push(Lexed {
                     tok: t,
                     line: start_line,
@@ -1093,7 +1133,6 @@ impl Parser {
     fn statements(&mut self, top_level: bool) -> Result<Vec<Stmt>, BcheckError> {
         let mut out = Vec::new();
         loop {
-            self.skip_newlines();
             match self.peek() {
                 None => {
                     if top_level {
@@ -1128,7 +1167,10 @@ impl Parser {
             self.next();
             // examples use both quoted and bare names
             name = Some(match self.next() {
-                Some(Tok::Str { raw, .. }) => unescape_literal(&raw),
+                Some(Tok::Str {
+                    raw,
+                    interpolatable,
+                }) => unescape(&raw, interpolatable),
                 Some(Tok::Ident(s)) => s,
                 other => {
                     return self.err(format!(
@@ -1140,7 +1182,6 @@ impl Parser {
         self.expect(Tok::Colon)?;
         match kind.as_str() {
             "request" => {
-                self.skip_newlines();
                 // raw request: a lone string entry. A string immediately
                 // followed by `:` is a headers pair, i.e. modifications.
                 if matches!(self.peek(), Some(Tok::Str { .. })) && !self.str_is_pair_key() {
@@ -1163,7 +1204,6 @@ impl Parser {
             "payload" => {
                 let mut ops = Vec::new();
                 loop {
-                    self.skip_newlines();
                     let mode = match self.peek() {
                         Some(Tok::Ident(s)) if s == "appending" => ModMode::Append,
                         Some(Tok::Ident(s)) if s == "replacing" => ModMode::Replace,
@@ -1191,7 +1231,6 @@ impl Parser {
     fn request_mods(&mut self) -> Result<Vec<RequestMod>, BcheckError> {
         let mut mods = Vec::new();
         loop {
-            self.skip_newlines();
             let mode = match self.peek() {
                 Some(Tok::Ident(s)) if s == "appending" => {
                     self.next();
@@ -1255,7 +1294,6 @@ impl Parser {
                     self.expect(Tok::Colon)?;
                     let mut pairs = Vec::new();
                     loop {
-                        self.skip_newlines();
                         let k = self.value()?;
                         self.expect(Tok::Colon)?;
                         let v = self.value()?;
@@ -1323,22 +1361,15 @@ impl Parser {
 
     fn value_list(&mut self) -> Result<Vec<Value>, BcheckError> {
         let mut vals = vec![self.value()?];
-        loop {
-            self.skip_newlines();
-            match self.peek() {
-                Some(Tok::Comma) => {
-                    self.next();
-                    self.skip_newlines();
-                    if !matches!(
-                        self.peek(),
-                        Some(Tok::Str { .. }) | Some(Tok::LBrace) | Some(Tok::Ident(_))
-                    ) {
-                        break;
-                    }
-                    vals.push(self.value()?);
-                }
-                _ => break,
+        while matches!(self.peek(), Some(Tok::Comma)) {
+            self.next();
+            if !matches!(
+                self.peek(),
+                Some(Tok::Str { .. }) | Some(Tok::LBrace) | Some(Tok::Ident(_))
+            ) {
+                break;
             }
+            vals.push(self.value()?);
         }
         Ok(vals)
     }
@@ -1360,7 +1391,6 @@ impl Parser {
         let mut remediation = None;
         let mut detail = None;
         loop {
-            self.skip_newlines();
             let key = match self.peek() {
                 Some(Tok::Ident(s))
                     if matches!(
@@ -1413,7 +1443,6 @@ impl Parser {
         let body = self.statements(false)?;
         let mut arms = vec![(Some(cond), body)];
         loop {
-            self.skip_newlines();
             match self.peek() {
                 Some(Tok::Ident(s)) if s == "else" => {
                     self.next();
@@ -1457,7 +1486,7 @@ impl Parser {
     // Bound the AST as well as call-stack recursion: a flat AND/OR sequence
     // builds a left-deep tree whose validation and destruction are recursive.
     fn condition_node(&mut self) -> Result<(), BcheckError> {
-        if self.condition_nodes >= MAX_NESTING {
+        if self.condition_nodes >= MAX_CONDITION_NODES {
             return self.err("condition complexity limit exceeded");
         }
         self.condition_nodes += 1;
@@ -1534,11 +1563,12 @@ impl Parser {
         let op = self.ident()?;
         match op.as_str() {
             "matches" => {
+                let re_line = self.line();
                 let re = match self.next() {
                     Some(Tok::Str {
                         raw,
                         interpolatable,
-                    }) => parse_interpol(&raw, interpolatable, self.line())?,
+                    }) => parse_pattern(&raw, interpolatable, re_line)?,
                     other => {
                         return self.err(format!(
                             "expected regex string after `matches`, got {other:?}"
@@ -1594,28 +1624,19 @@ impl Parser {
     /// True when the string at the cursor is immediately followed by `:`
     /// (a headers pair key rather than a raw request body).
     fn str_is_pair_key(&self) -> bool {
-        let mut i = self.pos + 1;
-        while let Some(l) = self.toks.get(i) {
-            if l.tok != Tok::Newline {
-                return l.tok == Tok::Colon;
-            }
-            i += 1;
-        }
-        false
+        self.toks
+            .get(self.pos + 1)
+            .is_some_and(|l| l.tok == Tok::Colon)
     }
 }
 
-/// Resolve `\x` escapes in a literal (non-interpolating) context: the escaped
-/// character is taken verbatim.
-fn unescape_literal(raw: &str) -> String {
+/// A string's text where holes are not evaluated (metadata, names).
+fn unescape(raw: &str, interpolatable: bool) -> String {
     let mut out = String::new();
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
         if c == '\\' {
-            match chars.next() {
-                Some(n) => out.push(n),
-                None => out.push('\\'),
-            }
+            push_escape(&mut out, chars.next(), interpolatable);
         } else {
             out.push(c);
         }
@@ -1627,6 +1648,10 @@ fn unescape_literal(raw: &str) -> String {
 // Validation
 // ---------------------------------------------------------------------------
 
+/// `v2-beta` is `v1-beta` with additions (Burp 2023.10.3: `removing
+/// query_string`, `user_agent`, `insertion_point_base_value`, `report issue
+/// and continue`, a name per issue), so one grammar reads both.
+const LANGUAGES: &[&str] = &["v2-beta", "v1-beta"];
 const RESERVED_VARS: &[&str] = &[
     "base",
     "latest",
@@ -1666,11 +1691,11 @@ fn literal_text(v: &Value) -> Option<String> {
 
 pub fn validate(d: &Definition) -> Result<(), Vec<BcheckError>> {
     let mut errs = Vec::new();
-    if d.metadata.language != "v2-beta" {
+    if !LANGUAGES.contains(&d.metadata.language.as_str()) {
         errs.push(BcheckError {
             line: 1,
             message: format!(
-                "metadata language must be `v2-beta`, got `{}`",
+                "metadata language must be `v2-beta` or `v1-beta`, got `{}`",
                 d.metadata.language
             ),
         });
@@ -1880,7 +1905,7 @@ mod tests {
         match &arms[0].0 {
             Some(Condition::Matches(Expr::Path(p), re)) => {
                 assert_eq!(p, &vec!["latest".to_string(), "response".to_string()]);
-                assert!(matches!(&re.parts[0], Part::Text(t) if t == "AKIA[0-9A-Z]{16}"));
+                assert!(matches!(&re.text.parts[0], Part::Text(t) if t == "AKIA[0-9A-Z]{16}"));
             }
             other => panic!("bad condition {other:?}"),
         }
@@ -2075,17 +2100,19 @@ mod tests {
     }
 
     #[test]
-    fn negative_integers_and_verbatim_escapes() {
+    fn negative_integers_and_special_characters() {
         // a negative integer in a hole is an Int, not a variable reference
         let i = parse_interpol("{random_str(-10)}", true, 1).unwrap();
         match &i.parts[0] {
             Part::Hole(Expr::Call { args, .. }) => assert_eq!(args[0], Expr::Int(-10)),
             other => panic!("expected a call, got {other:?}"),
         }
-        // escapes take the escaped character verbatim in both string kinds:
-        // `\n` stays backslash-n's tail `n`, as the reference's `\{` rule reads
+        // `\n` is a line break in an interpolatable string and two characters
+        // in a literal one ("Special characters" in the reference)
         let i = parse_interpol("a\\nb", true, 1).unwrap();
-        assert!(matches!(&i.parts[0], Part::Text(t) if t == "anb"));
+        assert!(matches!(&i.parts[0], Part::Text(t) if t == "a\nb"));
+        let i = parse_interpol("a\\nb", false, 1).unwrap();
+        assert!(matches!(&i.parts[0], Part::Text(t) if t == "a\\nb"));
     }
 
     #[test]

@@ -175,7 +175,7 @@ impl PointCheck for NoSqlInjection {
             IpKind::Query | IpKind::Body => {
                 let query = matches!(ip.kind, IpKind::Query);
                 let name = util::encode_url_param(&ip.name);
-                let pair = format!("{name}={}", ip.value);
+                let pair = format!("{name}={}", ip.raw_value());
                 let op = |o: &str, v: &str| format!("{name}%5B%24{o}%5D={v}");
                 let probe = |key: &str, o: &str, v: &str| {
                     send(key, replace_pair(&cx.req, query, &pair, &op(o, v)))
@@ -222,8 +222,10 @@ impl PointCheck for NoSqlInjection {
                 }
                 // 3. $where syntax.
                 let quote = |key: &str, suffix: &str| {
-                    let v =
-                        util::encode_url_param(&format!("{}{suffix}", util::url_decode(&ip.value)));
+                    let v = util::encode_url_param(&format!(
+                        "{}{suffix}",
+                        util::url_decode(ip.raw_value())
+                    ));
                     send(
                         key,
                         replace_pair(&cx.req, query, &pair, &format!("{name}={v}")),
