@@ -152,7 +152,7 @@ pub fn backup_path(project: &Path, now: u64) -> PathBuf {
 /// would go on with a file that has another name.
 fn set_aside(old: &Path, backup: &Path) -> Result<(), ProjectError> {
     webprobe_core::project::hold::check_save(old)?;
-    match std::fs::rename(old, backup) {
+    match webprobe_core::project::db::rename(old, backup) {
         // Killed before its first save: there is only the log.
         Err(source) if old.exists() => {
             return Err(ProjectError::Replace {
@@ -186,7 +186,11 @@ pub fn startup(app: &mut crate::App) -> bool {
         return false;
     }
     let project = PathBuf::from(&app.proj.path);
-    match begin(&project, pid, now, pid_alive) {
+    // Its lock says so on every system, and also when the marker is an older one.
+    let open_elsewhere = webprobe_core::project::hold::check_save(&project).is_err();
+    match begin(&project, pid, now, |other| {
+        open_elsewhere || pid_alive(other)
+    }) {
         Startup::Normal => {
             app.eng.marker = Some(marker_path(&project));
             saved(&project)
@@ -326,6 +330,12 @@ mod tests {
         drop(held);
         set_aside(&old, &backup).unwrap();
         assert!(!old.exists() && backup.exists());
+        // What an interrupted save left would be taken for the journal of the
+        // next project of that name (#1866).
+        std::fs::write(&old, "a project").unwrap();
+        std::fs::write(d.join("p.wpdb-journal"), "its journal").unwrap();
+        set_aside(&old, &backup).unwrap();
+        assert!(!old.exists() && !d.join("p.wpdb-journal").exists());
         // Killed before its first save: there is nothing to move.
         set_aside(&old, &backup).unwrap();
         std::fs::remove_dir_all(&d).ok();
