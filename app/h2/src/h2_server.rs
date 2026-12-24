@@ -406,7 +406,8 @@ fn write_header_block(
 
 /// A header field as an HPACK literal without indexing, never Huffman: our
 /// encoder keeps no dynamic table, so the peer's table size cannot matter.
-fn encode_field(out: &mut Vec<u8>, name: &str, value: &str) {
+fn encode_field(out: &mut Vec<u8>, name: &str, value: impl AsRef<[u8]>) {
+    let value = value.as_ref();
     fn int(out: &mut Vec<u8>, mut v: usize, prefix: u8, flags: u8) {
         let max = (1usize << prefix) - 1;
         if v < max {
@@ -425,7 +426,7 @@ fn encode_field(out: &mut Vec<u8>, name: &str, value: &str) {
     int(out, name.len(), 7, 0);
     out.extend_from_slice(name.as_bytes());
     int(out, value.len(), 7, 0);
-    out.extend_from_slice(value.as_bytes());
+    out.extend_from_slice(value);
 }
 
 impl Conn {
@@ -958,11 +959,11 @@ fn trailer_block(fields: &[(String, String)]) -> Vec<u8> {
 /// The HPACK block of a response head (status and ordinary headers;
 /// connection-specific ones dropped, names lower-cased).
 fn response_block(head: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(head);
-    let mut lines = text.split("\r\n");
-    let status = lines
-        .next()
-        .unwrap_or("")
+    // As bytes: a value need not be UTF-8.
+    let mut lines = head
+        .split(|b| *b == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l));
+    let status = String::from_utf8_lossy(lines.next().unwrap_or_default())
         .split_whitespace()
         .nth(1)
         .filter(|c| c.len() == 3)
@@ -971,14 +972,15 @@ fn response_block(head: &[u8]) -> Vec<u8> {
     let mut block = Vec::new();
     encode_field(&mut block, ":status", &status);
     for line in lines.take_while(|l| !l.is_empty()) {
-        let Some((k, v)) = line.split_once(':') else {
+        let Some(colon) = line.iter().position(|b| *b == b':') else {
             continue;
         };
-        let name = k.trim().to_ascii_lowercase();
+        let (k, v) = (&line[..colon], &line[colon + 1..]);
+        let name = String::from_utf8_lossy(k.trim_ascii()).to_ascii_lowercase();
         if name.is_empty() || is_connection_header(&name) || name == "host" {
             continue;
         }
-        encode_field(&mut block, &name, v.trim());
+        encode_field(&mut block, &name, v.trim_ascii());
     }
     block
 }
@@ -987,13 +989,13 @@ fn response_block(head: &[u8]) -> Vec<u8> {
 /// the request is malformed (RFC 9113 §8.3).
 fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
     let (mut method, mut path, mut authority, mut scheme) = (None, None, None, None);
-    let mut headers: Vec<(String, String)> = Vec::new();
-    let mut cookies: Vec<String> = Vec::new();
+    let mut headers: Vec<(String, &[u8])> = Vec::new();
+    let mut cookies: Vec<&[u8]> = Vec::new();
     let mut regular = false;
     for (n, v) in fields {
         let name = std::str::from_utf8(n).ok()?;
-        let value = String::from_utf8_lossy(v).into_owned();
-        if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+        let value = v.as_slice();
+        if value.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))
             || name.bytes().any(|b| {
                 b.is_ascii_uppercase()
                     || b == b'\r'
@@ -1014,7 +1016,10 @@ fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
                 "scheme" => &mut scheme,
                 _ => return None,
             };
-            if slot.replace(value).is_some() {
+            if slot
+                .replace(String::from_utf8_lossy(value).into_owned())
+                .is_some()
+            {
                 return None;
             }
             continue;
@@ -1023,7 +1028,7 @@ fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
         if is_connection_header(name) && name != "te" {
             return None;
         }
-        if name == "te" && !value.eq_ignore_ascii_case("trailers") {
+        if name == "te" && !value.eq_ignore_ascii_case(b"trailers") {
             return None;
         }
         if name == "cookie" {
@@ -1039,19 +1044,22 @@ fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
         headers
             .iter()
             .find(|(k, _)| k == "host")
-            .map(|(_, v)| v.clone())
+            .map(|(_, v)| String::from_utf8_lossy(v).into_owned())
     })?;
     // Shown as Burp shows an HTTP/2 request: HTTP/1-style text, version
     // HTTP/2 (an HTTP/1 upstream gets HTTP/1.1, see net::as_http1).
-    let mut out = format!("{method} {path} HTTP/2\r\nHost: {host}\r\n");
-    for (k, v) in headers.iter().filter(|(k, _)| k != "host") {
-        out.push_str(&format!("{k}: {v}\r\n"));
+    let mut out = format!("{method} {path} HTTP/2\r\nHost: {host}\r\n").into_bytes();
+    let cookie = cookies.join(&b"; "[..]);
+    let cookie = (!cookies.is_empty()).then_some(("cookie", cookie.as_slice()));
+    let headers = headers.iter().filter(|(k, _)| k != "host");
+    for (k, v) in headers.map(|(k, v)| (k.as_str(), *v)).chain(cookie) {
+        out.extend_from_slice(k.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(v);
+        out.extend_from_slice(b"\r\n");
     }
-    if !cookies.is_empty() {
-        out.push_str(&format!("cookie: {}\r\n", cookies.join("; ")));
-    }
-    out.push_str("\r\n");
-    Some((method, out.into_bytes()))
+    out.extend_from_slice(b"\r\n");
+    Some((method, out))
 }
 
 // Local-type impl of the support-crate trait (moved with io_traits in L8, #38).
@@ -1101,6 +1109,29 @@ mod trailer_frame_tests {
         assert_eq!(f[1].1, FLAG_END_HEADERS);
         let joined: Vec<u8> = f.iter().flat_map(|x| x.2.clone()).collect();
         assert_eq!(joined, block);
+    }
+
+    /// #1805: header values are bytes, in both directions.
+    #[test]
+    fn header_values_that_are_not_utf8_keep_their_bytes() {
+        let field = |n: &[u8], v: &[u8]| (n.to_vec(), v.to_vec());
+        let (_, head) = request_head(&[
+            field(b":method", b"GET"),
+            field(b":scheme", b"https"),
+            field(b":authority", b"h.test"),
+            field(b":path", b"/"),
+            field(b"x-a", b"caf\xe9"),
+            field(b"cookie", b"a=\xff"),
+            field(b"cookie", b"b=1"),
+        ])
+        .unwrap();
+        assert_eq!(
+            head,
+            b"GET / HTTP/2\r\nHost: h.test\r\nx-a: caf\xe9\r\ncookie: a=\xff; b=1\r\n\r\n"
+        );
+        let block = response_block(b"HTTP/1.1 200 OK\r\nX-B: \xe9 \r\n\r\n");
+        let fields = hpack::Decoder::new().decode(&block).unwrap();
+        assert_eq!(fields, [field(b":status", b"200"), field(b"x-b", b"\xe9")]);
     }
 
     #[test]

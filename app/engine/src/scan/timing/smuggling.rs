@@ -231,9 +231,9 @@ pub fn h2_request(text: &str, t: Technique) -> Option<H2Request> {
             "content-length" | "connection" => {}
             "transfer-encoding" if t == Technique::Http2CrlfBoogaloo => headers.push((
                 format!("x-{}", rnd(5)),
-                format!("x\r\nTransfer-Encoding: {value}"),
+                format!("x\r\nTransfer-Encoding: {value}").into_bytes(),
             )),
-            _ => headers.push((name.to_string(), value.to_string())),
+            _ => headers.push((name.to_string(), value.as_bytes().to_vec())),
         }
     }
     Some(H2Request {
@@ -318,6 +318,7 @@ pub fn h2_text(req: &H2Request) -> String {
         req.method, req.path, req.authority
     );
     for (k, v) in &req.headers {
+        let v = String::from_utf8_lossy(v);
         let v = v.replace('\r', "\\r").replace('\n', "\\n");
         out.push_str(&format!("{k}: {v}\r\n"));
     }

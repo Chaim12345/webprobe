@@ -205,7 +205,9 @@ pub struct H2Request {
     pub scheme: String,
     pub authority: String,
     pub path: String,
-    pub headers: Vec<(String, String)>,
+    /// Names, and the values as the bytes they are: a tester may send, and a
+    /// server answer, what is not UTF-8.
+    pub headers: Vec<(String, Vec<u8>)>,
     pub body: Vec<u8>,
     /// A Connection header to send anyway (Repeater with "Strip Connection
     /// header over HTTP/2" off); otherwise connection headers are dropped.
@@ -292,7 +294,7 @@ impl StreamError {
 /// Per-stream response assembly plus outbound flow-control accounting.
 struct StreamRx {
     status: Option<String>,
-    headers: Vec<(String, String)>,
+    headers: Vec<(String, Vec<u8>)>,
     body: Vec<u8>,
     block: Vec<u8>,
     in_continuation: bool,
@@ -311,7 +313,7 @@ struct StreamRx {
     /// Fields of a header block after the body (F-27 slice 1b, #1318):
     /// gRPC's grpc-status travels here, so they stay trailers in the
     /// HTTP/1.1 form (a chunked body's trailer section), not head fields.
-    trailers: Vec<(String, String)>,
+    trailers: Vec<(String, Vec<u8>)>,
     /// `done` was decided here, for a response nobody wants the body of: the
     /// server goes on sending it.
     unread: bool,
@@ -343,7 +345,8 @@ impl StreamRx {
 
     /// The HTTP/1.1 head of the response so far (no framing headers).
     fn head_h1(&self, framing: &str) -> Vec<u8> {
-        let mut out = format!("HTTP/1.1 {}\r\n", self.status.as_deref().unwrap_or("502"));
+        let status = self.status.as_deref().unwrap_or("502");
+        let mut out = format!("HTTP/1.1 {status}\r\n").into_bytes();
         for (k, v) in &self.headers {
             let lower = k.to_ascii_lowercase();
             if lower == "content-length"
@@ -352,11 +355,11 @@ impl StreamRx {
             {
                 continue;
             }
-            out.push_str(&format!("{k}: {v}\r\n"));
+            push_field(&mut out, k, v);
         }
-        out.push_str(framing);
-        out.push_str("\r\n");
-        out.into_bytes()
+        out.extend_from_slice(framing.as_bytes());
+        out.extend_from_slice(b"\r\n");
+        out
     }
 
     /// The head is in: ask the sink how to read the body. Streamed to an
@@ -406,20 +409,19 @@ impl StreamRx {
             .map_err(|_| StreamError::fatal("h2 decode: malformed header block"))?;
         let fields = decoded.map_err(|e| StreamError::fatal(format!("h2 decode: {e:?}")))?;
         let mut status: Option<String> = None;
-        let mut headers: Vec<(String, String)> = Vec::new();
+        let mut headers: Vec<(String, Vec<u8>)> = Vec::new();
         for (name, value) in fields {
             let name = String::from_utf8_lossy(&name).into_owned();
-            let value = String::from_utf8_lossy(&value).into_owned();
             // Never let a decoded field break the normalized HTTP/1.1 view
             // (CR/LF would split headers or the message body).
             if name.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-                || value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+                || value.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))
             {
                 continue;
             }
             if let Some(rest) = name.strip_prefix(':') {
                 if rest == "status" {
-                    status = Some(value);
+                    status = Some(String::from_utf8_lossy(&value).into_owned());
                 }
                 continue;
             }
@@ -497,7 +499,7 @@ impl StreamRx {
             {
                 continue;
             }
-            out.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+            push_field(&mut out, k, v);
         }
         if let Some(last_chunk) = last_chunk {
             // HTTP/1.1 carries trailers only after a chunked body.
@@ -521,11 +523,19 @@ impl StreamRx {
     fn last_chunk(&self) -> Vec<u8> {
         let mut out = b"0\r\n".to_vec();
         for (k, v) in &self.trailers {
-            out.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+            push_field(&mut out, k, v);
         }
         out.extend_from_slice(b"\r\n");
         out
     }
+}
+
+/// One header line, the value byte for byte.
+fn push_field(out: &mut Vec<u8>, name: &str, value: &[u8]) {
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(b": ");
+    out.extend_from_slice(value);
+    out.extend_from_slice(b"\r\n");
 }
 
 /// What [`Conn::gated_frames`] made: the frames to write now, the frames that
@@ -1033,10 +1043,10 @@ impl<S: Read + Write> Conn<S> {
                 continue;
             }
             // `te` is the one connection header HTTP/2 allows, and only "trailers".
-            if !req.verbatim && lower == "te" && !v.eq_ignore_ascii_case("trailers") {
+            if !req.verbatim && lower == "te" && !v.eq_ignore_ascii_case(b"trailers") {
                 continue;
             }
-            headers.push((lower.into_bytes(), v.as_bytes().to_vec()));
+            headers.push((lower.into_bytes(), v.clone()));
         }
         if let Some(c) = &req.connection {
             headers.push((b"connection".to_vec(), c.as_bytes().to_vec()));
@@ -1600,6 +1610,27 @@ pub fn empty_settings_value() -> String {
     base64url(&[0, 2, 0, 0, 0, 0])
 }
 
+/// The values of a head's header lines as `parse_http` finds them, but as
+/// bytes: it makes text of them, which changes what is not UTF-8.
+fn header_values(head: &[u8]) -> Vec<Vec<u8>> {
+    let mut values: Vec<Vec<u8>> = Vec::new();
+    for line in head.split(|b| *b == b'\n').skip(1) {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        if matches!(line[0], b' ' | b'\t') {
+            // A folded line belongs to the header before it.
+            if let Some(value) = values.last_mut() {
+                value.push(b' ');
+                value.extend_from_slice(line.trim_ascii());
+            }
+        } else if let Some(colon) = line.iter().position(|b| *b == b':') {
+            values.push(line[colon + 1..].trim_ascii().to_vec());
+        }
+    }
+    values
+}
+
 /// Build an `H2Request` from a raw origin-form HTTP/1.x request.
 pub fn request_from_raw(raw: &[u8], scheme: &str) -> Option<H2Request> {
     let parts = webprobe_support::util::parse_http(raw);
@@ -1610,12 +1641,18 @@ pub fn request_from_raw(raw: &[u8], scheme: &str) -> Option<H2Request> {
     if authority.is_empty() {
         return None;
     }
+    let mut values = header_values(&raw[..parts.head_len]);
+    if values.len() != parts.headers.len() {
+        // The two readings of the head differ: take the one the names are from.
+        values = (parts.headers.iter())
+            .map(|(_, v)| v.as_bytes().to_vec())
+            .collect();
+    }
     let mut headers = Vec::new();
-    for (k, v) in &parts.headers {
-        if k.eq_ignore_ascii_case("Host") {
-            continue;
+    for ((k, _), v) in parts.headers.iter().zip(values) {
+        if !k.eq_ignore_ascii_case("Host") {
+            headers.push((k.clone(), v));
         }
-        headers.push((k.clone(), v.clone()));
     }
     let mut body = raw[parts.head_len..].to_vec();
     // HTTP/2 has no chunked transfer coding; send the decoded octets.
@@ -1887,6 +1924,40 @@ mod tests {
             verbatim: false,
             declared_length: None,
         }
+    }
+
+    /// #1805: header values are bytes. What is not UTF-8 reaches the server,
+    /// and comes back from it, as it was written, as over HTTP/1.
+    #[test]
+    fn header_values_that_are_not_utf8_keep_their_bytes() {
+        let raw = b"GET / HTTP/1.1\r\nHost: h.test\r\nX-Sent: a\xe9\xff\r\n  b\xfe\r\n\r\n";
+        let req = request_from_raw(raw, "https").unwrap();
+        let mut enc = Encoder::new();
+        let head = enc.encode(vec![
+            (b":status".as_ref(), b"200".as_ref()),
+            (b"x-got".as_ref(), b"caf\xe9".as_ref()),
+        ]);
+        let trailer = enc.encode(vec![(b"x-last".as_ref(), b"\xff".as_ref())]);
+        let mut conn = Conn::new(scripted(&[
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, FLAG_END_HEADERS, 1, &head),
+            (FRAME_DATA, 0, 1, b"ok"),
+            (FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, 1, &trailer),
+        ]));
+        let answer = conn.exchange(&req, None).unwrap();
+        let has = |part: &[u8]| answer.windows(part.len()).any(|w| w == part);
+        assert!(has(b"\r\nx-got: caf\xe9\r\n") && has(b"\r\nx-last: \xff\r\n"));
+        let written = conn.into_inner().out;
+        let mut rest = &written[PREFACE.len()..];
+        let block = loop {
+            let (f, used) = parse_frame(rest, MAX_FRAME).unwrap().unwrap();
+            rest = &rest[used..];
+            if f.ty == FRAME_HEADERS {
+                break f.payload;
+            }
+        };
+        let sent = Decoder::new().decode(&block).unwrap();
+        assert!(sent.contains(&(b"x-sent".to_vec(), b"a\xe9\xff b\xfe".to_vec())));
     }
 
     /// The RST_STREAM frames in what the client wrote: stream and code.
@@ -2317,7 +2388,7 @@ mod tests {
             scheme: "https".into(),
             authority: "example.com".into(),
             path: "/".into(),
-            headers: vec![("cookie".to_string(), big)],
+            headers: vec![("cookie".to_string(), big.into())],
             body: vec![],
             connection: None,
             verbatim: false,
