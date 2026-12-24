@@ -4,11 +4,13 @@
 //! §8: no cleartext network mode; a non-loopback bind without TLS is
 //! refused outright in this slice).
 
+use std::cell::Cell;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use webprobe_support::util::spawn_named;
 
@@ -28,8 +30,16 @@ const _: () = assert!(
     "feeds must leave client slots free"
 );
 const MAX_HEAD_BYTES: usize = 64 * 1024;
-const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// The longest body read from a client that has not shown a valid token.
+const MAX_ANONYMOUS_BODY_BYTES: usize = 64 * 1024;
+/// The longest silence of a client while it is read from.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the TLS handshake and the request may take together, and how
+/// long an upload may once its token is known. A client slot is not held for
+/// longer by sending slowly.
+const REQUEST_TIME: Duration = Duration::from_secs(30);
+const UPLOAD_TIME: Duration = Duration::from_secs(15 * 60);
 
 /// The default listener: loopback only, an unassigned high port that does
 /// not collide with the Burp REST API's 1337.
@@ -128,10 +138,14 @@ fn accept_loop_with(
         let tls = tls.clone();
         spawn_named("teamserver-client", move || {
             let _slot = ClientSlot(slot);
-            let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
             let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+            let until = Cell::new(Instant::now() + REQUEST_TIME);
+            let mut stream = Timed {
+                stream,
+                until: &until,
+            };
             match tls {
-                None => handle(&mut { stream }, &state, true),
+                None => handle(&mut stream, &until, &state, true),
                 Some(config) => {
                     let Ok(conn) = rustls::ServerConnection::new(config) else {
                         return;
@@ -139,7 +153,7 @@ fn accept_loop_with(
                     // The handshake runs on the first read; a failed one
                     // reads as a closed connection.
                     let mut tls = rustls::StreamOwned::new(conn, stream);
-                    handle(&mut tls, &state, false);
+                    handle(&mut tls, &until, &state, false);
                     // The body runs to the end of the connection, so the
                     // client needs a clean TLS close to tell it from a cut.
                     tls.conn.send_close_notify();
@@ -147,6 +161,33 @@ fn accept_loop_with(
                 }
             }
         });
+    }
+}
+
+/// A client's socket, read from until a point in time.
+struct Timed<'a> {
+    stream: TcpStream,
+    until: &'a Cell<Instant>,
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.until.get().saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left.min(READ_TIMEOUT)))?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Timed<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
     }
 }
 
@@ -176,10 +217,23 @@ impl Drop for ClientSlot {
 /// (serve_event_stream below) is the one long-lived response.
 /// `loopback_host` asks for the DNS-rebinding guard, which a plaintext
 /// loopback listener needs; over TLS a rebound name fails certificate
-/// validation instead.
-fn handle<S: Read + Write>(stream: &mut S, state: &ServerState, loopback_host: bool) {
-    match read_request(stream) {
+/// validation instead. `until` is when reading from the client ends.
+fn handle<S: Read + Write>(
+    stream: &mut S,
+    until: &Cell<Instant>,
+    state: &ServerState,
+    loopback_host: bool,
+) {
+    let may_upload = |headers: &[(String, String)]| {
+        let known = routes::authenticate(headers, &state.accounts).is_some();
+        if known {
+            until.set(Instant::now() + UPLOAD_TIME);
+        }
+        known
+    };
+    match read_request(stream, may_upload) {
         RequestRead::Closed => {}
+        RequestRead::Unknown => respond(stream, &routes::unauthorized()),
         RequestRead::TooLarge => respond(
             stream,
             &Response::json_error(413, "the upload exceeds this server's 64 MiB cap"),
@@ -196,7 +250,13 @@ fn handle<S: Read + Write>(stream: &mut S, state: &ServerState, loopback_host: b
                 return;
             }
             match routes::event_stream_target(&request, state) {
-                Some(Ok((id, since))) => serve_event_stream(stream, state, &id, since),
+                Some(Ok((id, since))) => {
+                    // Asked again before every message: a removed member or
+                    // a revoked token ends an open feed too.
+                    let allowed =
+                        || matches!(routes::event_stream_target(&request, state), Some(Ok(_)));
+                    serve_event_stream(stream, state, &id, since, &allowed);
+                }
                 Some(Err(response)) => respond(stream, &response),
                 None => respond(stream, &routes::dispatch(&request, state)),
             }
@@ -207,14 +267,20 @@ fn handle<S: Read + Write>(stream: &mut S, state: &ServerState, loopback_host: b
 enum RequestRead {
     Request(IncomingRequest),
     TooLarge,
+    /// A long body without a valid token; it was not read.
+    Unknown,
     Closed,
 }
 
 /// Read one HTTP/1.1 request: request line, headers, Content-Length body
 /// (the REST API's reader, with the team server's upload cap). Chunked
 /// bodies are not part of the contract. A body shorter than Content-Length
-/// is a truncated request and is rejected.
-fn read_request(stream: &mut impl Read) -> RequestRead {
+/// is a truncated request and is rejected. `may_upload` says from the headers
+/// whether a body past [`MAX_ANONYMOUS_BODY_BYTES`] is read.
+fn read_request(
+    stream: &mut impl Read,
+    may_upload: impl Fn(&[(String, String)]) -> bool,
+) -> RequestRead {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let header_end = loop {
@@ -222,9 +288,11 @@ fn read_request(stream: &mut impl Read) -> RequestRead {
             Ok(0) | Err(_) => return RequestRead::Closed,
             Ok(n) => n,
         };
+        // The end can only be in what is new and the 3 bytes before it.
+        let from = buf.len().saturating_sub(3);
         buf.extend_from_slice(&chunk[..n]);
-        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break p;
+        if let Some(p) = buf[from..].windows(4).position(|w| w == b"\r\n\r\n") {
+            break from + p;
         }
         if buf.len() > MAX_HEAD_BYTES {
             return RequestRead::Closed;
@@ -253,6 +321,9 @@ fn read_request(stream: &mut impl Read) -> RequestRead {
     // bigger buffer. The 413 goes out before the rest of the body arrives.
     if content_length > MAX_UPLOAD_BYTES {
         return RequestRead::TooLarge;
+    }
+    if !may_upload(&headers) && content_length > MAX_ANONYMOUS_BODY_BYTES {
+        return RequestRead::Unknown;
     }
     let mut body = buf[header_end + 4..].to_vec();
     while body.len() < content_length {
@@ -327,7 +398,7 @@ fn respond(stream: &mut impl Write, response: &Response) {
 
 /// A keepalive comment line keeps proxies and clients from treating an
 /// idle feed as dead; well under the connection's write timeout.
-const SSE_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(25);
+const SSE_KEEPALIVE: Duration = Duration::from_secs(25);
 
 /// A held live-feed slot, released when the feed ends.
 struct FeedSlot<'a>(&'a AtomicUsize);
@@ -344,8 +415,15 @@ impl Drop for FeedSlot<'_> {
 /// ops behind. Commits broadcast under the same lock, so the copy and the
 /// queue meet exactly at the subscribe: nothing is missed and nothing is
 /// sent twice. The copy is a memory clone bounded by the op-log cap, not
-/// the disk read that r2 finding 1 moved out of the lock.
-fn serve_event_stream(stream: &mut impl Write, state: &ServerState, id: &str, since: u64) {
+/// the disk read that r2 finding 1 moved out of the lock. The feed ends when
+/// `allowed` no longer holds.
+fn serve_event_stream(
+    stream: &mut impl Write,
+    state: &ServerState,
+    id: &str,
+    since: u64,
+    allowed: &impl Fn() -> bool,
+) {
     if !acquire_slot(&state.feeds, MAX_FEEDS) {
         let response = Response::json_error(
             503,
@@ -382,11 +460,11 @@ fn serve_event_stream(stream: &mut impl Write, state: &ServerState, id: &str, si
     let tail = records.last().map(|record| record.seq).unwrap_or(since);
     let history = |seq: u64| history_frame_data(state, id, seq);
     for record in &records {
-        if write_record_frames(stream, record, &history).is_err() {
+        if !allowed() || write_record_frames(stream, record, &history).is_err() {
             return;
         }
     }
-    pump(stream, &receiver, tail, &history);
+    pump(stream, &receiver, tail, &history, allowed);
 }
 
 /// The stored items of a `history_added` op, as the JSON the feed sends:
@@ -437,6 +515,7 @@ fn pump(
     receiver: &std::sync::mpsc::Receiver<ops::OpRecord>,
     tail: u64,
     history: &impl Fn(u64) -> std::io::Result<Option<Vec<u8>>>,
+    allowed: &impl Fn() -> bool,
 ) {
     loop {
         match receiver.recv_timeout(SSE_KEEPALIVE) {
@@ -444,12 +523,12 @@ fn pump(
                 if record.seq <= tail {
                     continue;
                 }
-                if write_record_frames(stream, &record, history).is_err() {
+                if !allowed() || write_record_frames(stream, &record, history).is_err() {
                     return;
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if stream.write_all(b": keepalive\n\n").is_err() {
+                if !allowed() || stream.write_all(b": keepalive\n\n").is_err() {
                     return;
                 }
             }
@@ -475,7 +554,6 @@ fn write_op_frame(stream: &mut impl Write, record: &ops::OpRecord) -> std::io::R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpStream;
 
     fn highlight_record(seq: u64) -> ops::OpRecord {
         ops::OpRecord {
@@ -501,11 +579,11 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(8);
         spawn_named("teamserver-pump-test", move || {
             let (mut stream, _) = listener.accept().expect("accept");
-            pump(&mut stream, &rx, 2, &|_| Ok(None));
+            pump(&mut stream, &rx, 2, &|_| Ok(None), &|| true);
         });
         let mut client = TcpStream::connect(addr).expect("connect");
         client
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("timeout");
         tx.send(highlight_record(2)).expect("send");
         tx.send(highlight_record(3)).expect("send");
@@ -514,6 +592,61 @@ mod tests {
         client.read_to_string(&mut body).expect("read");
         assert!(body.contains("\"seq\":3"), "{body}");
         assert!(!body.contains("\"seq\":2"), "{body}");
+    }
+
+    /// A member who is removed while the feed is open gets nothing more.
+    #[test]
+    fn a_feed_ends_when_it_is_no_longer_allowed() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        for seq in 1..=3 {
+            tx.send(highlight_record(seq)).expect("send");
+        }
+        let asked = Cell::new(0);
+        let allowed = || {
+            asked.set(asked.get() + 1);
+            asked.get() < 3
+        };
+        // The sender is still there: only the refusal ends the feed.
+        let mut out = Vec::new();
+        pump(&mut out, &rx, 0, &|_| Ok(None), &allowed);
+        let out = String::from_utf8(out).expect("text");
+        assert!(out.contains("\"seq\":2"), "{out}");
+        assert!(!out.contains("\"seq\":3"), "{out}");
+        drop(tx);
+    }
+
+    #[test]
+    fn a_long_body_is_read_only_with_a_token() {
+        let head = |length: usize| {
+            format!("POST /v1/team/projects HTTP/1.1\r\nContent-Length: {length}\r\n\r\n")
+        };
+        let long = head(MAX_ANONYMOUS_BODY_BYTES + 1);
+        let read = read_request(&mut long.as_bytes(), |_| false);
+        assert!(matches!(read, RequestRead::Unknown));
+        // With one it is waited for, and here it does not come.
+        let read = read_request(&mut long.as_bytes(), |_| true);
+        assert!(matches!(read, RequestRead::Closed));
+        let short = head(2) + "ok";
+        let read = read_request(&mut short.as_bytes(), |_| false);
+        assert!(matches!(read, RequestRead::Request(r) if r.body == b"ok"));
+    }
+
+    #[test]
+    fn a_client_is_not_read_from_past_its_time() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let mut client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        client.write_all(b"GET").expect("write");
+        let (stream, _) = listener.accept().expect("accept");
+        let until = Cell::new(Instant::now() + REQUEST_TIME);
+        let mut timed = Timed {
+            stream,
+            until: &until,
+        };
+        let mut byte = [0u8; 1];
+        assert_eq!(timed.read(&mut byte).expect("in time"), 1);
+        until.set(Instant::now());
+        let late = timed.read(&mut byte).expect_err("late");
+        assert_eq!(late.kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[test]
@@ -539,11 +672,11 @@ mod tests {
         let server = Arc::clone(&state);
         let worker = spawn_named("teamserver-feed-cap-test", move || {
             let (stream, _) = listener.accept().expect("accept");
-            serve_event_stream(&mut { stream }, &server, "no-such-project", 0);
+            serve_event_stream(&mut { stream }, &server, "no-such-project", 0, &|| true);
         });
         let mut client = TcpStream::connect(addr).expect("connect");
         client
-            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .set_read_timeout(Some(Duration::from_secs(5)))
             .expect("timeout");
         let mut body = String::new();
         client.read_to_string(&mut body).expect("read");
