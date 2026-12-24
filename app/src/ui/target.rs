@@ -1047,10 +1047,13 @@ fn new_agent_dialog(app: &mut App, ui: &mut Ui) {
                 // The base journal path; the engine mints the per-task
                 // <base>-<id>.json from it (#1373 r1).
                 let (journal, project) = if app.proj.path.is_empty() {
-                    (
-                        std::env::temp_dir().join("webprobe.agent.json"),
-                        "unsaved".to_string(),
-                    )
+                    let dir =
+                        std::env::temp_dir().join(format!("webprobe-agent-{}", std::process::id()));
+                    if let Err(e) = crate::util::private_dir(&dir) {
+                        app.shared
+                            .log(&format!("Agent journal folder {}: {e}", dir.display()));
+                    }
+                    (dir.join("webprobe.agent.json"), "unsaved".to_string())
                 } else {
                     let p = std::path::Path::new(&app.proj.path);
                     (

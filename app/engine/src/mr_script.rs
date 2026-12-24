@@ -245,6 +245,8 @@ pub fn compile_check(source: &str) -> Result<(), ScriptError> {
         std::process::id(),
         &fingerprint(source)[..16]
     ));
+    webprobe_support::util::private_dir(&dir)
+        .map_err(|e| ScriptError::Io(format!("{}: {e}", dir.display())))?;
     let result = build(&java, &api, source, &dir);
     let _ = std::fs::remove_dir_all(&dir);
     result

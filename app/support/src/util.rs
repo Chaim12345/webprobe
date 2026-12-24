@@ -1442,6 +1442,43 @@ pub fn write_private_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Re
     Ok(())
 }
 
+/// Make `dir` for this user alone (0700 on Unix). One that is there already
+/// is taken only when it is this user's and closed to others: in a shared
+/// temporary directory anyone can be first with a name that is expected.
+pub fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "the mode is set on Unix"))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    match builder.create(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        made => return made,
+    }
+    let found = std::fs::symlink_metadata(dir)?;
+    if !found.is_dir() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // A new file in it has this user's id.
+        let probe = dir.join(format!(".wp-{}", rnd_id(16)));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)?;
+        let ours = file.metadata()?.uid();
+        std::fs::remove_file(&probe)?;
+        if found.uid() != ours || found.mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is open to other users", dir.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The body of raw request bytes when it is binary (its text view would
 /// lose bytes), else `None`. Used where the exact wire bytes are at hand,
 /// so a saved entry keeps its own body instead of a lookup by text.
@@ -1559,7 +1596,29 @@ pub fn encode_url_param(s: &str) -> String {
 
 #[cfg(test)]
 mod private_write_tests {
-    use super::write_private_atomic;
+    use super::{private_dir, write_private_atomic};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_directory_is_0700_and_an_open_one_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wp-private-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        private_dir(&dir).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // Again: it is this user's, and the check leaves nothing in it.
+        private_dir(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_dir(&dir).is_err());
+        // Nor is a link to a directory taken for one.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(private_dir(&link).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Session tokens are saved privately, atomically, and never through a
     /// symlink.

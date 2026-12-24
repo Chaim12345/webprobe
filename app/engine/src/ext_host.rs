@@ -840,7 +840,7 @@ impl JavaSidecar {
                 std::process::id(),
                 webprobe_support::util::now_secs()
             ));
-            std::fs::write(&f, d.to_string())
+            webprobe_support::util::write_private_atomic(&f, d.to_string().as_bytes())
                 .map_err(|e| SidecarError::ExtensionData(e.to_string()))?;
             cmd.arg("--data").arg(f);
         }
