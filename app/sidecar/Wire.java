@@ -239,6 +239,11 @@ final class Wire {
         private int escape = -1;
         Json(String s) { this.s = s; }
         static Object parse(String text) { Json j = new Json(text); j.ws(); return j.value(); }
+        /** Numbers come back as a {@link Literal}, not a double. */
+        boolean exact;
+        /** {@link #parse} for text whose numbers must keep every digit: a
+         *  double holds whole numbers up to 2^53 only. */
+        static Object parseExact(String text) { Json j = new Json(text); j.exact = true; j.ws(); return j.value(); }
         void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
         char peek() { return s.charAt(i); }
         Object value() {
@@ -247,11 +252,16 @@ final class Wire {
                 case '{': return obj();
                 case '[': return arr();
                 case '"': return str();
-                case 't': i += 4; return Boolean.TRUE;
-                case 'f': i += 5; return Boolean.FALSE;
-                case 'n': i += 4; return null;
+                case 't': return word("true", Boolean.TRUE);
+                case 'f': return word("false", Boolean.FALSE);
+                case 'n': return word("null", null);
                 default: return num();
             }
+        }
+        private Object word(String word, Object value) {
+            if (!s.startsWith(word, i)) throw new IllegalArgumentException("expected " + word + " at " + i);
+            i += word.length();
+            return value;
         }
         Map<String, Object> obj() {
             Map<String, Object> m = new java.util.LinkedHashMap<>();
@@ -304,10 +314,26 @@ final class Wire {
                 } else b.append(c);
             }
         }
-        double num() {
+        Number num() {
             int start = i;
             while (i < s.length() && "-+.eE0123456789".indexOf(s.charAt(i)) >= 0) i++;
-            return Double.parseDouble(s.substring(start, i));
+            String text = s.substring(start, i);
+            double d = Double.parseDouble(text);
+            return exact ? new Literal(text, d) : (Number) d;
+        }
+        /** A number as it was written. */
+        static final class Literal extends Number {
+            private final String text;
+            private final double d;
+            Literal(String text, double d) { this.text = text; this.d = d; }
+            @Override public double doubleValue() { return d; }
+            @Override public float floatValue() { return Float.parseFloat(text); }
+            @Override public int intValue() { return (int) longValue(); }
+            @Override public long longValue() {
+                // A whole number that a long holds; the rest as a double gives it.
+                try { return Long.parseLong(text); } catch (NumberFormatException e) { return (long) d; }
+            }
+            @Override public String toString() { return text; }
         }
         void expect(char c) {
             if (i >= s.length() || s.charAt(i) != c) throw new IllegalArgumentException("expected '" + c + "' at " + i);
