@@ -55,6 +55,7 @@ texts.
 | 4 | The run completed and found an issue at or above `--fail-on`. |
 | 5 | The run completed and an API test failed (`--api-fail-on-test`, or a collection run). |
 | 6 | The run was to have an extension and ended without it: it did not load, or it stopped and did not come back. The result is incomplete. |
+| 8 | A collection run ended before its last request, at its limit of 10000 requests. The result is incomplete. |
 
 An extension that stops is started again once in a run. When it then stays,
 the run keeps its normal code, and standard error says what happened. Code 6
@@ -64,6 +65,13 @@ project file are written before the process ends with it. A run whose extension
 does not load ends before it sends anything; earlier versions ended it with
 code 1. An extension that unloads itself is not missing. One whose restart is
 still under way at the end of the run is.
+
+Code 8 goes before 5 too: the failed tests of such a run are still printed, and
+the JUnit file has a `collection run` suite whose one case is an error that
+says why the run ended. A run that `--bail` stops at the first failure ends
+with 5, and that case is skipped, not an error. A collection run takes at most
+10000 iterations: a longer data file, or more `--iterations`, is refused with
+code 1 before anything is sent.
 
 The threshold check runs last, after the project file and every report
 are written, so a breached run still uploads its artifacts.

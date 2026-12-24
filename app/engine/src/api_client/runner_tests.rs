@@ -190,6 +190,12 @@ fn a_failing_test_fails_the_run_and_shows_in_junit() {
     let report = run(&shared, &job);
     assert_eq!(report.rows.len(), 2, "stopped at the failure");
     assert!(report.stopped.is_some());
+    assert_eq!(report.ended_early(), None, "it did what was asked");
+    let xml = report.to_junit();
+    assert!(
+        xml.contains("<skipped message=\"stopped at the first failure\"/>"),
+        "{xml}"
+    );
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
@@ -296,6 +302,32 @@ fn every_data_row_is_run_and_too_many_iterations_are_refused() {
     let too_long = format!("user\n{}", "u\n".repeat(10_001));
     let why = parse_data(&too_long).unwrap_err().to_string();
     assert!(why.contains("10000") && why.contains("10001"), "{why}");
+}
+
+#[test]
+fn a_run_that_reaches_its_limit_says_so_in_junit() {
+    let job = Job {
+        collection: collection(vec![
+            item("a", "GET", "http://127.0.0.1/a", &[]),
+            item("b", "GET", "http://127.0.0.1/b", &[]),
+        ]),
+        options: RunOptions {
+            iterations: 5_001,
+            ..RunOptions::default()
+        },
+        ..Job::default()
+    };
+    let report = run_unsent(&job).unwrap();
+    assert_eq!(report.rows.len(), 10_000);
+    let why = report.ended_early().unwrap();
+    assert!(why.contains("10000 requests"), "{why}");
+    let xml = report.to_junit();
+    assert!(
+        xml.contains("tests=\"10001\" failures=\"0\" errors=\"1\" skipped=\"10000\""),
+        "{}",
+        &xml[..200]
+    );
+    assert!(xml.contains(&format!("<error message=\"{why}\"/>")));
 }
 
 #[test]

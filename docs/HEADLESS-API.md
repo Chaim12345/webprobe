@@ -805,7 +805,8 @@ Postman:
 
   With `--api-fail-on-test`, the run ends with exit code 5 when a test
   failed. It is checked after the reports are written, and before
-  `--fail-on`. `collection run` always exits with 5 then.
+  `--fail-on`. `collection run` always exits with 5 then, or with 8 when it
+  also ended at its limit of 10000 requests.
   `api_scan_start` returns the results under `tests`.
   `--junit FILE` writes the results as a second test suite,
   `webprobe-api-tests`, one case per test (failed tests fail, tests that

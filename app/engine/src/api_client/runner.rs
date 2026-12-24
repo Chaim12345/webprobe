@@ -40,6 +40,8 @@ pub const MAX_ITERATIONS: usize = MAX_DATA_ROWS;
 pub const MAX_ROWS: usize = 10_000;
 /// Bytes of one response kept with its row.
 const MAX_KEPT_RESPONSE: usize = 256 * 1024;
+/// Why a run ended where its options say to end it.
+const BAILED: &str = "stopped at the first failure";
 /// What stands in for a secret value in an export.
 const MASK: &str = "********";
 
@@ -694,6 +696,12 @@ impl RunReport {
         self.rows.iter().any(|r| r.failed())
     }
 
+    /// Why the run ended before its time, unless it was asked to end at the
+    /// first failure: its result is then incomplete.
+    pub fn ended_early(&self) -> Option<&str> {
+        self.stopped.as_deref().filter(|why| *why != BAILED)
+    }
+
     /// Nothing at all went out.
     pub fn nothing_sent(&self) -> bool {
         self.rows.iter().all(|r| r.request.is_empty())
@@ -762,7 +770,9 @@ impl RunReport {
 
     /// JUnit XML: a suite for each request of each iteration, a case for
     /// each of its tests, or one for the request itself when it has none or
-    /// got no response.
+    /// got no response. A run that ended before its last request has a suite
+    /// more that says why: an error, or skipped when it was asked to stop at
+    /// the first failure.
     pub fn to_junit(&self) -> String {
         let attr = |s: &str| xml_attribute(&self.masked(s));
         let seconds = |ms: u64| format!("{}.{:03}", ms / 1000, ms % 1000);
@@ -818,6 +828,22 @@ impl RunReport {
             errors += e;
             skipped += s;
             time += r.time_ms;
+        }
+        if let Some(why) = &self.stopped {
+            let (tag, e, s) = match self.ended_early() {
+                Some(_) => ("error", 1, 0),
+                None => ("skipped", 0, 1),
+            };
+            suites.push_str(&format!(
+                "  <testsuite name=\"collection run\" tests=\"1\" failures=\"0\" errors=\"{e}\" \
+                 skipped=\"{s}\" time=\"0.000\">\n    <testcase classname=\"collection run\" \
+                 name=\"every request was run\" time=\"0.000\"><{tag} message=\"{}\"/></testcase>\n  \
+                 </testsuite>\n",
+                attr(why)
+            ));
+            tests += 1;
+            errors += e;
+            skipped += s;
         }
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"{}\" tests=\"{tests}\" \
@@ -1001,7 +1027,9 @@ pub fn run_collection(
                 break 'run;
             }
             if count >= MAX_ROWS {
-                stopped = Some(format!("the run ended at {MAX_ROWS} requests"));
+                stopped = Some(format!(
+                    "the run ended at its limit of {MAX_ROWS} requests; the rest were not sent"
+                ));
                 break 'run;
             }
             count += 1;
@@ -1038,7 +1066,7 @@ pub fn run_collection(
                 report.rows.push(Arc::new(row));
             });
             if failed && job.options.bail {
-                stopped = Some("stopped at the first failure".to_string());
+                stopped = Some(BAILED.to_string());
                 break 'run;
             }
         }
