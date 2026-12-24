@@ -1198,7 +1198,7 @@ fn cookie_flags(cx: &PassiveCtx, v: &mut Vec<ScanIssue>, which: CheckDef) {
 /// What a cookie's name prefix requires that its Set-Cookie value lacks:
 /// `__Secure-` needs Secure; `__Host-` needs Secure, `Path=/` and no
 /// non-empty Domain. Empty when the name has no prefix or meets it.
-pub(crate) fn prefix_violations(set_cookie: &str) -> Vec<&'static str> {
+pub fn prefix_violations(set_cookie: &str) -> Vec<&'static str> {
     let c = parse_cookie(set_cookie);
     let low = c.name.to_ascii_lowercase();
     let host = low.starts_with("__host-");
@@ -1250,7 +1250,7 @@ fn cookie_prefix(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
 
 /// Why a session cookie's SameSite setting leaves it sent cross-site, if
 /// it does. Deletions and CSRF tokens are not session cookies.
-pub(crate) fn session_samesite_gap(set_cookie: &str) -> Option<&'static str> {
+pub fn session_samesite_gap(set_cookie: &str) -> Option<&'static str> {
     let c = parse_cookie(set_cookie);
     let n = c.name.to_ascii_lowercase();
     let deleting = c.value.is_empty() || attr_value(&c.attrs, "max-age") == Some("0");

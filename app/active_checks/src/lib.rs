@@ -8,12 +8,12 @@ use webprobe_engine::{
     tasks,
 };
 #[cfg(test)]
-use webprobe_engine::{api_defs, scan_library};
+use webprobe_engine::{api_defs, crawl_login, scan_library};
 mod scan {
     #[cfg(test)]
     pub use crate::checks;
     #[cfg(test)]
-    pub use webprobe_passive_checks::*;
+    pub use webprobe_passive_checks::passive_checks;
     pub use webprobe_engine::scan::*;
 }
 

@@ -240,10 +240,6 @@ fn nextjs_or_rsc_baseline(raw: &[u8]) -> bool {
         || body.contains("/_next/")
 }
 
-pub fn react2shell_hit(status: &str, body: &str) -> bool {
-    status == "500" && body.contains("E{\"digest\"")
-}
-
 /// Flash / Silverlight cross-domain policy (per host), burp.Zm24 + burp.Zbtu:
 /// the policy file is fetched once per host and the allowed domains analysed
 /// (burp.Zudv / burp.Zebv). One code path; the kind picks the path, the

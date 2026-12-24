@@ -36,5 +36,6 @@ time.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
 webprobe-engine = { path = "../engine", features = ["test-ca", "test-support"] }
 webprobe-passive-checks = { path = "../passive_checks" }

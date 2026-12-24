@@ -2,7 +2,7 @@
 use webprobe_codec::codec::{self, BodyKind, ChunkCursor, Chunked};
 const HEAD_LIMIT: usize = 64 * 1024;
 const INTERIM_LIMIT: usize = 8;
-pub(super) struct Assessed<'a> {
+pub struct Assessed<'a> {
     pub status: u16,
     pub body: std::borrow::Cow<'a, [u8]>,
     pub complete: bool,
@@ -207,7 +207,7 @@ fn supported_framing(head: &[u8]) -> bool {
             && transfers.len() == 1
             && transfers[0].eq_ignore_ascii_case("chunked"))
 }
-pub(super) fn assess<'a>(raw: &'a [u8], method: &str) -> Option<Assessed<'a>> {
+pub fn assess<'a>(raw: &'a [u8], method: &str) -> Option<Assessed<'a>> {
     if raw.len() > codec::MAX_BODY {
         return None;
     }

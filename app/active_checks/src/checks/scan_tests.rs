@@ -1,5 +1,8 @@
 // Split from scan.rs (L5, issue #35): the file's cfg(test) suite.
 // Every item in this file is test-only code gated by #[cfg(test)] in mod.rs.
+use crate::checks;
+use webprobe_passive_checks::*;
+
 /// #1299: mail sent to a plain external-interaction payload (no SMTP
 /// header injection in play) is Burp's "External service interaction
 /// (SMTP)": high, certain, reported once, and the payload stays live for
@@ -6456,9 +6459,9 @@ fn a_second_crawl_and_audit_of_the_same_start_url_audits_again() {
     let (port, hits) = guestbook(false);
     let shared = Shared::in_memory();
     let start = vec![format!("http://127.0.0.1:{port}/list")];
-    crate::scan::engine::crawl_and_audit(&shared, &start, false);
+    crate::scan::crawl_and_audit(&shared, &start, false);
     let first = hits.swap(0, Ordering::SeqCst);
-    crate::scan::engine::crawl_and_audit(&shared, &start, false);
+    crate::scan::crawl_and_audit(&shared, &start, false);
     let second = hits.load(Ordering::SeqCst);
     assert!(first > 5, "first run requests: {first}");
     assert!(

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::smuggling_probe::*;
-use super::time_checks::FreshH2;
+use super::FreshH2;
 use crate::scan::timing::client_desync::Waits;
 use crate::scan::timing::smuggling::{SmuggleOutcome, Variant, run_h2_cl};
 use webprobe_support::util::spawn_contained;

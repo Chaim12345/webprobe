@@ -56,13 +56,12 @@ mod check_context;
 mod check_interface;
 mod stored_base;
 mod check_def;
+pub mod host_response;
 mod registered;
 mod graphql_probe;
 mod smuggling_send;
 /// The smuggling and desync checks on one chosen request.
 pub mod smuggling_probe;
-#[cfg(test)]
-mod smuggling_probe_tests;
 pub use check_context::*;
 pub use check_interface::*;
 pub use stored_base::*;
@@ -115,8 +114,6 @@ pub use request_builders::*;
 
 #[cfg(test)]
 mod passive_helpers_tests;
-#[cfg(test)]
-mod tests;
 
 #[cfg(test)]
 mod manual_issue_tests;

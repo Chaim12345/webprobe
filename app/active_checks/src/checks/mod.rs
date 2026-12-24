@@ -42,7 +42,6 @@ mod frequent_points;
 mod graphql;
 mod graphql_extra_checks;
 mod grpc_checks;
-mod host_response;
 mod idor_checks;
 mod json_markup_xss;
 mod jwt_extra_checks;
@@ -135,7 +134,13 @@ mod extra_control_tests;
 #[cfg(test)]
 mod graphql_tests;
 #[cfg(test)]
+mod insertion_tests;
+#[cfg(test)]
 mod named_vuln_tests;
+#[cfg(test)]
+mod scan_tests;
+#[cfg(test)]
+mod smuggling_probe_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -97,3 +97,7 @@ pub fn jwk_set_private_material(body: &[u8]) -> Option<Vec<String>> {
     }
     Some(private)
 }
+
+pub fn react2shell_hit(status: &str, body: &str) -> bool {
+    status == "500" && body.contains("E{\"digest\"")
+}
