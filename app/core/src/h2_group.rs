@@ -10,6 +10,10 @@ use crate::group_exchange::{self, GroupItem, GroupResult, SequenceEnd};
 use crate::h2::{self, Conn};
 use crate::net::{Shared, UpstreamConn};
 
+/// How long the server gets to take in the requests without their ends
+/// before the ends go out: as in the fast sender.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// Send every item over one h2 connection, in order. Opens the connection
 /// on the first item's target (single-connection groups pass validation
 /// only when every item shares it).
@@ -94,9 +98,11 @@ pub fn run_single_connection(
 }
 
 /// R-12 "Send group in parallel" over HTTP/2 — Burp's single-packet
-/// attack (burp.Zglm): one connection, one preface, every stream's
-/// frames in a single write, then the responses pumped together. The
-/// arrival numbering follows the first response frame per stream.
+/// attack (burp.Zglm): one connection, one preface, every request but its
+/// end, then the ends of all of them in a single packet, and the responses
+/// pumped together. Requests written whole complete one after another when
+/// they do not fit one packet. The arrival numbering follows the first
+/// response frame per stream.
 pub fn run_parallel_single_packet(
     shared: &Shared,
     items: &[GroupItem],
@@ -113,8 +119,8 @@ pub fn run_parallel_single_packet(
     let _tool = crate::net::tool_scope("Repeater");
     let total = items.len();
     // Transform every request first (cookie jar, session rules — the same
-    // two steps group_exchange::hooked applies) so the whole burst can go out
-    // in one write.
+    // two steps group_exchange::hooked applies) so the whole burst is ready
+    // before anything goes out.
     let mut requests = Vec::with_capacity(total);
     let mut hooks = Vec::with_capacity(total);
     let mut preparation_error = None;
@@ -173,15 +179,20 @@ pub fn run_parallel_single_packet(
     .map_err(String::from)
     .and_then(|conn| {
         let mut conn = Conn::new(conn);
-        let burst = conn.burst_frames(&reqs).map_err(|e| e.message())?;
-        // The single packet: every stream's request in one write.
-        conn.get_mut()
-            .write_all(&burst)
-            .and_then(|()| conn.get_mut().flush())
-            .map_err(|e| format!("write: {e}"))?;
+        let burst = conn.gated_frames(&reqs).map_err(|e| e.message())?;
+        let mut write = |frames: &[u8]| {
+            let io = conn.get_mut();
+            io.write_all(frames)
+                .and_then(|()| io.flush())
+                .map_err(|e| format!("write: {e}"))
+        };
+        write(&burst.held)?;
+        std::thread::park_timeout(SETTLE);
+        // The single packet: what completes every request, in one write.
+        write(&burst.release)?;
         let arrival = conn.pump_all().map_err(|e| e.message())?;
         let mut responses = Vec::with_capacity(total);
-        for sid in (0..total).map(|n| 2 * n as u32 + 1) {
+        for sid in burst.ids {
             responses.push(conn.finish_stream(sid).map_err(|e| e.message()));
         }
         Ok((arrival, responses))
@@ -237,7 +248,88 @@ mod tests {
         }
     }
 
-    fn single_packet_one_connection_all_at_once(n: usize) {
+    /// #1805: no request of a group is complete at the server before all of
+    /// them are there but for their ends, however large they are.
+    #[test]
+    fn large_requests_of_a_group_complete_together() {
+        use std::io::Read as _;
+        const REQUESTS: usize = 5;
+        let (shared, l, server_config) = lab();
+        let port = l.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(20)))
+                .unwrap();
+            let conn = rustls::ServerConnection::new(server_config).unwrap();
+            let mut tls = rustls::StreamOwned::new(conn, s);
+            h2::write_frame(&mut tls, h2::FRAME_SETTINGS, 0, 0, &[]).unwrap();
+            let mut got = Vec::new();
+            // The kind of each frame of a request, and whether it ends it.
+            let mut seen: Vec<(u8, bool)> = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while seen.iter().filter(|f| f.1).count() < REQUESTS {
+                let n = tls.read(&mut chunk).unwrap();
+                assert!(n > 0, "closed after {seen:?}");
+                got.extend_from_slice(&chunk[..n]);
+                seen.clear();
+                let mut rest = got.get(h2::PREFACE.len()..).unwrap_or_default();
+                while let Some((f, used)) = h2::parse_frame(rest, 1 << 20).unwrap() {
+                    if f.stream != 0 {
+                        seen.push((f.ty, f.flags & h2::FLAG_END_STREAM != 0));
+                    }
+                    rest = &rest[used..];
+                }
+            }
+            for n in 0..REQUESTS as u32 {
+                // HPACK's own entry for ":status: 200".
+                let flags = h2::FLAG_END_HEADERS | h2::FLAG_END_STREAM;
+                h2::write_frame(&mut tls, h2::FRAME_HEADERS, flags, 2 * n + 1, &[0x88]).unwrap();
+            }
+            // Until the client is done.
+            let _ = tls.read(&mut chunk);
+            seen
+        });
+        let body = "x".repeat(3000);
+        let items: Vec<GroupItem> = (0..REQUESTS)
+            .map(|i| GroupItem {
+                tab: i as u64,
+                host: "localhost".into(),
+                port,
+                https: true,
+                request: format!(
+                    "POST /r{i} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3000\r\n\r\n{body}"
+                )
+                .into_bytes(),
+                http2: true,
+                websocket: false,
+                sni: None,
+                update_content_length: true,
+            })
+            .collect();
+        let mut answered = 0;
+        run_parallel_single_packet(&shared, &items, &AtomicBool::new(false), |n, r| {
+            assert!(r.response.is_some(), "tab {n}: {:?}", r.error);
+            answered += 1;
+        });
+        assert_eq!(answered, REQUESTS);
+        let seen = server.join().unwrap();
+        let first_end = seen.iter().position(|f| f.1).unwrap();
+        let (before, ends) = seen.split_at(first_end);
+        assert_eq!(
+            before.iter().filter(|f| f.0 == h2::FRAME_HEADERS).count(),
+            REQUESTS,
+            "a request was complete before all had arrived: {seen:?}"
+        );
+        assert_eq!(ends, [(h2::FRAME_DATA, true); REQUESTS]);
+    }
+
+    /// A project that trusts the lab's CA, and the lab's listener and TLS
+    /// settings for an HTTP/2 server.
+    fn lab() -> (
+        Arc<Shared>,
+        std::net::TcpListener,
+        Arc<rustls::ServerConfig>,
+    ) {
         let mut shared = Shared::new();
         // Trust the lab's CA for the upstream side (the pattern of
         // net::tests::tls_alpn_h2_roundtrip).
@@ -253,6 +345,11 @@ mod tests {
             .server_config_with_alpn("localhost", vec![b"h2".to_vec()])
             .unwrap();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        (shared, l, server_config)
+    }
+
+    fn single_packet_one_connection_all_at_once(n: usize) {
+        let (shared, l, server_config) = lab();
         let port = l.local_addr().unwrap().port();
         let gate = Arc::new(Barrier::new(n));
         let server = std::thread::spawn(move || {
