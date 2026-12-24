@@ -377,10 +377,9 @@ impl OobState {
                 let p = pending.remove(pos);
                 let (mut issue, owner) = (p.issue, p.owner);
                 issue.detail = format!(
-                    "{}<br><br>Collaborator interaction observed: {} (source {}).",
+                    "{}<br><br>Collaborator interaction observed: {}.",
                     issue.detail,
-                    it.headline(),
-                    it.source
+                    seen(it)
                 );
                 issues.push((issue, owner));
                 continue;
@@ -441,10 +440,15 @@ fn interaction_detail(kind: &str, delivery: &str, it: &Interaction) -> String {
         ),
     };
     format!(
-        "It is possible to induce the application to {can}{delivery}<br><br>The application {did}.<br><br>Collaborator interaction: {} (source {}).",
-        it.headline(),
-        it.source
+        "It is possible to induce the application to {can}{delivery}<br><br>The application {did}.<br><br>Collaborator interaction: {}.",
+        seen(it)
     )
+}
+
+/// The interaction in an issue's detail. The detail is HTML and these words
+/// come from whoever made the interaction, so a tag in them is text.
+fn seen(it: &Interaction) -> String {
+    webprobe_support::util::html_encode(&format!("{} (source {})", it.headline(), it.source))
 }
 
 #[cfg(test)]
@@ -548,6 +552,16 @@ mod tests {
         // The nslookup id's A lookup (burp.Zfw7.Zr) uses the nslookup wording.
         let got = oob.match_interactions(&[dns("cmd", 1)]);
         assert!(got[0].detail.contains("The nslookup shell command <b>nslookup -q=cname cmd.oast</b> was submitted in the <b>q</b> parameter. This payload is designed"), "{}", got[0].detail);
+        // A tag in what the other side sent is text (#1786).
+        let mut tagged = dns("abc", 28);
+        tagged.id = 2;
+        if let InteractionDetail::Dns(d) = &mut tagged.detail {
+            d.qname = "<b>x</b>.oast.test".into();
+        }
+        let shown = interaction_detail("DNS", "", &tagged);
+        assert!(shown.contains("&lt;b&gt;x&lt;/b&gt;.oast.test"), "{shown}");
+        assert!(shown.ends_with("(source 192.0.2.1)."), "{shown}");
+        assert!(!shown.contains("<b>"), "{shown}");
         // Its CNAME keeps the check's own text and adds the interaction.
         let got = oob.match_interactions(&[dns("cmd", 5)]);
         assert!(
