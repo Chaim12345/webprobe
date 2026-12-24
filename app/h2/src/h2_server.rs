@@ -50,6 +50,7 @@ const MAX_REQUEST_BODY: usize = webprobe_codec::codec::MAX_BODY;
 const MAX_WINDOW: i64 = 0x7fff_ffff;
 
 const PROTOCOL_ERROR: u32 = 0x1;
+const INTERNAL_ERROR: u32 = 0x2;
 const FLOW_CONTROL_ERROR: u32 = 0x3;
 const STREAM_CLOSED: u32 = 0x5;
 const FRAME_SIZE_ERROR: u32 = 0x6;
@@ -128,6 +129,9 @@ struct Stream {
     /// HPACK block of the chunked body's trailer section: sent as the
     /// HEADERS frame that ends the stream (F-27 slice 1b: gRPC status).
     trailers: Option<Vec<u8>>,
+    /// The response broke off: once `pending` is sent the stream is reset,
+    /// since an ordinary end would pass what there is for the whole.
+    cut: bool,
 }
 
 /// A connection error: GOAWAY with this code, then close.
@@ -406,7 +410,8 @@ fn write_header_block(
 
 /// A header field as an HPACK literal without indexing, never Huffman: our
 /// encoder keeps no dynamic table, so the peer's table size cannot matter.
-fn encode_field(out: &mut Vec<u8>, name: &str, value: &str) {
+fn encode_field(out: &mut Vec<u8>, name: &str, value: impl AsRef<[u8]>) {
+    let value = value.as_ref();
     fn int(out: &mut Vec<u8>, mut v: usize, prefix: u8, flags: u8) {
         let max = (1usize << prefix) - 1;
         if v < max {
@@ -425,7 +430,7 @@ fn encode_field(out: &mut Vec<u8>, name: &str, value: &str) {
     int(out, name.len(), 7, 0);
     out.extend_from_slice(name.as_bytes());
     int(out, value.len(), 7, 0);
-    out.extend_from_slice(value.as_bytes());
+    out.extend_from_slice(value);
 }
 
 impl Conn {
@@ -719,6 +724,7 @@ impl Conn {
                 ending: false,
                 finished: false,
                 trailers: None,
+                cut: false,
             },
         );
         if end_stream {
@@ -786,7 +792,10 @@ impl Conn {
                     self.stream_reset(id, CANCEL);
                     continue;
                 }
-                s.ending = true;
+                // A body that runs until the close ends here; any other had
+                // more to come.
+                s.cut |= matches!(&s.resp, Resp::Body(left) if !matches!(left, BodyLeft::Close));
+                s.ending = !s.cut;
             }
             // DATA within the windows.
             while !s.pending.is_empty() && self.send_window > 0 && s.send_window > 0 {
@@ -827,6 +836,11 @@ impl Conn {
                 }
                 s.finished = true;
                 moved = true;
+            }
+            if s.cut && s.pending.is_empty() {
+                self.stream_reset(id, INTERNAL_ERROR);
+                moved = true;
+                continue;
             }
             if s.finished && s.req_done {
                 self.streams.remove(&id);
@@ -927,7 +941,7 @@ fn feed_body(s: &mut Stream, input: &[u8]) {
                     s.resp = Resp::Done;
                 }
                 Fed::Malformed => {
-                    s.ending = true;
+                    s.cut = true;
                     s.resp = Resp::Done;
                 }
                 Fed::More => {}
@@ -958,11 +972,11 @@ fn trailer_block(fields: &[(String, String)]) -> Vec<u8> {
 /// The HPACK block of a response head (status and ordinary headers;
 /// connection-specific ones dropped, names lower-cased).
 fn response_block(head: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(head);
-    let mut lines = text.split("\r\n");
-    let status = lines
-        .next()
-        .unwrap_or("")
+    // As bytes: a value need not be UTF-8.
+    let mut lines = head
+        .split(|b| *b == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l));
+    let status = String::from_utf8_lossy(lines.next().unwrap_or_default())
         .split_whitespace()
         .nth(1)
         .filter(|c| c.len() == 3)
@@ -971,14 +985,15 @@ fn response_block(head: &[u8]) -> Vec<u8> {
     let mut block = Vec::new();
     encode_field(&mut block, ":status", &status);
     for line in lines.take_while(|l| !l.is_empty()) {
-        let Some((k, v)) = line.split_once(':') else {
+        let Some(colon) = line.iter().position(|b| *b == b':') else {
             continue;
         };
-        let name = k.trim().to_ascii_lowercase();
+        let (k, v) = (&line[..colon], &line[colon + 1..]);
+        let name = String::from_utf8_lossy(k.trim_ascii()).to_ascii_lowercase();
         if name.is_empty() || is_connection_header(&name) || name == "host" {
             continue;
         }
-        encode_field(&mut block, &name, v.trim());
+        encode_field(&mut block, &name, v.trim_ascii());
     }
     block
 }
@@ -987,13 +1002,13 @@ fn response_block(head: &[u8]) -> Vec<u8> {
 /// the request is malformed (RFC 9113 §8.3).
 fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
     let (mut method, mut path, mut authority, mut scheme) = (None, None, None, None);
-    let mut headers: Vec<(String, String)> = Vec::new();
-    let mut cookies: Vec<String> = Vec::new();
+    let mut headers: Vec<(String, &[u8])> = Vec::new();
+    let mut cookies: Vec<&[u8]> = Vec::new();
     let mut regular = false;
     for (n, v) in fields {
         let name = std::str::from_utf8(n).ok()?;
-        let value = String::from_utf8_lossy(v).into_owned();
-        if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+        let value = v.as_slice();
+        if value.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))
             || name.bytes().any(|b| {
                 b.is_ascii_uppercase()
                     || b == b'\r'
@@ -1014,7 +1029,10 @@ fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
                 "scheme" => &mut scheme,
                 _ => return None,
             };
-            if slot.replace(value).is_some() {
+            if slot
+                .replace(String::from_utf8_lossy(value).into_owned())
+                .is_some()
+            {
                 return None;
             }
             continue;
@@ -1023,7 +1041,7 @@ fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
         if is_connection_header(name) && name != "te" {
             return None;
         }
-        if name == "te" && !value.eq_ignore_ascii_case("trailers") {
+        if name == "te" && !value.eq_ignore_ascii_case(b"trailers") {
             return None;
         }
         if name == "cookie" {
@@ -1039,19 +1057,22 @@ fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
         headers
             .iter()
             .find(|(k, _)| k == "host")
-            .map(|(_, v)| v.clone())
+            .map(|(_, v)| String::from_utf8_lossy(v).into_owned())
     })?;
     // Shown as Burp shows an HTTP/2 request: HTTP/1-style text, version
     // HTTP/2 (an HTTP/1 upstream gets HTTP/1.1, see net::as_http1).
-    let mut out = format!("{method} {path} HTTP/2\r\nHost: {host}\r\n");
-    for (k, v) in headers.iter().filter(|(k, _)| k != "host") {
-        out.push_str(&format!("{k}: {v}\r\n"));
+    let mut out = format!("{method} {path} HTTP/2\r\nHost: {host}\r\n").into_bytes();
+    let cookie = cookies.join(&b"; "[..]);
+    let cookie = (!cookies.is_empty()).then_some(("cookie", cookie.as_slice()));
+    let headers = headers.iter().filter(|(k, _)| k != "host");
+    for (k, v) in headers.map(|(k, v)| (k.as_str(), *v)).chain(cookie) {
+        out.extend_from_slice(k.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(v);
+        out.extend_from_slice(b"\r\n");
     }
-    if !cookies.is_empty() {
-        out.push_str(&format!("cookie: {}\r\n", cookies.join("; ")));
-    }
-    out.push_str("\r\n");
-    Some((method, out.into_bytes()))
+    out.extend_from_slice(b"\r\n");
+    Some((method, out))
 }
 
 // Local-type impl of the support-crate trait (moved with io_traits in L8, #38).
@@ -1103,6 +1124,85 @@ mod trailer_frame_tests {
         assert_eq!(joined, block);
     }
 
+    /// #1805: a response that breaks off is reset once what there is of it is
+    /// out. With an ordinary end the browser would take it for the whole.
+    #[test]
+    fn a_response_that_breaks_off_is_reset() {
+        let whole = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+        let until_close = "HTTP/1.1 200 OK\r\n\r\nhi";
+        let short = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhi";
+        let no_last_chunk = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n";
+        let bad_chunk = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\nzz\r\n";
+        for (response, cut) in [
+            (whole, false),
+            (until_close, false),
+            (short, true),
+            (no_last_chunk, true),
+            (bad_chunk, true),
+        ] {
+            let mut conn = Conn {
+                handler: Arc::new(|_, _| {}),
+                dec: hpack::Decoder::new(),
+                streams: HashMap::new(),
+                last_stream: 1,
+                opened: 1,
+                resets: 0,
+                settings_seen: true,
+                peer_initial_window: DEFAULT_WINDOW,
+                peer_max_frame: DEFAULT_MAX_FRAME,
+                send_window: DEFAULT_WINDOW,
+                recv_window: DEFAULT_WINDOW,
+                block: None,
+                goaway_received: false,
+                out: Vec::new(),
+            };
+            let (tx, rx) = mpsc::sync_channel(1);
+            let mut s = stream("GET");
+            s.rx = Some(rx);
+            conn.streams.insert(1, s);
+            tx.send(response.as_bytes().to_vec()).unwrap();
+            drop(tx);
+            while conn.pump_responses() {}
+            assert!(conn.streams.is_empty(), "{response}");
+            let sent = frames(&conn.out);
+            let body: Vec<u8> = (sent.iter())
+                .filter(|f| f.0 == FRAME_DATA)
+                .flat_map(|f| f.2.clone())
+                .collect();
+            assert_eq!(body, b"hi", "{response}");
+            let (ty, flags, payload) = sent.last().unwrap();
+            if cut {
+                assert_eq!(*ty, FRAME_RST_STREAM, "{response}");
+                assert_eq!(payload[..], INTERNAL_ERROR.to_be_bytes());
+            } else {
+                assert_eq!((*ty, *flags), (FRAME_DATA, FLAG_END_STREAM), "{response}");
+            }
+        }
+    }
+
+    /// #1805: header values are bytes, in both directions.
+    #[test]
+    fn header_values_that_are_not_utf8_keep_their_bytes() {
+        let field = |n: &[u8], v: &[u8]| (n.to_vec(), v.to_vec());
+        let (_, head) = request_head(&[
+            field(b":method", b"GET"),
+            field(b":scheme", b"https"),
+            field(b":authority", b"h.test"),
+            field(b":path", b"/"),
+            field(b"x-a", b"caf\xe9"),
+            field(b"cookie", b"a=\xff"),
+            field(b"cookie", b"b=1"),
+        ])
+        .unwrap();
+        assert_eq!(
+            head,
+            b"GET / HTTP/2\r\nHost: h.test\r\nx-a: caf\xe9\r\ncookie: a=\xff; b=1\r\n\r\n"
+        );
+        let block = response_block(b"HTTP/1.1 200 OK\r\nX-B: \xe9 \r\n\r\n");
+        let fields = hpack::Decoder::new().decode(&block).unwrap();
+        assert_eq!(fields, [field(b":status", b"200"), field(b"x-b", b"\xe9")]);
+    }
+
     #[test]
     fn a_small_trailer_block_is_one_headers_frame() {
         let block = trailer_block(&[("grpc-status".into(), "0".into())]);
@@ -1130,6 +1230,7 @@ mod trailer_frame_tests {
             ending: false,
             finished: false,
             trailers: None,
+            cut: false,
         }
     }
 

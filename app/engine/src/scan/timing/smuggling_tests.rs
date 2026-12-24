@@ -224,10 +224,10 @@ fn h2_te_probes_carry_the_transfer_encoding_header_or_a_crlf_value() {
     let (name, value) = crlf
         .headers
         .iter()
-        .find(|(_, v)| v.contains('\r'))
+        .find(|(_, v)| v.contains(&b'\r'))
         .expect("a CRLF header");
     assert!(name.starts_with("x-"));
-    assert_eq!(value, "x\r\nTransfer-Encoding: chunked");
+    assert_eq!(value, b"x\r\nTransfer-Encoding: chunked");
     // Evidence text shows the CRLF escaped, on one line.
     let text = h2_text(&crlf);
     assert!(
