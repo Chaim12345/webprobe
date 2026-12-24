@@ -13,6 +13,7 @@ Mermaid diagrams; GitHub renders them in place.
 | [core-scan-checks.md](core-scan-checks.md) | Scan checks | generated |
 | [core-bcheck.md](core-bcheck.md) | BCheck parser and runner | generated |
 | [desktop-ui.md](desktop-ui.md) | Desktop UI view types | generated |
+| [engine/map.html](engine/map.html) | The modules of the engine crate, their links and the crates planned in [ENGINE-SPLIT-PLAN.md](../ENGINE-SPLIT-PLAN.md) | made on 2026-12-24, open it in a browser |
 
 Each file holds one or more Mermaid blocks, which GitHub draws in place. The
 same diagrams are in [`img/`](img/) as SVG files, one per block
