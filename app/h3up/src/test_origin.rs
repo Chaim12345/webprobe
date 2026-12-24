@@ -32,6 +32,13 @@ pub fn event_origin() -> (u16, rustls::RootCertStore, Release) {
     )
 }
 
+/// A loopback HTTP/3 origin whose every answer has a body of `mib` MiB of
+/// `x`. Returns its port and the trusted roots.
+pub fn large_origin(mib: usize) -> (u16, rustls::RootCertStore) {
+    let (port, roots, _, _) = start(Reply::Large(mib));
+    (port, roots)
+}
+
 /// [`origin`], with the count of QUIC connections it has accepted.
 pub fn counting_origin() -> (u16, rustls::RootCertStore, Arc<AtomicUsize>) {
     let (port, roots, _, connections) = start(Reply::Echo);
@@ -59,6 +66,8 @@ type Started = (
 enum Reply {
     Echo,
     Drop,
+    /// A body of this many MiB.
+    Large(usize),
     Events(Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<()>>>),
 }
 
@@ -126,6 +135,17 @@ fn start(reply: Reply) -> Started {
                             Reply::Drop => {
                                 quic_conn.close(0u32.into(), b"gone");
                                 break;
+                            }
+                            Reply::Large(mib) => {
+                                let resp = http::Response::new(());
+                                stream.send_response(resp).await.unwrap();
+                                let part = Bytes::from(vec![b'x'; 1 << 20]);
+                                for _ in 0..*mib {
+                                    // The client may have left.
+                                    let _ = stream.send_data(part.clone()).await;
+                                }
+                                let _ = stream.finish().await;
+                                continue;
                             }
                             Reply::Events(wait) => {
                                 let resp = http::Response::builder()

@@ -55,10 +55,17 @@ const OUTPUT_LOW: usize = 256 * 1024;
 /// (PING / SETTINGS replies it never reads). Responses stop at
 /// [`OUTPUT_LOW`], so they never reach it.
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
-/// Largest request body accepted on one stream.
-const MAX_REQUEST_BODY: usize = webprobe_codec::codec::MAX_BODY;
+/// Largest request body held for one stream. The handler of a larger one gets
+/// the request as far as it came, over this size, to answer that it is too
+/// large (#1826).
+const MAX_REQUEST_BODY: usize = if cfg!(test) {
+    64 * 1024
+} else {
+    webprobe_codec::codec::MAX_BODY
+};
 const MAX_WINDOW: i64 = 0x7fff_ffff;
 
+const NO_ERROR: u32 = 0x0;
 const PROTOCOL_ERROR: u32 = 0x1;
 const INTERNAL_ERROR: u32 = 0x2;
 const FLOW_CONTROL_ERROR: u32 = 0x3;
@@ -154,6 +161,8 @@ struct Stream {
     head: Vec<u8>,
     body: Vec<u8>,
     req_done: bool,
+    /// Its body is too large: what still comes of it is dropped.
+    too_large: bool,
     recv_window: i64,
     send_window: i64,
     rx: Option<mpsc::Receiver<Vec<u8>>>,
@@ -604,6 +613,10 @@ impl Conn {
                     self.stream_reset(f.stream, STREAM_CLOSED);
                     return Ok(());
                 };
+                if s.too_large {
+                    s.too_large = f.flags & FLAG_END_STREAM == 0;
+                    return Ok(());
+                }
                 if s.req_done {
                     self.stream_reset(f.stream, STREAM_CLOSED);
                     return Ok(());
@@ -613,11 +626,12 @@ impl Conn {
                     self.stream_reset(f.stream, FLOW_CONTROL_ERROR);
                     return Ok(());
                 }
-                if s.body.len() + payload.len() > MAX_REQUEST_BODY {
-                    self.stream_reset(f.stream, REFUSED_STREAM);
+                s.body.extend_from_slice(&payload);
+                if s.body.len() > MAX_REQUEST_BODY {
+                    s.too_large = f.flags & FLAG_END_STREAM == 0;
+                    self.dispatch(f.stream);
                     return Ok(());
                 }
-                s.body.extend_from_slice(&payload);
                 if f.flags & FLAG_END_STREAM != 0 {
                     self.dispatch(f.stream);
                 } else if len > 0 {
@@ -644,6 +658,10 @@ impl Conn {
             .map_err(|e| ConnError(COMPRESSION_ERROR, e.to_string()))?;
         if let Some(s) = self.streams.get_mut(&id) {
             // Trailers: they must end the stream; their fields are dropped.
+            if s.too_large && end_stream {
+                s.too_large = false;
+                return Ok(());
+            }
             if s.req_done || !end_stream {
                 self.stream_reset(id, PROTOCOL_ERROR);
                 return Ok(());
@@ -676,6 +694,7 @@ impl Conn {
                 head,
                 body: Vec::new(),
                 req_done: false,
+                too_large: false,
                 recv_window: DEFAULT_WINDOW,
                 send_window: self.peer_initial_window,
                 rx: None,
@@ -818,7 +837,11 @@ impl Conn {
                 moved = true;
                 continue;
             }
-            if s.finished && s.req_done {
+            if s.finished && s.too_large {
+                // The answer is complete: the client need not send the rest
+                // (RFC 9113 8.1).
+                self.stream_reset(id, NO_ERROR);
+            } else if s.finished && s.req_done {
                 self.streams.remove(&id);
             }
         }
@@ -1147,6 +1170,75 @@ mod trailer_frame_tests {
         }
     }
 
+    /// #1826: the handler of a request over the limit gets what came of it,
+    /// so it can say so. What still comes is dropped, and once the answer is
+    /// out the client is told that the rest is not needed.
+    #[test]
+    fn a_request_over_the_limit_is_answered() {
+        const ANSWER: &[u8] = b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 2\r\n\r\nno";
+        for client_ends_first in [false, true] {
+            let (got, seen) = mpsc::channel();
+            let handler: Handler = Arc::new(move |raw: Vec<u8>, mut out: ResponseWriter| {
+                out.write_all(ANSWER).unwrap();
+                got.send(raw).unwrap();
+            });
+            let mut conn = Conn::new(handler, mpsc::sync_channel(1).0);
+            conn.settings_seen = true;
+            let mut block = Vec::new();
+            for (name, value) in [
+                (":method", "POST"),
+                (":scheme", "https"),
+                (":authority", "h.test"),
+                (":path", "/up"),
+            ] {
+                encode_field(&mut block, name, value);
+            }
+            let mut frame = |ty, flags, payload| {
+                let f = crate::h2::Frame {
+                    ty,
+                    flags,
+                    stream: 1,
+                    payload,
+                };
+                assert!(conn.frame(f).is_ok());
+            };
+            frame(FRAME_HEADERS, FLAG_END_HEADERS, block);
+            let part = vec![b'u'; DEFAULT_MAX_FRAME];
+            let parts = MAX_REQUEST_BODY / part.len() + 1;
+            for _ in 0..parts + 2 {
+                frame(FRAME_DATA, 0, part.clone());
+            }
+            if client_ends_first {
+                frame(FRAME_DATA, FLAG_END_STREAM, part.clone());
+            }
+            let raw = seen.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert!(raw.starts_with(b"POST /up HTTP/2\r\n"));
+            assert!(raw.ends_with(&part.repeat(parts)));
+            assert!(raw.len() < part.len() * (parts + 1));
+            while conn.pump_responses() || !conn.streams.is_empty() {
+                std::thread::yield_now();
+            }
+            let sent = frames(&conn.out);
+            let answer = (sent.iter())
+                .position(|f| (f.0, f.1) == (FRAME_DATA, FLAG_END_STREAM))
+                .unwrap();
+            let body: Vec<u8> = (sent[..=answer].iter())
+                .filter(|f| f.0 == FRAME_DATA)
+                .flat_map(|f| f.2.clone())
+                .collect();
+            assert_eq!(body, b"no");
+            let reset: Vec<_> = sent[answer + 1..].iter().map(|f| (f.0, &f.2)).collect();
+            if client_ends_first {
+                assert!(reset.is_empty());
+            } else {
+                assert_eq!(
+                    reset,
+                    [(FRAME_RST_STREAM, &NO_ERROR.to_be_bytes().to_vec())]
+                );
+            }
+        }
+    }
+
     /// #1805: header values are bytes, in both directions.
     #[test]
     fn header_values_that_are_not_utf8_keep_their_bytes() {
@@ -1188,6 +1280,7 @@ mod trailer_frame_tests {
             head: Vec::new(),
             body: Vec::new(),
             req_done: true,
+            too_large: false,
             recv_window: DEFAULT_WINDOW,
             send_window: DEFAULT_WINDOW,
             rx: None,

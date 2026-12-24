@@ -361,6 +361,27 @@ fn rule_applies(
                 .any(|name| crate::macros::param_location(req, name).is_some()))
 }
 
+/// Whether a session rule for this proxied request, of which only the head
+/// is there, would look at its body, change it or send the request itself.
+pub(super) fn rules_need_body(
+    shared: &Shared,
+    head: &[u8],
+    default_port: u16,
+    https: bool,
+) -> bool {
+    let rules = shared.session.rules.lock().clone();
+    let (host, port) = host_of(&util::parse_http(head), default_port);
+    rules.into_iter().any(|mut rule| {
+        let head_only = matches!(
+            rule.action.as_str(),
+            "set header" | "set cookie" | "use cookie" | "use cookie jar"
+        ) && rule.named_params.is_empty();
+        // The parameters may be in the body: only the rest of the scope says.
+        rule.named_params.clear();
+        !head_only && rule_applies(shared, &rule, "Proxy", (&host, port, https), head)
+    })
+}
+
 /// Apply the enabled session rules whose tool, URL and parameter scope take
 /// the request, in order, to a request about to be sent.
 ///

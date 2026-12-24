@@ -371,7 +371,9 @@ pub fn send_inner(
             .map_err(|e| format!("response timeout not applied: {e}"))?;
     }
     // With the HTTP/2 switch off, only a send that asks for HTTP/2 upgrades.
+    // One pinned to HTTP/1 never does.
     let h2c = shared.conn.h2c_upgrade.load(Ordering::SeqCst)
+        && ctx_choice(ctx).and_then(|c| c.want_h2) != Some(false)
         && (shared.conn.http2.load(Ordering::SeqCst)
             || ctx_choice(ctx).and_then(|c| c.want_h2) == Some(true));
     if h2c && !reused && config.kind == webprobe_upstream::upstream::UpstreamKind::None {
@@ -1039,6 +1041,9 @@ pub(super) struct Exchanged {
 pub(super) enum ExchangeError {
     #[error("write: {0}")]
     Write(std::io::Error),
+    /// The client's upload ended before its body did.
+    #[error("request body: {0}")]
+    Body(std::io::Error),
     #[error("{prefix}{0}", prefix = READ_ERROR_PREFIX)]
     Read(std::io::Error),
     #[cfg(test)]
@@ -1069,6 +1074,16 @@ pub(super) fn exchange_noting<S: Read + Write + ResponseRead>(
     }
     stream.write_all(req).map_err(ExchangeError::Write)?;
     stream.flush().ok();
+    // The rest of a large upload (#1826). A server may answer and take no
+    // more of it: its answer is read all the same.
+    use webprobe_support::streaming::BodyError;
+    let mut sink = sink;
+    let (body_ends, refused) = match sink.as_deref_mut().map(|s| s.send_body(stream)) {
+        None => (true, None),
+        Some(Ok(ends)) => (ends, None),
+        Some(Err(BodyError::Server(e))) => (false, Some(e)),
+        Some(Err(BodyError::Client(e))) => return Err(ExchangeError::Body(e)),
+    };
     // Burp's TimingData starts when the request has been sent.
     let sent_ms = webprobe_support::util::now_millis();
     let sent = std::time::Instant::now();
@@ -1093,8 +1108,13 @@ pub(super) fn exchange_noting<S: Read + Write + ResponseRead>(
         Some(&mut interim),
     )
     .map_err(ExchangeError::Read)?;
+    if resp.is_empty()
+        && let Some(why) = refused
+    {
+        return Err(ExchangeError::Write(why));
+    }
     let end = sent.elapsed();
-    let reusable = reusable && buffer.is_empty();
+    let reusable = reusable && body_ends && buffer.is_empty();
     let timing = Timing {
         sent_ms,
         start_nanos: interim

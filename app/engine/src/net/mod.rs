@@ -221,6 +221,9 @@ mod engine;
 // Burp's local error page for a message the proxy does not pass on.
 mod error_page;
 pub use engine::*;
+mod large_body;
+use large_body::body_limit;
+pub use large_body::set_body_limit;
 mod ext_source;
 pub use ext_source::*;
 

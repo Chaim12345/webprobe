@@ -164,8 +164,24 @@ pub enum BodyMode {
     HeadOnly,
 }
 
+/// Why the rest of a request body did not go out
+/// ([`ResponseSink::send_body`]).
+#[derive(Debug)]
+pub enum BodyError {
+    /// Its sender stopped or sent no body: there is no exchange any more.
+    Client(std::io::Error),
+    /// The server took no more of it, and may have answered already.
+    Server(std::io::Error),
+}
+
 /// Where a response goes while it is read.
 pub trait ResponseSink {
+    /// The request as it was given is written to `server`: pass on a body
+    /// that is not in it but still on its way (an upload too large to hold).
+    /// Returns whether the connection may carry another request after it.
+    fn send_body(&mut self, _server: &mut dyn std::io::Write) -> Result<bool, BodyError> {
+        Ok(true)
+    }
     /// The response head is in (after interim 1xx responses): how to read
     /// the body.
     fn head(&mut self, head: &[u8]) -> BodyMode;
@@ -196,9 +212,9 @@ pub trait ResponseSink {
     /// Streaming: what arrived so far was handed over and the reader is
     /// about to wait for more (a moment to show it).
     fn flush(&mut self) {}
-    /// True once this sink has taken a response as a streaming one: what
-    /// it was given has gone on (to the client), so the exchange cannot be
-    /// made again behind its back.
+    /// True once this sink has taken a response as a streaming one, or a
+    /// request body from its sender: what it was given has gone on, so the
+    /// exchange cannot be made again behind its back.
     fn streamed(&self) -> bool {
         false
     }
@@ -347,6 +363,7 @@ pub struct Tee {
     written: u64,
     truncated: bool,
     peak: usize,
+    max: u64,
 }
 
 impl Default for Tee {
@@ -357,22 +374,28 @@ impl Default for Tee {
 
 impl Tee {
     pub fn new() -> Self {
+        Self::with_max(TEE_MAX)
+    }
+
+    /// A copy that keeps at most `max` bytes.
+    pub fn with_max(max: u64) -> Self {
         Tee {
             buf: Vec::with_capacity(TEE_BUFFER),
             file: None,
             written: 0,
             truncated: false,
             peak: 0,
+            max,
         }
     }
 
-    /// Keep `bytes` (up to [`TEE_MAX`] in total). Once some were dropped
+    /// Keep `bytes` (up to the copy's limit in total). Once some were dropped
     /// nothing more is kept: what is there is the start, without a gap.
     pub fn push(&mut self, bytes: &[u8]) {
         if self.truncated {
             return;
         }
-        let room = TEE_MAX.saturating_sub(self.len()) as usize;
+        let room = self.max.saturating_sub(self.len()) as usize;
         if bytes.len() > room {
             self.truncated = true;
         }

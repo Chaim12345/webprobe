@@ -26,6 +26,56 @@ pub fn incoming_request(shared: &Shared, req: Vec<u8>) -> Vec<u8> {
     unpacked.flatten().unwrap_or(req)
 }
 
+/// Whether the interception rules select this request for `service`.
+/// `body_follows`: it has a body that is not in `req`.
+fn rules_select(
+    shared: &Shared,
+    req: &[u8],
+    service: &webprobe_support::ext::HttpService,
+    body_follows: bool,
+) -> bool {
+    if !incoming_request_edits(shared).intercept_requests {
+        return false;
+    }
+    let parts = util::parse_http(req);
+    let head = parts.head_len.min(req.len());
+    let url = history_host(&HistEntry {
+        host: service.host.clone(),
+        port: service.port,
+        https: service.secure,
+        ..Default::default()
+    }) + &path_of(&parts);
+    let facts = webprobe_support::intercept_rules::Facts {
+        in_scope: in_scope(shared, &url),
+        domain: service.host.clone(),
+        method: parts.method.clone(),
+        extension: webprobe_support::intercept_rules::extension_of(&parts.path),
+        headers: String::from_utf8_lossy(&req[..head]).into_owned(),
+        body: String::from_utf8_lossy(&req[head..]).into_owned(),
+        has_parameters: parts.path.contains('?') || body_follows || req.len() > head,
+        url,
+        ..Default::default()
+    };
+    shared.intercept.rules.lock().should_intercept(&facts)
+}
+
+/// Whether the interception rules may select a request of which only the
+/// head is there (#1826): a rule that looks at the body cannot tell.
+pub(super) fn holds_large_request(
+    shared: &Shared,
+    head: &[u8],
+    service: &webprobe_support::ext::HttpService,
+) -> bool {
+    use webprobe_support::intercept_rules::Kind;
+    if !shared.intercept.on.load(Ordering::SeqCst)
+        || !incoming_request_edits(shared).intercept_requests
+    {
+        return false;
+    }
+    let reads_body = shared.intercept.rules.lock().looks_at(Kind::Body);
+    reads_body || rules_select(shared, head, service, true)
+}
+
 /// Hold a request for `service` until the user forwards or drops it, when an
 /// extension `decided` so or, without its word, the interception rules select
 /// it. With interception off nothing is held. `alive` is the client
@@ -39,38 +89,12 @@ pub fn hold_request(
     decided: Option<bool>,
     alive: &dyn Fn() -> bool,
 ) -> (Option<Vec<u8>>, ReqState) {
-    if !shared.intercept.on.load(Ordering::SeqCst) {
+    if !shared.intercept.on.load(Ordering::SeqCst)
+        || !decided.unwrap_or_else(|| rules_select(shared, &req, service, false))
+    {
         return (Some(req), ReqState::default());
     }
     let (host, port, https) = (&service.host, service.port, service.secure);
-    let selected = || {
-        if !incoming_request_edits(shared).intercept_requests {
-            return false;
-        }
-        let parts = util::parse_http(&req);
-        let head = parts.head_len.min(req.len());
-        let url = history_host(&HistEntry {
-            host: host.clone(),
-            port,
-            https,
-            ..Default::default()
-        }) + &path_of(&parts);
-        let facts = webprobe_support::intercept_rules::Facts {
-            in_scope: in_scope(shared, &url),
-            domain: host.clone(),
-            method: parts.method.clone(),
-            extension: webprobe_support::intercept_rules::extension_of(&parts.path),
-            headers: String::from_utf8_lossy(&req[..head]).into_owned(),
-            body: String::from_utf8_lossy(&req[head..]).into_owned(),
-            has_parameters: parts.path.contains('?') || req.len() > head,
-            url,
-            ..Default::default()
-        };
-        shared.intercept.rules.lock().should_intercept(&facts)
-    };
-    if !decided.unwrap_or_else(selected) {
-        return (Some(req), ReqState::default());
-    }
     let (tx, rx) = mpsc::channel::<Option<String>>();
     let id = shared.next_queue_item_id();
     let shown = String::from_utf8_lossy(&req).into_owned();

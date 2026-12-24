@@ -963,3 +963,62 @@ fn an_h2_request_from_the_listener_reaches_an_http1_upstream_as_http1() {
         .to_string();
     assert_eq!(first, "GET /x HTTP/2");
 }
+
+/// #1826: an upload over the limit goes to an HTTPS server as it arrives,
+/// over HTTP/1.1 also where the server would take HTTP/2.
+#[test]
+fn an_upload_over_the_limit_reaches_an_https_server() {
+    let post = |port: u16, path: &str, body: &[u8]| {
+        let mut request =
+            format!("POST {path} HTTP/1.1\r\nHost: localhost:{port}\r\n").into_bytes();
+        request.extend(format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes());
+        request.extend_from_slice(body);
+        request
+    };
+    let shared = proxy();
+    crate::net::set_body_limit(&shared, 1000);
+    let port = upstream(&shared, Arc::new(Mutex::new(None)));
+    let body = b"0123456789".repeat(5000);
+    let mut c = connect(&shared, port, &[b"http/1.1"]);
+    c.write_all(&post(port, "/post", &body)).unwrap();
+    let mut answer = Vec::new();
+    c.read_to_end(&mut answer).unwrap();
+    let want = [&b"got 50000 bytes: "[..], &body].concat();
+    assert!(answer.ends_with(&want));
+
+    let mut shared = Shared::in_memory();
+    let ca = shared.mitm.ca_der();
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = tls_client(ca, &[b"h2", b"http/1.1"]);
+    crate::net::set_body_limit(&shared, 10);
+    shared.listen.proxy_port.store(0, Ordering::SeqCst);
+    crate::net::start_proxy(shared.clone());
+    while !shared.listen.running.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    let (port, server) = lab(&shared, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
+    let mut c = connect(&shared, port, &[b"http/1.1"]);
+    c.write_all(&post(port, "/x", &[b'x'; 20])).unwrap();
+    let mut answer = Vec::new();
+    c.read_to_end(&mut answer).unwrap();
+    assert!(answer.ends_with(b"h1"));
+    assert_eq!(server.join().unwrap(), "POST /x HTTP/1.1");
+}
+
+/// #1826: over HTTP/2 the client is told why, and history has the request.
+#[test]
+fn an_upload_over_the_limit_is_answered_over_http2() {
+    let shared = proxy();
+    crate::net::set_body_limit(&shared, 1000);
+    let port = upstream(&shared, Arc::new(Mutex::new(None)));
+    let authority = format!("localhost:{port}");
+    let mut c = Client::new(connect(&shared, port, &[b"h2"]));
+    c.request(1, "POST", "/post", &authority, Some(&[b'x'; 1001]));
+    c.request(3, "POST", "/post", &authority, Some(&[b'x'; 1000]));
+    let r = c.responses(&[1, 3], |_, _| {});
+    assert_eq!(r[0].0, "413");
+    assert!(String::from_utf8_lossy(&r[0].1).contains("over 1000 bytes"));
+    assert_eq!(r[1].0, "200");
+    let events = shared.events.lock();
+    let refused = format!("Answered 413 to POST localhost:{port}/post");
+    assert_eq!(events.iter().filter(|l| l.contains(&refused)).count(), 1);
+}

@@ -245,6 +245,8 @@ struct Events<'a> {
     release: &'a dyn Fn(),
     cancel_after: Option<&'static str>,
     idle_ms: Option<u64>,
+    /// Takes a response it wanted whole as a stream when it is too large.
+    large: bool,
     client: Vec<u8>,
     stored: Vec<u8>,
     ended: Vec<bool>,
@@ -257,6 +259,7 @@ impl<'a> Events<'a> {
             release,
             cancel_after: None,
             idle_ms: Some(20_000),
+            large: false,
             client: Vec::new(),
             stored: Vec::new(),
             ended: Vec::new(),
@@ -272,6 +275,9 @@ impl ResponseSink for Events<'_> {
         assert!(head.starts_with(b"HTTP/1.1 200\r\n"));
         assert!(head.ends_with(b"\r\n\r\n"));
         self.mode
+    }
+    fn oversized(&mut self, _head: &[u8]) -> bool {
+        self.large
     }
     fn wire(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         self.client.extend_from_slice(bytes);
@@ -340,6 +346,31 @@ fn a_streamed_body_is_passed_on_as_it_arrives() {
         assert!(client.ends_with("\r\n0\r\n\r\n"), "{client}");
         assert!(answer.raw.ends_with(b"\r\n\r\n"), "the head alone");
     }
+}
+
+/// #1826: a body over the limit goes on to a sink that takes it, whole and
+/// once. Without one the send fails, as it does with no sink.
+#[test]
+fn a_body_over_the_limit_goes_on_as_a_stream() {
+    let (port, roots) = test_origin::large_origin(3);
+    let limit = Duration::from_secs(20);
+    let mut sink = Events::new(BodyMode::Buffer, &|| {});
+    let refused = events_through(false, (port, roots.clone()), limit, &mut sink);
+    assert!(matches!(refused, Err(H3Error::TooLarge)));
+    assert!(sink.client.is_empty() && sink.ended.is_empty());
+
+    sink.large = true;
+    let answer = events_through(false, (port, roots), limit, &mut sink).unwrap();
+    assert!(answer.raw.ends_with(b"\r\n\r\n"), "the head alone");
+    assert_eq!(sink.stored.len(), 3 << 20);
+    assert!(sink.stored.iter().all(|b| *b == b'x'));
+    assert_eq!(sink.ended, [true]);
+    let head = webprobe_support::util::find_head_end(&sink.client).unwrap();
+    assert!(sink.client[..head].ends_with(b"Transfer-Encoding: chunked\r\n\r\n"));
+    let mut sent = Vec::new();
+    webprobe_support::streaming::Dechunker::default()
+        .feed(&sink.client[head..], |b| sent.extend_from_slice(b));
+    assert!(sent == sink.stored);
 }
 
 /// The time limit of a send is not one for a stream that goes on.

@@ -30,8 +30,9 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// [`CONNECT_TIMEOUT`] on the first.
 const NEXT_ADDRESS_AFTER: Duration = Duration::from_millis(250);
 
-/// The largest response body read; past it the call fails.
-pub const MAX_BODY: usize = 64 * 1024 * 1024;
+/// The largest response body held; past it the response streams to its sink,
+/// or the call fails when there is none that takes it.
+pub const MAX_BODY: usize = if cfg!(test) { 1 << 20 } else { 64 << 20 };
 
 /// Why an HTTP/3 exchange failed. Every kind but [`H3Error::AfterSend`]
 /// failed before the request could leave, so the caller may send it again
@@ -400,7 +401,7 @@ async fn request(
     server_name: &str,
     req: Parsed,
     (sent, limits): (&std::sync::atomic::AtomicBool, Limits),
-    sink: Option<&mut (dyn ResponseSink + '_)>,
+    mut sink: Option<&mut (dyn ResponseSink + '_)>,
 ) -> Result<Timed, H3Error> {
     let h = |e: &dyn std::fmt::Display| H3Error::H3(e.to_string());
     let authority = req.host.clone().unwrap_or_else(|| server_name.to_string());
@@ -435,7 +436,7 @@ async fn request(
         to_end: sent_at.elapsed(),
     };
     let bare = render_head(&head, "");
-    if let Some(sink) = sink {
+    if let Some(sink) = sink.as_deref_mut() {
         match sink.head(&bare) {
             BodyMode::Buffer => {}
             // The dropped stream tells the server to stop.
@@ -446,73 +447,105 @@ async fn request(
                 return Ok(timed(bare));
             }
             BodyMode::Stream => {
-                // As from HTTP/2: chunks for the client, whose protocol is
-                // HTTP/1.1 here, and the bare bytes for the stored copy.
-                let idle = sink
-                    .idle_timeout_ms()
-                    .map_or(limits.idle, webprobe_support::dns::wait);
-                let mut taken = sink
-                    .wire(&render_head(&head, "Transfer-Encoding: chunked\r\n"))
-                    .is_ok();
-                let mut complete = false;
-                while taken {
-                    sink.flush();
-                    let quiet = tokio::time::Instant::now();
-                    // A wait cut short loses nothing: what has arrived stays
-                    // with the stream.
-                    let next = loop {
-                        if sink.cancelled() || quiet.elapsed() >= idle {
-                            break None;
-                        }
-                        let wait = CANCEL_CHECK.min(idle.saturating_sub(quiet.elapsed()));
-                        if let Ok(next) = tokio::time::timeout(wait, stream.recv_data()).await {
-                            break Some(next);
-                        }
-                    };
-                    match next {
-                        Some(Ok(Some(mut chunk))) if chunk.has_remaining() => {
-                            let bytes = chunk.copy_to_bytes(chunk.remaining());
-                            sink.payload(&bytes);
-                            let mut framed = format!("{:x}\r\n", bytes.len()).into_bytes();
-                            framed.extend_from_slice(&bytes);
-                            framed.extend_from_slice(b"\r\n");
-                            taken = sink.wire(&framed).is_ok();
-                        }
-                        Some(Ok(Some(_))) => {}
-                        Some(Ok(None)) => {
-                            complete = sink.wire(b"0\r\n\r\n").is_ok();
-                            break;
-                        }
-                        // Reset by the server, gone quiet, or cancelled.
-                        Some(Err(_)) | None => break,
-                    }
-                }
-                // A body left before its end: dropping the stream tells the
-                // server to stop. `stop_sending` would panic here when a read
-                // is still pending (h3-quinn 0.0.10).
-                drop(stream);
-                sink.end(complete);
+                stream_body(stream, &head, Vec::new(), sink, limits.idle).await;
                 return Ok(timed(bare));
             }
         }
     }
+    let mut body = Vec::new();
     let read = async {
-        let mut body = Vec::new();
         while let Some(mut chunk) = stream.recv_data().await.map_err(|e| h(&e))? {
-            if body.len() + chunk.remaining() > MAX_BODY {
-                return Err(H3Error::TooLarge);
-            }
             while chunk.has_remaining() {
                 let part = chunk.chunk();
                 body.extend_from_slice(part);
                 let n = part.len();
                 chunk.advance(n);
             }
+            if body.len() > MAX_BODY {
+                return Ok(false);
+            }
         }
-        Ok::<_, H3Error>(body)
+        Ok::<_, H3Error>(true)
     };
-    let body = limits.within(read).await??;
-    Ok(timed(render_response(&head, &body)))
+    if limits.within(read).await?? {
+        return Ok(timed(render_response(&head, &body)));
+    }
+    // Too large to hold: on as a stream, when the sink takes that (#1826).
+    let Some(sink) = sink else {
+        return Err(H3Error::TooLarge);
+    };
+    if !sink.oversized(&bare) {
+        return Err(H3Error::TooLarge);
+    }
+    stream_body(stream, &head, body, sink, limits.idle).await;
+    Ok(timed(bare))
+}
+
+/// Pass a response on to `sink` as it arrives, behind `held`, what of its
+/// body was read before. As from HTTP/2: chunks for the client, whose
+/// protocol is HTTP/1.1 here, and the bare bytes for the stored copy.
+/// `idle`: the longest silence, when the sink names none.
+async fn stream_body<S: h3::quic::RecvStream>(
+    mut stream: h3::client::RequestStream<S, Bytes>,
+    head: &http::Response<()>,
+    held: Vec<u8>,
+    sink: &mut (dyn ResponseSink + '_),
+    idle: Duration,
+) {
+    let idle = sink
+        .idle_timeout_ms()
+        .map_or(idle, webprobe_support::dns::wait);
+    let mut taken = sink
+        .wire(&render_head(head, "Transfer-Encoding: chunked\r\n"))
+        .is_ok();
+    if taken && !held.is_empty() {
+        taken = pass_chunk(sink, &held);
+    }
+    drop(held);
+    let mut complete = false;
+    while taken {
+        sink.flush();
+        let quiet = tokio::time::Instant::now();
+        // A wait cut short loses nothing: what has arrived stays
+        // with the stream.
+        let next = loop {
+            if sink.cancelled() || quiet.elapsed() >= idle {
+                break None;
+            }
+            let wait = CANCEL_CHECK.min(idle.saturating_sub(quiet.elapsed()));
+            if let Ok(next) = tokio::time::timeout(wait, stream.recv_data()).await {
+                break Some(next);
+            }
+        };
+        match next {
+            Some(Ok(Some(mut chunk))) if chunk.has_remaining() => {
+                let bytes = chunk.copy_to_bytes(chunk.remaining());
+                taken = pass_chunk(sink, &bytes);
+            }
+            Some(Ok(Some(_))) => {}
+            Some(Ok(None)) => {
+                complete = sink.wire(b"0\r\n\r\n").is_ok();
+                break;
+            }
+            // Reset by the server, gone quiet, or cancelled.
+            Some(Err(_)) | None => break,
+        }
+    }
+    // A body left before its end: dropping the stream tells the
+    // server to stop. `stop_sending` would panic here when a read
+    // is still pending (h3-quinn 0.0.10).
+    drop(stream);
+    sink.end(complete);
+}
+
+/// One piece of a body, for the stored copy and as a chunk for the client.
+/// False once the client is gone.
+fn pass_chunk(sink: &mut (dyn ResponseSink + '_), bytes: &[u8]) -> bool {
+    sink.payload(bytes);
+    let mut framed = format!("{:x}\r\n", bytes.len()).into_bytes();
+    framed.extend_from_slice(bytes);
+    framed.extend_from_slice(b"\r\n");
+    sink.wire(&framed).is_ok()
 }
 
 /// Where a pooled send goes: the Alt-Svc endpoint `host:port`, the name
