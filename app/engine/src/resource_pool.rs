@@ -5,12 +5,18 @@
 //! (`qa/burp-comparison-2026-12-07/mcp/project-options.json`,
 //! `project_options.resource_pools.default_resource_pool`).
 //!
+//! Named pools are the entries of `custom_resource_pools`: a project keeps
+//! them with the default pool's settings, and a scan task assigned to one by
+//! name shares that pool's limit, delay and back-off with the other tasks
+//! assigned to it.
+//!
 //! The request limit itself is `scan_cfg.concurrency` (already saved with
 //! the project and set by `--scan-concurrency`); [`PoolOptions`] carries
 //! whether it is on. The scan request pool in `scan_send` reads both.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// The short delay Burp's automatic throttling adds after an answer with
@@ -20,7 +26,13 @@ use std::time::{Duration, Instant};
 /// never less.
 pub const THROTTLE_DELAY: Duration = Duration::from_secs(1);
 
-/// The default resource pool's settings other than the request limit.
+/// The name of the pool every task uses unless it is given another.
+pub const DEFAULT_POOL_NAME: &str = "Default resource pool";
+
+/// The longest delay between two requests, however far the increments go.
+pub const MAX_DELAY_MILLIS: u64 = 3_600_000;
+
+/// A pool's settings other than the request limit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PoolOptions {
@@ -31,14 +43,18 @@ pub struct PoolOptions {
     pub throttle_interval_millis: u64,
     /// "With random variations".
     pub throttle_random_enabled: bool,
+    /// "Increase delay in increments of": each request waits this much
+    /// longer than the one before it. WebProbe's own keys.
+    pub throttle_increment_enabled: bool,
+    pub throttle_increment_millis: u64,
     /// "Automatic throttling" switched on.
     pub auto_backoff: bool,
     pub auto_backoff_after_429_status_returned: bool,
     pub auto_backoff_after_503_status_returned: bool,
     pub custom_auto_backoff_status_codes_enabled: bool,
     pub custom_auto_backoff_status_codes: Vec<u16>,
-    /// `custom_resource_pools` as read, kept so an export gives back what
-    /// was imported. Scan tasks use the default pool.
+    /// `custom_resource_pools`: the project's named pools, as read, so an
+    /// export gives back keys WebProbe does not use.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub custom_pools: Vec<Value>,
 }
@@ -51,6 +67,8 @@ impl Default for PoolOptions {
             throttle_interval_enabled: false,
             throttle_interval_millis: 500,
             throttle_random_enabled: false,
+            throttle_increment_enabled: false,
+            throttle_increment_millis: 100,
             auto_backoff: true,
             auto_backoff_after_429_status_returned: true,
             auto_backoff_after_503_status_returned: false,
@@ -75,16 +93,33 @@ impl PoolOptions {
     /// the interval, or with random variation between half and one and a
     /// half times it. None when the delay is off.
     pub fn interval(&self, rand01: f64) -> Option<Duration> {
-        if !self.throttle_interval_enabled || self.throttle_interval_millis == 0 {
+        self.interval_at(0, rand01)
+    }
+
+    /// The pause after the pool's request number `request` (from 1; 0 is
+    /// the interval alone): the interval plus, with increments on,
+    /// `request` increments.
+    pub fn interval_at(&self, request: u64, rand01: f64) -> Option<Duration> {
+        if !self.throttle_interval_enabled {
             return None;
         }
-        let ms = self.throttle_interval_millis as f64;
-        let ms = if self.throttle_random_enabled {
-            ms * (0.5 + rand01.clamp(0.0, 1.0))
-        } else {
-            ms
-        };
-        Some(Duration::from_millis(ms.round() as u64))
+        let mut ms = self.throttle_interval_millis;
+        if self.throttle_increment_enabled {
+            let extra = self.throttle_increment_millis.saturating_mul(request);
+            ms = ms.saturating_add(extra).min(MAX_DELAY_MILLIS);
+        } else if self.throttle_random_enabled {
+            ms = (ms as f64 * (0.5 + rand01.clamp(0.0, 1.0))).round() as u64;
+        }
+        (ms > 0).then(|| Duration::from_millis(ms))
+    }
+
+    /// Whether `other` delays requests the same way.
+    fn same_delay(&self, other: &Self) -> bool {
+        self.throttle_interval_enabled == other.throttle_interval_enabled
+            && self.throttle_interval_millis == other.throttle_interval_millis
+            && self.throttle_random_enabled == other.throttle_random_enabled
+            && self.throttle_increment_enabled == other.throttle_increment_enabled
+            && self.throttle_increment_millis == other.throttle_increment_millis
     }
 }
 
@@ -95,6 +130,9 @@ pub struct PoolClock {
     pub next_start: Option<Instant>,
     /// No request starts before this (automatic throttling).
     pub backoff_until: Option<Instant>,
+    /// Requests started since the delay settings last changed: how many
+    /// increments the next delay has.
+    pub started: u64,
 }
 
 impl PoolClock {
@@ -109,6 +147,7 @@ impl PoolClock {
             return at - now;
         }
         self.next_start = interval.map(|d| now + d);
+        self.started = self.started.saturating_add(1);
         Duration::ZERO
     }
 
@@ -127,7 +166,7 @@ pub fn status_of(resp: &[u8]) -> Option<u16> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
-const POOL_KEYS: [&str; 10] = [
+const POOL_KEYS: [&str; 13] = [
     "auto_backoff",
     "auto_backoff_after_429_status_returned",
     "auto_backoff_after_503_status_returned",
@@ -136,9 +175,40 @@ const POOL_KEYS: [&str; 10] = [
     "custom_auto_backoff_status_codes",
     "custom_auto_backoff_status_codes_enabled",
     "name",
+    "throttle_increment_enabled",
+    "throttle_increment_millis",
     "throttle_interval_enabled",
     "throttle_interval_millis",
+    "throttle_random_enabled",
 ];
+
+/// One pool as an options tree writes it. The increment keys are written
+/// only when on, so a default pool exports exactly as Burp's does.
+fn pool_json(pool: &PoolOptions, limit: usize, name: &str) -> Value {
+    let mut out = serde_json::json!({
+        "auto_backoff": pool.auto_backoff,
+        "auto_backoff_after_429_status_returned": pool.auto_backoff_after_429_status_returned,
+        "auto_backoff_after_503_status_returned": pool.auto_backoff_after_503_status_returned,
+        "concurrent_request_limit": limit,
+        "concurrent_request_limit_enabled": pool.concurrent_request_limit_enabled,
+        "custom_auto_backoff_status_codes": pool.custom_auto_backoff_status_codes,
+        "custom_auto_backoff_status_codes_enabled": pool.custom_auto_backoff_status_codes_enabled,
+        "name": name,
+        "throttle_interval_enabled": pool.throttle_interval_enabled,
+        "throttle_interval_millis": pool.throttle_interval_millis,
+        "throttle_random_enabled": pool.throttle_random_enabled,
+    });
+    if pool.throttle_increment_enabled
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("throttle_increment_enabled".into(), true.into());
+        map.insert(
+            "throttle_increment_millis".into(),
+            pool.throttle_increment_millis.into(),
+        );
+    }
+    out
+}
 
 /// Add `project_options.resource_pools` to an exported options tree, as a
 /// live Burp export lays it out.
@@ -152,19 +222,7 @@ pub fn add_resource_pool_options(options: &mut Value, pool: &PoolOptions, limit:
     let Some(project) = project.as_object_mut() else {
         return;
     };
-    let default = serde_json::json!({
-        "auto_backoff": pool.auto_backoff,
-        "auto_backoff_after_429_status_returned": pool.auto_backoff_after_429_status_returned,
-        "auto_backoff_after_503_status_returned": pool.auto_backoff_after_503_status_returned,
-        "concurrent_request_limit": limit,
-        "concurrent_request_limit_enabled": pool.concurrent_request_limit_enabled,
-        "custom_auto_backoff_status_codes": pool.custom_auto_backoff_status_codes,
-        "custom_auto_backoff_status_codes_enabled": pool.custom_auto_backoff_status_codes_enabled,
-        "name": "Default resource pool",
-        "throttle_interval_enabled": pool.throttle_interval_enabled,
-        "throttle_interval_millis": pool.throttle_interval_millis,
-        "throttle_random_enabled": pool.throttle_random_enabled,
-    });
+    let default = pool_json(pool, limit, DEFAULT_POOL_NAME);
     project.insert(
         "resource_pools".to_string(),
         serde_json::json!({
@@ -197,8 +255,7 @@ pub fn apply_resource_pool_options(
     };
     match section.get("custom_resource_pools") {
         None => {}
-        // Kept for export; scan tasks use the default pool (the import's
-        // not-applied list names a non-empty list).
+        // The named pools, kept whole.
         Some(Value::Array(a)) => pool.custom_pools = a.clone(),
         Some(_) => notes.push("resource_pools.custom_resource_pools is not a list; ignored".into()),
     }
@@ -209,8 +266,19 @@ pub fn apply_resource_pool_options(
         notes.push("resource_pools.default_resource_pool is not an object; ignored".into());
         return true;
     };
+    apply_pool_keys(d, pool, limit, notes);
+    true
+}
+
+/// Read one pool's keys into `pool` and `limit`, naming what is wrong.
+fn apply_pool_keys(
+    d: &Map<String, Value>,
+    pool: &mut PoolOptions,
+    limit: &mut usize,
+    notes: &mut Vec<String>,
+) {
     for key in d.keys() {
-        if !POOL_KEYS.contains(&key.as_str()) && key != "throttle_random_enabled" {
+        if !POOL_KEYS.contains(&key.as_str()) {
             notes.push(format!(
                 "unsupported setting `resource_pools.default_resource_pool.{key}` ignored"
             ));
@@ -240,6 +308,10 @@ pub fn apply_resource_pool_options(
             &mut pool.throttle_interval_enabled,
         ),
         ("throttle_random_enabled", &mut pool.throttle_random_enabled),
+        (
+            "throttle_increment_enabled",
+            &mut pool.throttle_increment_enabled,
+        ),
     ] {
         match d.get(key) {
             None => {}
@@ -254,6 +326,16 @@ pub fn apply_resource_pool_options(
             None => notes.push(format!(
                 "{} is not a whole number; ignored",
                 path("throttle_interval_millis")
+            )),
+        },
+    }
+    match d.get("throttle_increment_millis") {
+        None => {}
+        Some(v) => match v.as_u64() {
+            Some(ms) => pool.throttle_increment_millis = ms,
+            None => notes.push(format!(
+                "{} is not a whole number; ignored",
+                path("throttle_increment_millis")
             )),
         },
     }
@@ -296,7 +378,6 @@ pub fn apply_resource_pool_options(
             path("custom_auto_backoff_status_codes")
         )),
     }
-    true
 }
 
 /// The scan pool's settings and start clock (a tool-state slot of
@@ -314,8 +395,8 @@ crate::net::tool_slot!(
     pub PoolStateSlot(PoolState)
 );
 
-/// A resource pool a task made for itself (a live task's "Create new
-/// resource pool").
+/// A resource pool with a name: one of the project's, or the one a live
+/// task saved with itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewPool {
     pub name: String,
@@ -332,9 +413,24 @@ struct OwnPool {
     limit: usize,
 }
 
+/// The pool a scan task uses instead of the default one.
+#[derive(Clone)]
+enum TaskPool {
+    /// Its own, unlisted (a live task whose pool is no longer listed).
+    Private(OwnPool),
+    /// One of the project's named pools, looked up as it sends, so an edit
+    /// applies at once and a deleted pool leaves the default one.
+    Named(String),
+}
+
 crate::net::tool_slot!(
-    /// Each task's own pool, by scan task id.
-    OwnPools(webprobe_support::sync::Mutex<std::collections::HashMap<u64, OwnPool>>)
+    /// The pool of each scan task that does not use the default one.
+    TaskPools(webprobe_support::sync::Mutex<HashMap<u64, TaskPool>>)
+);
+
+crate::net::tool_slot!(
+    /// The clock and permits of each named pool in use, by name.
+    NamedPools(webprobe_support::sync::Mutex<HashMap<String, (PoolStateSlot, ScanPermitsSlot)>>)
 );
 
 /// Scan task `id` sends through a pool of its own.
@@ -345,21 +441,181 @@ pub fn set_task_pool(shared: &crate::net::Shared, id: u64, pool: &NewPool) {
         limit: pool.limit.clamp(1, crate::net::MAX_SCAN_CONCURRENCY),
     };
     own.state.set_options(pool.options.clone());
-    let pools: OwnPools = shared.tool_state.get_or_insert();
-    pools.lock().insert(id, own);
+    let pools: TaskPools = shared.tool_state.get_or_insert();
+    pools.lock().insert(id, TaskPool::Private(own));
+}
+
+/// Put scan task `id` in the named pool `name`; None (or the default
+/// pool's name) puts it back in the default one.
+pub fn assign_task(shared: &crate::net::Shared, id: u64, name: Option<&str>) {
+    let pools: TaskPools = shared.tool_state.get_or_insert();
+    let mut pools = pools.lock();
+    match name.filter(|n| *n != DEFAULT_POOL_NAME) {
+        Some(name) => pools.insert(id, TaskPool::Named(name.to_string())),
+        None => pools.remove(&id),
+    };
+}
+
+/// The named pool scan task `id` is assigned to, if it still exists.
+pub fn assigned_pool(shared: &crate::net::Shared, id: u64) -> Option<String> {
+    let slot: TaskPools = shared.tool_state.get_or_insert();
+    let name = match slot.lock().get(&id) {
+        Some(TaskPool::Named(name)) => name.clone(),
+        _ => return None,
+    };
+    find_pool(shared, &name).map(|p| p.name)
 }
 
 /// Scan task `id` has ended: its pool goes.
 pub fn drop_task_pool(shared: &crate::net::Shared, id: u64) {
-    let pools: OwnPools = shared.tool_state.get_or_insert();
+    let pools: TaskPools = shared.tool_state.get_or_insert();
     pools.lock().remove(&id);
 }
 
-/// The own pool of the task this thread works for.
+fn name_of(entry: &Value) -> Option<&str> {
+    entry.get("name").and_then(Value::as_str)
+}
+
+/// A `custom_resource_pools` entry as a pool; absent keys are the
+/// defaults. None for an entry without a name.
+fn pool_of_entry(entry: &Value) -> Option<NewPool> {
+    let map = entry.as_object()?;
+    let name = name_of(entry)?.to_string();
+    let mut options = PoolOptions::default();
+    let mut limit = crate::net::DEFAULT_SCAN_CONCURRENCY;
+    apply_pool_keys(map, &mut options, &mut limit, &mut Vec::new());
+    Some(NewPool {
+        name,
+        limit,
+        options,
+    })
+}
+
+/// The project's named pools, in the order they were made.
+pub fn named_pools(shared: &crate::net::Shared) -> Vec<NewPool> {
+    let options = pool_state(shared).options();
+    options
+        .custom_pools
+        .iter()
+        .filter_map(pool_of_entry)
+        .collect()
+}
+
+/// The named pool called `name`.
+pub fn find_pool(shared: &crate::net::Shared, name: &str) -> Option<NewPool> {
+    let options = pool_state(shared).options();
+    let entry = options
+        .custom_pools
+        .iter()
+        .find(|e| name_of(e) == Some(name))?;
+    pool_of_entry(entry)
+}
+
+/// Add `pool` to the project's named pools, or replace the one of the same
+/// name (keys WebProbe does not use are kept).
+pub fn save_pool(shared: &crate::net::Shared, pool: &NewPool) {
+    let state = pool_state(shared);
+    let mut options = state.options();
+    let limit = pool.limit.clamp(1, crate::net::MAX_SCAN_CONCURRENCY);
+    let entry = pool_json(&pool.options, limit, &pool.name);
+    match options
+        .custom_pools
+        .iter_mut()
+        .find(|e| name_of(e) == Some(pool.name.as_str()))
+    {
+        Some(old) => {
+            if let (Some(old), Value::Object(new)) = (old.as_object_mut(), entry) {
+                old.remove("throttle_increment_enabled");
+                old.remove("throttle_increment_millis");
+                old.extend(new);
+            }
+        }
+        None => options.custom_pools.push(entry),
+    }
+    state.set_options(options);
+}
+
+/// Add `pool` under its name, or the next free one ("Resource pool" for a
+/// blank name; a number is added to a name in use). Returns the name.
+pub fn create_pool(shared: &crate::net::Shared, mut pool: NewPool) -> String {
+    let base = match pool.name.trim() {
+        "" => "Resource pool",
+        name => name,
+    }
+    .to_string();
+    let taken = |name: &str| name == DEFAULT_POOL_NAME || find_pool(shared, name).is_some();
+    let mut name = base.clone();
+    let mut n = 1;
+    while taken(&name) {
+        n += 1;
+        name = format!("{base} {n}");
+    }
+    pool.name = name.clone();
+    save_pool(shared, &pool);
+    name
+}
+
+/// Take the named pool `name` out of the project. Its tasks go back to the
+/// default pool.
+pub fn remove_pool(shared: &crate::net::Shared, name: &str) {
+    let state = pool_state(shared);
+    let mut options = state.options();
+    options.custom_pools.retain(|e| name_of(e) != Some(name));
+    state.set_options(options);
+    let pools: TaskPools = shared.tool_state.get_or_insert();
+    pools
+        .lock()
+        .retain(|_, p| !matches!(p, TaskPool::Named(n) if n == name));
+}
+
+/// The named pool `name` as a task sends through it.
+fn named_runtime(shared: &crate::net::Shared, name: &str) -> Option<OwnPool> {
+    let pool = find_pool(shared, name)?;
+    let slot: NamedPools = shared.tool_state.get_or_insert();
+    let (state, permits) = slot.lock().entry(pool.name).or_default().clone();
+    if state.options() != pool.options {
+        state.set_options(pool.options);
+    }
+    Some(OwnPool {
+        state,
+        permits,
+        limit: pool.limit,
+    })
+}
+
+/// One of the project's named pools, for a sender that is not a scan task.
+pub struct NamedPool {
+    pub state: PoolStateSlot,
+    pub permits: ScanPermitsSlot,
+    /// Requests at once; the most there can be when the pool sets no limit.
+    pub limit: usize,
+}
+
+/// The named pool `name` as its scan tasks use it: the same places and the
+/// same clock.
+pub fn named_pool(shared: &crate::net::Shared, name: &str) -> Option<NamedPool> {
+    let own = named_runtime(shared, name)?;
+    let limited = own.state.options().concurrent_request_limit_enabled;
+    Some(NamedPool {
+        limit: if limited {
+            own.limit
+        } else {
+            crate::net::MAX_SCAN_CONCURRENCY
+        },
+        state: own.state,
+        permits: own.permits,
+    })
+}
+
+/// The pool of the task this thread works for, when not the default one.
 fn own_pool(shared: &crate::net::Shared) -> Option<OwnPool> {
     let id = shared.scan.run().id;
-    let pools: OwnPools = shared.tool_state.get_or_insert();
-    pools.lock().get(&id).cloned()
+    let slot: TaskPools = shared.tool_state.get_or_insert();
+    let pool = slot.lock().get(&id).cloned()?;
+    match pool {
+        TaskPool::Private(own) => Some(own),
+        TaskPool::Named(name) => named_runtime(shared, &name),
+    }
 }
 
 /// The request limit this thread's scan works under.
@@ -386,7 +642,16 @@ impl PoolState {
     }
 
     pub fn set_options(&self, options: PoolOptions) {
-        *self.options.lock().unwrap_or_else(|e| e.into_inner()) = options;
+        let restart = {
+            let mut current = self.options.lock().unwrap_or_else(|e| e.into_inner());
+            let restart = !current.same_delay(&options);
+            *current = options;
+            restart
+        };
+        if restart {
+            // New delay settings count their increments from the start.
+            self.clock.lock().unwrap_or_else(|e| e.into_inner()).started = 0;
+        }
         self.changed.notify_all();
     }
 
@@ -408,7 +673,9 @@ impl PoolState {
     pub fn wait_for_start(&self, stopped: impl Fn() -> bool) {
         let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
         while !stopped() {
-            let interval = self.options().interval(rand::random::<f64>());
+            let interval = self
+                .options()
+                .interval_at(clock.started.saturating_add(1), rand::random::<f64>());
             let wait = clock.take_start(Instant::now(), interval);
             if wait.is_zero() {
                 return;
@@ -470,6 +737,10 @@ pub fn pooled_exchange(
     )
 }
 
+/// How long a request that puts a target back as it was may wait: for its
+/// place in the pool, to connect, and for each piece of its answer.
+pub(crate) const RESTORE_WAIT: Duration = Duration::from_secs(10);
+
 pub(crate) fn pooled_with(
     shared: &crate::net::Shared,
     ctx: &crate::net::SendContext,
@@ -478,15 +749,17 @@ pub(crate) fn pooled_with(
     port: u16,
     raw: &[u8],
 ) -> crate::net::Upstream {
-    let _permit = scan_permits(shared).acquire(shared);
+    let give_up = ctx.restores.then(|| Instant::now() + RESTORE_WAIT);
+    let _permit = scan_permits(shared).acquire_until(shared, give_up);
     // A stopped scan is let past a full pool so its stop never hangs; it
     // must not then send, or a cancel would put requests on the wire over
     // the pool's limit.
-    if shared
-        .scan
-        .run()
-        .stop
-        .load(std::sync::atomic::Ordering::SeqCst)
+    if !ctx.restores
+        && shared
+            .scan
+            .run()
+            .stop
+            .load(std::sync::atomic::Ordering::SeqCst)
     {
         return crate::net::Upstream::default();
     }
@@ -505,11 +778,21 @@ pub(crate) fn pooled_with(
 /// `scan_cfg.concurrency()` scan requests are in flight at once, across
 /// every scan and crawl task (one pool, as Burp's default resource pool is
 /// shared by the tasks that use it). The limit is read on every wait, so a
-/// change applies to requests not yet started.
+/// change applies to requests not yet started. Places go out in the order
+/// they were asked for, so a task that asks again the moment its request
+/// ends cannot keep the others out.
 #[derive(Default)]
 pub struct ScanPermits {
-    in_flight: std::sync::Mutex<usize>,
+    places: std::sync::Mutex<Places>,
     freed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Places {
+    in_flight: usize,
+    /// The requests waiting for a place, the longest waiting first.
+    waiting: std::collections::VecDeque<u64>,
+    next_turn: u64,
 }
 
 crate::net::tool_slot!(
@@ -531,7 +814,11 @@ pub struct ScanPermit {
 impl ScanPermits {
     /// Requests in flight now.
     pub fn in_flight(&self) -> usize {
-        *self.in_flight.lock().unwrap_or_else(|e| e.into_inner())
+        self.places().in_flight
+    }
+
+    fn places(&self) -> std::sync::MutexGuard<'_, Places> {
+        self.places.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -540,6 +827,14 @@ impl ScanPermitsSlot {
     /// wait (its send is about to be refused or cut short anyway), so a
     /// stop never hangs behind a full pool.
     pub fn acquire(&self, shared: &crate::net::Shared) -> ScanPermit {
+        self.acquire_until(shared, None)
+    }
+
+    /// [`ScanPermitsSlot::acquire`]; with `give_up`, for a request that is
+    /// sent after a stop too, a stop does not end the wait and that time
+    /// does. The request then goes over the limit: leaving a target changed
+    /// is worse than one request too many.
+    fn acquire_until(&self, shared: &crate::net::Shared, give_up: Option<Instant>) -> ScanPermit {
         let stopped = || {
             shared
                 .scan
@@ -552,48 +847,70 @@ impl ScanPermitsSlot {
         // can really start, so one that queued behind a full pool cannot
         // start on a turn it was given before a back-off or a new delay.
         let state = run_pool_state(shared);
-        let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            let limit = if state.options().concurrent_request_limit_enabled {
+        let ends = || give_up.map_or_else(stopped, |at| Instant::now() >= at);
+        let limit = || {
+            if state.options().concurrent_request_limit_enabled {
                 run_concurrency(shared)
             } else {
                 crate::net::MAX_SCAN_CONCURRENCY
-            };
-            if *n < limit
-                || shared
-                    .scan
-                    .run()
-                    .stop
-                    .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                *n += 1;
-                break;
             }
-            n = self
-                .freed
-                .wait_timeout(n, std::time::Duration::from_millis(100))
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
-        }
-        drop(n);
+        };
         // The place is held by the permit from here, so a stop or a panic
         // while waiting for the clock gives it back.
-        let permit = ScanPermit { pool: self.clone() };
+        let permit = self
+            .acquire_within(limit, ends)
+            .unwrap_or_else(|| self.enter());
         state.wait_for_start(stopped);
         permit
+    }
+
+    /// Wait for a place under `limit` (asked again on every look), behind
+    /// those who asked before, until `gave_up` says so; None then.
+    pub(crate) fn acquire_within(
+        &self,
+        limit: impl Fn() -> usize,
+        gave_up: impl Fn() -> bool,
+    ) -> Option<ScanPermit> {
+        let mut places = self.places();
+        let turn = places.next_turn;
+        places.next_turn += 1;
+        places.waiting.push_back(turn);
+        let got = loop {
+            if places.waiting.front() == Some(&turn) && places.in_flight < limit() {
+                places.in_flight += 1;
+                break true;
+            }
+            if gave_up() {
+                break false;
+            }
+            places = self
+                .freed
+                .wait_timeout(places, std::time::Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        };
+        places.waiting.retain(|t| *t != turn);
+        // The one behind may have a place too.
+        if !places.waiting.is_empty() {
+            self.freed.notify_all();
+        }
+        drop(places);
+        got.then(|| ScanPermit { pool: self.clone() })
+    }
+
+    /// A place whatever the limit.
+    fn enter(&self) -> ScanPermit {
+        self.places().in_flight += 1;
+        ScanPermit { pool: self.clone() }
     }
 }
 
 impl Drop for ScanPermit {
     fn drop(&mut self) {
-        let mut n = self
-            .pool
-            .in_flight
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *n = n.saturating_sub(1);
-        drop(n);
-        self.pool.freed.notify_one();
+        let mut places = self.pool.places();
+        places.in_flight = places.in_flight.saturating_sub(1);
+        drop(places);
+        self.pool.freed.notify_all();
     }
 }
 
@@ -632,6 +949,8 @@ mod tests {
             throttle_interval_enabled: true,
             throttle_interval_millis: 250,
             throttle_random_enabled: true,
+            throttle_increment_enabled: true,
+            throttle_increment_millis: 40,
             auto_backoff: true,
             auto_backoff_after_429_status_returned: false,
             auto_backoff_after_503_status_returned: true,
@@ -711,5 +1030,115 @@ mod tests {
         assert_eq!(PoolOptions::default().interval(0.5), None);
         assert_eq!(status_of(b"HTTP/1.1 429 Too Many\r\n\r\n"), Some(429));
         assert_eq!(status_of(b"HTTP/2 503\r\n"), Some(503));
+    }
+
+    #[test]
+    fn each_increment_lengthens_the_delay_on_the_request_clock() {
+        let opts = PoolOptions {
+            throttle_interval_enabled: true,
+            throttle_interval_millis: 100,
+            throttle_increment_enabled: true,
+            throttle_increment_millis: 50,
+            ..PoolOptions::default()
+        };
+        let mut at = Instant::now();
+        let mut c = PoolClock::default();
+        let mut waits = Vec::new();
+        for _ in 0..3 {
+            let interval = opts.interval_at(c.started + 1, 0.0);
+            assert_eq!(c.take_start(at, interval), Duration::ZERO);
+            let wait = c.take_start(at, None);
+            waits.push(wait.as_millis());
+            at += wait;
+        }
+        assert_eq!(waits, [150, 200, 250]);
+        let far = opts.interval_at(u64::MAX, 0.0);
+        assert_eq!(far, Some(Duration::from_millis(MAX_DELAY_MILLIS)));
+    }
+
+    #[test]
+    fn new_delay_settings_count_increments_from_the_start() {
+        let state = PoolState::default();
+        state
+            .clock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .started = 7;
+        state.set_options(PoolOptions::default());
+        assert_eq!(
+            state
+                .clock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .started,
+            7
+        );
+        state.set_options(PoolOptions {
+            throttle_interval_enabled: true,
+            ..PoolOptions::default()
+        });
+        assert_eq!(
+            state
+                .clock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .started,
+            0
+        );
+    }
+
+    fn pool(name: &str, limit: usize) -> NewPool {
+        NewPool {
+            name: name.to_string(),
+            limit,
+            options: PoolOptions::default(),
+        }
+    }
+
+    #[test]
+    fn named_pools_are_listed_edited_and_exported_with_the_project_options() {
+        let shared = crate::net::Shared::in_memory();
+        assert_eq!(create_pool(&shared, pool("Slow", 2)), "Slow");
+        assert_eq!(create_pool(&shared, pool("Slow", 3)), "Slow 2");
+        assert_eq!(create_pool(&shared, pool("  ", 4)), "Resource pool");
+        let mut slow = find_pool(&shared, "Slow").unwrap();
+        slow.options.throttle_interval_enabled = true;
+        slow.options.throttle_increment_enabled = true;
+        save_pool(&shared, &slow);
+        assert_eq!(find_pool(&shared, "Slow"), Some(slow.clone()));
+        let mut tree = serde_json::json!({});
+        export_from(&shared, &mut tree);
+        let fresh = crate::net::Shared::in_memory();
+        let mut notes = Vec::new();
+        assert!(apply_to(&fresh, &tree, &mut notes));
+        assert_eq!(named_pools(&fresh), named_pools(&shared));
+        assert!(notes.is_empty(), "{notes:?}");
+        remove_pool(&shared, "Slow");
+        let names: Vec<String> = named_pools(&shared).into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Slow 2", "Resource pool"]);
+    }
+
+    #[test]
+    fn tasks_in_one_named_pool_share_its_limit_and_clock() {
+        let shared = crate::net::Shared::in_memory();
+        create_pool(&shared, pool("Slow", 2));
+        assign_task(&shared, 0, Some("Slow"));
+        assert_eq!(run_concurrency(&shared), 2);
+        let first = (run_pool_state(&shared), scan_permits(&shared));
+        let held = first.1.acquire(&shared);
+        // Another look-up (as another task of the pool makes) sees the
+        // same permits and clock.
+        assert_eq!(scan_permits(&shared).in_flight(), 1);
+        assert!(std::ptr::eq(&*run_pool_state(&shared), &*first.0));
+        drop(held);
+        assert_eq!(scan_permits(&shared).in_flight(), 0);
+        let mut edited = pool("Slow", 5);
+        edited.options.throttle_interval_enabled = true;
+        save_pool(&shared, &edited);
+        assert_eq!(run_concurrency(&shared), 5, "an edit applies at once");
+        assert!(run_pool_state(&shared).options().throttle_interval_enabled);
+        remove_pool(&shared, "Slow");
+        assert_eq!(assigned_pool(&shared, 0), None);
+        assert_eq!(run_concurrency(&shared), shared.scan_cfg.concurrency());
     }
 }

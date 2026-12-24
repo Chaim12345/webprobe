@@ -11,7 +11,7 @@
 //! left out, so a table can show what the script did and did not see.
 
 use crate::bambda::{Exchange, MAX_RAW_BATCH_BYTES};
-use crate::history::ProxyHistory;
+use crate::history::{ProxyHistory, Which};
 use crate::logger::{LogEntry, Logger};
 use crate::net::{HistEntry, HistRow};
 use crate::ws_history::{WsEntry, WsHistory};
@@ -78,27 +78,20 @@ pub fn history_rows(entries: &[impl std::borrow::Borrow<HistEntry>]) -> (Vec<Exc
 
 /// Newest `cap` proxy-history rows.
 pub fn history_snapshot(history: &ProxyHistory, cap: usize) -> Snapshot {
-    history.with_rows(|rows| {
-        let mut snap = Snapshot {
-            stamp: Stamp {
-                rows: rows.len(),
-                last_id: rows.last().map(|e| e.id).unwrap_or(0),
-            },
-            ..Snapshot::default()
-        };
-        for entry in rows.iter().rev().take(cap) {
-            match history_row(entry) {
-                Some(row) => snap.rows.push(row),
-                None => snap.skipped.push(entry.id),
-            }
-        }
-        snap
-    })
+    // The stamp first: a row recorded in between then makes the run stale,
+    // where the other order would hide it.
+    let (rows, last_id) = history.stamp();
+    let (rows_read, skipped) = history_rows(&history.newest(Which::All, cap, |_| true));
+    Snapshot {
+        stamp: Stamp { rows, last_id },
+        rows: rows_read,
+        skipped,
+    }
 }
 
 fn log_row(entry: &LogEntry, history: &ProxyHistory) -> Option<Exchange> {
     // Proxy rows keep their messages in the history; tool rows carry their own.
-    let mirrored = entry.hist_id.and_then(|id| history.get(id));
+    let mirrored = entry.hist_id.and_then(|id| history.entry(id));
     let request = match (&entry.request, mirrored.as_ref().map(|h| &h.req_raw)) {
         (Some(bytes), _) => bytes.to_vec(),
         (None, Some(bytes)) => bytes.to_vec(),
@@ -119,7 +112,7 @@ fn log_row(entry: &LogEntry, history: &ProxyHistory) -> Option<Exchange> {
     // The item as the bridge reads it: a mirrored row starts from its history
     // item (edited flag, listener port, original response); the Logger's own
     // id, time, annotations and timing win.
-    let mut item = mirrored.as_ref().map_or_else(
+    let mut item = mirrored.as_deref().map_or_else(
         || serde_json::json!({ "host": entry.host, "port": entry.port, "secure": entry.https }),
         webprobe_engine::ext_calls::history_item_meta,
     );
@@ -208,22 +201,22 @@ fn websocket_row(entry: &WsEntry) -> Option<Exchange> {
 
 /// Newest `cap` WebSocket messages.
 pub fn websocket_snapshot(history: &WsHistory, cap: usize) -> Snapshot {
-    history.with_rows(|rows| {
-        let mut snap = Snapshot {
-            stamp: Stamp {
-                rows: rows.len(),
-                last_id: rows.last().map(|e| e.id).unwrap_or(0),
-            },
-            ..Snapshot::default()
-        };
-        for entry in rows.iter().rev().take(cap) {
-            match websocket_row(entry) {
-                Some(row) => snap.rows.push(row),
-                None => snap.skipped.push(entry.id),
-            }
+    // The stamp first, as for the proxy history: a message recorded in between
+    // then makes the run stale. It is the one the view compares with.
+    let mut snap = Snapshot {
+        stamp: Stamp {
+            rows: history.len(),
+            last_id: history.stamp(),
+        },
+        ..Snapshot::default()
+    };
+    for entry in history.newest(cap, |_| true) {
+        match websocket_row(&entry) {
+            Some(row) => snap.rows.push(row),
+            None => snap.skipped.push(entry.id),
         }
-        snap
-    })
+    }
+    snap
 }
 
 /// Added to a crawl item's id in a site map snapshot: crawl items and

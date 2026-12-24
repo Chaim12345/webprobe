@@ -358,7 +358,7 @@ pub fn connect_tls_target_for(
         &authority,
         proxy_authorization(config).as_deref(),
     )?;
-    if reply.status == "200" {
+    if reply.opened() {
         return Ok(stream);
     }
     // A proxy that wants NTLM (common in corporate networks) says so in its
@@ -366,10 +366,10 @@ pub fn connect_tls_target_for(
     // a fresh one: negotiate, the proxy's challenge, then the answer.
     if reply.status == "407" && !config.username.is_empty() && reply.offers_ntlm() {
         let ntlm = |e: crate::ntlm::NtlmError| UpstreamError::HttpConnect(e.to_string());
-        let mut stream = connect_target(config, host, port)?;
+        let mut stream = connect_target_for(config, host, port, task)?;
         let negotiate = crate::ntlm::negotiate_header().map_err(ntlm)?;
         let challenged = connect_exchange(&mut stream, &authority, Some(&negotiate))?;
-        if challenged.status == "200" {
+        if challenged.opened() {
             return Ok(stream);
         }
         let challenge = challenged
@@ -385,7 +385,7 @@ pub fn connect_tls_target_for(
             crate::ntlm::authenticate_header(challenge, &config.username, &config.password)
                 .map_err(ntlm)?;
         let done = connect_exchange(&mut stream, &authority, Some(&answer))?;
-        if done.status == "200" {
+        if done.opened() {
             return Ok(stream);
         }
         return Err(UpstreamError::HttpConnect(format!(
@@ -406,6 +406,11 @@ struct ConnectReply {
 }
 
 impl ConnectReply {
+    /// Any 2xx opens the tunnel, not 200 alone (RFC 9110 9.3.6).
+    fn opened(&self) -> bool {
+        self.status.len() == 3 && self.status.starts_with('2')
+    }
+
     fn proxy_authenticate(&self) -> impl Iterator<Item = &str> {
         self.headers
             .iter()
@@ -453,8 +458,12 @@ fn connect_exchange(
         }
     }
     let parts = util::parse_http(&response);
-    if parts.status != "200" {
-        let length = util::get_header(&parts.headers, "Content-Length")
+    let reply = ConnectReply {
+        status: parts.status,
+        headers: parts.headers,
+    };
+    if !reply.opened() {
+        let length = util::get_header(&reply.headers, "Content-Length")
             .and_then(|v| v.trim().parse::<usize>().ok())
             .unwrap_or(0)
             .min(MAX_CONNECT_ERROR_BODY);
@@ -463,10 +472,7 @@ fn connect_exchange(
         // on the next write; that error is the useful one.
         let _ = stream.read_exact(&mut body);
     }
-    Ok(ConnectReply {
-        status: parts.status,
-        headers: parts.headers,
-    })
+    Ok(reply)
 }
 
 /// HTTP proxies receive absolute-form URIs; direct and SOCKS connections use origin form.
@@ -480,13 +486,10 @@ pub fn absolute_form_request(
     if config.kind != UpstreamKind::Http {
         return request.into_owned();
     }
-    let parts = util::parse_http(&request);
-    let raw_parts = util::parse_http(raw);
-    let path = if parts.path.is_empty() {
-        "/"
-    } else {
-        parts.path.as_str()
-    };
+    let mut words = util::first_line_words(&request);
+    let mut word = || words.next().map_or(&[][..], |at| &request[at]);
+    let (method, path) = (word(), word());
+    let path = if path.is_empty() { &b"/"[..] } else { path };
     // An IPv6 literal is bracketed in a URI (RFC 3986): "http://::1:80/"
     // is not one.
     let host = if host.contains(':') && !host.starts_with('[') {
@@ -494,19 +497,20 @@ pub fn absolute_form_request(
     } else {
         host.to_string()
     };
-    let first = format!("{} http://{}:{}{} HTTP/1.1", parts.method, host, port, path);
     // Reuse the original header/body bytes rather than reconstructing each field.
     let line_end = raw
         .iter()
         .position(|b| *b == b'\n')
         .map(|i| i + 1)
         .unwrap_or(raw.len());
-    let source_head = &raw[line_end..raw_parts.head_len.min(raw.len()).max(line_end)];
-    let body = &raw[raw_parts.head_len.min(raw.len())..];
-    let mut out = first.into_bytes();
-    out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(source_head);
-    out.extend_from_slice(body);
+    let mut out = [
+        method,
+        format!(" http://{host}:{port}").as_bytes(),
+        path,
+        b" HTTP/1.1\r\n",
+        &raw[line_end..],
+    ]
+    .concat();
     if let Some(auth) = proxy_authorization(config) {
         out = util::patch_header(&out, "Proxy-Authorization", &auth);
     }
@@ -627,6 +631,36 @@ mod tests {
         out
     }
 
+    /// #1805: a proxy may open the tunnel with another 2xx than 200. Such an
+    /// answer has no body, whatever its length says.
+    #[test]
+    fn any_2xx_opens_the_tunnel() {
+        for status in ["200 OK", "201 Created", "204 No Content"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let proxy = thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                read_head(&mut s, 65536);
+                s.write_all(
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 4\r\n\r\nfrom").as_bytes(),
+                )
+                .unwrap();
+            });
+            let config = UpstreamConfig {
+                kind: UpstreamKind::Http,
+                host: "127.0.0.1".into(),
+                port: port.to_string(),
+                ..Default::default()
+            };
+            let mut tunnel = connect_tls_target(&config, "example.com", 443).expect(status);
+            let mut first = [0u8; 4];
+            tunnel.read_exact(&mut first).unwrap();
+            assert_eq!(&first, b"from", "{status}: the server's first bytes");
+            proxy.join().unwrap();
+        }
+    }
+
     /// A proxy that answers 407 NTLM gets the three-message handshake on one
     /// new connection, and the tunnel opens when the password is right.
     #[test]
@@ -694,7 +728,12 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = proxy(listener, "s3cret");
-        let mut tunnel = connect_tls_target(&config(port), "example.com", 443).expect("tunnel");
+        // The task's own limit holds for the connection of the handshake too
+        // (#1805).
+        let limit = (None, Some(7_000));
+        let mut tunnel =
+            connect_tls_target_for(&config(port), "example.com", 443, limit).expect("tunnel");
+        assert_eq!(tunnel.read_timeout().unwrap(), Some(Duration::from_secs(7)));
         tunnel.write_all(b"ping").unwrap();
         let mut echo = [0u8; 4];
         tunnel.read_exact(&mut echo).unwrap();
@@ -974,5 +1013,15 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.starts_with("GET http://example.com:80/a?q=1 HTTP/1.1\r\n"));
         assert!(text.contains("Proxy-Authorization: Basic dTpw\r\n"));
+        // Bytes that are not UTF-8 stay as they are (#1821).
+        assert_eq!(
+            absolute_form_request(
+                &config,
+                b"GET /\xE9 HTTP/1.1\r\nX: \xFF\r\n\r\n\xE9",
+                "h",
+                81
+            ),
+            b"GET http://h:81/\xE9 HTTP/1.1\r\nX: \xFF\r\nProxy-Authorization: Basic dTpw\r\n\r\n\xE9"
+        );
     }
 }

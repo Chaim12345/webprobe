@@ -11,34 +11,60 @@ fn asks_close(req: &[u8]) -> bool {
         .is_some_and(|v| v.to_ascii_lowercase().contains("close"))
 }
 
-/// Apply or replace a connection header without dropping the body.
-pub fn set_connection(req: &[u8], value: &str) -> Vec<u8> {
-    let parts = util::parse_http(req);
-    let head_end = parts.head_len;
-    let head = String::from_utf8_lossy(&req[..head_end]);
-    let mut out = String::with_capacity(req.len() + 32);
-    let mut first = true;
-    for line in head.lines() {
-        if line.trim().is_empty() {
+/// Set `close` or `keep-alive` in the `Connection` header and leave every
+/// other byte of the message as it is.
+///
+/// Other names the header lists stay: they ask a front end to drop those
+/// headers, and that is something to test. `Upgrade` and `HTTP2-Settings`
+/// go, since this connection does not follow an upgrade.
+pub fn set_connection(message: &[u8], value: &str) -> Vec<u8> {
+    const NAME: &str = "Connection";
+    let head = util::RawHead::of(message);
+    let ours = |token: &[u8]| token.eq_ignore_ascii_case(value.as_bytes());
+    let replaced = |token: &[u8]| {
+        ["close", "keep-alive", "upgrade", "http2-settings"]
+            .iter()
+            .any(|name| token.eq_ignore_ascii_case(name.as_bytes()))
+    };
+    let mut set = false;
+    let mut fields: Vec<std::borrow::Cow<'_, [u8]>> = Vec::with_capacity(head.fields.len() + 1);
+    for field in &head.fields {
+        if !util::field_is(field, NAME) {
+            fields.push((*field).into());
             continue;
         }
-        if line.to_ascii_lowercase().starts_with("connection:") {
-            if first {
-                out.push_str(&format!("Connection: {value}\r\n"));
-                first = false;
-            }
+        let (name, listed) = field.split_at(NAME.len() + 1);
+        let listed: Vec<&[u8]> = listed
+            .split(|b| *b == b',')
+            .map(<[u8]>::trim_ascii)
+            .filter(|token| !token.is_empty())
+            .collect();
+        let mut tokens: Vec<&[u8]> = listed.iter().copied().filter(|t| !replaced(t)).collect();
+        let first = !std::mem::replace(&mut set, true);
+        let unchanged = if first {
+            tokens.len() + 1 == listed.len() && listed.iter().any(|t| ours(t))
+        } else {
+            tokens.len() == listed.len()
+        };
+        if unchanged {
+            fields.push((*field).into());
             continue;
         }
-        out.push_str(line);
-        out.push_str("\r\n");
+        if first {
+            tokens.insert(0, value.as_bytes());
+        }
+        if !tokens.is_empty() {
+            fields.push(
+                [name, b" ", tokens.join(&b", "[..]).as_slice()]
+                    .concat()
+                    .into(),
+            );
+        }
     }
-    if first {
-        out.push_str(&format!("Connection: {value}\r\n"));
+    if !set {
+        fields.push(format!("{NAME}: {value}").into_bytes().into());
     }
-    out.push_str("\r\n");
-    let mut bytes = out.into_bytes();
-    bytes.extend_from_slice(&req[head_end..]);
-    bytes
+    head.with_fields(fields)
 }
 
 /// Attempt an HTTP/1.1 → h2c upgrade (RFC 7540 §3.2) on a direct plain
@@ -114,7 +140,13 @@ pub fn try_h2c_upgrade<S: Read + Write + ResponseRead>(
     }
     // The server declined (or ignored) the upgrade: read the rest of the
     // HTTP/1.1 message per its framing and return it unchanged.
-    let kind = webprobe_codec::codec::response_body_kind(&head, &parts.method);
+    let mut kind = webprobe_codec::codec::response_body_kind(&head, &parts.method);
+    if kind == webprobe_codec::codec::BodyKind::UntilEof
+        && let Some(n) = webprobe_codec::codec::shortest_length(&head)
+    {
+        // Lengths that differ: no waiting for the close.
+        kind = webprobe_codec::codec::BodyKind::Length(n);
+    }
     let mut msg = head;
     let head_len = util::find_head_end(&msg).unwrap_or(msg.len());
     match kind {
@@ -259,7 +291,7 @@ pub fn send_inner(
     host: &str,
     port: u16,
     req: &[u8],
-    sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+    mut sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> Result<Answered, String> {
     #[cfg(test)]
     scanner_send_admission(shared)?;
@@ -269,13 +301,18 @@ pub fn send_inner(
             .inspect_err(|_| permit.mark_incomplete())?;
         let outcome = scanner_io::exchange(shared, ctx, &permit, host, port, req);
         return if outcome.status == scanner_io::ExchangeStatus::Complete {
-            Ok((outcome.response, "HTTP/1.1", None, false))
+            Ok((outcome.response, "HTTP/1.1", None, false, Vec::new()))
         } else {
             Err(outcome.diagnostic.unwrap_or_else(|| "incomplete".into()))
         };
     }
     let config = shared.upstream_for(host);
     let req = util::origin_form(req);
+    // A proxy known to want NTLM: no request goes there without a login.
+    if super::proxy_ntlm::known(shared, &config) {
+        return super::proxy_ntlm::send(shared, ctx, &config, (host, port), &req, sink)
+            .map_err(|e| e.to_string());
+    }
     let routed = webprobe_upstream::upstream::absolute_form_request(&config, &req, host, port);
     let keep_alive = ctx_choice(ctx)
         .and_then(|c| c.reuse.h1)
@@ -354,7 +391,7 @@ pub fn send_inner(
                 // pooled either: its reply was read without the authoritative
                 // method-aware read_message outcome, so completeness is
                 // unproven. A fresh connection costs one handshake.
-                return Ok((resp, HTTP2_WITHOUT_ALPN, None, false));
+                return Ok((resp, HTTP2_WITHOUT_ALPN, None, false, Vec::new()));
             }
             Ok(None) => {}
             // The upgrade includes the full request, potentially with effects.
@@ -371,7 +408,16 @@ pub fn send_inner(
     scanner_send_admission(shared)?;
     let mut conn = SendConn::for_send(&mut stream, ctx)
         .map_err(|e| format!("response timeout not applied: {e}"))?;
-    let (resp, reusable, timing) = exchange(&mut conn, &routed, sink)?;
+    let Exchanged {
+        resp,
+        interim,
+        reusable,
+        timing,
+    } = exchange_noting(&mut conn, &routed, super::ntlm_auth::reborrow(&mut sink))?;
+    if super::proxy_ntlm::wanted(&config, &resp) && !sink.as_ref().is_some_and(|s| s.streamed()) {
+        return super::proxy_ntlm::send(shared, ctx, &config, (host, port), &req, sink)
+            .map_err(|e| e.to_string());
+    }
     if keep_alive && reusable && response_headers_allow_reuse(&resp) {
         restore_read_timeout(&stream, ctx);
         shared.egress.pool.lock().put(key, stream);
@@ -379,7 +425,7 @@ pub fn send_inner(
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
     }
-    Ok((resp, "HTTP/1.1", Some(timing), reusable))
+    Ok((resp, "HTTP/1.1", Some(timing), reusable, interim))
 }
 
 pub fn send_tls_raw(shared: &Shared, host: &str, port: u16, request: &[u8]) -> Upstream {
@@ -540,13 +586,14 @@ pub fn send_tls_raw_with(
 /// A send's result as an [`Upstream`].
 pub(super) fn upstream_of<E: ToString>(sent: Result<Answered, E>) -> Upstream {
     match sent {
-        Ok((resp, protocol, timing, reusable)) => Upstream {
+        Ok((resp, protocol, timing, reusable, interim)) => Upstream {
             resp: Some(resp),
             error: None,
             protocol,
             timing,
             handled: None,
             reusable,
+            interim,
         },
         Err(e) => Upstream {
             resp: None,
@@ -590,6 +637,18 @@ pub fn h2_pool_key(
 /// chose to stream.
 fn stream_idle(stream: &mut UpstreamConn, ms: u64) {
     let _ = stream.set_read_timeout_ms(ms);
+}
+
+/// Log the response headers that HTTP/1 could not carry: the message shows
+/// them escaped, and a server that sends them may let others split responses.
+fn report_odd_headers(shared: &Shared, host: &str, conn: &mut webprobe_h2::h2::Conn<UpstreamConn>) {
+    let names = conn.take_odd_headers();
+    if !names.is_empty() {
+        shared.log(&format!(
+            "The HTTP/2 response from {host} has a line end or a NUL in the header {}; it is shown escaped",
+            names.join(", ")
+        ));
+    }
 }
 
 /// Before an HTTP/2 connection that streamed goes back to the pool: the
@@ -709,16 +768,11 @@ pub fn send_tls_inner(
     // A pooled HTTP/2 connection answers on its next odd stream. Pooling is
     // off entirely when keep-alive is disabled or the sender pinned HTTP/1;
     // a dead socket, a GOAWAY connection or a retired connection is dropped.
-    let mut h2conn = if keep_h2 && want_h2 != Some(false) && !custom_sni && !force_h2 {
+    let h2conn = if keep_h2 && want_h2 != Some(false) && !custom_sni && !force_h2 {
         shared.egress.h2_pool.lock().remove(&h2key)
     } else {
         None
     };
-    if let Some(c) = h2conn.as_mut()
-        && (!c.idle() || !c.get_mut().writable())
-    {
-        h2conn = None;
-    }
     if let Some(mut conn) = h2conn {
         conn.get_mut().apply_caller_timeouts(ctx.task_timeouts);
         // The connection is out of the pool, so this is the only send on it:
@@ -735,12 +789,13 @@ pub fn send_tls_inner(
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
                 shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
+                report_odd_headers(shared, host, &mut conn);
                 let timing = conn.last_timing();
                 if keep_h2 && conn.idle() {
                     restore_after_stream(&mut conn, ctx);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
-                return Ok((resp, "HTTP/2", timing, true));
+                return Ok((resp, "HTTP/2", timing, true, Vec::new()));
             }
             Err(e) if e.retryable() || !conn.committed() => {
                 // Proven not processed (typed GOAWAY/REFUSED_STREAM) or the
@@ -837,13 +892,14 @@ pub fn send_tls_inner(
         scanner_send_admission(shared)?;
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
+                report_odd_headers(shared, host, &mut conn);
                 let timing = conn.last_timing();
                 // Pool the connection for the next request to this origin.
                 if keep_h2 && !custom_sni && !force_h2 && conn.idle() {
                     restore_after_stream(&mut conn, ctx);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
-                return Ok((resp, protocol, timing, true));
+                return Ok((resp, protocol, timing, true, Vec::new()));
             }
             Err(e) if e.retryable() => {
                 // The server never processed the stream (GOAWAY/
@@ -864,6 +920,7 @@ pub fn send_tls_inner(
                             let r = retry_conn
                                 .exchange(&h2req, sink.as_deref_mut())
                                 .map(|resp| (resp, retry_conn.last_timing()));
+                            report_odd_headers(shared, host, &mut retry_conn);
                             if r.is_ok() && keep_h2 && !custom_sni && !force_h2 && retry_conn.idle()
                             {
                                 restore_after_stream(&mut retry_conn, ctx);
@@ -878,7 +935,7 @@ pub fn send_tls_inner(
                 };
                 // A complete h2 exchange is as certain as a self-delimited
                 // HTTP/1 response.
-                return retried.map(|(r, timing)| (r, protocol, timing, true));
+                return retried.map(|(r, timing)| (r, protocol, timing, true, Vec::new()));
             }
             Err(e) => return Err(e.message()),
         }
@@ -891,13 +948,18 @@ pub fn send_tls_inner(
     scanner_send_admission(shared)?;
     let mut conn = SendConn::for_send(&mut stream, ctx)
         .map_err(|e| format!("response timeout not applied: {e}"))?;
-    let (result, reusable, timing) = exchange(&mut conn, &req, sink).map_err(|e| {
+    let Exchanged {
+        resp: result,
+        interim,
+        reusable,
+        timing,
+    } = exchange_noting(&mut conn, &req, sink).map_err(|e| {
         // A fresh connection that failed in the handshake may be a server
         // too old for this connector (#1709): say where to list it.
         let hint = if reused {
             String::new()
         } else {
-            super::legacy_tls::hint(&e, host)
+            super::legacy_tls::hint(&e.to_string(), host)
         };
         format!("{e}{hint}")
     })?;
@@ -908,7 +970,7 @@ pub fn send_tls_inner(
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
     }
-    Ok((result, protocol, Some(timing), reusable))
+    Ok((result, protocol, Some(timing), reusable, interim))
 }
 
 pub fn new_tls_conn(
@@ -959,14 +1021,53 @@ pub fn exchange<S: Read + Write + ResponseRead>(
     req: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> Result<(Vec<u8>, bool, Timing), String> {
+    let done = exchange_noting(stream, req, sink)?;
+    Ok((done.resp, done.reusable, done.timing))
+}
+
+/// What [`exchange_noting`] read.
+pub(super) struct Exchanged {
+    pub resp: Vec<u8>,
+    /// The heads of the interim responses that came before `resp`.
+    pub interim: Vec<u8>,
+    pub reusable: bool,
+    pub timing: Timing,
+}
+
+/// Why an exchange gave no response. The text is what the send reports.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ExchangeError {
+    #[error("write: {0}")]
+    Write(std::io::Error),
+    #[error("{prefix}{0}", prefix = READ_ERROR_PREFIX)]
+    Read(std::io::Error),
+    #[cfg(test)]
+    #[error("budgeted transport incomplete: unmanaged stream exchange unsupported")]
+    Unmanaged,
+}
+
+/// Callers that carry a send's error as text keep working with `?`.
+impl From<ExchangeError> for String {
+    fn from(error: ExchangeError) -> String {
+        error.to_string()
+    }
+}
+
+/// [`exchange`], with the interim responses before the final one. They do
+/// not count as its first byte.
+pub(super) fn exchange_noting<S: Read + Write + ResponseRead>(
+    stream: &mut S,
+    req: &[u8],
+    sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+) -> Result<Exchanged, ExchangeError> {
     #[cfg(test)]
     if let Some(crate::scan_lifecycle::ExecutionContext::Budgeted(permit)) =
         crate::scan_lifecycle::captured()
     {
         permit.mark_incomplete();
-        return Err("budgeted transport incomplete: unmanaged stream exchange unsupported".into());
+        return Err(ExchangeError::Unmanaged);
     }
-    stream.write_all(req).map_err(|e| format!("write: {e}"))?;
+    stream.write_all(req).map_err(ExchangeError::Write)?;
     stream.flush().ok();
     // Burp's TimingData starts when the request has been sent.
     let sent_ms = webprobe_support::util::now_millis();
@@ -983,17 +1084,31 @@ pub fn exchange<S: Read + Write + ResponseRead>(
         inner: stream,
         first: None,
     };
-    let (resp, reusable) =
-        webprobe_codec::codec::read_message(&mut timed, &mut buffer, &method, sink)
-            .map_err(|e| format!("{READ_ERROR_PREFIX}{e}"))?;
+    let mut interim = webprobe_codec::codec::Interim::default();
+    let (resp, reusable) = webprobe_codec::codec::read_message_noting(
+        &mut timed,
+        &mut buffer,
+        &method,
+        sink,
+        Some(&mut interim),
+    )
+    .map_err(ExchangeError::Read)?;
     let end = sent.elapsed();
     let reusable = reusable && buffer.is_empty();
     let timing = Timing {
         sent_ms,
-        start_nanos: timed.first.map(|t| nanos(t.duration_since(sent))),
+        start_nanos: interim
+            .final_from
+            .or(timed.first)
+            .map(|t| nanos(t.duration_since(sent))),
         end_nanos: Some(nanos(end)),
     };
-    Ok((resp, reusable, timing))
+    Ok(Exchanged {
+        resp,
+        interim: interim.heads,
+        reusable,
+        timing,
+    })
 }
 
 use webprobe_support::hist::Timing;
@@ -1003,9 +1118,10 @@ use webprobe_support::hist::Timing;
 /// An answered exchange: the response, the protocol used, its timing, and
 /// whether it read a complete, self-delimited response with nothing left
 /// over (an h2 stream read to its end counts), so the proxy may keep its
-/// client's connection open. Returned, not written to a thread-local
-/// (chunk 0 of the tokio estimate).
-pub type Answered = (Vec<u8>, &'static str, Option<Timing>, bool);
+/// client's connection open; last the heads of the interim responses before
+/// it (HTTP/1 only). Returned, not written to a thread-local (chunk 0 of the
+/// tokio estimate).
+pub type Answered = (Vec<u8>, &'static str, Option<Timing>, bool, Vec<u8>);
 
 crate::net::tool_slot!(
     /// The open HTTP/3 connections kept between sends (F-27 slice 3).
@@ -1107,7 +1223,7 @@ fn send_h3(
         }
     };
     let Some(sink) = sink else {
-        return H3Send::Answered((resp, "HTTP/3", timing, false));
+        return H3Send::Answered((resp, "HTTP/3", timing, false, Vec::new()));
     };
     // The head as a sink reads it: no framing header. The whole response is
     // in hand, so streaming is one write.
@@ -1125,13 +1241,17 @@ fn send_h3(
             .into_bytes()
     };
     H3Send::Answered(match sink.head(&bare) {
-        webprobe_support::streaming::BodyMode::Buffer => (resp, "HTTP/3", timing, false),
-        webprobe_support::streaming::BodyMode::HeadOnly => (bare, "HTTP/3", timing, false),
+        webprobe_support::streaming::BodyMode::Buffer => {
+            (resp, "HTTP/3", timing, false, Vec::new())
+        }
+        webprobe_support::streaming::BodyMode::HeadOnly => {
+            (bare, "HTTP/3", timing, false, Vec::new())
+        }
         webprobe_support::streaming::BodyMode::Stream => {
             let ok = sink.wire(&resp).is_ok();
             sink.payload(&resp[end..]);
             sink.end(ok);
-            (bare, "HTTP/3", timing, false)
+            (bare, "HTTP/3", timing, false, Vec::new())
         }
     })
 }
@@ -1297,6 +1417,10 @@ pub struct H2Probe {
     pub not_sent: Option<String>,
     /// The server did not agree to HTTP/2 (ALPN), so nothing was sent.
     pub not_h2: bool,
+    /// No response came in the whole wait. False when the server ended the
+    /// exchange itself: a strict front-end resets a stream whose
+    /// content-length is wrong (RFC 9113 8.1.1), which is no hang.
+    pub timed_out: bool,
 }
 
 /// HTTP request smuggling over HTTP/2 (#1300, Burp `H2_TE`): one request on
@@ -1367,8 +1491,14 @@ pub fn send_h2_probe(
         return not_sent("response timeout not applied".into());
     };
     let mut conn = webprobe_h2::h2::Conn::new(io);
+    let started = std::time::Instant::now();
+    let answer = conn.exchange(req, None);
+    // The connection goes with `stream` at the end of this function and is
+    // never pooled, so nothing the probe left on it meets another request.
     H2Probe {
-        response: conn.exchange(req, None).ok().filter(|r| !r.is_empty()),
+        timed_out: matches!(&answer, Err(webprobe_h2::h2::StreamError::Failed(_)))
+            && started.elapsed() >= timeout.mul_f64(0.9),
+        response: answer.ok().filter(|r| !r.is_empty()),
         ..H2Probe::default()
     }
 }

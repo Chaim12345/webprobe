@@ -2,6 +2,8 @@
 //! webprobe-support since L8 (#38) so history-adjacent modules do not
 //! depend on net; `webprobe_core::net::HistEntry` re-exports it.
 
+use crate::body::Body;
+
 /// When a request went out and how long its response took, as Burp keeps
 /// them for an exchange (Montoya `TimingData`, burp.Zgcw over the record
 /// burp.Zs_j): the send time in epoch milliseconds, and the nanoseconds
@@ -84,6 +86,13 @@ impl HistSource {
         }
     }
 
+    /// The source stored as `source as u8`; one this build does not know is
+    /// [`HistSource::Other`].
+    pub fn from_byte(byte: u8) -> HistSource {
+        let known = HistSource::ALL.into_iter().find(|s| *s as u8 == byte);
+        known.unwrap_or(HistSource::Other)
+    }
+
     /// Whether the row is proxy traffic. What reads history as "what the
     /// browser did" (the live crawl and audit, the Logger mirror, the site
     /// map, reports) takes only these rows.
@@ -114,6 +123,24 @@ impl Clone for MimeMemo {
 }
 
 impl MimeMemo {
+    /// The memo of `resp` whose code is known already.
+    pub fn known(resp: &Body, code: u16) -> Self {
+        let kept = (Self::signature_of(resp) << 16) | u64::from(code);
+        MimeMemo(std::sync::atomic::AtomicU64::new(kept))
+    }
+
+    /// The signature of `resp`; of one in a project file its hash, so that
+    /// it is not read.
+    fn signature_of(resp: &Body) -> u64 {
+        match resp
+            .filed_as()
+            .and_then(|(named, _)| named.hash.first_chunk())
+        {
+            Some(start) => (u64::from_le_bytes(*start) & 0xFFFF_FFFF_FFFE) | 1,
+            None => Self::signature(resp),
+        }
+    }
+
     /// The 48-bit signature of `resp`, never zero.
     fn signature(resp: &[u8]) -> u64 {
         // Asked for every row of a table being built, so eight bytes at a
@@ -136,9 +163,9 @@ impl MimeMemo {
 
     /// The code kept for `resp`, or what `work_out` gives, which is then
     /// kept.
-    pub fn code_for(&self, resp: &[u8], work_out: impl FnOnce() -> u16) -> u16 {
+    pub fn code_for(&self, resp: &Body, work_out: impl FnOnce() -> u16) -> u16 {
         use std::sync::atomic::Ordering::Relaxed;
-        let signature = Self::signature(resp);
+        let signature = Self::signature_of(resp);
         let kept = self.0.load(Relaxed);
         if kept >> 16 == signature {
             return kept as u16;
@@ -193,8 +220,11 @@ pub struct HistEntry {
     /// e.g. 104.20.23.154 for example.com); empty when unresolvable.
     pub ip: String,
     /// How many response attributes changed vs. the previous exchange of the
-    /// same request location ("Diff count" column, burp.Zxwu.java:56).
-    pub diffs: usize,
+    /// same request location ("Diff count" column, burp.Zxwu.java:56). `None`,
+    /// an empty cell, when there is nothing to compare with: the item is not
+    /// proxy traffic of this session, or its location may be one of those
+    /// the count no longer remembers.
+    pub diffs: Option<u32>,
     /// F-26 (#1317): stable identity for the team-server design (decision
     /// D1). Assigned once at capture when the `f26` feature is built in;
     /// items from before the feature or made outside the capture path
@@ -214,6 +244,196 @@ pub struct HistEntry {
     pub mime_memo: MimeMemo,
 }
 
+/// What a table shows, sorts and filters an item by. An entry has it, and so
+/// has a row of the history's index, for which no message is read.
+pub trait Listed {
+    fn id(&self) -> u64;
+    fn ts(&self) -> u64;
+    fn method(&self) -> &str;
+    fn host(&self) -> &str;
+    fn port(&self) -> u16;
+    fn https(&self) -> bool;
+    fn path(&self) -> &str;
+    fn status(&self) -> &str;
+    fn extension(&self) -> &str;
+    fn ip(&self) -> &str;
+    fn resp_len(&self) -> usize;
+    fn has_response(&self) -> bool;
+    /// The response's MIME type, as a code of [`crate::mime`].
+    fn mime_code(&self) -> u16;
+    /// See [`HistEntry::content_type`].
+    fn content_type(&self) -> String;
+    fn params(&self) -> bool;
+    fn edited(&self) -> bool;
+    fn audited(&self) -> bool;
+    fn listener_port(&self) -> u16;
+    fn diffs(&self) -> Option<u32>;
+    fn highlight(&self) -> Option<u8>;
+    fn source(&self) -> HistSource;
+    /// The index only knows whether there is a title, a cookie or a note:
+    /// the texts are read from the store.
+    fn title(&self) -> String;
+    fn cookies(&self) -> String;
+    fn note(&self) -> Option<String>;
+}
+
+/// A reference to an item, or a shared one, is listed as the item is.
+macro_rules! listed_through {
+    ($pointer:ty) => {
+        impl<T: Listed + ?Sized> Listed for $pointer {
+            fn id(&self) -> u64 {
+                T::id(self)
+            }
+            fn ts(&self) -> u64 {
+                T::ts(self)
+            }
+            fn method(&self) -> &str {
+                T::method(self)
+            }
+            fn host(&self) -> &str {
+                T::host(self)
+            }
+            fn port(&self) -> u16 {
+                T::port(self)
+            }
+            fn https(&self) -> bool {
+                T::https(self)
+            }
+            fn path(&self) -> &str {
+                T::path(self)
+            }
+            fn status(&self) -> &str {
+                T::status(self)
+            }
+            fn extension(&self) -> &str {
+                T::extension(self)
+            }
+            fn ip(&self) -> &str {
+                T::ip(self)
+            }
+            fn resp_len(&self) -> usize {
+                T::resp_len(self)
+            }
+            fn has_response(&self) -> bool {
+                T::has_response(self)
+            }
+            fn mime_code(&self) -> u16 {
+                T::mime_code(self)
+            }
+            fn content_type(&self) -> String {
+                T::content_type(self)
+            }
+            fn params(&self) -> bool {
+                T::params(self)
+            }
+            fn edited(&self) -> bool {
+                T::edited(self)
+            }
+            fn audited(&self) -> bool {
+                T::audited(self)
+            }
+            fn listener_port(&self) -> u16 {
+                T::listener_port(self)
+            }
+            fn diffs(&self) -> Option<u32> {
+                T::diffs(self)
+            }
+            fn highlight(&self) -> Option<u8> {
+                T::highlight(self)
+            }
+            fn source(&self) -> HistSource {
+                T::source(self)
+            }
+            fn title(&self) -> String {
+                T::title(self)
+            }
+            fn cookies(&self) -> String {
+                T::cookies(self)
+            }
+            fn note(&self) -> Option<String> {
+                T::note(self)
+            }
+        }
+    };
+}
+listed_through!(&T);
+listed_through!(std::sync::Arc<T>);
+
+impl Listed for HistEntry {
+    fn id(&self) -> u64 {
+        self.id
+    }
+    fn ts(&self) -> u64 {
+        self.ts
+    }
+    fn method(&self) -> &str {
+        &self.method
+    }
+    fn host(&self) -> &str {
+        &self.host
+    }
+    fn port(&self) -> u16 {
+        self.port
+    }
+    fn https(&self) -> bool {
+        self.https
+    }
+    fn path(&self) -> &str {
+        &self.path
+    }
+    fn status(&self) -> &str {
+        &self.status
+    }
+    fn extension(&self) -> &str {
+        &self.extension
+    }
+    fn ip(&self) -> &str {
+        &self.ip
+    }
+    fn resp_len(&self) -> usize {
+        self.resp_len
+    }
+    fn has_response(&self) -> bool {
+        self.resp_raw.is_some()
+    }
+    fn mime_code(&self) -> u16 {
+        HistEntry::mime_code(self)
+    }
+    fn content_type(&self) -> String {
+        HistEntry::content_type(self)
+    }
+    fn params(&self) -> bool {
+        self.params
+    }
+    fn edited(&self) -> bool {
+        self.edited
+    }
+    fn audited(&self) -> bool {
+        self.audited
+    }
+    fn listener_port(&self) -> u16 {
+        self.listener_port
+    }
+    fn diffs(&self) -> Option<u32> {
+        self.diffs
+    }
+    fn highlight(&self) -> Option<u8> {
+        self.highlight
+    }
+    fn source(&self) -> HistSource {
+        self.source
+    }
+    fn title(&self) -> String {
+        self.title.clone()
+    }
+    fn cookies(&self) -> String {
+        self.cookies.clone()
+    }
+    fn note(&self) -> Option<String> {
+        self.note.clone()
+    }
+}
+
 impl HistEntry {
     /// The response's MIME type, as a code of [`crate::mime`]; 0 without
     /// a response.
@@ -230,6 +450,18 @@ impl HistEntry {
                 .map(|(_, v)| v.as_str());
             crate::mime::burp_mime_code_all(types, &resp[parts.head_len.min(resp.len())..])
         })
+    }
+
+    /// The Content-Type of the response reduced to `type/subtype` in lower
+    /// case (so "json" matches `application/json; charset=utf-8`); empty
+    /// without one.
+    pub fn content_type(&self) -> String {
+        let Some(resp) = &self.resp_raw else {
+            return String::new();
+        };
+        let parts = crate::util::parse_http(resp);
+        let value = crate::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+        value.split(';').next().unwrap_or("").trim().to_lowercase()
     }
 
     /// This entry with its bodies in the on-disk store, as Proxy history
@@ -267,6 +499,7 @@ mod tests {
             assert_eq!(HistSource::parse(s.key()), Some(s));
             assert_eq!(HistSource::parse(s.label()), Some(s));
             assert_eq!(HistSource::from_saved(Some(s.key())), s);
+            assert_eq!(HistSource::from_byte(s as u8), s);
         }
         assert_eq!(HistSource::parse(" SCANNER "), Some(HistSource::Scanner));
         assert_eq!(HistSource::parse("intruder"), None);

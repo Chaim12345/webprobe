@@ -494,6 +494,7 @@ pub(crate) fn group_items(app: &crate::App, group: u64) -> Vec<GroupItem> {
                 // #972: the tab's "Override SNI", given to the connection.
                 sni: app.repeater.sni.get(&r.id).cloned(),
                 websocket: r.ws.is_some(),
+                update_content_length: app.repeater.update_cl,
             }
         })
         .collect()
@@ -563,6 +564,28 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
         feedback::toast(feedback::Level::Error, format!("Send group refused: {msg}"));
         return;
     }
+    // A tag that cannot be expanded refuses the whole group, before
+    // anything is sent; and which requests are expanded marks their history.
+    let mut expanded = Vec::with_capacity(items.len());
+    for (n, item) in items.iter().enumerate() {
+        match webprobe_core::conversion_tags::prepare(
+            &app.shared,
+            webprobe_core::conversion_tags::TagTool::Repeater,
+            &item.request,
+            item.update_content_length,
+        )
+        .map(webprobe_core::conversion_tags::changed)
+        {
+            Ok(out) => expanded.push(out.is_some()),
+            Err(e) => {
+                feedback::toast(
+                    feedback::Level::Error,
+                    format!("Send group refused: request {}: {e}", n + 1),
+                );
+                return;
+            }
+        }
+    }
     let name = app
         .repeater
         .groups
@@ -607,13 +630,17 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
                             )
                         }
                     };
+                    if expanded.get(n) == Some(&true) {
+                        t.result_line.push_str(" | ");
+                        t.result_line.push_str(webprobe_core::conversion_tags::MARK);
+                    }
                     // response_sources stays parallel to history (a group
                     // send has no follow-redirect source).
                     t.response_sources.resize_with(t.history.len(), || None);
                     t.response_sources.push(None);
                     let entry = net::RepHistoryEntry {
                         request: String::from_utf8_lossy(&r.sent).into_owned(),
-                        response: t.response.clone(),
+                        response: net::RepHistoryEntry::kept(t.response.as_deref()),
                         status: t.result_line.clone(),
                         // The group's own wire bytes: another entry with
                         // the same lossy text must not take them over.

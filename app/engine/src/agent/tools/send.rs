@@ -38,8 +38,8 @@ pub struct SendContext<'a> {
 /// Args: `https` (bool), `host`, `port`, and the exact request bytes as
 /// either `request_b64` (standard base64, the precise channel: JSON
 /// strings cannot carry arbitrary bytes) or `request` (UTF-8 text;
-/// every LF becomes CRLF, because models write plain text but the wire
-/// speaks CRLF). The response is journaled by the port (one id, one
+/// every LF in the head becomes CRLF, because models write plain text but
+/// the wire speaks CRLF). The response is journaled by the port (one id, one
 /// recorded outcome, forever) and pushed to the proxy history tagged to
 /// the task; the model sees the certainty ladder, byte counts and a
 /// redacted slice.
@@ -186,19 +186,30 @@ pub(super) fn request_bytes(args: &serde_json::Value) -> Option<Result<Vec<u8>, 
 }
 
 /// Turn model text into a wire-legal request: unescape literal `\r\n`
-/// when the text holds no real newline, canonicalise every line break to
-/// CRLF, and close a head that is missing its final blank line.
-pub(super) fn normalize_request(text: &str) -> Vec<u8> {
+/// when the text holds no real newline, canonicalise the head's line breaks
+/// to CRLF, and close a head that is missing its final blank line. The body
+/// stays as written, so its Content-Length still holds (#1842).
+pub(crate) fn normalize_request(text: &str) -> Vec<u8> {
     let text = unescape_literal_newlines(text);
-    let mut crlf = normalize_line_endings(&text);
-    if crlf.contains("\r\n\r\n") {
-        return crlf.into_bytes();
+    if let Some(end) = head_end(&text) {
+        let head = normalize_line_endings(&text[..end]);
+        return format!("{head}{}", &text[end..]).into_bytes();
     }
+    let mut crlf = normalize_line_endings(&text);
     if !crlf.ends_with("\r\n") {
         crlf.push_str("\r\n");
     }
     crlf.push_str("\r\n");
     crlf.into_bytes()
+}
+
+/// Where the body starts: after the first blank line, whichever line breaks
+/// the text uses.
+fn head_end(text: &str) -> Option<usize> {
+    ["\r\n\r\n", "\n\n", "\r\r", "\n\r\n"]
+        .iter()
+        .filter_map(|blank| text.find(blank).map(|at| at + blank.len()))
+        .min()
 }
 
 /// A model that double-escaped its JSON writes `\r\n` as four literal
@@ -333,7 +344,7 @@ fn record_exchange(
         cookies: String::new(),
         listener_port: 0,
         ip: String::new(),
-        diffs: 0,
+        diffs: None,
         source: Default::default(),
         mime_memo: Default::default(),
     };
@@ -561,6 +572,11 @@ mod tests {
         // A body after the blank line is never touched.
         let with_body = "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nabc";
         assert_eq!(normalize_request(with_body), with_body.as_bytes().to_vec());
+        // #1842: nor are its line breaks, or Content-Length would be wrong.
+        assert_eq!(
+            normalize_request("POST / HTTP/1.1\nHost: h\nContent-Length: 4\n\na\nb\n"),
+            b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 4\r\n\r\na\nb\n".to_vec()
+        );
     }
 
     /// A base64 request that decodes to a UTF-8 head missing its blank

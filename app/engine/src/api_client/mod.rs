@@ -11,29 +11,68 @@
 use crate::api_workbench::{ApiAuth, postman_auth};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use webprobe_support::util;
 
+mod auth;
+#[cfg(test)]
+mod auth_tests;
+mod codegen;
+mod diff;
 mod edit;
+mod hand;
+#[cfg(test)]
+mod hand_tests;
+mod import;
 mod live;
+mod oauth;
 mod openapi;
 #[cfg(test)]
 mod openapi_tests;
 mod postman;
 mod raw;
+mod runner;
+#[cfg(test)]
+mod runner_tests;
 mod send;
+mod stream;
 #[cfg(test)]
 mod tests;
 
+pub use auth::{
+    AwsSigV4, Grant, HMAC_ALGORITHMS, HmacAuth, OAuth2, aws_sign, hide_collection_secrets,
+    hmac_sign,
+};
+pub use codegen::{Language, generate, python_requests};
+pub use diff::{Change, DiffEntry, diff_collections};
 pub use edit::{apply_raw_edit, full_url, raw_template, set_url, variable_names};
-pub use live::{add_collection, current, new_id, replace, revision, update};
+pub use hand::{HandReport, HandSend, Kept, VarChange, send_by_hand};
+pub use import::{ImportFormat, detect_format, from_raw_http, import_collection};
+pub use live::{
+    SessionVar, SessionVars, add_collection, current, mark, new_id, overlay_session, replace,
+    revision, session_revision, session_variables, update,
+};
+pub use oauth::{OAuthError, SignIn, access_token, cached_token, forget_tokens, start_sign_in};
 pub use openapi::import_openapi;
 pub use postman::{export_postman, import_postman};
 pub use raw::ReadFile;
-pub use send::{
-    Prepared, TOOL, active_environment, counts, decoded_body, export_without_secrets,
-    find_environment, find_request, inherited_auth, prepare, rewrite_strings, secrets, send,
-    variables,
+pub use runner::{
+    DataRow, Job, MAX_ITERATIONS, Reply, RunError, RunOptions, RunReport, RunRow, Scripting,
+    Selected, TestLine, Totals, all_requests, find_collection, job_for, last_run, network_reply,
+    parse_data, pick_environment, run_collection, run_is_going, run_request, run_revision,
+    scope_refusal, script_hosts, scripts, select, stop_run,
 };
+pub use send::{
+    Prepared, SendAuth, TOOL, active_environment, authorize, counts, decoded_body,
+    export_without_secrets, find_environment, find_request, inherited_auth, prepare,
+    rewrite_strings, secrets, send, send_with, variables, with_cached_auth,
+};
+pub use stream::{
+    MAX_STREAM_MESSAGES, Outgoing, StreamError, StreamEvent, StreamKind, run_event_stream,
+    run_websocket, stream_kind,
+};
+/// What [`SignIn::wait`] takes to be cancelled by.
+pub use webprobe_support::cancel::CancelToken;
 
 /// Why a collection could not be imported or a request could not be built.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -56,6 +95,8 @@ pub enum ApiClientError {
     GraphQlVariables(String),
     #[error("the request could not be authenticated: {0}")]
     Auth(String),
+    #[error("not a {format} file: {why}")]
+    Import { format: &'static str, why: String },
 }
 
 fn yes() -> bool {
@@ -141,6 +182,9 @@ pub enum Body {
         /// JSON text, which may hold `{{variables}}`.
         #[serde(default)]
         variables: String,
+        /// Which operation of the document to run; empty: not sent.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        operation_name: String,
     },
     BinaryFile {
         path: String,
@@ -169,6 +213,17 @@ pub enum Auth {
         #[serde(default)]
         in_query: bool,
     },
+    /// Answered when the server asks (a 401 with a Digest challenge).
+    Digest {
+        username: String,
+        #[serde(default)]
+        password: String,
+    },
+    #[serde(rename = "aws_sigv4")]
+    AwsSigV4(Box<AwsSigV4>),
+    Hmac(Box<HmacAuth>),
+    #[serde(rename = "oauth2")]
+    OAuth2(Box<OAuth2>),
     /// A Postman auth this model has no fields for (JWT, OAuth 2.0,
     /// Digest...), kept as Postman wrote it so that nothing is lost.
     Other {
@@ -199,6 +254,10 @@ impl Auth {
                 value: value.clone(),
                 in_query: *in_query,
             },
+            // Signed by the builder or answered on the send.
+            Auth::Digest { .. } | Auth::AwsSigV4(_) | Auth::Hmac(_) | Auth::OAuth2(_) => {
+                ApiAuth::None
+            }
             Auth::Other { postman } => postman_auth(postman),
         })
     }
@@ -257,6 +316,10 @@ pub struct SavedRequest {
     /// Postman's saved example responses, kept as they were.
     #[serde(default)]
     pub examples: Vec<Value>,
+    /// The messages of a WebSocket request (a `ws://` or `wss://` URL), sent
+    /// in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<String>,
     /// The exact bytes of a request that was imported raw.
     #[serde(default, with = "base64_bytes")]
     pub raw: Option<Vec<u8>>,
@@ -304,10 +367,17 @@ pub struct Collection {
     pub post_response_script: String,
     #[serde(default)]
     pub items: Vec<Item>,
+    /// What the document this came from has and the collection has not, a
+    /// line each. Names only: no line holds a value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub import_notes: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvVariable {
+    /// A variable switched off is kept but answers nothing.
+    #[serde(default = "yes")]
+    pub enabled: bool,
     pub name: String,
     #[serde(default)]
     pub value: String,
@@ -357,6 +427,50 @@ pub struct ProjectApiClient {
     pub environments: Vec<Environment>,
     #[serde(default)]
     pub active_environment_id: Option<String>,
+    /// How far each saved request has got in this project, by
+    /// [`coverage_key`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub coverage: BTreeMap<String, Coverage>,
+}
+
+/// What has been done with a saved request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coverage {
+    #[serde(default)]
+    pub sent: bool,
+    /// Handed to the scanner.
+    #[serde(default)]
+    pub scanned: bool,
+    /// Replayed by the authorization matrix.
+    #[serde(default)]
+    pub matrix: bool,
+}
+
+/// A step [`mark`] records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reached {
+    Sent,
+    Scanned,
+    Matrix,
+}
+
+impl Coverage {
+    /// Whether this changes anything. Scanning and the matrix send, too.
+    fn reach(&mut self, what: Reached) -> bool {
+        let before = *self;
+        self.sent = true;
+        match what {
+            Reached::Sent => {}
+            Reached::Scanned => self.scanned = true,
+            Reached::Matrix => self.matrix = true,
+        }
+        *self != before
+    }
+}
+
+/// A request's name in [`ProjectApiClient::coverage`].
+pub fn coverage_key(collection: &str, request: &str) -> String {
+    format!("{collection}/{request}")
 }
 
 impl ProjectApiClient {

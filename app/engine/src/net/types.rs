@@ -49,9 +49,9 @@ pub use webprobe_support::dns::{CONNECT_TIMEOUT_MS, DNS_TIMEOUT_MS, READ_TIMEOUT
 
 pub use webprobe_support::io_traits::OPEN_ENDED_RESPONSE_TIMEOUT_MS;
 
-pub use webprobe_session::history::Row as HistRow;
-pub use webprobe_support::hist::HistEntry;
-pub use webprobe_support::hist::HistSource;
+/// A whole history item, shared.
+pub use webprobe_session::history::Entry as HistRow;
+pub use webprobe_support::hist::{HistEntry, HistSource, Listed};
 
 /// Host -> resolved-IP cache backing the history "IP" column, so repeated
 /// requests to the same host do not re-resolve.
@@ -623,14 +623,35 @@ impl InterceptItem {
 /// so each new history entry can report a diff count (Proxy history
 /// "Diff count" column, build 52685 burp.Zxwu.java:56). The location is
 /// method + host:port + path without query; the first sighting diffs 0.
-#[derive(Default)]
+///
+/// It remembers the [`Self::LOCATIONS`] locations used last (DL-6: one entry
+/// for every location ever seen had no end). From the first one it forgets,
+/// a location it does not know may be new or forgotten, so there is no count
+/// for it: the cell is empty, since a 0 would say that nothing changed.
 pub struct DiffTracker {
-    /// Per location, the last exchange's attributes as (name, value)
-    /// fingerprints. One entry stays for every location seen, so it holds
-    /// 8 bytes an attribute and not the strings (#1696: the strings were
-    /// about 600 bytes of heap for each new location). Half a hash is
-    /// enough: one change in four billion goes uncounted.
-    prev: std::collections::HashMap<u64, Box<[(u32, u32)]>>,
+    /// Per location, what its last exchange had.
+    prev: std::collections::HashMap<u64, LastSeen>,
+    /// The locations in the order they were used, with the turn of that use.
+    /// One used again since is in here twice; its older turn no longer counts.
+    order: std::collections::VecDeque<(u64, u64)>,
+    turn: u64,
+    limit: usize,
+    forgot: bool,
+}
+
+struct LastSeen {
+    turn: u64,
+    /// The attributes as (name, value) fingerprints: 8 bytes an attribute
+    /// and not the strings (#1696: the strings were about 600 bytes of heap
+    /// for each new location). Half a hash is enough: one change in four
+    /// billion goes uncounted.
+    attrs: Box<[(u32, u32)]>,
+}
+
+impl Default for DiffTracker {
+    fn default() -> Self {
+        Self::remembering(Self::LOCATIONS)
+    }
 }
 
 fn fingerprint(text: &str) -> u64 {
@@ -641,18 +662,32 @@ fn fingerprint(text: &str) -> u64 {
 }
 
 impl DiffTracker {
+    /// How many request locations are remembered.
+    pub const LOCATIONS: usize = 100_000;
+
+    /// A tracker of the last `limit` locations.
+    pub fn remembering(limit: usize) -> Self {
+        DiffTracker {
+            prev: Default::default(),
+            order: Default::default(),
+            turn: 0,
+            limit,
+            forgot: false,
+        }
+    }
+
     /// Compare ordered name/value attributes against the stored set for
     /// `key`: changed, added and removed attributes all count. The new set
-    /// is stored either way.
-    pub fn diff(&mut self, key: &str, attrs: Vec<(String, String)>) -> usize {
+    /// is stored either way. `None` when `key` may have been forgotten.
+    pub fn diff(&mut self, key: &str, attrs: Vec<(String, String)>) -> Option<u32> {
         let attrs: Box<[(u32, u32)]> = attrs
             .iter()
             .map(|(n, v)| (fingerprint(n) as u32, fingerprint(v) as u32))
             .collect();
         let key = fingerprint(key);
         let count = match self.prev.get(&key) {
-            None => 0,
-            Some(prev) => {
+            None => (!self.forgot).then_some(0),
+            Some(LastSeen { attrs: prev, .. }) => {
                 let changed = attrs
                     .iter()
                     .filter(|(n, v)| prev.iter().any(|(pn, pv)| pn == n && pv != v))
@@ -665,11 +700,32 @@ impl DiffTracker {
                     .iter()
                     .filter(|(pn, _)| !attrs.iter().any(|(n, _)| n == pn))
                     .count();
-                changed + added + removed
+                u32::try_from(changed + added + removed).ok()
             }
         };
-        self.prev.insert(key, attrs);
+        self.turn += 1;
+        let turn = self.turn;
+        self.prev.insert(key, LastSeen { turn, attrs });
+        self.order.push_back((key, turn));
+        self.forget_oldest();
         count
+    }
+
+    fn forget_oldest(&mut self) {
+        let prev = &mut self.prev;
+        while prev.len() > self.limit
+            && let Some((key, turn)) = self.order.pop_front()
+        {
+            if prev.get(&key).is_some_and(|last| last.turn == turn) {
+                prev.remove(&key);
+                self.forgot = true;
+            }
+        }
+        // The same few locations over and over must not make this long.
+        if self.order.len() > 2 * self.limit {
+            self.order
+                .retain(|(key, turn)| prev.get(key).is_some_and(|last| last.turn == *turn));
+        }
     }
 }
 
@@ -700,13 +756,22 @@ pub struct RepResponseSource {
 #[derive(Clone)]
 pub struct RepHistoryEntry {
     pub request: String,
-    pub response: Option<Vec<u8>>,
+    /// In the on-disk store, as Proxy history has its messages: a tab keeps
+    /// every response, and a long session would fill the memory with them.
+    pub response: Option<webprobe_support::body::Body>,
     pub status: String,
     /// AR-09: this entry's own body bytes when `request`'s body is a lossy
     /// text view of a binary body. Two entries can read the same text and
     /// hold different bodies (`ff` and `fe` are both U+FFFD), so saving or
     /// sending by the text alone can store or replay another entry's bytes.
     pub request_body: Option<Vec<u8>>,
+}
+
+impl RepHistoryEntry {
+    /// A response as an entry keeps it.
+    pub fn kept(response: Option<&[u8]>) -> Option<webprobe_support::body::Body> {
+        response.map(webprobe_support::body::store_slice)
+    }
 }
 
 pub struct RepTab {
@@ -735,6 +800,16 @@ pub struct RepTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1827: a tab's old responses are not held in memory.
+    #[test]
+    fn a_response_in_a_repeater_history_is_in_the_store() {
+        let response = vec![b'x'; 100_000];
+        let kept = RepHistoryEntry::kept(Some(&response)).unwrap();
+        assert!(kept.is_stored());
+        assert_eq!(kept, response);
+        assert!(RepHistoryEntry::kept(None).is_none());
+    }
 
     /// A project file from before the table could be edited has a switch for
     /// each of the five rows; it reads as those rows (#1770).

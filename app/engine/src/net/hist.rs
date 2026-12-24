@@ -5,32 +5,32 @@ use super::*;
 
 /// "scheme://host[:port]" of a history entry, the port omitted when it is the
 /// scheme's default (Burp's Host column).
-pub fn history_host(e: &HistEntry) -> String {
-    let scheme = if e.https { "https" } else { "http" };
-    let default = if e.https { 443 } else { 80 };
-    if e.port == default || e.port == 0 {
-        format!("{scheme}://{}", e.host)
+pub fn history_host(e: &(impl Listed + ?Sized)) -> String {
+    let scheme = if e.https() { "https" } else { "http" };
+    let default = if e.https() { 443 } else { 80 };
+    if e.port() == default || e.port() == 0 {
+        format!("{scheme}://{}", e.host())
     } else {
-        format!("{scheme}://{}:{}", e.host, e.port)
+        format!("{scheme}://{}:{}", e.host(), e.port())
     }
 }
 
 /// Whether [`history_host`] of `e` is `origin`, without making it: a table
 /// of one host asks this of every row.
-pub fn history_host_is(e: &HistEntry, origin: &str) -> bool {
-    let (scheme, default) = if e.https {
+pub fn history_host_is(e: &(impl Listed + ?Sized), origin: &str) -> bool {
+    let (scheme, default) = if e.https() {
         ("https://", 443)
     } else {
         ("http://", 80)
     };
     let rest = origin.strip_prefix(scheme);
-    let Some(port) = rest.and_then(|r| r.strip_prefix(e.host.as_str())) else {
+    let Some(port) = rest.and_then(|r| r.strip_prefix(e.host())) else {
         return false;
     };
-    if e.port == default || e.port == 0 {
+    if e.port() == default || e.port() == 0 {
         port.is_empty()
     } else {
-        (port.strip_prefix(':')).is_some_and(|p| p == e.port.to_string())
+        (port.strip_prefix(':')).is_some_and(|p| p == e.port().to_string())
     }
 }
 
@@ -145,8 +145,17 @@ pub fn record(
     // History shows the decoded message: chunked bodies reassembled and
     // content coding removed (MECHANICS.md A-01/A-02). The bytes forwarded to
     // the server or client are untouched.
-    let resp = resp
-        .map(|r| webprobe_support::body::Body::from(webprobe_codec::codec::normalize_response(&r)));
+    let mut note = note;
+    let resp = resp.map(|r| {
+        let (shown, part) = webprobe_codec::codec::normalize_response_noting(&r);
+        if let Some(part) = part {
+            note = Some(match note.take() {
+                Some(n) if !n.is_empty() => format!("{n}; {part}"),
+                _ => part.to_string(),
+            });
+        }
+        webprobe_support::body::Body::from(shown)
+    });
     record_entry(
         shared,
         req,
@@ -295,7 +304,7 @@ pub fn record_entry_verbatim(
         cookies: String::new(),
         listener_port,
         ip: String::new(),
-        diffs: 0,
+        diffs: None,
         source: Default::default(),
         mime_memo: Default::default(),
     };
@@ -336,7 +345,23 @@ pub fn record_entry_verbatim(
     );
     let tracker: DiffTrackerSlot = shared.tool_state.get_or_insert();
     e.diffs = tracker.lock().diff(&loc, diff_attrs(&e));
-    e.audited = shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico";
+    // Live passive audit (AuditDefaults.json: scan_type_passive enabled).
+    // Scope rules match full URLs ("https://host/..."). This built-in live
+    // audit covers all traffic until a scope is set (#909: said explicitly,
+    // not through an empty scope).
+    let audit = if scan
+        && shared.scan_cfg.enabled.load(Ordering::SeqCst)
+        && e.path != "/favicon.ico"
+        && shared
+            .scope
+            .lock()
+            .in_scope_or_unscoped(&(history_host(&e) + &e.path))
+    {
+        scan_hooks()
+    } else {
+        None
+    };
+    e.audited = audit.is_some();
     // Worked out here, once, so the history table's filter and MIME column
     // find it on the row instead of parsing the response on the UI thread.
     burp_mime_of(&e);
@@ -368,45 +393,14 @@ pub fn record_entry_verbatim(
             shared.crawl.progress.lock().queue(e.id);
         }
     }
-    // live passive audit (AuditDefaults.json: scan_type_passive enabled),
-    // bounded by the crawler's unique-location cap (CrawlDefaults.json: 1500)
-    let hooks =
-        if scan && shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico" {
-            scan_hooks()
-        } else {
-            None
-        };
-    if let Some(hooks) = hooks {
-        let loc = format!(
-            "{}:{}{}",
-            e.host,
-            e.port,
-            e.path.split('?').next().unwrap_or("")
-        );
-        // Scope rules match full URLs ("https://host/..."): the location key
-        // has no scheme, so with any include rule nothing was ever in scope.
-        // This built-in live audit covers all traffic until a scope is set
-        // (#909: said explicitly, not through an empty scope).
-        let within_scope = shared
-            .scope
-            .lock()
-            .in_scope_or_unscoped(&(history_host(&e) + &e.path));
-        let within_cap = {
-            let mut locs = shared.scan_cfg.locations.lock();
-            if locs.contains(&loc) || locs.len() < hooks.crawl_max_unique_locations() {
-                locs.insert(loc);
-                true
-            } else {
-                false
-            }
-        };
-        // AR-05: with a worker running the audit is queued, so a slow
-        // passive check does not hold this proxy connection. Without one
-        // (a direct caller, a full queue) it runs here, as before.
-        if within_scope && within_cap && !live_audit(shared).enqueue(&e) {
-            let issues = hooks.passive_check_live(shared, &e);
-            hooks.add_passive_issues(shared, issues);
-        }
+    // AR-05: with a worker running the audit is queued, so a slow passive
+    // check does not hold this proxy connection. Without one (a direct
+    // caller, a full queue) it runs here, as before.
+    if let Some(hooks) = audit
+        && !live_audit(shared).enqueue(&e)
+    {
+        let issues = hooks.passive_check_live(shared, &e);
+        hooks.add_passive_issues(shared, issues);
     }
     // #1028: live tasks the user added that take Proxy traffic.
     if scan {
@@ -468,6 +462,54 @@ crate::net::tool_slot!(
     /// [`BrowserRequests`] as a tool-state slot of `Shared`.
     pub BrowserRequestsSlot(webprobe_support::sync::Mutex<BrowserRequests>)
 );
+
+/// How many links to stored messages stay answerable.
+const BROWSER_LINKS_KEPT: usize = 200;
+
+crate::net::tool_slot!(
+    /// The links given out by [`browser_link`], oldest first: the random
+    /// name and the path of the stored message.
+    BrowserLinks(Mutex<std::collections::VecDeque<(String, String)>>)
+);
+
+/// A URL at which the proxy answers `path` (see [`browser_item_response`]).
+/// Its name is random: every page the browser opens through the proxy can
+/// ask for `http://webprobe`, so a history id must not be enough.
+pub fn browser_link(shared: &Shared, path: &str) -> String {
+    let name = format!("{:032x}", rand::random::<u128>());
+    let kind = path.trim_start_matches('/').split('/').next();
+    let url = format!("http://webprobe/{}/{name}", kind.unwrap_or("show"));
+    let slot: BrowserLinks = shared.tool_state.get_or_insert();
+    let mut links = slot.lock();
+    if links.len() >= BROWSER_LINKS_KEPT {
+        links.pop_front();
+    }
+    links.push_back((name, path.to_string()));
+    url
+}
+
+/// The answer to a link made by [`browser_link`]; None for any other path.
+pub fn browser_link_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
+    let (kind, name) = path.trim_start_matches('/').split_once('/')?;
+    let slot: BrowserLinks = shared.tool_state.get_or_insert();
+    let stored = slot
+        .lock()
+        .iter()
+        .find(|(n, p)| n == name && p.trim_start_matches('/').split('/').next() == Some(kind))
+        .map(|(_, p)| p.clone())?;
+    browser_item_response(shared, &stored)
+}
+
+/// `message` with `line` as its first header.
+fn with_first_header(message: &[u8], line: &str) -> Vec<u8> {
+    let at = util::find_sub(message, b"\r\n").map_or(message.len(), |i| i + 2);
+    let mut out = Vec::with_capacity(message.len() + line.len() + 2);
+    out.extend_from_slice(&message[..at]);
+    out.extend_from_slice(line.as_bytes());
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(&message[at..]);
+    out
+}
 
 /// Keep `entry` for the browser; the returned id is the `<id>` of
 /// `/repeat/tool/<id>`.
@@ -558,18 +600,7 @@ pub fn apply_repeat_session(
     let without = util::remove_header(req, "Cookie");
     Some(match session.cookie {
         None => without,
-        Some(cookie) => {
-            // After the request line: header order does not matter here.
-            let line_end = without
-                .windows(2)
-                .position(|w| w == b"\r\n")
-                .map_or(without.len(), |i| i + 2);
-            let mut out = Vec::with_capacity(without.len() + cookie.len() + 10);
-            out.extend_from_slice(&without[..line_end]);
-            out.extend_from_slice(format!("Cookie: {cookie}\r\n").as_bytes());
-            out.extend_from_slice(&without[line_end..]);
-            out
-        }
+        Some(cookie) => with_first_header(&without, &format!("Cookie: {cookie}")),
     })
 }
 
@@ -582,6 +613,8 @@ pub fn apply_repeat_session(
 /// then makes is sent with the stored item's cookies, not the browser's
 /// ([`apply_repeat_session`]); without it the browser's own cookies go
 /// ("In current session").
+///
+/// The browser never asks by these ids: it gets a [`browser_link`].
 pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
     let original_session = path
         .split_once('?')
@@ -602,11 +635,12 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
     };
     if kind == "show" {
         let resp = e.resp_raw.clone()?;
-        return Some(
-            String::from_utf8_lossy(&set_connection(&resp, "close"))
-                .into_owned()
-                .into_bytes(),
-        );
+        // Its scripts run, but in an origin of their own: all stored
+        // responses share this host.
+        return Some(with_first_header(
+            &set_connection(&resp, "close"),
+            "Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups",
+        ));
     }
     let scheme = if e.https { "https" } else { "http" };
     let default = if e.https { 443 } else { 80 };
@@ -638,7 +672,7 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
         });
     }
     if e.method.eq_ignore_ascii_case("GET") {
-        return Some(format!("HTTP/1.1 302 Found\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes());
+        return Some(format!("HTTP/1.1 302 Found\r\nLocation: {url}\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes());
     }
     let parts = util::parse_http(&e.req_raw);
     let body =
@@ -662,17 +696,22 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
         esc(&e.method),
         esc(&url)
     );
-    Some(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).into_bytes())
+    Some(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).into_bytes())
 }
 
 /// Extension annotations on a history entry: the notes become (or join)
 /// its comment, the highlight its row colour (Burp shows Montoya
 /// annotations the same way).
 pub fn annotate(e: &mut HistEntry, ann: &webprobe_support::ext::Annotations) {
-    if !ann.notes.is_empty() {
+    let late = ann
+        .unanswered
+        .iter()
+        .map(|name| format!("Went on without the extension {name}, which did not answer in time"));
+    let notes = std::iter::once(ann.notes.clone()).filter(|n| !n.is_empty());
+    for note in notes.chain(late) {
         e.note = Some(match e.note.take() {
-            Some(n) if !n.is_empty() => format!("{n}; {}", ann.notes),
-            _ => ann.notes.clone(),
+            Some(n) if !n.is_empty() => format!("{n}; {note}"),
+            _ => note,
         });
     }
     if ann.highlight.is_some() {
@@ -687,8 +726,8 @@ pub fn split_h_p(authority: &str, fallback: u16) -> (String, u16) {
 
 /// Burp's MIME family of a history entry's response ("" without one).
 /// (Moved from `mime` in the Stage A split: it is keyed on HistEntry.)
-pub fn burp_mime_of(entry: &HistEntry) -> &'static str {
-    if entry.resp_raw.is_none() {
+pub fn burp_mime_of(entry: &(impl Listed + ?Sized)) -> &'static str {
+    if !entry.has_response() {
         return "";
     }
     webprobe_support::mime::label(entry.mime_code())

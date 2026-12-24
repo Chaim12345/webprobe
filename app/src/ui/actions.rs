@@ -197,6 +197,7 @@ pub(crate) fn api_tab(app: &mut App, ui: &mut Ui) {
             Target::Intruder => send_entry_to_intruder(app, &e),
             Target::ActiveScan => run_active_scan_on(app, &e),
             Target::CopyCurl => ui.ctx().copy_text(curl_command_of(&e)),
+            Target::Fuzz => send_fuzz_to_intruder(app, &e, command.payloads),
         }
     }
 }
@@ -277,6 +278,16 @@ pub(crate) fn history_url(e: &net::HistEntry) -> String {
     }
 }
 
+/// Where a history item's response came from, for the Render tab.
+pub(crate) fn page_source(e: &net::HistEntry) -> crate::render_tab::Source {
+    crate::render_tab::Source {
+        // From the row's own columns: this is asked on every frame, and
+        // `history_url` parses the request.
+        url: webprobe_core::render_page::recorded::url_of(e),
+        at: Some(e.ts),
+    }
+}
+
 /// "Copy as curl command (bash)": Burp's curl line (Zc2z) for the request.
 pub(crate) fn curl_command_of(e: &net::HistEntry) -> String {
     crate::repeater_ops::curl_command(&e.req_raw, &history_url(e))
@@ -354,23 +365,12 @@ pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
 fn request_to_intruder(app: &mut App, req: String, host: &str, port: u16, https: bool) {
     // #663: a new tab unless the current one is still empty, as in Burp.
     app.intr.tab_for_send(None);
-    let service = Service::of_tab(host, port, https);
-    app.intr.target = service.as_ref().map(Service::origin).unwrap_or_default();
-    if let Some(service) = service {
-        let sent = util::get_header(&util::parse_http(req.as_bytes()).headers, "Host");
-        let default = if https { 443 } else { 80 };
-        let same = sent.is_some_and(|sent| {
-            let (host, port) = net::split_h_p(&sent, default);
-            Service::new(&host, port, https)
-                .authority()
-                .eq_ignore_ascii_case(&service.authority())
-        });
-        if !same {
-            app.intr.update_host = false;
-        }
-    }
     app.intr.req = req;
     app.intr.https = https;
+    app.intr.target = Service::of_tab(host, port, https)
+        .map(|service| service.origin())
+        .unwrap_or_default();
+    app.intr.keep_other_host_header();
     app.tab = Tab::Intruder;
 }
 
@@ -407,6 +407,16 @@ pub fn send_history_to_intruder(app: &mut App) {
 pub(crate) fn send_entry_to_intruder(app: &mut App, e: &net::HistEntry) {
     let req = request_for_tools(&e.req_raw);
     request_to_intruder(app, req, &e.host, e.port, e.https);
+}
+
+/// The API tab's "Fuzz a variable": `e`'s request already carries the
+/// position, and `payloads` become its simple list.
+fn send_fuzz_to_intruder(app: &mut App, e: &net::HistEntry, payloads: String) {
+    send_entry_to_intruder(app, e);
+    app.intr.attack = crate::intruder::AttackType::Sniper;
+    app.intr.sets = vec![payloads];
+    app.intr.sources = Vec::new();
+    app.intr.set_sel = 0;
 }
 
 /// Add `e` to the Organizer (history and Logger menus). Returns the toast-free

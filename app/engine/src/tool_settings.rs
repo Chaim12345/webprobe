@@ -45,6 +45,16 @@ pub struct ToolSettings {
     /// The Repeater tab group new tabs join; empty for none. WebProbe's own
     /// key, `repeater.default_tab_group`.
     pub default_tab_group: String,
+    /// "Expand conversion tags" of the Repeater and of Intruder
+    /// (`conversion_tags`). WebProbe's own keys,
+    /// `misc.repeater_expand_conversion_tags` and
+    /// `misc.intruder_expand_conversion_tags`.
+    pub repeater_expand_tags: bool,
+    pub intruder_expand_tags: bool,
+    /// Keep the interim responses (100 Continue, 103 Early Hints) that came
+    /// before a final one, beside it. The opposite of Burp's
+    /// `http.status_100_responses.remove_100_continue_responses`.
+    pub keep_interim_responses: bool,
 }
 
 impl Default for ToolSettings {
@@ -59,6 +69,9 @@ impl Default for ToolSettings {
             collaborator_off: false,
             pause_new_tasks: false,
             default_tab_group: String::new(),
+            repeater_expand_tags: false,
+            intruder_expand_tags: false,
+            keep_interim_responses: true,
         }
     }
 }
@@ -123,6 +136,7 @@ pub fn set(shared: &Shared, settings: ToolSettings) {
     } else if slot.set_sandbox.swap(false, Ordering::SeqCst) {
         webprobe_support::browser_sandbox::set_allowed_off(false);
     }
+    crate::net::interim::set_keeping(shared, settings.keep_interim_responses);
     *slot.settings.lock() = settings;
 }
 
@@ -177,6 +191,23 @@ pub fn add_options(options: &mut Value, settings: &ToolSettings) {
             collaborator.insert("type".into(), kind.into());
         }
         misc.insert("new_tasks_paused".into(), settings.pause_new_tasks.into());
+        misc.insert(
+            "repeater_expand_conversion_tags".into(),
+            settings.repeater_expand_tags.into(),
+        );
+        misc.insert(
+            "intruder_expand_conversion_tags".into(),
+            settings.intruder_expand_tags.into(),
+        );
+    }
+    if let Some(interim) =
+        section(root, "http").and_then(|http| section(http, "status_100_responses"))
+    {
+        interim.insert(
+            "remove_100_continue_responses".into(),
+            (!settings.keep_interim_responses).into(),
+        );
+        interim.insert("understand_100_continue_responses".into(), true.into());
     }
     if let Some(repeater) = section(root, "repeater") {
         repeater.insert(
@@ -196,6 +227,7 @@ pub fn apply_options(json: &Value, settings: &mut ToolSettings, notes: &mut Vec<
             .or_else(|| json.pointer(&format!("/project_options{path}")))
     };
     let mut seen = false;
+    let mut remove_interim = !settings.keep_interim_responses;
     for (path, slot, min, max) in [
         (
             "/sequencer/live_capture/num_threads",
@@ -243,6 +275,18 @@ pub fn apply_options(json: &Value, settings: &mut ToolSettings, notes: &mut Vec<
             &mut settings.collaborator_poll_http,
         ),
         ("/misc/new_tasks_paused", &mut settings.pause_new_tasks),
+        (
+            "/misc/repeater_expand_conversion_tags",
+            &mut settings.repeater_expand_tags,
+        ),
+        (
+            "/misc/intruder_expand_conversion_tags",
+            &mut settings.intruder_expand_tags,
+        ),
+        (
+            "/http/status_100_responses/remove_100_continue_responses",
+            &mut remove_interim,
+        ),
     ] {
         let Some(value) = find(path) else { continue };
         match value.as_bool() {
@@ -252,6 +296,14 @@ pub fn apply_options(json: &Value, settings: &mut ToolSettings, notes: &mut Vec<
             }
             None => notes.push(format!("{} is not true or false; ignored", dotted(path))),
         }
+    }
+    settings.keep_interim_responses = !remove_interim;
+    let path = "/http/status_100_responses/understand_100_continue_responses";
+    if find(path).and_then(Value::as_bool) == Some(false) {
+        notes.push(format!(
+            "{} = false ignored: WebProbe always reads past interim responses to the final one",
+            dotted(path)
+        ));
     }
     // A private server's location is not carried by these files, so only
     // "none" against the others matters.
@@ -299,6 +351,9 @@ mod tests {
             collaborator_off: true,
             pause_new_tasks: true,
             default_tab_group: "Login".into(),
+            repeater_expand_tags: true,
+            intruder_expand_tags: true,
+            keep_interim_responses: false,
         };
         let mut tree = json!({});
         add_options(&mut tree, &want);
@@ -316,6 +371,34 @@ mod tests {
             assert_eq!(got, want);
             assert!(notes.is_empty(), "{notes:?}");
         }
+    }
+
+    /// UG-13: Burp's two switches are one here. Not understanding interim
+    /// responses is not offered, and a file that asks for it is told so once.
+    #[test]
+    fn burps_100_continue_switches_map_to_one_setting() {
+        let import = |remove: bool, understand: bool| {
+            let tree = json!({"project_options": {"http": {"status_100_responses": {
+                "remove_100_continue_responses": remove,
+                "understand_100_continue_responses": understand
+            }}}});
+            let mut got = ToolSettings::default();
+            let mut notes = Vec::new();
+            assert!(apply_options(&tree, &mut got, &mut notes));
+            (got.keep_interim_responses, notes.len())
+        };
+        assert_eq!(import(false, true), (true, 0), "Burp's defaults");
+        assert_eq!(import(true, true), (false, 0));
+        assert_eq!(import(false, false), (true, 1));
+        let mut tree = json!({});
+        add_options(&mut tree, &ToolSettings::default());
+        assert_eq!(
+            tree["http"]["status_100_responses"],
+            json!({
+                "remove_100_continue_responses": false,
+                "understand_100_continue_responses": true
+            })
+        );
     }
 
     #[test]

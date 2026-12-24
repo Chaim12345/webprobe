@@ -716,16 +716,8 @@ pub fn ensure_jython(shared: &Shared) -> Result<PathBuf, StoreError> {
 /// Write `bytes` to `path` through a temporary file and a rename, so a crash
 /// or a full disk never leaves a cut file under the final name (#1677).
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut part = path.as_os_str().to_owned();
-    part.push(format!(".{}-{n}.part", std::process::id()));
-    let part = PathBuf::from(part);
-    std::fs::write(&part, bytes).map_err(|e| format!("{}: {e}", part.display()))?;
-    std::fs::rename(&part, path).map_err(|e| {
-        let _ = std::fs::remove_file(&part);
-        StoreError(format!("{}: {e}", path.display()))
-    })
+    crate::files::write_atomic(path, bytes)
+        .map_err(|e| StoreError(format!("{}: {e}", path.display())))
 }
 
 /// Lower-case hex SHA-256.
@@ -768,6 +760,7 @@ fn install(shared: &Arc<Shared>, b: &Bapp, with: &Install<'_>) -> Result<String,
         item.auto_reload = old.entry.auto_reload;
     }
     let source = item.source.clone();
+    let on = item.enabled;
     let loaded = match (with.start)(shared, item) {
         Ok(loaded) => loaded,
         Err(e) => {
@@ -794,7 +787,8 @@ fn install(shared: &Arc<Shared>, b: &Bapp, with: &Install<'_>) -> Result<String,
         Err(e) => shared.log(&format!("Could not save the extension list: {e}")),
     }
     shared.log(&format!(
-        "BApp Store: installed {name} (loaded as {loaded})"
+        "BApp Store: installed {name} ({} {loaded})",
+        if on { "loaded as" } else { "switched off:" }
     ));
     Ok(loaded)
 }

@@ -13,13 +13,16 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use webprobe_session::history::Shot;
 use webprobe_support::body::{Body, store_slice};
 use webprobe_support::hist::{HistEntry, Timing};
 
 use crate::net::Shared;
+use crate::project::session_tools;
 use crate::project::{
-    ProjectData, ProjectEvidence, ProjectHistory, ProjectIssue, ProjectOrganizerItem,
-    ProjectRepeater, ProjectRepeaterHistory, ProjectWebsocket, encode_message,
+    ProjectData, ProjectEvidence, ProjectHistory, ProjectInterim, ProjectIssue,
+    ProjectOrganizerItem, ProjectRepeater, ProjectRepeaterHistory, ProjectWebsocket,
+    encode_message,
 };
 
 const MAGIC: [u8; 4] = [0x66, 0x85, 0x82, 0x80];
@@ -655,9 +658,9 @@ impl<'a> Reader<'a> {
         whole.then_some(())
     }
 
-    /// The newer comment form. A comment is the chunk at field 2 and the
-    /// chunks after it; field 1 then stays on one empty text that all
-    /// records share. A text held in field 1 is read when field 2 is null.
+    /// The newer comment form: the chunk at field 2 and the chunks after it.
+    /// Field 1 is the project's pool of unused chunks, which every comment
+    /// names: nothing in it belongs to this one.
     fn notes(&mut self, r: &Record, id: u8) -> Option<String> {
         let notes = self.child(r, id)?;
         let mut units = Vec::new();
@@ -673,19 +676,6 @@ impl<'a> Reader<'a> {
             next = self.chunk(at, &mut units);
             whole &= next.is_some();
             next = next.filter(|at| *at != 0);
-        }
-        let listed = match self.child(&notes, 1).and_then(|t| self.pointer(&t, 1)) {
-            Some(at) => self.paged(at),
-            None => Vec::new(),
-        };
-        if units.is_empty() {
-            for at in listed {
-                whole &= self.chunk(at, &mut units).is_some();
-            }
-        } else if !listed.is_empty() {
-            self.out
-                .report
-                .skip("comment with a second text: only the current one was read");
         }
         if !whole {
             self.out.report.skip("unreadable text");
@@ -1155,9 +1145,6 @@ impl<'a> Reader<'a> {
             let children = self.items(&node, 3);
             let leaf = children.is_empty();
             queue.extend(children.into_iter().filter(|c| seen.insert(*c)));
-            if node.variant == 2 {
-                self.out.report.skip("content discovery node");
-            }
             if node.variant != 3 && node.variant != 4 {
                 continue;
             }
@@ -1178,8 +1165,9 @@ impl<'a> Reader<'a> {
                 (Some(m), Some(request)) => {
                     let response = self.body(&m, 1);
                     let method = self.text(&m, 4).unwrap_or_default();
-                    let comment = self.text(&m, 7);
-                    if self.int(&m, 8).is_some_and(|colour| colour != 0) {
+                    let marks = self.child(&node, 34);
+                    let comment = marks.as_ref().and_then(|m| self.notes(m, 2));
+                    if marks.is_some_and(|m| self.byte(&m, 1) != 0) {
                         self.out.report.skip("highlight of a site-map item");
                     }
                     let entry = BurpSiteEntry {
@@ -1570,8 +1558,48 @@ fn entry_of(
     }
 }
 
-/// Burp's project as WebProbe's own. Message bytes are carried unchanged.
-pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
+/// Take the interim (1xx) heads off the front of a response. Burp keeps them
+/// there unless told not to; a stored response is the final one here.
+fn take_interim(response: &mut Option<Body>) -> Option<Vec<u8>> {
+    let body = response.as_mut()?;
+    let at = crate::net::interim::leading(body);
+    if at == 0 {
+        return None;
+    }
+    let heads = body[..at].to_vec();
+    *body = body[at..].to_vec().into();
+    Some(heads)
+}
+
+/// [`take_interim`] for every response of the file: the heads of each
+/// history item, in order. Other places have no room for them.
+fn split_interim(burp: &mut BurpProject) -> Vec<Option<Vec<u8>>> {
+    let exchanges = (burp.repeater.iter_mut().flat_map(|tab| &mut tab.history))
+        .chain(burp.issues.iter_mut().flat_map(|issue| &mut issue.evidence));
+    let others = (exchanges.map(|e| &mut e.response))
+        .chain(burp.site_map.iter_mut().map(|site| &mut site.response))
+        .chain(burp.organizer.iter_mut().map(|item| &mut item.response));
+    for response in others {
+        take_interim(response);
+    }
+    burp.history
+        .iter_mut()
+        .map(|item| {
+            let BurpVersions {
+                received,
+                auto_modified,
+                edited,
+            } = &mut item.response;
+            let heads = [received, auto_modified, edited].map(take_interim);
+            heads.into_iter().flatten().next()
+        })
+        .collect()
+}
+
+/// Burp's project as WebProbe's own. Message bytes are carried unchanged,
+/// but for interim heads in front of a response, which go beside it.
+pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
+    let interim = split_interim(&mut burp);
     let mut data = ProjectData::new_project();
     let mut summary = ImportSummary {
         report: burp.report.clone(),
@@ -1581,8 +1609,16 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
     let secs = |ms: u64| if ms == 0 { now } else { ms / 1000 };
     let mut rows = Rows(Vec::new());
     let mut middle = 0usize;
+    // Every row made here came from the file: an export leaves them out.
+    let mut held = ProjectBurpOrigin {
+        path: burp.source.path.display().to_string(),
+        length: burp.source.length,
+        next_free: burp.source.next_free,
+        last_number: burp.history.iter().map(|h| h.number).max().unwrap_or(0),
+        ..Default::default()
+    };
 
-    for item in &burp.history {
+    for (item, interim) in burp.history.iter().zip(interim) {
         let Some(request) = item.request.sent() else {
             continue;
         };
@@ -1599,7 +1635,7 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
         if !item.path.is_empty() {
             e.path.clone_from(&item.path);
         }
-        if item.status != 0 {
+        if item.status != 0 && interim.is_none() {
             e.status = item.status.to_string();
         }
         e.ts = secs(item.time_ms);
@@ -1617,6 +1653,18 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
             end_nanos: item.response_end_ms.map(|ms| ms.saturating_mul(1_000_000)),
         });
         rows.add(e);
+        let mark = BurpMark {
+            id: rows.0.len() as u64,
+            ..BurpMark::of_parts(item.highlight, item.comment.as_deref())
+        };
+        if let Some(heads) = interim {
+            data.interim_responses
+                .push(ProjectInterim::new(mark.id, &heads));
+        }
+        held.add_row(mark.id, Some(item.number));
+        if !mark.is_plain() {
+            held.marks.push(mark);
+        }
         summary.history += 1;
         // WebProbe keeps the original and the sent form; a third one (changed
         // by a rule and then edited) gets a row of its own.
@@ -1884,16 +1932,19 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
             "{middle} automatically modified message(s) that were also edited have history rows of their own"
         ));
     }
-    // Every row made here came from the file: an export leaves them out.
     let count = rows.0.len() as u64;
-    data.burp_origin = Some(ProjectBurpOrigin {
-        path: burp.source.path.display().to_string(),
-        length: burp.source.length,
-        next_free: burp.source.next_free,
-        last_number: burp.history.iter().map(|h| h.number).max().unwrap_or(0),
-        newest_time: rows.0.iter().map(|h| h.timestamp).max().unwrap_or(0),
-        imported: (count > 0).then_some((1, count)).into_iter().collect(),
+    held.newest_time = rows.0.iter().map(|h| h.timestamp).max().unwrap_or(0);
+    held.imported = (count > 0).then_some((1, count)).into_iter().collect();
+    held.tools = Some(BurpTools {
+        repeater: data.repeaters.iter().map(write::tab_key).collect(),
+        issues: data
+            .issues
+            .iter()
+            .map(|i| write::issue_key(i.type_id, &i.name, &i.host, &i.path))
+            .collect(),
+        organizer: data.organizer.iter().map(write::organizer_key).collect(),
     });
+    data.burp_origin = Some(held);
     data.history = rows.0.into();
     (data, summary)
 }
@@ -2059,11 +2110,30 @@ pub fn merge(
         for range in &mut added.imported {
             *range = (range.0 + base, range.1 + base);
         }
+        for range in &mut added.numbers {
+            *range = (range.0 + base, range.1 + base, range.2);
+        }
+        for mark in &mut added.marks {
+            mark.id += base;
+        }
         match &mut current.burp_origin {
             None => current.burp_origin = Some(added),
+            // No import before, only files that exports wrote.
+            Some(held) if held.path.is_empty() => {
+                added.copies = std::mem::take(&mut held.copies);
+                current.burp_origin = Some(added);
+            }
             // The same file again: its rows are the file's too.
             Some(held) if held.path == added.path => {
                 added.imported.extend(held.imported.iter().copied());
+                added.numbers.extend(held.numbers.iter().copied());
+                added.marks.extend(held.marks.iter().copied());
+                if let (Some(tools), Some(more)) = (&mut added.tools, &held.tools) {
+                    tools.repeater.extend(&more.repeater);
+                    tools.issues.extend(&more.issues);
+                    tools.organizer.extend(&more.organizer);
+                }
+                added.copies = std::mem::take(&mut held.copies);
                 added.newest_time = added.newest_time.max(held.newest_time);
                 current.burp_origin = Some(added);
             }
@@ -2074,6 +2144,12 @@ pub fn merge(
             )),
         }
     }
+    current
+        .interim_responses
+        .extend(imported.interim_responses.into_iter().map(|mut one| {
+            one.id += base;
+            one
+        }));
     current
         .history
         .extend(imported.history.into_iter().map(|mut h| {
@@ -2136,9 +2212,12 @@ pub fn merge(
 }
 
 mod write;
-pub use write::{BurpExportError, ExportReport, WRITABLE_SCHEMAS, export, is_imported, pending};
+pub use write::{
+    BurpExportError, Content, ExportReport, WRITABLE_SCHEMAS, export, export_content, is_imported,
+    pending, pending_tools,
+};
 
-pub use crate::burp_origin::{ProjectBurpOrigin, origin, set_origin};
+pub use crate::burp_origin::{BurpMark, BurpTools, ProjectBurpOrigin, origin, set_origin};
 
 /// Put an imported project into the session in place of its traffic and
 /// issues, and take the file's target scope when it has one. Settings stay.
@@ -2149,24 +2228,94 @@ pub fn replace_session(shared: &Shared, data: &ProjectData) {
     crate::project::apply_engine_content(shared, data);
 }
 
-/// The history items an export would append to `base` now.
-pub fn pending_count(shared: &Shared, base: Option<&Path>) -> usize {
-    let history = shared.history.snapshot();
-    pending(&history, origin(shared).as_ref(), base).len()
+/// Add an imported project to the session: its traffic and issues through
+/// [`merge`], its Repeater tabs and Organizer items beside the session's own,
+/// which stay as they are (a desktop session has WebSocket tabs, groups and
+/// ids in use there). The target scope stays.
+pub fn add_to_session(shared: &Shared, mut imported: ProjectData, summary: &mut ImportSummary) {
+    if summary.scope_rules > 0 {
+        summary.scope_rules = 0;
+        summary
+            .notes
+            .push("The session's target scope was not changed".to_string());
+    }
+    let repeaters = std::mem::take(&mut imported.repeaters);
+    let organizer = std::mem::take(&mut imported.organizer);
+    let current = crate::project::capture_engine(shared);
+    let data = merge(current, imported, summary);
+    crate::project::apply_engine_traffic(shared, &data);
+    session_tools::add(shared, &repeaters, &organizer);
 }
 
-/// Export the session's history: see [`export`].
+/// The items an export would add to `base` now.
+pub fn pending_count(shared: &Shared, base: Option<&Path>) -> usize {
+    let held = Held::of(shared);
+    let origin = origin(shared);
+    let content = held.sources();
+    write::pending_places(content.history, origin.as_ref(), base).len()
+        + pending_tools(content, origin.as_ref(), base)
+}
+
+/// What an export takes from the session.
+struct Held {
+    history: Shot,
+    crawl: Shot,
+    repeaters: Vec<ProjectRepeater>,
+    issues: std::sync::Arc<Vec<webprobe_support::issues::ScanIssue>>,
+    organizer: Vec<ProjectOrganizerItem>,
+}
+
+impl Held {
+    fn of(shared: &Shared) -> Self {
+        Held {
+            history: shared.history.shot(),
+            crawl: shared.crawl.items.shot(),
+            repeaters: session_tools::repeaters_of(shared, false),
+            issues: shared.issues.snapshot(),
+            organizer: session_tools::organizer_of(shared),
+        }
+    }
+
+    fn sources(&self) -> write::Sources<'_> {
+        write::Sources {
+            history: write::Traffic::Rows(&self.history),
+            crawl: write::Traffic::Rows(&self.crawl),
+            repeaters: &self.repeaters,
+            issues: &self.issues,
+            organizer: &self.organizer,
+        }
+    }
+}
+
+/// Export what the session holds, and remember what the new file has: see
+/// [`export_content`].
 pub fn export_session(
     shared: &Shared,
     base: Option<&Path>,
     out: &Path,
 ) -> Result<ExportReport, BurpExportError> {
-    export(
-        &shared.history.snapshot(),
-        origin(shared).as_ref(),
-        base,
-        out,
-    )
+    export_opened(shared, None, base, out)
+}
+
+/// [`export_session`] for a headless run over an opened project. The session
+/// holds what `opened` had but its WebSocket Repeater tabs, which the report
+/// names as left out.
+pub fn export_opened(
+    shared: &Shared,
+    opened: Option<&ProjectData>,
+    base: Option<&Path>,
+    out: &Path,
+) -> Result<ExportReport, BurpExportError> {
+    let mut held = Held::of(shared);
+    let mut origin = origin(shared);
+    if let Some(opened) = opened {
+        let sockets = opened.repeaters.iter().filter(|tab| tab.ws.is_some());
+        held.repeaters.extend(sockets.cloned());
+        origin = origin.or_else(|| opened.burp_origin.clone());
+    }
+    let report = export_content(held.sources(), origin.as_ref(), base, out)?;
+    set_origin(shared, Some(report.origin.clone()));
+    Ok(report)
 }
 
 #[cfg(test)]

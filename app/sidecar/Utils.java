@@ -116,8 +116,12 @@ final class Utils {
             boolean hex = body.length() > 1 && (body.charAt(1) == 'x' || body.charAt(1) == 'X');
             String digits = body.substring(hex ? 2 : 1);
             int radix = hex ? 16 : 10;
-            for (int i = 0; i < digits.length(); i++) if (Character.digit(digits.charAt(i), radix) < 0 || digits.charAt(i) > 0x7f) return null;
-            return digits.isEmpty() ? (char) 0 : (char) (new BigInteger(digits, radix).intValue() & 0xff);
+            int low = 0;
+            for (char c : digits.toCharArray()) {
+                if (c > 0x7f || Character.digit(c, radix) < 0) return null;
+                low = low * radix + Character.digit(c, radix) & 0xff;
+            }
+            return (char) low;
         }
         return HTML_ENTITIES.get(body.toLowerCase(java.util.Locale.ROOT));
     }
@@ -151,7 +155,7 @@ final class Utils {
                     for (int i = 0; i < in.length; i++) {
                         if (in[i] == '&') {
                             int end = -1;
-                            for (int j = i + 1; j < in.length; j++) if (in[j] == ';') { end = j; break; }
+                            for (int j = i + 1; j < in.length && in[j] != '&' && end < 0; j++) if (in[j] == ';') end = j;
                             Character c = end < 0 ? null : htmlEntity(new String(in, i + 1, end - i - 1, L1));
                             if (c != null) {
                                 out.write((byte) c.charValue());
@@ -240,7 +244,7 @@ final class Utils {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (GZIPInputStream z = new GZIPInputStream(new ByteArrayInputStream(in))) {
             byte[] buf = new byte[4096];
-            for (int n; (n = z.read(buf)) != -1; ) out.write(buf, 0, n);
+            for (int n; out.size() < 1 << 26 && (n = z.read(buf)) != -1; ) out.write(buf, 0, n); // at most 64 MB
         } catch (java.io.EOFException e) {
             return out.toByteArray();
         } catch (java.io.IOException e) {
@@ -276,7 +280,7 @@ final class Utils {
         ByteArrayOutputStream out = new ByteArrayOutputStream(in.length);
         byte[] buf = new byte[1024];
         try {
-            while (!inf.finished()) {
+            while (!inf.finished() && out.size() < 1 << 26) { // at most 64 MB
                 int n = inf.inflate(buf);
                 if (n == 0) break;
                 out.write(buf, 0, n);
@@ -410,12 +414,17 @@ final class Utils {
                     .on("readLong", a -> { Object v = get(parse((String) a[0]), (String) a[1]); return v == null ? null : ((Number) v).longValue(); })
                     .on("add", a -> edit((String) a[0], (String) a[1], parse((String) a[2]), true))
                     .on("update", a -> edit((String) a[0], (String) a[1], parse((String) a[2]), false))
-                    .on("remove", a -> edit((String) a[0], (String) a[1], null, false))
+                    .on("remove", a -> edit((String) a[0], (String) a[1], REMOVE, false))
                     .as(burp.api.montoya.utilities.json.JsonUtils.class);
         }
 
+        /** What {@link #edit} takes for "no value": null is JSON's null. */
+        private static final Object REMOVE = new Object();
+
         static Object parse(String s) {
             Wire.Json j = new Wire.Json(s);
+            // An edit writes the numbers it did not touch as they were.
+            j.exact = true;
             j.ws();
             Object v = j.value();
             j.ws();
@@ -455,10 +464,10 @@ final class Utils {
             if (cur instanceof List<?> l) {
                 List<Object> list = (List<Object>) l;
                 int i = (Integer) last;
-                if (value == null) list.remove(i); else if (add) list.add(i, value); else list.set(i, value);
+                if (value == REMOVE) list.remove(i); else if (add) list.add(i, value); else list.set(i, value);
             } else {
                 Map<String, Object> map = (Map<String, Object>) cur;
-                if (value == null) map.remove(String.valueOf(last)); else map.put(String.valueOf(last), value);
+                if (value == REMOVE) map.remove(String.valueOf(last)); else map.put(String.valueOf(last), value);
             }
             return write(root);
         }

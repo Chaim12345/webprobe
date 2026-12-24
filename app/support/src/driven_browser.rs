@@ -46,8 +46,9 @@ pub struct DrivenBrowser {
 
 impl DrivenBrowser {
     /// Start `cmd` with its output discarded. `profile` is the folder its
-    /// arguments name, from [`profile`]. The browser belongs to the calling
-    /// thread: on Linux it ends when that thread does.
+    /// arguments name, from [`profile`]; it is made here, for this user only.
+    /// The browser belongs to the calling thread: on Linux it ends when that
+    /// thread does.
     pub fn start(mut cmd: Command, profile: PathBuf) -> std::io::Result<DrivenBrowser> {
         remove_leftovers();
         util::own_process_group(&mut cmd);
@@ -56,7 +57,10 @@ impl DrivenBrowser {
         // Held over the start, so `end_all` cannot miss a browser that is
         // running but not listed yet.
         let mut running = RUNNING.lock();
-        let child = cmd.spawn()?;
+        util::private_dir(&profile)?;
+        let child = cmd.spawn().inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&profile);
+        })?;
         running.push((child.id(), profile.clone()));
         Ok(DrivenBrowser { child, profile })
     }
@@ -66,8 +70,8 @@ impl Drop for DrivenBrowser {
     fn drop(&mut self) {
         // The whole browser tree, not just its main process (see
         // kill_process_tree).
-        end(self.child.id(), &self.profile);
-        let _ = self.child.wait();
+        let marker = self.profile.display().to_string();
+        util::end_child(&mut self.child, Some(&marker), Duration::from_secs(2));
         let _ = std::fs::remove_dir_all(&self.profile);
         RUNNING.lock().retain(|(pid, _)| *pid != self.child.id());
     }
@@ -171,7 +175,6 @@ mod tests {
     fn a_dropped_browser_leaves_no_process_and_no_folder() {
         let folder = profile(Kind::Crawl, 1);
         let browser = DrivenBrowser::start(stand_in(&folder), folder.clone()).unwrap();
-        std::fs::create_dir_all(&folder).unwrap();
         let pid = browser.child.id();
         // Another browser starting leaves this one alone.
         remove_leftovers();

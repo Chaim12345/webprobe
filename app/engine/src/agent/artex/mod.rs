@@ -14,19 +14,26 @@
 //! `scanner.passive` under the task's `ScopeRules`.
 
 pub mod authz;
+pub mod calls;
 pub mod catalog;
+pub mod collection_runs;
 pub mod collections;
 pub mod coordinator;
+pub mod fast_send;
 pub mod graph;
 pub mod graphql;
 pub mod jwt_ops;
 pub mod model;
 pub mod ops;
+pub mod render;
 pub mod roles;
 pub mod session;
+pub mod smuggling;
 pub mod suite;
 pub mod tools;
 
+#[cfg(test)]
+mod calls_tests;
 #[cfg(test)]
 mod convert_tests;
 #[cfg(test)]

@@ -4,8 +4,12 @@ name: Portability (Windows, macOS)
 # platforms CI otherwise never compiles for. Every step fails the job on a
 # failure; making the job a required check is the owner's decision.
 
+# Hosted macOS runners are scarce, so a draft gets the Windows job only. Marking
+# it ready for review starts the macOS job, and so does every later push to it.
+
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "app/**"
       - ".github/workflows/portability.yml"
@@ -13,10 +17,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: portability-${{ github.ref }}
-  cancel-in-progress: true
 
 env:
   CARGO_INCREMENTAL: "0"
@@ -32,10 +32,19 @@ jobs:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    # Per platform, so that marking a draft ready leaves its Windows job running.
+    concurrency:
+      group: portability-${{ github.ref }}-${{ matrix.os }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # Marked ready: the draft already had its Windows job, so macOS only.
+        os: >-
+          ${{ fromJSON(
+          github.event.action == 'ready_for_review' && '["macos-latest"]'
+          || github.event.pull_request.draft && '["windows-latest"]'
+          || '["windows-latest", "macos-latest"]') }}
     defaults:
       run:
         working-directory: app
@@ -61,6 +70,26 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked -p webprobe-engine --lib -- --test-threads=4 2>&1 | tee engine-tests.log
+      # #1783: the desktop crate's own tests, on Windows, where a file that is
+      # open cannot be replaced. Not blocking until a first run has shown what
+      # fails there; then `continue-on-error` goes.
+      - name: Desktop tests
+        id: desktop
+        if: matrix.os == 'windows-latest' && !cancelled()
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --locked -p webprobe --bin webprobe -- --test-threads=4 2>&1 | tee desktop-tests.log
+      - name: Desktop test summary
+        if: matrix.os == 'windows-latest' && !cancelled()
+        run: |
+          {
+            echo "### Desktop tests on ${{ matrix.os }}: ${{ steps.desktop.outcome }}"
+            grep -E "^test result" desktop-tests.log || echo "no result line"
+            echo
+            echo "Failed:"
+            grep -E "^test .* FAILED$" desktop-tests.log | sed 's/^/- /' || echo "- none"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Engine test summary
         if: always()
         run: |

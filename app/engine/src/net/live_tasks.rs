@@ -1068,6 +1068,7 @@ mod tests {
             timing: None,
             handled: None,
             reusable: false,
+            interim: Vec::new(),
         };
         let send = |shared: &Shared| {
             let _tool = tool_scope("Repeater");

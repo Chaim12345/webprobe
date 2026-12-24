@@ -34,6 +34,9 @@ pub const MAX_ISSUE_DETAIL: usize = 16 * 1024;
 pub const MAX_EXCHANGE_BYTES: usize = 1024 * 1024;
 /// Linear memory cap per instance.
 pub const MAX_LINEAR_MEMORY: usize = 64 * 1024 * 1024;
+/// Table cap per instance, in elements: a table lives in host memory outside
+/// [`MAX_LINEAR_MEMORY`]. The sample guest declares 2.
+pub const MAX_TABLE_ELEMENTS: usize = 10_000;
 /// Fuel budget per store; sized so exhaustion lands well inside the epoch
 /// deadline (design open question 11.2: one measurement pass).
 pub const FUEL_BUDGET: u64 = 50_000_000;
@@ -125,6 +128,7 @@ impl State {
         Self {
             limits: StoreLimitsBuilder::new()
                 .memory_size(MAX_LINEAR_MEMORY)
+                .table_elements(MAX_TABLE_ELEMENTS)
                 .instances(1)
                 .memories(1)
                 .tables(1)
@@ -203,7 +207,8 @@ fn push_log(state: &mut State, level: i32, line: String) {
         return;
     }
     let mut line = line;
-    line.truncate(MAX_LOG_LINE);
+    // The cap can land inside a character, where `truncate` alone panics.
+    line.truncate(line.floor_char_boundary(MAX_LOG_LINE));
     state.log.push(format!("l{level}: {line}"));
 }
 
@@ -549,7 +554,7 @@ fn hook_deadline_ticks() -> u64 {
 // wasmtime deadline pattern - it ticks the engine epoch so a guest that
 // never yields still meets the wall-time bound beside fuel. The arch-gate
 // ratchet bump (thread_spawns, thread_sleeps) is recorded in the slice-c PR.
-fn start_epoch_thread(engine: &Engine, stop: Arc<AtomicBool>) -> JoinHandle<()> {
+pub(crate) fn start_epoch_thread(engine: &Engine, stop: Arc<AtomicBool>) -> JoinHandle<()> {
     let engine = engine.clone();
     std::thread::spawn(move || {
         while !stop.load(Ordering::Relaxed) {

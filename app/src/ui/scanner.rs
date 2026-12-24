@@ -37,6 +37,7 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
         None => (None, None, None),
     };
     let resp = entry.as_ref().and_then(|e| e.resp_raw.clone());
+    let interim = (entry.as_ref()).and_then(|e| crate::net::interim::of_history(&app.shared, e.id));
     // #942: when rules or extensions changed the message, Burp offers the
     // original beside the auto-modified one; the panes and the Inspector
     // show the side picked.
@@ -56,6 +57,9 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
     let req = shown_message(req, orig_req, app.detail.req_original);
     let resp = shown_message(resp, orig_resp, app.detail.resp_original);
     app.detail.resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());
+    app.detail
+        .resp_pane
+        .for_page(|| entry.as_ref().map(page_source));
     // The editors' "Record an issue" submenu (burp.Zgmp), for a message with
     // a request and a response.
     let has_pair = req.is_some() && resp.is_some();
@@ -117,11 +121,12 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                     record = Some(p);
                                 }
                             };
-                            let used = if has_orig_resp {
+                            let mut used = if has_orig_resp {
                                 original_switch(ui, "response", &mut app.detail.resp_original)
                             } else {
                                 0.0
                             };
+                            used += interim_line(ui, "hist_interim", interim.as_ref());
                             crate::msgpane::message_pane_ex(
                                 ui,
                                 "hist_resp",
@@ -182,13 +187,11 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                     .as_deref()
                                     .is_some_and(|uuid| crate::team_ui::add_note(app, uuid, body));
                                 if !handled {
-                                    app.shared.history.update(e.id, |h| h.note = text.clone());
-                                    // The filtered rows are cached copies:
-                                    // set the note in the one row. (Clearing
-                                    // the cache key here rebuilt, filtered
-                                    // and sorted the whole table for every
-                                    // key typed.)
-                                    crate::ui::history_patch_row(app, e.id, |h| h.note = text);
+                                    app.shared.history.update(e.id, |h| h.note = text);
+                                    // The table shows it in the next frame.
+                                    // Its key is left alone: clearing it
+                                    // rebuilt, filtered and sorted the whole
+                                    // table for every key typed.
                                 }
                             }
                         }
@@ -243,6 +246,36 @@ pub(crate) fn original_switch(ui: &mut Ui, what: &str, original: &mut bool) -> f
             *original = false;
         }
     });
+    ui.cursor().top() - top
+}
+
+/// A line above a response that names the interim responses (100 Continue,
+/// 103 Early Hints) that came before it and opens to their heads; nothing
+/// when there were none. Returns the height it took.
+pub(crate) fn interim_line(
+    ui: &mut Ui,
+    id: &str,
+    heads: Option<&webprobe_core::body::Body>,
+) -> f32 {
+    let Some(heads) = heads else {
+        return 0.0;
+    };
+    let top = ui.cursor().top();
+    let title = format!("Interim responses: {}", crate::net::interim::summary(heads));
+    egui::CollapsingHeader::new(RichText::new(title).size(12.5))
+        .id_salt(id)
+        .show(ui, |ui| {
+            egui::ScrollArea::both()
+                .id_salt((id, "heads"))
+                .max_height(120.0)
+                .show(ui, |ui| {
+                    let text = String::from_utf8_lossy(heads);
+                    ui.add(
+                        egui::Label::new(RichText::new(text.trim_end()).monospace())
+                            .selectable(true),
+                    );
+                });
+        });
     ui.cursor().top() - top
 }
 
@@ -674,10 +707,11 @@ pub(crate) fn run_issue_action(
         if let Some(i) = issue {
             // Issues keep host and path; the scheme and port come from the
             // item they were found on.
-            let entries = crate::engagement::site_entries(&app.shared);
+            let entries = crate::engagement::site_entries(&app.shared, |e| {
+                e.host() == i.host && e.path().split('?').next() == Some(i.path.as_str())
+            });
             let url = entries
-                .iter()
-                .find(|e| e.host == i.host && e.path.split('?').next() == Some(i.path.as_str()))
+                .first()
                 .map(|e| format!("{}{}", crate::engagement::origin_of(e), i.path))
                 .unwrap_or_else(|| format!("http://{}{}", i.host, i.path));
             ctx.copy_text(url);

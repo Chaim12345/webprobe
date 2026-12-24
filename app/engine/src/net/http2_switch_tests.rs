@@ -154,13 +154,118 @@ fn pooled_connections_never_cross_between_http1_and_http2_sends() {
     assert_eq!(*offers.lock(), [BOTH, H1, H2]);
 }
 
+/// One wss upgrade through the proxy to a server with `config` that gives
+/// `answer` to it: what the client got until the proxy closed, and the
+/// protocol the server agreed on.
+fn proxied_upgrade(
+    shared: &Arc<Shared>,
+    config: Arc<rustls::ServerConfig>,
+    answer: &'static [u8],
+) -> (Vec<u8>, Option<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut tls = StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), stream);
+        let request = read_request(&mut tls).unwrap_or_default();
+        let agreed = tls.conn.alpn_protocol().map(<[u8]>::to_vec);
+        if request.starts_with(b"GET /ws HTTP/1.1\r\n") {
+            tls.write_all(answer).unwrap();
+            tls.flush().unwrap();
+            // A server that did not upgrade keeps the connection open.
+            if !answer.starts_with(b"HTTP/1.1 101") {
+                let _ = tls.read(&mut [0u8; 1]);
+            }
+        }
+        agreed
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut browser = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut client, _) = listener.accept().unwrap();
+    let proxy = shared.clone();
+    let relay = std::thread::spawn(move || {
+        let request = b"GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        handle_tls_websocket(
+            &proxy,
+            &mut client,
+            request.to_vec(),
+            "localhost".into(),
+            port,
+        );
+        port
+    });
+    browser
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut got = Vec::new();
+    let _ = browser.read_to_end(&mut got);
+    drop(browser);
+    let port = relay.join().unwrap();
+    // #1823: a Host without a port means the port the tunnel goes to.
+    if let Some(row) = shared.history.snapshot().last() {
+        assert_eq!(row.port, port);
+    }
+    (got, server.join().unwrap())
+}
+
+const UPGRADED: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n\x81\x02hi\x88\x00";
+
+/// #1823: a server that would rather speak h2 still gets the upgrade in
+/// HTTP/1.1, with the HTTP/2 switch on or off.
 #[test]
-fn the_websocket_upgrade_config_follows_the_switch() {
+fn a_wss_upgrade_never_offers_h2() {
+    for http2 in [true, false] {
+        let shared = Shared::in_memory();
+        set_http2(&shared, http2);
+        let config = shared
+            .mitm
+            .server_config_with_alpn("localhost", vec![b"h2".to_vec(), b"http/1.1".to_vec()])
+            .unwrap();
+        let (got, agreed) = proxied_upgrade(&shared, config, UPGRADED);
+        assert_eq!(agreed.as_deref(), Some(b"http/1.1".as_slice()));
+        assert!(got.starts_with(b"HTTP/1.1 101"), "{got:?}");
+        assert!(got.ends_with(b"\x81\x02hi\x88\x00"), "{got:?}");
+    }
+}
+
+/// #1823: the client certificate rule for the host holds for wss as well.
+#[test]
+fn a_wss_upgrade_presents_the_hosts_client_certificate() {
     let shared = Shared::in_memory();
-    let offered = |shared: &Shared| upgrade_tls_config(shared).alpn_protocols.clone();
-    assert_eq!(offered(&shared), [b"h2".to_vec(), b"http/1.1".to_vec()]);
-    set_http2(&shared, false);
-    assert_eq!(offered(&shared), [b"http/1.1".to_vec()]);
+    let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(shared.mitm.ca_der()).unwrap();
+    *shared.egress.tls_roots.lock() = roots.clone();
+    shared.egress.client_certs.lock().push(ClientCertRule {
+        host_pattern: "localhost".into(),
+        cert_pem,
+        key_pem,
+        ..Default::default()
+    });
+    let config = shared
+        .mitm
+        .server_config_with_client_auth("localhost", roots)
+        .unwrap();
+    let (got, _) = proxied_upgrade(&shared, config, UPGRADED);
+    assert!(got.starts_with(b"HTTP/1.1 101"), "{got:?}");
+}
+
+/// #1823: a refused upgrade reaches the client, and the history, with its
+/// body; an interim response before it is no answer.
+#[test]
+fn a_refused_wss_upgrade_arrives_with_its_body() {
+    const REFUSED: &[u8] = b"HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 20\r\n\r\n{\"error\":\"no token\"}";
+    let shared = Shared::in_memory();
+    let config = shared.mitm.server_config("localhost").unwrap();
+    let (got, _) = proxied_upgrade(&shared, config, REFUSED);
+    let text = String::from_utf8_lossy(&got);
+    assert!(text.starts_with("HTTP/1.1 401"), "{text}");
+    assert!(text.ends_with("\r\n\r\n{\"error\":\"no token\"}"), "{text}");
+    let row = shared.history.snapshot().last().cloned().unwrap();
+    assert_eq!(row.resp_raw.unwrap().to_vec(), got);
 }
 
 /// One request through the proxy's intercepted CONNECT tunnel to the lab;

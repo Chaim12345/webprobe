@@ -691,19 +691,23 @@ pub(crate) const ORGANIZER_REQUEST_IN_BROWSER: &[(&str, &str)] = &[
 
 /// The browser URL for an Organizer item command (`show_browser` or
 /// `req_browser`): the proxy answers it from the stored item.
-pub(crate) fn organizer_browser_url(id: u64, cmd: &str) -> Option<(String, String)> {
+pub(crate) fn organizer_browser_url(
+    shared: &net::Shared,
+    id: u64,
+    cmd: &str,
+) -> Option<(String, String)> {
     match cmd {
         "show_browser" => Some((
             "Show response in browser".into(),
-            format!("http://webprobe/show/organizer/{id}"),
+            net::browser_link(shared, &format!("/show/organizer/{id}")),
         )),
         "req_browser" => Some((
             "Request in browser".into(),
-            format!("http://webprobe/repeat/organizer/{id}"),
+            net::browser_link(shared, &format!("/repeat/organizer/{id}")),
         )),
         "req_browser_original" => Some((
             "Request in browser (original session)".into(),
-            format!("http://webprobe/repeat/organizer/{id}?session=original"),
+            net::browser_link(shared, &format!("/repeat/organizer/{id}?session=original")),
         )),
         _ => None,
     }
@@ -766,7 +770,7 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
             }
         }
         "show_browser" | "req_browser" | "req_browser_original" => {
-            app.hist.browser_url = organizer_browser_url(id, cmd)
+            app.hist.browser_url = organizer_browser_url(&app.shared, id, cmd)
         }
         "notes" => {
             app.org.sel = Some(id);
@@ -1102,7 +1106,12 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                     350.0,
                     crate::file_chooser::Mode::Save,
                 );
-                if ui.button("Export as CSV").clicked()
+                // Rows still being evaluated would be missing from the file.
+                let ready = !app.log.rules_ui.is_waiting();
+                if ui
+                    .add_enabled(ready, egui::Button::new("Export as CSV"))
+                    .on_disabled_hover_text("Reading the messages of the project's items")
+                    .clicked()
                     && crate::export_guard::may_write(ui.ctx(), "logger", &app.eng.log_export_path)
                 {
                     // L-04/R-16: the export writes the rows the table shows, so a
@@ -1178,10 +1187,12 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
     // log cost several milliseconds a frame.
     let rules = store.lock().rules.clone();
     app.log.rules_ui.compiled(&rules);
+    app.log.rules_ui.read_waiting(&app.shared);
     let rows_key = {
         let logger = &store.lock().logger;
         crate::log_view::RowsKey {
             rules: rules.clone(),
+            answers: app.log.rules_ui.answers,
             revision: logger.revision,
             len: logger.len(),
             next_id: logger.next_id,
@@ -1230,11 +1241,12 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         if !store.lock().logger.is_empty() {
             // Filtered out, not empty: the log still holds rows.
             ui.add_space(6.0);
-            ui.label(
-                RichText::new("No Logger rows match the filter.")
-                    .size(12.5)
-                    .color(theme::ink_hint()),
-            );
+            let text = if app.log.rules_ui.is_waiting() {
+                "Reading the messages of the project's items..."
+            } else {
+                "No Logger rows match the filter."
+            };
+            ui.label(RichText::new(text).size(12.5).color(theme::ink_hint()));
             return;
         }
         ui.add_space(ui.available_height() * 0.25);
@@ -1491,7 +1503,7 @@ crate::table::copy_menu(ui);
                 let item = row
                     .as_ref()
                     .and_then(|r| r.hist_id)
-                    .and_then(|id| app.shared.history.get(id));
+                    .and_then(|id| crate::detail_view::item_at_hand(&app.shared, id));
                 // The history response is held as the stored Body (a cheap
                 // handle), never copied: the pane previews a bounded prefix.
                 let req = match (&item, &row) {
@@ -1500,10 +1512,20 @@ crate::table::copy_menu(ui);
                     (None, None) => None,
                 };
                 let hist_resp = item.as_ref().and_then(|e| e.resp_raw.clone());
+                let interim = (item.as_ref())
+                    .and_then(|e| crate::net::interim::of_history(&app.shared, e.id));
                 let tool_resp = row.as_ref().and_then(|r| r.response.clone());
                 let resp = logger_response(&hist_resp, &tool_resp);
                 // #1693: a stored history body is known without reading it.
                 app.log.resp_pane.stable = hist_resp.as_ref().and_then(|b| b.stored_identity());
+                app.log.resp_pane.for_page(|| match (&item, &row) {
+                    (Some(e), _) => Some(page_source(e)),
+                    (None, Some(r)) => Some(crate::render_tab::Source {
+                        url: crate::render_tab::url_of(r.https, &r.host, r.port, &r.path),
+                        at: Some(r.ts),
+                    }),
+                    (None, None) => None,
+                });
                 if row.as_ref().is_some_and(|r| r.truncated) {
                     // #1206: the stored message was cut at the capture cap.
                     let (requests, responses) = {
@@ -1537,6 +1559,7 @@ crate::table::copy_menu(ui);
                             )
                         });
                         s2.cell(|ui| {
+                            let used = interim_line(ui, "log_interim", interim.as_ref());
                             crate::msgpane::message_pane(
                                 ui,
                                 "log_resp",
@@ -1544,7 +1567,7 @@ crate::table::copy_menu(ui);
                                 resp,
                                 &mut app.log.resp_pane,
                                 true,
-                                h,
+                                h - used,
                             )
                         });
                     });

@@ -44,10 +44,8 @@ impl<T> Mutex<T> {
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
         match self.0.try_lock() {
             Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                notify_poison();
-                Some(self.0.lock().unwrap_or_else(recovered))
-            }
+            // The error holds the guard: locking again would wait for it.
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(recovered(e)),
             Err(std::sync::TryLockError::WouldBlock) => None,
         }
     }
@@ -136,5 +134,18 @@ mod tests {
         assert!(m.try_lock().is_none(), "the lock is held on this thread");
         drop(guard);
         assert_eq!(*m.try_lock().expect("free after the guard drops"), 1);
+    }
+
+    #[test]
+    fn try_lock_recovers_a_poisoned_lock() {
+        let m = std::sync::Arc::new(Mutex::new(1));
+        let held = m.clone();
+        let ended = std::thread::spawn(move || {
+            let _guard = held.lock();
+            panic!("a test panic with the lock held");
+        })
+        .join();
+        assert!(ended.is_err());
+        assert_eq!(*m.try_lock().expect("the lock is free"), 1);
     }
 }

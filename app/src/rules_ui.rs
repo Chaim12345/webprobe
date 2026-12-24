@@ -92,7 +92,9 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                                     .hint_text("Comment")
                                     .font(egui::TextStyle::Monospace),
                             );
-                            row_ui.label(grey("Edit to change", 11.0));
+                            if script_state(row_ui, webprobe_core::mr_script::failure(script)) {
+                                webprobe_core::mr_script::retry(script);
+                            }
                         } else {
                         row_ui.add_sized(
                             [200.0, row_ui.spacing().interact_size.y],
@@ -223,6 +225,27 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
     rule_dialog(ui.ctx(), dialog_id, rules);
 }
 
+/// A Script-mode rule's cell under "Regex": `error` when its script did not
+/// start, with a button to try again (#1859). True when that is pressed.
+fn script_state(ui: &mut egui::Ui, error: Option<webprobe_core::mr_script::ScriptError>) -> bool {
+    let Some(error) = error else {
+        ui.label(grey("Edit to change", 11.0));
+        return false;
+    };
+    ui.horizontal(|cell| {
+        cell.label(
+            egui::RichText::new("did not start")
+                .size(12.0)
+                .color(theme::bad()),
+        )
+        .on_hover_text(error.to_string());
+        cell.button("Retry")
+            .on_hover_text("Start the script again at the next message")
+            .clicked()
+    })
+    .inner
+}
+
 fn grey(text: impl Into<String>, size: f32) -> egui::RichText {
     egui::RichText::new(text).size(size).color(theme::ink_dim())
 }
@@ -320,6 +343,8 @@ impl RuleDialog {
                 self.tested = Some(format!("The trust could not be saved: {e}"));
                 return;
             }
+            // Test is a try again for a script that did not start.
+            webprobe_core::mr_script::retry(script);
             let request = SAMPLE_REQUEST.to_string();
             let ctx = crate::rules::MessageContext {
                 host: "example.com",
@@ -602,6 +627,59 @@ mod tests {
         assert!(out.contains("User-Agent: WebProbe\n"), "{out}");
         assert!(!out.contains("Mozilla"), "{out}");
         assert!(out.starts_with("GET /index.html HTTP/1.1\n"), "{out}");
+    }
+
+    /// #1859: a script that did not start says so in its row, and Retry is
+    /// reported once pressed.
+    #[test]
+    fn a_script_that_did_not_start_offers_a_retry() {
+        use webprobe_core::mr_script::ScriptError;
+        let ctx = egui::Context::default();
+        let error = ScriptError::Compile("';' expected".into());
+        // The painted texts with their centres, and whether Retry was pressed.
+        let frame = |events: Vec<egui::Event>, error: Option<ScriptError>| {
+            let mut retry = false;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| retry |= script_state(ui, error.clone()));
+            let mut texts = Vec::new();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push((
+                        t.galley.text().to_string(),
+                        t.visual_bounding_rect().center(),
+                    ));
+                }
+            }
+            out.drop_without_applying_deltas();
+            (texts, retry)
+        };
+        let has = |texts: &[(String, egui::Pos2)], text: &str| texts.iter().any(|t| t.0 == text);
+        let (texts, retry) = frame(vec![], None);
+        assert!(has(&texts, "Edit to change") && !has(&texts, "Retry"));
+        assert!(!retry);
+        frame(vec![], Some(error.clone()));
+        let (texts, retry) = frame(vec![], Some(error.clone()));
+        assert!(has(&texts, "did not start"), "{texts:?}");
+        assert!(!retry);
+        let pos = texts.iter().find(|t| t.0 == "Retry").unwrap().1;
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            vec![egui::Event::PointerMoved(pos), button(true)],
+            Some(error.clone()),
+        );
+        assert!(frame(vec![button(false)], Some(error)).1);
     }
 
     /// #1191: a Script-mode rule needs a script and the trust box ticked to

@@ -359,6 +359,41 @@ impl Default for HttpOptions {
     }
 }
 
+/// The `http` settings that options files name. One they leave out is None,
+/// and what the project or the user chose for it stays (#1869).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NamedHttpOptions {
+    /// `http.http2.enable_http2`.
+    pub http2_enabled: Option<bool>,
+    /// `http.http1.enable_keep_alive`.
+    pub keep_alive: Option<bool>,
+}
+
+impl NamedHttpOptions {
+    /// Take what one more file names; the later file wins.
+    pub fn read(&mut self, json: &Value) {
+        // `http` at the top level (what WebProbe writes) or under
+        // `project_options` (where the settings' own names put it:
+        // project_options.http.http2.enable_http2).
+        let http = json
+            .get("http")
+            .or_else(|| json.pointer("/project_options/http"));
+        let named = |section: &str, key: &str| http?.get(section)?.get(key)?.as_bool();
+        self.http2_enabled = named("http2", "enable_http2").or(self.http2_enabled);
+        self.keep_alive = named("http1", "enable_keep_alive").or(self.keep_alive);
+    }
+
+    /// Put the named settings in `http`.
+    pub fn set(&self, http: &mut HttpOptions) {
+        if let Some(on) = self.http2_enabled {
+            http.http2_enabled = on;
+        }
+        if let Some(on) = self.keep_alive {
+            http.keep_alive = on;
+        }
+    }
+}
+
 /// Burp's `repeater.follow_redirections` values. Only `"never"` is
 /// confirmed from a live export (qa/burp-comparison-2026-12-07); the
 /// others are exported in snake_case and imported under the common
@@ -3092,27 +3127,9 @@ pub fn apply_project_options(
             notes.push(format!("unsupported section `{section}` ignored"));
         }
     }
-    // `http` at the top level (what WebProbe writes) or under
-    // `project_options` (where the settings' own names put it:
-    // project_options.http.http2.enable_http2).
-    let http_section = root
-        .get("http")
-        .or_else(|| root.get("project_options").and_then(|p| p.get("http")))
-        .and_then(Value::as_object);
-    if let Some(enable) = http_section
-        .and_then(|h| h.get("http2"))
-        .and_then(Value::as_object)
-        .and_then(|h2| get_bool(h2, "enable_http2"))
-    {
-        http.http2_enabled = enable;
-    }
-    if let Some(enable) = http_section
-        .and_then(|h| h.get("http1"))
-        .and_then(Value::as_object)
-        .and_then(|h1| get_bool(h1, "enable_keep_alive"))
-    {
-        http.keep_alive = enable;
-    }
+    let mut named = NamedHttpOptions::default();
+    named.read(json);
+    named.set(http);
     let Some(proxy) = root.get("proxy").and_then(Value::as_object) else {
         return;
     };
@@ -3419,11 +3436,22 @@ pub fn export_connections(
         "upstream_proxy": { "servers": servers }
     })
 }
+/// An upstream NTLM login's name with its domain, which WebProbe's setting
+/// has no field for: `DOMAIN\user`, unless the name has a domain already.
+fn ntlm_username(username: String, domain: &str) -> String {
+    let named = !webprobe_upstream::ntlm::split_user(&username).0.is_empty();
+    if username.is_empty() || named || domain.trim().is_empty() {
+        username
+    } else {
+        format!("{}\\{username}", domain.trim())
+    }
+}
 /// Read Burp's `connections` (user or project options) into WebProbe's
 /// upstream rules and global setting. Servers keep Burp's order (the first
-/// enabled match wins in both). NTLM and digest authentication, a SOCKS
-/// bypass list and local DNS over SOCKS are not supported and are noted;
-/// absent sections leave the current setting.
+/// enabled match wins in both). NTLM is used only where the proxy asks for
+/// it on a CONNECT and digest never, a SOCKS bypass list and local DNS over
+/// SOCKS are not supported, and each is noted; absent sections leave the
+/// current setting.
 pub fn apply_connections(
     connections: &Value,
     rules: &mut Vec<webprobe_upstream::upstream::UpstreamRule>,
@@ -3459,8 +3487,10 @@ pub fn apply_connections(
                 notes.push(format!(
                     "upstream server for {dest}: unknown auth_type {auth:?}; no authentication used"
                 ));
-            } else if auth != "none" && auth != "basic" {
-                notes.push(format!("upstream server for {dest}: {auth} authentication is not supported; basic is used"));
+            } else if auth.starts_with("NTLM") {
+                notes.push(format!("upstream server for {dest}: the password is sent as basic, and {auth} is used, as NTLMv2, only when the proxy asks for it on an HTTPS connection"));
+            } else if auth == "digest" {
+                notes.push(format!("upstream server for {dest}: digest authentication is not supported; the password is sent as basic"));
             }
             let with_auth = auth != "none";
             let config = if host.trim().is_empty() {
@@ -3470,7 +3500,9 @@ pub fn apply_connections(
                     kind: UpstreamKind::Http,
                     host,
                     port: port(sv).to_string(),
-                    username: if with_auth {
+                    username: if auth.starts_with("NTLM") {
+                        ntlm_username(s(sv, "username"), &s(sv, "domain"))
+                    } else if with_auth {
                         s(sv, "username")
                     } else {
                         String::new()
@@ -4173,6 +4205,53 @@ mod connections_tests {
         apply_connections(&json, &mut r2, &mut g2, &mut notes);
         assert_eq!(r2.len(), 1);
         assert_eq!(g2.kind, UpstreamKind::None);
+    }
+
+    /// #1862: the domain of an NTLM login is kept, and what is sent in place
+    /// of NTLM or digest is said.
+    #[test]
+    fn an_ntlm_or_digest_proxy_keeps_its_domain_and_says_what_is_sent() {
+        let server = |auth: &str, user: &str, domain: &str| {
+            json!({"enabled": true, "destination_host": "*", "proxy_host": "p", "proxy_port": 8080,
+                   "auth_type": auth, "username": user, "password": FIXTURE_PASSWORD, "domain": domain})
+        };
+        let read = |sv: Value| {
+            let (mut rules, mut global, mut notes) =
+                (Vec::new(), UpstreamConfig::default(), Vec::new());
+            let connections = json!({"upstream_proxy": {"servers": [sv]}});
+            apply_connections(&connections, &mut rules, &mut global, &mut notes);
+            (rules[0].config.username.clone(), notes)
+        };
+        for auth in ["NTLM_V2", "NTLM_V1"] {
+            let (user, notes) = read(server(auth, "alice", "CORP"));
+            assert_eq!(
+                webprobe_upstream::ntlm::split_user(&user),
+                ("CORP".to_string(), "alice".to_string()),
+                "the login the proxy's NTLM answer is made from"
+            );
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(
+                notes[0].contains("HTTPS") && notes[0].contains("sent as basic"),
+                "{notes:?}"
+            );
+        }
+        // A domain the username has already is not put there twice.
+        assert_eq!(
+            read(server("NTLM_V2", "CORP\\alice", "CORP")).0,
+            "CORP\\alice"
+        );
+        assert_eq!(
+            read(server("NTLM_V2", "alice@corp", "CORP")).0,
+            "alice@corp"
+        );
+        let (user, notes) = read(server("digest", "alice", "CORP"));
+        assert_eq!(user, "alice");
+        assert!(
+            notes[0].contains("not supported") && notes[0].contains("sent as basic"),
+            "{notes:?}"
+        );
+        let (user, notes) = read(server("basic", "alice", "CORP"));
+        assert_eq!((user.as_str(), notes.len()), ("alice", 0));
     }
 
     #[test]
@@ -5329,6 +5408,29 @@ mod keep_alive_setting_tests {
         );
         assert!(nested.keep_alive && !nested.http2_enabled);
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    /// #1869: an HTTP option a file leaves out keeps its value.
+    #[test]
+    fn only_the_http_options_a_file_names_are_put_in_force() {
+        let shared = crate::net::Shared::in_memory();
+        let before = HttpOptions {
+            http2_enabled: false,
+            keep_alive: true,
+        };
+        crate::scan_config::apply_http_options(&shared, &before);
+        let mut named = NamedHttpOptions::default();
+        named.read(&json!({"proxy": {}}));
+        crate::scan_config::apply_named_http_options(&shared, &named);
+        assert_eq!(crate::scan_config::http_options(&shared), before);
+        named.read(&json!({"http": {"http2": {"enable_http2": true}}}));
+        named.read(&json!({"project_options": {"http": {"http1": {"enable_keep_alive": "x"}}}}));
+        crate::scan_config::apply_named_http_options(&shared, &named);
+        let now = crate::scan_config::http_options(&shared);
+        assert!(now.http2_enabled && now.keep_alive, "{now:?}");
+        // The later file wins.
+        named.read(&json!({"http": {"http2": {"enable_http2": false}}}));
+        assert_eq!(named.http2_enabled, Some(false));
     }
 
     #[test]

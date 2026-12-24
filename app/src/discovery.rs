@@ -166,7 +166,10 @@ fn start_from_ui(app: &mut crate::App) {
     let d_observed = d.observed_names;
     let origin = d.origin.clone();
     if d_observed {
-        let (f, dd) = observed_names(&crate::site_index::site_entries(&app.shared), &origin);
+        let seen = crate::site_index::site_entries(&app.shared, |e| {
+            crate::net::history_host_is(e, &origin)
+        });
+        let (f, dd) = observed_names(&seen, &origin);
         files.extend(f);
         dirs.extend(dd);
     }
@@ -771,11 +774,10 @@ mod tests {
             "/login.php" => (200, "login form".into()),
             _ => (404, "nope".into()),
         });
-        let p = start(
-            cfg(&["login", "config"], &["admin", "static"]),
-            format!("127.0.0.1:{port}"),
-            tcp_sender(port),
-        );
+        let mut c = cfg(&["login", "config"], &["admin", "static"]);
+        // Results are listed as they are found: one thread fixes the order.
+        c.threads = 1;
+        let p = start(c, format!("127.0.0.1:{port}"), tcp_sender(port));
         wait(&p);
         let found: Vec<(String, bool)> = p
             .found
@@ -797,6 +799,36 @@ mod tests {
             "GET /admin/ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
         )));
         assert_eq!(f.status, 200);
+    }
+
+    #[test]
+    fn a_blocking_and_a_dead_server_end_the_run_with_a_reason() {
+        // The site answers 404 until a firewall answers everything with 403.
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let blocks: Sender = std::sync::Arc::new(move |_: &[u8]| {
+            let head = if count.fetch_add(1, Ordering::SeqCst) < 20 {
+                "404 Not Found"
+            } else {
+                "403 Forbidden"
+            };
+            Ok(format!("HTTP/1.1 {head}\r\n\r\n").into_bytes())
+        });
+        let names: Vec<String> = (0..200).map(|i| format!("n{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let p = start(cfg(&names, &[]), "h.test".into(), blocks);
+        wait(&p);
+        assert!(p.found.lock().is_empty(), "{:?}", p.found.lock().len());
+        let why = p.error.lock().clone().unwrap_or_default();
+        assert!(why.contains("status 403 now"), "{why}");
+
+        let dead: Sender =
+            std::sync::Arc::new(|_: &[u8]| Err(SendFailed("connection refused".into())));
+        let p = start(cfg(&names, &[]), "h.test".into(), dead);
+        wait(&p);
+        assert!(p.unanswered.load(Ordering::SeqCst));
+        assert!(p.sent.load(Ordering::SeqCst) < 100);
+        let why = p.error.lock().clone().unwrap_or_default();
+        assert!(why.contains("connection refused"), "{why}");
     }
 
     #[test]

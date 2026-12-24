@@ -85,7 +85,9 @@ impl LatestCookies {
     fn follow(&mut self, history: &webprobe_session::history::ProxyHistory) {
         // Proxied rows only: a cookie a Scanner request was answered with is
         // not the browser's session (#1666).
-        let response = |e: &HistRow| e.resp_raw.clone().filter(|_| e.source.is_proxy());
+        let response = |e: &webprobe_session::history::Row| {
+            e.source.is_proxy().then(|| e.response()).flatten()
+        };
         let rev = history.responses_rev();
         let mut new = None;
         if rev == self.rev {
@@ -399,7 +401,7 @@ pub fn unpacked_request(req: &[u8]) -> Option<Vec<u8>> {
     } else {
         wire.to_vec()
     };
-    let plain = webprobe_codec::codec::decode_content(&body, &coding);
+    let plain = webprobe_codec::codec::decode_whole_content(&body, &coding)?;
     if plain == body {
         return None;
     }
@@ -425,7 +427,8 @@ pub fn unpacked_request(req: &[u8]) -> Option<Vec<u8>> {
 
 /// The response with a gzip or deflate body unpacked: `Content-Encoding`
 /// dropped, a chunked body joined, `Content-Length` set. `None` when the
-/// response has no such coding or the body does not decode.
+/// response has no such coding or the body does not decode to its end: the
+/// client is not to take a part for the whole.
 pub fn unpacked_response(resp: &[u8]) -> Option<Vec<u8>> {
     let parts = webprobe_support::util::parse_http(resp);
     let coding = webprobe_support::util::get_header(&parts.headers, "Content-Encoding")?;
@@ -438,8 +441,8 @@ pub fn unpacked_response(resp: &[u8]) -> Option<Vec<u8>> {
     if !known {
         return None;
     }
-    let out = webprobe_codec::codec::normalize_response(resp);
-    (out != resp).then_some(out)
+    let (out, note) = webprobe_codec::codec::normalize_response_noting(resp);
+    (note.is_none() && out != resp).then_some(out)
 }
 
 /// The request with an `HTTP/1.1` request line rewritten to `HTTP/1.0`;

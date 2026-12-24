@@ -18,13 +18,21 @@ use webprobe_core::net;
 
 use crate::{feedback, theme};
 
+mod auth;
 mod body;
 mod builder;
+mod dialogs;
+mod environments;
+mod graphql;
 mod response;
 mod rows;
+pub mod runner;
+pub mod scripts;
+mod stream;
 mod tabs;
 pub mod tree;
 
+pub use scripts::save_level_scripts;
 pub use tabs::RequestTab;
 pub use tree::poll_undo;
 
@@ -35,12 +43,16 @@ pub enum Target {
     Intruder,
     ActiveScan,
     CopyCurl,
+    /// Intruder with `request`'s marked template and these payloads.
+    Fuzz,
 }
 
 pub struct Command {
     pub target: Target,
     /// The request as it would be sent.
     pub request: Prepared,
+    /// One per line, for [`Target::Fuzz`].
+    pub payloads: String,
 }
 
 /// The API tab's state.
@@ -48,6 +60,8 @@ pub struct Command {
 pub struct ApiView {
     /// The revision of the engine's copy this state was derived from.
     seen: Option<u64>,
+    /// The same for the variables scripts keep for the session.
+    seen_session: u64,
     pub tree: tree::TreeState,
     /// The open requests, in the order they were opened.
     pub tabs: Vec<RequestTab>,
@@ -61,19 +75,26 @@ pub struct ApiView {
     /// A tab with unsaved changes that asked to be closed.
     closing: Option<(String, String)>,
     commands: Vec<Command>,
+    pub runner: runner::RunnerView,
+    /// The collection's or folder's scripts.
+    pub levels: scripts::Levels,
     /// The response pane's share of the height (`None`: half), saved with the
     /// project's layout.
     pub response_share: Option<f32>,
+    pub dialogs: dialogs::Dialogs,
+    environment_editor: environments::Editor,
 }
 
 impl ApiView {
     /// Catch up with the engine's copy. Does nothing while it is unchanged.
     fn sync(&mut self, shared: &net::Shared) {
         let revision = engine::revision(shared);
-        if self.seen == Some(revision) {
+        let session = engine::session_revision(shared);
+        if self.seen == Some(revision) && self.seen_session == session {
             return;
         }
         self.seen = Some(revision);
+        self.seen_session = session;
         let section = engine::current(shared);
         self.environments = section
             .environments
@@ -81,7 +102,10 @@ impl ApiView {
             .map(|e| (e.id.clone(), e.name.clone()))
             .collect();
         self.active_environment = section.active_environment_id.clone();
-        self.tabs.retain_mut(|t| t.refresh(&section));
+        self.tabs.retain_mut(|t| {
+            let session = engine::session_variables(shared, &t.collection);
+            t.refresh(&section, &session)
+        });
         self.current = self.current.min(self.tabs.len().saturating_sub(1));
         self.tree.stale = true;
     }
@@ -92,7 +116,8 @@ impl ApiView {
             self.current = i;
             return;
         }
-        if let Some(tab) = RequestTab::new(&engine::current(shared), collection, id) {
+        let session = engine::session_variables(shared, collection);
+        if let Some(tab) = RequestTab::new(&engine::current(shared), &session, collection, id) {
             self.tabs.push(tab);
             self.current = self.tabs.len() - 1;
         }
@@ -110,7 +135,12 @@ impl ApiView {
         let opened;
         let tab = match self.tab_of(collection, id) {
             Some(i) => &self.tabs[i],
-            None => match RequestTab::new(&engine::current(shared), collection, id) {
+            None => match RequestTab::new(
+                &engine::current(shared),
+                &engine::session_variables(shared, collection),
+                collection,
+                id,
+            ) {
                 Some(t) => {
                     opened = t;
                     &opened
@@ -119,7 +149,18 @@ impl ApiView {
             },
         };
         match tab.prepare(&self.allowed_files) {
-            Ok(request) => self.commands.push(Command { target, request }),
+            Ok(request) => {
+                let request = engine::with_cached_auth(shared, &request);
+                if target == Target::ActiveScan {
+                    let ids = [id.to_string()];
+                    engine::mark(shared, collection, &ids, engine::Reached::Scanned);
+                }
+                self.commands.push(Command {
+                    target,
+                    request,
+                    payloads: String::new(),
+                });
+            }
             Err(e) => feedback::toast(feedback::Level::Error, e.to_string()),
         }
     }
@@ -135,15 +176,57 @@ pub fn show(
     view.sync(shared);
     for tab in &mut view.tabs {
         tab.send.poll(ui.ctx());
+        tab.stream.poll(ui.ctx());
+        tab.token.poll(ui.ctx());
+        tab.schema.poll(ui.ctx());
     }
+    runner::poll(view, shared, ui.ctx());
+    save_level_scripts(view, shared, ui.ctx());
     egui::Panel::left("api_tree")
         .resizable(true)
-        .default_size(280.0)
-        .size_range(200.0..=560.0)
+        .default_size(380.0)
+        .size_range(260.0..=640.0)
         .show(ui, |ui| tree::show(view, shared, toasts, ui));
     egui::CentralPanel::default()
         .frame(egui::Frame::default().fill(theme::surface()))
         .show(ui, |ui| {
+            // After the tree, whose click may have moved the selection.
+            view.sync(shared);
+            scripts::sync_levels(view, shared);
+            ui.horizontal(|ui| {
+                let other = view.levels.open;
+                if ui
+                    .selectable_label(!other && !view.runner.open, "Builder")
+                    .clicked()
+                {
+                    view.runner.open = false;
+                    view.levels.open = false;
+                }
+                if ui
+                    .selectable_label(!other && view.runner.open, "Runner")
+                    .clicked()
+                {
+                    view.runner.open = true;
+                    view.levels.open = false;
+                }
+                if let Some(label) = view.levels.label()
+                    && ui.selectable_label(other, label).clicked()
+                {
+                    view.levels.open = true;
+                }
+                ui.separator();
+                if ui.button("Environments").clicked() {
+                    view.environment_editor.open();
+                }
+            });
+            if view.levels.open {
+                scripts::show_level(view, ui);
+                return;
+            }
+            if view.runner.open {
+                runner::show(view, shared, ui);
+                return;
+            }
             tabs::bar(view, ui);
             if view.current >= view.tabs.len() {
                 ui.add_space(24.0);
@@ -175,9 +258,15 @@ pub fn show(
             }
             let area = ui.available_size();
             if let Some(tab) = view.tabs.get_mut(view.current) {
-                fixed_area(ui, "api_response", area, |ui| response::show(tab, ui));
+                if engine::stream_kind(&tab.draft, &tab.context.vars).is_some() {
+                    stream::show(tab, ui);
+                } else {
+                    fixed_area(ui, "api_response", area, |ui| response::show(tab, ui));
+                }
             }
         });
+    dialogs::show(view, shared, ui.ctx());
+    environments::show(view, shared, ui.ctx());
     std::mem::take(&mut view.commands)
 }
 

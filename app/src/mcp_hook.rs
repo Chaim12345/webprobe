@@ -61,7 +61,7 @@ fn remove_socket(path: &std::path::Path, fallback: &std::path::Path) {
             .map(|m| m.file_type().is_socket())
             .unwrap_or(false);
         if is_socket {
-            let _ = std::fs::remove_file(path);
+            let _ = webprobe_core::files::remove(path);
         }
         if path == fallback
             && let Some(dir) = path.parent()

@@ -137,6 +137,29 @@ pub(crate) fn intruder_tab_strip(app: &mut App, ui: &mut Ui) {
     ui.separator();
 }
 
+/// The "Conversion tags" submenu of the template editor.
+fn apply_tag_choice(app: &mut App, ctx: &egui::Context, choice: crate::conversion_tags_ui::Choice) {
+    match choice {
+        crate::conversion_tags_ui::Choice::Wrap(op) => {
+            let sel = app.intr.pane.sel;
+            if let Some(chosen) = crate::repeater_ops::selected_text(&app.intr.req, sel) {
+                let tagged = webprobe_core::conversion_tags::wrap(op, &chosen);
+                let (text, new_sel) = crate::repeater_ops::insert_at(&app.intr.req, sel, &tagged);
+                app.intr.req = text;
+                app.intr.pane.sel = Some(new_sel);
+            }
+        }
+        // Each position shows its own base value.
+        crate::conversion_tags_ui::Choice::ShowExpanded => {
+            crate::conversion_tags_ui::show_expanded(
+                ctx,
+                &intruder::clear_markers(&app.intr.req),
+                true,
+            );
+        }
+    }
+}
+
 pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
     intruder_tab_strip(app, ui);
     // Attacks run through intruder_run (pool, retries, grep, recursive grep).
@@ -191,25 +214,6 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
             .push(intruder::PayloadSource::SimpleList { items: Vec::new() });
     }
     let needed = app.intr.attack.sets_needed(positions).max(1);
-    let bases: Vec<String> = intruder::Template::parse(&app.intr.req)
-        .map(|t| t.position_values().to_vec())
-        .unwrap_or_default();
-    let sets: Vec<Vec<String>> = app
-        .intr
-        .sets
-        .iter()
-        .zip(app.intr.sources.iter())
-        .take(needed)
-        .enumerate()
-        .map(|(i, (text, source))| match source {
-            intruder::PayloadSource::SimpleList { .. } => text
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect(),
-            other => other.generate_for_base(bases.get(i).map(String::as_str).unwrap_or("")),
-        })
-        .collect();
 
     let side_w = if app.intr.dock < 3 { 400.0 } else { 0.0 };
     egui_extras::StripBuilder::new(ui)
@@ -224,7 +228,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                     let _ = ui.add(egui::Button::new(RichText::new(theme::icon::QUESTION).size(16.0)).frame(false)).on_hover_text(
                         "Sniper: one set, each position in turn. Battering ram: one set, all positions at once. Pitchfork: one set per position, in step. Cluster bomb: every combination.",
                     );
-                    let w = (ui.available_width() - 150.0).max(160.0);
+                    let w = (ui.available_width() - 300.0).max(160.0);
                     egui::ComboBox::from_id_salt("intr_attack_type")
                         .width(w)
                         .selected_text(app.intr.attack.label())
@@ -251,6 +255,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                             }
                         }
                     }
+                    crate::fast_send_ui::open_button(ui, &mut app.intr.x.fast);
                 });
                 ui.add_space(6.0);
                 let r = ui.cursor();
@@ -291,7 +296,16 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                 let r = ui.cursor();
                 ui.painter().hline(ui.max_rect().x_range(), r.top(), egui::Stroke::new(1.0, theme::line()));
                 let h = (ui.available_height() - 30.0).max(120.0);
-                crate::msgpane::editable_pane(ui, "intr_req", "", &mut app.intr.req, &mut app.intr.pane, h);
+                let mut tag_choice = None;
+                let mut tag_menu = |ui: &mut Ui, sel: Option<String>| {
+                    if let Some(choice) = crate::conversion_tags_ui::submenu(ui, sel.is_some()) {
+                        tag_choice = Some(choice);
+                    }
+                };
+                crate::msgpane::editable_pane_ex(ui, "intr_req", "", &mut app.intr.req, &mut app.intr.pane, h, Some(&mut tag_menu));
+                if let Some(choice) = tag_choice {
+                    apply_tag_choice(app, ui.ctx(), choice);
+                }
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
@@ -322,7 +336,9 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                 });
                 ui.add_space(6.0);
                 match app.intr.dock {
-                    0 if positions == 0 => {
+                    0 if positions == 0
+                        && !matches!(app.intr.sources[0], intruder::PayloadSource::NullPayloads { .. }) =>
+                    {
                         ui.add_space(ui.available_height() * 0.25);
                         ui.vertical_centered(|ui| {
                             ui.label(RichText::new(theme::icon::ROCKET_LAUNCH).size(48.0).color(c(0x26649D)));
@@ -331,6 +347,16 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                             ui.add_space(6.0);
                             ui.label(RichText::new("To get started, highlight the part of the request or target you want to replace, then click Add \u{00A7} to set a payload position.").size(12.5).color(theme::ink_dim()));
                             ui.add_space(10.0);
+                            if ui
+                                .button("Repeat the request")
+                                .on_hover_text("Null payloads: send the request as it is, as often as you set")
+                                .clicked()
+                            {
+                                app.intr.sources[0] = intruder::PayloadSource::NullPayloads {
+                                    count: 10,
+                                    indefinite: false,
+                                };
+                            }
                             if ui.button("Close").clicked() {
                                 app.intr.dock = 3;
                             }
@@ -340,6 +366,9 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                         egui::ScrollArea::vertical().id_salt("intr_payloads").auto_shrink([false, false]).show(ui, |ui| {
                             ui.add_space(4.0);
                             let set_n = app.intr.set_sel.min(needed - 1);
+                            // #891 review: after skip rules and Make unique.
+                            let counted = crate::intruder_counts::counts(app);
+                            let of_set = counted.sets.get(set_n).cloned().unwrap_or_default();
                             egui::Grid::new("intr_pl").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                                 ui.label(RichText::new("Payload position:").size(12.5).color(theme::ink()));
                                 egui::ComboBox::from_id_salt("intr_set").selected_text(if needed == 1 && matches!(app.intr.attack, intruder::AttackType::Sniper | intruder::AttackType::BatteringRam) { "All payload positions".to_string() } else { format!("{}", set_n + 1) }).show_ui(ui, |ui| {
@@ -359,16 +388,11 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                     }
                                 });
                                 ui.end_row();
-                                // #891 review: after skip rules and Make unique.
-                                let count = crate::intruder_ui::processed_counts(app)
-                                    .and_then(|(n, _)| n.get(set_n).copied().flatten())
-                                    .unwrap_or_else(|| sets.get(set_n).map(Vec::len).unwrap_or(0));
-                                let reqs = crate::intruder_ui::request_count_text(app);
                                 ui.label(RichText::new("Payload count:").size(12.5).color(theme::ink()));
-                                ui.label(RichText::new(count.to_string()).size(12.5).color(theme::ink_dim()));
+                                ui.label(RichText::new(of_set.count.as_str()).size(12.5).color(theme::ink_dim()));
                                 ui.end_row();
                                 ui.label(RichText::new("Request count:").size(12.5).color(theme::ink()));
-                                ui.label(RichText::new(reqs).size(12.5).color(theme::ink_dim()));
+                                ui.label(RichText::new(counted.requests.as_str()).size(12.5).color(theme::ink_dim()));
                                 ui.end_row();
                             });
                             ui.add_space(10.0);
@@ -379,11 +403,12 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                     crate::intruder_ui::extension_source_config(ui, provider, &names);
                                 }
                             } else if !matches!(app.intr.sources[set_n], intruder::PayloadSource::SimpleList { .. }) {
-                                payload_source_config(ui, &mut app.intr.sources[set_n]);
+                                payload_source_config(ui, &mut app.intr.sources[set_n], &of_set);
                             } else {
                             ui.label(RichText::new("This payload type lets you configure a simple list of strings that are used as payloads.").size(12.0).color(theme::ink_dim()));
                             ui.add_space(6.0);
                             ui.horizontal_top(|ui| {
+                                let mut load = false;
                                 ui.vertical(|ui| {
                                     ui.set_width(96.0);
                                     let set = &mut app.intr.sets[set_n];
@@ -391,12 +416,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                         app.intr.paste_pending = true;
                                     }
                                     if ui.add_sized([90.0, 22.0], egui::Button::new("Load ...")).on_hover_text("Load a newline-separated file (path below)").clicked() {
-                                        if let Ok(t) = std::fs::read_to_string(app.intr.load_path.trim()) {
-                                            if !set.is_empty() && !set.ends_with('\n') { set.push('\n'); }
-                                            set.push_str(&t);
-                                        } else {
-                                            feedback::toast(feedback::Level::Error, "Could not read the payload file");
-                                        }
+                                        load = true;
                                     }
                                     if ui.add_sized([90.0, 22.0], egui::Button::new("Remove")).on_hover_text("Remove the last payload").clicked() {
                                         let mut lines: Vec<&str> = set.lines().collect();
@@ -438,6 +458,9 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                         .0
                                         .on_hover_text("Add every entry of a predefined list. {domain} and {file} are placeholders: replace them with a Match/replace processing rule.");
                                 });
+                                if load {
+                                    crate::intruder_counts::load(app, set_n);
+                                }
                                 let set = &mut app.intr.sets[set_n];
                                 egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).fill(theme::surface()).show(ui, |ui| {
                                     ui.add(egui::TextEdit::multiline(set).font(egui::TextStyle::Monospace).desired_rows(8).desired_width(ui.available_width() - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2))));
@@ -445,14 +468,25 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                             });
                             ui.horizontal(|ui| {
                                 ui.add_space(100.0);
-                                if ui.add_sized([90.0, 22.0], egui::Button::new("Add")).clicked() && !app.intr.add.trim().is_empty() {
+                                if ui.add_sized([90.0, 22.0], egui::Button::new("Add")).clicked() && !app.intr.add.is_empty() {
                                     let set = &mut app.intr.sets[set_n];
                                     if !set.is_empty() && !set.ends_with('\n') { set.push('\n'); }
-                                    set.push_str(app.intr.add.trim());
+                                    set.push_str(&app.intr.add);
                                     app.intr.add.clear();
                                 }
                                 ui.add(egui::TextEdit::singleline(&mut app.intr.add).hint_text("Enter a new item").desired_width(ui.available_width() - 8.0));
                             });
+                            // They are sent, and cannot be seen in the list.
+                            if of_set.outer_spaces > 0 {
+                                let note = webprobe_core::util::plurals(format!(
+                                    "{} item(s) with a space or tab at the start or end, sent as typed",
+                                    of_set.outer_spaces
+                                ));
+                                ui.horizontal(|ui| {
+                                    ui.add_space(100.0);
+                                    ui.label(RichText::new(note).size(12.0).color(theme::ink_hint()));
+                                });
+                            }
                             ui.horizontal(|ui| {
                                 ui.add_space(100.0);
                                 let w = ui.available_width() - 8.0;
@@ -476,6 +510,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                     }
                     1 => crate::intruder_ui::resource_pool_panel(ui, &mut app.intr.x),
                     _ => {
+                        crate::conversion_tags_ui::switch(app, ui, webprobe_core::conversion_tags::TagTool::Intruder);
                         if crate::intruder_ui::settings_panel(ui, &mut app.intr.x) {
                             app.intr.win.open = true;
                         }
@@ -504,12 +539,66 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
             });
         });
 
+    crate::intruder_ui::large_attack_dialog(app, ui.ctx());
     // Burp opens each attack in its own results window.
     crate::intruder_history::results_window(app, ui.ctx());
+    high_rate_window(app, ui.ctx());
+}
+
+/// The high-rate attack's window, with the shown tab's request and payloads.
+fn high_rate_window(app: &mut App, ctx: &egui::Context) {
+    use crate::fast_send_ui::{self as fast, Attack, Command};
+    let shared = app.shared.clone();
+    match fast::window(&mut app.intr.x.fast, &shared, ctx) {
+        None => {}
+        Some(Command::Repeater(row, target)) => {
+            let sent = webprobe_core::intruder_run::ResultRow {
+                number: row.number,
+                request: row.request.to_vec(),
+                ..Default::default()
+            };
+            crate::intruder_ui::send_row_to_repeater(app, &sent, &target);
+        }
+        Some(Command::Start) => {
+            let sources = crate::intruder_ui::effective_sources(app);
+            let kind = app.intr.attack;
+            let attack = Attack {
+                request: if app.intr.update_host {
+                    with_target_host(&app.intr.req, &app.intr.target)
+                } else {
+                    app.intr.req.clone()
+                },
+                target: app.intr.target.clone(),
+                kind,
+                encoding: app.intr.x.settings.encoding.clone(),
+                no_words: match sources.first() {
+                    Some(intruder::PayloadSource::SimpleList { items }) => items.is_empty(),
+                    first => first.is_none(),
+                },
+            };
+            let (rules, procs) = (app.intr.rules.clone(), app.intr.ext_proc.clone());
+            let session = shared.clone();
+            fast::start(
+                &mut app.intr.x.fast,
+                &shared,
+                attack,
+                move |request, template| {
+                    crate::intruder_ui::resolved_sets(
+                        &session, request, template, kind, sources, &rules, &procs,
+                    )
+                    .map(|(sets, _)| sets)
+                },
+            );
+        }
+    }
 }
 
 /// Burp's per-type payload configuration panels for the generated types.
-pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSource) {
+pub(crate) fn payload_source_config(
+    ui: &mut Ui,
+    src: &mut intruder::PayloadSource,
+    count: &crate::intruder_counts::SetCount,
+) {
     use intruder::PayloadSource as P;
     fn note(ui: &mut Ui, t: &str) {
         ui.label(RichText::new(t).size(12.0).color(theme::ink_dim()));
@@ -882,7 +971,7 @@ pub(crate) fn payload_source_config(ui: &mut Ui, src: &mut intruder::PayloadSour
     }
     ui.add_space(4.0);
     ui.label(
-        RichText::new(crate::intruder_ui::generated_note(src))
+        RichText::new(crate::intruder_ui::generated_note(src, count))
             .size(12.0)
             .color(theme::ink_hint()),
     );

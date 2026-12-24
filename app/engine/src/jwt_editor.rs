@@ -91,18 +91,17 @@ fn token_in(message: &[u8], mut start: usize, end: usize) -> Option<(usize, usiz
     // A name before the token ("v2.eyJ..") is left out.
     let from = (start..end.saturating_sub(2))
         .find(|&i| message[i..].starts_with(b"ey") && (i == start || message[i - 1] == b'.'))?;
-    let mut to = end;
-    loop {
-        let text = std::str::from_utf8(&message[from..to]).ok()?;
-        if let Some(jwt) = Jwt::parse(text) {
-            return Some((from, to, jwt));
-        }
-        // A full stop after the token.
-        if !text.ends_with('.') {
-            return None;
-        }
-        to -= 1;
+    // A token has two dots, the last of which may end it (no signature); more
+    // of them behind it are full stops.
+    let run = &message[from..end];
+    let kept = run.iter().rposition(|&b| b != b'.').map_or(0, |i| i + 1);
+    let dots = run[..kept].iter().filter(|&&b| b == b'.').count();
+    let to = from + kept + 2usize.checked_sub(dots)?;
+    if to > end {
+        return None;
     }
+    let jwt = Jwt::parse(std::str::from_utf8(&message[from..to]).ok()?)?;
+    Some((from, to, jwt))
 }
 
 /// The text after the last of `separators` in `text`, trimmed.
@@ -115,10 +114,6 @@ fn last_word<'a>(text: &'a str, separators: &[char]) -> &'a str {
 
 /// Where the token at `start` sits in a message whose head is `head_len`.
 fn location(message: &[u8], head_len: usize, start: usize) -> Location {
-    let line_from = message[..start]
-        .iter()
-        .rposition(|&b| b == b'\n')
-        .map_or(0, |i| i + 1);
     if start >= head_len {
         // Only the text just before the token names it.
         let mut from = start.saturating_sub(128).max(head_len);
@@ -139,6 +134,10 @@ fn location(message: &[u8], head_len: usize, start: usize) -> Location {
             .map(|b| last_word(b, &['"']).to_string());
         return Location::Body(json.unwrap_or_default());
     }
+    let line_from = message[..start]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
     let before = String::from_utf8_lossy(&message[line_from..start]);
     if line_from == 0 {
         return match before.strip_suffix('=') {
@@ -712,6 +711,17 @@ mod tests {
             assert_eq!(&request[f.start..f.end], ALICE);
         }
         assert!(find(b"GET /eyJhbGci HTTP/1.1\r\n\r\n").is_empty());
+        // Without a signature the last dot is the token's; more are not.
+        let unsigned = format!("{}.", ALICE.rsplit_once('.').unwrap().0);
+        let text = format!("GET / HTTP/1.1\r\n\r\n{unsigned}... {ALICE}...");
+        let found = find(text.as_bytes());
+        let raw: Vec<&str> = found.iter().map(|f| &text[f.start..f.end]).collect();
+        assert_eq!(raw, [unsigned.as_str(), ALICE]);
+        // A long run of dots is read once.
+        let started = std::time::Instant::now();
+        let dots = format!("GET / HTTP/1.1\r\n\r\n{ALICE}{}", ".".repeat(1_000_000));
+        assert_eq!(find(dots.as_bytes()).len(), 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
     }
 
     #[test]

@@ -763,23 +763,25 @@ fn json_splice(text: &str, path: &[String], value: &str) -> String {
 }
 
 /// burp.Zgh2, the JSON-string encoder: `"` `/` `\` backslash-escaped,
-/// \b \f \n \r \t, and every other byte below 0x20 or above 0x7f as
-/// `\u00xx` (byte by byte, so a multi-byte character becomes several).
+/// \b \f \n \r \t, and every other character below 0x20 as `\u00xx`.
+/// Burp also writes each byte above 0x7f as `\u00xx`, so its server reads
+/// several other characters for a multi-byte one and the value is no longer
+/// the request's own (#1837); here such a character goes as it is.
 pub fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
-    for &c in s.as_bytes() {
+    for c in s.chars() {
         match c {
-            b'"' | b'/' | b'\\' => {
+            '"' | '/' | '\\' => {
                 out.push('\\');
-                out.push(c as char);
+                out.push(c);
             }
-            8 => out.push_str("\\b"),
-            12 => out.push_str("\\f"),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
-            c if !(32..=127).contains(&c) => out.push_str(&format!("\\u00{c:02x}")),
-            c => out.push(c as char),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
         }
     }
     out
@@ -840,6 +842,22 @@ fn base64_decoded(s: &str, url: bool) -> Option<String> {
     printable(&decoded).then(|| String::from_utf8_lossy(&decoded).into_owned())
 }
 
+/// The parameters of URL-encoded `content` in order: the name and value as
+/// written, and how many of that name came before.
+fn url_pairs(content: &str) -> Vec<(&str, &str, usize)> {
+    let mut seen = std::collections::HashMap::<&str, usize>::new();
+    content
+        .split('&')
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            let n = seen.entry(k).or_default();
+            *n += 1;
+            (k, v, *n - 1)
+        })
+        .collect()
+}
+
 /// The points one level inside `node`'s value (burp.Zuq.Za over
 /// Zuq.ZP's content type: XML, JSON, else URL-encoded per Zi5p).
 fn nested_children(node: &InsertionPoint, array_limit: usize) -> Vec<InsertionPoint> {
@@ -858,12 +876,12 @@ fn nested_children(node: &InsertionPoint, array_limit: usize) -> Vec<InsertionPo
     match sniff(&content) {
         Sniff::Xml => xml_points(&content, Some(node)),
         Sniff::Json => json_points(&content, Some(node), array_limit),
-        Sniff::None if looks_url_encoded(&content) => content
-            .split('&')
-            .filter(|kv| !kv.is_empty())
-            .map(|kv| {
-                let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        Sniff::None if looks_url_encoded(&content) => url_pairs(&content)
+            .into_iter()
+            .map(|(k, v, n)| {
                 InsertionPoint::nested(node, IpKind::Query, k, util::url_decode(v))
+                    .sent_as(v)
+                    .at_occurrence(n)
             })
             .collect(),
         Sniff::None => Vec::new(),
@@ -1005,8 +1023,9 @@ fn build_points(req: &str, parts: &util::HttpParts, sink: &mut Sink) {
     {
         return;
     }
-    for (name, value) in query_params_all(&parts.path) {
-        if !sink.offer_base(InsertionPoint::new(IpKind::Query, name, value)) {
+    let query = parts.path.split('?').nth(1).unwrap_or("");
+    for (name, value, n) in url_pairs(query) {
+        if !sink.offer_base(InsertionPoint::new(IpKind::Query, name, value).at_occurrence(n)) {
             return;
         }
     }
@@ -1038,9 +1057,12 @@ fn build_points(req: &str, parts: &util::HttpParts, sink: &mut Sink) {
             .into_iter()
             .all(|p| sink.offer_base(p)),
         BodyKind::Xml => xml_points_each(body, None, &mut |p| sink.offer_base(p)),
-        BodyKind::Form => body.split('&').filter(|x| !x.is_empty()).all(|kv| {
-            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-            sink.offer_base(InsertionPoint::new(IpKind::Body, k, util::url_decode(v)))
+        BodyKind::Form => url_pairs(body).into_iter().all(|(k, v, n)| {
+            sink.offer_base(
+                InsertionPoint::new(IpKind::Body, k, util::url_decode(v))
+                    .sent_as(v)
+                    .at_occurrence(n),
+            )
         }),
         BodyKind::None => true,
     };
@@ -1311,10 +1333,7 @@ pub fn graphql_string_args(doc: &str) -> Vec<(String, usize, usize, String)> {
 
 fn place_in_content(content: &str, ip: &InsertionPoint, value: &str) -> String {
     match &ip.kind {
-        IpKind::Query => replace_param(&format!("?{content}"), &ip.name, value)
-            .get(1..)
-            .unwrap_or("")
-            .to_string(),
+        IpKind::Query => replace_pair_value(content, &ip.name, ip.occurrence, value),
         IpKind::Json(path) => json_splice(content, path, value),
         IpKind::XmlParam { start, end } | IpKind::XmlAttr { start, end } => {
             splice(content, *start, *end, value)
@@ -1366,6 +1385,58 @@ fn compose_into_parent(req: &str, parent: &InsertionPoint, content: &str) -> Str
     }
 }
 
+/// Where `payload` holds the point's base value, at its start or its end,
+/// and that value as the request wrote it. None for a value that every URL
+/// encoder here writes with the same meaning: only `+`, `%`, `=`, `;` and
+/// characters outside ASCII are at stake. A match that would cut one of the
+/// payload's own `%xx` escapes in two is the payload's text, not the value.
+fn kept_value<'a>(
+    ip: &'a InsertionPoint,
+    payload: &[u8],
+) -> Option<(std::ops::Range<usize>, &'a str)> {
+    if !matches!(ip.kind, IpKind::Query | IpKind::Body | IpKind::Cookie) {
+        return None;
+    }
+    let raw = ip.raw_value();
+    let inside_escape = |at: usize| {
+        (1..=2).any(|back| {
+            at.checked_sub(back).is_some_and(|i| {
+                payload[i] == b'%'
+                    && payload
+                        .get(i + 1..i + 3)
+                        .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+            })
+        })
+    };
+    for value in [ip.value.clone(), ip.decoded_value()] {
+        if value.is_ascii() && !value.contains(['+', '%', '=', ';']) {
+            continue;
+        }
+        let v = value.as_bytes();
+        if payload.starts_with(v) && !inside_escape(v.len()) {
+            return Some((0..v.len(), raw));
+        }
+        if payload.ends_with(v) && !inside_escape(payload.len() - v.len()) {
+            return Some((payload.len() - v.len()..payload.len(), raw));
+        }
+    }
+    None
+}
+
+/// `payload` through `encode`, except the base value it holds, which goes
+/// as the request wrote it: a decoded `a+b` encoded again is `a b` or `a%2Bb`
+/// to the server, whichever it was before (#1837).
+fn encode_keeping_value(ip: &InsertionPoint, payload: &str, encode: fn(&str) -> String) -> String {
+    match kept_value(ip, payload.as_bytes()) {
+        Some((at, raw)) => format!(
+            "{}{raw}{}",
+            encode(&payload[..at.start]),
+            encode(&payload[at.end..])
+        ),
+        None => encode(payload),
+    }
+}
+
 /// The request with `payload` placed at the insertion point, encoded for
 /// that kind of point: URL-encoded in the query, form body, cookie and
 /// header values; as written inside a JSON string, a multipart part and a
@@ -1379,7 +1450,7 @@ fn compose_into_parent(req: &str, parent: &InsertionPoint, content: &str) -> Str
 pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
     if ip.parent.is_some() {
         let encoded = match &ip.kind {
-            IpKind::Query => encode_url_param(payload),
+            IpKind::Query => encode_keeping_value(ip, payload, encode_url_param),
             IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => xml_text_escape(payload),
             IpKind::XmlAttr { .. } => xml_attr_escape(payload),
             IpKind::Json(_) => json_escape(payload),
@@ -1402,9 +1473,12 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
         IpKind::Multipart { .. } | IpKind::PathFolder(_) | IpKind::PathFilename(_) => {
             inject(req, ip, payload)
         }
-        IpKind::Query | IpKind::Body | IpKind::Cookie | IpKind::Header => {
-            inject(req, ip, &encode_query_payload(payload))
-        }
+        IpKind::Query | IpKind::Body | IpKind::Cookie => inject(
+            req,
+            ip,
+            &encode_keeping_value(ip, payload, encode_query_payload),
+        ),
+        IpKind::Header => inject(req, ip, &encode_query_payload(payload)),
         IpKind::EntireBody | IpKind::Base64 { .. } => inject(req, ip, payload),
         IpKind::GraphqlArg { .. } => inject(req, ip, &graphql_string_escape(payload)),
         IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => {
@@ -1458,7 +1532,21 @@ pub fn inject_payload_bytes(req: &str, ip: &InsertionPoint, payload: &[u8]) -> V
     let (Some(before), Some(after), None) = (parts.next(), parts.next(), parts.next()) else {
         return lossy();
     };
-    let encoded = encode_payload_bytes(&ip.kind, payload);
+    let encoded = match kept_value(ip, payload) {
+        Some((at, raw)) => {
+            let raw = match ip.kind {
+                IpKind::Cookie => cookie_value(raw),
+                _ => raw.to_string(),
+            };
+            [
+                encode_payload_bytes(&ip.kind, &payload[..at.start]),
+                raw.into_bytes(),
+                encode_payload_bytes(&ip.kind, &payload[at.end..]),
+            ]
+            .concat()
+        }
+        None => encode_payload_bytes(&ip.kind, payload),
+    };
     // The text path set Content-Length for the marker; a point in the body
     // moves it by the difference between the payload and the marker.
     let before = match before.find("\r\n\r\n") {
@@ -1569,21 +1657,14 @@ pub fn inject(req: &str, ip: &InsertionPoint, value: &str) -> String {
     let parts = util::parse_http(req.as_bytes());
     let body = req.find("\r\n\r\n").map(|i| &req[i + 4..]).unwrap_or("");
     match &ip.kind {
-        IpKind::Query => rebuild_with_path(req, &replace_param(&parts.path, &ip.name, encoded)),
-        IpKind::Body => {
-            let new: Vec<String> = body
-                .split('&')
-                .map(|kv| {
-                    let k = kv.split('=').next().unwrap_or("");
-                    if k == ip.name {
-                        format!("{k}={encoded}")
-                    } else {
-                        kv.to_string()
-                    }
-                })
-                .collect();
-            with_body(req, &new.join("&"))
-        }
+        IpKind::Query => rebuild_with_path(
+            req,
+            &replace_param(&parts.path, &ip.name, ip.occurrence, encoded),
+        ),
+        IpKind::Body => with_body(
+            req,
+            &replace_pair_value(body, &ip.name, ip.occurrence, encoded),
+        ),
         IpKind::Json(path) => with_body(req, &json_splice(body, path, encoded)),
         // Multipart content is sent raw, like a browser would.
         IpKind::Multipart { index, .. } => with_multipart_part(req, *index, encoded, None, None),
@@ -1728,6 +1809,177 @@ mod tests {
             !sent.as_bytes().contains(&0u8),
             "no raw NUL byte on the wire"
         );
+    }
+
+    fn form_request(body: &str) -> String {
+        format!(
+            "POST /f HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// #1837: a character outside ASCII keeps its meaning in a JSON value.
+    /// Burp's encoder writes each byte of it as an escape of its own, and
+    /// the server then reads other text.
+    #[test]
+    fn a_json_value_keeps_its_characters_outside_ascii() {
+        let req = "POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"n\":\"caf\u{e9} \u{65e5}\u{1f600}\"}";
+        let p = insertion_points(req)
+            .into_iter()
+            .find(|p| matches!(p.kind, IpKind::Json(_)))
+            .unwrap();
+        for sent in [
+            inject_payload(req, &p, &format!("{}'", p.value)).into_bytes(),
+            inject_payload_bytes(req, &p, format!("{}'", p.value).as_bytes()),
+        ] {
+            let sent = String::from_utf8(sent).unwrap();
+            let v: serde_json::Value = serde_json::from_str(body_of(&sent)).unwrap();
+            assert_eq!(v["n"], "caf\u{e9} \u{65e5}\u{1f600}'");
+        }
+    }
+
+    /// #1837: a payload that holds the base value sends that part as the
+    /// request wrote it, so the server reads the value it read before.
+    #[test]
+    fn a_form_value_inside_a_payload_is_sent_as_it_was_written() {
+        for (raw, decoded) in [
+            ("a%2Bb", "a+b"),
+            ("a+b", "a+b"),
+            ("100%25", "100%"),
+            ("a%2541", "a%41"),
+            ("x%3Dy%26z", "x=y&z"),
+            ("a%3Bb", "a;b"),
+            ("caf%C3%A9", "caf\u{e9}"),
+            ("%E6%97%A5", "\u{65e5}"),
+            ("caf%E9", "caf\u{fffd}"),
+        ] {
+            let req = form_request(&format!("z=0&n={raw}"));
+            let p = insertion_points(&req)
+                .into_iter()
+                .find(|p| p.name == "n" && p.parent.is_none())
+                .unwrap();
+            assert_eq!(p.value, decoded);
+            let both = |payload: &str| {
+                let text = inject_payload(&req, &p, payload);
+                let bytes = inject_payload_bytes(&req, &p, payload.as_bytes());
+                assert_eq!(text.as_bytes(), bytes, "{raw}: {payload:?}");
+                body_of(&text).to_string()
+            };
+            assert_eq!(both(&format!("{decoded}'x")), format!("z=0&n={raw}'x"));
+            assert_eq!(
+                both(&format!("../x\0{decoded}")),
+                format!("z=0&n=../x%00{raw}")
+            );
+        }
+    }
+
+    /// #1837: an extension is given a URL parameter's decoded value; its
+    /// payload keeps the value the request had.
+    #[test]
+    fn a_decoded_url_or_cookie_value_inside_a_payload_is_sent_as_it_was_written() {
+        let req = "GET /s?q=a%2Bb%25 HTTP/1.1\r\nHost: h\r\nCookie: c=x%2By; d=1&2\r\n\r\n";
+        let pts = insertion_points(req);
+        let sent = |name: &str| {
+            let p = pts
+                .iter()
+                .find(|p| p.name == name && p.parent.is_none())
+                .unwrap();
+            let payload = format!("{}'", p.decoded_value());
+            let out = inject_payload_bytes(req, p, payload.as_bytes());
+            assert_eq!(out, inject_payload(req, p, &payload).into_bytes());
+            String::from_utf8(out).unwrap()
+        };
+        assert!(
+            sent("q").starts_with("GET /s?q=a%2Bb%25' "),
+            "{}",
+            sent("q")
+        );
+        assert!(sent("c").contains("Cookie: c=x%2By'; d"), "{}", sent("c"));
+    }
+
+    /// A value inside another value (a form body in a JSON string) is
+    /// treated the same way.
+    #[test]
+    fn a_nested_url_value_inside_a_payload_is_sent_as_it_was_written() {
+        let req = "POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"q\":\"a=x+y&b=1\"}";
+        let p = insertion_points(req)
+            .into_iter()
+            .find(|p| p.name == "a" && p.parent.is_some())
+            .unwrap();
+        let r = inject_payload(req, &p, &format!("{}'&", p.value));
+        assert_eq!(body_of(&r), "{\"q\":\"a=x+y'%26&b=1\"}");
+    }
+
+    /// The percent escapes a payload brings go out as they are, also when
+    /// they begin or end like the base value does.
+    #[test]
+    fn a_payload_keeps_its_own_percent_escapes() {
+        for (raw, payload, wire) in [
+            ("a%2Bb", "%2e%2e%2f", "%2e%2e%2f"),
+            ("%25", "%2e%2e%2f", "%2e%2e%2f"),
+            ("100%25", "100%25%26x", "100%25%26x"),
+            ("e%2B", "x%2e+", "x%2e+"),
+            ("a%2Bb", "a+b%00%0d%0aX: y", "a%2Bb%00%0d%0aX:%20y"),
+            ("a%2Bb", "a+b%253cscript%253e", "a%2Bb%253cscript%253e"),
+            ("1", "\u{c0}\u{ae}\u{c0}\u{af}", "%C0%AE%C0%AF"),
+            ("1", "1\u{560D}\u{560A}", "1%E5%98%8D%E5%98%8A"),
+        ] {
+            let req = form_request(&format!("n={raw}"));
+            let p = insertion_points(&req)
+                .into_iter()
+                .find(|p| p.name == "n")
+                .unwrap();
+            assert_eq!(
+                body_of(&inject_payload(&req, &p, payload)),
+                format!("n={wire}"),
+                "{raw} {payload:?}"
+            );
+        }
+    }
+
+    /// #1837: of several parameters with one name, only the audited one
+    /// changes; an empty pair is no parameter.
+    #[test]
+    fn a_payload_goes_in_one_of_the_repeated_parameters() {
+        let form = "&id=1&x=9&id=1&id=3";
+        let req = form_request(form).replacen("/f ", "/f?&id=1&x=9&id=1&id=3 ", 1);
+        for query in [true, false] {
+            let pts: Vec<InsertionPoint> = insertion_points(&req)
+                .into_iter()
+                .filter(|p| {
+                    p.name == "id" && p.kind == if query { IpKind::Query } else { IpKind::Body }
+                })
+                .collect();
+            let got: Vec<String> = pts
+                .iter()
+                .map(|p| {
+                    let r = inject_payload(&req, p, "Z");
+                    let (other, changed) = if query {
+                        (body_of(&r), r.split(' ').nth(1).unwrap())
+                    } else {
+                        (r.split(' ').nth(1).unwrap(), body_of(&r))
+                    };
+                    assert!(other.ends_with(form), "{r}");
+                    changed.trim_start_matches("/f?").to_string()
+                })
+                .collect();
+            assert_eq!(
+                got,
+                [
+                    "&id=Z&x=9&id=1&id=3",
+                    "&id=1&x=9&id=Z&id=3",
+                    "&id=1&x=9&id=1&id=Z"
+                ]
+            );
+        }
+        // The same inside a nested value.
+        let json = "POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"q\":\"a=1&a=2\"}";
+        let got: Vec<String> = insertion_points(json)
+            .iter()
+            .filter(|p| p.name == "a" && p.parent.is_some())
+            .map(|p| body_of(&inject_payload(json, p, "Z")).to_string())
+            .collect();
+        assert_eq!(got, ["{\"q\":\"a=Z&a=2\"}", "{\"q\":\"a=1&a=Z\"}"]);
     }
 
     #[test]
@@ -2611,19 +2863,17 @@ mod tests {
         // Only the value changes: spacing, key order and the other values
         // are sent as they were (a byte splice, not a re-serialisation).
         let r = inject_payload(&req, &pts[0], "q\"/\u{e9}");
-        assert_eq!(
-            body_of(&r),
-            body.replacen("\"a\"", "\"q\\\"\\/\\u00c3\\u00a9\"", 1)
-        );
+        assert_eq!(body_of(&r), body.replacen("\"a\"", "\"q\\\"\\/\u{e9}\"", 1));
         // A number becomes a quoted string (burp.Zuq.Zm).
         let r = inject_payload(&req, &pts[4], "x'");
         assert!(body_of(&r).contains("{\"y\": \"x'\", \"x\""), "{r}");
         let v: serde_json::Value = serde_json::from_str(body_of(&r)).unwrap();
         assert_eq!(v["m"]["y"], "x'");
-        // burp.Zgh2: `"` `/` `\` escaped, controls named, other bytes \u00xx.
+        // burp.Zgh2: `"` `/` `\` escaped, controls named; a character
+        // outside ASCII as it is (#1837).
         assert_eq!(
             json_escape("a\"/\\\n\u{1}\u{e9}"),
-            "a\\\"\\/\\\\\\n\\u0001\\u00c3\\u00a9"
+            "a\\\"\\/\\\\\\n\\u0001\u{e9}"
         );
     }
 

@@ -15,6 +15,12 @@ final class MimeSniff {
     private final int n;
     /** Control bytes counted, the count's limit, and the bytes sniffed. */
     private int controls, limit, length;
+    /** Bytes looked at, a byte read twice counting twice. {@link #scan} ends
+     *  when it is far more than an ordinary body takes. */
+    private long work;
+    private static final Out TIRED = new Out();
+
+    private void did(int bytes) { if ((work += bytes + 1) > 64L * n + 1_000_000) throw TIRED; }
     private boolean commentsSeen, wordSeen;
 
     private MimeSniff(byte[] b) { this.b = b; this.n = b.length; }
@@ -45,8 +51,7 @@ final class MimeSniff {
     private short start(int[] pos) {
         if (n == pos[0]) return 0;
         length = n - pos[0];
-        int bom = bom(pos[0]);
-        if (bom > 0) pos[0] += bom;
+        pos[0] += bom(pos[0]);
         limit = 10 + n / 100;
         int c = 0;
         for (int i = pos[0]; i < n; i++) {
@@ -58,18 +63,12 @@ final class MimeSniff {
         return 1;
     }
 
+    private static final byte[][] BOMS = { { -17, -69, -65 }, { -2, -1, 0, 0 }, { -1, -2, 0, 0 }, { -2, -1 }, { -1, -2 } };
+
     private int bom(int p) {
-        if (prefix(p, new byte[] { -17, -69, -65 }, false)) return 3;
-        if (prefix(p, new byte[] { -2, -1, 0, 0 }, false)) return 4;
-        if (prefix(p, new byte[] { -1, -2, 0, 0 }, false)) return 4;
-        if (prefix(p, new byte[] { -2, -1 }, false)) return 2;
-        if (prefix(p, new byte[] { -1, -2 }, false)) return 2;
+        for (byte[] m : BOMS) if (prefix(p, m, false)) return m.length;
         return 0;
     }
-
-    private boolean noControls() { return controls == 0; }
-    private boolean fewControls() { return controls < limit; }
-    private boolean someBinary() { return controls > 0 && length > 5; }
 
     // ---- byte helpers (burp.Zf46)
 
@@ -100,15 +99,19 @@ final class MimeSniff {
                 byte x = b[i + k], y = pat[k];
                 if (ignoreCase ? lower(x) != lower(y) : x != y) continue outer;
             }
+            did(i - from);
             return i;
         }
+        did(Math.max(end - from, 0));
         return -1;
     }
 
     private int indexOf(byte c, int from, int to) {
         int end = Math.min(to, n);
-        for (int i = from; i < end; i++) if (b[i] == c) return i;
-        return -1;
+        int i = from;
+        while (i < end && b[i] != c) i++;
+        did(i - from);
+        return i < end ? i : -1;
     }
 
     private static byte[] a(String s) { return s.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1); }
@@ -119,7 +122,7 @@ final class MimeSniff {
     private static final short[] MAGIC_CODE = { 513, 514, 515, 516, 517, 517, 1026, 1026, 1536, 1537 };
 
     private short binary(int p) {
-        if (!someBinary()) return 1;
+        if (controls == 0 || length <= 5) return 1;
         for (int k = 0; k < MAGIC.length; k++) {
             if (prefix(p, MAGIC[k], true)) {
                 short c = MAGIC_CODE[k];
@@ -136,6 +139,7 @@ final class MimeSniff {
     private int ws(int p) {
         int k = 0;
         while (p + k < n && b[p + k] <= 32) k++;
+        did(k);
         return k;
     }
 
@@ -292,14 +296,15 @@ final class MimeSniff {
     private static final java.util.Set<String> HTML_NAMES = java.util.Set.of("html", "script", "div", "head", "body", "span", "title", "a", "meta", "p", "link", "style", "img", "table", "form", "iframe", "frame", "frameset", "noframes", "input");
 
     private short textSecond(int p) {
-        if (!fewControls()) return 1;
+        if (controls >= limit) return 1;
         short r;
-        if ((r = scan(p)) != 1) return r;
+        try { if ((r = scan(p)) != 1) return r; }
+        catch (Out e) { if (e != TIRED) throw e; work = 0; }
         if (find(a("<rss"), true, p, n) >= 0) return 262;
         if ((r = singleElement(p)) != 1) return r;
         for (byte[] t : HTML_TAGS) if (find(t, true, p, n) >= 0) return 256;
         if (commentsSeen) return 259;
-        if (noControls()) return 257;
+        if (controls == 0) return 257;
         return 1;
     }
 
@@ -358,9 +363,10 @@ final class MimeSniff {
         int k = 0;
         for (int i = p; i < n; i++) {
             byte x = b[i];
-            if (x == 9 || x == 10 || x == 13 || x == 32) k++;
-            else break;
+            if (x != 9 && x != 10 && x != 13 && x != 32) break;
+            k++;
         }
+        did(k);
         return k;
     }
 
@@ -394,6 +400,7 @@ final class MimeSniff {
     private boolean objectKey(int p) {
         int i = skip(p);
         while (i < n && (Character.isLetter(b[i]) || Character.isDigit(b[i]) || b[i] == '$')) i++;
+        did(i - p);
         if (colonAt(i)) return true;
         int q = skip(p);
         if (!quoteAt(q)) return false;
@@ -415,31 +422,23 @@ final class MimeSniff {
 
     /** One pass of the value skippers; false when the input ran out. */
     private boolean arrayStep(int[] cur) {
-        // true / false
-        if (prefix(cur[0], a("true"), true)) cur[0] += 4;
-        if (prefix(cur[0], a("false"), true)) cur[0] += 5;
-        if (skip(cur[0]) >= n) return false;
-        // null
-        if (prefix(cur[0], a("null"), true)) cur[0] += 4;
-        if (skip(cur[0]) >= n) return false;
-        // { ... }
-        cur[0] += bracketed(cur[0], (byte) '{', (byte) '}');
-        if (skip(cur[0]) >= n) return false;
-        // [ ... ]
-        cur[0] += bracketed(cur[0], (byte) '[', (byte) ']');
-        if (skip(cur[0]) >= n) return false;
-        // number
-        cur[0] += number(cur[0]);
-        if (skip(cur[0]) >= n) return false;
-        // string
-        cur[0] += string(cur[0]);
-        if (skip(cur[0]) >= n) return false;
-        // comma
-        int q = cur[0] + wsAll(cur[0]);
-        if (at(q) == ',') cur[0] += 1 + wsAll(cur[0] + 1);
-        if (skip(cur[0]) >= n) return false;
+        for (int step = 0; step < 7; step++) {
+            int p = cur[0];
+            cur[0] += switch (step) {
+                case 0 -> word(p, "true") + word(p + word(p, "true"), "false");
+                case 1 -> word(p, "null");
+                case 2 -> bracketed(p, (byte) '{', (byte) '}');
+                case 3 -> bracketed(p, (byte) '[', (byte) ']');
+                case 4 -> number(p);
+                case 5 -> string(p);
+                default -> at(p + wsAll(p)) == ',' ? 1 + wsAll(p + 1) : 0;
+            };
+            if (skip(cur[0]) >= n) return false;
+        }
         return true;
     }
+
+    private int word(int p, String w) { return prefix(p, a(w), true) ? w.length() : 0; }
 
     private int bracketed(int p, byte open, byte close) {
         if (at(p) == open && indexOf(close, p + 1, n) != -1) {
@@ -467,11 +466,10 @@ final class MimeSniff {
     }
 
     private int number(int p) {
-        boolean neg = at(p) == '-';
         int[] q = { p };
-        if (!numberRun(q, neg)) return 0;
-        int len = q[0] - p;
-        return len + wsAll(p + len);
+        boolean run = numberRun(q, at(p) == '-');
+        did(q[0] - p);
+        return run ? q[0] - p + wsAll(q[0]) : 0;
     }
 
     private boolean numberRun(int[] q, boolean neg) {

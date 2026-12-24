@@ -6,9 +6,13 @@
 //! (rows are visited a small batch at a time and the history lock is not
 //! held while matching), reports progress and can be cancelled.
 
-use crate::net::{HistEntry, ScopeRules, Shared};
+use crate::net::{HistEntry, Listed, ScopeRules, Shared};
+use std::collections::HashSet;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use webprobe_session::history::Which;
+use webprobe_support::body::{Body, BodyHash};
 use webprobe_support::sync::Mutex;
 
 /// A tool whose items Search looks in.
@@ -229,6 +233,9 @@ pub struct SearchProgress {
     searched: AtomicUsize,
     total: AtomicUsize,
     cancel: AtomicBool,
+    /// One more than the percentage of the project file that was read, 0 while
+    /// it is not read.
+    file: AtomicUsize,
 }
 
 impl SearchProgress {
@@ -242,7 +249,13 @@ impl SearchProgress {
         self.total.load(Ordering::SeqCst)
     }
 
-    /// Ask the search to stop; it returns at the next item.
+    /// While the messages of an opened project are read from its file, all of
+    /// them before the next item: how much of it is done, in percent.
+    pub fn reading_file(&self) -> Option<usize> {
+        self.file.load(Ordering::SeqCst).checked_sub(1)
+    }
+
+    /// Ask the search to stop; it returns at the next item or message.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
     }
@@ -385,14 +398,8 @@ fn verdict(
     }
 }
 
-fn history_url(e: &HistEntry) -> String {
-    let scheme = if e.https { "https" } else { "http" };
-    let default = if e.https { 443 } else { 80 };
-    if e.port == default || e.port == 0 {
-        format!("{scheme}://{}{}", e.host, e.path)
-    } else {
-        format!("{scheme}://{}:{}{}", e.host, e.port, e.path)
-    }
+fn history_url(e: &impl Listed) -> String {
+    format!("{}{}", crate::net::history_host(e), e.path())
 }
 
 /// Method and target of a raw request's first line.
@@ -416,10 +423,13 @@ fn status_of(response: &[u8]) -> String {
         .to_string()
 }
 
-/// Rows copied out of the Proxy history per lock: bodies are shared
+/// Rows taken from a history per lock: bodies are shared
 /// handles, so a batch is small, and proxy threads never wait behind a
 /// match.
 const BATCH: usize = 64;
+/// How many history rows have their messages read one by one from a project
+/// file before the file is read as a whole.
+const READ_ONE_BY_ONE: usize = 2048;
 
 /// What the search passes to its caller; return `false` to stop.
 type OnHit<'a> = &'a mut dyn FnMut(SearchHit) -> bool;
@@ -462,74 +472,99 @@ impl Run<'_> {
         !self.opts.in_scope_only || self.scope.in_scope_exchange(https, host, port, path)
     }
 
-    fn proxy(&mut self, shared: &Shared) {
-        // Position of the next row and the ids of the batch before it, so a
-        // deletion while the search runs does not skip or repeat rows: the
-        // search goes on after the newest row of that batch still there.
-        let mut pos = 0usize;
-        let mut seen: Vec<u64> = Vec::new();
-        loop {
-            let batch: Vec<crate::net::HistRow> = shared.history.with_rows(|rows| {
-                if let Some(&last) = seen.last()
-                    && rows.get(pos.wrapping_sub(1)).map(|e| e.id) != Some(last)
-                {
-                    pos = seen
-                        .iter()
-                        .rev()
-                        .find_map(|id| rows.iter().position(|e| e.id == *id))
-                        .map_or(0, |i| i + 1);
-                    if pos == 0 {
-                        // The whole batch is gone: ids grow as rows are
-                        // recorded, so go on at the first newer one.
-                        pos = rows.iter().position(|e| e.id > last).unwrap_or(rows.len());
-                    }
-                }
-                let end = (pos + BATCH).min(rows.len());
-                rows.get(pos..end).unwrap_or_default().to_vec()
-            });
-            if batch.is_empty() {
-                return;
-            }
-            pos += batch.len();
-            seen = batch.iter().map(|e| e.id).collect();
-            for e in &batch {
-                if self
-                    .opts
-                    .history_source
-                    .is_none_or(|source| source == e.source)
-                    && self.in_scope(e.https, &e.host, e.port, &e.path)
-                {
-                    let found = find_in_exchange(
-                        self.matcher,
-                        self.opts,
-                        &e.req_raw,
-                        e.resp_raw.as_deref(),
-                    );
-                    if let Some((location, excerpt)) = verdict(self.opts, found) {
-                        self.emit(SearchHit {
-                            source: SearchSource::Proxy,
-                            id: e.id,
-                            evidence: 0,
-                            label: String::new(),
-                            host: e.host.clone(),
-                            port: e.port,
-                            https: e.https,
-                            method: e.method.clone(),
-                            path: e.path.clone(),
-                            url: history_url(e),
-                            status: e.status.clone(),
-                            length: e.resp_raw.as_deref().map_or(0, <[u8]>::len),
-                            location,
-                            excerpt,
-                            history_source: Some(e.source),
-                        });
-                    }
-                }
-                if !self.step() {
-                    return;
-                }
-            }
+    /// Whether the term may be in one of the messages. Of one that is still
+    /// in the project file `found` knows, once it was asked for.
+    fn worth_reading(
+        &self,
+        messages: [Option<&Body>; 2],
+        found: &mut Option<HashSet<BodyHash>>,
+    ) -> bool {
+        let filed = |body: &&Body| body.filed_as().is_some();
+        let Some(body) = messages.iter().flatten().copied().find(filed) else {
+            return true;
+        };
+        if found.is_none()
+            && let Some((_, bodies)) = body.filed_as()
+        {
+            let (opts, matcher, progress) = (self.opts, self.matcher, self.progress);
+            let in_head = opts.in_request_headers || opts.in_response_headers;
+            let in_body = opts.in_request_body || opts.in_response_body;
+            let test = |message: &[u8]| {
+                let (head, body) = split_message(message);
+                (in_head && matcher.find(head).is_some())
+                    || (in_body && matcher.find(body).is_some())
+            };
+            let read = |share: f64| {
+                let percent = (share * 100.0) as usize;
+                progress.file.store(1 + percent.min(100), Ordering::SeqCst);
+            };
+            read(0.0);
+            *found = bodies.matching(&test, &|| progress.is_cancelled(), &read);
+            progress.file.store(0, Ordering::SeqCst);
         }
+        // Read one by one when they could not be read together.
+        let Some(found) = found else { return true };
+        (messages.iter().flatten()).any(|body| match body.filed_as() {
+            Some((named, _)) => found.contains(&named.hash),
+            None => true,
+        })
+    }
+
+    fn proxy(&mut self, shared: &Shared) {
+        // The messages of an opened project are in its file. The first rows are
+        // read one by one, which is all that a search for a few hits needs;
+        // for the rest the file is read once from end to end.
+        let mut found: Option<HashSet<BodyHash>> = None;
+        let mut read = 0;
+        // Rows deleted while the search runs make it neither skip nor repeat
+        // others: the walk sees to that.
+        shared.history.walk_by(BATCH, Which::All, |e| {
+            if self
+                .opts
+                .history_source
+                .is_none_or(|source| source == e.source)
+                && self.in_scope(e.https, e.host(), e.port, e.path())
+            {
+                let (request, response) = (e.request(), e.response());
+                let messages = [Some(&request), response.as_ref()];
+                read += 1;
+                let looked = read <= READ_ONE_BY_ONE || self.worth_reading(messages, &mut found);
+                let hit = looked
+                    .then(|| {
+                        find_in_exchange(self.matcher, self.opts, &request, response.as_deref())
+                    })
+                    .flatten();
+                if let Some((location, excerpt)) = verdict(self.opts, hit) {
+                    self.emit(SearchHit {
+                        source: SearchSource::Proxy,
+                        id: e.id,
+                        evidence: 0,
+                        label: String::new(),
+                        host: e.host().to_string(),
+                        port: e.port,
+                        https: e.https,
+                        method: e.method().to_string(),
+                        path: e.path().to_string(),
+                        url: history_url(e),
+                        status: e.status().to_string(),
+                        // Not asked of a message that was not read.
+                        length: if looked {
+                            response.as_deref().map_or(0, <[u8]>::len)
+                        } else {
+                            e.resp_len()
+                        },
+                        location,
+                        excerpt,
+                        history_source: Some(e.source),
+                    });
+                }
+            }
+            if self.step() {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        });
     }
 
     fn repeater(&mut self, shared: &Shared) {
@@ -604,13 +639,15 @@ impl Run<'_> {
                     .base_url
                     .as_deref()
                     .is_none_or(|u| !u.starts_with("http://"));
+                let scope = &self.scope;
                 let in_scope = !self.opts.in_scope_only
-                    || self
-                        .scope
-                        .in_scope_exchange(true, &issue.host, 443, &issue.path)
-                    || self
-                        .scope
-                        .in_scope_exchange(false, &issue.host, 80, &issue.path);
+                    || match issue.base_url.as_deref().filter(|u| u.contains("://")) {
+                        Some(base) => {
+                            let origin = crate::crawl::origin_of(base).unwrap_or_default();
+                            scope.in_scope(&format!("{origin}{}", issue.path))
+                        }
+                        None => scope.in_scope_on_some_port(&issue.host, &issue.path),
+                    };
                 if in_scope {
                     // An issue's own words are searched whatever message
                     // locations are chosen; its evidence follows them.
@@ -674,64 +711,57 @@ impl Run<'_> {
     }
 
     fn websockets(&mut self, shared: &Shared) {
-        let mut pos = 0usize;
-        loop {
-            let at: Vec<usize> = (pos..pos + BATCH).collect();
-            let batch = shared.ws.history.rows_at(&at);
-            if batch.is_empty() {
-                return;
-            }
-            pos += batch.len();
-            for w in &batch {
-                let in_scope = !self.opts.in_scope_only
-                    || self.scope.in_scope(&format!("http://{}/", w.host))
-                    || self.scope.in_scope(&format!("https://{}/", w.host));
-                if in_scope {
-                    // A message has no head: what the client sent is
-                    // searched as a request body, what the server sent as a
-                    // response body, and the handshake by its opcode.
-                    let from_server = w.direction == "server -> client" || w.opcode == "response";
-                    let handshake = w.direction == "handshake";
-                    let found = if handshake && from_server {
-                        find_in_exchange(self.matcher, self.opts, &[], Some(&w.payload))
-                    } else if handshake {
-                        find_in_exchange(self.matcher, self.opts, &w.payload, None)
+        shared.ws.history.walk_by(BATCH, |w| {
+            let in_scope = !self.opts.in_scope_only
+                || self.scope.in_scope(&format!("http://{}/", w.host))
+                || self.scope.in_scope(&format!("https://{}/", w.host));
+            if in_scope {
+                // A message has no head: what the client sent is
+                // searched as a request body, what the server sent as a
+                // response body, and the handshake by its opcode.
+                let from_server = w.direction == "server -> client" || w.opcode == "response";
+                let handshake = w.direction == "handshake";
+                let found = if handshake && from_server {
+                    find_in_exchange(self.matcher, self.opts, &[], Some(&w.payload))
+                } else if handshake {
+                    find_in_exchange(self.matcher, self.opts, &w.payload, None)
+                } else {
+                    let (on, loc) = if from_server {
+                        (self.opts.in_response_body, MatchLocation::ResponseBody)
                     } else {
-                        let (on, loc) = if from_server {
-                            (self.opts.in_response_body, MatchLocation::ResponseBody)
-                        } else {
-                            (self.opts.in_request_body, MatchLocation::RequestBody)
-                        };
-                        (on && !w.payload.is_empty())
-                            .then(|| self.matcher.find(&w.payload))
-                            .flatten()
-                            .map(|(s, e)| (loc, excerpt(&w.payload, s, e)))
+                        (self.opts.in_request_body, MatchLocation::RequestBody)
                     };
-                    if let Some((location, excerpt)) = verdict(self.opts, found) {
-                        self.emit(SearchHit {
-                            source: SearchSource::WebSockets,
-                            id: w.id,
-                            evidence: 0,
-                            label: format!("{} ({})", w.direction, w.opcode),
-                            host: w.host.clone(),
-                            port: 0,
-                            https: false,
-                            method: String::new(),
-                            path: String::new(),
-                            url: w.host.clone(),
-                            status: String::new(),
-                            length: w.payload.len(),
-                            location,
-                            excerpt,
-                            history_source: None,
-                        });
-                    }
-                }
-                if !self.step() {
-                    return;
+                    (on && !w.payload.is_empty())
+                        .then(|| self.matcher.find(&w.payload))
+                        .flatten()
+                        .map(|(s, e)| (loc, excerpt(&w.payload, s, e)))
+                };
+                if let Some((location, excerpt)) = verdict(self.opts, found) {
+                    self.emit(SearchHit {
+                        source: SearchSource::WebSockets,
+                        id: w.id,
+                        evidence: 0,
+                        label: format!("{} ({})", w.direction, w.opcode),
+                        host: w.host.clone(),
+                        port: 0,
+                        https: false,
+                        method: String::new(),
+                        path: String::new(),
+                        url: w.host.clone(),
+                        status: String::new(),
+                        length: w.payload.len(),
+                        location,
+                        excerpt,
+                        history_source: None,
+                    });
                 }
             }
-        }
+            if self.step() {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        });
     }
 }
 
@@ -856,7 +886,7 @@ pub fn hit_entry(shared: &Shared, hit: &SearchHit) -> Option<HistEntry> {
             })
         }
         SearchSource::WebSockets => {
-            let w = shared.ws.history.get(hit.id)?;
+            let w = shared.ws.history.row(hit.id)?;
             let from_server = w.direction == "server -> client" || w.opcode == "response";
             Some(HistEntry {
                 id: w.id,
@@ -989,7 +1019,13 @@ impl Drop for SearchJob {
 mod tests {
     use super::*;
     use crate::net::WsEntry;
+    use crate::project::db::formats::{Begin, in_both_formats};
     use webprobe_support::issues::{ScanEvidence, ScanIssue};
+
+    in_both_formats! {
+        an_opened_project_is_searched_like_the_session_that_saved_it
+        reading_the_project_file_shows_progress_and_can_be_stopped
+    }
 
     fn entry(id: u64, host: &str, path: &str, req_body: &str, resp_body: &str) -> HistEntry {
         HistEntry {
@@ -1161,6 +1197,37 @@ mod tests {
         assert_eq!(ids, [1, 3]);
     }
 
+    /// An issue without a base URL does not say which port it was on: one of
+    /// a site on port 3000 is found when the scope names that port (#1825).
+    #[test]
+    fn an_issue_without_a_port_is_looked_for_on_the_scopes_ports() {
+        let shared = seeded();
+        shared.issues.lock().push(ScanIssue {
+            id: 9,
+            name: "Portless finding".into(),
+            host: "app.example".into(),
+            path: "/issue".into(),
+            ..Default::default()
+        });
+        let mut opts = SearchOptions::text("Portless finding");
+        opts.in_scope_only = true;
+        let found = |site: &str, port| {
+            let mut scope = ScopeRules::default();
+            scope.add_origin(false, site, port);
+            let mut n = 0;
+            let progress = SearchProgress::default();
+            search(&shared, &opts, &scope, &progress, &mut |_| {
+                n += 1;
+                true
+            })
+            .unwrap();
+            n
+        };
+        assert_eq!(found("app.example", 3000), 1);
+        assert_eq!(found("app.example", 80), 1);
+        assert_eq!(found("other.example", 3000), 0);
+    }
+
     #[test]
     fn every_tool_is_searched_and_can_be_left_out() {
         let shared = seeded();
@@ -1243,6 +1310,116 @@ mod tests {
             let both = [&e.req_raw[..], e.resp_raw.as_deref().unwrap_or_default()].concat();
             assert!(!both.is_empty(), "{source:?}");
         }
+    }
+
+    /// The messages of an opened project are read from its file, the first
+    /// rows' one by one and the rest together; the hits are the same.
+    fn an_opened_project_is_searched_like_the_session_that_saved_it(begin: Begin) {
+        let shared = Shared::in_memory();
+        shared
+            .history
+            .extend((1..=2 * READ_ONE_BY_ONE as u64).map(|id| {
+                let word = if id.is_multiple_of(1000) {
+                    "needle"
+                } else {
+                    "hay"
+                };
+                let mut e = entry(id, "a.example", "/n", "x=1", &format!("{word} {id}"));
+                e.resp_len = e.resp_raw.as_ref().map_or(0, |r| r.len());
+                e
+            }));
+        let name = format!(
+            "wp-search-{}-{:016x}.wpdb",
+            std::process::id(),
+            rand::random::<u64>()
+        );
+        let path = std::env::temp_dir().join(name);
+        begin(&path);
+        crate::project::save(&path, &crate::project::capture_engine(&shared)).unwrap();
+        let opened = Shared::in_memory();
+        let data = crate::project::open(&path).unwrap();
+        opened
+            .history
+            .replace_with(crate::project::prepare_history(&data));
+        let last = opened.history.last().unwrap();
+        assert!(last.req_raw.filed_as().is_some(), "still in the file");
+        // Recorded since, so not in the file.
+        let new = entry(90_000, "a.example", "/n", "x=1", "a needle too");
+        shared.history.push(new.clone());
+        opened.history.push(new);
+
+        // The third is at the start of a body, which is not that of a message.
+        let regex = SearchOptions {
+            regex: true,
+            ..SearchOptions::text("^needle")
+        };
+        // Of the history alone: a session has a Repeater tab, without the term.
+        let without = SearchOptions {
+            negative_match: true,
+            tools: SearchTools::only(SearchSource::Proxy),
+            ..SearchOptions::text("hay")
+        };
+        for (opts, hits) in [
+            (SearchOptions::text("needle"), 5),
+            (without, 5),
+            (regex, 4),
+            (SearchOptions::text("nowhere"), 0),
+        ] {
+            let found = search_all(&opened, &opts).unwrap();
+            assert_eq!(found, search_all(&shared, &opts).unwrap());
+            assert_eq!(found.0.len(), hits, "{}", opts.text);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A search that reads the file says how far it is, and a stop is seen
+    /// within what one worker reads at a time.
+    fn reading_the_project_file_shows_progress_and_can_be_stopped(begin: Begin) {
+        let shared = Shared::in_memory();
+        let rows = 1..=4000u64;
+        shared
+            .history
+            .extend(rows.map(|id| entry(id, "a.example", "/n", "x=1", "hay")));
+        let name = format!(
+            "wp-search-stop-{}-{:016x}.wpdb",
+            std::process::id(),
+            rand::random::<u64>()
+        );
+        let path = std::env::temp_dir().join(name);
+        begin(&path);
+        crate::project::save(&path, &crate::project::capture_engine(&shared)).unwrap();
+        let data = crate::project::open(&path).unwrap();
+        let ready = crate::project::prepare_history(&data);
+        let row = ready.shot().at(0).unwrap();
+        let request = row.request();
+        let (_, bodies) = request.filed_as().expect("in the file");
+        let all = bodies.matching(&|_| true, &|| false, &|_| ()).unwrap();
+        // Every request is another one, and so is every response.
+        assert_eq!(all.len(), 8000);
+        let shares = Mutex::new(Vec::new());
+        let looked = AtomicUsize::new(0);
+        let some = |message: &[u8]| {
+            looked.fetch_add(1, Ordering::SeqCst);
+            message.starts_with(b"POST")
+        };
+        let found = bodies.matching(&some, &|| false, &|share| shares.lock().push(share));
+        assert_eq!(found.unwrap().len(), 4000);
+        assert_eq!(looked.load(Ordering::SeqCst), 8000, "each is read once");
+        // Told by several workers, so not in order; one of them ends it.
+        assert!(shares.lock().contains(&1.0));
+        assert!(
+            shares
+                .lock()
+                .iter()
+                .all(|share| (0.0..=1.0).contains(share))
+        );
+
+        looked.store(0, Ordering::SeqCst);
+        let stop = || looked.load(Ordering::SeqCst) >= 100;
+        assert!(bodies.matching(&some, &stop, &|_| ()).is_none());
+        // What the workers had in hand when it was asked for.
+        assert!(looked.load(Ordering::SeqCst) < 200);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
@@ -1345,14 +1522,16 @@ mod tests {
         shared
             .history
             .extend((1..=20_000u64).map(|i| entry(i, "big.example", "/big", "", "same")));
-        let mut job = shared.history.with_rows(|rows| {
-            assert_eq!(rows.len(), 20_000);
+        let mut started = None;
+        // An edit of a row runs with the lock held.
+        shared.history.update(1, |_| {
             let job = start(&shared, SearchOptions::text("same")).unwrap();
             assert!(!job.is_finished(), "start returned before the search ran");
             assert_eq!(job.progress().searched(), 0);
             job.cancel();
-            job
+            started = Some(job);
         });
+        let mut job = started.expect("the history has row 1");
         let summary = job.wait().unwrap().unwrap();
         assert!(summary.cancelled);
         assert!(summary.searched <= 1, "{summary:?}");

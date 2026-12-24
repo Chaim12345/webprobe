@@ -153,6 +153,18 @@ pub enum PollError {
     Json(String),
     #[error(transparent)]
     Decrypt(#[from] DecryptError),
+    #[error(
+        "{server} had more interactions waiting than one poll can take (64 MB). It has deleted them, so issues they prove are missing: poll more often"
+    )]
+    TooLarge { server: String },
+}
+
+impl PollError {
+    /// The server had handed out interactions, and deleted them, when this went
+    /// wrong.
+    pub fn lost_interactions(&self) -> bool {
+        matches!(self, PollError::TooLarge { .. } | PollError::Decrypt(_))
+    }
 }
 
 impl From<PollError> for String {
@@ -207,8 +219,13 @@ pub fn decrypt_messages(
 /// Minimal HTTPS/1.1 request to the interactsh server (Connection: close).
 /// `auth` is a private server's token, sent as interactsh's `Authorization`
 /// header (`interactsh-server -auth` / `-token`).
-/// Largest interactsh response read (polls carry interaction batches).
-const MAX_RESPONSE: usize = 16 * 1024 * 1024;
+/// Largest interactsh response read. A poll's holds everything that waited on
+/// the server, which deletes it as it answers: there are no pages, and what is
+/// not taken is lost (#1785). At about 1 KB for a DNS lookup this is some
+/// 60,000 of them.
+const MAX_RESPONSE: usize = 64 * 1024 * 1024;
+/// The error of a response that is larger.
+const OVER_LIMIT: &str = "the interactsh response is too large";
 
 /// What one request is written to and read from: TLS, or the socket itself.
 trait Wire: Read + Write {}
@@ -300,7 +317,12 @@ fn https_request_with(
     // (Servers that close without close_notify still sent a full response.)
     let resp =
         webprobe_support::util::read_capped(&mut *stream, MAX_RESPONSE, "the interactsh response")
-            .map_err(|e| format!("read: {e}"))?;
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::InvalidData if e.to_string().contains("exceeded") => {
+                    OVER_LIMIT.to_string()
+                }
+                _ => format!("read: {e}"),
+            })?;
     let p = webprobe_support::util::parse_http(&resp);
     let status: u16 = p
         .status
@@ -552,7 +574,12 @@ impl Session {
         let path = format!("/poll?id={}&secret={}", self.cid, self.secret);
         let (status, resp) = self
             .request("GET", &path, None)
-            .map_err(PollError::Transport)?;
+            .map_err(|e| match e.as_str() {
+                OVER_LIMIT => PollError::TooLarge {
+                    server: self.server.clone(),
+                },
+                _ => PollError::Transport(e),
+            })?;
         if status != 200 {
             return Err(PollError::Status {
                 server: self.server.clone(),
@@ -602,6 +629,28 @@ impl Session {
 mod health_tests {
     use super::*;
     use std::net::TcpListener;
+
+    /// #1785: the batch is gone from the server then, so the user is told.
+    #[test]
+    fn a_response_over_the_limit_is_an_error_of_its_own() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            // Until the client has had enough and closes.
+            let some = vec![b' '; 1 << 20];
+            while stream.write_all(&some).is_ok() {}
+        });
+        let route = webprobe_upstream::upstream::UpstreamConfig::default();
+        let got = https_request("127.0.0.1", port, &route, None, "GET", "/poll", None, true);
+        assert_eq!(got.unwrap_err(), OVER_LIMIT);
+        server.join().unwrap();
+        let server = String::from("oast.test");
+        assert!(PollError::TooLarge { server }.lost_interactions());
+        assert!(!PollError::Transport("read: reset".into()).lost_interactions());
+    }
 
     /// The health check over unencrypted HTTP registers, polls and
     /// deregisters in clear; a server that is not there fails the first step.

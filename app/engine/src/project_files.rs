@@ -58,6 +58,26 @@ pub fn note_used(path: &str) {
     }
 }
 
+/// The projects whose conversion to a database was offered, beside the list of
+/// recent ones.
+fn offered_file() -> Option<PathBuf> {
+    recent_file().map(|file| file.with_file_name("database-offers.json"))
+}
+
+/// Whether [`note_offered`] was called for `path`, in this or an earlier run.
+pub fn was_offered(path: &str) -> bool {
+    offered_file().is_some_and(|file| load_recent(&file).iter().any(|p| p == path))
+}
+
+/// Remember that the user was asked about `path` (best effort).
+pub fn note_offered(path: &str) {
+    if let Some(file) = offered_file() {
+        let mut list = load_recent(&file);
+        list.push(path.to_string());
+        let _ = save_recent(&file, &list);
+    }
+}
+
 /// What a project file holds, for the confirmation before opening it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
@@ -67,6 +87,9 @@ pub struct Summary {
     pub issues: usize,
     pub repeater_tabs: usize,
     pub bytes: u64,
+    /// A database in the layout before this build's
+    /// ([`crate::project::db::has_older_layout`]).
+    pub older_layout: bool,
 }
 
 /// Why a project file did not pass [`check`].
@@ -107,7 +130,7 @@ pub fn checked_load(path: &Path) -> Result<(Summary, crate::project::ProjectData
             source,
         })?
         .len();
-    let data = crate::project::load(path)?;
+    let data = crate::project::open(path)?;
     let summary = Summary {
         version: data.version,
         saved_at: data.saved_at,
@@ -115,6 +138,7 @@ pub fn checked_load(path: &Path) -> Result<(Summary, crate::project::ProjectData
         issues: data.issues.len(),
         repeater_tabs: data.repeaters.len(),
         bytes,
+        older_layout: crate::project::db::has_older_layout(path),
     };
     Ok((summary, data))
 }

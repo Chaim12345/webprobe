@@ -14,7 +14,7 @@ leaving WebProbe or copying anything between tools.
 | --- | --- | --- |
 | Import: OpenAPI/Swagger, Postman, curl, WSDL | `engine/src/api_defs.rs` | Done. Flattens everything to raw requests: folders, descriptions and body modes are lost. |
 | Variables, auth (bearer, basic, API key, JWT, cookie), bulk params and headers | `engine/src/api_workbench/` | Done |
-| Pre-request and post-response scripts | `run_script` in the same file | A small hand-written `pm` subset. No `if`, loops, functions, `require` or `pm.sendRequest`; `pm.test` runs for simple assertions, and what cannot run is reported. |
+| Pre-request and post-response scripts | `api_workbench/scripts/` | Done (phase 3): JavaScript on QuickJS, with `pm`. Run by the runner, collection scans, API scans and Send in the API tab, which also edits them (AC-7). |
 | Credential refresh during an audit | `api_workbench/session.rs` | Done |
 | Desktop screen | New scan > API-only scan | A set-up panel for one scan. Nothing can be sent by hand, and there are no saved requests. |
 | CLI and agent | `--api-*` options, `api_operations`, `api_scan_start` | Done for scans only |
@@ -22,8 +22,8 @@ leaving WebProbe or copying anything between tools.
 | OpenAPI import that keeps structure | `api_client/openapi.rs` | Done. Response examples are not imported. |
 | Tools for collections (CLI, REST, MCP) | `agent/artex/collections.rs` | Done: list, import, get, export, delete, environments, send one request. No cookie jar, session rules or scripts on that send. |
 
-The gap is the rest of the client: a request builder, a response view, a
-runner, and a real script engine.
+The gap is the rest of the client: a request builder, a response view and a
+runner.
 
 ## Decisions
 
@@ -37,12 +37,13 @@ runner, and a real script engine.
 3. **One sending path.** Requests go through the same engine as Repeater, so
    the upstream proxy, session rules, TLS settings, scope and Logger all
    apply.
-4. **A real JavaScript engine: `boa_engine`.** Growing the hand-written
-   interpreter towards JavaScript has no end. Boa is pure Rust, so the
-   Windows and macOS builds need no C compiler. `rquickjs` is the fallback if
-   the measurements in phase 3 rule Boa out. Scripts get no file, process or
-   network access except `pm.sendRequest`, which uses the path in decision 3,
-   and they have loop, recursion and time limits.
+4. **A real JavaScript engine: QuickJS, through `rquickjs`.** Growing the
+   hand-written interpreter towards JavaScript has no end. This decision
+   first named `boa_engine`; the measurements of 2026-12-23 (phase 3) ruled
+   it out. The build needs a C compiler already, for SQLite and `ring`.
+   Scripts get no file, process or network access except `pm.sendRequest`,
+   which uses the path in decision 3, and they have time, memory and stack
+   limits.
 5. **Stored in the project**, in one new `#[serde(default)]` section, so older
    projects still load. A variable can be marked secret: it is masked on
    screen, left out of exports, and saved only if the user says so.
@@ -100,14 +101,26 @@ requests draws a frame in under 2 ms (`frame_cost`).
 
 ### 3. Scripts (size L)
 
-Boa behind a `ScriptEngine` trait. `pm.*` including `pm.sendRequest`,
+QuickJS behind a `ScriptEngine` trait. `pm.*` including `pm.sendRequest`,
 `pm.expect`, `pm.response.to`, `pm.execution.setNextRequest`,
 `pm.collectionVariables`, `pm.iterationData`, and `console.log` into a console
 pane. The library calls scripts use most: `CryptoJS` hashes, HMAC and Base64,
 `atob`/`btoa`, `uuid`. Folder and collection scripts run in Postman's order.
 
-*Measure first*: binary size, build time, and the time for 1,000 small
-scripts. *Done when* every script the current interpreter runs gives the same
+*Measured* on 2026-12-23, one scratch program for each engine (release,
+stripped, thin LTO; the machine was busy, so the times are rough):
+
+| | rquickjs 0.15.0 | boa_engine 0.22.0 | v8 158.1.0 |
+| --- | --- | --- | --- |
+| Binary (0.32 MB without an engine) | 1.68 MB | 9.36 MB | 49.95 MB |
+| Fresh engine, a 500-line prelude and a one-line test | 1.6 to 2.0 ms | 9.2 ms | 3.5 ms |
+| Memory after 1,000 runs | 4.3 MB | 13.7 MB | 18.4 MB |
+| A mixed script | 49 to 65 ms | 465 ms | 17.5 ms |
+| Endless loop, 300 ms limit | stopped | stopped by its loop count | stopped |
+| Runaway regular expression, same limit | stopped | not in 15 s | stopped |
+| Runaway `indexOf` in native code, same limit | stopped | not in 15 s | not in 15 s |
+
+*Done when* every script the current interpreter runs gives the same
 result, and an endless loop is stopped without holding up the proxy.
 
 ### 4. Runner (size M)
@@ -143,10 +156,10 @@ scanning matters more than scripts.
 
 | Risk | What limits it |
 | --- | --- |
-| Boa is too slow or too large | It is measured before the rest of phase 3; the trait lets `rquickjs` replace it. |
+| The script engine turns out wrong | Only `scripts/quickjs.rs` knows it; `pm` is a JavaScript prelude over one host call. |
 | Structured editing changes the bytes sent | The raw text is kept until a structured field is edited; a round-trip test covers every importer fixture. |
 | Secrets leak in project files or exports | Secret variables are masked and left out by default, with a test that searches the written file for the value. |
-| Scripts from an imported collection are untrusted | No file or process access, limits on time and memory, and `pm.sendRequest` to a host outside the collection asks first. |
+| Scripts from an imported collection are untrusted | No file or process access, limits on time and memory, and `pm.sendRequest` goes only to the project's scope or, without one, to the collection's hosts and those allowed for the run. |
 | Another large UI file | One module per pane under `app/src/api_client/`, and no new `App` field beyond the one the architecture gate would need raised for it. |
 
 ## Not planned

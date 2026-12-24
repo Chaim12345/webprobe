@@ -1,10 +1,9 @@
 // Wire.java: the JSON-lines protocol between the bridge and WebProbe.
 // stdout carries only protocol lines (replies, sendRequest calls, events);
-// a reader thread takes WebProbe's lines from stdin, answers sendRequest
-// replies directly and queues everything else for the main loop.
+// a reader thread takes WebProbe's lines from stdin, hands sendRequest
+// replies and the frames of the extension's own WebSockets over directly and
+// queues everything else for the main loop.
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -29,6 +28,19 @@ final class Wire {
     /** Marker queued when stdin closes. */
     static final Map<String, Object> EOF = Map.of("type", "shutdown");
 
+    private static volatile boolean gone;
+    /** Set by the latency test only: replies say when their message was read,
+     *  parsed, started on its lane and answered (System.nanoTime). */
+    static final boolean TRACE = Boolean.getBoolean("webprobe.bridge.trace");
+
+    /** Messages in INBOX the main loop has not dealt with. */
+    static final AtomicInteger QUEUED = new AtomicInteger();
+    /** The main loop runs, so lanes may be used from here. */
+    static volatile boolean lanes;
+
+    /** WebProbe closed the bridge. */
+    static boolean gone() { return gone; }
+
     static void start() {
         out = new PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true, StandardCharsets.UTF_8);
         // Extensions printing with System.out must not reach the protocol;
@@ -36,26 +48,110 @@ final class Wire {
         Logs.captureSink();
         System.setOut(Logs.OUT);
         Thread t = new Thread(() -> {
-            try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+            try (Lines in = new Lines(new java.io.FileInputStream(java.io.FileDescriptor.in))) {
                 String line;
-                while ((line = in.readLine()) != null) {
+                while ((line = in.next()) != null) {
                     if (line.isBlank()) continue;
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> msg = (Map<String, Object>) Json.parse(line);
-                    if ("sent".equals(msg.get("type"))) {
-                        CompletableFuture<Map<String, Object>> f = PENDING.remove((int) num(msg.get("sid")));
-                        if (f != null) f.complete(msg);
-                    } else {
-                        INBOX.add(msg);
+                    // One line that cannot be handled costs that line only.
+                    try {
+                        take(line);
+                    } catch (Throwable e) {
+                        skipped(line, e);
                     }
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 Logs.error("[bridge] stdin reader: " + e);
             }
+            // Nothing will be answered any more: whoever waits hears it now.
+            gone = true;
+            for (CompletableFuture<Map<String, Object>> f : PENDING.values()) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
             INBOX.add(EOF);
         }, "bridge-stdin");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** One line from WebProbe. */
+    private static void take(String line) {
+        long read = TRACE ? System.nanoTime() : 0;
+        @SuppressWarnings("unchecked")
+        Map<String, Object> msg = (Map<String, Object>) Json.parse(line);
+        if (TRACE) msg.put("stamps", read + "," + System.nanoTime());
+        String type = str(msg, "type", "");
+        if (type.equals("sent")) {
+            CompletableFuture<Map<String, Object>> f = PENDING.remove((int) num(msg.get("sid")));
+            if (f != null) f.complete(msg);
+        } else if (type.startsWith("engine.")) {
+            EngineRun.frame(type, msg);
+        } else if (type.startsWith("ws.client-")) {
+            // Taken here, not by the main loop: a handler may be waiting for
+            // one of these.
+            WsSocket.frame(type, msg);
+        } else if (lanes && QUEUED.get() == 0 && MontoyaBridge.lane(type) != null) {
+            // Straight to its lane, which saves the hop through the main
+            // loop; never past a message that waits there.
+            MontoyaBridge.dispatch(type, msg);
+        } else {
+            QUEUED.incrementAndGet();
+            INBOX.add(msg);
+        }
+    }
+
+    /** The number of a reply; inside a string its quotes would be escaped. */
+    private static final java.util.regex.Pattern SID = java.util.regex.Pattern.compile("\"sid\":(\\d{1,9})\\b");
+
+    /** Says that a line was left out, and why. When it was a reply (too
+     *  large for the memory, say), its call hears that now. */
+    private static void skipped(String line, Throwable why) {
+        Logs.error("[bridge] a message of " + line.length() + " characters from WebProbe was skipped: " + why);
+        if (!line.contains("\"type\":\"sent\"")) return;
+        java.util.regex.Matcher m = SID.matcher(line);
+        CompletableFuture<Map<String, Object>> f = m.find() ? PENDING.remove(Integer.parseInt(m.group(1))) : null;
+        if (f != null) f.completeExceptionally(new java.io.IOException("its answer could not be read: " + why));
+    }
+
+    /** How long a send may take: the usual wait, and on top of it the time
+     *  the extension gives the server to answer (at most a day). */
+    static long waitMs(Long timeoutMs) {
+        return 120_000 + (timeoutMs == null ? 0 : Math.max(0, Math.min(timeoutMs, 86_400_000L)));
+    }
+
+    /** The lines of a stream. A line is decoded once and whole, however
+     *  long: a BufferedReader builds a long one up from pieces of 8 KB. */
+    static final class Lines implements java.io.Closeable {
+        private static final int USUAL = 1 << 16;
+        private final java.io.InputStream in;
+        private byte[] buf = new byte[USUAL];
+        /** Bytes from..to are read and not given out; to scanned there is no newline. */
+        private int from, scanned, to;
+        Lines(java.io.InputStream in) { this.in = in; }
+
+        /** The next line without its newline; null at the end. */
+        String next() throws java.io.IOException {
+            while (true) {
+                while (scanned < to && buf[scanned] != '\n') scanned++;
+                if (scanned < to) {
+                    String line = new String(buf, from, scanned - from, StandardCharsets.UTF_8);
+                    from = ++scanned;
+                    return line;
+                }
+                int held = to - from;
+                if (from > 0 || held == buf.length) {
+                    // Make room; a buffer that one long line needed goes again.
+                    byte[] next = held == buf.length ? new byte[2 * held] : buf.length > USUAL && held < USUAL ? new byte[USUAL] : buf;
+                    System.arraycopy(buf, from, next, 0, held);
+                    buf = next;
+                    scanned -= from;
+                    from = 0;
+                    to = held;
+                }
+                int n = in.read(buf, to, buf.length - to);
+                if (n < 0) return null;
+                to += n;
+            }
+        }
+
+        @Override public void close() throws java.io.IOException { in.close(); }
     }
 
     static synchronized void send(String line) {
@@ -66,6 +162,16 @@ final class Wire {
      *  null with `error[0]` set. */
     static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error) {
         return sendRequest(raw, host, port, secure, error, null, null, null, null);
+    }
+
+    /** The message whose handler this thread runs. WebProbe is told with each
+     *  call, and does not count the time of the call as the handler's. */
+    static final ThreadLocal<Integer> HANDLED = new ThreadLocal<>();
+
+    /** The field that says so; empty on a thread without a message. */
+    private static String handled() {
+        Integer id = HANDLED.get();
+        return id == null ? "" : ",\"for\":" + id;
     }
 
     static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error,
@@ -81,7 +187,8 @@ final class Wire {
         int sid = NEXT_SID.getAndIncrement();
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
-        String extra = "";
+        if (gone) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
+        String extra = handled();
         if (httpMode != null) extra += ",\"httpMode\":" + Json.esc(httpMode);
         if (sni != null) extra += ",\"sni\":" + Json.esc(sni);
         if (timeoutMs != null) extra += ",\"responseTimeoutMs\":" + timeoutMs;
@@ -89,7 +196,7 @@ final class Wire {
         send("{\"type\":\"send\",\"sid\":" + sid + ",\"raw\":" + Json.esc(b64(raw)) + ",\"host\":" + Json.esc(host)
                 + ",\"port\":" + port + ",\"secure\":" + secure + extra + "}");
         try {
-            Map<String, Object> r = f.get(120, TimeUnit.SECONDS);
+            Map<String, Object> r = f.get(waitMs(timeoutMs), TimeUnit.MILLISECONDS);
             Object resp = r.get("raw");
             if (timing != null) {
                 timing[0] = r.get("timing");
@@ -126,7 +233,8 @@ final class Wire {
         int sid = NEXT_SID.getAndIncrement();
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
-        send("{\"type\":\"call\",\"sid\":" + sid + (scan >= 0 ? ",\"scan\":" + scan : "") + ",\"op\":" + Json.esc(op)
+        if (gone) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
+        send("{\"type\":\"call\",\"sid\":" + sid + (scan >= 0 ? ",\"scan\":" + scan : "") + handled() + ",\"op\":" + Json.esc(op)
                 + ",\"args\":" + (args == null ? "{}" : args) + "}");
         Map<String, Object> r;
         try {
@@ -157,8 +265,15 @@ final class Wire {
     static final class Json {
         final String s;
         int i;
+        /** The first backslash at or after i once looked for; past the end for none. */
+        private int escape = -1;
         Json(String s) { this.s = s; }
         static Object parse(String text) { Json j = new Json(text); j.ws(); return j.value(); }
+        /** Numbers come back as a {@link Literal}, not a double. */
+        boolean exact;
+        /** {@link #parse} for text whose numbers must keep every digit: a
+         *  double holds whole numbers up to 2^53 only. */
+        static Object parseExact(String text) { Json j = new Json(text); j.exact = true; j.ws(); return j.value(); }
         void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
         char peek() { return s.charAt(i); }
         Object value() {
@@ -167,11 +282,16 @@ final class Wire {
                 case '{': return obj();
                 case '[': return arr();
                 case '"': return str();
-                case 't': i += 4; return Boolean.TRUE;
-                case 'f': i += 5; return Boolean.FALSE;
-                case 'n': i += 4; return null;
+                case 't': return word("true", Boolean.TRUE);
+                case 'f': return word("false", Boolean.FALSE);
+                case 'n': return word("null", null);
                 default: return num();
             }
+        }
+        private Object word(String word, Object value) {
+            if (!s.startsWith(word, i)) throw new IllegalArgumentException("expected " + word + " at " + i);
+            i += word.length();
+            return value;
         }
         Map<String, Object> obj() {
             Map<String, Object> m = new java.util.LinkedHashMap<>();
@@ -202,6 +322,10 @@ final class Wire {
         }
         String str() {
             expect('"');
+            // A string without an escape, as every body is, is one piece.
+            int end = s.indexOf('"', i);
+            if (escape < i) { int e = s.indexOf('\\', i); escape = e < 0 ? Integer.MAX_VALUE : e; }
+            if (end >= 0 && end < escape) { String v = s.substring(i, end); i = end + 1; return v; }
             StringBuilder b = new StringBuilder();
             while (true) {
                 char c = s.charAt(i++);
@@ -220,10 +344,26 @@ final class Wire {
                 } else b.append(c);
             }
         }
-        double num() {
+        Number num() {
             int start = i;
             while (i < s.length() && "-+.eE0123456789".indexOf(s.charAt(i)) >= 0) i++;
-            return Double.parseDouble(s.substring(start, i));
+            String text = s.substring(start, i);
+            double d = Double.parseDouble(text);
+            return exact ? new Literal(text, d) : (Number) d;
+        }
+        /** A number as it was written. */
+        static final class Literal extends Number {
+            private final String text;
+            private final double d;
+            Literal(String text, double d) { this.text = text; this.d = d; }
+            @Override public double doubleValue() { return d; }
+            @Override public float floatValue() { return Float.parseFloat(text); }
+            @Override public int intValue() { return (int) longValue(); }
+            @Override public long longValue() {
+                // A whole number that a long holds; the rest as a double gives it.
+                try { return Long.parseLong(text); } catch (NumberFormatException e) { return (long) d; }
+            }
+            @Override public String toString() { return text; }
         }
         void expect(char c) {
             if (i >= s.length() || s.charAt(i) != c) throw new IllegalArgumentException("expected '" + c + "' at " + i);

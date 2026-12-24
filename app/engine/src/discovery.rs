@@ -28,6 +28,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use webprobe_support::sync::Mutex;
 
+use crate::steady::{Budget, Checked, Control, Steady, status_of};
+
 /// Most requests one run sends at once.
 pub const MAX_THREADS: usize = 512;
 
@@ -331,6 +333,10 @@ pub struct Found {
 #[derive(Default)]
 pub struct Progress {
     pub sent: AtomicUsize,
+    /// Requests that got no answer.
+    pub failed: AtomicUsize,
+    /// Set when requests were sent and none was answered.
+    pub unanswered: AtomicBool,
     pub queued_dirs: AtomicUsize,
     pub done: AtomicBool,
     pub stop: AtomicBool,
@@ -339,18 +345,7 @@ pub struct Progress {
     pub error: Mutex<Option<String>>,
 }
 
-/// Sends a raw request, returns the raw response.
-pub type Sender = Arc<dyn Fn(&[u8]) -> Result<Vec<u8>, SendFailed> + Send + Sync>;
-
-/// Why a probe got no answer (connection refused, TLS failure, timeout).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SendFailed(pub String);
-
-impl std::fmt::Display for SendFailed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+pub use crate::steady::{SendFailed, Sender};
 
 /// `run_to_end` was given something that is not `scheme://host[:port]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -369,15 +364,6 @@ pub struct Sig {
     pub length: usize,
 }
 
-fn status_of(resp: &[u8]) -> u16 {
-    let line = resp.split(|b| *b == b'\n').next().unwrap_or(&[]);
-    String::from_utf8_lossy(line)
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
-}
-
 /// A HEAD answer's Content-Length, standing in for the body it left out.
 fn declared_len(resp: &[u8]) -> usize {
     let head = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
@@ -390,6 +376,17 @@ fn declared_len(resp: &[u8]) -> usize {
                 .then(|| v.trim().parse().ok())?
         })
         .unwrap_or(0)
+}
+
+fn sig_of(resp: &[u8], head: bool) -> Sig {
+    Sig {
+        status: status_of(resp),
+        length: if head {
+            declared_len(resp)
+        } else {
+            body_len(resp)
+        },
+    }
 }
 
 /// Whether HEAD gave no usable answer, so GET has to be sent instead.
@@ -514,15 +511,29 @@ pub fn build_request_with(host_header: &str, path: &str, method: &str) -> Vec<u8
     format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mozilla/5.0 (WebProbe content discovery)\r\nAccept: */*\r\nConnection: close\r\n\r\n").into_bytes()
 }
 
-/// (path, checked, signature, request, response) of one probe hit.
-type ProbeHit = (String, bool, Sig, Vec<u8>, Vec<u8>);
+/// What the walk needs of one word-list hit once it is recorded. The
+/// messages are not kept here: a wave can send 200,000 requests (#1852).
+struct Hit {
+    path: String,
+    /// The directory to walk in the next wave.
+    walk: Option<String>,
+    /// A reported file: its variants are tried.
+    is_file: bool,
+    links: Vec<String>,
+}
+
+/// Soft-404 baselines per directory: (file, directory).
+type Baselines = std::collections::HashMap<String, (Sig, Sig)>;
+
+/// An answer's signature, and the request and response.
+type Answer = (Sig, Vec<u8>, Vec<u8>);
 
 struct Run {
     cfg: DiscoveryConfig,
     host_header: String,
-    send: Sender,
     prog: Arc<Progress>,
     pace: Pacer,
+    steady: Steady,
 }
 
 /// Spreads requests evenly for a rate limit and ends the run at its time
@@ -582,7 +593,7 @@ impl Run {
     }
 
     /// One request, counted against the cap. None once stopped or capped.
-    fn probe(&self, path: &str) -> Option<(Sig, Vec<u8>, Vec<u8>)> {
+    fn probe(&self, path: &str) -> Option<Answer> {
         if self.prog.stop.load(Ordering::SeqCst) {
             return None;
         }
@@ -603,47 +614,91 @@ impl Run {
                 Some(format!("Request cap of {} reached", self.cfg.max_requests));
             return None;
         }
+        let hit = self.answer(path);
+        if self.halted() { None } else { Some(hit) }
+    }
+
+    fn budget(&self) -> Budget<'_> {
+        Budget {
+            stop: &self.prog.stop,
+            sent: &self.prog.sent,
+            max: self.cfg.max_requests,
+        }
+    }
+
+    /// Whether the server ended the run; the reason is shown.
+    fn halted(&self) -> bool {
+        let Some(why) = self.steady.why() else {
+            return false;
+        };
+        if !self.prog.stop.swap(true, Ordering::SeqCst) {
+            *self.prog.error.lock() = Some(why);
+        }
+        true
+    }
+
+    fn answer(&self, path: &str) -> (Sig, Vec<u8>, Vec<u8>) {
         if self.cfg.head_first {
             let hit = self.send_one(path, "HEAD");
             if !head_refused(hit.0.status) {
-                return Some(hit);
+                return hit;
             }
             // The GET fallback is a second request, counted like the first.
             if self.capped(self.prog.sent.fetch_add(1, Ordering::SeqCst)) {
                 self.prog.sent.fetch_sub(1, Ordering::SeqCst);
-                return Some(hit);
+                return hit;
             }
         }
-        Some(self.send_one(path, "GET"))
+        self.send_one(path, "GET")
     }
 
     fn send_one(&self, path: &str, method: &str) -> (Sig, Vec<u8>, Vec<u8>) {
         let req = build_request_with(&self.host_header, path, method);
-        match (self.send)(&req) {
-            Ok(resp) => {
-                let length = if method == "HEAD" {
-                    declared_len(&resp)
-                } else {
-                    body_len(&resp)
-                };
+        match self.steady.ask(&req, self.budget()) {
+            Some(answer) => (sig_of(&answer.resp, method == "HEAD"), req, answer.resp),
+            None => {
+                let failed = self.steady.failed();
+                self.prog.failed.store(failed, Ordering::SeqCst);
                 (
                     Sig {
-                        status: status_of(&resp),
-                        length,
+                        status: 0,
+                        length: 0,
                     },
                     req,
-                    resp,
+                    Vec::new(),
                 )
             }
-            Err(_) => (
-                Sig {
-                    status: 0,
-                    length: 0,
-                },
-                req,
-                Vec::new(),
-            ),
         }
+    }
+
+    /// One request, and for an answer that `known` does not explain, a check
+    /// that the server still answers as at the start. None when the run is
+    /// over; `Some(None)` when the answer cannot be trusted.
+    fn probe_sure(
+        &self,
+        path: &str,
+        is_dir: bool,
+        known: Option<&Baselines>,
+    ) -> Option<Option<Answer>> {
+        let base = known
+            .and_then(|known| known.get(&parent_dir(path, is_dir)))
+            .map(|(file, dir)| if is_dir { *dir } else { *file });
+        for _ in 0..3 {
+            let hit = self.probe(path)?;
+            let since = std::time::Instant::now();
+            if base.is_none() || is_like_baseline(hit.0, base) {
+                return Some(Some(hit));
+            }
+            match self.steady.check(since, self.budget()) {
+                Checked::Same => return Some(Some(hit)),
+                Checked::Recovered => {}
+                Checked::Changed => {
+                    self.halted();
+                    return None;
+                }
+            }
+        }
+        Some(None)
     }
 
     /// The evidence to keep for a hit: a HEAD answer has no body, so the
@@ -664,8 +719,18 @@ impl Run {
         }
     }
 
-    /// Probe `paths` with the configured thread count.
-    fn probe_all(&self, paths: &[(String, bool)]) -> Vec<ProbeHit> {
+    /// Probe `paths` with the configured thread count. Answers unlike the
+    /// baselines in `known` are checked. `judge` gets each answer (path,
+    /// directory, signature, request, response) on the thread that read it,
+    /// so a page that is no result is dropped at once and a result is
+    /// reported at once. What `judge` keeps comes back in no particular
+    /// order.
+    fn probe_all<T: Send>(
+        &self,
+        paths: &[(String, bool)],
+        known: Option<&Baselines>,
+        judge: impl Fn(&str, bool, Sig, Vec<u8>, Vec<u8>) -> Option<T> + Sync,
+    ) -> Vec<T> {
         let next = AtomicUsize::new(0);
         let out = Mutex::new(Vec::new());
         std::thread::scope(|s| {
@@ -675,17 +740,20 @@ impl Run {
                         let _tool = crate::net::tool_scope("Target");
                         let i = next.fetch_add(1, Ordering::SeqCst);
                         let Some((p, d)) = paths.get(i) else { break };
-                        let Some((sig, req, resp)) = self.probe(p) else {
+                        let Some(hit) = self.probe_sure(p, *d, known) else {
                             break;
                         };
-                        out.lock().push((p.clone(), *d, sig, req, resp));
+                        let Some((sig, req, resp)) = hit else {
+                            continue;
+                        };
+                        if let Some(kept) = judge(p, *d, sig, req, resp) {
+                            out.lock().push(kept);
+                        }
                     }
                 });
             }
         });
-        let mut v = out.into_inner();
-        v.sort_by(|a, b| a.0.cmp(&b.0));
-        v
+        out.into_inner()
     }
 
     fn record(&self, path: &str, is_dir: bool, sig: Sig, req: Vec<u8>, resp: Vec<u8>) -> bool {
@@ -720,9 +788,7 @@ impl Run {
         let base_depth = start.matches('/').count();
         let mut queue: Vec<String> = vec![start.clone()];
         let mut visited = BTreeSet::new();
-        // Soft-404 baselines per directory: (file, directory).
-        let mut baselines: std::collections::HashMap<String, (Sig, Sig)> =
-            std::collections::HashMap::new();
+        let mut baselines = Baselines::new();
         // Linked entries (path, is_dir) waiting for their parent's baseline.
         let mut linked: BTreeSet<(String, bool)> = BTreeSet::new();
         // Case: Insensitive dedupes lower case from the start; AutoDetect
@@ -754,12 +820,21 @@ impl Run {
                     ]
                 })
                 .collect();
-            let base_hits = self.probe_all(&base_paths);
+            let base_hits = self.probe_all(&base_paths, None, |path, is_dir, sig, req, _| {
+                Some((parent_dir(path, is_dir), is_dir, sig, req))
+            });
             if base_hits.len() < base_paths.len() {
                 break;
             }
-            for (path, is_dir, sig, _, _) in base_hits {
-                let dir = parent_dir(&path, is_dir);
+            for (dir, is_dir, sig, req) in base_hits {
+                if !is_dir && sig.status != 0 && !self.steady.has_control() {
+                    let head = req.starts_with(b"HEAD ");
+                    self.steady.set_control(Control {
+                        request: Box::new(move || req.clone()),
+                        status: sig.status,
+                        same: Box::new(move |resp| is_like_baseline(sig_of(resp, head), Some(sig))),
+                    });
+                }
                 let e = baselines.entry(dir).or_insert((sig, sig));
                 if is_dir {
                     e.1 = sig;
@@ -783,46 +858,56 @@ impl Run {
             }
             let mut seen_todo = BTreeSet::new();
             todo.retain(|(p, _)| seen_todo.insert(p.clone()));
+            let mut hits =
+                self.probe_all(&todo, Some(&baselines), |path, is_dir, sig, req, resp| {
+                    let &(file_base, dir_base) = baselines.get(&parent_dir(path, is_dir))?;
+                    let base = if is_dir { dir_base } else { file_base };
+                    if is_like_baseline(sig, Some(base)) {
+                        return None;
+                    }
+                    let links = if self.cfg.extract_links {
+                        extract_links(&resp, &self.host_header, path)
+                    } else {
+                        Vec::new()
+                    };
+                    // A name that redirects to itself with a slash is a
+                    // directory (feroxbuster walks those too).
+                    let dir_path = if is_dir {
+                        Some(path.to_string())
+                    } else if redirects_to_dir(&resp, path, &self.host_header) {
+                        Some(format!("{path}/"))
+                    } else {
+                        None
+                    };
+                    let mut walk = dir_path.filter(|d| {
+                        self.cfg.recurse && depth_of(d) < self.cfg.max_depth && !visited.contains(d)
+                    });
+                    let mut is_file = false;
+                    // A filtered directory is still walked: the filters hide
+                    // entries from the results, they do not prune the tree.
+                    if passes_filters(sig, &self.cfg) {
+                        if self.record(path, is_dir, sig, req, resp) {
+                            is_file = !is_dir && walk.is_none();
+                        } else {
+                            walk = None;
+                        }
+                    }
+                    Some(Hit {
+                        path: path.to_string(),
+                        walk,
+                        is_file,
+                        links,
+                    })
+                });
+            // The next wave does not depend on which answer came first.
+            hits.sort_by(|a, b| a.path.cmp(&b.path));
             let mut found_files = Vec::new();
             let mut links = Vec::new();
-            for (path, is_dir, sig, req, resp) in self.probe_all(&todo) {
-                let Some(&(file_base, dir_base)) = baselines.get(&parent_dir(&path, is_dir)) else {
-                    continue;
-                };
-                let base = if is_dir { dir_base } else { file_base };
-                if is_like_baseline(sig, Some(base)) {
-                    continue;
-                }
-                if self.cfg.extract_links {
-                    links.extend(extract_links(&resp, &self.host_header, &path));
-                }
-                // A name that redirects to itself with a slash is a
-                // directory (feroxbuster walks those too).
-                let dir_path = if is_dir {
-                    Some(path.clone())
-                } else if redirects_to_dir(&resp, &path, &self.host_header) {
-                    Some(format!("{path}/"))
-                } else {
-                    None
-                };
-                let walk_target = dir_path.filter(|d| {
-                    self.cfg.recurse && depth_of(d) < self.cfg.max_depth && !visited.contains(d)
-                });
-                let walk = walk_target.is_some();
-                // A filtered directory is still walked: the filters hide
-                // entries from the results, they do not prune the tree.
-                if !passes_filters(sig, &self.cfg) {
-                    if let Some(d) = walk_target {
-                        queue.push(d);
-                    }
-                    continue;
-                }
-                if self.record(&path, is_dir, sig, req, resp) {
-                    if let Some(d) = walk_target {
-                        queue.push(d);
-                    } else if !is_dir && !walk {
-                        found_files.push(path.clone());
-                    }
+            for hit in hits {
+                links.extend(hit.links);
+                queue.extend(hit.walk);
+                if hit.is_file {
+                    found_files.push(hit.path);
                 }
             }
             for link in links {
@@ -868,12 +953,13 @@ impl Run {
                 .flat_map(|f| variants(f, &self.cfg))
                 .map(|p| (p, false))
                 .collect();
-            for (path, is_dir, sig, req, resp) in self.probe_all(&vars) {
-                let file_base = baselines.get(&parent_dir(&path, false)).map(|b| b.0);
+            self.probe_all(&vars, Some(&baselines), |path, is_dir, sig, req, resp| {
+                let file_base = baselines.get(&parent_dir(path, false)).map(|b| b.0);
                 if !is_like_baseline(sig, file_base) && passes_filters(sig, &self.cfg) {
-                    self.record(&path, is_dir, sig, req, resp);
+                    self.record(path, is_dir, sig, req, resp);
                 }
-            }
+                None::<()>
+            });
             // With no directory left to walk, linked entries whose parent
             // never answered can never get a baseline: drop them.
             if queue.is_empty()
@@ -885,6 +971,10 @@ impl Run {
             }
         }
         self.prog.queued_dirs.store(0, Ordering::SeqCst);
+        if let Some(why) = self.steady.unanswered() {
+            self.prog.unanswered.store(true, Ordering::SeqCst);
+            self.prog.error.lock().get_or_insert(why);
+        }
     }
 }
 
@@ -1070,22 +1160,35 @@ fn flip_case(path: &str) -> String {
     }
 }
 
+/// Marks the run done when its worker ends, by a panic too: the command
+/// line, the agent API and the dialog wait for `done` (#1862).
+struct DoneOnEnd(Arc<Progress>);
+
+impl Drop for DoneOnEnd {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            *self.0.error.lock() = Some("Stopped by an internal error".into());
+        }
+        self.0.done.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Start a run on a background thread. `host_header` is the authority
 /// (`host[:port]`).
 pub fn start(cfg: DiscoveryConfig, host_header: String, send: Sender) -> Arc<Progress> {
     let prog = Arc::new(Progress::default());
     let p = prog.clone();
     webprobe_support::util::spawn_contained("discovery", move || {
+        let _done = DoneOnEnd(p.clone());
         let _tool = crate::net::tool_scope("Target");
         let run = Run {
             pace: Pacer::new(cfg.rate_limit, cfg.time_limit_secs),
+            steady: Steady::new(send, &cfg.match_status),
             cfg,
             host_header,
-            send,
-            prog: p.clone(),
+            prog: p,
         };
         run.run();
-        p.done.store(true, Ordering::SeqCst);
     });
     prog
 }
@@ -1153,7 +1256,12 @@ pub struct Finished {
     pub found: Vec<Found>,
     /// Requests sent, HEAD fallbacks and evidence refetches included.
     pub sent: usize,
-    /// Why the run stopped early (the request cap), if it did.
+    /// Requests that got no answer.
+    pub failed: usize,
+    /// Whether no request got an answer at all.
+    pub unanswered: bool,
+    /// Why the run stopped early (the request cap, a server that refuses),
+    /// if it did.
     pub stopped: Option<String>,
 }
 
@@ -1165,6 +1273,7 @@ pub fn run_to_end(
     shared: Arc<crate::net::Shared>,
     origin: &str,
     cfg: DiscoveryConfig,
+    stop: &AtomicBool,
     mut on_found: impl FnMut(&Found),
 ) -> Result<Finished, NotAnOrigin> {
     let (https, host, port, authority) =
@@ -1183,6 +1292,9 @@ pub fn run_to_end(
         if done {
             break;
         }
+        if stop.load(Ordering::SeqCst) {
+            prog.stop.store(true, Ordering::SeqCst);
+        }
         std::thread::park_timeout(std::time::Duration::from_millis(100));
     }
     let found = prog.found.lock().clone();
@@ -1190,6 +1302,8 @@ pub fn run_to_end(
     Ok(Finished {
         found,
         sent: prog.sent.load(Ordering::SeqCst),
+        failed: prog.failed.load(Ordering::SeqCst),
+        unanswered: prog.unanswered.load(Ordering::SeqCst),
         stopped,
     })
 }
@@ -1233,4 +1347,84 @@ pub fn site_map_items(
             e
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(status: u16, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn path_of(req: &[u8]) -> String {
+        String::from_utf8_lossy(req)
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("/")
+            .to_string()
+    }
+
+    /// #1852: one thread asks for `/admin`, then `/later`, in the same wave.
+    /// The first is a result by the time the second is sent.
+    #[test]
+    fn a_result_is_reported_before_its_wave_ends() {
+        let prog = Arc::new(Progress::default());
+        let seen_by_later = Arc::new(Mutex::new(None));
+        let (p, seen) = (prog.clone(), seen_by_later.clone());
+        let send: Sender = Arc::new(move |req: &[u8]| {
+            Ok(match path_of(req).as_str() {
+                "/admin" => answer(200, "hello admin"),
+                "/later" => {
+                    let paths: Vec<String> =
+                        p.found.lock().iter().map(|f| f.path.clone()).collect();
+                    *seen.lock() = Some(paths);
+                    answer(404, "nope")
+                }
+                _ => answer(404, "nope"),
+            })
+        });
+        let cfg = DiscoveryConfig {
+            file_words: vec!["admin".into(), "later".into()],
+            extensions: Vec::new(),
+            test_variants: false,
+            threads: 1,
+            ..Default::default()
+        };
+        Run {
+            pace: Pacer::new(cfg.rate_limit, cfg.time_limit_secs),
+            steady: Steady::new(send, &cfg.match_status),
+            cfg,
+            host_header: "example.test".into(),
+            prog,
+        }
+        .run();
+        assert_eq!(
+            seen_by_later.lock().take(),
+            Some(vec!["/admin".to_string()]),
+            "results at the time of the wave's last request"
+        );
+    }
+
+    /// #1862: whoever waits for the run sees it end, and why.
+    #[test]
+    fn a_run_whose_worker_panics_still_ends() {
+        let send: Sender = Arc::new(|_req: &[u8]| panic!("a fault in the sender"));
+        let prog = start(DiscoveryConfig::default(), "example.test".into(), send);
+        let t0 = std::time::Instant::now();
+        while !prog.done.load(Ordering::SeqCst) {
+            assert!(t0.elapsed().as_secs() < 10, "the run never ended");
+            std::thread::park_timeout(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            prog.error
+                .lock()
+                .as_deref()
+                .is_some_and(|e| e.contains("internal error"))
+        );
+    }
 }

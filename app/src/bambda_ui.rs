@@ -7,6 +7,7 @@ use std::{
 use webprobe_core::{
     bambda::{Exchange, Program, RowResult},
     bambda_library::{Function, Script, Store},
+    history::Which,
     net,
 };
 
@@ -209,9 +210,9 @@ impl State {
                         }
                         // A test run: once against the newest recorded
                         // request, sending real requests to its host.
-                        let history = shared.history.rows();
-                        let entry = history
-                            .last()
+                        let newest = shared.history.newest(Which::All, 1, |_| true);
+                        let entry = newest
+                            .first()
                             .ok_or("HTTP history is empty: there is no request to test against")?;
                         let run = webprobe_core::bambda_active::test_run(&shared, &script, entry)
                             .map_err(|e| e.to_string())?;
@@ -245,7 +246,6 @@ impl State {
                         cancelled,
                     )
                     .map_err(|e| e.to_string())?;
-                    let history = shared.history.rows();
                     let mut rows = Vec::new();
                     let mut skipped = 0;
                     let cap = if report {
@@ -253,7 +253,8 @@ impl State {
                     } else {
                         20
                     };
-                    for entry in history.iter().rev().take(cap) {
+                    let history = shared.history.newest(Which::All, cap, |_| true);
+                    for entry in &history {
                         let size = entry
                             .req_raw
                             .len()

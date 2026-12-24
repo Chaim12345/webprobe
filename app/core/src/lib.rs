@@ -21,6 +21,7 @@ pub use webprobe_engine::api_defs;
 pub use webprobe_engine::api_workbench;
 pub use webprobe_engine::audit_plan;
 pub use webprobe_engine::authz;
+pub use webprobe_engine::collection_security;
 #[cfg(feature = "agent")]
 pub mod mcp_server;
 #[cfg(feature = "agent")]
@@ -29,6 +30,7 @@ pub use webprobe_engine::burp_config;
 pub use webprobe_engine::burp_items;
 pub use webprobe_engine::burp_project;
 pub use webprobe_engine::ca_export;
+pub use webprobe_engine::conversion_tags;
 pub mod collab_pump;
 pub use webprobe_collab::collaborator;
 pub use webprobe_engine::body_convert;
@@ -39,6 +41,9 @@ pub use webprobe_engine::discovery;
 pub use webprobe_engine::ext_ai;
 pub use webprobe_engine::ext_calls;
 pub use webprobe_engine::ext_host;
+#[cfg(feature = "wasm-ext")]
+pub mod fast_script;
+pub use webprobe_engine::fast_send;
 pub use webprobe_engine::forbidden_bypass;
 pub use webprobe_engine::fuzz;
 pub use webprobe_engine::graphql;
@@ -52,6 +57,10 @@ pub use webprobe_engine::param_discovery;
 pub use webprobe_engine::param_issues;
 pub use webprobe_engine::port_scan;
 pub use webprobe_engine::recon;
+pub use webprobe_engine::render_page;
+/// The smuggling and desync checks on one chosen request.
+pub use webprobe_engine::scan::checks::smuggling_probe;
+pub use webprobe_engine::steady;
 pub use webprobe_engine::subdomains;
 pub use webprobe_engine::tech_detect;
 pub use webprobe_engine::tool_settings;
@@ -77,7 +86,7 @@ mod intercept_release_tests;
 pub use webprobe_engine::intruder_run;
 pub use webprobe_engine::keystore;
 pub use webprobe_engine::live_active;
-pub use webprobe_intruder::intruder;
+pub use webprobe_intruder::{byte_text, counted, intruder};
 pub use webprobe_js_static::js_static;
 #[cfg(test)]
 mod jwt_tests;
@@ -90,7 +99,7 @@ pub use webprobe_analysis::analysis;
 pub use webprobe_codec::codec;
 pub use webprobe_codec::decoder_ops;
 pub use webprobe_support::{
-    body, browser_sandbox, charset, child_env, compare, diagnostics, dns, driven_browser,
+    body, browser_sandbox, charset, child_env, compare, diagnostics, dns, driven_browser, files,
     graphql_ws, grpc, hash_list, intercept_rules, jdk, jwt, logger, maven, mime, notice, organizer,
     paths, payload_lists, sandbox, seq_bits, streaming, sync, tls, util,
 };
@@ -181,6 +190,8 @@ pub fn register_runtime() {
     headless::register_browser_crawl();
     bambda_scan::register_post_scan();
     bambda_import::register();
+    #[cfg(feature = "wasm-ext")]
+    fast_script::register();
     #[cfg(feature = "agent")]
     agent_tools::register();
 }

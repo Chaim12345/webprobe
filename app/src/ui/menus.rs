@@ -39,18 +39,18 @@ pub fn copy_path(project_path: &str) -> String {
 /// Project > Save copy: write the current state next to the project file
 /// without changing which file the project is saved to.
 pub fn save_project_copy(app: &mut App) {
-    let (original, edited) = (app.proj.path.clone(), app.proj.path_edited);
+    let original = app.proj.path.clone();
     app.proj.path = copy_path(&original);
     let target = app.proj.path.clone();
-    let _ = crate::project_io::save_project(app, true);
+    // Not quiet: the user asked for this file, and the save says that it is
+    // there. A quiet one goes elsewhere while a crashed project waits.
+    let saved = crate::project_io::save_project(app, false);
     app.proj.path = original;
-    app.proj.path_edited = edited;
-    if std::path::Path::new(&target).exists() {
-        feedback::toast(Level::Success, format!("Project copy saved to {target}"));
-    } else {
+    // An older copy may be there: that the file exists says nothing (#1838).
+    if let Err(e) = saved {
         feedback::toast(
             Level::Error,
-            format!("Could not save a project copy to {target}"),
+            format!("Could not save a project copy to {target}: {e}"),
         );
     }
 }
@@ -66,6 +66,7 @@ pub fn project_window(app: &mut App, ctx: &egui::Context) {
     crate::dialog::window("Project file").default_pos(crate::theme::window_pos(ctx)).resizable(false).show_dialog(ctx, &mut open, |ui| {
         ui.label(RichText::new("Save the project to a file, or load (import) a project file into this session.").size(12.5).color(theme::ink_dim()));
         ui.add_space(4.0);
+        crate::project_start::project_file_box(app, ui);
         crate::project_io::project_controls(app, ui);
     });
     ctx.data_mut(|d| d.insert_temp(id, open));
@@ -168,8 +169,8 @@ pub fn burp_export_window_id() -> egui::Id {
     egui::Id::unique("burp_project_export_window")
 }
 
-/// Project > Export as Burp project file (.burp): append the history Burp
-/// does not have to a copy of the project it came from, or of one named
+/// Project > Export as Burp project file (.burp): add what Burp does not
+/// have to a copy of the project it came from, or of one named
 /// here. The writing runs on a worker thread; its report is shown in the
 /// same dialog an import uses.
 pub fn burp_export_window(app: &mut App, ctx: &egui::Context) {
@@ -196,12 +197,15 @@ pub fn burp_export_window(app: &mut App, ctx: &egui::Context) {
         .data_mut(|d| d.get_temp(base_id))
         .unwrap_or_else(|| origin.as_ref().map(|o| o.path.clone()).unwrap_or_default());
     let mut out: String = ctx.data_mut(|d| d.get_temp(out_id)).unwrap_or_default();
-    let rows = app.shared.history.len();
+    let tabs = app.shared.repeaters.lock().len();
+    let issues = app.shared.issues.lock().len();
+    let pinned = app.shared.organizer().lock().items.len();
+    let rows = app.shared.history.len() + tabs + issues + pinned;
     let mut start = false;
     crate::dialog::window("Export as Burp project").default_pos(crate::theme::window_pos(ctx)).resizable(false).show_dialog(ctx, &mut open, |ui| {
-        ui.label(RichText::new("Appends the history Burp does not have to a copy of a Burp project. The base file is only read. Repeater tabs, issues, the site map and Organizer items are not written.").size(12.5).color(theme::ink_dim()));
+        ui.label(RichText::new("Adds what Burp does not have to a copy of a Burp project: history, site map entries, changed notes and highlights, Repeater tabs, issues and Organizer items. The base file is only read.").size(12.5).color(theme::ink_dim()));
         ui.add_space(4.0);
-        ui.label("Base project");
+        ui.label("Base project (when empty: the imported file, or a new project if none was imported)");
         crate::file_chooser::path_field(ui, "burp_export_base", &mut base, "/path/to/project.burp", 420.0, crate::file_chooser::Mode::Open);
         ui.label("New file");
         crate::file_chooser::path_field(ui, "burp_export_out", &mut out, "/path/to/continued.burp", 420.0, crate::file_chooser::Mode::Save);
@@ -220,23 +224,23 @@ pub fn burp_export_window(app: &mut App, ctx: &egui::Context) {
             }
         };
         ui.label(webprobe_core::util::plurals(format!("{count} item(s) will be written")));
-        let ready = !key.0.is_empty() && !out.trim().is_empty() && app.proj.burp_export.is_none();
+        let ready = !out.trim().is_empty() && app.proj.burp_export.is_none();
         start = ui.add_enabled(ready, egui::Button::new("Export")).clicked();
     });
     if start {
         let shared = app.shared.clone();
         let (from, to) = (
-            std::path::PathBuf::from(base.trim()),
+            (!base.trim().is_empty()).then(|| std::path::PathBuf::from(base.trim())),
             std::path::PathBuf::from(out.trim()),
         );
         let slot = std::sync::Arc::new(webprobe_core::sync::Mutex::new(None));
         let report = slot.clone();
         let spawned = webprobe_core::util::try_spawn_named("burp-export", move || {
-            let lines = match webprobe_core::burp_project::export_session(&shared, Some(&from), &to)
-            {
-                Ok(done) => done.lines(),
-                Err(e) => vec![format!("Export failed: {e}")],
-            };
+            let lines =
+                match webprobe_core::burp_project::export_session(&shared, from.as_deref(), &to) {
+                    Ok(done) => done.lines(),
+                    Err(e) => vec![format!("Export failed: {e}")],
+                };
             *report.lock() = Some(lines);
         });
         match spawned {

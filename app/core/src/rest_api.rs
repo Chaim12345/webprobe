@@ -395,6 +395,7 @@ fn tools_call(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>, body:
             json!({"error": "tool is required"}),
         );
     };
+    let name = name.to_string();
     let args = value.get("args").cloned().unwrap_or_else(|| json!({}));
     let origins: Vec<String> = value
         .get("origins")
@@ -410,14 +411,63 @@ fn tools_call(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>, body:
     let project = value
         .get("project")
         .and_then(Value::as_str)
-        .unwrap_or("api");
+        .unwrap_or("api")
+        .to_string();
     let goal = value
         .get("goal")
         .and_then(Value::as_str)
-        .unwrap_or("api tool call");
-    let result =
-        crate::agent::artex::catalog::call(shared, task, project, goal, &origins, name, args);
-    respond(stream, 200, "OK", result);
+        .unwrap_or("api tool call")
+        .to_string();
+    // The tool runs beside this thread, which watches the connection: a call
+    // nobody waits for any more is stopped (#1842).
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (stop, shared) = (cancel.clone(), shared.clone());
+    let (answer, answered) = std::sync::mpsc::channel();
+    let started = crate::util::try_spawn_named("rest-api-tool", move || {
+        let caller = crate::agent::artex::catalog::Caller {
+            task,
+            project: &project,
+            goal: &goal,
+            origins: &origins,
+            cancel,
+        };
+        let result = crate::agent::artex::catalog::run(&shared, &caller, &name, args);
+        let _ = answer.send(result);
+    });
+    let failed = json!({"error": "the tool call ended with an internal error"});
+    if started.is_err() {
+        return respond(stream, 500, "Internal Server Error", failed);
+    }
+    loop {
+        match answered.recv_timeout(std::time::Duration::from_millis(250)) {
+            Ok(result) => return respond(stream, 200, "OK", result),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if client_gone(stream) {
+                    stop.store(true, Ordering::SeqCst);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return respond(stream, 500, "Internal Server Error", failed);
+            }
+        }
+    }
+}
+
+/// Whether the client closed the connection it waits on.
+#[cfg(feature = "agent")]
+fn client_gone(stream: &std::net::TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let seen = stream.peek(&mut [0u8; 1]);
+    let _ = stream.set_nonblocking(false);
+    match seen {
+        Ok(n) => n == 0,
+        Err(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+        ),
+    }
 }
 
 /// The key is a path prefix (Burp's API style). Returns the path without
@@ -828,26 +878,26 @@ fn dashboard_data(
             }));
         }
     }
-    let issues = shared.issues.lock();
-    let mut sorted: Vec<&scan::ScanIssue> = issues.iter().collect();
-    let by_rank = |a: &&scan::ScanIssue, b: &&scan::ScanIssue| {
-        severity_rank(&a.sev)
-            .cmp(&severity_rank(&b.sev))
-            .then(b.ts.cmp(&a.ts))
+    // The lock is let go before the answer is written: a client that reads
+    // slowly must not hold up the scanner and the window (#1795).
+    let (snapshot, issues_total) = {
+        let issues = shared.issues.lock();
+        let mut sorted: Vec<&scan::ScanIssue> = issues.iter().collect();
+        let by_rank = |a: &&scan::ScanIssue, b: &&scan::ScanIssue| {
+            severity_rank(&a.sev)
+                .cmp(&severity_rank(&b.sev))
+                .then(b.ts.cmp(&a.ts))
+        };
+        // A poll must not sort the whole issue list under the lock: pick the
+        // snapshot's worth by rank first, then order just those.
+        if sorted.len() > DASHBOARD_MAX_ISSUES {
+            sorted.select_nth_unstable_by(DASHBOARD_MAX_ISSUES - 1, by_rank);
+            sorted.truncate(DASHBOARD_MAX_ISSUES);
+        }
+        sorted.sort_by(by_rank);
+        let snapshot: Vec<Value> = sorted.into_iter().map(dashboard_issue_summary).collect();
+        (snapshot, issues.len())
     };
-    // A poll must not sort the whole issue list under the lock: pick the
-    // snapshot's worth by rank first, then order just those.
-    if sorted.len() > DASHBOARD_MAX_ISSUES {
-        sorted.select_nth_unstable_by(DASHBOARD_MAX_ISSUES - 1, by_rank);
-        sorted.truncate(DASHBOARD_MAX_ISSUES);
-    }
-    sorted.sort_by(by_rank);
-    let issues_total = issues.len();
-    let snapshot: Vec<Value> = sorted
-        .into_iter()
-        .take(DASHBOARD_MAX_ISSUES)
-        .map(dashboard_issue_summary)
-        .collect();
     respond_no_store(
         stream,
         200,
@@ -878,8 +928,15 @@ fn dashboard_issue(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>, 
     let Ok(wanted) = id.parse::<u64>() else {
         return respond_no_store(stream, 404, "Not Found", json!({"error": "unknown issue"}));
     };
-    let issues = shared.issues.lock();
-    let Some(issue) = issues.iter().find(|issue| issue.id == wanted) else {
+    // A copy (the evidence bytes are shared), so that the lock is not held
+    // while the answer is written.
+    let found = shared
+        .issues
+        .lock()
+        .iter()
+        .find(|issue| issue.id == wanted)
+        .cloned();
+    let Some(issue) = found else {
         return respond_no_store(stream, 404, "Not Found", json!({"error": "unknown issue"}));
     };
     let evidence: Vec<Value> = issue
@@ -1473,6 +1530,54 @@ mod tests {
         assert_eq!(body["tool"], "project_info");
     }
 
+    /// #1842: a tool call stops when the client that waits for it goes away.
+    #[cfg(feature = "agent")]
+    #[test]
+    fn a_tool_call_ends_with_its_client() {
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}/", target.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in target.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = s.read(&mut [0u8; 65536]);
+                    std::thread::park_timeout(std::time::Duration::from_millis(20));
+                    let _ = s.write_all(b"HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n");
+                });
+            }
+        });
+        let api = keyed_api();
+        let (shared, port) = start_test_server(&api);
+        let calls = || {
+            let args = json!({});
+            let out =
+                crate::agent::artex::catalog::call(&shared, 0, "t", "g", &[], "scan_status", args);
+            let status: Value = serde_json::from_str(out["content"].as_str().unwrap()).unwrap();
+            status["calls"].as_array().unwrap().len()
+        };
+        let wait_for = |n: usize| {
+            let started = std::time::Instant::now();
+            while calls() != n {
+                assert!(started.elapsed().as_secs() < 30, "still {} calls", calls());
+                std::thread::yield_now();
+            }
+        };
+        let words: Vec<String> = (0..50_000).map(|i| format!("w{i}")).collect();
+        let body = json!({"tool": "discover_content", "origins": [origin],
+            "args": {"url": origin, "words": words, "threads": 2}})
+        .to_string();
+        let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            client,
+            "POST /{}/v0.1/tools/call HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            api.keys[0],
+            body.len()
+        )
+        .unwrap();
+        wait_for(1);
+        drop(client);
+        wait_for(0);
+    }
+
     /// F-28: the snapshot lists scans and issues, severity-then-recency,
     /// capped with the full count alongside.
     #[test]
@@ -1589,6 +1694,46 @@ mod tests {
             None,
         );
         assert_eq!(code, 404);
+    }
+
+    /// A client that asks and does not read holds no lock (#1795).
+    #[test]
+    fn a_client_that_does_not_read_leaves_the_issues_free() {
+        let api = keyed_api();
+        let (shared, port) = start_test_server(&api);
+        let key = api.keys[0].clone();
+        // Both answers are about 25 MB, more than the socket buffers take.
+        let message = vec![b'A'; DASHBOARD_EVIDENCE_MAX];
+        for id in 0..DASHBOARD_MAX_ISSUES as u64 {
+            let mut issue = seeded_issue(id, "high", id);
+            issue.host = "h".repeat(50_000);
+            if id == 0 {
+                issue.evidence =
+                    vec![webprobe_support::issues::ScanEvidence::new(&message, None); 400];
+            }
+            shared.issues.lock().push(issue);
+        }
+        for route in ["data", "issue/0"] {
+            let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client
+                .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+                .unwrap();
+            let asked = format!(
+                "GET /{key}/v0.1/dashboard/{route} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n"
+            );
+            client.write_all(asked.as_bytes()).unwrap();
+            // The answer has begun, and its end cannot have been written.
+            assert_eq!(client.peek(&mut [0u8; 1]).unwrap(), 1, "{route}");
+            let (free, seen) = std::sync::mpsc::channel();
+            let issues = shared.clone();
+            std::thread::spawn(move || {
+                drop(issues.issues.lock());
+                let _ = free.send(());
+            });
+            let wait = std::time::Duration::from_secs(10);
+            assert!(seen.recv_timeout(wait).is_ok(), "{route}: the list is held");
+            drop(client);
+        }
     }
 
     /// F-28: `dashboard_only` refuses every non-GET method; GETs, dashboard

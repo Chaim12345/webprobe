@@ -59,6 +59,8 @@ pub struct LogEntry {
     pub https: bool,
     pub path: String,
     pub status: String,
+    /// 0 for a proxy row whose request was still in the project file when the
+    /// row was made: it is then the length of the history item's.
     pub req_len: usize,
     pub resp_len: usize,
     pub mime: String,
@@ -217,6 +219,28 @@ pub struct CaptureSearch {
     pub negative_search: bool,
 }
 
+impl CaptureSearch {
+    /// The term as a regular expression; None when it is not one. The last
+    /// one is kept, since a filter asks for it with every message (#1793).
+    fn compiled(&self) -> Option<regex::bytes::Regex> {
+        type Last = Option<(String, bool, Option<regex::bytes::Regex>)>;
+        static LAST: crate::sync::Mutex<Last> = crate::sync::Mutex::new(None);
+        let mut last = LAST.lock();
+        if let Some((term, case_sensitive, re)) = &*last
+            && *term == self.term
+            && *case_sensitive == self.case_sensitive
+        {
+            return re.clone();
+        }
+        let re = regex::bytes::RegexBuilder::new(&self.term)
+            .case_insensitive(!self.case_sensitive)
+            .build()
+            .ok();
+        *last = Some((self.term.clone(), self.case_sensitive, re.clone()));
+        re
+    }
+}
+
 /// What the capture filter looks at in one exchange.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CaptureRow<'a> {
@@ -239,6 +263,12 @@ impl CaptureFilter {
 
     /// Whether an exchange becomes a Logger row.
     pub fn accepts(&self, row: &CaptureRow) -> bool {
+        !self.capture_enabled || (self.accepts_listed(row) && self.search_ok(row))
+    }
+
+    /// [`Self::accepts`] by everything but the search term, which alone looks
+    /// at the messages.
+    pub fn accepts_listed(&self, row: &CaptureRow) -> bool {
         if !self.capture_enabled {
             return true;
         }
@@ -265,10 +295,7 @@ impl CaptureFilter {
             Some(b'5') => s.capture_5xx,
             _ => true,
         };
-        if !status_ok || !self.mime_ok(row.mime) {
-            return false;
-        }
-        self.search_ok(row)
+        status_ok && self.mime_ok(row.mime)
     }
 
     fn mime_ok(&self, mime: &str) -> bool {
@@ -306,10 +333,8 @@ impl CaptureFilter {
         let found = if s.regex {
             // A term that is not a regex matches nothing rather than
             // everything: the filter stays as narrow as it was written.
-            regex::bytes::RegexBuilder::new(&s.term)
-                .case_insensitive(!s.case_sensitive)
-                .build()
-                .is_ok_and(|re| re.is_match(row.request) || re.is_match(row.response))
+            s.compiled()
+                .is_some_and(|re| re.is_match(row.request) || re.is_match(row.response))
         } else {
             let needle = s.term.as_bytes();
             let contains = |hay: &[u8]| {
@@ -528,6 +553,14 @@ impl Logger {
         while self.entries.len() > self.cap {
             if let Some(gone) = self.entries.pop_front() {
                 self.body_bytes = self.body_bytes.saturating_sub(body_len(&gone));
+                // Both lists are in the order of the ids.
+                while self
+                    .with_bodies
+                    .front()
+                    .is_some_and(|&held| held <= gone.id)
+                {
+                    self.with_bodies.pop_front();
+                }
             }
         }
         if size > 0 {
@@ -629,7 +662,7 @@ pub const CSV_COLUMNS: [&str; 10] = [
 /// with embedded quotes doubled. A leading `=`, `+`, `-` or `@` is prefixed
 /// with `'` so a spreadsheet does not evaluate traffic as a formula.
 pub fn csv_field(s: &str) -> String {
-    let s = if s.starts_with(['=', '+', '-', '@']) {
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{s}")
     } else {
         s.to_string()
@@ -913,6 +946,40 @@ mod tests {
         assert_eq!(log.len(), 3);
         let ids: Vec<u64> = log.entries.iter().map(|e| e.id).collect();
         assert_eq!(ids, vec![3, 4, 5]);
+    }
+
+    /// #1793: a row that is gone is not kept in the list of messages either.
+    #[test]
+    fn evicted_rows_leave_the_list_of_messages() {
+        let mut log = Logger::new(2);
+        let body: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"x"[..]);
+        for _ in 0..5 {
+            log.push(LogEntry {
+                request: Some(body.clone()),
+                ..sample()
+            });
+        }
+        assert_eq!(log.with_bodies, [4, 5]);
+        assert_eq!(log.body_bytes, 2);
+    }
+
+    #[test]
+    fn a_changed_search_term_is_compiled_again() {
+        let finds = |term: &str, case_sensitive| {
+            let mut f = CaptureFilter::default();
+            f.by_search.term = term.into();
+            f.by_search.regex = true;
+            f.by_search.case_sensitive = case_sensitive;
+            f.accepts(&CaptureRow {
+                request: b"GET /Admin HTTP/1.1\r\n\r\n",
+                ..Default::default()
+            })
+        };
+        assert!(finds("/a.min", false));
+        assert!(!finds("/a.min", true));
+        assert!(finds("/A.min", true));
+        assert!(!finds("(", true));
+        assert!(finds("/a.min", false));
     }
 
     #[test]

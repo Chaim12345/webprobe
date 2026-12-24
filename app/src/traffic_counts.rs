@@ -1,8 +1,7 @@
 //! What the Dashboard and the first-steps list count in the history, kept
 //! between frames: each frame counts only the rows that came in.
 
-use crate::net::HistEntry;
-use webprobe_core::history::{Cursor, ProxyHistory};
+use webprobe_core::history::{Cursor, ProxyHistory, Row};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Counts {
@@ -17,11 +16,11 @@ pub struct Counts {
 }
 
 impl Counts {
-    fn add(&mut self, e: &HistEntry) {
+    fn add(&mut self, e: &Row) {
         if e.source.is_proxy() {
             self.proxied += 1;
             self.audited += usize::from(e.audited);
-            self.no_response += usize::from(e.resp_raw.is_none());
+            self.no_response += usize::from(!e.has_response);
         }
         // Seeded test rows (the WEBPROBE_SEED_HISTORY hook) carry a tiny
         // counter as their timestamp and must not tick the first steps.
@@ -41,7 +40,9 @@ pub struct TrafficCounts {
 
 impl TrafficCounts {
     pub fn now(&mut self, history: &ProxyHistory) -> Counts {
-        let edits = history.edits();
+        // Not a late IP address: nothing counted here depends on it, and
+        // with it each new host had the whole history counted again.
+        let edits = history.shown_edits();
         if edits != self.edits {
             *self = Self {
                 edits,
@@ -57,7 +58,7 @@ impl TrafficCounts {
 
     fn count_new(&mut self, history: &ProxyHistory) -> bool {
         let counts = &mut self.counts;
-        let count = |e: &std::sync::Arc<HistEntry>| -> Option<()> {
+        let count = |e: &Row| -> Option<()> {
             counts.add(e);
             None
         };
@@ -68,7 +69,7 @@ impl TrafficCounts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::HistSource;
+    use crate::net::{HistEntry, HistSource};
 
     #[test]
     fn the_counts_follow_the_history() {
@@ -110,6 +111,14 @@ mod tests {
         // An edit and a removal are seen too.
         history.update(1, |e| e.audited = true);
         assert_eq!(counts.now(&history), Counts { audited: 4, ..all });
+        // A late IP address is not a reason to count again: a wrong count
+        // put in by hand stays until something counted does change.
+        counts.counts.real = 77;
+        history.fill_ip("", "127.0.0.1");
+        assert_eq!(history.row(1).unwrap().ip(), "127.0.0.1");
+        assert_eq!(counts.now(&history).real, 77);
+        history.update(1, |e| e.note = Some("n".into()));
+        assert_eq!(counts.now(&history).real, 4);
         history.retain(|e| e.id == 4);
         assert_eq!(counts.now(&history).proxied, 1);
         history.replace_all(vec![row(4), row(1)]);

@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use crate::ext_host::LoadedExtension;
 use crate::net::Shared;
-use webprobe_support::ext::ProxyHooks as _;
+use webprobe_support::ext::{ProxyHooks as _, RunState};
 
 pub use webprobe_support::ext::{
     ExtSettings, ext_settings_file, load_ext_settings, save_ext_settings,
@@ -578,6 +578,7 @@ pub fn reload_changed(
     let watched: Vec<Watched> = crate::ext_host::with_host(shared, |h| {
         h.extensions
             .iter()
+            .filter(|e| e.hooks.run_state() == RunState::Running)
             .filter_map(|e| {
                 let s = e.source.clone().filter(|s| s.auto_reload)?;
                 Some((Arc::clone(&e.hooks), s, e.launch))
@@ -596,25 +597,7 @@ pub fn reload_changed(
         match start_with(&item, shared, launch.startup, launch.headless) {
             Ok(fresh) => {
                 let name = fresh.hooks.extension_name().to_string();
-                let swapped = crate::ext_host::with_host(shared, |h| {
-                    match h
-                        .extensions
-                        .iter()
-                        .position(|e| Arc::ptr_eq(&e.hooks, &hooks))
-                    {
-                        Some(i) => {
-                            let mut fresh = fresh;
-                            fresh.enabled = h.extensions[i].enabled;
-                            Ok(std::mem::replace(&mut h.extensions[i], fresh))
-                        }
-                        // Unloaded meanwhile: the fresh one is not wanted.
-                        None => Err(fresh),
-                    }
-                });
-                let gone = swapped.is_err();
-                // Unloaded outside the host lock: an unload can take time.
-                drop(swapped);
-                if !gone {
+                if put_in_place(shared, &hooks, fresh) {
                     shared.log(&format!(
                         "Extension reloaded after its file changed: {name} ({} {})",
                         item.kind.label(),
@@ -637,6 +620,153 @@ pub fn reload_changed(
         shared.wake();
     }
     reloaded
+}
+
+/// How long the first use of Java may take: a JDK of 200 MB may be downloaded
+/// first, and WebProbe's bridge is compiled.
+const PREPARE_LIMIT: Duration = Duration::from_secs(600);
+
+/// Get ready what every Java extension needs, within [`PREPARE_LIMIT`].
+fn prepare_java() -> Result<(), StartError> {
+    use crate::ext_host::SidecarError;
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::util::spawn_contained("ext_prepare", move || {
+        let _ = tx.send(crate::ext_host::prepare_java());
+    });
+    let done = rx.recv_timeout(PREPARE_LIMIT).unwrap_or_else(|e| {
+        Err(SidecarError::Resource(match e {
+            std::sync::mpsc::RecvTimeoutError::Timeout => format!(
+                "Java was not ready for extensions within {} s",
+                PREPARE_LIMIT.as_secs()
+            ),
+            std::sync::mpsc::RecvTimeoutError::Disconnected => {
+                "getting Java ready for extensions stopped without a result".into()
+            }
+        }))
+    });
+    done.map_err(StartError::Java)
+}
+
+/// Put `fresh` in the place of the extension with `hooks`, which is unloaded.
+/// False when that one was removed meanwhile: then `fresh` is not wanted.
+fn put_in_place(
+    shared: &Shared,
+    hooks: &Arc<dyn webprobe_support::ext::ProxyHooks>,
+    mut fresh: LoadedExtension,
+) -> bool {
+    let swapped = crate::ext_host::with_host(shared, |h| {
+        let mut all = h.extensions.iter_mut();
+        match all.find(|e| Arc::ptr_eq(&e.hooks, hooks)) {
+            Some(old) => {
+                fresh.enabled = old.enabled;
+                Ok(std::mem::replace(old, fresh))
+            }
+            None => Err(fresh),
+        }
+    });
+    // Dropped, and so unloaded, outside the host lock: that can take time.
+    swapped.is_ok()
+}
+
+/// Start an extension that has stopped once more, in its place in the list
+/// and with the data it had. Its name, or None when it is not in the list any
+/// more or was not installed from anywhere.
+pub fn restart(
+    shared: &Arc<Shared>,
+    hooks: &Arc<dyn webprobe_support::ext::ProxyHooks>,
+) -> Result<Option<String>, StartError> {
+    let found = crate::ext_host::with_host(shared, |h| {
+        let mut all = h.extensions.iter();
+        let e = all.find(|e| Arc::ptr_eq(&e.hooks, hooks))?;
+        let (item, launch) = (e.source.clone()?, e.launch);
+        let key = crate::ext_host::extension_key(e);
+        if let Some(data) = hooks.extension_data() {
+            h.saved_data.insert(key, data);
+        }
+        Some((item, launch))
+    });
+    let Some((item, launch)) = found else {
+        return Ok(None);
+    };
+    let fresh = start_with(&item, shared, launch.startup, launch.headless)?;
+    let name = fresh.hooks.extension_name().to_string();
+    Ok(put_in_place(shared, hooks, fresh).then_some(name))
+}
+
+/// [`restart`] on a thread of its own; the outcome goes to the event log.
+/// `done` is called at the end.
+pub fn restart_in_background(
+    shared: &Arc<Shared>,
+    hooks: Arc<dyn webprobe_support::ext::ProxyHooks>,
+    done: impl FnOnce() + Send + 'static,
+) {
+    let shared = Arc::clone(shared);
+    crate::util::spawn_contained("ext_restart", move || {
+        if let Some(text) = restart_and_say(&shared, &hooks) {
+            shared.log(&text);
+        }
+        done();
+        shared.wake();
+    });
+}
+
+/// [`restart`], and what there is to say about it.
+fn restart_and_say(
+    shared: &Arc<Shared>,
+    hooks: &Arc<dyn webprobe_support::ext::ProxyHooks>,
+) -> Option<String> {
+    match restart(shared, hooks) {
+        Ok(name) => name.map(|name| format!("Extension {name} was started again")),
+        Err(e) => Some(format!(
+            "Extension {} could not be started again: {e}",
+            hooks.extension_name()
+        )),
+    }
+}
+
+/// In a run without a window nobody can press Restart: start an extension
+/// that stops again by itself, once in the run for each.
+fn restart_when_stopped(shared: &Arc<Shared>) {
+    /// Where the extensions came from that had their restart.
+    #[derive(Default, Clone)]
+    struct Restarted(Arc<webprobe_support::sync::Mutex<std::collections::BTreeSet<String>>>);
+    let weak = Arc::downgrade(shared);
+    let restart_stopped = move || {
+        let Some(shared) = weak.upgrade() else { return };
+        // A start takes seconds, and the caller is the extension's reader.
+        crate::util::spawn_contained("ext_restart", move || {
+            let had: Restarted = shared.tool_state.get_or_insert();
+            for (hooks, source) in stopped(&shared) {
+                let first = had.0.lock().insert(source);
+                if first && let Some(text) = restart_and_say(&shared, &hooks) {
+                    crate::ext_calls::report_extension(&shared, &text);
+                }
+            }
+        });
+    };
+    crate::ext_calls::when_extension_stops(shared, Arc::new(restart_stopped));
+}
+
+type Stopped = (Arc<dyn webprobe_support::ext::ProxyHooks>, String);
+
+/// The extensions loaded for a run without a window that have stopped though
+/// nobody wanted them to, and where they came from.
+fn stopped(shared: &Shared) -> Vec<Stopped> {
+    crate::ext_host::with_host(shared, |h| {
+        let all = h.extensions.iter().filter(|e| e.launch.headless);
+        all.filter(|e| !e.hooks.healthy() && !e.hooks.ended_as_asked())
+            .filter_map(|e| Some((Arc::clone(&e.hooks), e.source.as_ref()?.source.clone())))
+            .collect()
+    })
+}
+
+/// The names of the extensions a headless run was to have and is without: they
+/// stopped, and the one restart did not bring them back or has yet to.
+pub fn missing(shared: &Shared) -> Vec<String> {
+    let stopped = stopped(shared).into_iter();
+    stopped
+        .map(|(hooks, _)| hooks.extension_name().to_string())
+        .collect()
 }
 
 /// Start the auto-reload watcher once per session: a tick a second while
@@ -663,7 +793,8 @@ pub fn watch_for_changes(shared: &Arc<Shared>) {
 }
 
 /// Load an extension in the background and append it to the host; the
-/// outcome goes to the event log, and `done` is called with it.
+/// outcome goes to the event log, and `done` is called with it. One that is
+/// switched off is listed, not started (#1796).
 pub fn start_in_background(
     shared: &Arc<Shared>,
     item: Installed,
@@ -687,7 +818,12 @@ pub fn start_in_background_live(
         if item.auto_reload {
             watch_for_changes(&shared);
         }
-        let result = start(&item, &shared, false).map(|ext| {
+        let ext = if item.enabled {
+            start(&item, &shared, false)
+        } else {
+            Ok(listed_only(&item))
+        };
+        let result = ext.map(|ext| {
             crate::ext_host::with_host(&shared, move |host| {
                 let name = ext.hooks.extension_name().to_string();
                 let live = LiveHooks(Arc::downgrade(&ext.hooks));
@@ -698,7 +834,12 @@ pub fn start_in_background_live(
         });
         match &result {
             Ok((name, _)) => shared.log(&format!(
-                "Extension loaded: {name} ({} {})",
+                "Extension {}: {name} ({} {})",
+                if item.enabled {
+                    "loaded"
+                } else {
+                    "added, switched off"
+                },
                 item.kind.label(),
                 item.source
             )),
@@ -763,6 +904,200 @@ pub fn current(shared: &Shared) -> InstalledList {
     })
 }
 
+/// Stands in `host.extensions` for an installed extension that is switched
+/// off (#1796), so it keeps its place in the list (the hook order) and in
+/// extensions.json while none of its code runs. It also stands there while
+/// [`set_enabled`]'s worker stops the running one or starts it again.
+struct StandIn {
+    name: String,
+    /// A worker is stopping or starting the extension; it does what the
+    /// row's switch says once it is done, so a click meanwhile only flips
+    /// the switch. Changed with the host locked.
+    changing: std::sync::atomic::AtomicBool,
+    /// The extension being stopped, so WebProbe's exit waits for its
+    /// unloading handlers ([`unload_all`]).
+    stopping: webprobe_support::sync::Mutex<Option<Hooks>>,
+}
+
+type Hooks = Arc<dyn webprobe_support::ext::ProxyHooks>;
+
+impl webprobe_support::ext::ProxyHooks for StandIn {
+    fn extension_name(&self) -> &str {
+        &self.name
+    }
+    fn run_state(&self) -> RunState {
+        if self.changing.load(std::sync::atomic::Ordering::SeqCst) {
+            RunState::Changing
+        } else {
+            RunState::Off
+        }
+    }
+    fn unload(&self) {
+        let stopping = self.stopping.lock().clone();
+        if let Some(hooks) = stopping {
+            hooks.unload();
+        }
+    }
+}
+
+/// A switched-off extension as listed when it was never started: only the
+/// extension itself knows its name, so it goes by its file or command.
+fn listed_only(item: &Installed) -> LoadedExtension {
+    let source = item.source.trim();
+    let file = std::path::Path::new(source).file_name();
+    let name = match (item.kind, file) {
+        (Kind::Java, Some(file)) => file.to_string_lossy().into_owned(),
+        _ => source.to_string(),
+    };
+    let mut listed = LoadedExtension::new(StandIn {
+        name,
+        changing: false.into(),
+        stopping: Default::default(),
+    });
+    listed.enabled = false;
+    listed.source = Some(item.clone());
+    listed
+}
+
+/// The switch of the extension at `index` (#1796): off stops it, on starts
+/// it, both in the background, and it keeps its place in the list. A
+/// built-in extension has nothing to start again: only its hooks go unused.
+/// False when there is no such row or it already stands so.
+pub fn set_enabled(shared: &Arc<Shared>, index: usize, on: bool) -> bool {
+    let clicked = crate::ext_host::with_host(shared, |h| {
+        let e = h.extensions.get_mut(index).filter(|e| e.enabled != on)?;
+        e.enabled = on;
+        let name = e.hooks.extension_name().to_string();
+        let running = match e.hooks.run_state() {
+            RunState::Changing => return Some((name, None)),
+            RunState::Running if on || e.source.is_none() => return Some((name, None)),
+            RunState::Running => true,
+            RunState::Off => false,
+        };
+        let key = crate::ext_host::extension_key(e);
+        if let Some(data) = e.hooks.extension_data() {
+            h.saved_data.insert(key.clone(), data);
+        }
+        let saved = h.saved_data.get(&key).cloned();
+        let row = Arc::new(StandIn {
+            name: name.clone(),
+            changing: true.into(),
+            stopping: webprobe_support::sync::Mutex::new(running.then(|| Arc::clone(&e.hooks))),
+        });
+        e.hooks = row.clone();
+        Some((name, Some((row, key, saved))))
+    });
+    let Some((name, work)) = clicked else {
+        return false;
+    };
+    let word = if on { "enabled" } else { "disabled" };
+    shared.log(&format!("Extension {name} {word}"));
+    if let Some((row, key, saved)) = work {
+        let shared = Arc::clone(shared);
+        crate::util::spawn_contained("ext_switch", move || {
+            stop_replaced(&shared, &row, &key, saved.as_ref());
+            follow_switch(&shared, &row);
+            shared.wake();
+        });
+    }
+    true
+}
+
+/// Unload the extension `row` took the place of, and keep the data its
+/// unloading handler saved, unless what was `saved` at the click is no
+/// longer there (another project was opened meanwhile).
+fn stop_replaced(shared: &Shared, row: &StandIn, key: &str, saved: Option<&serde_json::Value>) {
+    let Some(old) = row.stopping.lock().clone() else {
+        return;
+    };
+    old.unload();
+    if let Some(data) = old.extension_data() {
+        crate::ext_host::with_host(shared, |h| {
+            if h.saved_data.get(key) == saved {
+                h.saved_data.insert(key.to_string(), data);
+            }
+        });
+    }
+    let held = row.stopping.lock().take();
+    drop((held, old));
+}
+
+/// Start the extension `row` stands for as long as its switch is on, until
+/// it runs, fails to start, is switched off or is gone from the list.
+fn follow_switch(shared: &Arc<Shared>, row: &Arc<StandIn>) {
+    let hooks: Hooks = row.clone();
+    let place = |h: &crate::ext_host::ExtensionHost| {
+        h.extensions
+            .iter()
+            .position(|e| Arc::ptr_eq(&e.hooks, &hooks))
+    };
+    loop {
+        let wanted = crate::ext_host::with_host(shared, |h| {
+            let e = &h.extensions[place(h)?];
+            if !e.enabled {
+                row.changing
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                return None;
+            }
+            Some((e.source.clone()?, e.launch.headless))
+        });
+        let Some((item, headless)) = wanted else {
+            return;
+        };
+        let item = Installed {
+            enabled: true,
+            ..item
+        };
+        if item.auto_reload {
+            watch_for_changes(shared);
+        }
+        // A panic is a failed start too: the row must not stay "changing".
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            start_with(&item, shared, false, headless).map_err(|e| e.to_string())
+        }))
+        .unwrap_or_else(|_| Err("the loader stopped without a result".into()));
+        let what = format!("{} {}", item.kind.label(), item.source);
+        match started {
+            Ok(mut fresh) => {
+                let name = fresh.hooks.extension_name().to_string();
+                let unwanted = crate::ext_host::with_host(shared, |h| {
+                    match place(h).filter(|&at| h.extensions[at].enabled) {
+                        Some(at) => {
+                            // Auto-reload may have been switched meanwhile.
+                            fresh.source = h.extensions[at].source.take();
+                            h.extensions[at] = fresh;
+                            None
+                        }
+                        None => Some(fresh),
+                    }
+                });
+                if unwanted.is_none() {
+                    shared.log(&format!("Extension loaded: {name} ({what})"));
+                    return;
+                }
+                // Unloaded outside the host lock, then the switch is read
+                // again.
+                drop(unwanted);
+            }
+            Err(e) => {
+                shared.log(&format!("Extension failed to load ({what}): {e}"));
+                let listed = crate::ext_host::with_host(shared, |h| {
+                    let at = place(h).filter(|&at| h.extensions[at].enabled)?;
+                    let source = h.extensions.remove(at).source?;
+                    h.not_loaded.push(Installed {
+                        enabled: true,
+                        ..source
+                    });
+                    Some(())
+                });
+                if listed.is_some() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// Load every remembered extension, one after another, in order.
 pub fn load_all(shared: &Arc<Shared>) {
     load_all_with(shared, load(), &webprobe_support::ext::load_ext_settings());
@@ -770,7 +1105,8 @@ pub fn load_all(shared: &Arc<Shared>) {
 
 /// [`load_all`] for a given list and settings. With "Automatically reload
 /// extensions on startup" off (#1009), every extension is listed as not
-/// loaded and none is started.
+/// loaded and none is started. One that is switched off is listed in its
+/// place and not started (#1796).
 pub fn load_all_with(
     shared: &Arc<Shared>,
     list: InstalledList,
@@ -815,10 +1151,14 @@ pub fn load_all_with(
         // Clears the flag even if a start panics (F-25 review): saves
         // must not stay refused until WebProbe restarts.
         let _settles = SettlesOnDrop(Arc::clone(&shared));
-        if list.iter().any(|i| i.auto_reload) {
+        if list.iter().any(|i| i.enabled && i.auto_reload) {
             watch_for_changes(&shared);
         }
         for item in list {
+            if !item.enabled {
+                crate::ext_host::with_host(&shared, |h| h.extensions.push(listed_only(&item)));
+                continue;
+            }
             match start(&item, &shared, true) {
                 Ok(ext) => {
                     shared.log(&format!(
@@ -927,7 +1267,8 @@ pub fn egress_note(plan: &[Installed]) -> Option<String> {
 }
 
 /// Load a plan and wait for it: each extension is started in turn, all
-/// within `timeout`, and always without a window (a batch run never opens
+/// within `timeout` (what the first use of Java needs is done before and has a
+/// limit of its own), and always without a window (a batch run never opens
 /// one). `Ok` lists the names that loaded; `Err` lists every extension that
 /// did not (a missing file, a load error, a timeout), so the caller can stop
 /// before any traffic is sent. An extension that is still starting when the
@@ -938,7 +1279,6 @@ pub fn load_headless(
     plan: &[Installed],
     timeout: Duration,
 ) -> Result<Vec<String>, Vec<String>> {
-    let deadline = std::time::Instant::now() + timeout;
     let mut names = Vec::new();
     // A jar that is not a file is known before anything starts: report every
     // such path at once and start nothing.
@@ -955,6 +1295,14 @@ pub fn load_headless(
     if plan.iter().any(|i| i.auto_reload) {
         watch_for_changes(shared);
     }
+    restart_when_stopped(shared);
+    if let Some(item) = plan.iter().find(|i| i.kind == Kind::Java)
+        && let Err(e) = prepare_java()
+    {
+        return Err(vec![format!("{} {}: {e}", item.kind.label(), item.source)]);
+    }
+    // From here on the time is the extensions' own.
+    let deadline = std::time::Instant::now() + timeout;
     for item in plan {
         let what = format!("{} {}", item.kind.label(), item.source);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1214,6 +1562,357 @@ mod tests {
         assert_eq!((n(&a), n(&b)), (1, 1));
         // The list stays, so the extension list saved after this is whole.
         crate::ext_host::with_host(&shared, |h| assert_eq!(h.extensions.len(), 2));
+    }
+
+    /// #1796: a process extension that appends its name to `ran` when its
+    /// code runs, waits for the file `gate` (when given), then registers.
+    struct Marked {
+        dir: PathBuf,
+        ran: PathBuf,
+    }
+
+    impl Marked {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("wp-ext-off-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let ran = dir.join("ran.txt");
+            Marked { dir, ran }
+        }
+
+        fn item(&self, name: &str, enabled: bool, gate: Option<&std::path::Path>) -> Installed {
+            let script = self.dir.join(format!("{name}.py"));
+            let lit = |p: &std::path::Path| serde_json::json!(p.display().to_string()).to_string();
+            let wait = gate.map_or(String::new(), |g| {
+                format!("while not os.path.exists({}): time.sleep(0.01)\n", lit(g))
+            });
+            std::fs::write(
+                &script,
+                format!(
+                    "import json,os,sys,time\nopen({},'a').write('{name}\\n')\n{wait}print(json.dumps({{'type':'register','name':'{name}','hooks':[]}}),flush=True)\nfor _ in sys.stdin: pass\n",
+                    lit(&self.ran)
+                ),
+            )
+            .unwrap();
+            Installed {
+                kind: Kind::Process,
+                source: format!("python3 -I '{}'", script.display()),
+                enabled,
+                ..Default::default()
+            }
+        }
+
+        /// The names of the extensions whose code ran, in order.
+        fn ran(&self) -> Vec<String> {
+            let text = std::fs::read_to_string(&self.ran).unwrap_or_default();
+            text.lines().map(str::to_string).collect()
+        }
+    }
+
+    impl Drop for Marked {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn no_python() -> bool {
+        use std::io::Write as _;
+        let missing = !program_available("python3");
+        if missing {
+            let _ = writeln!(std::io::stderr(), "skipping: no python3");
+        }
+        missing
+    }
+
+    fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+        let (_keep, tick) = std::sync::mpsc::channel::<()>();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            let _ = tick.recv_timeout(Duration::from_millis(10));
+        }
+    }
+
+    fn load_and_wait(shared: &Arc<Shared>, list: &InstalledList) {
+        load_all_with(shared, list.clone(), &ExtSettings::default());
+        wait_for("the startup load", || !current(shared).loading);
+    }
+
+    fn names(shared: &Shared) -> Vec<String> {
+        crate::ext_host::with_host(shared, |h| {
+            h.extensions
+                .iter()
+                .map(|e| e.hooks.extension_name().to_string())
+                .collect()
+        })
+    }
+
+    fn state(shared: &Shared, index: usize) -> RunState {
+        crate::ext_host::with_host(shared, |h| h.extensions[index].hooks.run_state())
+    }
+
+    /// A list of `a` (on), `b` (off, with everything an entry can carry),
+    /// `c` (on) and an entry of a newer build.
+    fn three(m: &Marked, gate: Option<&std::path::Path>) -> InstalledList {
+        InstalledList {
+            known: vec![
+                m.item("a", true, None),
+                Installed {
+                    auto_reload: true,
+                    routing: OutputRouting {
+                        output: OutputTo::File,
+                        output_file: m.dir.join("out.txt").display().to_string(),
+                        ..Default::default()
+                    },
+                    ..m.item("b", false, gate)
+                },
+                m.item("c", true, None),
+            ],
+            unknown: vec![serde_json::json!({"kind": "future", "source": "x"})],
+            ..Default::default()
+        }
+    }
+
+    /// #1796: an extension saved as switched off is listed in its place at
+    /// start-up, but its code does not run, and the saved list is as before.
+    #[test]
+    fn startup_lists_a_switched_off_extension_without_running_it() {
+        if no_python() {
+            return;
+        }
+        let m = Marked::new("startup");
+        let list = three(&m, None);
+        let shared = Shared::in_memory();
+        load_and_wait(&shared, &list);
+        assert_eq!(m.ran(), ["a", "c"], "b is switched off");
+        assert_eq!(names(&shared), ["a", &list.known[1].source, "c"]);
+        crate::ext_host::with_host(&shared, |h| {
+            assert!(!h.extensions[1].enabled);
+            assert!(h.not_loaded.is_empty(), "switched off is not a failure");
+            assert_eq!(h.active().len(), 2);
+        });
+        assert_eq!(current(&shared), list);
+    }
+
+    /// #1796: switched on it starts, switched off it stops, each time in its
+    /// place in the list and in extensions.json.
+    #[test]
+    fn the_switch_starts_and_stops_an_extension_in_its_place() {
+        if no_python() {
+            return;
+        }
+        let m = Marked::new("switch");
+        let mut list = three(&m, None);
+        let shared = Shared::in_memory();
+        load_and_wait(&shared, &list);
+        assert!(set_enabled(&shared, 1, true));
+        wait_for("b to start", || names(&shared) == ["a", "b", "c"]);
+        assert_eq!(state(&shared, 1), RunState::Running);
+        assert_eq!(m.ran(), ["a", "c", "b"]);
+        list.known[1].enabled = true;
+        assert_eq!(current(&shared), list);
+
+        let running =
+            crate::ext_host::with_host(&shared, |h| Arc::downgrade(&h.extensions[1].hooks));
+        assert!(set_enabled(&shared, 1, false));
+        list.known[1].enabled = false;
+        assert_eq!(current(&shared), list, "a save right after the click");
+        wait_for("b to stop", || state(&shared, 1) == RunState::Off);
+        assert!(running.upgrade().is_none(), "its process is gone");
+        assert_eq!(names(&shared), ["a", "b", "c"], "it keeps its name");
+        assert_eq!(current(&shared), list);
+        assert!(set_enabled(&shared, 1, true));
+        wait_for("b to start again", || {
+            state(&shared, 1) == RunState::Running
+        });
+        assert_eq!(m.ran(), ["a", "c", "b", "b"]);
+    }
+
+    /// #1796: clicks while it starts never start it twice, and the last one
+    /// counts; moved meanwhile, it lands where its row is.
+    #[test]
+    fn clicks_while_an_extension_starts_do_not_start_it_twice() {
+        if no_python() {
+            return;
+        }
+        let m = Marked::new("clicks");
+        let gate = m.dir.join("gate");
+        let shared = Shared::in_memory();
+        load_and_wait(&shared, &three(&m, Some(&gate)));
+        assert!(set_enabled(&shared, 1, true));
+        wait_for("b's code to run", || m.ran().len() == 3);
+        for on in [false, true] {
+            assert!(set_enabled(&shared, 1, on));
+            assert!(!set_enabled(&shared, 1, on), "already so");
+            assert_eq!(state(&shared, 1), RunState::Changing);
+        }
+        crate::ext_host::with_host(&shared, |h| {
+            assert_eq!(h.active().len(), 2, "not in use before it runs");
+            h.extensions.swap(0, 1);
+        });
+        std::fs::write(&gate, "").unwrap();
+        wait_for("b to start", || names(&shared) == ["b", "a", "c"]);
+        assert_eq!(m.ran(), ["a", "c", "b"], "started once");
+
+        // Switched off while it starts: it does not stay running.
+        assert!(set_enabled(&shared, 0, false));
+        wait_for("b to stop", || state(&shared, 0) == RunState::Off);
+        std::fs::remove_file(&gate).unwrap();
+        assert!(set_enabled(&shared, 0, true));
+        wait_for("b's code to run", || m.ran().len() == 4);
+        assert!(set_enabled(&shared, 0, false));
+        std::fs::write(&gate, "").unwrap();
+        wait_for("b to settle", || state(&shared, 0) == RunState::Off);
+        assert!(!current(&shared).known[0].enabled);
+    }
+
+    /// #1796: removed while it starts, it is stopped and does not come back.
+    #[test]
+    fn an_extension_removed_while_it_starts_does_not_come_back() {
+        if no_python() {
+            return;
+        }
+        let m = Marked::new("removed");
+        let gate = m.dir.join("gate");
+        let shared = Shared::in_memory();
+        load_and_wait(&shared, &three(&m, Some(&gate)));
+        assert!(set_enabled(&shared, 1, true));
+        wait_for("b's code to run", || m.ran().len() == 3);
+        let row = crate::ext_host::with_host(&shared, |h| h.extensions.remove(1));
+        std::fs::write(&gate, "").unwrap();
+        // The worker holds the row's stand-in until it is done.
+        wait_for("the start to end", || Arc::strong_count(&row.hooks) == 1);
+        assert_eq!(names(&shared), ["a", "c"]);
+        assert_eq!(current(&shared).known.len(), 2);
+    }
+
+    /// #1796: a start that fails is listed as not loaded, with the reason in
+    /// the event log, and stays in the saved list.
+    #[test]
+    fn a_failed_switch_on_is_reported_and_stays_saved() {
+        let shared = Shared::in_memory();
+        let broken = item(Kind::Process, "/nonexistent/wp-ext-off", false);
+        load_and_wait(
+            &shared,
+            &InstalledList {
+                known: vec![broken.clone()],
+                ..Default::default()
+            },
+        );
+        assert_eq!(names(&shared), [broken.source.as_str()]);
+        assert!(set_enabled(&shared, 0, true));
+        wait_for("the start to fail", || names(&shared).is_empty());
+        let on = Installed {
+            enabled: true,
+            ..broken
+        };
+        let on = [on];
+        crate::ext_host::with_host(&shared, |h| assert_eq!(h.not_loaded, on));
+        assert_eq!(current(&shared).known, on);
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains("Extension failed to load (")
+                && log.contains("cannot start /nonexistent/wp-ext-off"),
+            "{log}"
+        );
+    }
+
+    /// An extension whose unloading handler saves data and takes its time.
+    struct SlowUnload {
+        go: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        data: std::sync::Mutex<u32>,
+    }
+
+    impl webprobe_support::ext::ProxyHooks for SlowUnload {
+        fn extension_name(&self) -> &str {
+            "slow"
+        }
+        fn unload(&self) {
+            let _ = self
+                .go
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(30));
+            *self.data.lock().unwrap() = 2;
+        }
+        fn extension_data(&self) -> Option<serde_json::Value> {
+            Some(serde_json::json!({"n": *self.data.lock().unwrap()}))
+        }
+    }
+
+    /// #1796: a slow unload holds up neither the caller nor the host, and
+    /// the data the extension saved, its unloading handler's included, stays
+    /// in the project.
+    #[test]
+    fn switching_off_does_not_wait_and_keeps_the_extensions_data() {
+        let shared = Shared::in_memory();
+        let (go, gone) = std::sync::mpsc::channel();
+        let mut e = LoadedExtension::new(SlowUnload {
+            go: std::sync::Mutex::new(gone),
+            data: std::sync::Mutex::new(1),
+        });
+        let src = item(Kind::Process, "slow", true);
+        e.source = Some(src.clone());
+        crate::ext_host::with_host(&shared, |h| h.extensions.push(e));
+        assert!(set_enabled(&shared, 0, false));
+        // Here the unload is still waiting for `go`.
+        let saved = |shared: &Shared| {
+            crate::ext_host::with_host(shared, |h| h.data_to_save()["slow"].clone())
+        };
+        assert_eq!(state(&shared, 0), RunState::Changing);
+        assert_eq!(saved(&shared)["n"], 1);
+        assert!(!current(&shared).known[0].enabled);
+        go.send(()).unwrap();
+        wait_for("it to stop", || state(&shared, 0) == RunState::Off);
+        assert_eq!(saved(&shared)["n"], 2);
+    }
+
+    /// #1796: a built-in extension has nothing to start again, so its switch
+    /// only stops its hooks being used.
+    #[test]
+    fn a_built_in_extension_keeps_running_when_switched_off() {
+        let shared = Shared::in_memory();
+        let hooks = Arc::new(CountsUnloads(Default::default()));
+        let mut e = LoadedExtension::new(crate::ext_host::ExampleHeaderExtension);
+        e.hooks = hooks.clone();
+        crate::ext_host::with_host(&shared, |h| h.extensions.push(e));
+        for on in [false, true] {
+            assert!(set_enabled(&shared, 0, on));
+            assert_eq!(state(&shared, 0), RunState::Running);
+            let active = crate::ext_host::with_host(&shared, |h| h.active().len());
+            assert_eq!(active, usize::from(on));
+        }
+        assert_eq!(hooks.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!set_enabled(&shared, 5, true), "no such row");
+    }
+
+    /// #1796: neither a changed file nor an update of a switched-off
+    /// extension (a BApp Store install keeps the switch) starts it.
+    #[test]
+    fn nothing_else_starts_a_switched_off_extension() {
+        if no_python() {
+            return;
+        }
+        let m = Marked::new("others");
+        let shared = Shared::in_memory();
+        load_and_wait(&shared, &three(&m, None));
+        let mut watches = std::collections::HashMap::new();
+        for step in 0..4 {
+            assert_eq!(reload_changed(&shared, &mut watches), 0, "step {step}");
+            let script = m.dir.join("b.py");
+            let text = std::fs::read_to_string(&script).unwrap();
+            if step == 0 {
+                std::fs::write(&script, text + "# changed\n").unwrap();
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        start_in_background(&shared, m.item("d", false, None), move |r| {
+            tx.send(r).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        assert_eq!(m.ran(), ["a", "c"]);
+        assert_eq!(state(&shared, 3), RunState::Off);
+        assert!(!current(&shared).known[3].enabled);
     }
 
     fn jar_request(jars: &[&str]) -> HeadlessExtensions {
@@ -1748,6 +2447,51 @@ mod tests {
         assert_ne!(before, after, "same size and time, other content");
         std::fs::remove_file(&f).unwrap();
         assert_eq!(signature(std::slice::from_ref(&f)), vec![None]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #1847: started again in its place, still switched off, and not at all
+    /// once it was removed.
+    #[test]
+    fn a_restarted_extension_takes_the_place_it_had() {
+        if !program_available("python3") {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "skipping: no python3");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wp-ext-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Arc::new(Shared::in_memory());
+        for name in ["one", "two"] {
+            let script = dir.join(format!("{name}.py"));
+            let body = format!(
+                "import json,sys\nprint(json.dumps({{'type':'register','name':'{name}','hooks':[]}}),flush=True)\nfor _ in sys.stdin: pass\n"
+            );
+            std::fs::write(&script, body).unwrap();
+            let item = Installed {
+                kind: Kind::Process,
+                source: format!("python3 -I {}", script.display()),
+                ..Default::default()
+            };
+            let mut ext = start_with(&item, &shared, true, true).expect("loads");
+            ext.enabled = false;
+            crate::ext_host::with_host(&shared, |h| h.extensions.push(ext));
+        }
+        let first = || crate::ext_host::with_host(&shared, |h| Arc::clone(&h.extensions[0].hooks));
+        let old = first();
+        assert_eq!(restart(&shared, &old), Ok(Some("one".into())));
+        assert!(!Arc::ptr_eq(&old, &first()));
+        crate::ext_host::with_host(&shared, |h| {
+            let names: Vec<_> = h
+                .extensions
+                .iter()
+                .map(|e| e.hooks.extension_name())
+                .collect();
+            assert_eq!(names, ["one", "two"]);
+            assert!(!h.extensions[0].enabled);
+        });
+        assert_eq!(restart(&shared, &old), Ok(None), "it is not in the list");
+        crate::ext_host::with_host(&shared, |h| h.extensions.clear());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

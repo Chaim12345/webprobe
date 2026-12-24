@@ -181,10 +181,10 @@ fn decide(head: &[u8]) -> Result<RequestBody, RequestFramingError> {
 /// are never normalized or stripped; this only reads them.
 ///
 /// Refused: obs-fold, whitespace before the colon of Content-Length or
-/// Transfer-Encoding, more than one Content-Length line, a Content-Length
-/// list whose values differ, and Transfer-Encoding together with
-/// Content-Length (even when they agree). One header `Content-Length: 5, 5`
-/// stays accepted as 5.
+/// Transfer-Encoding, Content-Length values that differ, in one header or
+/// several, and Transfer-Encoding together with Content-Length (even when
+/// they agree). A length said twice, as `5, 5` or in two headers, is that
+/// length (RFC 9110 8.6): no reader of the request takes it for another.
 pub fn inbound_ambiguity(raw: &[u8]) -> Option<RequestFramingError> {
     // The head ends at the earliest blank line under any terminator, the
     // same boundary the guarded reader frames, however the bytes arrive.
@@ -249,7 +249,7 @@ fn scan_head(head: &[u8]) -> Option<RequestFramingError> {
     if cl_lines > 0 && te_lines > 0 {
         return Some(AmbiguousFraming);
     }
-    if cl_lines > 1 || cl_values.windows(2).any(|w| w[0] != w[1]) {
+    if cl_values.windows(2).any(|w| w[0] != w[1]) {
         return Some(BadContentLength);
     }
     None

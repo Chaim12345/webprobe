@@ -99,6 +99,7 @@ fn variables_path_variables_and_inherited_auth_are_applied() {
         body: Body::GraphQl {
             query: "{ me }".into(),
             variables: "{\"n\": {{n}}}".into(),
+            operation_name: String::new(),
         },
         ..SavedRequest::default()
     };
@@ -291,6 +292,7 @@ fn the_model_survives_serialization() {
             id: "e".into(),
             name: "Staging".into(),
             variables: vec![EnvVariable {
+                enabled: true,
                 name: "base".into(),
                 value: "https://api.test".into(),
                 secret: false,
@@ -298,6 +300,14 @@ fn the_model_survives_serialization() {
             save_secrets: false,
         }],
         active_environment_id: Some("e".into()),
+        coverage: std::iter::once((
+            "c/r".to_string(),
+            Coverage {
+                sent: true,
+                ..Coverage::default()
+            },
+        ))
+        .collect(),
     };
     let text = serde_json::to_string(&section).unwrap();
     let back: ProjectApiClient = serde_json::from_str(&text).unwrap();
@@ -311,6 +321,7 @@ fn a_secret_value_is_written_only_when_asked_for() {
     let mut section = ProjectApiClient {
         environments: vec![Environment {
             variables: vec![EnvVariable {
+                enabled: true,
                 name: "token".into(),
                 value: FIXTURE_SECRET.into(),
                 secret: true,
@@ -325,4 +336,56 @@ fn a_secret_value_is_written_only_when_asked_for() {
     section.environments[0].save_secrets = true;
     let text = serde_json::to_string(&section).unwrap();
     assert!(text.contains(FIXTURE_SECRET));
+}
+
+#[test]
+fn a_variable_switched_off_answers_nothing_and_an_old_one_is_on() {
+    let old: EnvVariable = serde_json::from_str(r#"{"name": "base"}"#).unwrap();
+    assert!(old.enabled);
+    let env = Environment {
+        variables: vec![EnvVariable {
+            enabled: false,
+            name: "base".into(),
+            value: "https://api.test".into(),
+            secret: false,
+        }],
+        ..Environment::default()
+    };
+    let vars = variables(&Collection::default(), Some(&env));
+    assert_eq!(vars.get("base"), None);
+}
+
+#[test]
+fn a_postman_export_keeps_the_content_type_of_a_raw_body() {
+    for (content_type, headers) in [
+        ("text/csv", 1),
+        ("application/problem+json", 1),
+        ("application/json; charset=utf-8", 1),
+        ("application/json", 0),
+        ("text/plain", 0),
+        ("", 0),
+    ] {
+        let request = SavedRequest {
+            method: "POST".into(),
+            url: "https://api.test/a".into(),
+            body: Body::Raw {
+                text: "a,b".into(),
+                content_type: content_type.into(),
+            },
+            ..SavedRequest::default()
+        };
+        let before = request.to_raw(&Default::default()).unwrap();
+        let c = Collection {
+            items: vec![Item::Request(Box::new(request))],
+            ..Collection::default()
+        };
+        let again = import_postman(&export_postman(&c).to_string()).unwrap();
+        let back = all_requests(&again)[0].request;
+        assert_eq!(back.headers.len(), headers, "{content_type}");
+        let after = back.to_raw(&Default::default()).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&after),
+            String::from_utf8_lossy(&before)
+        );
+    }
 }

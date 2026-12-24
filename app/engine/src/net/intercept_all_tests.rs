@@ -274,12 +274,36 @@ fn release_by_id_forwards_the_selected_message_with_its_edit() {
     assert_eq!(left, vec![0]);
 }
 
+/// #1827: HTTPS on another port than 443 is shown as what it is, with the
+/// port of its tunnel when the Host header names none.
+#[test]
+fn a_held_https_request_on_another_port_keeps_its_scheme_and_port() {
+    let shared = Shared::in_memory();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    let req = b"GET /a HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec();
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| intercept_request(&shared, req, 8443, true, &|| true).0);
+        let t0 = std::time::Instant::now();
+        let item = loop {
+            if let Some(i) = shared.intercept.queue.lock().pop() {
+                break i;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "no request held");
+            std::thread::yield_now();
+        };
+        assert_eq!((item.host.as_str(), item.port), ("h.test", 8443));
+        assert_eq!(item.kind, InterceptKind::Request { https: true });
+        item.tx.send(Some(item.edited.clone())).unwrap();
+        assert!(worker.join().unwrap().is_some());
+    });
+}
+
 /// Hold `req` in interception on a worker thread, forward it as `edit`
 /// makes it, and return what goes on to the server.
 #[cfg(test)]
 fn forward_edited(shared: &Shared, req: &[u8], edit: impl Fn(String) -> String) -> Vec<u8> {
     std::thread::scope(|scope| {
-        let worker = scope.spawn(|| intercept_request(shared, req.to_vec(), 80, &|| true).0);
+        let worker = scope.spawn(|| intercept_request(shared, req.to_vec(), 80, false, &|| true).0);
         let t0 = std::time::Instant::now();
         let item = loop {
             if let Some(i) = shared.intercept.queue.lock().pop() {
@@ -330,7 +354,7 @@ fn requests_are_not_held_when_request_interception_is_off() {
     edits.intercept_requests = false;
     set_incoming_request_edits(&shared, edits);
     let req = b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec();
-    let (out, state) = intercept_request(&shared, req.clone(), 80, &|| true);
+    let (out, state) = intercept_request(&shared, req.clone(), 80, false, &|| true);
     assert_eq!(out, Some(req));
     assert!(!state.held);
     assert!(shared.intercept.queue.lock().is_empty());

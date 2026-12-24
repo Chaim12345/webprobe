@@ -196,7 +196,7 @@ impl CompareUi {
         let (src, path) = (self.src, self.path.clone());
         let (items, origin, branch) = (self.items, self.origin.clone(), self.branch.clone());
         // The site map as it is now, whatever comes in during the run.
-        let current = crate::site_index::site_entries(app_shared);
+        let current = crate::site_index::site_entries(app_shared, |_| true);
         // Reading a project file can take a second or more: it is done on
         // the worker, with the comparison, not on the UI thread.
         crate::util::try_spawn_named("sitemap-compare", move || {

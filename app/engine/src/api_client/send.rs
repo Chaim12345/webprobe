@@ -4,13 +4,15 @@
 //! that a request goes out the same from either.
 
 use serde_json::Value;
+use webprobe_support::digest_auth::Challenge;
 use webprobe_support::util;
 
+use super::oauth::{OAuthError, access_token, cached_token};
 use super::{
-    ApiClientError, Auth, Collection, Environment, Folder, Item, ProjectApiClient, ReadFile,
-    SavedRequest, export_postman,
+    ApiClientError, Auth, Collection, Environment, Folder, Item, OAuth2, ProjectApiClient,
+    ReadFile, SavedRequest, export_postman, hide_collection_secrets, scope_refusal,
 };
-use crate::api_workbench::{Vars, unresolved};
+use crate::api_workbench::{Vars, resolve, unresolved};
 use crate::net::{Shared, Upstream};
 
 /// The Logger's name for the API client's sends.
@@ -74,7 +76,11 @@ pub fn variables(c: &Collection, env: Option<&Environment>) -> Vars {
     for v in c.variables.iter().filter(|v| v.enabled) {
         vars.set(&v.name, &v.value);
     }
-    for v in env.into_iter().flat_map(|e| &e.variables) {
+    for v in env
+        .into_iter()
+        .flat_map(|e| &e.variables)
+        .filter(|v| v.enabled)
+    {
         vars.set(&v.name, &v.value);
     }
     vars
@@ -91,8 +97,20 @@ pub fn inherited_auth<'a>(c: &'a Collection, above: &[&'a Folder]) -> &'a Auth {
         .unwrap_or(&c.auth)
 }
 
-/// A saved request made ready for the wire.
+/// Auth that cannot be written into the request before it is sent: it takes
+/// a token from a server or an answer to its challenge.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendAuth {
+    Digest {
+        username: String,
+        password: String,
+    },
+    /// With its variables resolved.
+    OAuth2(Box<OAuth2>),
+}
+
+/// A saved request made ready for the wire.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Prepared {
     pub https: bool,
     pub host: String,
@@ -100,6 +118,34 @@ pub struct Prepared {
     pub raw: Vec<u8>,
     /// The `{{names}}` nothing answers.
     pub missing: Vec<String>,
+    /// What the send still has to do about auth.
+    pub signing: Option<SendAuth>,
+    /// The environment's id: OAuth 2.0 tokens are kept per environment.
+    pub environment: String,
+    /// Secrets of the auth, to mask in anything a tool answers.
+    pub hidden: Vec<String>,
+}
+
+impl Prepared {
+    pub fn in_environment(mut self, env: Option<&Environment>) -> Prepared {
+        self.environment = env.map(|e| e.id.clone()).unwrap_or_default();
+        self
+    }
+}
+
+/// The secrets the auth in force holds, resolved.
+fn auth_secrets(auth: &Auth, vars: &Vars) -> Vec<String> {
+    let held: Vec<&str> = match auth {
+        Auth::Digest { password, .. } => vec![password],
+        Auth::AwsSigV4(c) => vec![&c.secret_key, &c.session_token],
+        Auth::Hmac(c) => vec![&c.key],
+        Auth::OAuth2(c) => vec![&c.client_secret, &c.password, &c.refresh_token],
+        _ => Vec::new(),
+    };
+    held.into_iter()
+        .map(|s| resolve(s, vars))
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// The bytes and the target of `r`, with `vars` resolved and `inherited`
@@ -113,30 +159,154 @@ pub fn prepare(
     let raw = r.to_raw_with(vars, inherited, read_file)?;
     let (https, host, port) = r.destination(vars)?;
     let missing = unresolved(&String::from_utf8_lossy(&raw), vars);
+    let auth = match &r.auth {
+        Auth::Inherit => inherited,
+        own => own,
+    }
+    .structured();
+    let signing = match auth.as_ref() {
+        Auth::Digest { username, password } => Some(SendAuth::Digest {
+            username: resolve(username, vars),
+            password: resolve(password, vars),
+        }),
+        Auth::OAuth2(c) => Some(SendAuth::OAuth2(Box::new(c.resolved(vars)))),
+        _ => None,
+    };
     Ok(Prepared {
         https,
         host,
         port,
         raw,
         missing,
+        signing,
+        environment: String::new(),
+        hidden: auth_secrets(&auth, vars),
     })
+}
+
+/// One exchange of the bytes as they are.
+pub(super) fn wire(shared: &Shared, p: &Prepared) -> Upstream {
+    let _tool = crate::net::tool_scope(TOOL);
+    if p.https {
+        crate::net::send_tls_raw(shared, &p.host, p.port, &p.raw)
+    } else {
+        crate::net::send_raw(shared, &p.host, p.port, &p.raw)
+    }
+}
+
+fn status_of(up: &Upstream) -> u16 {
+    up.resp
+        .as_deref()
+        .and_then(|r| util::parse_http(r).status.parse().ok())
+        .unwrap_or(0)
+}
+
+fn with_header(p: &Prepared, name: &str, value: &str) -> Prepared {
+    Prepared {
+        raw: util::replace_or_add_header(&p.raw, name, value),
+        ..p.clone()
+    }
+}
+
+fn bearer(p: &Prepared, token: &str) -> Prepared {
+    with_header(p, "Authorization", &format!("Bearer {token}"))
+}
+
+/// The request again with the answer to the Digest challenge of `up`.
+fn digest_answer(p: &Prepared, up: &Upstream, username: &str, password: &str) -> Option<Prepared> {
+    if status_of(up) != 401 {
+        return None;
+    }
+    let parts = util::parse_http(up.resp.as_deref()?);
+    let challenge = parts
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("www-authenticate"))
+        .find_map(|(_, v)| Challenge::parse(v))?;
+    let line = util::parse_http(&p.raw).first;
+    let mut words = line.split_whitespace();
+    let (method, target) = (words.next()?, words.next()?);
+    let cnonce = util::hex_encode(&rand::random::<[u8; 8]>());
+    let value = challenge.authorization(username, password, method, target, 1, &cnonce);
+    Some(with_header(p, "Authorization", &value))
 }
 
 /// Send through the same path as the other tools (upstream proxy, session
 /// rules, TLS settings, scope), listed in the Logger as [`TOOL`]. Returns
 /// what came back and the milliseconds it took. Blocks: not for a UI thread.
+/// A token request and a Digest answer are held to the project's scope.
 pub fn send(shared: &Shared, p: &Prepared) -> (Upstream, u64) {
+    send_with(shared, p, &|next| scope_refusal(shared, next))
+}
+
+/// [`send`], with `allow` saying why a further request the auth needs (a
+/// token request, a second attempt) is not sent. `p` itself is the
+/// caller's to check.
+pub fn send_with(
+    shared: &Shared,
+    p: &Prepared,
+    allow: &dyn Fn(&Prepared) -> Option<String>,
+) -> (Upstream, u64) {
     let started = std::time::Instant::now();
-    let up = {
-        let _tool = crate::net::tool_scope(TOOL);
-        if p.https {
-            crate::net::send_tls_raw(shared, &p.host, p.port, &p.raw)
-        } else {
-            crate::net::send_raw(shared, &p.host, p.port, &p.raw)
+    let up = match &p.signing {
+        None => wire(shared, p),
+        Some(SendAuth::Digest { username, password }) => {
+            let first = wire(shared, p);
+            match digest_answer(p, &first, username, password) {
+                Some(again) if allow(&again).is_none() => wire(shared, &again),
+                _ => first,
+            }
+        }
+        Some(SendAuth::OAuth2(cfg)) => {
+            match access_token(shared, cfg, &p.environment, false, allow) {
+                Err(e) => Upstream {
+                    error: Some(e.to_string()),
+                    ..Upstream::default()
+                },
+                Ok(token) => {
+                    let first = wire(shared, &bearer(p, &token));
+                    let renewed = (status_of(&first) == 401)
+                        .then(|| access_token(shared, cfg, &p.environment, true, allow).ok())
+                        .flatten()
+                        .filter(|new| *new != token)
+                        .map(|new| bearer(p, &new));
+                    match renewed {
+                        Some(again) if allow(&again).is_none() => wire(shared, &again),
+                        _ => first,
+                    }
+                }
+            }
         }
     };
     let time_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     (up, time_ms)
+}
+
+/// `p` with its OAuth 2.0 token written in, getting one if needed. Digest
+/// waits for the server's challenge and is left as it is. Blocks.
+pub fn authorize(
+    shared: &Shared,
+    p: &Prepared,
+    allow: &dyn Fn(&Prepared) -> Option<String>,
+) -> Result<Prepared, OAuthError> {
+    match &p.signing {
+        Some(SendAuth::OAuth2(cfg)) => {
+            let token = access_token(shared, cfg, &p.environment, false, allow)?;
+            Ok(bearer(p, &token))
+        }
+        _ => Ok(p.clone()),
+    }
+}
+
+/// `p` with the OAuth 2.0 token held in memory written in, if there is one.
+/// Sends nothing.
+pub fn with_cached_auth(shared: &Shared, p: &Prepared) -> Prepared {
+    if let Some(SendAuth::OAuth2(cfg)) = &p.signing
+        && let Some(token) = cached_token(shared, cfg, &p.environment)
+    {
+        return bearer(p, &token);
+    }
+    p.clone()
 }
 
 /// A response's body as the server meant it: chunks joined and the content
@@ -183,7 +353,10 @@ pub fn rewrite_strings(v: &mut Value, change: &dyn Fn(&str) -> String) {
 /// A Postman document of `c`. A secret written out literally goes back to
 /// being a reference, so the export still works and does not carry the value.
 pub fn export_without_secrets(section: &ProjectApiClient, c: &Collection) -> Value {
-    let mut doc = export_postman(c);
+    // Secrets typed into the newer auth kinds are left out, not referenced.
+    let mut hidden = c.clone();
+    hide_collection_secrets(&mut hidden, "");
+    let mut doc = export_postman(&hidden);
     let secrets = secrets(section);
     rewrite_strings(&mut doc, &|s| {
         secrets.iter().fold(s.to_string(), |out, (name, value)| {

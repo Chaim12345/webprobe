@@ -145,6 +145,29 @@ pub struct WsStream {
     inflate: Option<(flate2::Decompress, bool)>,
     /// A close (1009 or protocol error) was sent: drop everything after.
     closed: bool,
+    /// The message the user has in the intercept. What comes behind it waits
+    /// in `buf`; the other direction goes on.
+    held: Option<WsHeld>,
+    /// How far `buf` was searched for control frames behind that message.
+    searched: usize,
+}
+
+/// A message on its way through the relay: what is left to do is to record
+/// and forward it.
+struct WsReady {
+    opcode: u8,
+    /// The frames as received, forwarded unchanged when nothing changed.
+    raw: Vec<u8>,
+    payload: Vec<u8>,
+    changed: bool,
+    ann: webprobe_support::ext::Annotations,
+}
+
+/// A message in the intercept, and where its verdict arrives.
+struct WsHeld {
+    id: u64,
+    verdict: mpsc::Receiver<Option<String>>,
+    message: WsReady,
 }
 
 impl WsStream {
@@ -388,8 +411,8 @@ pub fn ws_relay_chunk(
     ws_relay_chunk_alive(shared, host, chunk, st, client_to_server, &|| true)
 }
 
-/// [`ws_relay_chunk`] where a held message is let go when `alive` says
-/// either side of the connection closed.
+/// [`ws_relay_chunk`], which waits for the user's verdict on a held message
+/// and lets it go when `alive` says either side of the connection closed.
 pub fn ws_relay_chunk_alive(
     shared: &Shared,
     host: &str,
@@ -397,6 +420,36 @@ pub fn ws_relay_chunk_alive(
     st: &mut WsStream,
     client_to_server: bool,
     alive: &dyn Fn() -> bool,
+) -> WsOut {
+    let mut all = ws_relay_on(shared, host, chunk, st, client_to_server);
+    while let Some(held) = st.held.take() {
+        let verdict = intercept_wait(shared, held.id, &held.verdict, alive);
+        all.forward.extend(ws_release(
+            shared,
+            host,
+            st,
+            held,
+            verdict,
+            client_to_server,
+        ));
+        let out = ws_relay_on(shared, host, &[], st, client_to_server);
+        all.forward.extend(out.forward);
+        all.back.extend(out.back);
+        all.closed |= out.closed;
+    }
+    all
+}
+
+/// The work of [`ws_relay_chunk`] that needs no waiting: a message for the
+/// intercept is put there and stays in `st`, with all that comes behind it,
+/// until a later call finds its verdict. Pings and pongs pass it: a peer that
+/// hears none while the user reads would end the connection.
+fn ws_relay_on(
+    shared: &Shared,
+    host: &str,
+    chunk: &[u8],
+    st: &mut WsStream,
+    client_to_server: bool,
 ) -> WsOut {
     let mut out = WsOut::default();
     if st.closed {
@@ -409,6 +462,18 @@ pub fn ws_relay_chunk_alive(
         "server -> client"
     };
     st.buf.extend_from_slice(chunk);
+    if let Some(held) = st.held.take() {
+        let verdict = match held.verdict.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                st.held = Some(held);
+                out.forward = ws_pass_control(shared, host, st, client_to_server);
+                return out;
+            }
+            Ok(verdict) => verdict,
+            Err(mpsc::TryRecvError::Disconnected) => None,
+        };
+        out.forward = ws_release(shared, host, st, held, verdict, client_to_server);
+    }
     let fail = |st: &mut WsStream, out: &mut WsOut, code: u16, why: &str| {
         shared.log(&format!(
             "WebSocket to {host} closed by the proxy ({code}): {why}"
@@ -506,15 +571,54 @@ pub fn ws_relay_chunk_alive(
         let Some(msg) = st.partial.take() else {
             continue;
         };
-        match ws_message(shared, host, st, msg, client_to_server, alive) {
+        match ws_message(shared, host, st, msg, client_to_server) {
             Ok(bytes) => out.forward.extend(bytes),
             Err((code, why)) => {
                 fail(st, &mut out, code, &why);
                 return out;
             }
         }
+        if st.held.is_some() {
+            out.forward
+                .extend(ws_pass_control(shared, host, st, client_to_server));
+            break;
+        }
     }
     out
+}
+
+/// Take the pings and pongs behind a held message out of the buffer, to go on
+/// before it. Everything else stays where it is.
+fn ws_pass_control(
+    shared: &Shared,
+    host: &str,
+    st: &mut WsStream,
+    client_to_server: bool,
+) -> Vec<u8> {
+    let direction = if client_to_server {
+        "client -> server"
+    } else {
+        "server -> client"
+    };
+    let mut pass = Vec::new();
+    while let Some((first, masked, start, len)) = ws_frame_header(&st.buf[st.searched..]) {
+        let end = st.searched.saturating_add(start).saturating_add(len);
+        if end > st.buf.len() {
+            break;
+        }
+        // With FIN and without RSV bits: 0x89 is a ping, 0x8a a pong.
+        if !matches!(first, 0x89 | 0x8a) || len > 125 || masked != client_to_server {
+            st.searched = end;
+            continue;
+        }
+        let raw: Vec<u8> = st.buf.drain(st.searched..end).collect();
+        if let Some((opcode, _, payload, _)) = parse_ws_frame(&raw) {
+            let name = ws_opcode_name(opcode);
+            ws_record(shared, host, st.socket, direction, name, &payload);
+        }
+        pass.extend(raw);
+    }
+    pass
 }
 
 pub fn ws_record(
@@ -530,14 +634,13 @@ pub fn ws_record(
 
 /// One complete data message: inflate, extension handlers, match and
 /// replace, interception, history; the bytes to forward (empty when it was
-/// dropped).
-pub fn ws_message(
+/// dropped, or put into the intercept: then `st` holds it).
+fn ws_message(
     shared: &Shared,
     host: &str,
     st: &mut WsStream,
     msg: WsPartial,
     client_to_server: bool,
-    alive: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, (u16, String)> {
     let direction = if client_to_server {
         "client -> server"
@@ -596,6 +699,13 @@ pub fn ws_message(
         payload = new;
         changed = true;
     }
+    let message = WsReady {
+        opcode,
+        raw: msg.raw,
+        payload,
+        changed,
+        ann,
+    };
     if hold {
         let id = shared.next_queue_item_id();
         let (tx, rx) = mpsc::channel::<Option<String>>();
@@ -603,7 +713,7 @@ pub fn ws_message(
             id,
             host,
             0,
-            String::from_utf8_lossy(&payload).into_owned(),
+            String::from_utf8_lossy(&message.payload).into_owned(),
             tx,
             InterceptKind::WebSocket {
                 to_server: client_to_server,
@@ -611,20 +721,64 @@ pub fn ws_message(
         ));
         shared.wake();
         shared.log(&format!("Intercepted WebSocket message queued (id {id})"));
-        match intercept_wait(shared, id, &rx, alive) {
-            // Binary payloads shown lossily stay untouched unless the user
-            // really changed the text.
-            Some(edited) if edited.as_bytes() != String::from_utf8_lossy(&payload).as_bytes() => {
-                payload = edited.into_bytes();
-                changed = true;
-            }
-            Some(_) => {}
-            _ => {
-                shared.log(&format!("Intercepted WebSocket message dropped (id {id})"));
-                return Ok(Vec::new());
-            }
-        }
+        st.searched = 0;
+        st.held = Some(WsHeld {
+            id,
+            verdict: rx,
+            message,
+        });
+        return Ok(Vec::new());
     }
+    Ok(ws_deliver(shared, host, st, message, client_to_server))
+}
+
+/// The user's verdict on a held message: the bytes to forward, empty when it
+/// was dropped (`None`).
+fn ws_release(
+    shared: &Shared,
+    host: &str,
+    st: &WsStream,
+    held: WsHeld,
+    verdict: Option<String>,
+    client_to_server: bool,
+) -> Vec<u8> {
+    let mut message = held.message;
+    let Some(edited) = verdict else {
+        shared.log(&format!(
+            "Intercepted WebSocket message dropped (id {})",
+            held.id
+        ));
+        return Vec::new();
+    };
+    // Binary payloads shown lossily stay untouched unless the user really
+    // changed the text.
+    if edited.as_bytes() != String::from_utf8_lossy(&message.payload).as_bytes() {
+        message.payload = edited.into_bytes();
+        message.changed = true;
+    }
+    ws_deliver(shared, host, st, message, client_to_server)
+}
+
+/// The rest of a message's way: history, and the extensions' last word.
+fn ws_deliver(
+    shared: &Shared,
+    host: &str,
+    st: &WsStream,
+    message: WsReady,
+    client_to_server: bool,
+) -> Vec<u8> {
+    let direction = if client_to_server {
+        "client -> server"
+    } else {
+        "server -> client"
+    };
+    let WsReady {
+        opcode,
+        raw,
+        mut payload,
+        mut changed,
+        mut ann,
+    } = message;
     // History keeps the message as the received stage, match and replace
     // and interception left it, with its annotations; the to-be-sent stage
     // comes after (Burp 2026.7.1, golden montoya-websocket: a message an
@@ -641,12 +795,12 @@ pub fn ws_message(
     if !ann.notes.is_empty() || ann.highlight.is_some() {
         shared.ws.annotations.lock().insert(hid, ann.clone());
     }
-    if let Some(w) = &watch {
+    if let Some(w) = &st.watch {
         let before = payload.clone();
         if w.message(
             webprobe_support::ext::WsStage::ToBeSent,
             client_to_server,
-            binary,
+            opcode == 0x2,
             &mut payload,
             &mut ann,
         ) == webprobe_support::ext::WsVerdict::Drop
@@ -654,16 +808,16 @@ pub fn ws_message(
             shared.log(&format!(
                 "An extension dropped a WebSocket message ({direction}, {host})"
             ));
-            return Ok(Vec::new());
+            return Vec::new();
         }
         changed |= payload != before;
     }
     if !changed {
-        return Ok(msg.raw);
+        return raw;
     }
     shared.ws.edited.lock().insert(hid);
     // One final frame, RSV bits clear, masked when it goes to the server.
-    Ok(build_ws_frame(0x80 | opcode, &payload, client_to_server))
+    build_ws_frame(0x80 | opcode, &payload, client_to_server)
 }
 
 /// Whether a WebSocket host is in the Target scope (either scheme).
@@ -820,6 +974,89 @@ fn both_upgraded(upstream: &[u8], delivered: &[u8]) -> bool {
     util::parse_http(upstream).status == "101" && util::parse_http(delivered).status == "101"
 }
 
+/// The server's answer to an upgrade request: the head of a 101, so that no
+/// frame behind it is taken, or any other response with its body. Interim
+/// responses are read past.
+fn upgrade_answer<U: ResponseRead>(upstream: &mut U, method: &str) -> std::io::Result<Vec<u8>> {
+    let mut answer = loop {
+        let head = read_response_head(upstream)?;
+        let status = util::parse_http(&head).status;
+        if head.is_empty() || status == "101" {
+            return Ok(head);
+        }
+        if !status.starts_with('1') {
+            break head;
+        }
+    };
+    match webprobe_codec::codec::read_message(upstream, &mut answer, method, None) {
+        Ok((whole, _)) => Ok(whole),
+        // A body that breaks off is still what the server answered.
+        Err(_) => Ok(answer),
+    }
+}
+
+/// A handshake the server has answered.
+struct Handshake<'a> {
+    host: &'a str,
+    port: u16,
+    secure: bool,
+    /// The port a Host header without one means, for the history entry.
+    default_port: u16,
+    /// The request as sent to the server.
+    req_out: &'a [u8],
+    /// The server's answer, and what the client gets of it.
+    response: &'a [u8],
+    delivered: &'a [u8],
+}
+
+/// Finish a handshake the server has answered: record it, tell the
+/// extensions of the socket, answer the client, in this order.
+///
+/// - Recorded first, so a creation handler that looks the connection up in
+///   the history finds it. A client that is gone by now leaves it there too:
+///   the server did answer.
+/// - The extensions before the client: a creation handler has run, and its
+///   message handlers are in place, before the client can send a frame or
+///   anything watching the client can see the upgrade. With the client
+///   answered first, a busy machine left the socket open for most of a second
+///   before the extension knew of it.
+///
+/// Err: the client is gone. Ok(None): the upgrade was not accepted, no
+/// extension was told, and the client has the answer that says so.
+fn finish_handshake<C: ProxyIo>(
+    shared: &Shared,
+    client: &mut C,
+    h: &Handshake<'_>,
+) -> Result<Option<WsSetup>, ()> {
+    let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
+    push_ws_handshake(shared, socket, h.host, "request", h.req_out);
+    push_ws_handshake(shared, socket, h.host, "response", h.delivered);
+    record(
+        shared,
+        h.req_out,
+        Some(h.delivered.to_vec()),
+        None,
+        h.default_port,
+        h.secure,
+        listener_port(&*client, shared),
+        false,
+        &Default::default(),
+        handshake_originals(h.response, h.delivered),
+    );
+    let setup = both_upgraded(h.response, h.delivered).then(|| {
+        ws_setup(
+            shared, socket, h.host, h.port, h.secure, h.req_out, h.response,
+        )
+    });
+    if client.write_all(&server_answer(h.delivered)).is_err() {
+        if setup.is_some() {
+            shared.ws.connection_ended(socket);
+        }
+        return Err(());
+    }
+    Ok(setup)
+}
+
 /// `default_port` is the port a portless Host means: 80 on a direct proxy
 /// connection, the CONNECT port inside a cleartext tunnel, as for every
 /// other request the tunnel carries (`serve_plain`).
@@ -831,7 +1068,7 @@ pub fn handle_websocket<C: ProxyIo>(
 ) {
     let parts = util::parse_http(&req);
     let (host, port) = host_of(&parts, default_port);
-    let req_session = match apply_session_rules(&shared, &req, default_port) {
+    let req_session = match apply_session_rules(&shared, &req, default_port, false) {
         Ok(request) => request,
         Err(error) => {
             shared.log(&error);
@@ -895,7 +1132,7 @@ pub fn handle_websocket<C: ProxyIo>(
         ));
         return;
     }
-    let response = match read_response_head(&mut upstream) {
+    let response = match upgrade_answer(&mut upstream, &parts.method) {
         Ok(r) if !r.is_empty() => r,
         _ => {
             shared.log(&format!(
@@ -917,34 +1154,27 @@ pub fn handle_websocket<C: ProxyIo>(
         shared.log("WebSocket handshake response dropped by an extension hook");
         return;
     };
-    if client.write_all(&server_answer(&delivered)).is_err() {
-        return;
-    }
-    let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
-    push_ws_handshake(&shared, socket, &host, "request", &req_out);
-    push_ws_handshake(&shared, socket, &host, "response", &delivered);
-    record(
-        &shared,
-        &req_out,
-        Some(delivered.clone()),
-        None,
+    let handshake = Handshake {
+        host: &host,
+        port,
+        secure: false,
         default_port,
-        false,
-        listener_port(&client, &shared),
-        false,
-        &Default::default(),
-        handshake_originals(&response, &delivered),
-    );
-    if !both_upgraded(&response, &delivered) {
+        req_out: &req_out,
+        response: &response,
+        delivered: &delivered,
+    };
+    let Ok(setup) = finish_handshake(&shared, &mut client, &handshake) else {
+        return;
+    };
+    let Some(setup) = setup else {
         shared.log(&format!(
             "WebSocket upgrade for {host}:{port} was not accepted"
         ));
         return;
-    }
+    };
     shared.log(&format!(
         "WebSocket upgraded for {host}:{port}; capturing frames"
     ));
-    let setup = ws_setup(&shared, socket, &host, port, false, &req_out, &response);
     let (mut client, mut upstream) = (client, upstream);
     relay_ws_tls(&shared, &mut client, &mut upstream, host, setup);
 }
@@ -996,6 +1226,49 @@ pub fn write_nonblocking<W: ProxyIo + ?Sized>(
     Ok(())
 }
 
+/// The two ends of a relayed WebSocket.
+struct WsEnds<'a, C, U> {
+    client: &'a mut C,
+    upstream: &'a mut U,
+}
+
+impl<C: ProxyIo, U: ProxyIo> WsEnds<'_, C, U> {
+    /// Write what one direction of the relay produced. False when the
+    /// connection is over.
+    fn write(&mut self, out: &WsOut, to_server: bool) -> bool {
+        let (forwarded, _) = if to_server {
+            (
+                write_nonblocking(self.upstream, &out.forward),
+                write_nonblocking(self.client, &out.back),
+            )
+        } else {
+            (
+                write_nonblocking(self.client, &out.forward),
+                write_nonblocking(self.upstream, &out.back),
+            )
+        };
+        forwarded.is_ok() && !out.closed
+    }
+}
+
+/// Whether to read more for a direction: behind a held message only as much
+/// is kept as one message may have.
+fn ws_takes_more(st: &WsStream) -> bool {
+    st.held.is_none() || st.buf.len() <= MAX_WS_MESSAGE
+}
+
+/// Take a held message whose receiver is gone out of the intercept.
+fn ws_let_go(shared: &Shared, st: &mut WsStream) {
+    if let Some(held) = st.held.take() {
+        shared.intercept.queue.lock().retain(|i| i.id != held.id);
+        shared.log(&format!(
+            "Intercepted WebSocket message dropped (id {})",
+            held.id
+        ));
+        shared.wake();
+    }
+}
+
 pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
     shared: &Shared,
     client: &mut C,
@@ -1005,32 +1278,41 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
 ) {
     let _ = client.set_nonblocking_io(true);
     let _ = upstream.set_nonblocking_io(true);
-    let mut client_open = true;
-    let mut upstream_open = true;
-    let (mut client_pending, mut upstream_pending) = setup.streams();
+    let mut ends = WsEnds { client, upstream };
+    let (from_client, from_upstream) = setup.streams();
     let (socket, inject, ext_inject) = (setup.socket, setup.inject, setup.ext_inject);
-    // Extension frames are whole and uncompressed: their own parser state per
-    // direction, so they never splice into a half-read frame of the peer.
-    let (mut ext_to_server, mut ext_to_client) = (
-        WsStream::new(&setup.watch, socket, None),
-        WsStream::new(&setup.watch, socket, None),
-    );
+    // The directions, each with whether it goes to the server: the peers' own
+    // bytes, then an extension's frames. Those are whole and uncompressed:
+    // their own parser state, so they never splice into a half-read frame of
+    // the peer.
+    let mut streams = [
+        (true, from_client),
+        (false, from_upstream),
+        (true, WsStream::new(&setup.watch, socket, None)),
+        (false, WsStream::new(&setup.watch, socket, None)),
+    ];
     drop(setup.watch);
     let mut chunk = [0u8; 16384];
     let mut backoff = IdleBackoff::standard();
     // Until either side closes: a WebSocket has no half-open state worth
     // relaying, and waiting for the other side as well kept this thread and
-    // the upstream connection for as long as an idle server stayed.
-    while client_open && upstream_open {
+    // the upstream connection for as long as an idle server stayed. One
+    // exception: what the server sent before it closed, and the user still
+    // has in the intercept, goes to the client when it is let go.
+    let mut server_gone = false;
+    'relay: loop {
         let mut progressed = false;
+        // A write that failed says the server is gone, but what it sent before
+        // may still be unread: this round reads it.
+        let read_server = !server_gone;
         // Messages WebSocket Repeater sends over this connection.
         if let Some(rx) = &inject {
             while let Ok((to_server, frame)) = rx.try_recv() {
                 progressed = true;
                 let sent = if to_server {
-                    write_nonblocking(upstream, &frame)
+                    write_nonblocking(ends.upstream, &frame)
                 } else {
-                    write_nonblocking(client, &frame)
+                    write_nonblocking(ends.client, &frame)
                 };
                 if sent.is_err() {
                     break;
@@ -1042,117 +1324,105 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
         if let Some(rx) = &ext_inject {
             while let Ok((to_server, frame)) = rx.try_recv() {
                 progressed = true;
-                let alive = || !client.peer_closed() && !upstream.peer_closed();
-                let out = ws_relay_chunk_alive(
-                    shared,
-                    &host,
-                    &frame,
-                    if to_server {
-                        &mut ext_to_server
-                    } else {
-                        &mut ext_to_client
-                    },
-                    to_server,
-                    &alive,
-                );
-                let (forwarded, wrote_back) = if to_server {
-                    (
-                        write_nonblocking(upstream, &out.forward),
-                        write_nonblocking(client, &out.back),
-                    )
-                } else {
-                    (
-                        write_nonblocking(client, &out.forward),
-                        write_nonblocking(upstream, &out.back),
-                    )
-                };
-                let _ = wrote_back;
-                if forwarded.is_err() {
-                    break;
+                if to_server && server_gone {
+                    continue;
                 }
-                if out.closed {
-                    break;
+                let st = &mut streams[if to_server { 2 } else { 3 }].1;
+                let out = ws_relay_on(shared, &host, &frame, st, to_server);
+                if !ends.write(&out, to_server) {
+                    if out.closed || !to_server {
+                        break 'relay;
+                    }
+                    server_gone = true;
                 }
             }
         }
-        if client_open {
-            match client.read(&mut chunk) {
-                Ok(0) => client_open = false,
-                Ok(n) => {
-                    progressed = true;
-                    let alive = || !client.peer_closed() && !upstream.peer_closed();
-                    let out = ws_relay_chunk_alive(
-                        shared,
-                        &host,
-                        &chunk[..n],
-                        &mut client_pending,
-                        true,
-                        &alive,
-                    );
-                    if !out.forward.is_empty() && write_nonblocking(upstream, &out.forward).is_err()
-                    {
-                        break;
+        // Messages the user has decided on. The other direction went on
+        // meanwhile.
+        for (to_server, st) in &mut streams {
+            if st.held.is_some() {
+                let out = ws_relay_on(shared, &host, &[], st, *to_server);
+                progressed |= st.held.is_none();
+                if !ends.write(&out, *to_server) {
+                    if out.closed || !*to_server {
+                        break 'relay;
                     }
-                    if !out.back.is_empty() {
-                        let _ = write_nonblocking(client, &out.back);
-                    }
-                    if out.closed {
-                        break;
-                    }
+                    server_gone = true;
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => client_open = false,
             }
         }
-        if upstream_open {
-            match upstream.read(&mut chunk) {
-                Ok(0) => upstream_open = false,
-                Ok(n) => {
-                    progressed = true;
-                    let alive = || !client.peer_closed() && !upstream.peer_closed();
-                    let out = ws_relay_chunk_alive(
-                        shared,
-                        &host,
-                        &chunk[..n],
-                        &mut upstream_pending,
-                        false,
-                        &alive,
-                    );
-                    if !out.forward.is_empty() && write_nonblocking(client, &out.forward).is_err() {
-                        break;
-                    }
-                    if !out.back.is_empty() {
-                        let _ = write_nonblocking(upstream, &out.back);
-                    }
-                    if out.closed {
-                        break;
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => upstream_open = false,
+        let mut client_gone = false;
+        for (to_server, st) in &mut streams[..2] {
+            if !ws_takes_more(st) || (!read_server && !*to_server) {
+                continue;
             }
-        }
-        if !progressed {
-            // Nothing to relay: block until a side has bytes (or closes).
-            // Injected messages arrive on a channel the kernel cannot
-            // watch, so a connection that takes them looks more often. A
-            // side without a socket (an HTTP/2 stream) is polled as before.
-            let open = [
-                (client_open, client.socket()),
-                (upstream_open, upstream.socket()),
-            ];
-            let sockets: Vec<_> = open.iter().filter(|o| o.0).filter_map(|o| o.1).collect();
-            if open.iter().any(|o| o.0 && o.1.is_none()) {
-                std::thread::sleep(backoff.idle_for());
+            let read = if *to_server {
+                ends.client.read(&mut chunk)
             } else {
-                // poll already blocks; do not carry a spin penalty forward.
-                backoff.reset();
-                let idle = if inject.is_some() { 20 } else { 250 };
-                webprobe_support::io_traits::wait_readable(&sockets, Duration::from_millis(idle));
+                ends.upstream.read(&mut chunk)
+            };
+            match read {
+                Ok(0) if *to_server => client_gone = true,
+                Ok(0) => server_gone = true,
+                // Read only to notice when the client leaves.
+                Ok(_) if *to_server && server_gone => progressed = true,
+                Ok(n) => {
+                    progressed = true;
+                    let out = ws_relay_on(shared, &host, &chunk[..n], st, *to_server);
+                    if !ends.write(&out, *to_server) {
+                        if out.closed || !*to_server {
+                            break 'relay;
+                        }
+                        server_gone = true;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) if *to_server => client_gone = true,
+                Err(_) => server_gone = true,
             }
-        } else {
-            backoff.reset();
         }
+        if client_gone {
+            break;
+        }
+        if server_gone {
+            for (to_server, st) in &mut streams {
+                if *to_server {
+                    ws_let_go(shared, st);
+                }
+            }
+            if streams.iter().all(|(_, st)| st.held.is_none()) {
+                break;
+            }
+        }
+        if progressed {
+            backoff.reset();
+            continue;
+        }
+        // Nothing to relay: block until a side has bytes (or closes).
+        // Injected messages and verdicts arrive on channels the kernel cannot
+        // watch, so a connection that waits for them looks more often. A
+        // side without a socket (an HTTP/2 stream) is polled as before.
+        let sides = [ends.client.socket(), ends.upstream.socket()];
+        if sides.iter().any(Option::is_none) {
+            std::thread::sleep(backoff.idle_for());
+            continue;
+        }
+        // poll already blocks; do not carry a spin penalty forward.
+        backoff.reset();
+        let sockets: Vec<_> = sides
+            .into_iter()
+            .zip(&streams)
+            // A closed socket is always readable.
+            .filter(|(_, (to_server, st))| ws_takes_more(st) && (*to_server || !server_gone))
+            .filter_map(|(socket, _)| socket)
+            .collect();
+        let looks = inject.is_some() || streams.iter().any(|(_, st)| st.held.is_some());
+        let idle = Duration::from_millis(if looks { 20 } else { 250 });
+        webprobe_support::io_traits::wait_readable(&sockets, idle);
+    }
+    // Nobody is left to send a held message to.
+    for (_, st) in &mut streams {
+        ws_let_go(shared, st);
     }
     // The service is recorded before the live entry goes: a lookup during
     // teardown finds it in one place or the other (#998).
@@ -1170,7 +1440,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
     port: u16,
 ) {
     let parts = util::parse_http(&req);
-    let req_session = match apply_session_rules(shared, &req, 443) {
+    let req_session = match apply_session_rules(shared, &req, port, true) {
         Ok(request) => request,
         Err(error) => {
             shared.log(&error);
@@ -1252,7 +1522,10 @@ pub fn handle_tls_websocket<C: ProxyIo>(
             return;
         }
     };
-    let conn = match rustls::ClientConnection::new(super::upgrade_tls_config(shared), server_name) {
+    let conn = match rustls::ClientConnection::new(
+        super::upgrade_tls_config(shared, &up_host),
+        server_name,
+    ) {
         Ok(conn) => conn,
         Err(e) => {
             shared.log(&format!("TLS WebSocket client setup failed: {e}"));
@@ -1281,7 +1554,7 @@ struct TlsWsTunnel<'a> {
 /// The upstream half of a TLS WebSocket, over whichever TLS connection
 /// `upstream` is: send the handshake, answer the client, and relay frames
 /// until one side closes. False when it ended before the relay.
-fn finish_tls_websocket<C: ProxyIo, U: ProxyIo>(
+fn finish_tls_websocket<C: ProxyIo, U: ProxyIo + ResponseRead>(
     shared: &Shared,
     client: &mut C,
     upstream: &mut U,
@@ -1299,7 +1572,7 @@ fn finish_tls_websocket<C: ProxyIo, U: ProxyIo>(
         shared.log(&format!("TLS WebSocket upstream write failed: {e}"));
         return false;
     }
-    let response = match read_response_head(upstream) {
+    let response = match upgrade_answer(upstream, &parts.method) {
         Ok(response) if !response.is_empty() => response,
         _ => {
             shared.log("TLS WebSocket upstream closed without an upgrade response");
@@ -1319,104 +1592,24 @@ fn finish_tls_websocket<C: ProxyIo, U: ProxyIo>(
         shared.log("TLS WebSocket handshake response dropped by an extension hook");
         return false;
     };
-    if client.write_all(&server_answer(&delivered)).is_err() {
-        return false;
-    }
-    let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
-    push_ws_handshake(shared, socket, host, "request", req_out);
-    push_ws_handshake(shared, socket, host, "response", &delivered);
-    record(
-        shared,
+    let handshake = Handshake {
+        host,
+        port,
+        secure: true,
+        default_port: port,
         req_out,
-        Some(delivered.clone()),
-        None,
-        443,
-        true,
-        listener_port(&*client, shared),
-        false,
-        &Default::default(),
-        handshake_originals(&response, &delivered),
-    );
-    if !both_upgraded(&response, &delivered) {
+        response: &response,
+        delivered: &delivered,
+    };
+    let Ok(setup) = finish_handshake(shared, client, &handshake) else {
         return false;
-    }
+    };
+    let Some(setup) = setup else {
+        return false;
+    };
     shared.log(&format!(
         "TLS WebSocket upgraded for {host}:{port}; capturing frames"
     ));
-    let setup = ws_setup(shared, socket, host, port, true, req_out, &response);
     relay_ws_tls(shared, client, upstream, host.to_string(), setup);
     true
-}
-
-/// A WebSocket connection of WebProbe's own (WebSocket Repeater, the agent
-/// tools and the hijacking check).
-pub type WsClientConn = UpstreamConn;
-
-/// Open a WebSocket for WebSocket Repeater: connect (through the upstream
-/// proxy settings, TLS offering HTTP/1.1 only), send the upgrade request as
-/// written, and read the response head. Ok only for 101; the connection is
-/// returned blocking.
-pub fn ws_client_connect(
-    shared: &Shared,
-    host: &str,
-    port: u16,
-    tls: bool,
-    handshake: &[u8],
-) -> Result<(WsClientConn, Vec<u8>), String> {
-    let config = shared.upstream_for(host);
-    let mut conn = if tls {
-        let tcp = webprobe_upstream::upstream::connect_tls_target(&config, host, port)?;
-        tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
-            webprobe_support::dns::read_timeout_ms(),
-        ))
-        .ok();
-        if super::legacy_tls::wanted(shared, host) {
-            // #1709: a host listed as speaking only old TLS.
-            super::legacy_tls::connect(shared, tcp, host, host).map_err(|e| e.to_string())?
-        } else {
-            let name = rustls::pki_types::ServerName::try_from(host.to_string())
-                .map_err(|e| format!("invalid TLS name {host}: {e}"))?;
-            let mut cfg = (*tls_client_config_base(shared, host)).clone();
-            cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-            let c = rustls::ClientConnection::new(Arc::new(cfg), name)
-                .map_err(|e| format!("configure TLS: {e}"))?;
-            UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(c, tcp)))
-        }
-    } else {
-        let tcp = webprobe_upstream::upstream::connect_target(&config, host, port)?;
-        tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
-            webprobe_support::dns::read_timeout_ms(),
-        ))
-        .ok();
-        UpstreamConn::Plain(tcp)
-    };
-    let req = if tls {
-        util::origin_form(handshake).into_owned()
-    } else {
-        webprobe_upstream::upstream::absolute_form_request(
-            &config,
-            &util::origin_form(handshake),
-            host,
-            port,
-        )
-    };
-    // The handshake runs inside the first write, or inside the read when the
-    // server's refusal arrives late, so either can carry the hint.
-    let failed = |step: &str, e: std::io::Error| {
-        format!(
-            "{step}: {e}{}",
-            super::legacy_tls::hint(&e.to_string(), host)
-        )
-    };
-    conn.write_all(&req).map_err(|e| failed("write", e))?;
-    conn.flush().ok();
-    let resp = read_response_head(&mut conn).map_err(|e| failed("read", e))?;
-    super::tls_seen::record(shared, host, port, &conn);
-    let status = util::parse_http(&resp).status;
-    if status != "101" {
-        return Err(format!(
-            "the server answered {status}, not 101 Switching Protocols"
-        ));
-    }
-    Ok((conn, resp))
 }

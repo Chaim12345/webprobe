@@ -124,7 +124,7 @@ impl Artifact {
         let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let part = dest.with_extension(format!("jar.{}-{n}.part", std::process::id()));
         std::fs::write(&part, &bytes).map_err(|e| format!("{}: {e}", part.display()))?;
-        std::fs::rename(&part, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        crate::files::replace(&part, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         Ok(dest)
     }
 }

@@ -208,6 +208,11 @@ fn hmac<D: sha2::Digest + sha2::digest::core_api::BlockSizeUser>(
     outer.finalize().to_vec()
 }
 
+/// HMAC-SHA1 of `data`, for the request-signing schemes that still use it.
+pub fn hmac_sha1(key: &[u8], data: &[u8]) -> Vec<u8> {
+    hmac::<sha1::Sha1>(key, data)
+}
+
 /// HMAC of `data` for a JWS "HS256" / "HS384" / "HS512"; None otherwise.
 pub fn hmac_for(alg: &str, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     match alg {

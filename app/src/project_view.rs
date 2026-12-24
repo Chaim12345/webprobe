@@ -5,11 +5,11 @@
 use crate::*;
 
 pub struct ProjectView {
+    /// The session's file: every save that is not told otherwise goes there.
     pub path: String,
-    /// `path` was changed in the "Project file" field and nothing was saved
-    /// to it or restored from it yet: the session's file is still the one
-    /// before, and so is its recovery log.
-    pub path_edited: bool,
+    /// What the "Project file" box says while that is another path. Nothing
+    /// is written to it until Save or Restore takes it (#1865).
+    pub path_draft: Option<String>,
     pub status: String,
     /// The start window / Project menu chooser.
     pub chooser: project_start::Chooser,
@@ -49,6 +49,8 @@ pub struct ProjectView {
     /// the window shows only that the project is being opened
     /// (`project_start::poll_opening`).
     pub opening: Option<project_start::Opening>,
+    /// The offer to convert a large JSON project to a database.
+    pub convert: crate::convert_offer::ConvertOffer,
     /// A `.burp` file the user asked to open: its import window opens on it.
     pub burp_offer: Option<String>,
     /// What the last Burp import or export did, until dismissed.
@@ -72,7 +74,7 @@ impl Default for ProjectView {
     fn default() -> Self {
         ProjectView {
             path: "webprobe-project.json".to_string(),
-            path_edited: false,
+            path_draft: None,
             status: String::new(),
             chooser: project_start::Chooser::default(),
             autosave_at: std::time::Instant::now(),
@@ -87,6 +89,7 @@ impl Default for ProjectView {
             log_refused: None,
             team: None,
             opening: None,
+            convert: Default::default(),
             burp_offer: None,
             import_summary: None,
             burp_export: None,

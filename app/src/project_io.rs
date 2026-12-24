@@ -5,13 +5,13 @@ use crate::intruder_ui::{attack_name, attack_of};
 
 use std::sync::atomic::Ordering;
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 
 use crate::App;
 use crate::net;
 use crate::project;
-use crate::theme;
 use crate::tools::{burp_options_json, hint};
+use webprobe_core::history::Prepared;
 
 /// Top-level tool names for the project layout (same words as WEBPROBE_TAB).
 const TAB_NAMES: [(&str, crate::nav::Tab); 18] = [
@@ -77,7 +77,6 @@ pub fn keep_recovery_log(app: &mut App) {
     }
     if !crate::autosave_enabled()
         || app.proj.path.is_empty()
-        || app.proj.path_edited
         || app.proj.chooser.open
         || app.proj.load_failed
         || app.proj.restoring_at_start()
@@ -94,6 +93,9 @@ pub fn keep_recovery_log(app: &mut App) {
         // Said once, not every frame.
         app.proj.log_refused = Some(file.to_path_buf());
         app.shared.log(&e.to_string());
+        if project::hold::is_refused(std::path::Path::new(&app.proj.path)) {
+            crate::feedback::toast(crate::feedback::Level::Warn, e.to_string());
+        }
     }
 }
 
@@ -123,9 +125,6 @@ fn report_save_result(
     match result {
         Ok(()) => {
             app.proj.status = format!("saved {target}");
-            if app.proj.path == target {
-                app.proj.path_edited = false;
-            }
             // Issue #571: say it every time keys went into the file. #698 f:
             // the written snapshot decides, not the live opt-in toggle.
             if keys_written {
@@ -197,8 +196,9 @@ pub fn drain_save_results(app: &mut App) {
 /// The recorded messages of a snapshot, as handles: turning a long history
 /// into project rows takes longer than a frame.
 pub(crate) struct Recorded {
-    history: Vec<net::HistRow>,
-    crawl_items: Vec<net::HistRow>,
+    history: webprobe_core::history::Shot,
+    interim: Vec<(u64, webprobe_core::body::Body)>,
+    crawl_items: webprobe_core::history::Shot,
     websockets: Vec<net::WsRow>,
     ws_services: std::collections::HashMap<u64, (bool, u16)>,
     issues: std::sync::Arc<Vec<crate::scan::ScanIssue>>,
@@ -219,9 +219,10 @@ type AttackRun = std::sync::Arc<webprobe_core::intruder_run::RunState>;
 impl Recorded {
     fn of(app: &App) -> Self {
         Recorded {
-            history: app.shared.history.rows(),
-            crawl_items: app.shared.crawl.items.rows(),
-            websockets: app.shared.ws.history.rows(),
+            history: app.shared.history.shot(),
+            interim: net::interim::all(&app.shared),
+            crawl_items: app.shared.crawl.items.shot(),
+            websockets: app.shared.ws.history.every_row(),
             ws_services: app.shared.ws.known_services(),
             issues: app.shared.issues.snapshot(),
             organizer: app.shared.organizer().lock().items.clone(),
@@ -239,13 +240,15 @@ impl Recorded {
         }
     }
 
-    fn put_into(self, mut data: project::ProjectData) -> project::ProjectData {
-        let rows = |rows: Vec<net::HistRow>| -> Vec<_> {
-            (rows.iter())
-                .map(|e| project::ProjectHistory::from_entry(e))
+    pub(crate) fn put_into(self, mut data: project::ProjectData) -> project::ProjectData {
+        let rows = |rows: webprobe_core::history::Shot| -> Vec<_> {
+            rows.rows()
+                .map(|e| project::ProjectHistory::from_row(&e))
                 .collect()
         };
-        data.history = rows(self.history).into();
+        let history = project::HistoryItems::of_session(self.history);
+        data.interim_responses = project::ProjectInterim::of_items(&self.interim, &history);
+        data.history = history;
         data.crawl_items = rows(self.crawl_items);
         data.websockets = (self.websockets.iter())
             .map(|e| project::ProjectWebsocket::from_entry(e))
@@ -328,6 +331,12 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
 /// autosave does on the UI thread.
 pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
     let recorded = Recorded::of(app);
+    (project_tools(app), recorded)
+}
+
+/// The project without the recorded messages: settings, and what the tools
+/// hold.
+pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
     // One Organizer lock for both fields below: two lock() temporaries in a
     // single struct expression keep the first guard alive until the end of
     // the statement, so the second lock deadlocks the same thread.
@@ -596,7 +605,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
             (*log.rules).clone(),
         )
     };
-    let data = project::ProjectData {
+    project::ProjectData {
         version: project::PROJECT_VERSION,
         version_floor: project::PROJECT_VERSION_FLOOR,
         saved_at: crate::util::now_secs(),
@@ -815,11 +824,11 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
         ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
         api_client: (*webprobe_core::api_client::current(&app.shared)).clone(),
         burp_origin: webprobe_core::burp_project::origin(&app.shared),
+        kept: project::kept::of(&app.shared).to_vec(),
         jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
         authz: (*webprobe_core::authz::current(&app.shared)).clone(),
         ..project::ProjectData::default()
-    };
-    (data, recorded)
+    }
 }
 
 /// Every background save goes through the single project-save worker, in
@@ -835,6 +844,11 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     // project switch) are foreground writes and still land, as does the
     // user choosing Save after a failed load.
     if background && app.proj.load_failed {
+        return Ok(());
+    }
+    // Another WebProbe has the project open: said when it was opened, not at
+    // every autosave.
+    if background && project::hold::is_refused(std::path::Path::new(&app.proj.path)) {
         return Ok(());
     }
     // The restore at start is still reading the file at the project path:
@@ -856,6 +870,12 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     } else {
         app.proj.path.clone()
     };
+    // Before the log is told that a save begins.
+    if let Err(e) = project::hold::check_save(std::path::Path::new(&target)) {
+        let text = e.to_string();
+        report_save_result(app, &target, quiet, false, &Err(e));
+        return Err(text);
+    }
     let mark = project::recovery_log::mark(&app.shared, std::path::Path::new(&target));
     let logged = {
         let shared = app.shared.clone();
@@ -954,11 +974,8 @@ fn clear_session_tools(app: &mut App) {
     app.ai.messages.lock().clear();
     app.ai.input.clear();
     // What the live passive audit remembers across responses is per
-    // project: the forms seen (password tracking), the scripts analysed,
-    // and the unique locations counted against the audit's cap. Left in
-    // place, a busy project used up the next one's cap.
+    // project: the forms seen (password tracking) and the scripts analysed.
     app.shared.passive().clear();
-    app.shared.scan_cfg.locations.lock().clear();
     // Applied Bambda filters and columns are verdicts on the old rows.
     app.bambdas.tables.reset_all();
     // Search results point into the old history.
@@ -1003,8 +1020,8 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
 /// derived columns worked out: the slow part of putting a large project
 /// in, and one that needs nothing of the running session, so the restore
 /// at start does it on the thread that read the file.
-pub(crate) fn history_entries(data: &project::ProjectData) -> Vec<net::HistEntry> {
-    data.history.iter().map(|h| h.to_entry()).collect()
+pub(crate) fn history_entries(data: &project::ProjectData) -> Prepared {
+    project::prepare_history(data)
 }
 
 /// [`apply_project`], with `data`'s history items already converted
@@ -1013,7 +1030,7 @@ pub(crate) fn apply_project_with(
     app: &mut App,
     data: &project::ProjectData,
     content: bool,
-    history: Option<Vec<net::HistEntry>>,
+    history: Option<Prepared>,
 ) {
     // A scope that arrives with a project or a settings file is not the
     // user's first entry.
@@ -1028,7 +1045,7 @@ pub(crate) fn apply_project_with(
         // The log is the outgoing session's; `keep_recovery_log` starts one
         // for this project.
         project::recovery_log::stop(&app.shared);
-        app.proj.path_edited = false;
+        app.proj.path_draft = None;
         app.proj.restored = project::recovery_log::Known::of(data);
         if let Some(text) = project::recovery_log::notice(data) {
             app.shared.log(&text);
@@ -1036,7 +1053,8 @@ pub(crate) fn apply_project_with(
         }
         app.shared
             .history
-            .replace_all(history.unwrap_or_else(|| history_entries(data)));
+            .replace_with(history.unwrap_or_else(|| history_entries(data)));
+        project::ProjectInterim::restore(&app.shared, &data.interim_responses);
         // #1329 r3, #1479: the crawl's record, queue, counters and log are
         // the replaced project's; the opened project starts its own.
         app.shared.crawl.reset_for_project();
@@ -1146,7 +1164,9 @@ pub(crate) fn apply_project_with(
                     .map(|h| {
                         std::sync::Arc::new(net::RepHistoryEntry {
                             request: h.request.clone(),
-                            response: h.response_bytes(),
+                            response: net::RepHistoryEntry::kept(
+                                h.response_bytes().as_deref(),
+                            ),
                             status: h.status.clone(),
                             request_body: h.request_body(),
                         })
@@ -1186,6 +1206,7 @@ pub(crate) fn apply_project_with(
             .collect();
         webprobe_core::api_client::replace(&app.shared, data.api_client.clone());
         webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
+        project::kept::replace(&app.shared, data.kept.clone());
         webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());
         webprobe_core::authz::replace(&app.shared, data.authz.clone());
         // Cross-response passive state belongs to the project it was built in.
@@ -1415,7 +1436,7 @@ pub(crate) fn install_config_client_certs(app: &App) {
 }
 
 pub fn restore_project(app: &mut App, quiet: bool) {
-    let loaded = project::load(std::path::Path::new(&app.proj.path)).map_err(|e| e.to_string());
+    let loaded = project::open(std::path::Path::new(&app.proj.path)).map_err(|e| e.to_string());
     finish_restore(app, loaded.as_ref().map_err(String::as_str), None, quiet);
 }
 
@@ -1426,7 +1447,7 @@ pub fn restore_project(app: &mut App, quiet: bool) {
 pub(crate) fn finish_restore(
     app: &mut App,
     loaded: Result<&project::ProjectData, &str>,
-    history: Option<Vec<net::HistEntry>>,
+    history: Option<Prepared>,
     quiet: bool,
 ) {
     match loaded {
@@ -1625,6 +1646,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     }
     if let Some(v) = l.dock {
         app.detail.dock_sel = if v == 3 { 3 } else { v.min(2) };
+    }
+    // "Always collapsed" (Settings > Side panel) wins over the saved panel.
+    if crate::ui_prefs::with(|p| p.side_panel.always_collapsed) {
+        app.detail.dock_sel = 2;
     }
     if let Some(v) = l.split_detail {
         app.detail.split = v.clamp(80.0, 2000.0);
@@ -1937,32 +1962,18 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
     app.comparer.window = Some((a, b, view.bytes));
 }
 
+/// Said where a project's size and contents are shown, of a database of the
+/// format before this build's.
+pub const OLDER_LAYOUT: &str = "This file has the older layout: Save as under a new name ending in .wpdb writes the faster one.";
+
 pub fn project_controls(app: &mut App, ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Project file")
-                .size(12.0)
-                .color(theme::ink_faint()),
-        );
-        let field = crate::file_chooser::path_field(
-            ui,
-            "project_save_as",
-            &mut app.proj.path,
-            "/path/to/project.json",
-            360.0,
-            crate::file_chooser::Mode::Save,
-        );
-        app.proj.path_edited |= field.changed();
-        if ui.button("Save project").clicked() {
-            let _ = save_project(app, false);
-        }
-        if ui.button("Restore project").clicked() {
-            restore_project(app, false);
-        }
-    });
     if !app.proj.status.is_empty() {
         hint(ui, &app.proj.status);
     }
+    if project::db::has_older_layout(std::path::Path::new(&app.proj.path)) {
+        hint(ui, OLDER_LAYOUT);
+    }
+    crate::kept_ui::controls(app, ui);
     burp_options_json(app, ui);
 }
 

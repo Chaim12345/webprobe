@@ -7,17 +7,16 @@ pub fn head_end(bytes: &[u8]) -> Option<usize> {
     util::find_head_end(bytes)
 }
 
+/// The length a request head declares, the first one when it does so more than
+/// once ("5, 5", or two headers). The guard of the proxy has refused lengths
+/// that differ by then; the tools' own traffic is taken as it is.
 pub fn content_length(head: &[u8]) -> Option<usize> {
-    let s = String::from_utf8_lossy(head);
-    for line in s.lines() {
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("content-length:")
-            && let Some(v) = line.split(':').nth(1)
-        {
-            return v.trim().parse::<usize>().ok();
-        }
-    }
-    None
+    let head = String::from_utf8_lossy(head);
+    let value = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length").then_some(value)
+    })?;
+    value.split(',').next()?.trim().parse().ok()
 }
 
 pub fn read_request<R: Read>(stream: &mut R) -> std::io::Result<Vec<u8>> {
@@ -39,6 +38,12 @@ pub fn read_request_pending<R: Read>(
         | ReadOutcome::Incomplete(m)
         | ReadOutcome::Malformed(m)
         | ReadOutcome::Ambiguous(_, m) => m,
+        ReadOutcome::TooLarge(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "request body too large",
+            ));
+        }
         ReadOutcome::Eof => Vec::new(),
     })
 }
@@ -54,6 +59,8 @@ pub enum ReadOutcome {
     Incomplete(Vec<u8>),
     /// The chunked body is malformed: the bytes received so far.
     Malformed(Vec<u8>),
+    /// The body is over `codec::MAX_BODY`: the bytes received so far.
+    TooLarge(Vec<u8>),
     /// The head is ambiguously framed (guarded reads only): everything
     /// received so far, untouched, and why. Never forwarded.
     Ambiguous(
@@ -81,6 +88,22 @@ pub fn read_request_outcome<R: Read>(
     read_request_outcome_within(stream, pending, guard, deadline)
 }
 
+/// The next request of a proxy client, guarded as [`read_request_outcome`]
+/// guards. A client that sent `Expect: 100-continue` holds its body back
+/// until it is told to go on, and the server hears of the request only once
+/// it is whole, so the proxy says it itself. The server's own interim
+/// response comes too late to be the answer, and is not passed on.
+pub fn read_client_request<S: Read + Write>(
+    stream: &mut S,
+    pending: &mut Vec<u8>,
+) -> std::io::Result<ReadOutcome> {
+    let deadline = webprobe_support::dns::socket_timeout(webprobe_support::dns::read_timeout_ms());
+    read_request_with(stream, pending, true, deadline, |client| {
+        client.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        client.flush()
+    })
+}
+
 /// [`read_request_outcome`] with the head deadline given: `None` waits as
 /// long as each read is answered.
 pub fn read_request_outcome_within<R: Read>(
@@ -88,6 +111,31 @@ pub fn read_request_outcome_within<R: Read>(
     pending: &mut Vec<u8>,
     guard: bool,
     head_deadline: Option<std::time::Duration>,
+) -> std::io::Result<ReadOutcome> {
+    read_request_with(stream, pending, guard, head_deadline, |_| Ok(()))
+}
+
+/// Whether the client waits for a 100 before it sends its body (RFC 9110
+/// 10.1.1; an HTTP/1.0 client's `Expect` is ignored). `head` is in lower
+/// case.
+fn expects_continue(head: &str) -> bool {
+    let mut lines = head.lines();
+    lines
+        .next()
+        .is_some_and(|line| line.trim_end().ends_with("http/1.1"))
+        && lines
+            .filter_map(|line| line.strip_prefix("expect:"))
+            .any(|value| value.trim() == "100-continue")
+}
+
+/// The reader behind the ones above. `go_on` tells a client that waits for
+/// it to send its body.
+fn read_request_with<R: Read>(
+    stream: &mut R,
+    pending: &mut Vec<u8>,
+    guard: bool,
+    head_deadline: Option<std::time::Duration>,
+    go_on: impl FnOnce(&mut R) -> std::io::Result<()>,
 ) -> std::io::Result<ReadOutcome> {
     let mut buf: Vec<u8> = std::mem::take(pending);
     let mut head_started = (!buf.is_empty()).then(std::time::Instant::now);
@@ -147,8 +195,6 @@ pub fn read_request_outcome_within<R: Read>(
     {
         return Ok(ReadOutcome::Ambiguous(why, buf));
     }
-    let too_large =
-        || std::io::Error::new(std::io::ErrorKind::InvalidData, "request body too large");
     // Transfer-Encoding wins over Content-Length (RFC 9112 §6.3). A chunked
     // upload is read to its last chunk; it used to be forwarded with only the
     // bytes of the first read.
@@ -156,6 +202,13 @@ pub fn read_request_outcome_within<R: Read>(
     let chunked = head
         .lines()
         .any(|l| l.starts_with("transfer-encoding:") && l.contains("chunked"));
+    // A client that already sent some of its body is not waiting.
+    let has_body = chunked
+        || content_length(&buf[..head_len])
+            .is_some_and(|len| (1..=webprobe_codec::codec::MAX_BODY).contains(&len));
+    if has_body && buf.len() == head_len && expects_continue(&head) {
+        go_on(stream)?;
+    }
     let req_end;
     if chunked {
         let mut cur = webprobe_codec::codec::ChunkCursor::default();
@@ -171,7 +224,7 @@ pub fn read_request_outcome_within<R: Read>(
                 }
                 webprobe_codec::codec::Chunked::Partial => {
                     if buf.len() - head_len > webprobe_codec::codec::MAX_BODY {
-                        return Err(too_large());
+                        return Ok(ReadOutcome::TooLarge(buf));
                     }
                     let n = stream.read(&mut chunk)?;
                     if n == 0 {
@@ -183,7 +236,7 @@ pub fn read_request_outcome_within<R: Read>(
         }
     } else if let Some(len) = content_length(&buf[..head_len]) {
         if len > webprobe_codec::codec::MAX_BODY {
-            return Err(too_large());
+            return Ok(ReadOutcome::TooLarge(buf));
         }
         while buf.len() < head_len + len {
             let n = stream.read(&mut chunk)?;
@@ -224,6 +277,62 @@ pub fn read_response_head<R: Read>(stream: &mut R) -> std::io::Result<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod expect_tests {
+    use super::*;
+
+    /// A client: what it sends, one piece per read, and what it is told.
+    struct Client(std::collections::VecDeque<Vec<u8>>, Vec<u8>);
+    impl Read for Client {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let piece = self.0.pop_front().unwrap_or_default();
+            out[..piece.len()].copy_from_slice(&piece);
+            Ok(piece.len())
+        }
+    }
+    impl Write for Client {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.1.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Only an HTTP/1.1 client that asked, and still holds its body back, is
+    /// told to go on; the request that comes out is the one it sent.
+    #[test]
+    fn a_client_is_told_to_go_on_only_while_it_waits() {
+        let head = |version: &str, more: &str| {
+            format!("POST / HTTP/{version}\r\nHost: h\r\nContent-Length: 2\r\n{more}\r\n")
+        };
+        let expect = "Expect: 100-Continue\r\n";
+        let cases = [
+            (vec![head("1.1", expect), "ok".into()], true),
+            (vec![head("1.1", expect) + "ok"], false),
+            (vec![head("1.1", expect) + "o", "k".into()], false),
+            (vec![head("1.0", expect), "ok".into()], false),
+            (vec![head("1.1", ""), "ok".into()], false),
+        ];
+        for (pieces, told) in cases {
+            let sent = pieces.concat();
+            let mut client = Client(
+                pieces.into_iter().map(String::into_bytes).collect(),
+                Vec::new(),
+            );
+            let read = read_client_request(&mut client, &mut Vec::new()).unwrap();
+            assert_eq!(read, ReadOutcome::Message(sent.clone().into_bytes()));
+            let want: &[u8] = if told {
+                b"HTTP/1.1 100 Continue\r\n\r\n"
+            } else {
+                b""
+            };
+            assert_eq!(client.1, want, "{sent}");
+        }
+    }
 }
 
 #[cfg(test)]

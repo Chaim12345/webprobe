@@ -22,6 +22,9 @@ pub struct GroupItem {
     /// The tab's "Override SNI" server name (#972): the TLS ClientHello
     /// names it instead of `host`.
     pub sni: Option<String>,
+    /// Repeater's "Update Content-Length", for a request whose conversion
+    /// tags are expanded.
+    pub update_content_length: bool,
 }
 
 /// Raw upstream exchange for one group item: response bytes and, for a
@@ -164,7 +167,10 @@ pub(crate) fn finish_item(
     hooked: Option<Vec<u8>>,
 ) -> GroupResult {
     let shown = hooked.unwrap_or_else(|| request.to_vec());
-    let ctx = net::SendContext::capture();
+    let tagged =
+        crate::conversion_tags::switched_on(shared, crate::conversion_tags::TagTool::Repeater)
+            && crate::conversion_tags::has_tags(&item.request);
+    let ctx = net::SendContext::capture().with_expanded_tags(tagged);
     let protocol = if item.http2 && item.https {
         "HTTP/2"
     } else {
@@ -179,6 +185,7 @@ pub(crate) fn finish_item(
                 timing: None,
                 handled: None,
                 reusable: false,
+                interim: Vec::new(),
             };
             net::jar_response(shared, &ctx, &item.host, request, &up);
             net::session_after(shared, &ctx, (&item.host, item.port, item.https), request);
@@ -217,7 +224,16 @@ pub(crate) fn finish_item(
 /// returns what should be shown in the log when it differs.
 pub fn hooked(shared: &Shared, item: &GroupItem) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
     let ctx = net::SendContext::capture();
-    let req = net::jar_request(shared, &ctx, &item.host, item.https, &item.request);
+    // Conversion tags first: the cookie jar and the session rules work on
+    // the request that is sent.
+    let expanded = crate::conversion_tags::prepare(
+        shared,
+        crate::conversion_tags::TagTool::Repeater,
+        &item.request,
+        item.update_content_length,
+    )
+    .map_err(|e| e.to_string())?;
+    let req = net::jar_request(shared, &ctx, &item.host, item.https, &expanded);
     let req = net::session_request(shared, &ctx, item.port, item.https, req)?;
     let hooked = (req.as_ref() != item.request.as_slice()).then(|| req.to_vec());
     Ok((req.into_owned(), hooked))

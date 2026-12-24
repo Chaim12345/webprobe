@@ -849,13 +849,9 @@ impl Shortcuts {
     }
 
     pub fn config_path() -> std::path::PathBuf {
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
-            })
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
-        base.join("webprobe").join("hotkeys.json")
+        webprobe_core::paths::config_dir()
+            .unwrap_or_else(|| "webprobe".into())
+            .join("hotkeys.json")
     }
 
     pub fn load() -> Self {

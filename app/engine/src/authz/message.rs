@@ -2,12 +2,12 @@
 //! nobody) sends, the verdict on what came back, and the copy of a message
 //! with its credentials taken out for anything that leaves the session.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use webprobe_support::compare::{Kind, Unit, compare};
 use webprobe_support::util;
 
-use super::{Identity, Verdict};
+use super::{Identity, Place, ValueRule, Verdict};
 use crate::api_client::decoded_body;
 
 /// What stands in for a credential in a saved or exported message.
@@ -17,7 +17,8 @@ pub const REDACTED: &str = "[redacted]";
 /// answer.
 pub const SIMILAR_PERCENT: u8 = 95;
 
-/// How much of a body is compared.
+/// How much of a body is compared in order. The rest is compared by the
+/// words it holds, which stays quick however long it is.
 const COMPARE_BYTES: usize = 64 * 1024;
 
 /// Header names holding any of these are taken for a session or a key. It is
@@ -62,9 +63,43 @@ pub fn named_headers(identities: &[Identity]) -> BTreeSet<String> {
                 .iter()
                 .map(|h| h.name.as_str())
                 .chain(i.remove.iter().map(String::as_str))
+                .chain(
+                    i.rules
+                        .iter()
+                        .filter(|r| r.into == Place::Header)
+                        .map(ValueRule::field),
+                )
         })
         .map(|n| n.trim().to_ascii_lowercase())
         .collect()
+}
+
+/// What names a header or parameter as a cross-site request forgery token.
+const TOKEN_PARTS: [&str; 4] = [
+    "csrf",
+    "xsrf",
+    "authenticity_token",
+    "requestverificationtoken",
+];
+
+/// The CSRF token header or parameter of `raw` that `identity` supplies
+/// neither by a header of its own nor by a rule.
+pub fn unsupplied_token(raw: &[u8], identity: &Identity) -> Option<String> {
+    let headers = util::parse_http(raw).headers.into_iter().map(|(n, _)| n);
+    let params = crate::macros::param_names(raw);
+    headers.chain(params).find(|name| {
+        let lower = name.to_ascii_lowercase();
+        TOKEN_PARTS.iter().any(|p| lower.contains(p))
+            && !identity
+                .headers
+                .iter()
+                .any(|h| h.name.trim().eq_ignore_ascii_case(name))
+            && !identity.rules.iter().any(|r| match r.into {
+                Place::Header | Place::Parameter => r.field().eq_ignore_ascii_case(name),
+                Place::Placeholder => util::find_sub(raw, r.field().as_bytes()).is_some(),
+                Place::Cookie => false,
+            })
+    })
 }
 
 /// The head lines of `raw` (line ends removed) and everything after the
@@ -201,6 +236,28 @@ pub fn url_carries_credential(target: &str) -> bool {
     })
 }
 
+/// The bytes of the words `a` and `b` both have, wherever they stand.
+fn in_common(a: &[u8], b: &[u8]) -> usize {
+    // A run of letters and digits is a word, and so is any other byte.
+    fn words(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+        text.chunk_by(|x, y| x.is_ascii_alphanumeric() && y.is_ascii_alphanumeric())
+    }
+    let mut left: HashMap<&[u8], usize> = HashMap::new();
+    for word in words(b) {
+        *left.entry(word).or_default() += 1;
+    }
+    let mut bytes = 0;
+    for word in words(a) {
+        if let Some(n) = left.get_mut(word)
+            && *n > 0
+        {
+            *n -= 1;
+            bytes += word.len();
+        }
+    }
+    bytes
+}
+
 /// How alike two bodies are, in percent.
 pub fn similarity(a: &[u8], b: &[u8]) -> u8 {
     if a == b {
@@ -211,14 +268,15 @@ pub fn similarity(a: &[u8], b: &[u8]) -> u8 {
     if short * 2 < long {
         return (short * 100 / long.max(1)) as u8;
     }
-    let a = &a[..a.len().min(COMPARE_BYTES)];
-    let b = &b[..b.len().min(COMPARE_BYTES)];
-    let same: usize = compare(a, b, Unit::Words)
+    let (a_head, a_rest) = a.split_at(a.len().min(COMPARE_BYTES));
+    let (b_head, b_rest) = b.split_at(b.len().min(COMPARE_BYTES));
+    let same: usize = compare(a_head, b_head, Unit::Words)
         .left
         .iter()
         .filter(|s| s.kind == Kind::Same)
         .map(|s| s.raw.len())
         .sum();
+    let same = same + in_common(a_rest, b_rest);
     // 100 is kept for equal bodies.
     (same * 200 / (a.len() + b.len()).max(1)).min(99) as u8
 }

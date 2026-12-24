@@ -346,6 +346,21 @@ pub fn detect_all<'a>(responses: impl IntoIterator<Item = (&'a [u8], String)>) -
     v
 }
 
+/// The captured responses from `origin` with their URLs, read where they
+/// are kept, until `stop`.
+fn captured<'a>(
+    entries: &'a [impl std::borrow::Borrow<crate::net::HistEntry>],
+    origin: &'a str,
+    stop: &'a std::sync::atomic::AtomicBool,
+) -> impl Iterator<Item = (&'a [u8], String)> {
+    entries
+        .iter()
+        .map(|e| e.borrow())
+        .take_while(|_| !stop.load(std::sync::atomic::Ordering::Relaxed))
+        .filter(move |e| crate::net::history_host_is(e, origin))
+        .filter_map(move |e| Some((e.resp_raw.as_deref()?, format!("{origin}{}", e.path))))
+}
+
 /// The technologies seen in captured responses from `origin`
 /// (`scheme://host[:port]`), without sending anything.
 pub fn from_history(
@@ -353,17 +368,7 @@ pub fn from_history(
     origin: &str,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Vec<Tech> {
-    let resps: Vec<(Vec<u8>, String)> = entries
-        .iter()
-        .map(|e| e.borrow())
-        .take_while(|_| !stop.load(std::sync::atomic::Ordering::Relaxed))
-        .filter(|e| crate::net::history_host_is(e, origin))
-        .filter_map(|e| {
-            let r = e.resp_raw.as_ref()?.to_vec();
-            Some((r, format!("{origin}{}", e.path)))
-        })
-        .collect();
-    detect_all(resps.iter().map(|(r, u)| (r.as_slice(), u.clone())))
+    detect_all(captured(entries, origin, stop))
 }
 
 #[cfg(test)]
@@ -406,6 +411,30 @@ mod tests {
         assert_eq!(v("Bootstrap").as_deref(), Some("5.3.2"));
         assert!(has("Cloudflare") && has("Vue.js"));
         assert!(!has("Microsoft IIS") && !has("Django"));
+    }
+
+    /// #1862: the responses of a big site are not copied to look at them,
+    /// and Stop is seen between two of them.
+    #[test]
+    fn captured_responses_are_read_in_place() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let entry = |host: &str, path: &str| crate::net::HistEntry {
+            host: host.into(),
+            path: path.into(),
+            resp_raw: Some(resp("Server: nginx\r\n", "").into()),
+            ..Default::default()
+        };
+        let entries = [entry("h", "/a"), entry("other", "/"), entry("h", "/b")];
+        let stop = AtomicBool::new(false);
+        let mut seen = captured(&entries, "http://h", &stop);
+        let (first, url) = seen.next().unwrap();
+        assert_eq!(url, "http://h/a");
+        let kept = entries[0].resp_raw.as_ref().unwrap();
+        assert!(std::ptr::eq(first, &kept[..]), "copied");
+        stop.store(true, Ordering::Relaxed);
+        assert!(seen.next().is_none());
+        stop.store(false, Ordering::Relaxed);
+        assert_eq!(from_history(&entries, "http://h", &stop)[0].urls.len(), 2);
     }
 
     #[test]

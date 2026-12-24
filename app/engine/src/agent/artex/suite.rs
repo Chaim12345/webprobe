@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use webprobe_session::history::Which;
 
 use crate::net::Shared;
 
@@ -139,7 +140,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "scope_add_urls",
-            "Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on. Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it.",
+            "Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on (the simple rules are copied to advanced ones then). Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it.",
             schema(
                 json!({
                     "urls": {"type": "array", "items": {"type": "string"}, "description": "the URLs"},
@@ -323,6 +324,7 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ).changes(),
     ];
+    specs.push(super::render::spec());
     specs.extend(extra().iter().map(|(spec, _)| spec.clone()));
     specs
 }
@@ -336,6 +338,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "options_import" => options_import(ctx.shared, args),
         "history_rows" => history_rows(ctx.shared, args),
         "history_read" => history_read(ctx.shared, args),
+        super::render::NAME => super::render::run(ctx.shared, args),
         "target_scope_list" => {
             let scope = ctx.shared.scope.lock();
             let rules: Vec<Value> = scope
@@ -350,20 +353,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
                     })
                 })
                 .collect();
-            let advanced: Vec<Value> = scope
-                .advanced_rules()
-                .iter()
-                .map(|r| {
-                    json!({
-                        "include": r.include,
-                        "enabled": r.enabled,
-                        "protocol": format!("{:?}", r.protocol),
-                        "host": r.host,
-                        "port": r.port,
-                        "file": r.file,
-                    })
-                })
-                .collect();
+            let advanced = advanced_rule_rows(&scope);
             Ok(json!({
                 "advanced_mode": scope.advanced_mode(),
                 "rules": rules,
@@ -511,6 +501,10 @@ fn logger_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
         .map(|x| {
             // A proxied row's messages and scheme are its history item's.
             let item = x.hist_id.and_then(|id| shared.history.get(id));
+            let request_bytes = match &item {
+                Some(i) if x.req_len == 0 => i.req_raw.len(),
+                _ => x.req_len,
+            };
             let mut row = json!({
                 "id": x.id,
                 "time": x.ts,
@@ -521,7 +515,7 @@ fn logger_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
                 "https": item.as_ref().map_or(x.https, |i| i.https),
                 "path": x.path,
                 "status": x.status,
-                "request_bytes": x.req_len,
+                "request_bytes": request_bytes,
                 "response_bytes": x.resp_len,
                 "mime": x.mime,
                 "task": x.task,
@@ -842,6 +836,21 @@ fn options_import(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     Ok(json!({"applied": true, "log": &events[from..]}).to_string())
 }
 
+/// The advanced rules of a scope, as the scope tools list them.
+pub(super) fn advanced_rule_rows(scope: &crate::net::ScopeRules) -> Vec<Value> {
+    let rows = scope.advanced_rules().iter().map(|r| {
+        json!({
+            "include": r.include,
+            "enabled": r.enabled,
+            "protocol": format!("{:?}", r.protocol),
+            "host": r.host,
+            "port": r.port,
+            "file": r.file,
+        })
+    });
+    rows.collect()
+}
+
 fn scope_add_urls(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     let urls: Vec<&str> = args
         .get("urls")
@@ -853,21 +862,26 @@ fn scope_add_urls(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     }
     let include = args.get("include").and_then(Value::as_bool).unwrap_or(true);
     let mut scope = shared.scope.lock();
+    let switched = !scope.advanced_mode();
+    let left_out = scope.turn_advanced_on().map_err(|e| {
+        format!(
+            "scope_add_urls turns advanced scope control on, where simple rules do not count, and {e}. Remove it with scope_remove and exclude those URLs with scope_add_urls and include=false"
+        )
+    })?;
     let out = scope.import_url_list(&urls.join("\n"), include);
-    if !scope.advanced_mode() {
-        *scope = crate::net::ScopeRules::with_advanced(
-            scope.rules().to_vec(),
-            scope.advanced_rules().to_vec(),
-            true,
-        );
-    }
-    Ok(json!({
+    let mut answer = json!({
         "added": out.added,
         "already_there": out.present,
         "not_urls": out.bad,
         "advanced_mode": true,
-    })
-    .to_string())
+    });
+    if switched {
+        answer["note"] =
+            "advanced scope control was turned on; the simple rules were copied to advanced ones"
+                .into();
+        answer["simple_rules_left_out"] = json!(left_out);
+    }
+    Ok(answer.to_string())
 }
 
 fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
@@ -887,19 +901,18 @@ fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
                 || format!("history_rows: unknown source '{name}': use proxy, scanner or crawler"),
             )?),
         };
-    let (total, rows) = shared.history.with_rows(|rows| {
-        let listed: Vec<Value> = rows
-            .iter()
-            .rev()
-            .filter(|e| e.id < before)
-            .filter(|e| source.is_none_or(|source| source == e.source))
-            .filter(|e| {
-                q.as_deref().is_none_or(|q| {
-                    e.host.to_ascii_lowercase().contains(q) || e.path.to_ascii_lowercase().contains(q)
-                })
+    let total = shared.history.len();
+    let listed = shared.history.newest(Which::All, limit, |e| {
+        e.id < before
+            && source.is_none_or(|source| source == e.source)
+            && q.as_deref().is_none_or(|q| {
+                e.host().to_ascii_lowercase().contains(q)
+                    || e.path().to_ascii_lowercase().contains(q)
             })
-            .take(limit)
-            .map(|e| {
+    });
+    let rows: Vec<Value> = listed
+        .iter()
+        .map(|e| {
                 json!({
                     "id": e.id,
                     "time": e.ts,
@@ -916,10 +929,8 @@ fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
                     "comment": e.note,
                     "highlight": e.highlight.and_then(|i| crate::ext_host::HIGHLIGHT_COLOURS.get(i as usize).copied()),
                 })
-            })
-            .collect();
-        (rows.len(), listed)
-    });
+        })
+        .collect();
     Ok(json!({"total": total, "rows": rows}).to_string())
 }
 
@@ -1047,25 +1058,24 @@ fn issue_set_false_positive(shared: &Arc<Shared>, args: &Value) -> ToolReply {
 
 fn websocket_list(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
-    let (total, rows) = shared.ws.history.with_rows(|rows| {
-        let listed: Vec<Value> = rows
-            .iter()
-            .rev()
-            .take(limit)
-            .map(|m| {
-                json!({
-                    "id": m.id,
-                    "socket": m.socket,
-                    "time": m.ts,
-                    "host": m.host,
-                    "direction": m.direction,
-                    "opcode": m.opcode,
-                    "bytes": m.payload.len(),
-                })
+    let total = shared.ws.history.len();
+    let rows: Vec<Value> = shared
+        .ws
+        .history
+        .newest(limit, |_| true)
+        .iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "socket": m.socket,
+                "time": m.ts,
+                "host": m.host,
+                "direction": m.direction,
+                "opcode": m.opcode,
+                "bytes": m.payload.len(),
             })
-            .collect();
-        (rows.len(), listed)
-    });
+        })
+        .collect();
     Ok(json!({"total": total, "messages": rows}).to_string())
 }
 
@@ -1075,7 +1085,7 @@ fn websocket_read(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolReply {
         .shared
         .ws
         .history
-        .get(id)
+        .row(id)
         .ok_or_else(|| format!("websocket message id {id} does not exist"))?;
     Ok(json!({
         "id": message.id,

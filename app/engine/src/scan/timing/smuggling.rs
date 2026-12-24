@@ -11,6 +11,21 @@
 //! back-end that reads the other header wait for input that never comes;
 //! its well-formed twin answers at once. Four attack/control pairs in
 //! Burp's fixed order must all behave that way.
+//!
+//! H2.CL (NX-13, WebProbe's own) uses the same sequence: see
+//! [`h2_cl_requests`].
+//!
+//! **Other users of the target.** An attack makes the back-end it is meant
+//! for wait for bytes that are never sent; it carries no second request, and
+//! it goes on a connection of its own that is closed after it. Two effects on
+//! others remain:
+//! - The wait holds one back-end connection until a timeout, and a front-end
+//!   that pipelines onto it would lose the missing bytes of the next request.
+//! - The TE.CL attack has one byte (`X`) after the last chunk. Sent to a
+//!   CL.TE pair, that byte stays on the back-end connection and spoils the
+//!   next request there. So CL.TE is always tried first with the same header,
+//!   and a hit ends the check: keep that order. A CL.TE pair that the first
+//!   attempt misses is still exposed to it. H2.CL has no such byte.
 
 use std::time::Duration;
 use webprobe_h2::h2::H2Request;
@@ -51,6 +66,9 @@ pub enum Variant {
     TeCl,
     /// HTTP/2 front-end, Transfer-Encoding back-end.
     H2Te,
+    /// HTTP/2 front-end that passes the client's Content-Length on, back-end
+    /// that reads it.
+    H2Cl,
 }
 
 /// The H2_TE techniques, in Burp's table order.
@@ -178,6 +196,8 @@ pub fn attack(control: &str, v: Variant) -> String {
             Some(rest) => format!("{rest}1\r\nZ\r\nF\r\n\r\n"),
             None => body.to_string(),
         },
+        // Not a change to a chunked body: `h2_cl_requests` builds it.
+        Variant::H2Cl => body.to_string(),
     };
     let head: Vec<String> = head
         .split("\r\n")
@@ -211,9 +231,9 @@ pub fn h2_request(text: &str, t: Technique) -> Option<H2Request> {
             "content-length" | "connection" => {}
             "transfer-encoding" if t == Technique::Http2CrlfBoogaloo => headers.push((
                 format!("x-{}", rnd(5)),
-                format!("x\r\nTransfer-Encoding: {value}"),
+                format!("x\r\nTransfer-Encoding: {value}").into_bytes(),
             )),
-            _ => headers.push((name.to_string(), value.to_string())),
+            _ => headers.push((name.to_string(), value.as_bytes().to_vec())),
         }
     }
     Some(H2Request {
@@ -225,6 +245,68 @@ pub fn h2_request(text: &str, t: Technique) -> Option<H2Request> {
         body: body.as_bytes().to_vec(),
         connection: None,
         verbatim: true,
+        declared_length: None,
+    })
+}
+
+/// The three requests of an H2.CL probe. Their DATA is the same but for one
+/// last byte.
+pub struct H2ClRequests {
+    /// Declares `n` bytes and sends `n`.
+    pub control: H2Request,
+    /// Declares `n` bytes and sends `n - 1`: the control without its last
+    /// byte, its headers unchanged.
+    pub attack: H2Request,
+    /// Declares `n - 1` bytes and sends `n - 1`: the attack with a true
+    /// length.
+    pub truthful: H2Request,
+}
+
+/// H2.CL: HTTP/2 frames a body itself, so `content-length` is redundant
+/// there and a front-end must refuse one that disagrees (RFC 9113 8.1.1). One
+/// that writes it into the HTTP/1.1 request it passes on makes the back-end
+/// wait for the byte the attack declares and does not send.
+///
+/// The classic H2.CL attack declares *less* than it sends, which leaves the
+/// surplus on the back-end connection as the start of the next request there,
+/// whoever sends it. This probe must never do that to a client's users, and
+/// here is where it is guaranteed: `request` below is the only place an H2.CL
+/// request is made, and it takes the body as the first `sent` of `declared`
+/// or more bytes, so no byte is ever sent past the declared length.
+pub fn h2_cl_requests(req: &str) -> Option<H2ClRequests> {
+    // The POST form, the random query parameter and the content type are the
+    // other variants' control; its chunked framing is not wanted.
+    let base = h2_request(
+        &control(req, Technique::NoModification),
+        Technique::NoModification,
+    )?;
+    let headers: Vec<(String, Vec<u8>)> = base
+        .headers
+        .into_iter()
+        // Nothing but the length may be wrong with the request.
+        .filter(|(k, _)| !webprobe_h2::h2::is_connection_header(&k.to_ascii_lowercase()))
+        .collect();
+    let body = match req.split_once("\r\n\r\n") {
+        Some((_, body)) if !body.is_empty() => body.to_string(),
+        _ => format!("{}=x&{}=x", rnd(5), rnd(5)),
+    }
+    .into_bytes();
+    let request = |sent: usize, declared: usize| H2Request {
+        method: base.method.clone(),
+        scheme: base.scheme.clone(),
+        authority: base.authority.clone(),
+        path: base.path.clone(),
+        headers: headers.clone(),
+        body: body[..sent.min(declared)].to_vec(),
+        connection: None,
+        verbatim: true,
+        declared_length: Some(declared),
+    };
+    let n = body.len();
+    Some(H2ClRequests {
+        control: request(n, n),
+        attack: request(n - 1, n),
+        truthful: request(n - 1, n - 1),
     })
 }
 
@@ -236,10 +318,12 @@ pub fn h2_text(req: &H2Request) -> String {
         req.method, req.path, req.authority
     );
     for (k, v) in &req.headers {
+        let v = String::from_utf8_lossy(v);
         let v = v.replace('\r', "\\r").replace('\n', "\\n");
         out.push_str(&format!("{k}: {v}\r\n"));
     }
-    out.push_str(&format!("Content-Length: {}\r\n\r\n", req.body.len()));
+    let length = req.declared_length.unwrap_or(req.body.len());
+    out.push_str(&format!("Content-Length: {length}\r\n\r\n"));
     out.push_str(&String::from_utf8_lossy(&req.body));
     out
 }
@@ -252,9 +336,13 @@ pub trait H2Send {
 
 /// What an HTTP/2 send gave.
 pub enum H2Sent<E> {
-    /// The response (empty when none came back) and its evidence.
+    /// The response (empty when none came in the whole wait) and its
+    /// evidence.
     Answered(Vec<u8>, E),
-    /// The host does not speak HTTP/2: no H2_TE permutation applies.
+    /// The server ended the stream or the connection without a response
+    /// before the wait was over: it refused the request, it did not hang.
+    Refused(E),
+    /// The host does not speak HTTP/2: no HTTP/2 permutation applies.
     NotH2,
     Stopped,
 }
@@ -264,6 +352,12 @@ pub enum H2Sent<E> {
 pub trait RawSend {
     type Evidence;
     fn send(&mut self, req: &str, timeout: Option<Duration>) -> Option<(Vec<u8>, Self::Evidence)>;
+    /// Whether the server ended the last probe's connection without a
+    /// response before the wait was over: it refused the request, it did
+    /// not hang. A sender that cannot tell says no.
+    fn refused(&self) -> bool {
+        false
+    }
 }
 
 /// A confirmed TIMEOUT detection.
@@ -281,7 +375,29 @@ pub enum SmuggleOutcome<E> {
     Miss,
     /// A control got no answer: the host is unreliable, so Burp stops.
     Unreliable,
+    /// The host does not speak HTTP/2, so an HTTP/2 permutation was not sent.
+    NotH2,
     Stopped,
+}
+
+/// How one probe ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reply {
+    Answered,
+    /// Nothing came in the whole wait.
+    Silent,
+    /// The server ended the exchange without a response.
+    Refused,
+}
+
+impl Reply {
+    fn of(response: &[u8]) -> Self {
+        if response.is_empty() {
+            Reply::Silent
+        } else {
+            Reply::Answered
+        }
+    }
 }
 
 /// One permutation's outcome.
@@ -293,23 +409,39 @@ enum Confirm<E> {
     Stopped,
 }
 
+impl<E> Confirm<E> {
+    fn outcome(self, technique: Technique, variant: Variant) -> SmuggleOutcome<E> {
+        match self {
+            Confirm::Hit(control, attack) => SmuggleOutcome::Hit(SmuggleHit {
+                technique,
+                variant,
+                control,
+                attack,
+            }),
+            Confirm::Failed => SmuggleOutcome::Miss,
+            Confirm::Unreliable => SmuggleOutcome::Unreliable,
+            Confirm::Stopped => SmuggleOutcome::Stopped,
+        }
+    }
+}
+
 /// `Zg3d.Z_` for one permutation: the eight requests in [`SEQUENCE`];
 /// `send(true)` sends the attack, `send(false)` the control. Every attack
-/// must go unanswered and every control be answered.
-fn confirm<E>(mut send: impl FnMut(bool) -> Option<(Vec<u8>, E)>) -> Confirm<E> {
+/// must go unanswered for its whole wait and every control be answered.
+fn confirm<E>(mut send: impl FnMut(bool) -> Option<(Reply, E)>) -> Confirm<E> {
     let mut last_control = None;
     let mut first_attack = None;
     for is_attack in SEQUENCE {
-        let Some((resp, ev)) = send(is_attack) else {
+        let Some((reply, ev)) = send(is_attack) else {
             return Confirm::Stopped;
         };
         if is_attack {
-            if !resp.is_empty() {
+            if reply != Reply::Silent {
                 return Confirm::Failed;
             }
             first_attack.get_or_insert(ev);
         } else {
-            if resp.is_empty() {
+            if reply != Reply::Answered {
                 return Confirm::Unreliable;
             }
             last_control.get_or_insert(ev);
@@ -321,6 +453,33 @@ fn confirm<E>(mut send: impl FnMut(bool) -> Option<(Vec<u8>, E)>) -> Confirm<E> 
     }
 }
 
+/// `Zg3d.Z_` for one HTTP/1 permutation.
+pub fn run_h1_permutation<S: RawSend>(
+    s: &mut S,
+    req: &str,
+    technique: Technique,
+    variant: Variant,
+    attack_timeout: Duration,
+) -> SmuggleOutcome<S::Evidence> {
+    let c = control(req, technique);
+    let a = attack(&c, variant);
+    confirm(|is_attack| {
+        let sent = if is_attack {
+            s.send(&a, Some(attack_timeout))
+        } else {
+            s.send(&c, None)
+        };
+        sent.map(|(resp, ev)| {
+            let reply = match Reply::of(&resp) {
+                Reply::Silent if s.refused() => Reply::Refused,
+                reply => reply,
+            };
+            (reply, ev)
+        })
+    })
+    .outcome(technique, variant)
+}
+
 /// `Zg3d.Z_` over every HTTP/1 permutation in turn.
 pub fn run_smuggling_timeout<S: RawSend>(
     s: &mut S,
@@ -329,31 +488,60 @@ pub fn run_smuggling_timeout<S: RawSend>(
 ) -> SmuggleOutcome<S::Evidence> {
     for t in Technique::ALL {
         for v in [Variant::ClTe, Variant::TeCl] {
-            let c = control(req, t);
-            let a = attack(&c, v);
-            let outcome = confirm(|is_attack| {
-                if is_attack {
-                    s.send(&a, Some(attack_timeout))
-                } else {
-                    s.send(&c, None)
-                }
-            });
-            match outcome {
-                Confirm::Hit(control, attack) => {
-                    return SmuggleOutcome::Hit(SmuggleHit {
-                        technique: t,
-                        variant: v,
-                        control,
-                        attack,
-                    });
-                }
-                Confirm::Failed => {}
-                Confirm::Unreliable => return SmuggleOutcome::Unreliable,
-                Confirm::Stopped => return SmuggleOutcome::Stopped,
+            match run_h1_permutation(s, req, t, v, attack_timeout) {
+                SmuggleOutcome::Miss => {}
+                other => return other,
             }
         }
     }
     SmuggleOutcome::Miss
+}
+
+/// The sequence for one HTTP/2 control and attack.
+fn confirm_h2<S: H2Send>(
+    s: &mut S,
+    control: &H2Request,
+    attack: &H2Request,
+    technique: Technique,
+    variant: Variant,
+    attack_timeout: Duration,
+) -> SmuggleOutcome<S::Evidence> {
+    let mut not_h2 = false;
+    let outcome = confirm(|is_attack| {
+        let sent = if is_attack {
+            s.send_h2(attack, Some(attack_timeout))
+        } else {
+            s.send_h2(control, None)
+        };
+        match sent {
+            H2Sent::Answered(resp, ev) => Some((Reply::of(&resp), ev)),
+            H2Sent::Refused(ev) => Some((Reply::Refused, ev)),
+            H2Sent::NotH2 => {
+                not_h2 = true;
+                None
+            }
+            H2Sent::Stopped => None,
+        }
+    });
+    if not_h2 {
+        return SmuggleOutcome::NotH2;
+    }
+    outcome.outcome(technique, variant)
+}
+
+/// `Zg3d.Z_` for one H2_TE permutation.
+pub fn run_h2_te_permutation<S: H2Send>(
+    s: &mut S,
+    req: &str,
+    technique: Technique,
+    attack_timeout: Duration,
+) -> SmuggleOutcome<S::Evidence> {
+    let c = control(req, Technique::NoModification);
+    let a = attack(&c, Variant::H2Te);
+    let (Some(c), Some(a)) = (h2_request(&c, technique), h2_request(&a, technique)) else {
+        return SmuggleOutcome::Miss;
+    };
+    confirm_h2(s, &c, &a, technique, Variant::H2Te, attack_timeout)
 }
 
 /// `Zg3d.Z_` over the H2_TE permutations, for a host that speaks HTTP/2
@@ -365,43 +553,44 @@ pub fn run_h2_smuggling_timeout<S: H2Send>(
     attack_timeout: Duration,
 ) -> SmuggleOutcome<S::Evidence> {
     for t in H2_TECHNIQUES {
-        let c = control(req, Technique::NoModification);
-        let a = attack(&c, Variant::H2Te);
-        let (Some(c), Some(a)) = (h2_request(&c, t), h2_request(&a, t)) else {
-            return SmuggleOutcome::Miss;
-        };
-        let mut not_h2 = false;
-        let outcome = confirm(|is_attack| {
-            let sent = if is_attack {
-                s.send_h2(&a, Some(attack_timeout))
-            } else {
-                s.send_h2(&c, None)
-            };
-            match sent {
-                H2Sent::Answered(resp, ev) => Some((resp, ev)),
-                H2Sent::NotH2 => {
-                    not_h2 = true;
-                    None
-                }
-                H2Sent::Stopped => None,
-            }
-        });
-        match outcome {
-            Confirm::Hit(control, attack) => {
-                return SmuggleOutcome::Hit(SmuggleHit {
-                    technique: t,
-                    variant: Variant::H2Te,
-                    control,
-                    attack,
-                });
-            }
-            Confirm::Failed => {}
-            Confirm::Stopped if not_h2 => return SmuggleOutcome::Miss,
-            Confirm::Unreliable => return SmuggleOutcome::Unreliable,
-            Confirm::Stopped => return SmuggleOutcome::Stopped,
+        match run_h2_te_permutation(s, req, t, attack_timeout) {
+            SmuggleOutcome::Miss => {}
+            SmuggleOutcome::NotH2 => return SmuggleOutcome::Miss,
+            other => return other,
         }
     }
     SmuggleOutcome::Miss
+}
+
+/// H2.CL: the timeout sequence with a content-length one byte too long, then,
+/// only when that held four times out of four, the differential request: the
+/// attack's own bytes with their true length. That one must be answered, or
+/// the short body and not the declared length is what the server hangs on.
+pub fn run_h2_cl<S: H2Send>(
+    s: &mut S,
+    req: &str,
+    attack_timeout: Duration,
+) -> SmuggleOutcome<S::Evidence> {
+    let Some(r) = h2_cl_requests(req) else {
+        return SmuggleOutcome::Miss;
+    };
+    let hit = match confirm_h2(
+        s,
+        &r.control,
+        &r.attack,
+        Technique::NoModification,
+        Variant::H2Cl,
+        attack_timeout,
+    ) {
+        SmuggleOutcome::Hit(hit) => hit,
+        other => return other,
+    };
+    match s.send_h2(&r.truthful, None) {
+        H2Sent::Answered(resp, _) if !resp.is_empty() => SmuggleOutcome::Hit(hit),
+        H2Sent::Answered(..) | H2Sent::Refused(_) => SmuggleOutcome::Miss,
+        H2Sent::NotH2 => SmuggleOutcome::NotH2,
+        H2Sent::Stopped => SmuggleOutcome::Stopped,
+    }
 }
 
 #[cfg(test)]

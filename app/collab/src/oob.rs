@@ -4,8 +4,8 @@
 //! matching go through these methods only.
 //! Burp family SCANNER_ACTIVE_CHECKS_EXTERNAL_INTERACTION.
 
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::collaborator::{CollaboratorState, Interaction};
@@ -15,6 +15,18 @@ use webprobe_support::sync::Mutex;
 /// Pending ids kept at most; the oldest are dropped beyond it (an id that
 /// never sees its interaction must not be kept forever).
 const MAX_PENDING: usize = 100_000;
+
+/// How much of the interactions seen is kept for extensions and BChecks, in
+/// bytes. More than the largest batch one poll brings, so all of it is there
+/// when they ask.
+const MAX_OBSERVED: usize = 64 << 20;
+
+/// The interactions seen, oldest first, and about how much memory they take.
+#[derive(Default)]
+struct Observed {
+    list: VecDeque<Interaction>,
+    bytes: usize,
+}
 
 /// One id a check embedded.
 #[derive(Clone)]
@@ -41,12 +53,10 @@ pub struct OobState {
     pending: Mutex<Vec<Pending>>,
     /// "id|kind" pairs already raised as External service interaction.
     reported: Mutex<HashSet<String>>,
-    /// Highest interaction id already matched.
-    seen: AtomicU64,
     /// Pre-minted (id, payload domain) pairs for scans off the UI thread.
     pool: Mutex<Vec<(String, String)>>,
-    /// A scan off the UI thread wants payloads.
-    wanted: AtomicBool,
+    /// How many scans and extensions want payloads now ([`OobState::want`]).
+    wanted: std::sync::atomic::AtomicUsize,
     /// A front end with a Collaborator keeps the pool stocked.
     supplier: AtomicBool,
     /// The pooled payload domains receive mail: a Collaborator server, or
@@ -58,11 +68,23 @@ pub struct OobState {
     changed: (std::sync::Mutex<()>, std::sync::Condvar),
     /// Ids a waiting `take` needs: `refill` stocks at least this many.
     demand: std::sync::atomic::AtomicUsize,
-    /// Interactions seen by `match_new` (last 2000), for extensions'
-    /// Collaborator clients (Montoya `getAllInteractions`).
-    observed: Mutex<Vec<Interaction>>,
+    /// Interactions seen by `match_new` (the last [`MAX_OBSERVED`]), for
+    /// BChecks and extensions' Collaborator clients (Montoya
+    /// `getAllInteractions`).
+    observed: Mutex<Observed>,
     /// Which scan task registers a payload (set once by the engine).
     owner_source: std::sync::OnceLock<OwnerSource>,
+}
+
+/// Payloads are wanted while this lives; see [`OobState::want`].
+#[must_use = "payloads are wanted only while this lives"]
+pub struct Wanted<'a>(&'a OobState);
+
+impl Drop for Wanted<'_> {
+    fn drop(&mut self) {
+        self.0.wanted.fetch_sub(1, Ordering::SeqCst);
+        self.0.signal();
+    }
 }
 
 impl OobState {
@@ -154,14 +176,16 @@ impl OobState {
         self.supplier.load(Ordering::SeqCst) && self.mail.load(Ordering::SeqCst)
     }
 
-    /// Ask (or stop asking) the supplier for payloads.
-    pub fn want(&self, on: bool) {
-        self.wanted.store(on, Ordering::SeqCst);
+    /// Ask the supplier for payloads for as long as the answer lives. Scans
+    /// run side by side: the pool is stocked until the last of them is done.
+    pub fn want(&self) -> Wanted<'_> {
+        self.wanted.fetch_add(1, Ordering::SeqCst);
         self.signal();
+        Wanted(self)
     }
 
     pub fn is_wanted(&self) -> bool {
-        self.wanted.load(Ordering::SeqCst)
+        self.wanted.load(Ordering::SeqCst) > 0
     }
 
     /// Block until a pool change is signalled ([`OobState::want`], a refill,
@@ -171,7 +195,7 @@ impl OobState {
     /// `true` and then signals cannot slip between the check and the wait:
     /// either the flag is already set here, or this thread is inside the
     /// wait and the signal wakes it. Callers wait with this instead of
-    /// sleeping, so a scan's `want(true)` refills on the next wake.
+    /// sleeping, so a scan's `want` refills on the next wake.
     pub fn wait_for_wake(&self, timeout: Duration, stop: &AtomicBool) {
         let guard = self
             .changed
@@ -278,27 +302,31 @@ impl OobState {
     /// [`OobState::match_new`] with each issue's scan task: the one that
     /// registered the payload.
     pub fn match_new_owned(&self, collab: &CollaboratorState) -> Vec<(ScanIssue, Option<u64>)> {
-        let fresh = collab.interactions_since(self.seen.load(Ordering::SeqCst));
-        let Some(last) = fresh.last().map(|i| i.id) else {
+        let fresh = collab.take_unmatched();
+        if fresh.is_empty() {
             return Vec::new();
-        };
-        self.seen.store(last, Ordering::SeqCst);
+        }
         self.observe(&fresh);
         self.match_interactions_owned(&fresh)
     }
 
     /// Keep interactions for extensions' Collaborator clients.
     pub fn observe(&self, fresh: &[Interaction]) {
-        let mut o = self.observed.lock();
-        o.extend(fresh.iter().cloned());
-        let excess = o.len().saturating_sub(2000);
-        o.drain(..excess);
+        let mut observed = self.observed.lock();
+        observed.bytes += fresh.iter().map(Interaction::size).sum::<usize>();
+        observed.list.extend(fresh.iter().cloned());
+        while observed.bytes > MAX_OBSERVED
+            && let Some(oldest) = observed.list.pop_front()
+        {
+            observed.bytes -= oldest.size();
+        }
     }
 
     /// The interactions whose payload id is one of `ids`.
     pub fn observed_for(&self, ids: &[String]) -> Vec<Interaction> {
         self.observed
             .lock()
+            .list
             .iter()
             .filter(|i| i.token.as_ref().is_some_and(|t| ids.contains(t)))
             .cloned()
@@ -329,6 +357,18 @@ impl OobState {
             return issues;
         }
         let mut reported = self.reported.lock();
+        // Where the ids of this batch are, from one pass over the pending ones:
+        // there can be 100,000 of them, and as many interactions.
+        let mut places: HashMap<&str, Vec<usize>> = (interactions.iter())
+            .filter_map(|it| Some((it.token.as_deref()?, Vec::new())))
+            .collect();
+        for (at, p) in pending.iter().enumerate() {
+            if let Some(places) = places.get_mut(p.id.as_str()) {
+                places.push(at);
+            }
+        }
+        // Proved in full: they wait for nothing more.
+        let mut done: HashSet<usize> = HashSet::new();
         for it in interactions {
             let Some(token) = &it.token else { continue };
             let kind = it.kind().label();
@@ -336,17 +376,17 @@ impl OobState {
             // `nslookup -q=cname` makes (burp.Zing.ZR: DNS and type 5).
             let cname = it.dns().is_some_and(|d| d.qtype == 5);
             let fits = |k: &str| k == kind || (k == "CNAME" && cname);
-            let Some(pos) = pending
-                .iter()
-                .position(|p| &p.id == token && p.kind.is_none_or(fits))
-            else {
+            let waiting: Vec<usize> = (places[token.as_str()].iter().copied())
+                .filter(|at| !done.contains(at))
+                .collect();
+            let mut fitting = waiting.iter().copied();
+            let Some(pos) = fitting.find(|at| pending[*at].kind.is_none_or(fits)) else {
                 // An OS-command id that saw some other interaction (an A
                 // lookup, an HTTP fetch): Burp reports External service
                 // interaction for it (burp.Zfw7.Zr: not Zing.ZR -> Zuet.ZJ)
                 // and keeps waiting for the CNAME.
-                if let Some(p) = pending
-                    .iter()
-                    .find(|p| &p.id == token && p.kind == Some("CNAME"))
+                if let Some(p) =
+                    (waiting.iter().map(|at| &pending[*at])).find(|p| p.kind == Some("CNAME"))
                     && (kind == "DNS" || kind == "HTTP")
                     && reported.insert(format!("{token}|{kind}"))
                 {
@@ -361,13 +401,13 @@ impl OobState {
                 continue;
             };
             if pending[pos].kind.is_some() {
-                let p = pending.remove(pos);
+                done.insert(pos);
+                let p = pending[pos].clone();
                 let (mut issue, owner) = (p.issue, p.owner);
                 issue.detail = format!(
-                    "{}<br><br>Collaborator interaction observed: {} (source {}).",
+                    "{}<br><br>Collaborator interaction observed: {}.",
                     issue.detail,
-                    it.headline(),
-                    it.source
+                    seen(it)
                 );
                 issues.push((issue, owner));
                 continue;
@@ -384,8 +424,15 @@ impl OobState {
             if reported.contains(&format!("{token}|DNS"))
                 && reported.contains(&format!("{token}|HTTP"))
             {
-                pending.remove(pos);
+                done.insert(pos);
             }
+        }
+        if !done.is_empty() {
+            let mut at = 0;
+            pending.retain(|_| {
+                at += 1;
+                !done.contains(&(at - 1))
+            });
         }
         issues
     }
@@ -428,15 +475,75 @@ fn interaction_detail(kind: &str, delivery: &str, it: &Interaction) -> String {
         ),
     };
     format!(
-        "It is possible to induce the application to {can}{delivery}<br><br>The application {did}.<br><br>Collaborator interaction: {} (source {}).",
-        it.headline(),
-        it.source
+        "It is possible to induce the application to {can}{delivery}<br><br>The application {did}.<br><br>Collaborator interaction: {}.",
+        seen(it)
     )
+}
+
+/// The interaction in an issue's detail. The detail is HTML and these words
+/// come from whoever made the interaction, so a tag in them is text.
+fn seen(it: &Interaction) -> String {
+    webprobe_support::util::html_encode(&format!("{} (source {})", it.headline(), it.source))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One batch proves several ids and one of them twice; each is raised once
+    /// and the others go on waiting.
+    #[test]
+    fn a_batch_proves_each_id_once_and_leaves_the_others_pending() {
+        use crate::collaborator::{DnsInteraction, InteractionDetail};
+        let oob = OobState::default();
+        for (id, kind) in [("a", None), ("b", Some("DNS")), ("c", None), ("b", None)] {
+            let issue = ScanIssue {
+                name: format!("{id} {kind:?}"),
+                ..ScanIssue::default()
+            };
+            oob.register(id.into(), kind, issue);
+        }
+        let lookup = |token: &str| Interaction {
+            id: 1,
+            at: 1,
+            source: "192.0.2.1".into(),
+            token: Some(token.into()),
+            detail: InteractionDetail::Dns(DnsInteraction {
+                qname: token.into(),
+                qtype: 1,
+                raw_query: Vec::new(),
+            }),
+        };
+        let batch: Vec<_> = ["b", "x", "b", "b", "a", "a"].map(lookup).into();
+        let raised = oob.match_interactions(&batch);
+        let names: Vec<&str> = raised.iter().map(|issue| issue.name.as_str()).collect();
+        let external = "External service interaction (DNS)";
+        assert_eq!(names, ["b Some(\"DNS\")", external, external]);
+        let left: Vec<String> = oob.pending().into_iter().map(|p| p.0).collect();
+        assert_eq!(left, ["a", "c", "b"], "HTTP can still come");
+    }
+
+    #[test]
+    fn what_extensions_can_ask_for_is_bounded_by_its_size() {
+        use crate::collaborator::{InteractionDetail, SmtpInteraction};
+        let oob = OobState::default();
+        let mail = |token: &str, size: usize| Interaction {
+            id: 1,
+            at: 1,
+            source: String::new(),
+            token: Some(token.into()),
+            detail: InteractionDetail::Smtp(SmtpInteraction {
+                from: String::new(),
+                conversation: "x".repeat(size),
+            }),
+        };
+        let has = |token: &str| oob.observed_for(&[token.to_string()]).len();
+        oob.observe(&[mail("a", 10)]);
+        oob.observe(&vec![mail("b", 10); 5_000]);
+        assert_eq!((has("a"), has("b")), (1, 5_000));
+        oob.observe(&[mail("c", MAX_OBSERVED - 1_000)]);
+        assert_eq!((has("a"), has("c")), (0, 1));
+    }
 
     #[test]
     fn take_hands_out_what_there_is_and_waits_only_when_asked() {
@@ -450,7 +557,7 @@ mod tests {
         );
         assert!(t0.elapsed() < Duration::from_secs(1));
         oob.set_supplier(true);
-        oob.want(true);
+        let _wanted = oob.want();
         let t0 = Instant::now();
         assert!(oob.take(2, Duration::from_millis(200)).is_empty());
         assert!(
@@ -469,7 +576,7 @@ mod tests {
         // take's demand makes the next refill stock enough.
         let o2 = std::sync::Arc::new(OobState::default());
         o2.set_supplier(true);
-        o2.want(true);
+        let _wanted = o2.want();
         o2.stock((0..16).map(|i| (format!("s{i}"), String::new())));
         let taker = {
             let o = o2.clone();
@@ -484,6 +591,20 @@ mod tests {
             (format!("r{k}"), String::new())
         });
         assert_eq!(taker.join().unwrap(), 30, "the demand was stocked");
+    }
+
+    /// #1836: the first of two scans to end does not stop the payloads of
+    /// the other.
+    #[test]
+    fn payloads_are_wanted_until_the_last_scan_is_done() {
+        let oob = OobState::default();
+        assert!(!oob.is_wanted());
+        let long = oob.want();
+        let short = oob.want();
+        drop(short);
+        assert!(oob.is_wanted(), "the longer scan still needs them");
+        drop(long);
+        assert!(!oob.is_wanted());
     }
 
     #[test]
@@ -521,6 +642,16 @@ mod tests {
         // The nslookup id's A lookup (burp.Zfw7.Zr) uses the nslookup wording.
         let got = oob.match_interactions(&[dns("cmd", 1)]);
         assert!(got[0].detail.contains("The nslookup shell command <b>nslookup -q=cname cmd.oast</b> was submitted in the <b>q</b> parameter. This payload is designed"), "{}", got[0].detail);
+        // A tag in what the other side sent is text (#1786).
+        let mut tagged = dns("abc", 28);
+        tagged.id = 2;
+        if let InteractionDetail::Dns(d) = &mut tagged.detail {
+            d.qname = "<b>x</b>.oast.test".into();
+        }
+        let shown = interaction_detail("DNS", "", &tagged);
+        assert!(shown.contains("&lt;b&gt;x&lt;/b&gt;.oast.test"), "{shown}");
+        assert!(shown.ends_with("(source 192.0.2.1)."), "{shown}");
+        assert!(!shown.contains("<b>"), "{shown}");
         // Its CNAME keeps the check's own text and adds the interaction.
         let got = oob.match_interactions(&[dns("cmd", 5)]);
         assert!(

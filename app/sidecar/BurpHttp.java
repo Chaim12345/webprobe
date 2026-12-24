@@ -302,11 +302,23 @@ final class BurpHttp {
         return -1;
     }
 
+    /** The boundary out of what follows "boundary=": a quoted one without
+     *  its quotes, either without the parameters behind it. */
+    private static String boundary(String rest) {
+        rest = rest.trim();
+        if (rest.startsWith("\"")) {
+            int close = rest.indexOf('"', 1);
+            return close < 0 ? rest.substring(1) : rest.substring(1, close);
+        }
+        int next = rest.indexOf(';');
+        return (next < 0 ? rest : rest.substring(0, next)).trim();
+    }
+
     /** The multipart tokenizer (burp.Zhjs.Zp, MULTIPART). */
     static void multipart(byte[] b, int start, int end, String ct, List<P> out) {
         int bi = ct.indexOf("boundary=");
         if (bi == -1) return;
-        byte[] boundary = ct.substring(bi + 9).trim().getBytes(L1);
+        byte[] boundary = boundary(ct.substring(bi + 9)).getBytes(L1);
         byte[] nameTag = "name=\"".getBytes(L1), fileTag = "filename=\"".getBytes(L1);
         int i = start;
         while (i < end) {
@@ -432,8 +444,9 @@ final class BurpHttp {
                 ws();
                 // Only an object or array at the top yields parameters.
                 if (i < end && (b[i] == '{' || b[i] == '[')) value("", 0, 0);
-            } catch (RuntimeException malformed) {
-                // Burp keeps the parameters found before the error.
+            } catch (RuntimeException | StackOverflowError malformed) {
+                // Burp keeps the parameters found before the error. A body
+                // nested too deeply to walk ends the same way.
             }
         }
 
@@ -843,6 +856,8 @@ final class BurpHttp {
         for (H h : headers(b)) {
             if (!h.name.equalsIgnoreCase("Set-Cookie")) continue;
             String[] parts = h.value.split(";");
+            // Nothing but semicolons.
+            if (parts.length == 0) continue;
             String first = parts[0].trim();
             int eq = first.indexOf('=');
             String name = eq < 0 ? first : first.substring(0, eq).trim();

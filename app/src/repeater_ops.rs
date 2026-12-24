@@ -504,6 +504,10 @@ pub struct FollowResult {
     pub protocol: &'static str,
     /// Redirections followed.
     pub followed: usize,
+    /// The first request as sent, when its conversion tags were expanded.
+    pub expanded: Option<Vec<u8>>,
+    /// The interim heads that came before the last response.
+    pub interim: Vec<u8>,
 }
 
 /// One send. A streaming response (Settings > Network > HTTP > Streaming
@@ -512,8 +516,7 @@ pub struct FollowResult {
 fn send_once(
     shared: &net::Shared,
     service: &Service,
-    choice: Option<net::Http2Choice>,
-    sni: Option<String>,
+    ctx: net::SendContext,
     req: &mut String,
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
@@ -550,8 +553,6 @@ fn send_once(
     );
     let settings = shared.streaming().lock().clone();
     let mut sink = webprobe_core::streaming::LiveSink::new(&url, settings, cancelled, progress);
-    // The hop's protocol choice travels in the send context (chunk 0).
-    let ctx = net::SendContext::capture().with_http2(choice).with_sni(sni);
     let mut up = if service.https {
         net::send_tls_raw_with(
             shared,
@@ -571,6 +572,12 @@ fn send_once(
             Some(&mut sink),
         )
     };
+    if sink.cut() {
+        shared.log(&format!(
+            "Repeater: the streamed response of {url} is longer than {} MB; the rest is not shown",
+            webprobe_core::streaming::LIVE_MAX >> 20
+        ));
+    }
     if let Some(whole) = sink.into_response() {
         up.resp = Some(whole);
         up.error = None;
@@ -627,6 +634,7 @@ pub fn send_following(
         mode,
         process_cookies,
         true,
+        true,
         cancelled,
         progress,
     )
@@ -634,10 +642,12 @@ pub fn send_following(
 
 /// [`send_following`] with the tab's protocol choice and Repeater's
 /// "Enforce protocol choice on cross-domain redirections" setting (see
-/// [`hop_choice`]).
+/// [`hop_choice`]). Conversion tags in `req` are expanded here, before the
+/// first hop, when Repeater's switch is on; `update_content_length` is
+/// Repeater's "Update Content-Length" for that expanded request.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the send's settings, as send_following takes them, plus three"
+    reason = "the send's settings, as send_following takes them, plus four"
 )]
 pub fn send_following_with(
     shared: &net::Shared,
@@ -648,6 +658,7 @@ pub fn send_following_with(
     mode: FollowMode,
     process_cookies: bool,
     enforce_protocol: bool,
+    update_content_length: bool,
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
 ) -> FollowResult {
@@ -657,17 +668,44 @@ pub fn send_following_with(
     // Whether this hop is a redirection to another service than the one
     // that answered with it.
     let mut cross_domain = false;
+    // Only what the user wrote is read for tags: a redirection's request is
+    // made from the expanded one and is not read again.
+    let bytes = webprobe_core::util::restore_binary_body(req.as_bytes());
+    let expanded = match webprobe_core::conversion_tags::prepare(
+        shared,
+        webprobe_core::conversion_tags::TagTool::Repeater,
+        &bytes,
+        update_content_length,
+    )
+    .map(webprobe_core::conversion_tags::changed)
+    {
+        Ok(expanded) => expanded,
+        Err(e) => {
+            return FollowResult {
+                request,
+                service: current,
+                response: None,
+                error: Some(e.to_string()),
+                protocol: "",
+                followed,
+                expanded: None,
+                interim: Vec::new(),
+            };
+        }
+    };
+    if let Some(out) = &expanded {
+        // A decode can give a body that is not text (AR-09).
+        webprobe_core::util::remember_binary_body(out);
+        request = String::from_utf8_lossy(out).into_owned();
+    }
     loop {
         let choice = hop_choice(tab_choice, cross_domain, enforce_protocol);
-        let up = send_once(
-            shared,
-            &current,
-            choice,
-            sni.clone(),
-            &mut request,
-            cancelled,
-            progress,
-        );
+        // The hop's protocol choice travels in the send context (chunk 0).
+        let ctx = net::SendContext::capture()
+            .with_http2(choice)
+            .with_sni(sni.clone())
+            .with_expanded_tags(followed == 0 && expanded.is_some());
+        let up = send_once(shared, &current, ctx, &mut request, cancelled, progress);
         let Some(resp) = up.resp else {
             return FollowResult {
                 request,
@@ -676,6 +714,8 @@ pub fn send_following_with(
                 error: up.error,
                 protocol: up.protocol,
                 followed,
+                expanded,
+                interim: up.interim,
             };
         };
         if mode != FollowMode::Never
@@ -709,6 +749,8 @@ pub fn send_following_with(
             error: None,
             protocol: up.protocol,
             followed,
+            expanded,
+            interim: up.interim,
         };
     }
 }
@@ -1247,79 +1289,10 @@ pub fn previous_response<E: std::borrow::Borrow<net::RepHistoryEntry>>(
         .iter()
         .rev()
         .skip(1)
-        .find_map(|e| e.borrow().response.clone())
+        .find_map(|e| e.borrow().response.as_ref().map(|b| b.to_vec()))
 }
 
-fn py_str(text: &str) -> String {
-    let mut out = String::from("\"");
-    for ch in text.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn py_bytes(bytes: &[u8]) -> String {
-    let mut out = String::from("b\"");
-    for &b in bytes {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            b'"' => out.push_str("\\\""),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            0x20..=0x7e => out.push(b as char),
-            _ => out.push_str(&format!("\\x{b:02x}")),
-        }
-    }
-    out.push('"');
-    out
-}
-
-/// A Python script that repeats the request with the `requests` library:
-/// headers (without Host, Content-Length and Cookie), cookies as a dict, the
-/// body as bytes, certificate checks and redirects off as in Repeater.
-pub fn python_requests(req: &[u8], url: &str) -> String {
-    let parts = util::parse_http(req);
-    let mut headers = Vec::new();
-    let mut cookies = Vec::new();
-    for (k, v) in &parts.headers {
-        if k.eq_ignore_ascii_case("Cookie") {
-            for c in v.split(';') {
-                if let Some((n, val)) = c.split_once('=') {
-                    cookies.push(format!("{}: {}", py_str(n.trim()), py_str(val.trim())));
-                }
-            }
-        } else if !k.eq_ignore_ascii_case("Host") && !k.eq_ignore_ascii_case("Content-Length") {
-            headers.push(format!("{}: {}", py_str(k), py_str(v)));
-        }
-    }
-    let body = &req[parts.head_len.min(req.len())..];
-    let mut out = String::from("import requests\n\n");
-    out.push_str(&format!("url = {}\n", py_str(url)));
-    out.push_str(&format!("headers = {{{}}}\n", headers.join(", ")));
-    out.push_str(&format!("cookies = {{{}}}\n", cookies.join(", ")));
-    let mut args = format!(
-        "{}, url, headers=headers, cookies=cookies",
-        py_str(&parts.method)
-    );
-    if !body.is_empty() {
-        out.push_str(&format!("data = {}\n", py_bytes(body)));
-        args.push_str(", data=data");
-    }
-    out.push_str(&format!(
-        "response = requests.request({args}, verify=False, allow_redirects=False)\n"
-    ));
-    out.push_str("print(response.status_code)\nprint(response.text)\n");
-    out
-}
+pub use webprobe_core::api_client::python_requests;
 
 /// The absolute URL of a Repeater request.
 pub fn request_url(req: &str, service: &Service) -> String {
@@ -1632,9 +1605,12 @@ pub struct State {
     pub ws_filter_open: bool,
     pub ws_sel: Option<u64>,
     pub ws_hex: bool,
-    /// WebSockets history rows passing the filter, as (row number,
-    /// position). Redone only when the history or the filter changes.
-    pub ws_rows: crate::row_cache::RowCache<WsKey, Vec<(usize, usize)>>,
+    /// WebSockets history rows passing the filter, as (row number, message
+    /// id). Redone only when the history or the filter changes.
+    pub ws_rows: crate::row_cache::RowCache<WsKey, Vec<(usize, u64)>>,
+    /// The pane under that table, by (history stamp, message id, hex,
+    /// handshake).
+    ws_detail: crate::row_cache::RowCache<(u64, u64, bool, bool), String>,
     /// The URL of each connection in the history, from its upgrade request
     /// (rebuilt with `ws_rows`).
     pub ws_urls: std::collections::HashMap<u64, String>,
@@ -1822,6 +1798,7 @@ impl Default for State {
             ws_sel: None,
             ws_hex: false,
             ws_rows: Default::default(),
+            ws_detail: Default::default(),
             ws_urls: std::collections::HashMap::new(),
             ws_handshake: false,
             ws_cols: crate::table::TableState::sorted(),
@@ -1895,7 +1872,13 @@ pub enum RepAction {
     GraphqlOperations,
     /// Engagement tools > Guess parameters, on this request.
     GuessParameters,
+    /// Engagement tools > Smuggling probe, on this request.
+    SmugglingProbe,
     ConvertSelection(Transform),
+    /// "Conversion tags": the selection inside the operation's tag.
+    WrapTag(webprobe_core::decoder_ops::Op),
+    /// "Conversion tags > Show expanded".
+    ShowExpanded,
     InsertCollaboratorPayload,
     RequestInBrowser,
     FindReferences,
@@ -2099,6 +2082,11 @@ const ENGAGEMENT_MENU: &[MenuEntry] = &[
         Needs::Nothing,
     ),
     Item(
+        crate::smuggling_probe_ui::LABEL,
+        RepAction::SmugglingProbe,
+        Needs::Nothing,
+    ),
+    Item(
         "GraphQL operations",
         RepAction::GraphqlOperations,
         Needs::Nothing,
@@ -2208,6 +2196,13 @@ pub fn request_menu(
         has_selection,
         has_response,
         collaborator,
+    )
+    .or(
+        match crate::conversion_tags_ui::submenu(ui, has_selection) {
+            Some(crate::conversion_tags_ui::Choice::Wrap(op)) => Some(RepAction::WrapTag(op)),
+            Some(crate::conversion_tags_ui::Choice::ShowExpanded) => Some(RepAction::ShowExpanded),
+            None => None,
+        },
     );
     if matches!(out, Some(RepAction::CreateIssue | RepAction::AddToIssue)) {
         st.issue_sel = sel_text.filter(|s| !s.is_empty()).map(str::to_owned);
@@ -2780,6 +2775,7 @@ pub fn settings_menu(ui: &mut Ui, app: &mut crate::App) {
     ui.label(RichText::new("Repeater settings").strong().size(13.0));
     ui.separator();
     ui.checkbox(&mut app.repeater.update_cl, "Update Content-Length");
+    crate::conversion_tags_ui::switch(app, ui, webprobe_core::conversion_tags::TagTool::Repeater);
     ui.menu_button("Follow redirections", |ui| {
         for m in FollowMode::ALL {
             if ui.radio(app.rops.follow == m, m.label()).clicked() {
@@ -2855,6 +2851,17 @@ pub fn load_redirect(app: &mut crate::App) -> bool {
     ) else {
         return false;
     };
+    // The server chose the Location: with the switch on, nothing in this
+    // request may be read as a tag when it is sent.
+    let next_req = if webprobe_core::conversion_tags::switched_on(
+        &app.shared,
+        webprobe_core::conversion_tags::TagTool::Repeater,
+    ) {
+        String::from_utf8_lossy(&webprobe_core::conversion_tags::escape(next_req.as_bytes()))
+            .into_owned()
+    } else {
+        next_req
+    };
     let mut reps = app.shared.repeaters.lock();
     let Some(i) = selected(app.repeater.sel, reps.len()) else {
         return false;
@@ -2929,6 +2936,8 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 | RepAction::SaveSelection
                 | RepAction::CopySelection
                 | RepAction::ConvertSelection(_)
+                | RepAction::WrapTag(_)
+                | RepAction::ShowExpanded
         )
         .then(|| {
             let reps = app.shared.repeaters.lock();
@@ -3053,6 +3062,12 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 app.eng.guess.open_for(e.https, &e.host, e.port, &raw);
             }
         }
+        RepAction::SmugglingProbe => {
+            if let Some(e) = tab_entry(app) {
+                let raw = util::restore_binary_body(&e.req_raw);
+                app.eng.smuggling.open_for(e.https, &e.host, e.port, &raw);
+            }
+        }
         RepAction::ConvertSelection(transform) => {
             let sel = app.repeater.req_pane.sel;
             let mut text = req;
@@ -3069,6 +3084,24 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 _ => toast(Level::Warn, "Select text that can be converted first"),
             }
         }
+        RepAction::WrapTag(op) => {
+            let sel = app.repeater.req_pane.sel;
+            match (selected_text(&req, sel), selected_tab_id(app)) {
+                (Some(chosen), Some(tab)) => {
+                    let tagged = webprobe_core::conversion_tags::wrap(op, &chosen);
+                    let (text, new_sel) = insert_at(&req, sel, &tagged);
+                    if let Some(t) = app.shared.repeaters.lock().iter_mut().find(|t| t.id == tab) {
+                        t.request = text.clone();
+                    }
+                    app.repeater.capture_body(tab, &text);
+                    app.repeater.req_pane.sel = Some(new_sel);
+                }
+                _ => toast(Level::Warn, "Select the text to put in a tag first"),
+            }
+        }
+        RepAction::ShowExpanded => {
+            crate::conversion_tags_ui::show_expanded(ctx, &req, app.repeater.update_cl);
+        }
         RepAction::InsertCollaboratorPayload => {
             if webprobe_core::tool_settings::get(&app.shared).collaborator_off {
                 toast(Level::Warn, COLLABORATOR_OFF);
@@ -3084,7 +3117,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 let id = net::offer_browser_request(&app.shared, e);
                 app.hist.browser_url = Some((
                     "Request in browser".into(),
-                    format!("http://webprobe/repeat/tool/{id}"),
+                    net::browser_link(&app.shared, &format!("/repeat/tool/{id}")),
                 ));
             }
         }
@@ -3641,9 +3674,8 @@ fn ws_table(
         ws_urls: urls,
         ..
     } = st;
-    let rows: &[(usize, usize)] = ws_rows;
-    let id_at = |r: &(usize, usize)| history.with_rows(|all| all.get(r.1).map_or(0, |e| e.id));
-    table::keyboard_select(ui.ctx(), rows, selected, state, 10, id_at);
+    let rows: &[(usize, u64)] = ws_rows;
+    table::keyboard_select(ui.ctx(), rows, selected, state, 10, |r| r.1);
     state.empty_message = Some(
         if history.is_empty() {
             "No WebSocket messages yet."
@@ -3662,9 +3694,9 @@ fn ws_table(
         state,
         ROW_H,
         height,
-        &mut |&(n, at), ui| {
+        &mut |&(n, id), ui| {
             // Only the rows in view are fetched.
-            let Some(e) = history.rows_at(&[at]).pop() else {
+            let Some(e) = history.row(id) else {
                 return;
             };
             let sel = *selected == Some(e.id);
@@ -3845,7 +3877,8 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             .map(|(socket, (tls, _))| (socket, tls))
             .collect();
         let mut urls = std::collections::HashMap::new();
-        let mut positions = history.positions(|e| {
+        let mut ids = Vec::new();
+        history.walk(|e| {
             if e.direction == "handshake" && e.opcode == "request" && e.socket != 0 {
                 let tls = tls_of.get(&e.socket).copied();
                 if let Some(url) = ws_url(&e.host, &e.text(), tls) {
@@ -3855,21 +3888,23 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             let keep = e.direction != "handshake"
                 && ws_row_visible(&f, e, scope)
                 && app.bambdas.tables.websocket.keeps(e.id);
-            if keep && let Some((col, _)) = sort {
-                keys.push(ws_sort_key(e, col, edited_ids.contains(&e.id)));
+            if keep {
+                ids.push(e.id);
+                if let Some((col, _)) = sort {
+                    keys.push(ws_sort_key(e, col, edited_ids.contains(&e.id)));
+                }
             }
-            keep
+            std::ops::ControlFlow::Continue(())
         });
         if let Some((_, ascending)) = sort {
-            let mut order: Vec<usize> = (0..positions.len()).collect();
+            let mut order: Vec<usize> = (0..ids.len()).collect();
             order.sort_by(|a, b| keys[*a].cmp(&keys[*b]));
             if !ascending {
                 order.reverse();
             }
-            positions = order.into_iter().map(|i| positions[i]).collect();
+            ids = order.into_iter().map(|i| ids[i]).collect();
         }
-        st.ws_rows
-            .put(&key, positions.into_iter().enumerate().collect());
+        st.ws_rows.put(&key, ids.into_iter().enumerate().collect());
         st.ws_urls = urls;
     }
     let table_h = (ui.available_height() * 0.5).max(120.0);
@@ -3895,7 +3930,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         })
     });
     ui.add_space(4.0);
-    if let Some(e) = st.ws_sel.and_then(|id| history.get(id)) {
+    if let Some(e) = st.ws_sel.and_then(|id| history.row(id)) {
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             ui.label(
@@ -3922,42 +3957,20 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 }
             });
         });
-        // Binary messages show as hex unless asked otherwise; never lossy-edited.
-        let text = if st.ws_handshake {
-            ws_handshake_text(&history.with_rows(|rows| {
-                rows.iter()
-                    .filter(|r| r.socket == e.socket && r.direction == "handshake")
-                    .map(|r| (r.opcode.clone(), r.text().into_owned()))
-                    .collect::<Vec<_>>()
-            }))
-        } else if st.ws_hex || (e.is_binary() && std::str::from_utf8(&e.payload).is_err()) {
-            util::hex_view(&e.payload, 65536)
-        } else {
-            let text = e.text();
-            let mut shown = ws_payload_text(&text);
-            // F-27 slice 2b: the other messages of this subscription, on the
-            // same connection and with the same operation id.
-            if let Some(op) = webprobe_core::graphql_ws::decode(&text).and_then(|m| m.id) {
-                let stream = history.with_rows(|rows| {
-                    rows.iter()
-                        .filter(|r| r.socket == e.socket && r.direction != "handshake")
-                        .filter(|r| !r.is_binary() && r.payload.len() <= WS_STREAM_SCAN_LEN)
-                        .map(|r| (r.id, r.direction.clone(), r.text().into_owned()))
-                        .collect::<Vec<_>>()
-                });
-                if let Some(s) = ws_stream_text(&stream, &op, e.id) {
-                    shown.push_str(&s);
-                }
-            }
-            shown
-        };
+        // Made again only when the history, the message or a toggle changes:
+        // the handshake and the subscription's other messages are looked for
+        // in the whole history.
+        let key = (history.stamp(), e.id, st.ws_hex, st.ws_handshake);
+        let text = st.ws_detail.rows_for(key, || {
+            ws_detail_text(history, &e, st.ws_hex, st.ws_handshake)
+        });
         egui::ScrollArea::both()
             .id_salt("ws_hist_payload")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(text)
+                        RichText::new(text.as_str())
                             .monospace()
                             .size(theme::mono_size())
                             .color(theme::editor_colours().text),
@@ -3965,6 +3978,48 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                     .selectable(true),
                 );
             });
+    }
+}
+
+/// What the pane under the WebSockets history shows for message `e`.
+fn ws_detail_text(
+    history: &webprobe_core::ws_history::WsHistory,
+    e: &net::WsEntry,
+    hex: bool,
+    handshake: bool,
+) -> String {
+    // Binary messages show as hex unless asked otherwise; never lossy-edited.
+    if handshake {
+        let rows = history.select(|r| r.socket == e.socket && r.direction == "handshake");
+        ws_handshake_text(
+            &rows
+                .iter()
+                .map(|r| (r.opcode.clone(), r.text().into_owned()))
+                .collect::<Vec<_>>(),
+        )
+    } else if hex || (e.is_binary() && std::str::from_utf8(&e.payload).is_err()) {
+        util::hex_view(&e.payload, 65536)
+    } else {
+        let text = e.text();
+        let mut shown = ws_payload_text(&text);
+        // F-27 slice 2b: the other messages of this subscription, on the
+        // same connection and with the same operation id.
+        if let Some(op) = webprobe_core::graphql_ws::decode(&text).and_then(|m| m.id) {
+            let rows = history.select(|r| {
+                r.socket == e.socket
+                    && r.direction != "handshake"
+                    && !r.is_binary()
+                    && r.payload.len() <= WS_STREAM_SCAN_LEN
+            });
+            let stream: Vec<_> = rows
+                .iter()
+                .map(|r| (r.id, r.direction.clone(), r.text().into_owned()))
+                .collect();
+            if let Some(s) = ws_stream_text(&stream, &op, e.id) {
+                shown.push_str(&s);
+            }
+        }
+        shown
     }
 }
 
@@ -4801,6 +4856,73 @@ mod tests {
         );
     }
 
+    /// Loopback: tags go out expanded, with the length restamped, only
+    /// with Repeater's switch on; a bad tag sends nothing.
+    #[test]
+    fn a_repeater_send_expands_conversion_tags_when_switched_on() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        webprobe_core::util::spawn_contained("tags-send-test", move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { break };
+                s.set_read_timeout(Some(std::time::Duration::from_millis(500)))
+                    .ok();
+                let mut got = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while let Ok(n @ 1..) = s.read(&mut chunk) {
+                    got.extend_from_slice(&chunk[..n]);
+                    if got.ends_with(b"eHk=") || got.ends_with(b"</@base64-encode>") {
+                        break;
+                    }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&got).into_owned());
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        let shared = net::Shared::in_memory();
+        let service = Service::new("127.0.0.1", port, false);
+        let request = format!(
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 34\r\nConnection: close\r\n\r\n<@base64-encode>xy</@base64-encode>"
+        );
+        let send = |req: &str| {
+            send_following(
+                &shared,
+                req,
+                &service,
+                FollowMode::Never,
+                false,
+                &|| false,
+                &|_, _| {},
+            )
+        };
+        let wait = std::time::Duration::from_secs(10);
+        let off = send(&request);
+        assert!(off.expanded.is_none());
+        assert!(
+            rx.recv_timeout(wait)
+                .unwrap()
+                .ends_with("</@base64-encode>")
+        );
+
+        let mut settings = webprobe_core::tool_settings::get(&shared);
+        settings.repeater_expand_tags = true;
+        webprobe_core::tool_settings::set(&shared, settings);
+        let on = send(&request);
+        assert!(on.expanded.is_some() && on.response.is_some());
+        let seen = rx.recv_timeout(wait).unwrap();
+        assert!(seen.contains("Content-Length: 4\r\n"), "{seen}");
+        assert!(seen.ends_with("\r\n\r\neHk="), "{seen}");
+
+        let bad = send("GET /<@nope> HTTP/1.1\r\nHost: h.test\r\n\r\n");
+        assert!(bad.response.is_none());
+        assert!(bad.error.unwrap().contains("unknown conversion tag"));
+        assert!(rx.try_recv().is_err(), "nothing was sent");
+    }
+
     /// Loopback: a 302 chain on 127.0.0.1 is followed under "Always" (and
     /// not under "Never"); a 307 keeps the POST body.
     #[test]
@@ -5131,7 +5253,7 @@ mod tests {
     fn the_saved_history_numbers_each_exchange_and_keeps_binary_bodies() {
         let entry = |request: &str, request_body: Option<Vec<u8>>| net::RepHistoryEntry {
             request: request.to_string(),
-            response: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec()),
+            response: net::RepHistoryEntry::kept(Some(b"HTTP/1.1 200 OK\r\n\r\nok")),
             status: "200".into(),
             request_body,
         };
@@ -5305,7 +5427,7 @@ mod tests {
     fn previous_response_is_the_one_before_the_latest() {
         let h = |r: Option<&str>| net::RepHistoryEntry {
             request: "req".to_string(),
-            response: r.map(|s| s.as_bytes().to_vec()),
+            response: net::RepHistoryEntry::kept(r.map(str::as_bytes)),
             status: String::new(),
             request_body: None,
         };
@@ -5768,7 +5890,9 @@ mod tests {
             .collect();
         cols.push(crate::table::Column::new("Mine", 160.0));
         let mut st = State {
-            ws_rows: crate::row_cache::RowCache::holding((0..2000).map(|k| (k, k)).collect()),
+            ws_rows: crate::row_cache::RowCache::holding(
+                (0..2000).map(|k| (k as usize, k + 1)).collect(),
+            ),
             ..Default::default()
         };
         let ctx = egui::Context::default();

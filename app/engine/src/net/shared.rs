@@ -172,6 +172,9 @@ impl Shared {
         shared
             .oob
             .set_owner_source(move || scan.is_busy().then(|| scan.current_task()));
+        if let Some(problem) = shared.mitm.problem() {
+            shared.log(problem);
+        }
         shared
     }
 

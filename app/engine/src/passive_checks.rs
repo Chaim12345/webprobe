@@ -555,18 +555,9 @@ fn pem_marker(hay: &[u8], words: &[&[u8]], from: usize) -> Option<(usize, usize)
     Some((first, at + words[words.len() - 1].len()))
 }
 
-/// burp.Zhj.ZU: `hay[a..b]` is all base64 characters, with `=` only in the
-/// last two places.
-fn base64_run(hay: &[u8], a: usize, b: usize) -> bool {
-    (a..b).all(|i| {
-        let c = hay[i];
-        !(c == b'=' && i + 2 < b)
-            && (c.is_ascii_alphanumeric() || c == b'+' || c == b'/' || c == b'=')
-    })
-}
-
 /// burp.Zsdw.Zd + ZU: the base64 runs longer than 20 between the markers
-/// add up to at least 200 characters.
+/// add up to at least 200 characters. A run is base64 characters with `=`
+/// only in its last two places (burp.Zhj.ZU).
 fn pem_body(hay: &[u8], mut a: usize, b: usize) -> bool {
     while a < b && !(hay[a].is_ascii_alphabetic() || hay[a] == b'/' || hay[a] == b'+') {
         a += 1;
@@ -574,9 +565,19 @@ fn pem_body(hay: &[u8], mut a: usize, b: usize) -> bool {
     let mut total = 0;
     while a < b {
         let mut z = a;
+        let mut padding = None;
         loop {
             z += 1;
-            if !(z < b && base64_run(hay, a, z)) {
+            if z >= b {
+                break;
+            }
+            let c = hay[z - 1];
+            if c == b'=' {
+                padding.get_or_insert(z - 1);
+            } else if !(c.is_ascii_alphanumeric() || c == b'+' || c == b'/') {
+                break;
+            }
+            if padding.is_some_and(|p| p + 2 < z) {
                 break;
             }
         }
@@ -1722,7 +1723,7 @@ mod tests {
             cookies: String::new(),
             listener_port: 0,
             ip: String::new(),
-            diffs: 0,
+            diffs: None,
             source: Default::default(),
         }
     }
@@ -3186,6 +3187,13 @@ mod tests {
             ("low", "Tentative")
         );
         assert_eq!(pack::code_blocks(b"<jsp:include page=\"x\"/>"), (1, 4));
+        // Openers without an end, and an end with no letter before it.
+        let started = std::time::Instant::now();
+        assert_eq!(pack::code_blocks(&b"<?a".repeat(400_000)), (0, 0));
+        let mut digits = b"<%1 ".repeat(300_000);
+        digits.extend_from_slice(b"%>");
+        assert_eq!(pack::code_blocks(&digits), (0, 0));
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
         for neg in [
             "<?xml version='1.0'?><a/>",
             "<% %>",
@@ -3926,6 +3934,27 @@ mod static_js_tests {
         run(&state, &script);
         state.clear();
         assert!(run(&state, &page).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod pem_body_tests {
+    use super::pem_body;
+
+    #[test]
+    fn a_key_body_is_read_once_and_padding_ends_a_run() {
+        let started = std::time::Instant::now();
+        let long = vec![b'A'; 1_000_000];
+        assert!(pem_body(&long, 0, long.len()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        let lines = format!("{}\n", "k".repeat(64)).repeat(4);
+        assert!(pem_body(lines.as_bytes(), 0, lines.len()));
+        assert!(!pem_body(lines.as_bytes(), 0, 195), "three lines");
+        // Runs of at most 20 do not count, and `=` ends one two places on.
+        let short = "abcdefghijklmnop ".repeat(40);
+        assert!(!pem_body(short.as_bytes(), 0, short.len()));
+        let padded = format!("{}=", "k".repeat(12)).repeat(40);
+        assert!(!pem_body(padded.as_bytes(), 0, padded.len()));
     }
 }
 

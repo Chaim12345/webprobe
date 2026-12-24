@@ -15,8 +15,9 @@
 //! 95 MB, and a save took 4.3 s on the UI thread.
 
 use crate::sync::Mutex;
+use std::collections::HashSet;
 use std::ops::Deref;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 /// Bytes of one message. Derefs to `[u8]`.
@@ -33,6 +34,176 @@ enum Repr {
         off: u32,
         len: usize,
     },
+    /// In a project file, read when the bytes are first asked for.
+    Filed(Arc<Filed>),
+}
+
+/// The SHA-256 of a message, which is what a project file finds it by.
+pub type BodyHash = [u8; 32];
+
+/// A message in a project file: its hash, and for an error the item it
+/// belongs to and which of the item's four messages it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub hash: BodyHash,
+    pub item: u64,
+    pub part: u8,
+}
+
+/// Why a message of a project file cannot be read, in words for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unreadable(pub String);
+
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unreadable {}
+
+/// The messages of a project file (DL-6). Whoever reads one waits for the
+/// disk, so the UI thread asks [`Body::is_at_hand`] first.
+pub trait Bodies: Send + Sync {
+    /// Read a message. An error has been reported to the user when this
+    /// returns; the text is for a caller that has to stop because of it.
+    fn read(&self, named: &Named) -> Result<Body, Unreadable>;
+    /// [`Self::read`], and remember the message for a while: it is shown,
+    /// and will be asked for again.
+    fn read_ahead(&self, named: &Named) -> Result<Body, Unreadable>;
+    /// The records of block `n` of the project's items: titles, notes, the
+    /// names of their messages. Read from the file when they are not in yet.
+    fn records(&self, n: usize) -> Result<&Body, Unreadable>;
+    /// Whether [`Self::records`] returns without reading.
+    fn has_records(&self, n: usize) -> bool;
+    /// A message as it is stored, unchecked, from any file that has it but
+    /// `except` (without symbolic links), which is being written. `None` when
+    /// none has it.
+    fn packed(&self, hash: &BodyHash, except: &Path) -> Result<Option<Packed>, Unreadable>;
+    /// A message that is remembered, or `Some(None)` for one that cannot be
+    /// read. Reads nothing.
+    fn at_hand(&self, hash: &BodyHash) -> Option<Option<Body>>;
+    /// The hashes of the messages `test` accepts: all of them are read in
+    /// the order they are stored, which for a whole history is far quicker
+    /// than one at a time. `progress` is told what part of them is done, from 0
+    /// to 1. `None` when `stopped`, which is asked before each message, or
+    /// when they cannot be read.
+    fn matching(
+        &self,
+        test: &(dyn Fn(&[u8]) -> bool + Sync),
+        stopped: &(dyn Fn() -> bool + Sync),
+        progress: &(dyn Fn(f64) + Sync),
+    ) -> Option<HashSet<BodyHash>>;
+}
+
+/// A message as a project file has it, for a copy to another one.
+pub struct Packed {
+    /// How the bytes are compressed, in the numbers of the file format.
+    pub codec: i64,
+    pub raw_len: i64,
+    pub data: Vec<u8>,
+}
+
+struct Filed {
+    bodies: Arc<dyn Bodies>,
+    named: Named,
+    /// The message once read; `None` in it when that failed.
+    bytes: OnceLock<Option<Body>>,
+}
+
+impl Filed {
+    fn bytes(&self) -> &[u8] {
+        let read = || self.bodies.read(&self.named).ok();
+        (self.bytes.get_or_init(read).as_deref()).unwrap_or_default()
+    }
+}
+
+/// Messages that may still be in a project file.
+impl Body {
+    /// The message `named` of a project file, which is not read yet.
+    pub fn filed(bodies: Arc<dyn Bodies>, named: Named) -> Body {
+        Body(Repr::Filed(Arc::new(Filed {
+            bodies,
+            named,
+            bytes: OnceLock::new(),
+        })))
+    }
+
+    /// Which message of a project file this is, and where that is read.
+    pub fn filed_as(&self) -> Option<(&Named, &Arc<dyn Bodies>)> {
+        match &self.0 {
+            Repr::Filed(filed) => Some((&filed.named, &filed.bodies)),
+            _ => None,
+        }
+    }
+
+    /// This body for someone who keeps it long: of one in a project file only
+    /// where it is, not the bytes read so far.
+    pub fn unread(&self) -> Body {
+        match self.filed_as() {
+            Some((named, bodies)) => Body::filed(bodies.clone(), *named),
+            None => self.clone(),
+        }
+    }
+
+    /// Whether the bytes can be had without reading a project file.
+    pub fn is_at_hand(&self) -> bool {
+        let Repr::Filed(filed) = &self.0 else {
+            return true;
+        };
+        filed.bytes.get().is_some()
+            || filed
+                .bodies
+                .at_hand(&filed.named.hash)
+                .is_some_and(|body| filed.bytes.set(body).is_ok())
+    }
+
+    /// Read the bytes now, so that they are at hand afterwards, here and for
+    /// other handles to the same message.
+    pub fn read_ahead(&self) {
+        if let Repr::Filed(filed) = &self.0 {
+            let read = || filed.bodies.read_ahead(&filed.named).ok();
+            filed.bytes.get_or_init(read);
+        }
+    }
+
+    /// The bytes, or why they cannot be read: for a writer, which must not
+    /// take a message that is not there for an empty one.
+    pub fn checked(&self) -> Result<&[u8], Unreadable> {
+        let Repr::Filed(filed) = &self.0 else {
+            return Ok(self);
+        };
+        if filed.bytes.get().is_none() {
+            let body = filed.bodies.read(&filed.named)?;
+            let _ = filed.bytes.set(Some(body));
+        }
+        let read = filed.bytes.get().and_then(Option::as_deref);
+        read.ok_or_else(|| Unreadable("a message of the project file could not be read".into()))
+    }
+
+    /// Give `h` what tells these bytes from others, without reading them when
+    /// they are in a file. Two handles to the same bytes may differ in it.
+    pub fn identify(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash as _;
+        match (&self.0, self.stored_key()) {
+            (Repr::Filed(filed), _) => (2u8, filed.named.hash).hash(h),
+            // A stored body is never rewritten and its key is never used
+            // again, so the key names its content.
+            (_, Some(key)) => (1u8, key).hash(h),
+            _ => (0u8, &self[..]).hash(h),
+        }
+    }
+
+    /// Whether these are the same bytes at the same place. Reads nothing.
+    pub fn same_place(&self, other: &Body) -> bool {
+        match (self.filed_as(), other.filed_as()) {
+            (Some((a, _)), Some((b, _))) => a.hash == b.hash,
+            (None, None) => {
+                std::ptr::eq(self.as_ptr(), other.as_ptr()) && self.len() == other.len()
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Body {
@@ -42,16 +213,55 @@ impl Body {
     }
 
     /// The address and length of bytes in the on-disk store, `None` for
-    /// inline bytes. Segments are append-only and stay mapped for the
-    /// life of the process, so two stored bodies with the same range hold
-    /// the same bytes.
+    /// inline bytes. Segments are append-only and stay mapped while a body
+    /// in them is held, so two bodies held at the same time with the same
+    /// range hold the same bytes. To remember a body that may be dropped
+    /// meanwhile, use [`Self::stored_key`].
     pub fn stored_identity(&self) -> Option<(usize, usize)> {
         match &self.0 {
             Repr::Inline(_) => None,
             Repr::Stored { seg, off, len } => {
                 Some((seg.map.as_ptr() as usize + *off as usize, *len))
             }
+            // Once read, by the bytes, which handles to the same message share
+            // while the project file remembers it.
+            Repr::Filed(filed) => match &filed.bytes.get()?.as_ref()?.0 {
+                Repr::Inline(bytes) => Some((bytes.as_ptr() as usize, bytes.len())),
+                _ => filed.bytes.get()?.as_ref()?.stored_identity(),
+            },
         }
+    }
+}
+
+impl Body {
+    /// Names bytes in the on-disk store for the life of the process: the
+    /// number of their segment, their place in it and their length. A
+    /// segment that is gone can leave its address to another one, but its
+    /// number is not given out again.
+    pub fn stored_key(&self) -> Option<(u64, u32, usize)> {
+        match &self.0 {
+            Repr::Inline(_) | Repr::Filed(_) => None,
+            Repr::Stored { seg, off, len } => Some((seg.number, *off, *len)),
+        }
+    }
+}
+
+impl Body {
+    /// `len` bytes of this body from `from` on, or what there is of them. Of
+    /// a stored body nothing is copied: the part is in the store too.
+    pub fn part(&self, from: usize, len: usize) -> Body {
+        let end = from.saturating_add(len).min(self.len());
+        let from = from.min(end);
+        if from == end {
+            return Body::default();
+        }
+        if let Repr::Stored { seg, off, .. } = &self.0
+            && let Some(off) = u32::try_from(from).ok().and_then(|n| off.checked_add(n))
+        {
+            let (seg, len) = (seg.clone(), end - from);
+            return Body(Repr::Stored { seg, off, len });
+        }
+        Body::from(&self[from..end])
     }
 }
 
@@ -66,6 +276,7 @@ impl Deref for Body {
             Repr::Stored { seg, off, len } => unsafe {
                 std::slice::from_raw_parts(seg.map.as_ptr().add(*off as usize), *len)
             },
+            Repr::Filed(filed) => filed.bytes(),
         }
     }
 }
@@ -84,6 +295,10 @@ impl Default for Body {
 
 impl std::fmt::Debug for Body {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Not read to be printed.
+        if let Repr::Filed(filed) = &self.0 {
+            return write!(f, "Body({:?}, in a project file)", filed.named);
+        }
         write!(
             f,
             "Body({} bytes{})",
@@ -167,6 +382,16 @@ impl From<&Body> for Body {
 struct Segment {
     map: memmap2::MmapRaw,
     file: std::fs::File,
+    /// Its own among all segments of this process ([`Body::stored_key`]).
+    number: u64,
+}
+
+impl Segment {
+    fn new(map: memmap2::MmapRaw, file: std::fs::File) -> Arc<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Arc::new(Segment { map, file, number })
+    }
 }
 
 /// Bodies smaller than this stay inline: a handle costs about as much.
@@ -194,6 +419,14 @@ fn store() -> &'static Mutex<Store> {
         })
     })
 }
+
+/// How many bodies were put into the store so far. While it stands still,
+/// nothing is being recorded.
+pub fn writes() -> u64 {
+    WRITES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static CHOSEN_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -257,8 +490,8 @@ impl Store {
         });
         // Unlinked at once: the mapping and the handle keep the data for this
         // process and nothing outlives it.
-        let _ = std::fs::remove_file(&path);
-        let seg = Arc::new(Segment { map: mapped?, file });
+        let _ = crate::files::unlink(&path);
+        let seg = Segment::new(mapped?, file);
         self.current = Some((seg.clone(), 0, cap));
         Ok((seg, 0))
     }
@@ -277,7 +510,7 @@ pub fn scratch_file() -> Option<std::fs::File> {
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let file = private_temp_options().open(&path).ok()?;
-    let _ = std::fs::remove_file(&path);
+    let _ = crate::files::unlink(&path);
     Some(file)
 }
 
@@ -312,7 +545,7 @@ impl Body {
         let map = memmap2::MmapOptions::new()
             .len(len)
             .map_raw_read_only(&file)?;
-        let seg = Arc::new(Segment { map, file });
+        let seg = Segment::new(map, file);
         Ok(Body(Repr::Stored { seg, off: 0, len }))
     }
 }
@@ -342,6 +575,10 @@ pub fn spill(body: &Body) -> Body {
 }
 
 fn spill_in(store: &Mutex<Store>, body: &Body) -> Body {
+    // Whoever spills a body keeps it, perhaps longer than its project is open.
+    if body.filed_as().is_some() {
+        return spill_in(store, &Body::from(&body[..]));
+    }
     if body.is_stored() || body.len() < MIN_SPILL {
         return body.clone();
     }
@@ -358,8 +595,18 @@ pub fn store_slice(bytes: &[u8]) -> Body {
     stash(store(), bytes).unwrap_or_else(|| Body::from(bytes))
 }
 
+/// `bytes` in the on-disk store however few they are: for a caller that keeps
+/// one handle to many small things. In memory when the store is unavailable.
+pub fn store_all(bytes: &[u8]) -> Body {
+    if bytes.is_empty() {
+        return Body::default();
+    }
+    stash(store(), bytes).unwrap_or_else(|| Body::from(bytes))
+}
+
 /// Write `body` to the store; None when it could not be.
 fn stash(store: &Mutex<Store>, body: &[u8]) -> Option<Body> {
+    WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let len = body.len();
     let reserved = {
         let mut st = store.lock();
@@ -483,6 +730,106 @@ mod tests {
             &big[..],
             "earlier bodies are unaffected by new segments"
         );
+    }
+
+    #[test]
+    fn a_part_of_a_body_is_the_bytes_there() {
+        let bytes: Vec<u8> = (0..200u8).collect();
+        for body in [Body::from(bytes.clone()), store_all(&bytes)] {
+            assert_eq!(body.part(10, 5), bytes[10..15]);
+            assert_eq!(body.part(190, 50), bytes[190..]);
+            assert_eq!(body.part(0, 200), bytes);
+            assert!(body.part(200, 1).is_empty() && body.part(500, usize::MAX).is_empty());
+            assert_eq!(body.part(20, 100).part(1, 2), bytes[21..23]);
+            assert_eq!(body.part(1, 9).is_stored(), body.is_stored());
+        }
+        if store_dir().is_some() {
+            assert!(store_all(b"few").is_stored());
+        }
+    }
+
+    /// Two messages of a project, one of which is damaged.
+    struct Two(std::sync::atomic::AtomicUsize);
+
+    impl Bodies for Two {
+        fn read(&self, named: &Named) -> Result<Body, Unreadable> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            match named.hash[0] {
+                1 => Ok("hello".into()),
+                _ => Err(Unreadable("damaged".into())),
+            }
+        }
+        fn read_ahead(&self, named: &Named) -> Result<Body, Unreadable> {
+            self.read(named)
+        }
+        fn records(&self, _: usize) -> Result<&Body, Unreadable> {
+            Err(Unreadable("none".into()))
+        }
+        fn has_records(&self, _: usize) -> bool {
+            true
+        }
+        fn packed(&self, _: &BodyHash, _: &Path) -> Result<Option<Packed>, Unreadable> {
+            Ok(None)
+        }
+        fn at_hand(&self, _: &BodyHash) -> Option<Option<Body>> {
+            None
+        }
+        fn matching(
+            &self,
+            _: &(dyn Fn(&[u8]) -> bool + Sync),
+            _: &(dyn Fn() -> bool + Sync),
+            _: &(dyn Fn(f64) + Sync),
+        ) -> Option<HashSet<BodyHash>> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_body_in_a_project_file_is_read_once_and_only_when_asked_for() {
+        let two = Arc::new(Two(Default::default()));
+        let reads = || two.0.load(std::sync::atomic::Ordering::Relaxed);
+        let named = |n: u8| Named {
+            hash: [n; 32],
+            item: 7,
+            part: 1,
+        };
+        let body = Body::filed(two.clone(), named(1));
+        let mut h = std::hash::DefaultHasher::new();
+        body.identify(&mut h);
+        assert!(body.same_place(&body.unread()) && !body.is_at_hand());
+        assert!(format!("{body:?}").contains("project file"));
+        assert!(body.stored_key().is_none() && body.stored_identity().is_none());
+        assert_eq!(reads(), 0);
+        assert_eq!((&body[..], body.clone().len()), (&b"hello"[..], 5));
+        assert!(body.is_at_hand() && body.stored_identity().is_some());
+        assert_eq!(body.part(1, 2), "el");
+        assert_eq!(reads(), 1);
+        assert!(!body.unread().is_at_hand());
+        assert!(spill(&body).filed_as().is_none(), "a copy of its own");
+
+        // For a reader it is empty, for a writer an error, before and after.
+        let bad = Body::filed(two.clone(), named(2));
+        assert!(bad.checked().is_err() && bad.is_empty() && bad.checked().is_err());
+        assert_eq!(body.checked(), Ok(&b"hello"[..]));
+    }
+
+    /// A segment made after another one went may be mapped at its address;
+    /// the key still tells their bodies apart.
+    #[test]
+    fn the_key_of_a_dropped_body_is_not_used_again() {
+        let dir = store_dir().unwrap_or_else(std::env::temp_dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for n in 0..8u8 {
+            let path = dir.join(format!("key-test-{}-{n}", std::process::id()));
+            std::fs::write(&path, [n; 4096]).unwrap();
+            let body = Body::from_file(std::fs::File::open(&path).unwrap(), 4096).unwrap();
+            assert_eq!(body.stored_key(), body.clone().stored_key());
+            assert!(seen.insert(body.stored_key().unwrap()), "body {n}");
+            drop(body);
+            std::fs::remove_file(&path).unwrap();
+        }
+        assert_eq!(Body::from("inline").stored_key(), None);
     }
 
     /// Marks the body whose write [`while_writing`] interrupts.

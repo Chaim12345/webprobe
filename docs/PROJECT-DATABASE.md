@@ -73,6 +73,69 @@ table above):
 | 100,000 | JSON | 877 ms | 1,039 ms | 697 ms | 644 MB |
 | 100,000 | database, format 2 | 1,670 ms | 129 ms | 856 ms | 822 MB |
 
+For more items than a JSON project can hold, and for memory, run the same
+benchmark as `-- N DIR build` and then `-- N DIR open`, or `open heap` to
+count the heap. It opens the project as the app does, searches every response
+body, and saves it unchanged, with 100 new items and with those deleted.
+
+### A million items, format 3 and format 4
+
+Measured on 2026-12-24 at e1135035: a release build on the same 10-thread
+machine under WSL2 with an ext4 disk, nothing else compiling (load average 3 to
+5, but 12 when the format 3 build began, so the two build times do not compare
+exactly). Each format was built with `build` or `build 3` and then run four
+times: `open` and `open now` with the page cache dropped before them (cold), and
+`open` and `open heap` straight after another run (warm). Where runs differ, both
+ends are given.
+
+| | Format 3 | Format 4 |
+|---|---:|---:|
+| Written 50,000 items a save | 291 s | 102 s |
+| File | 3,713 MB | 2,198 MB |
+| Opened cold: the table can be used | 0.62 and 0.97 s | 1.23 and 0.51 s |
+| Opened cold: titles and notes are in too | 0.88 and 1.42 s | 1.34 and 0.52 s |
+| Opened warm: the table can be used | 0.24 and 0.30 s | 0.39 and 0.28 s |
+| Heap after opening, and after a save | 133 MB | 133 MB |
+| Most resident memory of a run | 530 to 557 MB | 525 to 552 MB |
+| Messages of one item, cold | 5.4 ms | 4.8 ms |
+| Messages of one item, warm | 0.11 to 0.12 ms | 0.10 to 0.13 ms |
+| Search of every response body, cold | 10.7 s (3.0 GB read) | 13.2 s (1.5 GB read) |
+| The same, warm | 5.0 to 6.3 s | 4.2 to 5.9 s |
+| Save, nothing changed | 0.09 to 0.15 s | 0.09 to 0.12 s |
+| Save after 100 new items, warm | 0.12 to 0.20 s | 0.12 to 0.15 s |
+| The same, cold | 1.17 s | 0.28 s |
+| Save after deleting those 100 | 2.5 to 3.0 s | 2.5 to 3.2 s |
+| Everything saved to a new file (always format 4) | 36 to 49 s | 28 to 35 s |
+
+Of the index, the rows are 11.7 MB and the titles, cookies, notes and hashes
+153 MB. The cold figures are of one or two runs each.
+
+**What this costs: searching bodies.** While every message was copied to the
+temporary files at opening, a warm search of all bodies took 1.2 to 3 s. It now
+reads and unpacks them from the project file and takes 4 to 6 s. The full-text
+index (task DL-7) is what is meant to win that back.
+
+A save after a deletion goes through every history row to learn which messages
+no other item uses. That is 1.8 to 2.3 s of it, and grows with the number of
+items in the project, not with what was deleted (task DL-11).
+
+### Why a save after opening could take ten seconds
+
+A save ends when the disk has it, and on ext4 a commit also waits for what else
+is on its way to the same disk. Opening a project used to copy every message to
+the temporary files. Measured on 2026-12-23 with a million items (3.6 GB), the
+saves straight after opening:
+
+| Opened | Not written yet before the save | First save, nothing changed | Of it the commit |
+|---|---:|---:|---:|
+| with the messages copied | 825 MB | 10.6 s | 6.4 s |
+| the same, second save | 108 MB, and 533 MB given to the disk during it | 10.8 s | 10.7 s |
+| from the index | 169 MB | 0.30 s | 0.10 s |
+| the same, second save | 169 MB | 0.17 s | 0.02 s |
+
+The rollback journal was empty each time, so the save itself had next to
+nothing to write. A JSON project still copies its messages when it is opened.
+
 ## What is in the file
 
 - `meta`: `format`, `document` (the same JSON document as the file form,
@@ -81,9 +144,18 @@ table above):
   for it with its messages left empty, and the hashes of its messages (the
   request, and when present the response, the original request and the
   original response).
-- `body`: one row per distinct message: `hash`, `codec`, `raw_len` and
-  `data`.
+- `body`: one row per distinct message: `id` (not in format 3), `hash`,
+  `codec`, `raw_len` and `data`.
 - `history_order`: the order of the items.
+- `history_index` and `history_texts`: what tables show of the items, in
+  blocks of up to 1,024: the index (number, time, host, path, status, length,
+  MIME type and so on; deflated), and the titles, cookies, notes, timing and the hashes
+  of the messages. `meta` names the
+  blocks in order (`history_index`) with the `generation` they belong to. A
+  save writes the blocks whose items changed. They repeat what `history` and
+  `body` say: with another `generation` in the file, as after a save by an
+  older build, or in another form, they are not used, and the next save writes
+  them again. A damaged block of titles and notes is made anew from the two.
 - `section_rows` and `section_order`: the other lists that grow with a
   session, one row per element: issues, the Audit log, WebSocket messages,
   Logger rows, Organizer items, crawl items, site map items and links,
@@ -91,6 +163,13 @@ table above):
   saved form, so a save adds the rows the file does not hold yet, drops the
   ones nothing names any more, and appends to the order (or rewrites it when
   elements moved).
+
+- `unreadable`: only in a file of which something could not be read (see
+  Opening): `source` (the table it was in), `key` (its key there), `item`
+  (the number of its history item, when known), `reason`, `found` (when, Unix
+  seconds), `codec` and `raw_len` of a message, and `data`, its bytes as they
+  were. Builds that do not know the table ignore it and leave it in place, so
+  the format number is the same.
 
 Settings and small tool state are in `document` and are rewritten on every
 save.
@@ -106,8 +185,8 @@ for a body of at least 256 bytes that it makes at least 10% smaller, so
 images and already compressed downloads are not slowed down for nothing.
 Higher numbers are unused.
 
-A save hashes only the bodies of the history items it writes, and writes
-only the bodies the file does not hold. Hashing and compression run on all
+A save reads only the history items it writes, some thousand at a time: their
+rows first, then the bodies those name and the file does not hold. Hashing and compression run on all
 cores (up to eight), 64 MB of bodies at a time, and new bodies are written
 in key order so the table grows at its end. The order of the items is
 appended to when items were only added, not rewritten. When it deletes or replaces items,
@@ -115,10 +194,94 @@ bodies that no remaining item names are removed in the same transaction.
 The file does not shrink when that happens: SQLite reuses the free pages for
 later saves, and nothing rewrites the whole file on a save.
 
-Opening a project reads the body table once from end to end and checks
-every body against its length and hash, on all cores. A missing
-or damaged body is an error that names the history item; it never loads as
-an empty message.
+## Opening
+
+The desktop app and a headless run open a project from its index: what
+tables show of the items is read, and the messages stay in the file. A
+message is read when something asks for it (a pane, a scan, a search), and
+its length and hash are checked then. The rows come first, and the table can
+be used with them: they are deflated and lie one after the other in the file.
+The titles, cookies, notes and hashes follow behind it, the newest 2,048 items'
+at once; until they are in, the table says so, their cells are empty and an
+item has no menu. A save waits for them. Nothing is copied to the temporary
+files but the titles, cookies, notes and hashes, about 150 bytes an item. A search
+of the history reads the body table once from end to end after the first
+2,048 items.
+
+A missing or damaged message is an error that names the history item. It is
+shown when the message is read, and every message is also checked once in the
+background after opening: by one thread, 4 MB at a time with a rest of a
+tenth of a second after each step, and only when nothing was recorded or saved
+for three seconds. The check ends when the project is closed. A message that
+cannot be read is never written to another file as an empty one: a JSON save
+fails and names it, and a database keeps its hash.
+
+A file of format 3 or 4 without an index this build can use, because an earlier build
+saved it or the index is damaged, opens the same way after one pass over its
+messages: what tables show of them is worked out, and they stay in the file. Its
+first save writes the index, so this happens once.
+
+When the index has to be worked out or the project is read whole (below), a
+history row that cannot be read does not keep the project closed (#1838). The
+item is left out of the session, and the user is told. Its row goes to the
+table `unreadable` with the first save, byte for byte, and so do the messages
+that no readable item names, since they may be its own. Of a row that is gone,
+its number and place are kept. In a project read whole, a message that is
+missing or damaged is empty in the session and kept in the same way; one that
+the file does not have is kept by its hash. A save to another file, JSON too,
+takes all of it along. The Project file window counts what is kept, exports it
+to a SQLite file with this one table, and removes it.
+
+Two cases lose these entries:
+
+- An older build drops them when it saves the project to another file, or saves
+  a JSON project again. When it saves a `.wpdb` in place, they stay.
+- A backup of in-scope items only leaves them out: whether something that cannot
+  be read is in scope cannot be known. The project itself keeps them.
+
+A project is read whole instead, with every message checked and copied to the
+temporary files, when:
+
+- it is of format 1 or 2, or two of its items have the same number;
+- another running WebProbe has it open, which may remove messages from it.
+
+Tools that read a project without opening it for work (comparing site maps, a
+team server) read it whole too, and so is a JSON project.
+
+While a project is open its messages are needed from the file. A message of a
+deleted item is copied to the temporary files before a save removes it, so
+that Undo works. After Save as, both files are looked in. If another program
+removes messages from the file meanwhile, and no other copy was saved, they are
+lost to the session too.
+
+On Windows a database that is open cannot be moved, renamed or deleted by
+another program; that works again when the project is closed. Saves write into
+the file in place, and a backup is a file of its own. A database whose name does
+not end in `.wpdb` is saved as JSON, which replaces the file, so it is read
+whole and not kept open.
+
+Another WebProbe does not take messages out. While a session has a project open, of
+either form, it holds a lock on `.<file name>.open` beside it. A second
+WebProbe that opens the project reads it whole, says that the other one has it,
+and may not save over it: its autosave skips the file, and Save is refused with
+the reason. That lasts until it opens the project again, also when the other
+one was closed meanwhile, because what it read is then an old state. Save as
+under another name works. The lock ends with the process; after a crash the
+empty file may stay, and is used again.
+
+A headless run that would save to such a project (`proxy`, `scan`,
+`collection run` and `authz` with `--project`) stops at the start with the
+reason and status 1, before it sends anything. A run that only reads it goes on:
+`scan --baseline`, `fast --project` and `api --project`, where the
+`project_save` tool is refused.
+
+Not covered, so the last save wins there as before:
+
+- a build from before the lock, on either side;
+- a file system without locks, or a directory that cannot be written;
+- a session with `WEBPROBE_NO_AUTOSAVE` set, or `api --project`, unless it
+  opened a database from its index: it keeps no recovery log, and does not take
+  the lock.
 
 Only proxy history uses the body table. Crawl items are the same kind of
 item but are kept in `section_rows` with their messages inside, as before,
@@ -130,21 +293,35 @@ and so are the messages in the other lists.
 |---:|---|---|
 | 1 | one row per item, messages inside | inside `document` |
 | 2 | as format 1 | one row per element |
-| 3 | one row per item, messages in `body` | as format 2 |
+| 3 | one row per item, messages in `body`, whose key is the hash | as format 2 |
+| 4 | as format 3, with `body` an ordinary table and an index of the hashes | as format 2 |
 
-A file of format 1 or 2 still opens, and becomes format 3 the next time it
-is saved. The space the old rows used stays in the file for later saves; to
+A file of format 1 or 2 still opens, and becomes format 4 the next time it
+is saved. One of format 3 stays format 3, which is read and saved in place; Save
+as under a new name writes format 4, and the Project file window and the start
+window say so. In format 3 the hash is the key of the table the messages are in, and
+SQLite compares it inside each row it passes. With a million items the format 4
+file is 41 % smaller, and storing the messages of 100 new items in a file that is
+not in memory takes 0.12 s instead of 0.98 s. Reading one item takes about the
+same in both.
+
+The space the old rows used stays in the file for later saves; to
 get a smaller file at once, use Save as under a new name. A build from before
-a format refuses such a file with "not a WebProbe project database" instead
-of opening it with data missing.
+a format refuses such a file instead of opening it with data missing. Since
+format 4 the refusal names the file's format and the newest one the build reads;
+before, it says "not a WebProbe project database".
 
 The rollback journal is used, not WAL, so a closed project is a single
 file that can be copied. A save is one transaction: a failed save leaves
 the previous project intact.
 
-The first save of a process to an existing database rewrites its history
-rows, as does a save after another process wrote the file. Bodies the file
-already holds are not written again.
+A save writes only what changed since this process last saved or opened the
+file. A save after another process wrote the file, or over a database this
+process did not open, rewrites its history rows; bodies the file already
+holds are not written again. For this WebProbe remembers 16 bytes for each
+history item. Which bodies a deleted item leaves behind is read from the
+file, so a save after a delete, or after a message was replaced, goes through
+all history rows once (without their messages).
 
 ## The recovery log
 
@@ -164,7 +341,7 @@ what it covers, and a clean exit leaves only the project file.
   crash they are as old as the last save.
 - It holds the messages uncompressed and is readable only by the user, like
   the project. In a headless run it grows until the run ends.
-- A project another running WebProbe has open is read as last saved, and no
+- A project another running WebProbe has open is read whole, as last saved, and no
   second log is kept for it.
 - With `WEBPROBE_NO_AUTOSAVE` set the desktop app keeps none.
 
@@ -172,3 +349,11 @@ what it covers, and a clean exit leaves only the project file.
 
 Open the project and save it under the other kind of name: Save as in the
 desktop app, or `project_open` followed by `project_save` through the API.
+
+The desktop app offers this once for a JSON project of 256 MB or more, which is
+about 40,000 items of a few kilobytes. The database is written beside the JSON
+file, under its name with `.wpdb` (or `-2.wpdb` and so on when that is taken),
+while work goes on. When it is complete the session continues in it; the JSON
+file stays as it was last saved. When it cannot be written the session goes on
+in the JSON file. Which projects were asked about is kept in
+`database-offers.json` beside the list of recent projects.

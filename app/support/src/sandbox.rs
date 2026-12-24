@@ -52,8 +52,8 @@ pub fn default_writable() -> Vec<PathBuf> {
 }
 
 /// Make `cmd`'s child able to write only under `writable` (directories that
-/// do not exist are skipped). Returns false when nothing could be set up,
-/// in which case the child starts unconfined.
+/// do not exist are skipped). Returns false when this system does not enforce
+/// it, in which case the child starts unconfined.
 pub fn confine_writes(cmd: &mut std::process::Command, writable: &[PathBuf]) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -97,7 +97,8 @@ mod linux {
     pub fn confine_writes(cmd: &mut std::process::Command, writable: &[PathBuf]) -> bool {
         // Every path is opened here, in the parent: after fork only the
         // two system calls of `restrict_self` run.
-        let Some(rules) = ruleset(writable) else {
+        // A ruleset is made on any kernel; only some enforce it.
+        let Some(rules) = super::supported().then(|| ruleset(writable)).flatten() else {
             return false;
         };
         let mut rules = Some(rules);
@@ -107,8 +108,6 @@ mod linux {
         unsafe {
             cmd.pre_exec(move || {
                 if let Some(rules) = rules.take() {
-                    // A kernel without Landlock reports "not enforced",
-                    // which is not an error: the child runs unconfined.
                     rules
                         .restrict_self()
                         .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -153,8 +152,8 @@ mod tests {
             std::fs::read_to_string(allowed.join("new")).unwrap(),
             "ok\n"
         );
-        if supported() {
-            assert!(set_up);
+        assert_eq!(set_up, supported());
+        if set_up {
             assert!(!forbidden.join("new").exists(), "create outside is refused");
             assert_eq!(
                 std::fs::read_to_string(forbidden.join("existing")).unwrap(),

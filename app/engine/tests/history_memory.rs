@@ -96,47 +96,55 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
     }
     let per_row = (live() - before) / ROWS;
 
-    // What the history rows themselves hold: the struct and its strings.
-    let rows = shared.history.rows();
-    let after_snapshot = live();
-    let row = rows.last().expect("rows were recorded");
-    let strings = [
-        ("method", row.method.capacity()),
-        ("host", row.host.capacity()),
-        ("path", row.path.capacity()),
-        ("status", row.status.capacity()),
-        ("extension", row.extension.capacity()),
-        ("title", row.title.capacity()),
-        ("cookies", row.cookies.capacity()),
-        ("ip", row.ip.capacity()),
-        (
-            "item_uuid",
-            row.item_uuid.as_ref().map_or(0, String::capacity),
-        ),
-    ];
-    let string_bytes: usize = strings.iter().map(|s| s.1).sum();
-    let entry = std::mem::size_of::<webprobe_support::hist::HistEntry>();
-    println!("heap per proxied exchange, bodies in the store: {per_row} bytes");
-    println!("  HistEntry struct: {entry} bytes");
-    println!("  its strings (capacity): {string_bytes} bytes {strings:?}");
-    println!(
-        "  everything else (the table's spare capacity, diff tracker, crawl and task state): {} bytes",
-        per_row.saturating_sub(entry + string_bytes)
-    );
-    println!(
-        "  what a view of the history holds: {} bytes per row",
-        (after_snapshot.saturating_sub(before + per_row * ROWS)) / ROWS
-    );
+    println!("heap per proxied exchange, messages in the store: {per_row} bytes");
     // A regression guard, not a target. It was 1755 bytes when the issue
-    // was filed, 816 after the diff tracker stopped keeping strings and
-    // the table stopped doubling, and 786 after body handles and the
-    // tracker's fingerprints got smaller. The engine alone is measured
-    // here: the
-    // app's passive audit and live crawl add their own state on top.
+    // was filed, and 786 before the history became an index (DL-6). The rest
+    // beside the rows is the diff tracker, which ends at a number of
+    // locations, and the crawl's and the tasks' state. The engine alone is
+    // measured here: the app's passive audit and live crawl add their own.
     assert!(
         per_row < LIMIT,
         "{per_row} bytes of heap per exchange, over the {LIMIT} guard"
     );
+    drop(shared);
+
+    // What the history itself holds of an item: the index row, one handle to
+    // the rest, and the path. As much for messages of a few bytes, which were
+    // kept in memory before.
+    for (what, small) in [("1.3 KB of messages", false), ("small messages", true)] {
+        let history = webprobe_session::history::ProxyHistory::default();
+        let before = live();
+        for i in 0..ROWS {
+            let (mut req, mut resp) = exchange(i);
+            if small {
+                req = format!("GET /catalog/item/{i} HTTP/1.1\r\n\r\n").into_bytes();
+                resp = b"HTTP/1.1 204 No Content\r\n\r\n".to_vec();
+            }
+            history.push(webprobe_support::hist::HistEntry {
+                id: i as u64 + 1,
+                method: "GET".into(),
+                host: format!("host{}.shop.example", i % 25),
+                port: 80,
+                path: format!("/catalog/item/{i}?ref=list&page={}", i % 50),
+                status: "200".into(),
+                resp_len: resp.len(),
+                title: format!("Item {i}"),
+                cookies: format!("seen={i}"),
+                req_raw: req.into(),
+                resp_raw: Some(resp.into()),
+                ..Default::default()
+            });
+        }
+        let row = (live() - before) / ROWS;
+        println!("  a history row, {what}: {row} bytes");
+        assert!(
+            row < ROW_LIMIT,
+            "{row} bytes a row, over the {ROW_LIMIT} guard"
+        );
+    }
 }
 
-const LIMIT: usize = 900;
+const LIMIT: usize = 420;
+/// 104 for the row and its handle, and the path with room to grow: a million
+/// rows are under 250 MB with the views that list them.
+const ROW_LIMIT: usize = 160;

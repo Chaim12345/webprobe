@@ -89,6 +89,18 @@ impl Image {
         self.record(&[(0, ptr(set))])
     }
 
+    /// An empty hash set of the site map, with four buckets.
+    fn index(&mut self) -> u64 {
+        let buckets = self.paged(&[0; 4]);
+        self.record(&[
+            (0, 0.75f32.to_be_bytes().to_vec()),
+            (2, int(0)),
+            (1, int(3)),
+            (3, ptr(buckets)),
+            (4, vec![0, 3]),
+        ])
+    }
+
     fn service(&mut self, host: &str) -> u64 {
         let host = self.string(host);
         self.record(&[(0, ptr(host)), (1, int(8443)), (2, vec![1])])
@@ -294,6 +306,50 @@ fn the_project_keeps_original_and_edited() {
     assert_eq!(ids, [1, 2]);
 }
 
+/// UG-13: Burp keeps a 100 head in front of the response. Here the stored
+/// response is the final one, with the head beside it under the row's id.
+#[test]
+fn an_interim_head_in_front_of_an_imported_response_goes_beside_it() {
+    const HEAD: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+    let request: Body = b"POST /a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec().into();
+    let whole: Body = [HEAD, RESPONSE].concat().into();
+    let item = BurpHistoryItem {
+        number: 1,
+        status: 100,
+        request: BurpVersions {
+            received: Some(request.clone()),
+            ..Default::default()
+        },
+        response: BurpVersions {
+            received: Some(whole.clone()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let site = BurpSiteEntry {
+        request,
+        response: Some(whole),
+        comment: Some("kept".into()),
+        ..Default::default()
+    };
+    let burp = BurpProject {
+        history: vec![item],
+        site_map: vec![site],
+        ..Default::default()
+    };
+    let (data, mut summary) = into_project(burp);
+    let row = &data.history[0];
+    assert_eq!(row.response.as_deref(), Some(RESPONSE));
+    assert_eq!(row.status, "201");
+    assert_eq!(data.crawl_items[0].response.as_deref(), Some(RESPONSE));
+    let kept = [ProjectInterim::new(row.id, HEAD)];
+    assert_eq!(data.interim_responses, kept);
+    // Added to a project with a row of its own, the head follows its item.
+    let merged = merge(data.clone(), data, &mut summary);
+    let ids: Vec<u64> = merged.interim_responses.iter().map(|i| i.id).collect();
+    assert_eq!(ids, [1, 2]);
+}
+
 #[test]
 fn what_is_not_a_project_is_an_error() {
     assert!(matches!(parse(b""), Err(BurpProjectError::NotBurp { .. })));
@@ -440,10 +496,61 @@ fn base_image() -> Vec<u8> {
     base_with(true, "")
 }
 
-/// [`base_image`], with or without its item, whose notes record has
-/// `comment` in the text new items would share.
+/// [`base_image`], with or without its item, whose note is `comment`.
 fn base_with(held: bool, comment: &str) -> Vec<u8> {
     let mut w = Image::new();
+    let fields = base_fields(&mut w, held, comment);
+    sealed(w, &fields)
+}
+
+/// An image whose next free address is its end.
+fn sealed(w: Image, root: &[(u8, Vec<u8>)]) -> Vec<u8> {
+    let mut image = w.finish(root);
+    let end = image.len() as u64;
+    image[56..64].copy_from_slice(&end.to_be_bytes());
+    image
+}
+
+/// [`base_image`] with a comment pool and every tool the writer adds to, all
+/// but the history empty. The indexes of the site map have four buckets.
+fn full_image() -> Vec<u8> {
+    let mut w = Image::new();
+    let chunks = w.paged(&[]);
+    let pool = w.record(&[(1, ptr(chunks))]);
+    let holder = w.record(&[(0, ptr(pool))]);
+    w.0[40..48].copy_from_slice(&holder.to_be_bytes());
+    let mut root = base_fields(&mut w, true, "");
+
+    let tabs = w.list(&[]);
+    let repeater = w.record(&[(0, int(0)), (1, ptr(tabs)), (2, int(1))]);
+    let maps: Vec<u64> = (0..3)
+        .map(|_| {
+            let set = w.index();
+            w.record(&[(0, ptr(set))])
+        })
+        .collect();
+    let all = w.index();
+    let site = w.record(&[
+        (0, ptr(maps[0])),
+        (1, ptr(maps[1])),
+        (2, ptr(maps[2])),
+        (3, ptr(all)),
+    ]);
+    let activity = w.paged(&[]);
+    let tasks = w.record(&[(3, ptr(activity))]);
+    let items = w.paged(&[]);
+    let organizer = w.record(&[(2, ptr(items)), (3, int(0))]);
+    root.extend([
+        (2, ptr(repeater)),
+        (3, ptr(site)),
+        (7, ptr(tasks)),
+        (13, ptr(organizer)),
+    ]);
+    sealed(w, &root)
+}
+
+/// The history and services of a base, as fields of the project record.
+fn base_fields(w: &mut Image, held: bool, comment: &str) -> Vec<(u8, Vec<u8>)> {
     let host = w.string("shop.test");
     let service = w.record(&[
         (0, ptr(host)),
@@ -459,14 +566,12 @@ fn base_with(held: bool, comment: &str) -> Vec<u8> {
     let url = w.record(&[(0, ptr(service)), (1, ptr(path))]);
     let method = w.string("GET");
     let request = w.bytes(OLD_REQUEST);
-    let chunks = if comment.is_empty() {
-        w.paged(&[])
+    let chunk = if comment.is_empty() {
+        0
     } else {
-        let chunk = w.chunk(comment, 0);
-        w.paged(&[chunk])
+        w.chunk(comment, 0)
     };
-    let text = w.record(&[(1, ptr(chunks))]);
-    let notes = w.record(&[(1, ptr(text)), (2, ptr(0))]);
+    let notes = w.notes(chunk);
     let fields: Vec<(u8, Vec<u8>)> = write::ITEM_LAYOUT
         .iter()
         .map(|(id, width)| {
@@ -493,10 +598,7 @@ fn base_with(held: bool, comment: &str) -> Vec<u8> {
     });
     let last = int(i32::from(held));
     let proxy = w.record(&[(0, ptr(history)), (1, ptr(view)), (4, last)]);
-    let mut image = w.finish(&[(1, ptr(proxy)), (5, ptr(services))]);
-    let end = image.len() as u64;
-    image[56..64].copy_from_slice(&end.to_be_bytes());
-    image
+    vec![(1, ptr(proxy)), (5, ptr(services))]
 }
 
 /// A directory of its own, removed with its files.
@@ -662,10 +764,17 @@ fn refused_and_failed_exports_leave_nothing() {
         Err(BurpExportError::Damaged { .. })
     ));
 
-    assert!(matches!(
-        export(&history, None, None, &out),
-        Err(BurpExportError::NoBase)
-    ));
+    // The imported file is gone: a new project would lack what it held.
+    let origin = ProjectBurpOrigin {
+        path: dir.file("gone.burp").display().to_string(),
+        ..Default::default()
+    };
+    let result = export(&history, Some(&origin), None, &out);
+    assert!(
+        matches!(&result, Err(BurpExportError::NoBase { path, .. }) if path.ends_with("gone.burp")),
+        "{result:?}"
+    );
+    assert_eq!(dir.names(), ["base.burp"]);
     std::fs::write(&out, b"mine").unwrap();
     std::fs::write(&from, &base).unwrap();
     assert!(matches!(
@@ -1252,8 +1361,6 @@ fn an_empty_history_takes_items() {
     assert_eq!(paths, ["/one", "/two"]);
 }
 
-/// New items share the empty text of the first item's notes, but only when
-/// it is empty.
 #[test]
 fn the_first_items_comment_is_not_given_to_new_items() {
     let dir = Scratch::new("shared-text", &base_with(true, "theirs"));
@@ -1396,6 +1503,7 @@ fn a_replaced_base_gets_every_item() {
         last_number: 9,
         newest_time: u64::MAX,
         imported: vec![(1, 9)],
+        ..Default::default()
     };
     let history = [row(2, "shop.test", "/x")];
     assert_eq!(pending(&history, Some(&origin), None).len(), 1);
@@ -1494,7 +1602,7 @@ fn mutate(rng: &mut Rng, image: &[u8]) -> Vec<u8> {
 #[test]
 fn the_reader_survives_random_and_mutated_images() {
     let mut rng = Rng(0x5eed_b0b0);
-    let seeds = [sample(), base_image(), everything()];
+    let seeds = [sample(), base_image(), everything(), full_image()];
     for round in 0..4000 {
         let image = if round % 8 == 0 {
             let mut noise = Image::new().0;
@@ -1521,18 +1629,1147 @@ fn the_reader_survives_random_and_mutated_images() {
 #[test]
 fn the_writer_survives_mutated_bases() {
     let mut rng = Rng(0x5eed_b0b1);
-    let good = base_image();
+    let good = full_image();
     let dir = Scratch::new("fuzz", &good);
     let (from, out) = (dir.file("base.burp"), dir.file("out.burp"));
-    let history: Vec<HistEntry> = (2..5).map(|id| row(id, "new.test", "/x")).collect();
+    // One of each kind, and a changed item of the base's own.
+    let (mut history, origin) = imported(&dir);
+    history[0].note = Some("changed".into());
+    history.extend((2..7).map(|id| row(id, "new.test", &format!("/x/{id}?q={id}"))));
+    let (tabs, issues) = (
+        [tab("t", "GET / HTTP/1.1\r\n\r\n", None)],
+        [issue("I", "/i", 0)],
+    );
+    let items = [organizer_item("GET /o HTTP/1.1\r\n\r\n")];
+    let content = Content {
+        history: &history,
+        repeaters: &tabs,
+        issues: &issues,
+        organizer: &items,
+        ..Default::default()
+    };
+    // The record is the good base's: its length stays when bytes change.
+    let origin = Some(&origin);
     for _ in 0..400 {
         let image = mutate(&mut rng, &good);
         std::fs::write(&from, &image).unwrap();
-        if export(&history, None, Some(&from), &out).is_ok() {
+        if export_content(&content, origin, Some(&from), &out).is_ok() {
             let _ = read(&out).map(into_project);
             std::fs::remove_file(&out).unwrap();
         }
         assert_eq!(std::fs::read(&from).unwrap(), image);
         assert_eq!(dir.names(), ["base.burp"]);
+    }
+}
+
+// Changes to what the base holds, and exports onto an export.
+
+/// A base on disk and the session its import makes: history and origin.
+fn imported(dir: &Scratch) -> (Vec<HistEntry>, ProjectBurpOrigin) {
+    let (data, _) = into_project(read(&dir.file("base.burp")).unwrap());
+    let history = data.history.iter().map(|h| h.to_entry()).collect();
+    (history, data.burp_origin.unwrap())
+}
+
+#[test]
+fn a_changed_note_and_highlight_are_written_to_their_item() {
+    let base = base_with(true, "theirs");
+    let dir = Scratch::new("annotate", &base);
+    let (mut history, origin) = imported(&dir);
+    assert_eq!((origin.number_of(1), origin.marks.len()), (Some(1), 1));
+    let long = "a comment of more than one hundred characters, ".repeat(5);
+    for (step, note, highlight) in [
+        (0, Some("mine".to_string()), Some(2)),
+        (1, Some(long), None),
+        (2, None, Some(8)),
+        (3, Some("theirs".to_string()), None),
+    ] {
+        history[0].note = note.clone();
+        history[0].highlight = highlight;
+        let out = dir.file(&format!("out{step}.burp"));
+        let report = export(&history, Some(&origin), None, &out).unwrap();
+        // The last step is what the base already has.
+        let expected = u64::from(step != 3);
+        assert_eq!((report.items, report.annotated), (0, expected), "{step}");
+        let burp = read(&out).unwrap();
+        assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+        assert_eq!(burp.history.len(), 1);
+        assert_eq!(burp.history[0].comment, note);
+        assert_eq!(burp.history[0].highlight, highlight);
+        assert_eq!(burp.history[0].path, "/old");
+        assert_eq!(
+            burp.history[0].request.received.as_deref(),
+            Some(OLD_REQUEST)
+        );
+    }
+    assert_eq!(std::fs::read(dir.file("base.burp")).unwrap(), base);
+}
+
+/// A record from before notes had their field is written again elsewhere,
+/// and every pointer to it still finds it.
+#[test]
+fn a_record_without_the_field_moves() {
+    let mut image = base_image();
+    let proxy = word_in(&image, field_in(&image, word_in(&image, 64), 1));
+    let history = word_in(&image, field_in(&image, proxy, 0));
+    let pages = word_in(&image, field_in(&image, history, 2));
+    let page = word_in(&image, field_in(&image, pages, 1));
+    let item = word_in(&image, word_in(&image, page + 8) + 8);
+    // Field 27 gets an id nothing knows, as if the record had none.
+    let count = usize::from(image[item + 3]);
+    let entry = (0..count)
+        .map(|i| item + 4 + 3 * i)
+        .find(|at| image[*at] == 27)
+        .unwrap();
+    image[entry] = 99;
+    let dir = Scratch::new("moved", &image);
+    let mut target = write::tests_target(&dir.file("base.burp"));
+    let moved = target
+        .grow_record_for_tests(item as u64, &[(27, ptr(0))])
+        .unwrap();
+    let written = std::fs::read(dir.file("base.burp")).unwrap();
+    assert_eq!(written[item] & 1, 1);
+    assert_eq!(word_in(&written, item + 1) as u64, moved);
+    assert_eq!(field_in(&written, moved as usize, 27) - moved as usize, {
+        // After the table (32 fields) and the values that were there.
+        let widths: usize = write::ITEM_LAYOUT.iter().map(|(_, w)| w).sum();
+        4 + 3 * 32 + widths
+    });
+    // Moved again, the first place points at the last one: Burp follows one
+    // pointer only.
+    let again = target
+        .grow_record_for_tests(item as u64, &[(28, vec![0; 8])])
+        .unwrap();
+    let written = std::fs::read(dir.file("base.burp")).unwrap();
+    assert_eq!(word_in(&written, item + 1) as u64, again);
+    assert_eq!(written[moved as usize] & 1, 0);
+}
+
+#[test]
+fn an_export_onto_an_export_adds_only_what_is_new() {
+    let dir = Scratch::new("again", &base_image());
+    let (mut history, origin) = imported(&dir);
+    history.push(row(2, "shop.test", "/first"));
+    let first = dir.file("first.burp");
+    let report = export(&history, Some(&origin), None, &first).unwrap();
+    assert_eq!((report.items, report.annotated), (1, 0));
+    let origin = report.origin;
+    assert_eq!(origin.copies.len(), 1);
+    assert_eq!(origin.copies[0].imported, [(1, 2)]);
+    assert_eq!(origin.copies[0].numbers, [(1, 2, 1)]);
+
+    // Nothing is new for the written file, one row still is for the base.
+    assert_eq!(pending(&history, Some(&origin), Some(&first)).len(), 0);
+    assert_eq!(pending(&history, Some(&origin), None).len(), 1);
+    history.push(row(3, "shop.test", "/second"));
+    history[1].note = Some("later".into());
+    let second = dir.file("second.burp");
+    let report = export(&history, Some(&origin), Some(&first), &second).unwrap();
+    assert_eq!((report.items, report.annotated), (1, 1));
+    assert_eq!(report.origin.copies.len(), 2);
+    let burp = read(&second).unwrap();
+    let rows: Vec<(u32, &str, Option<&str>)> = burp
+        .history
+        .iter()
+        .map(|h| (h.number, h.path.as_str(), h.comment.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (1, "/old", None),
+            (2, "/first", Some("later")),
+            (3, "/second", None)
+        ]
+    );
+    // A project that was not imported remembers its exports too, and still
+    // has no base of its own: without one named, everything is new.
+    let report = export(
+        &history[1..],
+        None,
+        Some(&dir.file("base.burp")),
+        &dir.file("third.burp"),
+    )
+    .unwrap();
+    let origin = report.origin;
+    let onto =
+        |base: Option<&Path>| export(&history[1..], Some(&origin), base, &dir.file("fourth.burp"));
+    assert_eq!(onto(Some(&dir.file("third.burp"))).unwrap().items, 0);
+    std::fs::remove_file(dir.file("fourth.burp")).unwrap();
+    assert_eq!(pending(&history[1..], Some(&origin), None).len(), 2);
+    assert_eq!(onto(None).unwrap().items, 2);
+    assert_eq!(read(&dir.file("fourth.burp")).unwrap().history.len(), 2);
+}
+
+/// Burp puts the chunks of a deleted comment into the pool every comment
+/// names: they are no part of the comments that are left.
+#[test]
+fn the_chunk_pool_is_not_a_comment() {
+    let mut w = Image::new();
+    let request = w.bytes(OLD_REQUEST);
+    let [spare, own] = ["spare", "own"].map(|text| w.chunk(text, 0));
+    let chunks = w.paged(&[spare]);
+    let pool = w.record(&[(1, ptr(chunks))]);
+    let items: Vec<u64> = [own, 0]
+        .iter()
+        .map(|chunk| {
+            let notes = w.record(&[(1, ptr(pool)), (2, ptr(*chunk))]);
+            w.record(&[(15, ptr(request)), (27, ptr(notes))])
+        })
+        .collect();
+    let history = w.paged(&items);
+    let proxy = w.record(&[(0, ptr(history))]);
+    let burp = parse(&w.finish(&[(1, ptr(proxy))])).unwrap();
+    assert_eq!(burp.history[0].comment.as_deref(), Some("own"));
+    assert_eq!(burp.history[1].comment, None);
+    assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+}
+
+fn tab(name: &str, request: &str, response: Option<&str>) -> ProjectRepeater {
+    ProjectRepeater {
+        name: name.into(),
+        host: "shop.test".into(),
+        port: 8443,
+        https: true,
+        request: request.into(),
+        response: response.map(Into::into),
+        result_line: String::new(),
+        response_b64: None,
+        request_body_b64: None,
+        history: Vec::new(),
+        sni: None,
+        ws: None,
+    }
+}
+
+#[test]
+fn repeater_tabs_read_back_and_are_written_once() {
+    let dir = Scratch::new("repeater", &full_image());
+    let (history, origin) = imported(&dir);
+    assert_eq!(origin.tools, Some(BurpTools::default()));
+    let plain = "GET /a?b=1 HTTP/1.1\r\nHost: shop.test\r\n\r\n";
+    let post = "POST /b HTTP/1.1\r\nHost: shop.test\r\n\r\nx=1";
+    let answer = "HTTP/1.1 201 Created\r\n\r\ndone";
+    let mut edited = tab("edited", plain, Some(answer));
+    edited.history = vec![ProjectRepeaterHistory {
+        request: post.into(),
+        response: Some(answer.into()),
+        response_b64: None,
+        status: "201".into(),
+        request_body_b64: None,
+    }];
+    let mut binary = tab("binary", "POST /c HTTP/1.1\r\n\r\n\u{fffd}", None);
+    binary.request_body_b64 = Some(webprobe_support::util::b64_encode(&[0xff]));
+    let mut socket = tab("socket", plain, None);
+    socket.ws = Some(crate::project::ProjectWsTab {
+        host: "shop.test".into(),
+        port: 8443,
+        tls: true,
+        handshake: plain.into(),
+    });
+    let mut tabs = vec![tab("sent", post, Some(answer)), edited, binary, socket];
+    let run = |tabs: &[ProjectRepeater], origin: &ProjectBurpOrigin, base: &str, out: &str| {
+        let content = Content {
+            history: &history,
+            repeaters: tabs,
+            ..Default::default()
+        };
+        let (base, out) = (dir.file(base), dir.file(out));
+        let left = pending_tools(&content, Some(origin), Some(&base));
+        let report = export_content(&content, Some(origin), Some(&base), &out).unwrap();
+        (left, report, read(&out).unwrap())
+    };
+
+    let (left, report, burp) = run(&tabs, &origin, "base.burp", "one.burp");
+    // The WebSocket tab is not counted: it will not be written.
+    assert_eq!((left, report.repeater_tabs, report.items), (3, 3, 0));
+    let whats: Vec<&str> = report.left_out.iter().map(|(w, _)| &w[..]).collect();
+    assert!(whats.iter().any(|w| w.contains("WebSocket")), "{whats:?}");
+    assert!(
+        whats.iter().any(|w| w.contains("edited after")),
+        "{whats:?}"
+    );
+    assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+    let read_back: Vec<(&str, &[u8], usize)> = burp
+        .repeater
+        .iter()
+        .map(|t| (t.name.as_str(), &t.request[..], t.history.len()))
+        .collect();
+    assert_eq!(
+        read_back,
+        [
+            ("sent", post.as_bytes(), 1),
+            ("edited", plain.as_bytes(), 0),
+            ("binary", &b"POST /c HTTP/1.1\r\n\r\n\xff"[..], 0),
+        ]
+    );
+    let sent = &burp.repeater[0].history[0];
+    assert_eq!(&sent.request[..], post.as_bytes());
+    assert_eq!(sent.response.as_deref(), Some(answer.as_bytes()));
+    assert_eq!(burp.repeater[0].service.port, 8443);
+
+    // The written file has them; two equal tabs are two tabs.
+    tabs.truncate(3);
+    tabs.push(tab("again", post, None));
+    let (left, report, burp) = run(&tabs, &report.origin, "one.burp", "two.burp");
+    assert_eq!((left, report.repeater_tabs), (1, 1));
+    assert_eq!(burp.repeater.len(), 4);
+    // Imported from there, none is new.
+    let (data, _) = into_project(burp);
+    let origin = data.burp_origin.unwrap();
+    let (left, report, _) = run(&data.repeaters, &origin, "two.burp", "three.burp");
+    assert_eq!((left, report.repeater_tabs), (0, 0));
+}
+
+/// The origin of a project saved before the other tools were recorded.
+#[test]
+fn an_older_origin_does_not_repeat_the_files_tabs() {
+    let dir = Scratch::new("older", &full_image());
+    let (history, mut origin) = imported(&dir);
+    origin.tools = None;
+    origin.numbers.clear();
+    let tabs = [tab("maybe theirs", "GET / HTTP/1.1\r\n\r\n", None)];
+    let content = Content {
+        history: &history,
+        repeaters: &tabs,
+        ..Default::default()
+    };
+    assert_eq!(pending_tools(&content, Some(&origin), None), 0);
+    let report = export_content(&content, Some(&origin), None, &dir.file("out.burp")).unwrap();
+    assert_eq!((report.items, report.repeater_tabs), (0, 0));
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.contains("import the file again"))
+    );
+    assert_eq!(report.origin.copies[0].tools, None);
+}
+
+// The site map.
+
+/// Every index of an image's site map: each entry's key gives its hash, its
+/// hash its bucket, and the size counts the entries. Returns the sizes and
+/// the flags of the nodes by name.
+fn checked_indexes(path: &Path) -> (Vec<usize>, HashMap<String, u8>) {
+    let image = std::fs::read(path).unwrap();
+    let int_at = |at: usize| i32::from_be_bytes(image[at..at + 4].try_into().unwrap());
+    let field = |record: usize, id: u8| field_in(&image, record, id);
+    let child = |record: usize, id: u8| word_in(&image, field(record, id));
+    let units = |string: usize| {
+        let chars = child(string, 0);
+        let count = int_at(chars + 4) as usize;
+        let units: Vec<u16> = (0..count)
+            .map(|i| u16::from_be_bytes([image[chars + 8 + 2 * i], image[chars + 9 + 2 * i]]))
+            .collect();
+        String::from_utf16(&units).unwrap()
+    };
+    let mix = |h: i32, by: i32, next: i32| h.wrapping_mul(by).wrapping_add(next);
+    let of_service = |at: usize| {
+        let host = units(child(at, 0))
+            .encode_utf16()
+            .fold(0, |h, u| mix(h, 31, i32::from(u)));
+        let port = int_at(field(at, 1));
+        mix(
+            mix(mix(3, 89, host), 89, port),
+            89,
+            i32::from(image[field(at, 2)]),
+        )
+    };
+    let of_url = |at: usize| {
+        let path = child(at, 1);
+        let count = int_at(path + 4) as usize;
+        let path = image[path + 8..path + 8 + count].iter().fold(0, |h, b| {
+            mix(h, 31, i32::from(b.to_ascii_lowercase().cast_signed()))
+        });
+        mix(mix(3, 89, of_service(child(at, 0))), 89, path)
+    };
+    let of_node = |at: usize| {
+        let url = of_url(child(at, 0));
+        if image[at + 1] == 4 {
+            let params = mix(url.wrapping_mul(89), 31, int_at(field(at, 35)));
+            mix(params, 31, i32::from(image[field(at, 36)]))
+        } else {
+            url
+        }
+    };
+    let spread = |h: i32| {
+        let h = h as u32;
+        let h = h ^ (h >> 20) ^ (h >> 12);
+        (h ^ (h >> 7) ^ (h >> 4)) as i32
+    };
+    let site = child(word_in(&image, 64), 3);
+    let (mut sizes, mut flags) = (Vec::new(), HashMap::new());
+    for id in 0..4u8 {
+        let set = match id {
+            3 => child(site, 3),
+            id => child(child(site, id), 0),
+        };
+        let table = child(set, 3);
+        let buckets = int_at(field(table, 0)) as usize;
+        let width = int_at(field(table, 1)) as usize;
+        let pages = child(child(table, 2), 1) + 8;
+        let mut count = 0;
+        for index in 0..buckets {
+            let page = word_in(&image, pages + 8 * (index / width));
+            let bucket = word_in(&image, page + 8 + 8 * (index % width));
+            if bucket == 0 {
+                continue;
+            }
+            let entries = child(bucket, 1) + 8;
+            for i in 0..int_at(field(bucket, 0)) as usize {
+                let word = |n: usize| word_in(&image, entries + 24 * i + 8 * n);
+                let (hash, key) = (word(0) as i32, word(1));
+                let expected = match id {
+                    0 => of_service(key),
+                    3 => of_node(key),
+                    _ => of_url(key),
+                };
+                assert_eq!(hash, spread(expected), "index {id}");
+                assert_eq!(hash as u32 as usize & (buckets - 1), index, "index {id}");
+                if id == 3 {
+                    flags.insert(units(child(key, 1)), word(2) as u8);
+                }
+                count += 1;
+            }
+        }
+        assert_eq!(int_at(field(set, 2)) as usize, count, "index {id}");
+        sizes.push(count);
+    }
+    (sizes, flags)
+}
+
+#[test]
+fn new_history_joins_the_site_map() {
+    let dir = Scratch::new("site", &full_image());
+    let out = dir.file("out.burp");
+    let mut post = row(5, "shop.test", "/shop/cart");
+    post.method = "POST".into();
+    post.req_raw = b"POST /shop/cart HTTP/1.1\r\nHost: shop.test\r\n\r\nid=7".into();
+    post.title = "Cart".into();
+    let mut probe = row(9, "shop.test", "/probe");
+    probe.source = webprobe_support::hist::HistSource::Scanner;
+    let mut silent = row(6, "shop.test", "/silent");
+    silent.resp_raw = None;
+    let history = [
+        row(2, "shop.test", "/shop/cart"),
+        row(3, "shop.test", "/shop/cart?id=1"),
+        // The same URL in other letters, and once more: Burp has one node.
+        row(4, "shop.test", "/Shop/Cart?id=1"),
+        post,
+        silent,
+        row(7, "shop.test", "/session;jsessionid=1"),
+        row(8, "other.test", "/"),
+        probe,
+    ];
+    let report = export(&history, None, Some(&dir.file("base.burp")), &out).unwrap();
+    assert_eq!((report.items, report.site_map), (8, 4), "{report:?}");
+    // The probe as history, the request without a response, the ';' path.
+    let left: Vec<u64> = report.left_out.iter().map(|(_, n)| *n).collect();
+    assert_eq!(left, [1, 1, 1], "{report:?}");
+    let (sizes, flags) = checked_indexes(&out);
+    // Two hosts, one folder, two paths, and those with a query and a body.
+    assert_eq!(sizes, [2, 1, 2, 7]);
+    assert_eq!(flags["cart"], 3);
+    assert_eq!(flags["shop"], 2);
+    assert_eq!(flags["https://shop.test:8443"], 2);
+
+    let burp = read(&out).unwrap();
+    assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+    let mut entries: Vec<(&str, &str, &str, usize)> = burp
+        .site_map
+        .iter()
+        .map(|e| {
+            let host = e.service.host.as_str();
+            (host, e.method.as_str(), e.path.as_str(), e.request.len())
+        })
+        .collect();
+    entries.sort_unstable();
+    let length = |i: usize| history[i].req_raw.len();
+    assert_eq!(
+        entries,
+        [
+            ("other.test", "GET", "/", length(6)),
+            ("shop.test", "GET", "/shop/cart", length(0)),
+            ("shop.test", "GET", "/shop/cart?id=1", length(1)),
+            ("shop.test", "POST", "/shop/cart", length(3)),
+        ]
+    );
+    let stored = burp.site_map.iter().find(|e| e.method == "POST").unwrap();
+    assert_eq!(stored.response.as_deref(), history[3].resp_raw.as_deref());
+    // The title is no comment.
+    assert_eq!((stored.status, stored.comment.as_deref()), (200, None));
+
+    // The crawl's items: only what is not there yet.
+    let crawl = [row(1, "shop.test", "/shop/cart"), row(2, "shop.test", "/x")];
+    let content = Content {
+        crawl: &crawl,
+        ..Default::default()
+    };
+    let more = dir.file("more.burp");
+    let report = export_content(&content, None, Some(&out), &more).unwrap();
+    assert_eq!((report.items, report.site_map), (0, 1));
+    assert_eq!(checked_indexes(&more).0, [2, 1, 3, 8]);
+}
+
+/// More nodes than the buckets take: the indexes double as Burp's do.
+#[test]
+fn the_site_map_indexes_grow() {
+    let dir = Scratch::new("site-grows", &full_image());
+    let out = dir.file("out.burp");
+    let history: Vec<HistEntry> = (2..90)
+        .map(|id| {
+            let host = format!("host{}.test", id % 7);
+            row(id, &host, &format!("/d{}/page{id}?n={id}", id % 11))
+        })
+        .collect();
+    let report = export(&history, None, Some(&dir.file("base.burp")), &out).unwrap();
+    assert_eq!(report.site_map, 88);
+    let (sizes, _) = checked_indexes(&out);
+    // Hosts, a folder for each host and directory, paths, and their queries.
+    assert_eq!(sizes, [7, 77, 88, 7 + 77 + 88 + 88]);
+    assert_eq!(read(&out).unwrap().site_map.len(), 88);
+}
+
+/// A node Burp made from a link has no message: it takes the first one.
+#[test]
+fn a_linked_path_takes_its_message() {
+    let dir = Scratch::new("site-link", &full_image());
+    let (one, two, three) = (
+        dir.file("one.burp"),
+        dir.file("two.burp"),
+        dir.file("three.burp"),
+    );
+    let run = |id: u64, path: &str, base: &Path, out: &Path| {
+        let history = [row(id, "shop.test", path)];
+        export(&history, None, Some(base), out).unwrap().site_map
+    };
+    // The query's path node is made without a message.
+    assert_eq!(run(2, "/a?q=1", &dir.file("base.burp"), &one), 1);
+    assert_eq!(read(&one).unwrap().site_map.len(), 1);
+    assert_eq!(run(3, "/a", &one, &two), 1);
+    let sizes = checked_indexes(&two).0;
+    assert_eq!(sizes, checked_indexes(&one).0);
+    assert_eq!(read(&two).unwrap().site_map.len(), 2);
+    assert_eq!(run(4, "/a", &two, &three), 0);
+}
+
+/// Hashes of another version cannot be extended: the rest is still written.
+#[test]
+fn an_index_of_another_version_is_left_alone() {
+    let mut image = full_image();
+    let site = word_in(&image, field_in(&image, word_in(&image, 64), 3));
+    let all = word_in(&image, field_in(&image, site, 3));
+    let version = field_in(&image, all, 4);
+    image[version + 1] = 9;
+    let dir = Scratch::new("site-version", &image);
+    let out = dir.file("out.burp");
+    let history = [row(2, "shop.test", "/x")];
+    let report = export(&history, None, Some(&dir.file("base.burp")), &out).unwrap();
+    assert_eq!((report.items, report.site_map), (1, 0));
+    assert!(report.notes.iter().any(|n| n.contains("hashes")));
+}
+
+// Issues.
+
+fn issue(name: &str, path: &str, type_id: u64) -> webprobe_support::issues::ScanIssue {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+    let evidence = webprobe_support::issues::ScanEvidence::new(
+        request.as_bytes(),
+        Some(&b"HTTP/1.1 200 OK\r\n\r\nproof"[..]),
+    );
+    webprobe_support::issues::ScanIssue {
+        id: 1,
+        sev: "high".into(),
+        name: name.into(),
+        host: "shop.test".into(),
+        path: path.split('?').next().unwrap().into(),
+        detail: webprobe_support::issues::untrusted_detail("<b>why</b>", "fix it"),
+        confidence: "Certain".into(),
+        ts: 1_798_000_000,
+        type_id,
+        evidence: vec![evidence],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn issues_read_back_and_are_written_once() {
+    let dir = Scratch::new("issues", &full_image());
+    let (history, origin) = imported(&dir);
+    let mut minor = issue("SQL injection", "/a/b", 0x0010_0200);
+    (minor.sev, minor.confidence) = ("low".into(), "Tentative".into());
+    let mut wrong = issue("Named by WebProbe", "/c", 0);
+    wrong.false_positive = true;
+    let mut elsewhere = issue("Named by WebProbe", "/", 0);
+    elsewhere.host = "never.seen".into();
+    let mut placed = issue("Named by WebProbe", "/", 0);
+    placed.host = "other.test".into();
+    placed.base_url = Some("http://other.test:81/x".into());
+    let issues = [
+        issue("Named by WebProbe", "/a/b?q=1", 0),
+        minor,
+        wrong,
+        elsewhere,
+        placed,
+    ];
+    let content = Content {
+        history: &history,
+        issues: &issues,
+        ..Default::default()
+    };
+    let out = dir.file("out.burp");
+    let report = export_content(&content, Some(&origin), None, &out).unwrap();
+    assert_eq!((report.items, report.issues), (0, 4), "{report:?}");
+    assert_eq!(report.left_out.len(), 1, "{report:?}");
+
+    let (_, flags) = checked_indexes(&out);
+    // High and certain wins over low and tentative, up to the host.
+    assert_eq!(flags["b"] & 0xfc, (4 << 5) | (3 << 2));
+    assert_eq!(flags["a"], (4 << 5) | (3 << 2) | 2);
+    assert_eq!(flags["https://shop.test:8443"], (4 << 5) | (3 << 2) | 2);
+    assert_eq!(flags["c"] >> 5, 7);
+
+    let burp = read(&out).unwrap();
+    assert_eq!(burp.issues.len(), 4, "{:?}", burp.report);
+    let find = |path: &str, type_index: u32| {
+        burp.issues
+            .iter()
+            .find(|i| i.path == path && i.type_index == type_index)
+            .unwrap()
+    };
+    let named = find("/a/b", 0x0800_0000);
+    assert_eq!(named.name.as_deref(), Some("Named by WebProbe"));
+    assert_eq!(named.detail.as_deref(), Some("<b>why</b>"));
+    assert_eq!(named.remediation.as_deref(), Some("fix it"));
+    assert_eq!((named.severity, named.confidence), (4, 3));
+    assert_eq!(named.service.port, 8443);
+    assert_eq!(named.evidence.len(), 1);
+    let proof = &issues[0].evidence[0];
+    assert_eq!(&named.evidence[0].request[..], &proof.request[..]);
+    assert_eq!(
+        named.evidence[0].response.as_deref(),
+        proof.response.as_deref()
+    );
+    // One of Burp's types brings its own name.
+    let known = find("/a/b", 0x0010_0200);
+    assert_eq!((known.name.as_deref(), known.severity), (None, 2));
+    assert_eq!(find("/c", 0x0800_0000).severity, -1);
+    let other = find("/", 0x0800_0000);
+    assert_eq!(other.service.host, "other.test");
+    assert_eq!((other.service.port, other.service.https), (81, false));
+
+    // The written file has them.
+    let again = dir.file("again.burp");
+    let report = export_content(&content, Some(&report.origin), Some(&out), &again).unwrap();
+    assert_eq!((report.issues, report.left_out.len()), (0, 1));
+    // So has a fresh import of it, whose issues carry the file's types.
+    let (data, _) = into_project(burp);
+    let origin = data.burp_origin.clone().unwrap();
+    let back: Vec<_> = data.issues.iter().map(ProjectIssue::to_issue).collect();
+    let content = Content {
+        history: &history,
+        issues: &back,
+        ..Default::default()
+    };
+    assert_eq!(pending_tools(&content, Some(&origin), Some(&out)), 0);
+    // Without the import's record the three on a known host would be new.
+    assert_eq!(pending_tools(&content, None, Some(&out)), 3);
+}
+
+/// The Dashboard's list has a row for each issue, numbered from 0.
+#[test]
+fn an_issue_is_on_the_dashboard() {
+    let dir = Scratch::new("activity", &full_image());
+    let issues = ["One", "Two", "Three"].map(|name| issue(name, "/a", 0));
+    let history = [row(2, "shop.test", "/a")];
+    let content = Content {
+        history: &history,
+        issues: &issues,
+        ..Default::default()
+    };
+    let (base, out) = (dir.file("base.burp"), dir.file("out.burp"));
+    let report = export_content(&content, None, Some(&base), &out).unwrap();
+    assert_eq!((report.items, report.issues), (1, 3));
+    let image = std::fs::read(&out).unwrap();
+    let child = |record: usize, id: u8| word_in(&image, field_in(&image, record, id));
+    let list = child(child(word_in(&image, 64), 7), 3);
+    let pages = child(child(list, 2), 1) + 8;
+    for index in 0..3usize {
+        let page = word_in(&image, pages + 8 * (index / 2));
+        let activity = word_in(&image, page + 8 + 8 * (index % 2));
+        let number = field_in(&image, activity, 0);
+        assert_eq!(image[number..number + 4], int(index as i32)[..]);
+        assert_eq!(image[field_in(&image, activity, 1)], 1);
+        let issue = child(activity, 5);
+        assert_eq!(image[field_in(&image, issue, 6)], 4);
+    }
+    assert_eq!(read(&out).unwrap().issues.len(), 3);
+}
+
+// The Organizer.
+
+fn organizer_item(request: &str) -> ProjectOrganizerItem {
+    ProjectOrganizerItem {
+        id: 1,
+        timestamp: 1_798_000_000,
+        title: String::new(),
+        host: String::new(),
+        path: String::new(),
+        request: request.into(),
+        response: Some("HTTP/1.1 404 Not Found\r\n\r\nnone".into()),
+        comment: "look again".into(),
+        collection: 0,
+        status: "POSTPONED".into(),
+        highlight: Some(4),
+        service_host: "shop.test".into(),
+        service_port: 8443,
+        service_https: true,
+        tool: "Repeater".into(),
+    }
+}
+
+#[test]
+fn organizer_items_read_back_and_are_written_once() {
+    let dir = Scratch::new("organizer", &full_image());
+    let (history, origin) = imported(&dir);
+    let mut plain = organizer_item("POST /b HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+    (plain.response, plain.comment, plain.highlight) = (Some(String::new()), String::new(), None);
+    plain.status = String::new();
+    plain.collection = 3;
+    let mut unknown = plain.clone();
+    unknown.service_host.clear();
+    let first = organizer_item("GET /a?x=1&y=2 HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+    let items = [first, plain, unknown];
+    let run =
+        |items: &[ProjectOrganizerItem], origin: &ProjectBurpOrigin, base: &str, out: &str| {
+            let content = Content {
+                history: &history,
+                organizer: items,
+                ..Default::default()
+            };
+            let (base, out) = (dir.file(base), dir.file(out));
+            let report = export_content(&content, Some(origin), Some(&base), &out).unwrap();
+            (report, read(&out).unwrap())
+        };
+    let (report, burp) = run(&items, &origin, "base.burp", "one.burp");
+    assert_eq!((report.items, report.organizer), (0, 2), "{report:?}");
+    // The collection, and the item with no service.
+    assert_eq!(report.left_out.len(), 2, "{report:?}");
+    assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+    let [one, two] = &burp.organizer[..] else {
+        panic!("{:?}", burp.organizer);
+    };
+    assert_eq!(&one.request[..], items[0].request.as_bytes());
+    assert_eq!(
+        one.response.as_deref(),
+        items[0].response.as_deref().map(str::as_bytes)
+    );
+    assert_eq!(
+        (one.path.as_str(), one.tool.as_str()),
+        ("/a?x=1&y=2", "Repeater")
+    );
+    assert_eq!(
+        (one.comment.as_deref(), one.highlight),
+        (Some("look again"), Some(4))
+    );
+    assert_eq!((one.status, one.time_ms), (3, 1_798_000_000_000));
+    assert_eq!((one.service.port, one.service.https), (8443, true));
+    assert_eq!(
+        (two.response.is_none(), two.comment.is_none()),
+        (true, true)
+    );
+    assert_eq!((two.status, two.highlight), (1, None));
+
+    let (again, burp) = run(&items, &report.origin, "one.burp", "two.burp");
+    assert_eq!((again.organizer, burp.organizer.len()), (0, 2));
+    // Imported from there, only a new one is new.
+    let (data, _) = into_project(burp);
+    let mut items = data.organizer.clone();
+    items.push(organizer_item("GET /c HTTP/1.1\r\n\r\n"));
+    let origin = data.burp_origin.unwrap();
+    let (report, burp) = run(&items, &origin, "two.burp", "three.burp");
+    assert_eq!((report.organizer, burp.organizer.len()), (1, 3));
+}
+
+/// What a session holds beside its history goes out with it.
+#[test]
+fn a_session_exports_its_tabs_issues_and_organizer() {
+    let dir = Scratch::new("session-tools", &full_image());
+    let (data, _) = into_project(read(&dir.file("base.burp")).unwrap());
+    let shared = crate::net::Shared::in_memory();
+    replace_session(&shared, &data);
+    let mut new = row(0, "shop.test", "/mine");
+    new.id = shared
+        .ids
+        .next_id
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    shared.push_history(new);
+    shared.issues.lock().push(issue("Found", "/mine", 0));
+    shared.organizer().lock().add_with_service(
+        "GET /mine",
+        "",
+        "GET /mine HTTP/1.1\r\nHost: shop.test\r\n\r\n",
+        "",
+        0,
+        "shop.test",
+        8443,
+        true,
+    );
+    let mut opened = data.clone();
+    opened.repeaters = vec![tab("kept", "GET /kept HTTP/1.1\r\n\r\n", None)];
+    session_tools::add(&shared, &opened.repeaters, &[]);
+    let out = dir.file("out.burp");
+    let report = export_opened(&shared, Some(&opened), None, &out).unwrap();
+    let written = [
+        report.items,
+        report.repeater_tabs,
+        report.site_map,
+        report.issues,
+        report.organizer,
+    ];
+    assert_eq!(written, [1; 5], "{report:?}");
+    // The empty tab every session starts with is not one that was left out.
+    assert!(report.left_out.is_empty(), "{report:?}");
+    // The session remembers the file: onto it, nothing is new.
+    assert_eq!(pending_count(&shared, Some(&out)), 0);
+    let onto = export_opened(&shared, Some(&opened), Some(&out), &dir.file("more.burp"));
+    let onto = onto.unwrap();
+    assert_eq!((onto.items, onto.repeater_tabs, onto.issues), (0, 0, 0));
+}
+
+/// Call a tool on a session, as the REST API and a headless run do.
+#[cfg(feature = "agent")]
+fn call(shared: &std::sync::Arc<Shared>, name: &str, args: serde_json::Value) -> serde_json::Value {
+    let reply = crate::agent::artex::catalog::call(shared, 1, "test", "goal", &[], name, args);
+    assert_eq!(reply["ok"], true, "{reply}");
+    serde_json::from_str(reply["content"].as_str().unwrap()).unwrap()
+}
+
+/// Imported tabs and items are the session's, an export does not write them
+/// again, and what the session adds goes out once.
+#[cfg(feature = "agent")]
+#[test]
+fn the_import_tool_brings_tabs_and_organizer_items() {
+    use serde_json::json;
+    let dir = Scratch::new("import-tool", &full_image());
+    let (history, origin) = imported(&dir);
+    let answer = "HTTP/1.1 200 OK\r\n\r\nyes";
+    let content = Content {
+        history: &history,
+        repeaters: &[
+            tab(
+                "one",
+                "GET /1 HTTP/1.1\r\nHost: shop.test\r\n\r\n",
+                Some(answer),
+            ),
+            tab(
+                "two",
+                "POST /2 HTTP/1.1\r\nHost: shop.test\r\n\r\nx=1",
+                None,
+            ),
+        ],
+        organizer: &[
+            organizer_item("GET /o1 HTTP/1.1\r\nHost: shop.test\r\n\r\n"),
+            organizer_item("GET /o2 HTTP/1.1\r\nHost: shop.test\r\n\r\n"),
+        ],
+        ..Default::default()
+    };
+    let file = dir.file("full.burp");
+    export_content(&content, Some(&origin), None, &file).unwrap();
+    let burp = read(&file).unwrap();
+    assert_eq!((burp.repeater.len(), burp.organizer.len()), (2, 2));
+
+    for into in ["new", "current"] {
+        let shared = Shared::in_memory();
+        // The session's own: kept by into=current, replaced by into=new.
+        let own = json!({"name": "own", "host": "own.test", "port": 80, "request": "GET /own HTTP/1.1\r\n\r\n"});
+        call(&shared, "repeater_create", own);
+        let mut row = row(0, "own.test", "/own");
+        row.id = shared
+            .ids
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let row_id = row.id;
+        shared.push_history(row);
+        call(&shared, "organizer_add", json!({"id": row_id}));
+        let own = usize::from(into == "current");
+
+        let path = file.to_str().unwrap();
+        let reply = call(
+            &shared,
+            "burp_project_import",
+            json!({"path": path, "into": into}),
+        );
+        let counts = |key: &str| reply["summary"][key].as_u64();
+        assert_eq!(
+            (counts("repeater_tabs"), counts("organizer")),
+            (Some(2), Some(2))
+        );
+
+        let tabs = session_tools::repeaters_of(&shared, true);
+        let tabs = &tabs[own..];
+        assert_eq!(tabs.len(), 2);
+        for (tab, theirs) in tabs.iter().zip(&burp.repeater) {
+            assert_eq!(tab.request.as_bytes(), &theirs.request[..]);
+            assert_eq!(
+                (tab.host.as_str(), tab.port, tab.https),
+                ("shop.test", 8443, true)
+            );
+        }
+        assert_eq!(tabs[0].name, "one");
+        assert_eq!(tabs[0].response.as_deref(), Some(answer));
+        let listed = call(&shared, "organizer_list", json!({}));
+        assert_eq!(listed["items"].as_array().unwrap().len(), own + 2);
+        let items = shared.organizer().lock().items.clone();
+        for (item, theirs) in items[own..].iter().zip(&burp.organizer) {
+            assert_eq!(item.request.to_string().as_bytes(), &theirs.request[..]);
+            assert_eq!(item.note, "look again");
+        }
+        distinct(shared.repeaters.lock().iter().map(|t| t.id).collect());
+        distinct(items.iter().map(|i| i.id).collect());
+
+        // Only the session's own is new to the file.
+        let out = dir.file(&format!("{into}-1.burp"));
+        let report = export_session(&shared, None, &out).unwrap();
+        assert_eq!(
+            (report.repeater_tabs, report.organizer),
+            (own as u64, own as u64),
+            "{report:?}"
+        );
+        let more = json!({"host": "new.test", "port": 80, "request": "GET /new HTTP/1.1\r\n\r\n"});
+        call(&shared, "repeater_create", more);
+        let id = shared.history.snapshot()[0].id;
+        call(&shared, "organizer_add", json!({"id": id}));
+        distinct(shared.repeaters.lock().iter().map(|t| t.id).collect());
+        let next = dir.file(&format!("{into}-2.burp"));
+        let report = export_session(&shared, Some(&out), &next).unwrap();
+        assert_eq!(
+            (report.repeater_tabs, report.organizer),
+            (1, 1),
+            "{report:?}"
+        );
+        let burp = read(&next).unwrap();
+        assert_eq!(
+            (burp.repeater.len(), burp.organizer.len()),
+            (3 + own, 3 + own)
+        );
+    }
+}
+
+fn distinct(mut ids: Vec<u64>) {
+    let all = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), all);
+}
+
+// A project with no base.
+
+/// The record at the end of a path of field ids from the root.
+fn at_path(image: &[u8], path: &[u8]) -> usize {
+    path.iter().fold(word_in(image, 64), |record, id| {
+        word_in(image, field_in(image, record, *id))
+    })
+}
+
+#[test]
+fn a_new_project_is_empty_and_whole() {
+    let dir = Scratch::new("new", b"");
+    let out = dir.file("fresh.burp");
+    let report = export_content(&Content::default(), None, None, &out).unwrap();
+    assert_eq!((report.base.as_str(), report.items), ("", 0));
+    assert!(report.left_out.is_empty(), "{report:?}");
+    assert!(report.notes[0].starts_with("A new project"), "{report:?}");
+    assert_eq!(dir.names(), ["base.burp", "fresh.burp"]);
+
+    let image = std::fs::read(&out).unwrap();
+    assert_eq!(
+        image[4..16],
+        [0, 0, 0, 1, 0x80, 0x52, 0x79, 0x74, 0, 231, 0, 231]
+    );
+    assert_ne!(image[16..20], [0; 4]);
+    assert_eq!(image.len(), 128 << 10);
+    assert_eq!(report.bytes_added as usize, word_in(&image, 56));
+    let burp = read(&out).unwrap();
+    assert_eq!(burp.report.schema_version, 231);
+    assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+    assert!(burp.history.is_empty() && burp.site_map.is_empty() && burp.repeater.is_empty());
+    assert!(burp.issues.is_empty() && burp.organizer.is_empty() && burp.websockets.is_empty());
+    assert_eq!(checked_indexes(&out).0, [0; 4]);
+    // What Burp's own check asks for, and what it opens without a test.
+    for path in [
+        &[1, 0][..],
+        &[1, 1],
+        &[1, 2],
+        &[1, 3],
+        &[2, 1],
+        &[2, 4],
+        &[2, 5, 0],
+        &[3, 4],
+        &[5],
+        &[6],
+        &[7, 1],
+        &[7, 2],
+        &[7, 3],
+        &[7, 4],
+        &[8],
+        &[9],
+        &[10, 0],
+        &[10, 3],
+        &[11, 1, 0],
+        &[11, 2, 0],
+        &[12, 1, 1],
+        &[12, 1, 2],
+        &[12, 2, 1, 0],
+        &[12, 2, 2],
+        &[12, 3],
+        &[12, 4],
+        &[12, 6],
+        &[13, 1],
+        &[13, 2],
+        &[13, 4, 40],
+        &[15],
+        &[16, 0, 0],
+        &[16, 3, 0],
+    ] {
+        assert_ne!(at_path(&image, path), 0, "{path:?}");
+    }
+    // Left to Burp: whose project it is, and the project options.
+    let root = word_in(&image, 64);
+    assert_eq!(image[root + 2], 7);
+    for id in [0, 4] {
+        assert_eq!(word_in(&image, field_in(&image, root, id)), 0);
+    }
+}
+
+/// Every kind in one new project, and then only what is new onto it.
+#[test]
+fn a_new_project_takes_every_kind() {
+    let dir = Scratch::new("new-all", b"");
+    let mut noted = row(1, "shop.test", "/a?b=1");
+    (noted.note, noted.highlight) = (Some("seen".into()), Some(3));
+    let mut history = vec![noted, row(2, "shop.test", "/c")];
+    let tabs = [tab("one", "GET /t HTTP/1.1\r\n\r\n", None)];
+    let issues = [issue("Mine", "/c", 0)];
+    let items = [organizer_item("GET /o HTTP/1.1\r\n\r\n")];
+    let run = |history: &[HistEntry], origin: Option<&ProjectBurpOrigin>, base, out: &Path| {
+        let content = Content {
+            history,
+            repeaters: &tabs,
+            issues: &issues,
+            organizer: &items,
+            ..Default::default()
+        };
+        let report = export_content(&content, origin, base, out).unwrap();
+        (report, read(out).unwrap())
+    };
+    let (first, second) = (dir.file("first.burp"), dir.file("second.burp"));
+    let (report, burp) = run(&history, None, None, &first);
+    let written = |r: &ExportReport| [r.items, r.site_map, r.repeater_tabs, r.issues, r.organizer];
+    assert_eq!(written(&report), [2, 2, 1, 1, 1], "{report:?}");
+    assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+    let rows: Vec<_> = burp
+        .history
+        .iter()
+        .map(|h| {
+            let request = h.request.received.as_deref().unwrap();
+            (h.number, request, h.comment.as_deref(), h.highlight)
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (1, &history[0].req_raw[..], Some("seen"), Some(3)),
+            (2, &history[1].req_raw[..], None, None),
+        ]
+    );
+    assert_eq!(&burp.repeater[0].request[..], tabs[0].request.as_bytes());
+    assert_eq!(burp.issues[0].name.as_deref(), Some("Mine"));
+    assert_eq!(&burp.organizer[0].request[..], items[0].request.as_bytes());
+    assert_eq!(burp.site_map.len(), 2);
+    assert_eq!(checked_indexes(&first).0, [1, 0, 2, 4]);
+
+    history.push(row(3, "other.test", "/d"));
+    history[1].note = Some("later".into());
+    let (report, burp) = run(&history, Some(&report.origin), Some(&first), &second);
+    assert_eq!(written(&report), [1, 1, 0, 0, 0], "{report:?}");
+    assert_eq!((report.annotated, report.first_number), (1, 3));
+    assert_eq!(burp.history[1].comment.as_deref(), Some("later"));
+}
+
+/// Whatever a session holds, what the writer makes of it is read back whole.
+#[test]
+fn what_the_writer_makes_the_reader_accepts() {
+    let mut rng = Rng(0x5eed_b0b2);
+    let dir = Scratch::new("new-fuzz", b"");
+    let words = ["a", "B", "%2e", "é", "漢", " ", ".", "", "x.php", "~"];
+    let methods = ["GET", "POST", "PUT", "OPTIONS"];
+    let texts = ["", "note", "<b>é漢</b>", "🦀 "];
+    let mut base: Option<PathBuf> = None;
+    let mut origin = None;
+    let mut history = Vec::new();
+    for round in 0..40 {
+        for _ in 0..rng.below(12) {
+            let mut path = String::new();
+            for _ in 0..rng.below(5) {
+                path.push('/');
+                path.push_str(words[rng.below(words.len())]);
+            }
+            if path.is_empty() {
+                path.push('/');
+            }
+            if rng.below(3) == 0 {
+                path.push_str(&format!("?q={}", words[rng.below(words.len())]));
+            }
+            let host = format!("h{}.test", rng.below(6));
+            let mut entry = row(history.len() as u64 + 1, &host, &path);
+            entry.method = methods[rng.below(methods.len())].into();
+            let mut request =
+                format!("{} {path} HTTP/1.1\r\nHost: {host}\r\n\r\n", entry.method).into_bytes();
+            request.extend((0..rng.below(4) * 50).map(|_| rng.next() as u8));
+            entry.req_raw = request.into();
+            entry.title = texts[rng.below(texts.len())].into();
+            let note = texts[rng.below(texts.len())].repeat(rng.below(80));
+            entry.note = (!note.is_empty()).then_some(note);
+            entry.highlight = [None, Some(rng.below(9) as u8)][rng.below(2)];
+            if rng.below(5) == 0 {
+                entry.resp_raw = None;
+            }
+            history.push(entry);
+        }
+        let issues: Vec<_> = history
+            .iter()
+            .filter(|e| e.id % 5 == 0)
+            .map(|e| {
+                let mut found = issue(texts[1], &e.path, [0, 0x0010_0200][rng.below(2)]);
+                found.host.clone_from(&e.host);
+                found
+            })
+            .collect();
+        let content = Content {
+            history: &history,
+            issues: &issues,
+            ..Default::default()
+        };
+        let out = dir.file(&format!("round{round}.burp"));
+        let report = export_content(&content, origin.as_ref(), base.as_deref(), &out).unwrap();
+        let burp = read(&out).unwrap();
+        assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+        assert_eq!(burp.history.len(), history.len(), "{report:?}");
+        for (ours, theirs) in history.iter().zip(&burp.history) {
+            assert_eq!(theirs.request.received.as_deref(), Some(&ours.req_raw[..]));
+            assert_eq!(
+                theirs.response.received.as_deref(),
+                ours.resp_raw.as_deref()
+            );
+            assert_eq!((&theirs.path, &theirs.comment), (&ours.path, &ours.note));
+            assert_eq!(theirs.highlight, ours.highlight);
+        }
+        checked_indexes(&out);
+        // Every other round starts from nothing again.
+        (base, origin) = match round % 2 {
+            0 => (Some(out), Some(report.origin)),
+            _ => (None, None),
+        };
     }
 }

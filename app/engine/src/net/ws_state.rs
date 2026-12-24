@@ -402,9 +402,7 @@ mod closed_tests {
             },
         );
         ws.replace_history(vec![row(1), row(1), row(2), row(0)]);
-        let sockets: Vec<u64> = ws
-            .history
-            .with_rows(|r| r.iter().map(|e| e.socket).collect());
+        let sockets: Vec<u64> = ws.history.every_row().iter().map(|e| e.socket).collect();
         assert_eq!(
             sockets[0], sockets[1],
             "rows of one connection stay together"
@@ -430,9 +428,7 @@ mod closed_tests {
     fn a_connection_started_after_a_load_is_not_lent_to_loaded_rows() {
         let ws = WsState::default();
         ws.replace_history(vec![row(2), row(1)]);
-        let sockets: Vec<u64> = ws
-            .history
-            .with_rows(|r| r.iter().map(|e| e.socket).collect());
+        let sockets: Vec<u64> = ws.history.every_row().iter().map(|e| e.socket).collect();
         assert_eq!(sockets, vec![2, 1]);
         let new = ws.next_socket.fetch_add(1, Ordering::SeqCst);
         assert_eq!(new, 3);
@@ -453,9 +449,7 @@ mod closed_tests {
         let ws = WsState::default();
         ws.next_socket.fetch_add(5, Ordering::SeqCst);
         ws.replace_history(vec![row(u64::MAX), row(u64::MAX), row(7)]);
-        let sockets: Vec<u64> = ws
-            .history
-            .with_rows(|r| r.iter().map(|e| e.socket).collect());
+        let sockets: Vec<u64> = ws.history.every_row().iter().map(|e| e.socket).collect();
         assert_eq!(sockets, vec![7, 7, 6], "dense ids from 6, saved order kept");
         assert_eq!(ws.next_socket.load(Ordering::SeqCst), 8);
     }

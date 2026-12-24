@@ -12,6 +12,7 @@ workspace = true
 # F-27 slice 3b: an HTTP/3 upstream client on quinn and h3. The QUIC and
 # HTTP/3 layers come from these vetted crates, never hand-rolled.
 [dependencies]
+webprobe-support = { path = "../support" }
 bytes = "1"
 h3 = "0.0.8"
 h3-quinn = "0.0.10"

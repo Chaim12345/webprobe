@@ -13,7 +13,10 @@
 //! never truncates an existing project file.
 
 pub mod db;
+pub mod hold;
+pub mod kept;
 pub mod recovery_log;
+pub(crate) mod session_tools;
 
 pub use crate::burp_origin::ProjectBurpOrigin;
 pub use crate::scan_config::{ProjectLibraryConfig, ProjectScanner};
@@ -61,6 +64,15 @@ pub enum ProjectError {
     },
     #[error("{} is not a WebProbe project database", .path.display())]
     NotADatabase { path: PathBuf },
+    #[error(
+        "{} is a project database of format {format}, and this build reads formats up to {newest}: open it with a newer WebProbe",
+        .path.display()
+    )]
+    NewerDatabase {
+        path: PathBuf,
+        format: u32,
+        newest: u32,
+    },
     #[error("project database {}: history item {item}: its {part} body is missing", .path.display())]
     MissingBody {
         path: PathBuf,
@@ -77,6 +89,13 @@ pub enum ProjectError {
         part: &'static str,
         reason: &'static str,
     },
+    #[error(
+        "another WebProbe has {} open, so this one does not save over it. Use Save as, or close the other one and open the project again",
+        .path.display()
+    )]
+    InUse { path: PathBuf },
+    #[error("a message could not be read from the project file: {reason}")]
+    Unreadable { reason: String },
     #[error("cannot read project {}: file exceeds {max} bytes", .path.display())]
     TooLarge { path: PathBuf, max: u64 },
     #[error("project path has no file name: {}", .path.display())]
@@ -147,6 +166,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use webprobe_support::files;
 use webprobe_upstream::upstream::UpstreamConfig;
 
 use crate::api_client::ProjectApiClient;
@@ -249,7 +269,10 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// older build drops them on save, and each goes back to its default.
 /// Floor 17: the Burp file a project was imported from. An older build drops
 /// it on save, and an export to Burp then appends the imported rows again.
-pub const PROJECT_VERSION_FLOOR: u32 = 17;
+/// Floor 18: what that file holds beside history rows, and the files exports
+/// wrote. An older build drops them on save, and an export then repeats items
+/// or leaves changes out.
+pub const PROJECT_VERSION_FLOOR: u32 = 18;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -308,6 +331,25 @@ pub struct ProjectHistory {
     /// The tool the item came from (#1666). Written only when it is not
     /// the proxy; a file without it loads as the proxy's.
     pub source: webprobe_support::hist::HistSource,
+    /// What the history had worked out from the messages, so that a save does
+    /// not read them again for its index. Not in the file, and `None` for an
+    /// item that does not come from a history. Whoever changes more of the
+    /// item than its id takes it away.
+    pub derived: Option<std::sync::Arc<DerivedFields>>,
+}
+
+/// See [`ProjectHistory::derived`].
+pub struct DerivedFields {
+    pub params: bool,
+    pub extension: String,
+    pub title: String,
+    pub cookies: String,
+    pub mime: u16,
+    pub content_type: String,
+    /// The length of the response, which may still be in a project file.
+    pub resp_len: usize,
+    /// The row's [`webprobe_session::history::Row::mark`].
+    pub mark: u64,
 }
 
 /// The file form of [`ProjectHistory`] (unchanged since version 2):
@@ -437,6 +479,17 @@ fn optional_out(
 
 impl Serialize for ProjectHistory {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        // One that cannot be read is an error here, not an empty message in
+        // the file that is written.
+        let all = [
+            Some(&self.request),
+            self.response.as_ref(),
+            self.original_request.as_ref(),
+            self.original_response.as_ref(),
+        ];
+        for body in all.into_iter().flatten() {
+            body.checked().map_err(serde::ser::Error::custom)?;
+        }
         let (request, request_b64) = message_out(&self.request);
         let (response, response_b64) = match &self.response {
             Some(r) => {
@@ -523,6 +576,7 @@ impl<'de> Deserialize<'de> for ProjectHistory {
                     end_nanos: h.end_response_ns,
                 }),
             source: webprobe_support::hist::HistSource::from_saved(h.source.as_deref()),
+            derived: None,
         })
     }
 }
@@ -1365,6 +1419,17 @@ impl ProjectRepeater {
         self.response
             .as_deref()
             .map(|r| decode_message(r, self.response_b64.as_deref()))
+    }
+
+    /// The bytes the tab sends: its text, with the exact body when that was
+    /// stored and still matches.
+    pub fn request_bytes(&self) -> Vec<u8> {
+        let text = self.request.as_bytes();
+        let body = saved_request_body(&self.request, self.request_body_b64.as_deref());
+        match (body, self.request.find("\r\n\r\n")) {
+            (Some(body), Some(end)) => [&text[..end + 4], &body[..]].concat(),
+            _ => text.to_vec(),
+        }
     }
 }
 
@@ -2975,25 +3040,87 @@ impl Default for ProjectComparerView {
 /// A project's history items: a `Vec` whose clone shares the items until one
 /// side changes them. A save copies the project to take it apart, and a copy
 /// of every item cost more than the rest of a save that adds a few (#1763).
+///
+/// Of a running session they are its rows ([`HistoryItems::of_session`]), and
+/// the `Vec` is made only when someone asks for the items: a save to a
+/// database reads the ones it writes, and no other (DL-6).
 #[derive(Clone, Default)]
-pub struct HistoryItems(std::sync::Arc<Vec<ProjectHistory>>);
+pub struct HistoryItems {
+    items: std::sync::OnceLock<std::sync::Arc<Vec<ProjectHistory>>>,
+    /// The rows the items are of, until one is changed.
+    session: Option<webprobe_session::history::Shot>,
+    /// The database the items were read from.
+    file: Option<std::sync::Arc<Path>>,
+}
+
+impl HistoryItems {
+    pub fn of_session(rows: webprobe_session::history::Shot) -> Self {
+        HistoryItems {
+            session: Some(rows),
+            ..Default::default()
+        }
+    }
+
+    fn made(&self) -> &std::sync::Arc<Vec<ProjectHistory>> {
+        self.items.get_or_init(|| {
+            let rows = self.session.iter().flat_map(|rows| rows.rows());
+            std::sync::Arc::new(rows.map(|row| ProjectHistory::from_row(&row)).collect())
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        match &self.session {
+            Some(rows) => rows.len(),
+            None => self.made().len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Keep the items that `keep` accepts by their service (TLS, host, port)
+    /// and path. No message is read for it.
+    pub fn keep(&mut self, keep: impl Fn(bool, &str, u16, &str) -> bool) {
+        if let Some(rows) = &mut self.session {
+            rows.retain(|e| keep(e.https, e.host(), e.port, e.path()));
+            self.items = Default::default();
+        } else {
+            self.retain(|e| keep(e.https, &e.host, e.port, &e.path));
+        }
+    }
+
+    /// The ids of the items, in their order.
+    pub fn ids(&self) -> Vec<u64> {
+        match &self.session {
+            Some(rows) => rows.rows().map(|row| row.id).collect(),
+            None => self.made().iter().map(|item| item.id).collect(),
+        }
+    }
+}
 
 impl std::ops::Deref for HistoryItems {
     type Target = Vec<ProjectHistory>;
     fn deref(&self) -> &Vec<ProjectHistory> {
-        &self.0
+        self.made()
     }
 }
 
 impl std::ops::DerefMut for HistoryItems {
     fn deref_mut(&mut self) -> &mut Vec<ProjectHistory> {
-        std::sync::Arc::make_mut(&mut self.0)
+        self.made();
+        self.session = None;
+        let items = self.items.get_mut().expect("made above");
+        std::sync::Arc::make_mut(items)
     }
 }
 
 impl From<Vec<ProjectHistory>> for HistoryItems {
     fn from(items: Vec<ProjectHistory>) -> Self {
-        HistoryItems(std::sync::Arc::new(items))
+        HistoryItems {
+            items: std::sync::Arc::new(items).into(),
+            ..Default::default()
+        }
     }
 }
 
@@ -3007,7 +3134,12 @@ impl IntoIterator for HistoryItems {
     type Item = ProjectHistory;
     type IntoIter = std::vec::IntoIter<ProjectHistory>;
     fn into_iter(self) -> Self::IntoIter {
-        std::sync::Arc::unwrap_or_clone(self.0).into_iter()
+        self.made();
+        let items = self.items.into_inner();
+        items
+            .map(std::sync::Arc::unwrap_or_clone)
+            .unwrap_or_default()
+            .into_iter()
     }
 }
 
@@ -3015,7 +3147,7 @@ impl<'a> IntoIterator for &'a HistoryItems {
     type Item = &'a ProjectHistory;
     type IntoIter = std::slice::Iter<'a, ProjectHistory>;
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.made().iter()
     }
 }
 
@@ -3023,13 +3155,19 @@ impl<'a> IntoIterator for &'a mut HistoryItems {
     type Item = &'a mut ProjectHistory;
     type IntoIter = std::slice::IterMut<'a, ProjectHistory>;
     fn into_iter(self) -> Self::IntoIter {
-        std::sync::Arc::make_mut(&mut self.0).iter_mut()
+        std::ops::DerefMut::deref_mut(self).iter_mut()
     }
 }
 
 impl Serialize for HistoryItems {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(s)
+        // Not made as a list for this: written one at a time.
+        match (&self.session, self.items.get()) {
+            (Some(rows), None) => {
+                s.collect_seq(rows.rows().map(|row| ProjectHistory::from_row(&row)))
+            }
+            _ => self.made().serialize(s),
+        }
     }
 }
 
@@ -3037,6 +3175,21 @@ impl<'de> Deserialize<'de> for HistoryItems {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Vec::deserialize(d).map(Into::into)
     }
+}
+
+/// The history of a project that was read, made ready for a session. Most of
+/// the work of opening a large one, and one that needs nothing of the
+/// session. A save to the file it came from then knows which rows the file
+/// has.
+pub fn prepare_history(data: &ProjectData) -> webprobe_session::history::Prepared {
+    // Opened from its index: these are rows already.
+    if let (Some(rows), Some(_)) = (&data.history.session, &data.history.file) {
+        return webprobe_session::history::Prepared::of_shot(rows.clone());
+    }
+    let entries = data.history.iter().map(|item| item.to_entry());
+    let ready = webprobe_session::history::Prepared::of(entries);
+    db::adopt(&data.history, &ready.shot());
+    ready
 }
 
 /// Everything the application persists in a project file.
@@ -3235,6 +3388,56 @@ pub struct ProjectData {
     /// Set by a Burp project import; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burp_origin: Option<ProjectBurpOrigin>,
+    /// The interim responses (100 Continue, 103 Early Hints) that came before
+    /// those of history items, for the few that had any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interim_responses: Vec<ProjectInterim>,
+    /// What an earlier open could not read, as it was found ([`kept`]). A
+    /// database has it in a table of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<kept::Kept>,
+}
+
+/// The interim heads of one history item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectInterim {
+    /// The history item's id.
+    pub id: u64,
+    pub heads_b64: String,
+}
+
+impl ProjectInterim {
+    pub fn new(id: u64, heads: &[u8]) -> Self {
+        Self {
+            id,
+            heads_b64: webprobe_support::util::b64_encode(heads),
+        }
+    }
+
+    /// The kept heads of the items in `history`: a deleted item's are not
+    /// saved, since its id can be given out again once the project is opened.
+    pub fn of_items(
+        kept: &[(u64, webprobe_support::body::Body)],
+        history: &HistoryItems,
+    ) -> Vec<Self> {
+        if kept.is_empty() {
+            return Vec::new();
+        }
+        let ids: std::collections::HashSet<u64> = history.ids().into_iter().collect();
+        kept.iter()
+            .filter(|(id, _)| ids.contains(id))
+            .map(|(id, heads)| Self::new(*id, heads))
+            .collect()
+    }
+
+    /// Put a project's into the session. Its history is in already.
+    pub fn restore(shared: &crate::net::Shared, saved: &[Self]) {
+        let heads = saved.iter().filter_map(|one| {
+            let heads = webprobe_support::util::b64_decode(&one.heads_b64).ok()?;
+            Some((one.id, heads))
+        });
+        crate::net::interim::replace(shared, heads);
+    }
 }
 
 fn default_listener_port() -> u16 {
@@ -3321,6 +3524,8 @@ impl Default for ProjectData {
             authz: ProjectAuthz::default(),
             tool_settings: Default::default(),
             burp_origin: None,
+            interim_responses: Vec::new(),
+            kept: Vec::new(),
         }
     }
 }
@@ -3368,6 +3573,26 @@ impl ProjectHistory {
             original_response: e.orig_resp.clone(),
             timing: e.timing,
             source: e.source,
+            derived: None,
+        }
+    }
+
+    /// The item of a history row, with what the row has worked out.
+    pub fn from_row(row: &webprobe_session::history::Row) -> Self {
+        use crate::net::Listed as _;
+        let e = row.entry();
+        ProjectHistory {
+            derived: Some(std::sync::Arc::new(DerivedFields {
+                params: e.params,
+                extension: e.extension.clone(),
+                title: e.title.clone(),
+                cookies: e.cookies.clone(),
+                mime: row.mime,
+                content_type: row.content_type(),
+                resp_len: e.resp_len,
+                mark: row.mark(),
+            })),
+            ..Self::from_entry(&e)
         }
     }
 
@@ -3382,7 +3607,12 @@ impl ProjectHistory {
             https: self.https,
             path: self.path.clone(),
             status: self.status.clone(),
-            resp_len: self.response.as_ref().map(|r| r.len()).unwrap_or(0),
+            // One in a project file is not read for it.
+            resp_len: match (&self.response, &self.derived) {
+                (Some(resp), Some(known)) if resp.filed_as().is_some() => known.resp_len,
+                (Some(resp), _) => resp.len(),
+                (None, _) => 0,
+            },
             req_raw: self.request.clone(),
             resp_raw: self.response.clone(),
             note: self.note.clone(),
@@ -3397,6 +3627,16 @@ impl ProjectHistory {
             source: self.source,
             ..Default::default()
         };
+        if let Some(known) = &self.derived {
+            e.params = known.params;
+            e.extension.clone_from(&known.extension);
+            e.title.clone_from(&known.title);
+            e.cookies.clone_from(&known.cookies);
+            if let Some(response) = &e.resp_raw {
+                e.mime_memo = webprobe_support::hist::MimeMemo::known(response, known.mime);
+            }
+            return e;
+        }
         let (params, extension, title, cookies) = crate::net::derive_history_fields(&e);
         e.params = params;
         e.extension = extension;
@@ -3490,6 +3730,7 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         project_id: String::new(),
         recovered: 0,
         burp_origin: None,
+        kept: Vec::new(),
         intruder: blank.intruder,
         // #1253: saved attacks are project content.
         intruder_attacks: Vec::new(),
@@ -3709,6 +3950,7 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
     if reset.covers(ProjectReset::Repeater) {
         out.repeater_options = None;
         out.tool_settings.default_tab_group = String::new();
+        out.tool_settings.repeater_expand_tags = false;
     }
     if reset.covers(ProjectReset::Sequencer) {
         let d = crate::tool_settings::ToolSettings::default();
@@ -3717,6 +3959,7 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
         out.tool_settings.max_length_deviation = d.max_length_deviation;
     }
     if reset.covers(ProjectReset::Other) {
+        out.tool_settings.intruder_expand_tags = false;
         for section in [
             SettingsSection::Sessions,
             SettingsSection::Network,
@@ -3736,6 +3979,7 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
         out.intruder_close = d.intruder_close;
         out.tool_settings.browser_without_sandbox = false;
         out.tool_settings.browser_disable_gpu = false;
+        out.tool_settings.keep_interim_responses = true;
     }
     out
 }
@@ -3763,6 +4007,12 @@ fn written_too_large(len: u64) -> bool {
 }
 
 fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), ProjectError> {
+    hold::check_save(path)?;
+    // What is still being read of a project just opened is not left out.
+    if let Some(rows) = &data.history.session {
+        rows.read_in()
+            .map_err(|e| ProjectError::Unreadable { reason: e.0 })?;
+    }
     if db::is_db_path(path) {
         return db::save(path, data, new_only);
     }
@@ -3803,7 +4053,7 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
             use std::os::unix::fs::PermissionsExt;
             if let Err(source) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
                 drop(file);
-                let _ = std::fs::remove_file(&temporary);
+                let _ = files::remove(&temporary);
                 return Err(ProjectError::CreateTemporary {
                     path: temporary.clone(),
                     source,
@@ -3826,7 +4076,7 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
         file.sync_all()
     })();
     if let Err(source) = written {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = files::remove(&temporary);
         return Err(ProjectError::WriteTemporary {
             path: temporary.clone(),
             source,
@@ -3839,30 +4089,29 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
         .is_ok_and(|meta| written_too_large(meta.len()))
     {
         drop(file);
-        let _ = std::fs::remove_file(&temporary);
+        let _ = files::remove(&temporary);
         return Err(ProjectError::TooLarge {
             path: path.to_path_buf(),
             max: MAX_PROJECT_FILE_BYTES,
         });
     }
 
-    // A hard link atomically creates the destination only if it does not
-    // exist, including a dangling symlink. The temporary file is on the same
-    // filesystem as the destination. Ordinary saves still replace by rename.
+    // The temporary file is on the same filesystem as the destination.
+    // Ordinary saves replace by rename.
     let installed = if new_only {
-        std::fs::hard_link(&temporary, path)
+        files::place(&temporary, path)
     } else {
-        std::fs::rename(&temporary, path)
+        files::replace(&temporary, path)
     };
     if let Err(source) = installed {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = files::remove(&temporary);
         return Err(ProjectError::Replace {
             path: path.to_path_buf(),
             source,
         });
     }
     if new_only {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = files::remove(&temporary);
     }
 
     // Persist the directory entry too; best effort, the file data is already
@@ -3994,11 +4243,39 @@ pub fn wait_for_saves() {
 
 /// Read and validate a project file, with what a session that was killed
 /// had recorded since its last save ([`recovery_log`]).
+///
+/// Every message is read and checked. A session opens its project with
+/// [`open`].
 pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
-    match load_file(path) {
+    with_recovery(path, load_file(path))
+}
+
+/// [`load`] for a session: of a database that a build with an index saved,
+/// the messages stay in the file and are read when they are asked for
+/// (DL-6). A project another WebProbe has open is read whole, and saves of this
+/// one to it are refused ([`hold`]).
+pub fn open(path: &Path) -> Result<ProjectData, ProjectError> {
+    // A database under another name than .wpdb is saved as JSON, which replaces
+    // the file. It is not kept open: Windows does not replace an open file.
+    let in_place = db::is_db_path(path) && db::is_db_file(path);
+    if !hold::may_open(path) || !in_place || recovery_log::is_open_elsewhere(path) {
+        return load(path);
+    }
+    with_recovery(path, db::open(path))
+}
+
+/// `read` from the file at `path`, with what its recovery log adds.
+fn with_recovery(
+    path: &Path,
+    read: Result<ProjectData, ProjectError>,
+) -> Result<ProjectData, ProjectError> {
+    match read {
         Ok(data) => Ok(recovery_log::recover(path, data).0),
-        // Killed before the first save.
-        Err(e) if recovery_log::exists(path) && !path.exists() => {
+        // Killed before the first save, or while it ran: the file is empty then.
+        Err(e)
+            if recovery_log::exists(path)
+                && std::fs::metadata(path).map_or(true, |file| file.len() == 0) =>
+        {
             let blank = ProjectData {
                 project_id: String::new(),
                 ..ProjectData::new_project()
@@ -4059,19 +4336,16 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
     let websockets: Vec<ProjectWebsocket> = shared
         .ws
         .history
-        .rows()
+        .every_row()
         .iter()
         .map(|e| ProjectWebsocket::from_entry(e))
         .collect();
     let websocket_services = ws_services_of(&shared.ws.known_services(), &websockets);
     let logger_rules = (*crate::net::log_store(shared).lock().rules).clone();
+    let history = HistoryItems::of_session(shared.history.shot());
     ProjectData {
-        history: shared
-            .history
-            .rows()
-            .iter()
-            .map(|e| ProjectHistory::from_entry(e))
-            .collect(),
+        interim_responses: ProjectInterim::of_items(&crate::net::interim::all(shared), &history),
+        history,
         issues: shared
             .issues
             .snapshot()
@@ -4079,12 +4353,8 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .map(ProjectIssue::from_issue)
             .collect(),
         audit_log: ProjectAuditLogEntry::capture(shared),
-        crawl_items: shared
-            .crawl
-            .items
-            .rows()
-            .iter()
-            .map(|e| ProjectHistory::from_entry(e))
+        crawl_items: (shared.crawl.items.shot().rows())
+            .map(|row| ProjectHistory::from_row(&row))
             .collect(),
         site_links: shared.crawl.links.lock().iter().cloned().collect(),
         websockets,
@@ -4101,6 +4371,10 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         authz: (*crate::authz::current(shared)).clone(),
         tool_settings: crate::tool_settings::get(shared),
         burp_origin: crate::burp_origin::origin(shared),
+        kept: kept::of(shared).to_vec(),
+        repeaters: session_tools::repeaters_of(shared, true),
+        organizer: session_tools::organizer_of(shared),
+        organizer_collections: session_tools::collections_of(shared),
         ..Default::default()
     }
 }
@@ -4112,8 +4386,14 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
 /// without the opt-in no private key goes into the file.
 pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> ProjectData {
     let now = capture_engine(shared);
+    let (repeaters, repeater_groups) = session_tools::over(now.repeaters, &base);
     let mut out = ProjectData {
+        repeaters,
+        repeater_groups,
+        organizer: now.organizer,
+        organizer_collections: now.organizer_collections,
         history: now.history,
+        interim_responses: now.interim_responses,
         issues: now.issues,
         audit_log: now.audit_log,
         crawl_items: now.crawl_items,
@@ -4123,6 +4403,11 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         cookie_jar: now.cookie_jar,
         api_client: now.api_client,
         burp_origin: now.burp_origin.or_else(|| base.burp_origin.clone()),
+        kept: if now.kept.is_empty() {
+            base.kept.clone()
+        } else {
+            now.kept
+        },
         logger_filter: ProjectLoggerFilter {
             rules: now.logger_filter.rules,
             ..base.logger_filter.clone()
@@ -4342,9 +4627,15 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
 /// crawled site map and WebSocket history. Ids handed out afterwards start
 /// above the restored ones.
 pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
-    shared
-        .history
-        .replace_all(data.history.iter().map(|h| h.to_entry()));
+    apply_engine_traffic(shared, data);
+    session_tools::replace(shared, data);
+}
+
+/// [`apply_engine_content`] without the Repeater tabs and Organizer items:
+/// the session keeps its own.
+pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectData) {
+    shared.history.replace_with(prepare_history(data));
+    ProjectInterim::restore(shared, &data.interim_responses);
     // #1479: the live crawl's record, queue, counters and log were the
     // replaced history's.
     shared.crawl.reset_for_project();
@@ -4352,6 +4643,7 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
     ProjectAuditLogEntry::restore(shared, &data.audit_log);
     crate::api_client::replace(shared, data.api_client.clone());
     crate::burp_origin::set_origin(shared, data.burp_origin.clone());
+    kept::replace(shared, data.kept.clone());
     crate::jwt_keys::replace(shared, data.jwt_keys.clone());
     crate::authz::replace(shared, data.authz.clone());
     shared
@@ -4374,33 +4666,24 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
 /// so every list is recounted from its own rows.
 pub fn recount_ids(shared: &crate::net::Shared) {
     use std::sync::atomic::Ordering;
-    let history_max = shared
-        .history
-        .with_rows(|h| h.iter().map(|e| e.id).max())
-        .unwrap_or(0);
     shared
         .ids
         .next_id
-        .fetch_max(history_max + 1, Ordering::SeqCst);
-    let crawl_max = shared
-        .crawl
-        .items
-        .with_rows(|h| h.iter().map(|e| e.id).max())
-        .unwrap_or(0);
+        .fetch_max(shared.history.max_id() + 1, Ordering::SeqCst);
     shared
         .ids
         .next_crawl
-        .fetch_max(crawl_max + 1, Ordering::SeqCst);
+        .fetch_max(shared.crawl.items.max_id() + 1, Ordering::SeqCst);
     let issue_max = shared.issues.lock().iter().map(|i| i.id).max().unwrap_or(0);
     shared
         .ids
         .next_issue
         .fetch_max(issue_max + 1, Ordering::SeqCst);
-    let (ws_max, socket_max) = shared.ws.history.with_rows(|rows| {
-        (
-            rows.iter().map(|w| w.id).max().unwrap_or(0),
-            rows.iter().map(|w| w.socket).max().unwrap_or(0),
-        )
+    let (mut ws_max, mut socket_max) = (0, 0);
+    shared.ws.history.walk(|w| {
+        ws_max = ws_max.max(w.id);
+        socket_max = socket_max.max(w.socket);
+        std::ops::ControlFlow::Continue(())
     });
     shared.ws.next_id.fetch_max(ws_max + 1, Ordering::SeqCst);
     // A restored handshake row still names its connection. A new connection
@@ -5212,6 +5495,7 @@ mod tests {
 
     fn sample() -> ProjectData {
         ProjectData {
+            interim_responses: vec![ProjectInterim::new(1, b"HTTP/1.1 100 Continue\r\n\r\n")],
             out_of_scope_requests: None,
             connection_timeouts: None,
             hostname_resolution: Vec::new(),
@@ -5262,6 +5546,7 @@ mod tests {
                 original_response: None,
                 timing: None,
                 source: Default::default(),
+                derived: None,
             }]
             .into(),
             match_request: vec![ProjectRule {
@@ -5543,6 +5828,7 @@ mod tests {
                 original_response: None,
                 timing: None,
                 source: Default::default(),
+                derived: None,
             }],
             site_links: vec![("https://example.com".into(), "/unvisited".into())],
             scanner: ProjectScanner {
@@ -5761,7 +6047,15 @@ mod tests {
                 last_number: 9,
                 newest_time: 1_797_936_926,
                 imported: vec![(1, 9)],
+                numbers: vec![(1, 9, 1)],
+                ..Default::default()
             }),
+            kept: vec![kept::Kept::row(
+                7,
+                None,
+                Some(b"{\"item\":{\"id\":7,\xff"),
+                "cut off".into(),
+            )],
         }
     }
 
@@ -6803,12 +7097,11 @@ mod tests {
         reopened.ws.next_socket.store(40, Ordering::SeqCst);
         apply_engine_content(&reopened, &back);
         let socket_of = |payload: &str| {
-            reopened.ws.history.with_rows(|rows| {
-                rows.iter()
-                    .find(|r| &r.payload[..] == payload.as_bytes())
-                    .map(|r| r.socket)
-                    .unwrap()
-            })
+            let rows = reopened.ws.history.every_row();
+            rows.iter()
+                .find(|r| &r.payload[..] == payload.as_bytes())
+                .map(|r| r.socket)
+                .unwrap()
         };
         assert_ne!(socket_of("hi"), 1, "renumbered");
         assert_eq!(reopened.ws.service_of(socket_of("hi")), Some((true, 8443)));
@@ -7377,6 +7670,7 @@ mod tests {
                 original_response: None,
                 timing: None,
                 source: Default::default(),
+                derived: None,
             })
             .collect();
 
@@ -7588,6 +7882,41 @@ mod engine_restore_tests {
         assert_eq!(shared.ids.next_id.load(Ordering::SeqCst), 8);
     }
 
+    /// UG-13: interim heads come back with their items from both file forms;
+    /// those of a deleted item, and of the history before, do not.
+    #[test]
+    fn interim_responses_are_saved_with_their_history_items() {
+        use crate::net::interim;
+        let heads = b"HTTP/1.1 103 Early Hints\r\nX: \xff\r\n\r\n";
+        let shared = crate::net::Shared::in_memory();
+        apply_engine_content(&shared, &opened());
+        interim::keep(&shared, 7, heads);
+        interim::keep(&shared, 99, heads);
+        let saved = capture_engine_over(&shared, opened());
+        assert_eq!(saved.interim_responses, [ProjectInterim::new(7, heads)]);
+
+        let dir = std::env::temp_dir().join(format!("wp-interim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["p.json", "p.wpdb"] {
+            let path = dir.join(name);
+            save(&path, &saved).unwrap();
+            let fresh = crate::net::Shared::in_memory();
+            interim::keep(&fresh, 5, heads);
+            apply_engine_content(&fresh, &load(&path).unwrap());
+            assert_eq!(
+                interim::of_history(&fresh, 7).as_deref(),
+                Some(&heads[..]),
+                "{name}"
+            );
+            assert_eq!(interim::all(&fresh).len(), 1, "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        // A project without any has no field for them.
+        let plain = serde_json::to_string(&opened()).unwrap();
+        assert!(!plain.contains("interim_responses"));
+    }
+
     #[test]
     fn saving_after_a_headless_run_keeps_what_the_project_had() {
         let shared = crate::net::Shared::in_memory();
@@ -7613,6 +7942,97 @@ mod engine_restore_tests {
         assert_eq!(saved.repeaters.len(), 1);
         assert_eq!(saved.scanner.concurrency, Some(3));
         assert!(!saved.proxy.http1_keep_alive);
+    }
+
+    /// A session without the desktop holds an opened project's tabs and
+    /// Organizer, and its save keeps what only the desktop has of them.
+    #[test]
+    fn a_session_restores_and_saves_repeater_tabs_and_the_organizer() {
+        let mut data = opened();
+        let sent = ProjectRepeaterHistory {
+            request: "GET /sent HTTP/1.1\r\n\r\n".into(),
+            response: Some("HTTP/1.1 200 OK\r\n\r\n".into()),
+            response_b64: None,
+            status: "200".into(),
+            request_body_b64: None,
+        };
+        data.repeaters[0].history = vec![sent];
+        data.repeaters[0].sni = Some("front.test".into());
+        let mut socket = data.repeaters[0].clone();
+        socket.name = "socket".into();
+        socket.history.clear();
+        socket.ws = Some(ProjectWsTab {
+            host: "in.test".into(),
+            port: 80,
+            tls: false,
+            handshake: "GET /ws HTTP/1.1\r\n\r\n".into(),
+        });
+        data.repeaters.insert(0, socket);
+        data.repeater_groups = vec![ProjectRepeaterGroup {
+            name: "both".into(),
+            colour: 2,
+            tabs: vec![0, 1],
+        }];
+        data.organizer_collections = vec![ProjectOrganizerCollection {
+            id: 4,
+            name: "mine".into(),
+            description: "why".into(),
+        }];
+        data.organizer = vec![ProjectOrganizerItem {
+            id: 9,
+            timestamp: 5,
+            title: "kept".into(),
+            host: String::new(),
+            path: String::new(),
+            request: "GET /kept HTTP/1.1\r\n\r\n".into(),
+            response: Some(String::new()),
+            comment: "note".into(),
+            collection: 4,
+            status: "DONE".into(),
+            highlight: Some(1),
+            service_host: "in.test".into(),
+            service_port: 80,
+            service_https: false,
+            tool: "Proxy".into(),
+        }];
+        let shared = crate::net::Shared::in_memory();
+        apply_engine_content(&shared, &data);
+        assert_eq!(shared.repeaters.lock().len(), 1);
+        let json = |data: &ProjectData| {
+            let value = serde_json::to_value(data).unwrap();
+            [
+                "repeaters",
+                "repeater_groups",
+                "organizer",
+                "organizer_collections",
+            ]
+            .map(|key| value[key].clone())
+        };
+        assert_eq!(
+            json(&capture_engine_over(&shared, data.clone())),
+            json(&data)
+        );
+
+        // What the run adds is saved after them, under ids of its own.
+        let id = shared
+            .organizer()
+            .lock()
+            .add("new", "", "GET / HTTP/1.1", "", 6);
+        assert_eq!(id, 10);
+        let mut tab = data.repeaters[1].clone();
+        tab.name = "new".into();
+        session_tools::add(&shared, &[tab], &[]);
+        let saved = capture_engine_over(&shared, data.clone());
+        let names: Vec<&str> = saved.repeaters.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["socket", "kept", "new"]);
+        assert_eq!(saved.organizer.len(), 2);
+
+        // A deleted tab leaves its group, and the others keep their places.
+        shared.repeaters.lock().remove(0);
+        let saved = capture_engine_over(&shared, data);
+        let names: Vec<&str> = saved.repeaters.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["new", "socket"]);
+        assert_eq!(saved.repeater_groups[0].tabs, [1]);
     }
 
     /// #642 review: a headless save writes the id in force, so an older

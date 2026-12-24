@@ -191,6 +191,35 @@ def sidecar_java_lines(app):
     return n
 
 
+# The owners of a history, as files of the session crate's src/: the proxy
+# history (DL-5) and the WebSocket history (DL-9).
+HISTORY_OWNERS = ("history", "ws_history")
+
+
+def history_lock_exposed(session):
+    """Ways out of a history's owner (ADR 0002, DL-5 and DL-9) by which other
+    code could run with the rows' lock held for as long as it likes: a public
+    method that hands out the guard or lends the whole list to a closure, or
+    the list itself made public. `session` is the session crate's src/."""
+    sites = 0
+    for name in HISTORY_OWNERS:
+        owner = measured_file(os.path.join(session, name + ".rs"), "a history's owner")
+        parts = os.path.join(session, name)
+        for f in [owner] + (list(rust_files(parts)) if os.path.isdir(parts) else []):
+            text = re.sub(r"//[^\n]*", "", read(f))
+            sites += len(re.findall(r"\bpub(?:\([^)]*\))?\s+rows\s*:\s*(?:Mutex|RwLock)\b", text))
+            for sig in re.findall(r"\bpub\s+fn\s+\w+[^{;]*", text):
+                lends = re.search(r"\bFn(?:Once|Mut)?\s*\(\s*&\s*(?:mut\s+)?(?:\[|Vec\s*<)", sig)
+                sites += bool("Guard<" in sig or lends)
+    return sites
+
+
+# A copy of every row of a history. `every_row` is the one meant for it; the
+# others count on the names the two histories of rows go by.
+WHOLE_COPY = (r"\.\s*every_row\s*\("
+              r"|\b(?:history|items|store)\s*\.\s*(?:rows|snapshot|proxied_rows|proxied_snapshot)\s*\(\s*\)")
+
+
 def measure(app):
     roots = crate_roots(app)
     all_src = sorted(roots.values())
@@ -205,6 +234,11 @@ def measure(app):
     if engine is None:
         die("arch-gate: no 'engine' crate in the workspace members; "
                  "net::Shared has no measured home (issue #554)")
+    session = roots.get("session")
+    if session is None:
+        die("arch-gate: no 'session' crate in the workspace members; "
+                 "the proxy history has no measured home")
+    readers = [src for src in all_src if src != session]
     desktop = roots[package_name(app)]
     return {
         "cycles": cycles,
@@ -216,6 +250,10 @@ def measure(app):
             "thread_locals": count(all_src, r"\bthread_local!"),
             "thread_spawns": count(all_src, r"\bthread::(?:spawn|Builder)\b"),
             "thread_sleeps": count(all_src, r"\bthread::sleep\b"),
+            # #1783: files are moved, replaced and deleted by support's `files`,
+            # which tries again when Windows says that one is held. The rest
+            # is its own calls and the browser crate, which does without it.
+            "direct_file_moves": count(all_src, r"\bfs::(?:rename|remove_file)\b"),
             # One level of nested generics is allowed (Result<Vec<T>, String>).
             # "_core" names stay so CI and baseline keys do not move; post-split
             # they cover the member crates, which is what core became.
@@ -229,6 +267,13 @@ def measure(app):
             # Rust, so its non-blank lines only go down; a new Java feature
             # (a stub the JVM must hold) raises it with --update, in review.
             "sidecar_java_lines": sidecar_java_lines(app),
+            # DL-5, DL-9: readers ask a history for what they need. None of them
+            # holds its lock, and only a save or an export copies the list.
+            "history_lock_exposed": history_lock_exposed(session),
+            "history_whole_copies": count(readers, WHOLE_COPY),
+            # DL-6: a view keeps the ids of what it lists. Whole items kept in
+            # a field are few and bounded (the Dashboard's 2,000 audit items).
+            "whole_items_in_views": count([desktop], r"(?m)^\s*(?:pub(?:\([a-z:]+\))?\s+)?\w+:\s*[^;=()\n]*\bHistRow\b"),
         },
     }
 

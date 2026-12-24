@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use webprobe_support::util::html_encode;
 
-use crate::net::{HistEntry, history_host};
+use crate::net::{HistEntry, Listed, history_host};
 use crate::scan::insertion::{IpKind, request_parameters};
 
 /// Where a parameter sits, as Burp counts them apart.
@@ -104,16 +104,16 @@ impl TargetAnalysis {
 /// origin (`http://h.test:8080`), `path` a site map branch ("" or "/" for the
 /// whole host). A folder holds what is under it; an item holds its query
 /// variants and sub-paths, not a sibling that shares its first letters.
-pub fn selects(e: &HistEntry, host: &str, path: &str) -> bool {
+pub fn selects(e: &(impl Listed + ?Sized), host: &str, path: &str) -> bool {
     let host = host.trim_end_matches('/');
     let same_host = if host.contains("://") {
         history_host(e).eq_ignore_ascii_case(host)
     } else {
-        e.host.eq_ignore_ascii_case(host)
+        e.host().eq_ignore_ascii_case(host)
     };
     same_host
         && (path.is_empty()
-            || e.path.strip_prefix(path).is_some_and(|rest| {
+            || e.path().strip_prefix(path).is_some_and(|rest| {
                 path.ends_with('/') || rest.is_empty() || rest.starts_with(['?', '/', '#'])
             }))
 }

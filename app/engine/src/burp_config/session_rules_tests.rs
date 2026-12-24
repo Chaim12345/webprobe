@@ -114,6 +114,36 @@ fn burps_rules_are_read_and_written_back() {
     }
 }
 
+/// #1862: rules without a name are not one rule. A file's leave the ones
+/// that are there alone, and loading it again does not add them twice.
+#[test]
+fn unnamed_rules_do_not_replace_each_other() {
+    let shared = Shared::in_memory();
+    shared.session.rules.lock().push(SessionRule {
+        name: String::new(),
+        value: "X-Own: 1".into(),
+        ..SessionRule::new()
+    });
+    let mut tree = file();
+    let rules = "/project_options/sessions/session_handling_rules/rules";
+    for rule in tree.pointer_mut(rules).unwrap().as_array_mut().unwrap() {
+        rule["description"] = json!("");
+    }
+    let actions = || -> Vec<String> {
+        let rules = shared.session.rules.lock();
+        rules.iter().map(|r| r.action.clone()).collect()
+    };
+    let want = ["set header", "use cookie jar", "run macro", "run macro"];
+    for _ in 0..2 {
+        assert_eq!(
+            apply_session_rules(&tree, &shared, &mut Vec::new()),
+            Some(2)
+        );
+        assert_eq!(actions(), want);
+    }
+    assert_eq!(shared.session.rules.lock()[0].value, "X-Own: 1");
+}
+
 /// What cannot be read is named, and never widens a rule.
 #[test]
 fn unreadable_rules_and_actions_are_named() {

@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::net::Shared;
 use crate::net::oneshot::MemoryIntentLog;
+use crate::net::{ScopeRules, Shared};
 
+use super::calls;
 use super::graph::Graph;
 use super::model::{ToolCall, ToolHints, ToolSpec};
 use super::tools::{self, ToolCtx};
@@ -52,8 +53,8 @@ pub fn list() -> Value {
     })
 }
 
-/// Invoke one tool by name. This is the single dispatch path behind the
-/// REST endpoint, the MCP server and the CLI.
+/// Invoke one tool by name, for a caller with no way to stop it (see
+/// [`run`]).
 pub fn call(
     shared: &Arc<Shared>,
     task: u64,
@@ -63,18 +64,57 @@ pub fn call(
     name: &str,
     args: Value,
 ) -> Value {
-    let scope = crate::agent::r#loop::build_scope(origins);
-    let mut graph = Graph::new(task, goal);
-    let cancel = Arc::new(AtomicBool::new(false));
-    let intents = MemoryIntentLog::default();
-    let mut touched = BTreeSet::new();
-    let mut ctx = ToolCtx {
-        shared,
-        graph: &mut graph,
+    let caller = Caller {
         task,
         project,
+        goal,
+        origins,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    run(shared, &caller, name, args)
+}
+
+/// Who makes a catalog call, and with what bounds.
+pub struct Caller<'a> {
+    /// Calls with the same value share one exploration graph.
+    pub task: u64,
+    pub project: &'a str,
+    pub goal: &'a str,
+    /// The hosts the sending tools may reach.
+    pub origins: &'a [String],
+    /// Set it to stop the call.
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// Invoke one tool by name. This is the single dispatch path behind the
+/// REST endpoint, the MCP server and the CLI.
+pub fn run(shared: &Arc<Shared>, caller: &Caller<'_>, name: &str, args: Value) -> Value {
+    let Caller {
+        task,
+        project,
+        goal,
+        origins,
+        cancel,
+    } = caller;
+    let scope = crate::agent::r#loop::build_scope(origins);
+    let intents = MemoryIntentLog::default();
+    let mut touched = BTreeSet::new();
+    if name == "findings_write" {
+        touched = citable(shared, &scope, &args);
+    }
+    let _listed = calls::begin(shared, name, *task, cancel);
+    // Locked for the graph tools only: they are quick, others may take
+    // minutes.
+    let kept = tools::uses_graph(name).then(|| calls::graph(shared, *task, goal));
+    let mut locked = kept.as_ref().map(|graph| graph.lock());
+    let mut none = Graph::new(*task, *goal);
+    let mut ctx = ToolCtx {
+        shared,
+        graph: locked.as_deref_mut().unwrap_or(&mut none),
+        task: *task,
+        project,
         scope: &scope,
-        cancel: &cancel,
+        cancel,
         deadline: Instant::now() + Duration::from_secs(60),
         max_response_bytes: 1 << 20,
         sends_left: 16,
@@ -97,4 +137,20 @@ pub fn call(
         "sends": outcome.sends,
         "history": outcome.history,
     })
+}
+
+/// The evidence a `findings_write` over the API may cite. An agent's
+/// finding rests on the exchanges its own task saw. An API caller has no
+/// such journal: the exchange must be in the origins it named, if any.
+fn citable(shared: &Shared, scope: &ScopeRules, args: &Value) -> BTreeSet<u64> {
+    let ids = args.get("evidence").and_then(Value::as_array);
+    ids.into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .filter(|id| {
+            shared.history.get(*id).is_some_and(|e| {
+                !scope.has_includes() || scope.in_scope_exchange(e.https, &e.host, e.port, &e.path)
+            })
+        })
+        .collect()
 }

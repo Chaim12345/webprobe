@@ -14,10 +14,13 @@
 //! ([`trust`]), kept in WebProbe's data directory, never in a project: a
 //! project file from someone else cannot run code on this machine.
 
+mod running;
+
 use crate::ext_host::{JavaSidecar, LoadedExtension, SidecarOptions};
-use std::collections::{BTreeSet, HashMap};
+use running::{Running, Unusable};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use webprobe_analysis::rules::MessageContext;
 use webprobe_support::util::{b64_decode, b64_encode};
 
@@ -245,6 +248,8 @@ pub fn compile_check(source: &str) -> Result<(), ScriptError> {
         std::process::id(),
         &fingerprint(source)[..16]
     ));
+    webprobe_support::util::private_dir(&dir)
+        .map_err(|e| ScriptError::Io(format!("{}: {e}", dir.display())))?;
     let result = build(&java, &api, source, &dir);
     let _ = std::fs::remove_dir_all(&dir);
     result
@@ -259,17 +264,39 @@ fn build_dir(source: &str) -> PathBuf {
 }
 
 /// The running scripts, by source fingerprint.
-fn loaded() -> &'static Mutex<HashMap<String, Arc<LoadedExtension>>> {
-    static LOADED: OnceLock<Mutex<HashMap<String, Arc<LoadedExtension>>>> = OnceLock::new();
-    LOADED.get_or_init(|| Mutex::new(HashMap::new()))
+fn scripts() -> &'static Running<Arc<LoadedExtension>, ScriptError> {
+    static SCRIPTS: OnceLock<Running<Arc<LoadedExtension>, ScriptError>> = OnceLock::new();
+    SCRIPTS.get_or_init(Running::new)
 }
 
-/// The loaded extension for `source`, compiled and started on first use.
-fn extension_for(source: &str) -> Result<Arc<LoadedExtension>, ScriptError> {
-    let fp = fingerprint(source);
-    if let Some(ext) = loaded().lock().unwrap_or_else(|p| p.into_inner()).get(&fp) {
-        return Ok(ext.clone());
-    }
+/// Why `source` did not start when a message last reached it (#1859). It is
+/// tried again only a few times, until its text changes or [`retry`].
+pub fn failure(source: &str) -> Option<ScriptError> {
+    scripts().failure(&fingerprint(source))
+}
+
+/// Start `source` again at the next message, if it does not run.
+pub fn retry(source: &str) {
+    let key = fingerprint(source);
+    scripts().retry(&key);
+    said().retain(|(script, _)| *script != key);
+}
+
+/// The loaded extension for `source`, compiled and started on first use, and
+/// again after it stopped.
+fn extension_for(source: &str) -> Result<Arc<LoadedExtension>, Unusable<ScriptError>> {
+    scripts().usable(
+        &fingerprint(source),
+        std::time::Instant::now(),
+        |ext| ext.hooks.healthy(),
+        // No JDK yet, say.
+        |e| matches!(e, ScriptError::Tools(_)),
+        || start(source),
+    )
+}
+
+/// Compile `source` and start it in its own sidecar.
+fn start(source: &str) -> Result<Arc<LoadedExtension>, ScriptError> {
     let java =
         webprobe_support::jdk::java_fetching().map_err(|e| ScriptError::Tools(e.to_string()))?;
     let api = webprobe_support::maven::montoya_jar_fetching()
@@ -287,12 +314,37 @@ fn extension_for(source: &str) -> Result<Arc<LoadedExtension>, ScriptError> {
         SidecarOptions::for_this_session(),
     )
     .map_err(|e| ScriptError::Start(e.to_string()))?;
-    let ext = Arc::new(LoadedExtension::new(sidecar));
-    loaded()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(fp, ext.clone());
-    Ok(ext)
+    Ok(Arc::new(LoadedExtension::new(sidecar)))
+}
+
+/// What was said of which script, by its fingerprint.
+fn said() -> MutexGuard<'static, BTreeSet<(String, String)>> {
+    static SAID: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+    SAID.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Tell the user why messages pass a script by, once for each script and
+/// reason: it would otherwise be said for every message.
+fn say_once(source: &str, why: &str) {
+    let first = said().insert((fingerprint(source), why.to_string()));
+    if first {
+        let text = format!(
+            "Problem with the match and replace script \"{}\": {why}",
+            title(source)
+        );
+        webprobe_support::notice::toast(webprobe_support::notice::Level::Error, text.as_str());
+        webprobe_support::notice::on_console(&text);
+    }
+}
+
+/// The start of a script, by which its user knows it.
+fn title(source: &str) -> String {
+    let line = source.lines().map(str::trim).find(|l| !l.is_empty());
+    let line = line.unwrap_or_default();
+    match line.char_indices().nth(60) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line.to_string(),
+    }
 }
 
 /// The service a message without context goes to: its Host header.
@@ -306,8 +358,9 @@ fn service_of(request: &[u8]) -> (String, u16, bool) {
 }
 
 /// Run `source` on `message`, once trusted. `None` leaves the message as it
-/// is: untrusted, no JDK, a compile or start failure, an exception, or a
-/// null or wrongly typed result (the sidecar logs the failure).
+/// is: untrusted, no JDK, a compile or start failure (kept: [`failure`]) or a
+/// stop (each said once), an exception, or a null or wrongly typed result (the
+/// sidecar logs the failure).
 pub fn run(
     source: &str,
     message: &[u8],
@@ -336,8 +389,37 @@ pub fn run(
             String::new()
         },
     );
-    let ext = extension_for(source).ok()?;
-    let out = ext.hooks.process_payloads(PROCESSOR, &[payload], "").ok()?;
+    let ext = match extension_for(source) {
+        Ok(ext) => ext,
+        Err(why) => {
+            match why {
+                Unusable::Failed(e) => say_once(source, &e.to_string()),
+                Unusable::GivenUp => {
+                    say_once(source, "it has stopped or failed to start too often")
+                }
+                // The start or the stop has been said, or it runs again soon.
+                Unusable::Resting => {}
+            }
+            return None;
+        }
+    };
+    let out = match ext.hooks.process_payloads(PROCESSOR, &[payload], "") {
+        Ok(out) => out,
+        Err(_) if ext.hooks.healthy() => {
+            say_once(
+                source,
+                "it gave no answer for a message, which passed unchanged",
+            );
+            return None;
+        }
+        Err(_) => {
+            say_once(
+                source,
+                "it has stopped, and is started again for a later message",
+            );
+            return None;
+        }
+    };
     let encoded = out.into_iter().next().filter(|s| !s.is_empty())?;
     b64_decode(&encoded).ok()
 }
@@ -350,6 +432,38 @@ pub fn install() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_is_named_by_its_first_line() {
+        assert_eq!(title("\n  return a;\nmore"), "return a;");
+        assert_eq!(title(""), "");
+        let long = "\u{e9}".repeat(61);
+        assert_eq!(title(&long), format!("{}...", "\u{e9}".repeat(60)));
+    }
+
+    /// #1847: a script whose JVM has ended runs again.
+    #[test]
+    fn a_stopped_script_is_started_again() {
+        if !java_ready() {
+            eprintln!("skipping: no JDK or Montoya jar");
+            return;
+        }
+        // Ends its JVM for one message.
+        let source = "if (requestResponse.path().equals(\"/stop\")) Runtime.getRuntime().halt(3); return requestResponse.request().withAddedHeader(\"X-Again\", \"1\");";
+        trust_for_test(source);
+        let send = |path: &str| {
+            let request = format!("GET {path} HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+            run(source, request.as_bytes(), false, None)
+        };
+        assert!(send("/a").is_some());
+        assert_eq!(send("/stop"), None);
+        // Not within ten seconds of the last start.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while send("/b").is_none() {
+            assert!(std::time::Instant::now() < until, "it does not come back");
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
     use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
 
     fn java_ready() -> bool {
@@ -438,6 +552,81 @@ mod tests {
             ),
             request.to_vec()
         );
+    }
+
+    /// #1859, through the rule engine with a stand-in for `java` that counts
+    /// its runs and fails: the compiler runs once for many messages. In a
+    /// child process, for its environment; no JDK is needed or fetched.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_that_does_not_compile_is_compiled_once() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const CHILD: &str = "WEBPROBE_TEST_MR_SCRIPT_RUNS";
+        if let Some(runs) = std::env::var_os(CHILD) {
+            compiles_once(Path::new(&runs));
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("webprobe-mr-1859-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (java, api, runs) = (dir.join("java"), dir.join("api.jar"), dir.join("runs"));
+        std::fs::write(
+            &java,
+            format!("#!/bin/sh\necho run >> \"${CHILD}\"\necho 'error: nope' >&2\nexit 1\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(&api, b"").unwrap();
+        std::fs::write(&runs, b"").unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "mr_script::tests::a_script_that_does_not_compile_is_compiled_once",
+                "--nocapture",
+            ])
+            .env(CHILD, &runs)
+            .env("WEBPROBE_JAVA", &java)
+            .env("WEBPROBE_BURP_JAR", &api)
+            .env("WEBPROBE_DATA_DIR", &dir)
+            .env_remove("WEBPROBE_FETCH_JAVA")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    fn compiles_once(runs: &Path) {
+        install();
+        let request = b"GET /a HTTP/1.1\r\nHost: shop.test\r\n\r\n";
+        let ctx = MessageContext {
+            host: "shop.test",
+            port: 443,
+            secure: true,
+            request: None,
+        };
+        let messages = |source: &str| {
+            trust_for_test(source);
+            let rules = CompiledMrRules::new(vec![script_rule(MrScope::RequestHeader, source)]);
+            for _ in 0..5 {
+                assert_eq!(rules.apply_in(request, &ctx), request.to_vec());
+            }
+            std::fs::read_to_string(runs).unwrap().lines().count()
+        };
+        assert_eq!(messages("return nope(;"), 1);
+        assert_eq!(
+            failure("return nope(;"),
+            Some(ScriptError::Compile("error: nope".into()))
+        );
+        assert_eq!(messages("return nope();"), 2, "the edited script is tried");
+        assert_eq!(messages("return nope(;"), 2, "the first failure is kept");
+        retry("return nope(;");
+        assert_eq!(failure("return nope(;"), None);
+        assert_eq!(messages("return nope(;"), 3, "tried once after a retry");
     }
 
     #[test]

@@ -1,5 +1,6 @@
-//! Exporting to Burp: copy a project Burp wrote and append WebProbe's new
-//! Proxy history items to the copy. The layout is the "Writing" section of
+//! Exporting to Burp: copy a project Burp wrote and add to the copy what
+//! WebProbe has and it has not: Proxy history here, the other tools in the
+//! modules below. The layout is the "Writing" section of
 //! `docs/specs/BURP-PROJECT-FORMAT.md`; change the two together.
 //!
 //! The base file is only read. The copy is built under a temporary name and
@@ -14,9 +15,27 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use webprobe_support::hist::{HistEntry, HistSource};
+use webprobe_session::history::Shot;
+use webprobe_support::hist::{HistEntry, HistSource, Listed};
+use webprobe_support::issues::ScanIssue;
 
-use super::{HEADER_LEN, MAGIC, MAX_FORWARDS, ProjectBurpOrigin};
+use super::{
+    BurpMark, BurpService, BurpTools, HEADER_LEN, MAGIC, MAX_FORWARDS, ProjectBurpOrigin, entry_of,
+    first_line,
+};
+use crate::burp_origin::digest;
+use crate::project::{ProjectOrganizerItem, ProjectRepeater};
+
+mod annotate;
+mod fresh;
+mod issue;
+mod organizer;
+mod repeater;
+mod site;
+
+pub(super) use issue::issue_key;
+pub(super) use organizer::organizer_key;
+pub(super) use repeater::tab_key;
 
 /// Schema versions whose layout Burp has been seen to accept. A version is
 /// added only after a written file of that version has been opened in Burp.
@@ -68,13 +87,122 @@ const GROWTH_STEP: u64 = 128 << 20;
 const MAX_PAGE: u64 = 1 << 16;
 /// A registry of more services than this is damage.
 const MAX_SERVICES: u64 = 1 << 20;
+/// Characters in one chunk of a comment.
+const NOTE_CHUNK: usize = 100;
+/// The header's address of the record that holds the comment chunk pool.
+const POOL_HOLDER: u64 = 40;
+
+/// What a session has that Burp has a place for.
+#[derive(Clone, Copy, Default)]
+pub struct Content<'a> {
+    pub history: &'a [HistEntry],
+    /// The crawled site map. History makes its own entries.
+    pub crawl: &'a [HistEntry],
+    pub repeaters: &'a [ProjectRepeater],
+    pub issues: &'a [ScanIssue],
+    pub organizer: &'a [ProjectOrganizerItem],
+}
+
+/// The exchanges of one list of a session.
+#[derive(Clone, Copy)]
+pub enum Traffic<'a> {
+    Items(&'a [HistEntry]),
+    /// Read from the session's store one at a time (DL-6).
+    Rows(&'a Shot),
+}
+
+impl<'a> Traffic<'a> {
+    fn len(self) -> usize {
+        match self {
+            Traffic::Items(items) => items.len(),
+            Traffic::Rows(rows) => rows.len(),
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// The whole exchange at a place.
+    fn entry(self, at: usize) -> Option<Cow<'a, HistEntry>> {
+        match self {
+            Traffic::Items(items) => items.get(at).map(Cow::Borrowed),
+            Traffic::Rows(rows) => {
+                let entry = rows.at(at)?.entry();
+                Some(Cow::Owned(std::sync::Arc::unwrap_or_clone(entry)))
+            }
+        }
+    }
+
+    fn entries(self) -> impl Iterator<Item = Cow<'a, HistEntry>> {
+        (0..self.len()).filter_map(move |at| self.entry(at))
+    }
+
+    /// Give `f` what tables show of each exchange, with its place.
+    fn each(self, mut f: impl FnMut(usize, &dyn Listed)) {
+        match self {
+            Traffic::Items(items) => {
+                let items = items.iter().enumerate();
+                items.for_each(|(at, e)| f(at, e));
+            }
+            Traffic::Rows(rows) => {
+                let rows = rows.rows().enumerate();
+                rows.for_each(|(at, e)| f(at, &e));
+            }
+        }
+    }
+
+    /// The places of the exchanges that came from the imported file.
+    fn imported(self, origin: &ProjectBurpOrigin) -> Vec<usize> {
+        let mut places = Vec::new();
+        self.each(|at, e| {
+            if is_imported(origin, e) {
+                places.push(at);
+            }
+        });
+        places
+    }
+}
+
+/// [`Content`] with traffic that may still be in a session's store.
+#[derive(Clone, Copy)]
+pub struct Sources<'a> {
+    pub history: Traffic<'a>,
+    pub crawl: Traffic<'a>,
+    pub repeaters: &'a [ProjectRepeater],
+    pub issues: &'a [ScanIssue],
+    pub organizer: &'a [ProjectOrganizerItem],
+}
+
+impl<'a> From<&Content<'a>> for Sources<'a> {
+    fn from(content: &Content<'a>) -> Self {
+        Sources {
+            history: Traffic::Items(content.history),
+            crawl: Traffic::Items(content.crawl),
+            repeaters: content.repeaters,
+            issues: content.issues,
+            organizer: content.organizer,
+        }
+    }
+}
+
+impl Sources<'_> {
+    /// Whether there is anything the origin record keeps by digest.
+    fn has_tools(&self) -> bool {
+        !(self.repeaters.is_empty() && self.issues.is_empty() && self.organizer.is_empty())
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum BurpExportError {
     #[error(
-        "no base Burp project: this WebProbe project was not imported from one, so name the .burp file to append to (writing a Burp project from nothing is not supported yet)"
+        "no base Burp project: this WebProbe project was imported from {}, which cannot be read ({source}), so name the .burp file to append to (a new project would lack what only that file holds)",
+        .path.display()
     )]
-    NoBase,
+    NoBase {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     #[error("{} already exists; an export never overwrites a file", .path.display())]
     OutExists { path: PathBuf },
     #[error("{} is not a Burp project file of a known container format", .path.display())]
@@ -97,6 +225,7 @@ pub enum BurpExportError {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ExportReport {
+    /// Empty when the project was made from nothing.
     pub base: String,
     pub out: String,
     pub items: u64,
@@ -104,29 +233,66 @@ pub struct ExportReport {
     /// Burp's numbers of the first and last appended item; 0 with none.
     pub first_number: u32,
     pub last_number: u32,
+    /// Items of the base whose note or highlight was changed.
+    pub annotated: u64,
+    pub repeater_tabs: u64,
+    /// Exchanges added to the site map.
+    pub site_map: u64,
+    pub issues: u64,
+    pub organizer: u64,
     pub left_out: Vec<(String, u64)>,
     pub notes: Vec<String>,
+    /// The origin to keep from now on: it remembers what the written file
+    /// holds, so that an export onto it adds only what is new.
+    #[serde(skip)]
+    pub origin: ProjectBurpOrigin,
 }
 
 impl ExportReport {
     fn leave_out(&mut self, what: &str) {
+        self.leave_out_many(what, 1);
+    }
+
+    fn leave_out_many(&mut self, what: &str, count: usize) {
+        let count = count as u64;
         match self.left_out.iter_mut().find(|(w, _)| w == what) {
-            Some((_, n)) => *n += 1,
-            None => self.left_out.push((what.to_string(), 1)),
+            Some((_, n)) => *n += count,
+            None => self.left_out.push((what.to_string(), count)),
         }
     }
 
     /// The report as the lines a person reads.
     pub fn lines(&self) -> Vec<String> {
-        let mut out = vec![format!(
-            "Wrote {}: {} item(s) appended to a copy of {}, {} bytes added",
-            self.out, self.items, self.base, self.bytes_added
-        )];
+        let mut out = vec![if self.base.is_empty() {
+            format!(
+                "Wrote {}: {} item(s) in a new Burp project, {} bytes",
+                self.out, self.items, self.bytes_added
+            )
+        } else {
+            format!(
+                "Wrote {}: {} item(s) appended to a copy of {}, {} bytes added",
+                self.out, self.items, self.base, self.bytes_added
+            )
+        }];
         if self.items > 0 {
             out.push(format!(
                 "Numbered {} to {} in Burp",
                 self.first_number, self.last_number
             ));
+        }
+        let also: Vec<String> = [
+            (self.annotated, "changed note(s) or highlight(s)"),
+            (self.repeater_tabs, "Repeater tab(s)"),
+            (self.site_map, "site map entry(ies)"),
+            (self.issues, "issue(s)"),
+            (self.organizer, "Organizer item(s)"),
+        ]
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} {what}"))
+        .collect();
+        if !also.is_empty() {
+            out.push(format!("Also written: {}", also.join(", ")));
         }
         out.extend(self.notes.iter().cloned());
         out.extend(
@@ -141,12 +307,12 @@ impl ExportReport {
 /// True for the history rows that came from the imported Burp file. The time
 /// is checked beside the id because WebProbe can hand out an id again after
 /// the newest rows were deleted and the project reopened.
-pub fn is_imported(origin: &ProjectBurpOrigin, entry: &HistEntry) -> bool {
-    entry.ts <= origin.newest_time
+pub fn is_imported(origin: &ProjectBurpOrigin, entry: &(impl Listed + ?Sized)) -> bool {
+    entry.ts() <= origin.newest_time
         && origin
             .imported
             .iter()
-            .any(|(first, last)| (*first..=*last).contains(&entry.id))
+            .any(|(first, last)| (*first..=*last).contains(&entry.id()))
 }
 
 /// What [`export`] would append to `base`, in order. With no base given, the
@@ -156,14 +322,111 @@ pub fn pending<'a>(
     origin: Option<&ProjectBurpOrigin>,
     base: Option<&Path>,
 ) -> Vec<&'a HistEntry> {
-    let from_origin =
-        origin.filter(|o| is_origin_file(o, base.unwrap_or_else(|| Path::new(&o.path))));
-    let mut items: Vec<&HistEntry> = history
-        .iter()
-        .filter(|e| from_origin.is_none_or(|o| !is_imported(o, e)))
-        .collect();
-    items.sort_by_key(|e| e.id);
+    let places = pending_places(Traffic::Items(history), origin, base);
+    places.into_iter().map(|at| &history[at]).collect()
+}
+
+/// [`pending`] as places in `history`.
+pub fn pending_places(
+    history: Traffic<'_>,
+    origin: Option<&ProjectBurpOrigin>,
+    base: Option<&Path>,
+) -> Vec<usize> {
+    let from_origin = held_by(origin, base);
+    let mut items: Vec<(u64, usize)> = Vec::new();
+    history.each(|at, e| {
+        if from_origin.is_none_or(|o| !is_imported(o, e)) {
+            items.push((e.id(), at));
+        }
+    });
+    items.sort_by_key(|(id, _)| *id);
+    items.into_iter().map(|(_, at)| at).collect()
+}
+
+/// The items whose key is not in `held`, where one key stands for one item.
+fn new_items<'e, T>(items: &'e [T], held: &[u64], key: impl Fn(&T) -> u64) -> Vec<&'e T> {
+    let mut left: HashMap<u64, usize> = HashMap::new();
+    for key in held {
+        *left.entry(*key).or_default() += 1;
+    }
     items
+        .iter()
+        .filter(|item| match left.get_mut(&key(item)) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        })
+        .collect()
+}
+
+fn key_of_issue(issue: &ScanIssue) -> u64 {
+    issue_key(issue.type_id, &issue.name, &issue.host, &issue.path)
+}
+
+/// How many items beside history an export would add to `base` now. What it
+/// would leave out is not counted.
+pub fn pending_tools<'a>(
+    content: impl Into<Sources<'a>>,
+    origin: Option<&ProjectBurpOrigin>,
+    base: Option<&Path>,
+) -> usize {
+    let content = content.into();
+    let held = held_by(origin, base);
+    let none = BurpTools::default();
+    let tools = match held.map(|o| &o.tools) {
+        Some(None) => return 0,
+        Some(Some(tools)) => tools,
+        None => &none,
+    };
+    let tabs = new_items(content.repeaters, &tools.repeater, tab_key);
+    let issues = new_items(content.issues, &tools.issues, key_of_issue);
+    let items = new_items(content.organizer, &tools.organizer, organizer_key);
+    let placed = if issues.is_empty() {
+        0
+    } else {
+        let seen = issue::Seen::by(&issues, [content.history, content.crawl]);
+        issues.iter().filter(|i| seen.place(i).is_ok()).count()
+    };
+    tabs.iter()
+        .filter(|tab| repeater::is_writable_tab(tab))
+        .count()
+        + placed
+        + items
+            .iter()
+            .filter(|item| organizer::is_writable_item(item))
+            .count()
+}
+
+/// What the base of an export holds. No base named means the origin's file,
+/// and with none imported a new project, which holds nothing.
+fn held_by<'a>(
+    origin: Option<&'a ProjectBurpOrigin>,
+    base: Option<&Path>,
+) -> Option<&'a ProjectBurpOrigin> {
+    let origin = origin?;
+    match base {
+        Some(base) => record_of(origin, base),
+        None if origin.path.is_empty() => None,
+        None => is_origin_file(origin, Path::new(&origin.path)).then_some(origin),
+    }
+}
+
+/// What `base` holds of this project: the imported file's record, or that of
+/// a file an earlier export wrote. One with the same path is preferred, as two
+/// files can agree in length and next-free address.
+fn record_of<'a>(origin: &'a ProjectBurpOrigin, base: &Path) -> Option<&'a ProjectBurpOrigin> {
+    let records = || origin.copies.iter().rev().chain(std::iter::once(origin));
+    records()
+        .find(|o| same_path(o, base) && is_origin_file(o, base))
+        .or_else(|| records().find(|o| is_origin_file(o, base)))
+}
+
+fn same_path(origin: &ProjectBurpOrigin, base: &Path) -> bool {
+    let canonical = |p: &Path| std::fs::canonicalize(p).ok();
+    let imported = Path::new(&origin.path);
+    base == imported || (canonical(base).is_some() && canonical(base) == canonical(imported))
 }
 
 /// The imported file itself, or a copy of it: same path, or same length and
@@ -171,10 +434,7 @@ pub fn pending<'a>(
 /// address at the same path is another project saved over it: treating that
 /// one as the origin would leave the imported rows out of the export.
 fn is_origin_file(origin: &ProjectBurpOrigin, base: &Path) -> bool {
-    let canonical = |p: &Path| std::fs::canonicalize(p).ok();
-    let imported = Path::new(&origin.path);
-    let same_path =
-        base == imported || (canonical(base).is_some() && canonical(base) == canonical(imported));
+    let same_path = same_path(origin, base);
     header_of(base).map_or(same_path, |h| {
         (h.length == origin.length && h.next_free == origin.next_free)
             || (same_path && h.next_free >= origin.next_free)
@@ -219,28 +479,71 @@ fn header_of(path: &Path) -> Result<Header, BurpExportError> {
     })
 }
 
+/// The header of a base this writer can extend.
+fn writable_header(path: &Path) -> Result<Header, BurpExportError> {
+    let header = header_of(path)?;
+    let path = path.to_path_buf();
+    if !WRITABLE_SCHEMAS.contains(&header.schema) {
+        return Err(BurpExportError::Schema {
+            path,
+            version: header.schema,
+        });
+    }
+    if header.split {
+        return Err(BurpExportError::Split { path });
+    }
+    if header.next_free < HEADER_LEN as u64 || header.next_free > header.length {
+        return Err(BurpExportError::Damaged {
+            path,
+            what: "the next-free address is outside the file",
+        });
+    }
+    Ok(header)
+}
+
 /// Removes the temporary file however the export ends.
 struct Temporary(PathBuf);
 
 impl Drop for Temporary {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = webprobe_support::files::remove(&self.0);
     }
 }
 
-/// Copy `base` (or the file the project was imported from) to `out` and
-/// append the history items `base` does not hold. `base` is never written and
-/// `out` must not exist.
+/// [`export_content`] for the history alone.
 pub fn export(
     history: &[HistEntry],
     origin: Option<&ProjectBurpOrigin>,
     base: Option<&Path>,
     out: &Path,
 ) -> Result<ExportReport, BurpExportError> {
-    let base_path = match (base, origin) {
-        (Some(base), _) => base.to_path_buf(),
-        (None, Some(origin)) => PathBuf::from(&origin.path),
-        (None, None) => return Err(BurpExportError::NoBase),
+    let content = Content {
+        history,
+        ..Default::default()
+    };
+    export_content(&content, origin, base, out)
+}
+
+/// Copy `base` (or the file the project was imported from) to `out` and add
+/// what `base` does not hold. With neither, `out` is a new project with
+/// everything in it. `base` is never written and `out` must not exist.
+pub fn export_content<'a>(
+    content: impl Into<Sources<'a>>,
+    origin: Option<&ProjectBurpOrigin>,
+    base: Option<&Path>,
+    out: &Path,
+) -> Result<ExportReport, BurpExportError> {
+    let content = content.into();
+    let copied = match (base, origin) {
+        (Some(base), _) => Some(base.to_path_buf()),
+        (None, Some(origin)) if !origin.path.is_empty() => {
+            let path = PathBuf::from(&origin.path);
+            if let Err(source) = File::open(&path) {
+                return Err(BurpExportError::NoBase { path, source });
+            }
+            Some(path)
+        }
+        (None, _) => None,
     };
     let exists = || BurpExportError::OutExists {
         path: out.to_path_buf(),
@@ -248,45 +551,45 @@ pub fn export(
     if out.symlink_metadata().is_ok() {
         return Err(exists());
     }
-    let header = header_of(&base_path)?;
-    if !WRITABLE_SCHEMAS.contains(&header.schema) {
-        return Err(BurpExportError::Schema {
-            path: base_path,
-            version: header.schema,
-        });
-    }
-    if header.split {
-        return Err(BurpExportError::Split { path: base_path });
-    }
-    let damaged = |what| BurpExportError::Damaged {
-        path: base_path.clone(),
-        what,
+    let header = match &copied {
+        Some(path) => Some(writable_header(path)?),
+        None => None,
     };
-    if header.next_free < HEADER_LEN as u64 || header.next_free > header.length {
-        return Err(damaged("the next-free address is outside the file"));
-    }
+    // What damage is reported against.
+    let base_path = copied.clone().unwrap_or_else(|| out.to_path_buf());
 
     let mut report = ExportReport {
-        base: base_path.display().to_string(),
+        base: copied
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default(),
         out: out.display().to_string(),
         ..Default::default()
     };
-    match origin {
-        Some(o) if !is_origin_file(o, &base_path) => {
+    let held = held_by(origin, copied.as_deref());
+    match held.or(origin).zip(header.as_ref()) {
+        Some((o, _)) if held.is_none() && !o.path.is_empty() => {
             report.notes.push(
                 "The base is not the imported file, or was replaced since: every history item was appended"
                     .to_string(),
             );
         }
-        Some(o) if header.length != o.length || header.next_free != o.next_free => {
+        Some((o, header))
+            if held.is_some() && (header.length != o.length || header.next_free != o.next_free) =>
+        {
             report.notes.push(
                 "The base file changed since the import (Burp may have added items): new items are numbered after the last one in it"
                     .to_string(),
             );
         }
-        _ => {}
+        Some(_) => {}
+        None if header.is_none() => report.notes.push(
+            "A new project: Burp starts it with its default project options, may ask whether to trust a project from another installation, and shows no live task until one is added"
+                .to_string(),
+        ),
+        None => {}
     }
-    let items = pending(history, origin, Some(&base_path));
+    let items = pending_places(content.history, origin, copied.as_deref());
 
     let io = |source| BurpExportError::Io {
         path: out.to_path_buf(),
@@ -308,64 +611,129 @@ pub fn export(
     // Only now is the file this export's own to remove: when it was already
     // there, another export is writing it.
     let temporary = Temporary(temporary);
-    let mut source = File::open(&base_path).map_err(io)?;
-    let length = std::io::copy(&mut source, &mut file).map_err(io)?;
-    // Burp may have the base open. A copy made while it wrote is no state the
-    // project was ever in, and an old next-free address would put the new
-    // items over Burp's.
-    if length != header.length
-        || header_of(&temporary.0)? != header
-        || header_of(&base_path)? != header
-    {
-        return Err(damaged(
-            "it changed while it was being copied (close it in Burp first)",
-        ));
-    }
+    let before = header.as_ref().map_or(0, |h| h.next_free);
+    let header = match header {
+        Some(header) => {
+            let mut source = File::open(&base_path).map_err(io)?;
+            let length = std::io::copy(&mut source, &mut file).map_err(io)?;
+            // Burp may have the base open. A copy made while it wrote is no
+            // state the project was ever in, and an old next-free address
+            // would put the new items over Burp's.
+            if length != header.length
+                || header_of(&temporary.0)? != header
+                || header_of(&base_path)? != header
+            {
+                return Err(BurpExportError::Damaged {
+                    path: base_path,
+                    what: "it changed while it was being copied (close it in Burp first)",
+                });
+            }
+            header
+        }
+        None => {
+            let name = out.file_name().unwrap_or_default().to_string_lossy();
+            file.write_all(&fresh::image(&name)).map_err(io)?;
+            header_of(&temporary.0)?
+        }
+    };
 
     let mut target = Target {
         file,
         path: out,
         base: &base_path,
-        length,
+        length: header.length,
         next_free: header.next_free,
     };
-    target.append(&items, &mut report)?;
+    let mut context = target.context()?;
+    let written = target.append(content.history, &items, &mut context, &mut report)?;
+    if let Some(held) = held {
+        target.annotate(content.history, held, &context, &mut report)?;
+    }
+    // A record without these was made by a build that did not keep them.
+    let mut tools = held.map_or_else(|| Some(BurpTools::default()), |held| held.tools.clone());
+    let issues = tools.as_ref().map_or_else(Vec::new, |tools| {
+        new_items(content.issues, &tools.issues, key_of_issue)
+    });
+    let mut site = if written.is_empty() && content.crawl.is_empty() && issues.is_empty() {
+        None
+    } else {
+        target.site(&context, &mut report)?
+    };
+    if let Some(site) = &mut site {
+        // The Scanner's probes are no part of the site.
+        let new = written
+            .iter()
+            .filter_map(|(at, _)| content.history.entry(*at))
+            .filter(|entry| entry.source != HistSource::Scanner);
+        let new = new.chain(content.crawl.entries());
+        target.site_entries(site, new, &mut context, &mut report)?;
+    }
+    match &mut tools {
+        Some(tools) => {
+            let tabs = new_items(content.repeaters, &tools.repeater, tab_key);
+            tools
+                .repeater
+                .extend(target.repeaters(&tabs, &mut context, &mut report)?);
+            match &mut site {
+                Some(site) => {
+                    let seen = issue::Seen::by(&issues, [content.history, content.crawl]);
+                    let new = target.issues(&issues, &seen, site, &mut context, &mut report)?;
+                    tools.issues.extend(new);
+                }
+                None if !issues.is_empty() => report.leave_out_many(
+                    "issue: the base has no site map to put it in",
+                    issues.len(),
+                ),
+                None => {}
+            }
+            let items = new_items(content.organizer, &tools.organizer, organizer_key);
+            let new = target.organizer(&items, &mut context, &mut report)?;
+            tools.organizer.extend(new);
+        }
+        None if content.has_tools() => report.notes.push(
+            "Only history is written: this project was imported by an earlier version, which did not record what else the file holds (import the file again)"
+                .to_string(),
+        ),
+        None => {}
+    }
     target.put(56, &target.next_free.to_be_bytes())?;
-    report.bytes_added = target.next_free - header.next_free;
+    report.bytes_added = target.next_free - before;
     target.file.sync_all().map_err(io)?;
+    let mut record = held.cloned().unwrap_or_default();
+    record.copies = Vec::new();
+    (record.length, record.next_free) = (target.length, target.next_free);
     drop(target);
 
-    place(&temporary.0, out).map_err(|e| {
+    webprobe_support::files::place(&temporary.0, out).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             exists()
         } else {
             io(e)
         }
     })?;
-    report.notes.push(
-        "Only Proxy history is written: Repeater tabs, issues, the site map, Organizer items, WebSocket messages and changes to imported items are not"
-            .to_string(),
-    );
-    Ok(report)
-}
-
-/// Give the finished file its name without replacing a file that appeared
-/// meanwhile: `AlreadyExists` then.
-fn place(temporary: &Path, out: &Path) -> std::io::Result<()> {
-    match std::fs::hard_link(temporary, out) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
-            // A file system without links: claim the name with an empty file
-            // of our own, which the rename then replaces.
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(out)?;
-            std::fs::rename(temporary, out).inspect_err(|_| {
-                let _ = std::fs::remove_file(out);
-            })
-        }
-        done => done,
+    report
+        .notes
+        .push("Not written: WebSocket messages and Intruder tabs".to_string());
+    let path = std::fs::canonicalize(out).unwrap_or_else(|_| out.to_path_buf());
+    record.path = path.display().to_string();
+    for (at, number) in written {
+        let Some(entry) = content.history.entry(at) else {
+            continue;
+        };
+        record.add_row(entry.id, Some(number));
+        record.last_number = record.last_number.max(number);
+        record.newest_time = record.newest_time.max(entry.ts);
     }
+    let imported = content.history.imported(&record).into_iter();
+    record.marks = imported
+        .filter_map(|at| content.history.entry(at))
+        .map(|e| BurpMark::of(&e))
+        .filter(|m| !m.is_plain())
+        .collect();
+    record.tools = tools;
+    report.origin = origin.cloned().unwrap_or_default();
+    report.origin.add_copy(record);
+    Ok(report)
 }
 
 /// The length a file of `length` bytes grows to so that `end` fits: doubled,
@@ -391,13 +759,17 @@ struct Target<'a> {
     next_free: u64,
 }
 
-/// What an append needs from the file besides the lists.
+/// What the writers need from the file besides the lists.
 struct Context {
+    /// The project record.
+    root: Fields,
     services: HashMap<(String, u16, bool), u64>,
     service_list: u64,
-    /// The first history record's port and empty-text pointer.
+    /// The first history record's port.
     port: Option<i32>,
-    empty_text: Option<u64>,
+    /// The project's pool of unused comment chunks, which every comment
+    /// record names.
+    pool: u64,
 }
 
 impl Target<'_> {
@@ -464,33 +836,58 @@ impl Target<'_> {
         Ok(u64::from_be_bytes(std::array::from_fn(|i| b[i])))
     }
 
-    fn record(&mut self, mut at: u64) -> Result<Fields, BurpExportError> {
+    /// Where the record at `at` is now, after its forward pointers.
+    fn resolve(&mut self, mut at: u64) -> Result<u64, BurpExportError> {
         for _ in 0..=MAX_FORWARDS {
             if at == 0 {
                 break;
             }
             self.live(at, 4)?;
-            let head = self.get(at, 1)?[0];
-            if head & 1 == 0 {
-                let count = self.u8(at + 3)?;
-                let first = 4 + 3 * u64::from(count);
-                self.live(at, first)?;
-                let table = self.get(at + 4, 3 * usize::from(count))?;
-                let mut fields = Fields::new();
-                for [id, high, low] in table.as_chunks::<3>().0 {
-                    let offset = u64::from(u16::from_be_bytes([*high, *low]));
-                    if offset < first {
-                        return Err(self.damaged("a record cannot be read"));
-                    }
-                    self.live(at, offset + 1)?;
-                    // The first of two fields with one id, as the reader takes.
-                    fields.entry(*id).or_insert(at + offset);
-                }
-                return Ok(fields);
+            if self.u8(at)? & 1 == 0 {
+                return Ok(at);
             }
             at = self.u64(at + 1)?;
         }
         Err(self.damaged("a record cannot be read"))
+    }
+
+    /// The fields of the record at `at`, in the order of its table.
+    fn table(&mut self, at: u64) -> Result<Vec<(u8, u64)>, BurpExportError> {
+        let at = self.resolve(at)?;
+        let count = self.u8(at + 3)?;
+        let first = 4 + 3 * u64::from(count);
+        self.live(at, first)?;
+        let table = self.get(at + 4, 3 * usize::from(count))?;
+        let mut fields = Vec::with_capacity(usize::from(count));
+        for [id, high, low] in table.as_chunks::<3>().0 {
+            let offset = u64::from(u16::from_be_bytes([*high, *low]));
+            if offset < first {
+                return Err(self.damaged("a record cannot be read"));
+            }
+            self.live(at, offset + 1)?;
+            fields.push((*id, at + offset));
+        }
+        Ok(fields)
+    }
+
+    fn record(&mut self, at: u64) -> Result<Fields, BurpExportError> {
+        let mut fields = Fields::new();
+        for (id, value) in self.table(at)? {
+            // The first of two fields with one id, as the reader takes.
+            fields.entry(id).or_insert(value);
+        }
+        Ok(fields)
+    }
+
+    /// The record of the tool at root field `id`, if the project has one.
+    fn tool(&mut self, context: &Context, id: u8) -> Result<Option<Fields>, BurpExportError> {
+        let Some(at) = context.root.get(&id) else {
+            return Ok(None);
+        };
+        match self.u64(*at)? {
+            0 => Ok(None),
+            at => self.record(at).map(Some),
+        }
     }
 
     fn field(&self, record: &Fields, id: u8) -> Result<u64, BurpExportError> {
@@ -627,9 +1024,13 @@ impl Target<'_> {
     }
 
     fn new_string(&mut self, text: &str) -> Result<Vec<u8>, BurpExportError> {
+        self.new_string_at(text).map(ptr)
+    }
+
+    fn new_string_at(&mut self, text: &str) -> Result<u64, BurpExportError> {
         let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
         let chars = self.new_array(units.len() / 2, &units)?;
-        Ok(ptr(self.new_record(0, &[(0, ptr(chars)), (1, int(0))])?))
+        self.new_record(0, &[(0, ptr(chars)), (1, int(0))])
     }
 
     /// A null pointer for empty text, as Burp's records have.
@@ -672,6 +1073,64 @@ impl Target<'_> {
             ],
         )?;
         Ok(ptr(text))
+    }
+
+    /// A plain list of `items`, in an array with room for `capacity`.
+    fn new_list(&mut self, items: &[u64], capacity: u64) -> Result<u64, BurpExportError> {
+        let array = self.new_pointers(items, capacity.max(items.len() as u64))?;
+        self.new_record(0, &[(0, int(items.len() as i32)), (1, ptr(array))])
+    }
+
+    /// A comment record: the chunks of `text`, none for an empty one, and the
+    /// pool Burp takes further chunks from.
+    fn new_notes(&mut self, text: &str, pool: u64) -> Result<Vec<u8>, BurpExportError> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut next = 0;
+        for part in units.chunks(NOTE_CHUNK).rev() {
+            let mut data: Vec<u8> = part.iter().flat_map(|u| u.to_be_bytes()).collect();
+            data.resize(2 * NOTE_CHUNK, 0);
+            let chars = self.new_array(NOTE_CHUNK, &data)?;
+            next = self.new_record(
+                0,
+                &[(1, ptr(chars)), (2, int(part.len() as i32)), (3, ptr(next))],
+            )?;
+        }
+        Ok(ptr(self.new_record(0, &[(1, ptr(pool)), (2, ptr(next))])?))
+    }
+
+    /// The project's comment chunk pool, made when it has none as Burp does.
+    fn pool(&mut self) -> Result<u64, BurpExportError> {
+        let holder = self.u64(POOL_HOLDER)?;
+        if holder != 0 {
+            let holder = self.record(holder)?;
+            return match self.pointer(&holder, 0)? {
+                0 => Err(self.damaged("its comment pool is missing")),
+                pool => Ok(pool),
+            };
+        }
+        let pages = self.new_list(&[], 10)?;
+        let chunks = self.new_record(
+            0,
+            &[(0, int(0)), (1, int(10)), (2, ptr(pages)), (3, int(0))],
+        )?;
+        let pool = self.new_record(0, &[(1, ptr(chunks))])?;
+        let holder = self.new_record(0, &[(0, ptr(pool))])?;
+        self.put(POOL_HOLDER, &ptr(holder))?;
+        Ok(pool)
+    }
+
+    fn context(&mut self) -> Result<Context, BurpExportError> {
+        let root = self.u64(64)?;
+        let root = self.record(root)?;
+        let mut context = Context {
+            services: HashMap::new(),
+            service_list: self.pointer(&root, 5)?,
+            port: None,
+            pool: self.pool()?,
+            root,
+        };
+        self.services(&mut context)?;
+        Ok(context)
     }
 
     fn plain_append(&mut self, at: u64, item: u64) -> Result<(), BurpExportError> {
@@ -734,40 +1193,40 @@ impl Target<'_> {
         self.put_size(size_at, size + 1)
     }
 
+    /// Append history items; those written, with their numbers.
+    /// The items at the places `items` of `history`; those written, with their
+    /// numbers.
     fn append(
         &mut self,
-        items: &[&HistEntry],
+        history_items: Traffic<'_>,
+        items: &[usize],
+        context: &mut Context,
         report: &mut ExportReport,
-    ) -> Result<(), BurpExportError> {
-        let root_at = self.u64(64)?;
-        let root = self.record(root_at)?;
-        let proxy = self.child(&root, 1)?;
+    ) -> Result<Vec<(usize, u32)>, BurpExportError> {
+        let proxy = self.child(&context.root, 1)?;
         let history = self.pointer(&proxy, 0)?;
         let view = self.pointer(&proxy, 1)?;
         let counter_at = self.field(&proxy, 4)?;
         let mut number = self.i32(counter_at)?.max(0);
         let size = self.paged_size(history)?;
-        let mut context = Context {
-            services: HashMap::new(),
-            service_list: self.pointer(&root, 5)?,
-            port: None,
-            empty_text: None,
-        };
         if size > 0 {
             let at = self.paged_item(history, size - 1)?;
             let last = self.record(at)?;
             let last_number = self.field(&last, 0)?;
             number = number.max(self.i32(last_number)?);
-            self.learn(history, &mut context)?;
-        } else {
+            self.learn(history, context)?;
+        } else if !report.base.is_empty() {
             report.notes.push(
                 "The base has no Proxy history to compare with: the written records are less certain"
                     .to_string(),
             );
         }
-        self.services(&mut context)?;
 
-        for entry in items {
+        let mut written = Vec::new();
+        for at in items {
+            let Some(entry) = history_items.entry(*at) else {
+                continue;
+            };
             if entry.host.is_empty() || entry.req_raw.is_empty() {
                 report.leave_out("history item with no host or no request");
                 continue;
@@ -789,7 +1248,7 @@ impl Target<'_> {
             number = number
                 .checked_add(1)
                 .ok_or_else(|| self.damaged("the item number is at its limit"))?;
-            let item = self.item(entry, number, &mut context, report)?;
+            let item = self.item(&entry, number, context, report)?;
             // The history, then the filtered view the history table shows.
             self.paged_append(history, item)?;
             if view != history {
@@ -801,8 +1260,9 @@ impl Target<'_> {
             }
             report.last_number = number.cast_unsigned();
             report.items += 1;
+            written.push((*at, number.cast_unsigned()));
         }
-        Ok(())
+        Ok(written)
     }
 
     /// Take from the first history record what only an existing one can
@@ -817,27 +1277,7 @@ impl Target<'_> {
         }
         let port = self.field(&first, 14)?;
         context.port = Some(self.i32(port)?);
-        let notes = self.pointer(&first, 27)?;
-        if notes != 0 {
-            let notes = self.record(notes)?;
-            let text = self.pointer(&notes, 1)?;
-            // Items share this text, so one that holds a comment would give
-            // the comment to every new item.
-            if text != 0 && self.is_empty_text(text)? {
-                context.empty_text = Some(text);
-            }
-        }
         Ok(())
-    }
-
-    /// Whether the text a notes record points at holds nothing.
-    fn is_empty_text(&mut self, at: u64) -> Result<bool, BurpExportError> {
-        let text = self.record(at)?;
-        if !text.contains_key(&1) {
-            return Ok(false);
-        }
-        let chunks = self.pointer(&text, 1)?;
-        Ok(chunks == 0 || self.paged_size(chunks)? == 0)
     }
 
     /// The project's registry of services.
@@ -906,6 +1346,23 @@ impl Target<'_> {
         Ok(at)
     }
 
+    /// The URL record for a path with its query.
+    fn new_url(&mut self, service: u64, path: &[u8]) -> Result<u64, BurpExportError> {
+        let query = path.iter().position(|b| *b == b'?');
+        let url_path = self.new_bytes(path)?;
+        self.new_record(
+            0,
+            &[
+                (0, ptr(service)),
+                (1, url_path),
+                (2, int(query.map_or(-1, |q| q as i32))),
+                (3, int(query.map_or(-1, |_| path.len() as i32))),
+                (4, ptr(0)),
+                (5, int(0)),
+            ],
+        )
+    }
+
     /// One history record and everything it points at.
     fn item(
         &mut self,
@@ -920,19 +1377,7 @@ impl Target<'_> {
         } else {
             entry.path.as_bytes()
         };
-        let query = path.iter().position(|b| *b == b'?');
-        let url_path = self.new_bytes(path)?;
-        let url = self.new_record(
-            0,
-            &[
-                (0, ptr(service)),
-                (1, url_path),
-                (2, int(query.map_or(-1, |q| q as i32))),
-                (3, int(query.map_or(-1, |_| path.len() as i32))),
-                (4, ptr(0)),
-                (5, int(0)),
-            ],
-        )?;
+        let url = self.new_url(service, path)?;
 
         // Burp keeps the message as received in the first field of each
         // pair and the one that was sent after a change in the third.
@@ -953,16 +1398,11 @@ impl Target<'_> {
         if protocol(&entry.req_raw) != 1 {
             report.leave_out("HTTP/2 message written in its text form, protocol unknown to Burp");
         }
-        let sent_ms = entry
-            .timing
-            .map(|t| t.sent_ms)
-            .filter(|ms| *ms > 0)
-            .unwrap_or_else(|| entry.ts.saturating_mul(1000));
         let elapsed =
             |nanos: Option<u64>| nanos.map_or(-1, |n| i64::try_from(n / 1_000_000).unwrap_or(-1));
         let start = elapsed(entry.timing.and_then(|t| t.start_nanos));
         let end = elapsed(entry.timing.and_then(|t| t.end_nanos));
-        let sent = i64::try_from(sent_ms).unwrap_or(0);
+        let sent = sent_time(entry);
 
         let mut values: HashMap<u8, Vec<u8>> = HashMap::new();
         values.insert(127, int(ITEM_CLASS_CONSTANT));
@@ -1026,10 +1466,7 @@ impl Target<'_> {
                 values.insert(COMMENT, self.new_text(note)?);
             }
             None => {
-                if let Some(empty) = context.empty_text {
-                    let notes = self.new_record(0, &[(1, ptr(empty)), (2, ptr(0))])?;
-                    values.insert(27, ptr(notes));
-                }
+                values.insert(27, self.new_notes("", context.pool)?);
             }
         }
         let fields: Vec<(u8, Vec<u8>)> = layout
@@ -1041,6 +1478,42 @@ impl Target<'_> {
 }
 
 const UNKNOWN_PROTOCOL: u8 = 0xff;
+
+/// An exchange of a tool that keeps no history row, as one: the request in
+/// origin form, and its method, path and status from the messages.
+fn exchange(
+    (host, port, https): (&str, u16, bool),
+    request: Vec<u8>,
+    response: Option<Vec<u8>>,
+) -> HistEntry {
+    let service = BurpService {
+        host: host.to_string(),
+        port,
+        https,
+    };
+    let response = response.map(Into::into);
+    let mut entry = entry_of(&service, &request.into(), response.as_ref(), None);
+    let cut = match origin_form(&entry.req_raw, &entry) {
+        Cow::Owned(cut) => Some(cut),
+        Cow::Borrowed(_) => None,
+    };
+    if let Some(cut) = cut {
+        entry.path = first_line(&cut).1;
+        entry.req_raw = cut.into();
+    }
+    entry
+}
+
+/// When the request was sent, in epoch milliseconds.
+fn sent_time(entry: &HistEntry) -> i64 {
+    let sent = entry.timing.map(|t| t.sent_ms).filter(|ms| *ms > 0);
+    i64::try_from(sent.unwrap_or_else(|| entry.ts.saturating_mul(1000))).unwrap_or(0)
+}
+
+/// A request's text without carriage returns.
+fn without_returns(text: &str) -> Vec<u8> {
+    text.bytes().filter(|b| *b != b'\r').collect()
+}
 
 /// `message` with an absolute-form request target (what a client sends to an
 /// HTTP proxy) cut to origin form, as Burp stores requests. Only the
@@ -1147,4 +1620,37 @@ fn int(value: i32) -> Vec<u8> {
 
 fn long(value: i64) -> Vec<u8> {
     value.to_be_bytes().to_vec()
+}
+
+/// A [`Target`] over the file itself, for the tests of single records.
+#[cfg(test)]
+pub(super) struct TestTarget(Target<'static>);
+
+#[cfg(test)]
+pub(super) fn tests_target(path: &Path) -> TestTarget {
+    let header = header_of(path).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    TestTarget(Target {
+        file,
+        path: Path::new("test.burp"),
+        base: Path::new("test.burp"),
+        length: header.length,
+        next_free: header.next_free,
+    })
+}
+
+#[cfg(test)]
+impl TestTarget {
+    pub(super) fn grow_record_for_tests(
+        &mut self,
+        at: u64,
+        added: &[(u8, Vec<u8>)],
+    ) -> Result<u64, BurpExportError> {
+        self.0.grow_record(at, added)?;
+        self.0.resolve(at)
+    }
 }

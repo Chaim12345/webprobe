@@ -134,13 +134,6 @@ public class RequestEngineExtension implements BurpExtension {
         return path.substring(path.lastIndexOf('/') + 1);
     }
 
-    /** Live threads whose name starts with prefix, by identity. */
-    private static java.util.Set<Thread> threadsNamed(String prefix) {
-        java.util.Set<Thread> out = new java.util.HashSet<>();
-        for (Thread t : Thread.getAllStackTraces().keySet()) if (t.getName().startsWith(prefix)) out.add(t);
-        return out;
-    }
-
     private static int count(RequestExecutionResult r, RequestStatus status) {
         int n = 0;
         for (RequestResult x : r.results()) if (x.status() == status) n++;
@@ -441,42 +434,27 @@ public class RequestEngineExtension implements BurpExtension {
         // (numbered 16-18 so #858's 14/15 and the other request-engine PRs
         //  merge without renumbering)
 
-        // 16. One bounded worker pool per engine (#713 j): a run of 8
-        //     requests is served by the same 4 worker threads, not one
-        //     thread per request. Red on the old code: its per-run threads
-        //     carried the run id in the name, so the webprobe-poolj-worker-*
-        //     pattern never matched. An engine has one run at a time (#713 t)
-        //     and its pool shuts down when that run ends, so the next run
-        //     gets new threads; both are checked by thread identity (#903).
+        // 16. An engine's runs keep to its workers (#713 j): of 8 requests 4
+        //     are on the wire, one more goes out as each is answered, and
+        //     the next run has all 4 again. The workers are WebProbe's
+        //     (MX-2), so what is on the wire is checked, not threads.
         RequestExecutionEngine jp = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("poolj"));
-        for (int i = 0; i < 8; i++) jp.queue(reqGate(svc, "j1_" + i));
-        RequestExecution pr1 = jp.sendAll();
-        check(until(() -> hitsOf("j1_", 8) == 4), "poolj: four of eight on the wire");
-        Thread.sleep(300);
-        java.util.Set<Thread> firstWorkers = threadsNamed("webprobe-poolj-worker-");
-        check(firstWorkers.size() == 4, "one pool per engine, saw " + firstWorkers.size() + " poolj worker threads");
-        check(hitsOf("j1_", 8) == 4, "poolj: the other four wait for a worker, saw " + hitsOf("j1_", 8));
-        for (int i = 0; i < 4; i++) release("j1_" + i);
-        check(until(() -> hitsOf("j1_", 8) == 8), "poolj: the waiting four went out");
-        java.util.Set<Thread> laterWorkers = threadsNamed("webprobe-poolj-worker-");
-        check(laterWorkers.equals(firstWorkers),
-                "poolj: the waiting four ran on the same 4 threads, saw " + laterWorkers.size() + " threads, "
-                        + (laterWorkers.equals(firstWorkers) ? "same" : "different") + " set");
-        for (int i = 4; i < 8; i++) release("j1_" + i);
-        check(count(pr1.lifetime().awaitCompletion(), RequestStatus.RESPONDED) == 8, "poolj: all eight answered");
-        check(until(() -> threadsNamed("webprobe-poolj-worker-").isEmpty()),
-                "poolj: the worker pool shuts down when the run ends");
-        jp.queue(reqGate(svc, "j2_0"));
-        RequestExecution pr2 = jp.sendAll();
-        check(until(() -> hits("j2_0") == 1), "poolj: second run on the wire");
-        java.util.Set<Thread> secondWorkers = threadsNamed("webprobe-poolj-worker-");
-        secondWorkers.retainAll(firstWorkers);
-        check(secondWorkers.isEmpty(), "poolj: the second run has a new pool, not the ended one's threads");
-        release("j2_0");
-        check(count(pr2.lifetime().awaitCompletion(), RequestStatus.RESPONDED) == 1, "poolj: the second run completed");
-        check(until(() -> threadsNamed("webprobe-poolj-worker-").isEmpty()),
-                "poolj: the second pool shuts down too");
+        for (int run = 1; run <= 2; run++) {
+            String tag = "j" + run + "_";
+            for (int i = 0; i < 8; i++) jp.queue(reqGate(svc, tag + i));
+            RequestExecution pr = jp.sendAll();
+            for (int answered = 0; answered <= 4; answered++) {
+                int want = 4 + answered;
+                check(until(() -> hitsOf(tag, 8) == want), "poolj: " + want + " of eight sent, run " + run);
+                Thread.sleep(100);
+                check(hitsOf(tag, 8) == want && pr.stats().inFlight() == 4,
+                        "poolj: four on the wire, saw " + pr.stats().inFlight() + " with " + hitsOf(tag, 8) + " sent");
+                release(tag + answered);
+            }
+            for (int i = 5; i < 8; i++) release(tag + i);
+            check(count(pr.lifetime().awaitCompletion(), RequestStatus.RESPONDED) == 8, "poolj: all eight answered");
+        }
 
         // 17. A run ends at its deadline even when every worker is on the
         //     wire (#713 j review): 8 gated requests, 4 workers, so 4

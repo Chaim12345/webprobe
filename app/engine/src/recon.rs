@@ -58,6 +58,8 @@ pub struct HostReport {
     pub content: Vec<String>,
     /// Responses read for this site.
     pub responses: usize,
+    /// Scripts of the page left unread because they are out of scope.
+    pub scripts_out_of_scope: usize,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -66,7 +68,8 @@ pub struct ReconReport {
     pub subdomains: Vec<Subdomain>,
     pub sources: Vec<String>,
     pub hosts: Vec<HostReport>,
-    /// Live sites left out because the scope rejected them.
+    /// Names and sites left out because the scope rejected them. No
+    /// request goes to them.
     pub out_of_scope: usize,
     /// Live sites left out because of `max_hosts`.
     pub over_limit: usize,
@@ -86,8 +89,15 @@ pub type Fetch<'a> = dyn Fn(&str) -> Option<Vec<u8>> + Sync + 'a;
 /// Content discovery on an origin; returns "status path" lines.
 pub type Discover<'a> = dyn Fn(&str) -> Vec<String> + Sync + 'a;
 
-/// Look at one live site: fingerprint the page, read it and its scripts.
-pub fn analyse_host(url: &str, cfg: &ReconConfig, fetch: &Fetch<'_>) -> HostReport {
+/// Look at one live site: fingerprint the page, read it and its scripts,
+/// each only where `in_scope` allows the request (#1853).
+pub fn analyse_host(
+    url: &str,
+    cfg: &ReconConfig,
+    fetch: &Fetch<'_>,
+    in_scope: &subdomains::InScope<'_>,
+    stop: &AtomicBool,
+) -> HostReport {
     let mut rep = HostReport {
         url: url.to_string(),
         ..Default::default()
@@ -104,8 +114,14 @@ pub fn analyse_host(url: &str, cfg: &ReconConfig, fetch: &Fetch<'_>) -> HostRepo
     let mut scripts = js_recon::script_urls(&page, url);
     scripts.sort();
     scripts.dedup();
+    let found = scripts.len();
+    scripts.retain(|s| in_scope(s));
+    rep.scripts_out_of_scope = found - scripts.len();
     let origin = origin_of(url);
     for s in scripts.into_iter().take(cfg.max_scripts) {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         if let Some(r) = fetch(&s) {
             rep.responses += 1;
             c.add(&r, &s);
@@ -141,16 +157,15 @@ fn is_url(target: &str) -> bool {
     target.contains("://")
 }
 
-/// Run the pipeline. `in_scope` filters live sites before any request
-/// beyond enumeration and probing; `discover` is used when
-/// `cfg.discover` is on.
+/// Run the pipeline. `in_scope` is asked before every request except those
+/// to the certificate logs; `discover` is used when `cfg.discover` is on.
 pub fn run(
     target: &str,
     cfg: &ReconConfig,
     sub_cfg: &SubdomainConfig,
     fetch: &Fetch<'_>,
     discover: &Discover<'_>,
-    in_scope: &(dyn Fn(&str) -> bool + Sync),
+    in_scope: &subdomains::InScope<'_>,
     stop: &AtomicBool,
 ) -> Result<ReconReport, ReconError> {
     let target = target.trim();
@@ -163,19 +178,26 @@ pub fn run(
     };
     let mut live: Vec<String> = Vec::new();
     if is_url(target) {
-        live.push(target.to_string());
+        if in_scope(target) {
+            live.push(target.to_string());
+        } else {
+            report.out_of_scope = 1;
+        }
     } else if cfg.subdomains {
         let mut sc = sub_cfg.clone();
         sc.resolve = true;
         sc.probe = true;
-        let done =
-            subdomains::run(target, &sc, fetch, stop).map_err(|e| ReconError(e.to_string()))?;
+        let done = subdomains::run(target, &sc, fetch, in_scope, stop)
+            .map_err(|e| ReconError(e.to_string()))?;
+        report.out_of_scope = done.found.iter().filter(|s| s.out_of_scope).count();
         live.extend(done.found.iter().filter_map(|s| s.url.clone()));
         report.subdomains = done.found;
         report.sources = done.sources;
     } else {
-        for scheme in ["https", "http"] {
-            let u = format!("{scheme}://{}/", target.trim_end_matches('/'));
+        let urls =
+            ["https", "http"].map(|scheme| format!("{scheme}://{}/", target.trim_end_matches('/')));
+        report.out_of_scope = usize::from(!urls.iter().any(|u| in_scope(u)));
+        for u in urls.into_iter().filter(|u| in_scope(u)) {
             if fetch(&u).is_some() {
                 live.push(u);
                 break;
@@ -184,9 +206,6 @@ pub fn run(
     }
     live.sort();
     live.dedup();
-    let before = live.len();
-    live.retain(|u| in_scope(u));
-    report.out_of_scope = before - live.len();
     if live.len() > cfg.max_hosts {
         report.over_limit = live.len() - cfg.max_hosts;
         live.truncate(cfg.max_hosts);
@@ -204,7 +223,7 @@ pub fn run(
                     }
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(url) = live.get(i) else { break };
-                    let mut rep = analyse_host(url, cfg, fetch);
+                    let mut rep = analyse_host(url, cfg, fetch, in_scope, stop);
                     if cfg.discover && rep.status.is_some() && !stop.load(Ordering::Relaxed) {
                         rep.content = discover(&origin_of(url));
                     }
@@ -219,11 +238,12 @@ pub fn run(
 
 /// A quick content pass on `origin`: the heads of the bundled lists, which
 /// are ordered by how common a name is, two levels deep, at most
-/// `max_requests` requests (0: no cap).
+/// `max_requests` requests (0: no cap), until `stop`.
 pub fn quick_discover(
     shared: std::sync::Arc<crate::net::Shared>,
     origin: &str,
     max_requests: usize,
+    stop: &AtomicBool,
 ) -> Vec<crate::discovery::Found> {
     let (mut files, mut dirs, _) = crate::discovery::default_words();
     files.truncate(QUICK_FILES);
@@ -236,7 +256,7 @@ pub fn quick_discover(
         max_requests,
         ..Default::default()
     };
-    crate::discovery::run_to_end(shared, origin, dc, |_| {})
+    crate::discovery::run_to_end(shared, origin, dc, stop, |_| {})
         .map(|f| f.found)
         .unwrap_or_default()
 }
@@ -246,7 +266,7 @@ pub fn run_on(
     shared: std::sync::Arc<crate::net::Shared>,
     target: &str,
     cfg: &ReconConfig,
-    in_scope: &(dyn Fn(&str) -> bool + Sync),
+    in_scope: &subdomains::InScope<'_>,
     stop: &AtomicBool,
 ) -> Result<ReconReport, ReconError> {
     let sh = shared.clone();
@@ -258,7 +278,7 @@ pub fn run_on(
     };
     let max = cfg.discover_max_requests;
     let discover = move |origin: &str| -> Vec<String> {
-        quick_discover(shared.clone(), origin, max)
+        quick_discover(shared.clone(), origin, max, stop)
             .iter()
             .map(|x| format!("{} {}", x.status, x.path))
             .collect()
@@ -294,7 +314,13 @@ mod tests {
 
     #[test]
     fn a_site_is_fingerprinted_and_its_scripts_read() {
-        let r = analyse_host("http://a.test/", &ReconConfig::default(), &site);
+        let r = analyse_host(
+            "http://a.test/",
+            &ReconConfig::default(),
+            &site,
+            &|_| true,
+            &AtomicBool::new(false),
+        );
         assert_eq!(r.status, Some(200));
         assert_eq!(r.title.as_deref(), Some("Shop"));
         assert_eq!(r.responses, 2);
@@ -369,5 +395,49 @@ mod tests {
         .unwrap();
         assert_eq!(r.hosts.len(), 1);
         assert_eq!(r.hosts[0].url, "http://a.test/");
+    }
+
+    /// #1853: neither the site nor its scripts are asked for out of scope.
+    #[test]
+    fn nothing_out_of_scope_is_requested() {
+        let asked = webprobe_support::sync::Mutex::new(Vec::new());
+        let fetch = |url: &str| -> Option<Vec<u8>> {
+            asked.lock().push(url.to_string());
+            (url == "http://a.test/").then(|| {
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<script src=\"/app.js\"></script><script src=\"http://cdn.test/lib.js\"></script>"
+                    .to_vec()
+            })
+        };
+        let cfg = ReconConfig {
+            subdomains: false,
+            ..Default::default()
+        };
+        let go = |target: &str| {
+            asked.lock().clear();
+            let r = run(
+                target,
+                &cfg,
+                &SubdomainConfig::default(),
+                &fetch,
+                &|_| Vec::new(),
+                &|url| url.starts_with("http://a.test/"),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            (r, asked.lock().clone())
+        };
+        for target in ["http://a.test/", "a.test"] {
+            let (r, asked) = go(target);
+            assert_eq!(r.hosts[0].scripts_out_of_scope, 1);
+            assert!(asked.contains(&"http://a.test/app.js".to_string()));
+            assert!(
+                asked.iter().all(|u| u.starts_with("http://a.test/")),
+                "{asked:?}"
+            );
+        }
+        for target in ["http://b.test/", "b.test"] {
+            let (r, asked) = go(target);
+            assert_eq!((r.out_of_scope, asked.len()), (1, 0), "{asked:?}");
+        }
     }
 }

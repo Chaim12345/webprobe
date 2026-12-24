@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 use webprobe_support::sync::Mutex;
 
 use crate::net;
+use webprobe_intruder::byte_text;
+use webprobe_intruder::intruder::Matrix;
 use webprobe_intruder::intruder::{self, Attack, AttackType, RecursiveWalk, SetSpec, Template};
 
 // ---------- settings ----------
@@ -491,21 +493,24 @@ impl PayloadEncoding {
         {
             return raw;
         }
-        self.apply(payload).into_bytes()
+        byte_text::to_bytes(&self.apply(payload)).into_owned()
     }
 
     /// `payload` with every character of the set percent-encoded (each of
     /// its UTF-8 bytes, lowercase hex as Burp sends it, #894), the rest
-    /// unchanged.
+    /// unchanged. A payload byte that is not text (`byte_text`) is matched as
+    /// its Latin-1 character and encoded as the one byte.
     pub fn apply(&self, payload: &str) -> String {
         if !self.enabled {
             return payload.to_string();
         }
         let mut out = String::with_capacity(payload.len());
         for ch in payload.chars() {
-            if self.chars.contains(ch) {
+            let byte = byte_text::byte_of(ch);
+            if self.chars.contains(byte.map_or(ch, char::from)) {
                 let mut buf = [0u8; 4];
-                for b in ch.encode_utf8(&mut buf).bytes() {
+                let text = ch.encode_utf8(&mut buf).as_bytes();
+                for b in byte.as_ref().map_or(text, std::slice::from_ref) {
                     out.push_str(&format!("%{b:02x}"));
                 }
             } else {
@@ -813,6 +818,24 @@ pub fn payloads_reflected(
     payloads
         .iter()
         .map(|p| match p {
+            // Bytes that are not text have no place in the text view.
+            Some(p) if byte_text::has_bytes(p) => {
+                let body = if cfg.exclude_headers {
+                    &response[webprobe_support::util::parse_http(response)
+                        .head_len
+                        .min(response.len())..]
+                } else {
+                    response
+                };
+                let p = byte_text::to_bytes(p);
+                body.windows(p.len()).any(|w| {
+                    if cfg.case_sensitive {
+                        w == &p[..]
+                    } else {
+                        w.eq_ignore_ascii_case(&p)
+                    }
+                })
+            }
             Some(p) if !p.is_empty() => {
                 if cfg.case_sensitive {
                     hay.contains(p.as_str())
@@ -923,7 +946,7 @@ impl ResultRow {
         self.payloads
             .iter()
             .flatten()
-            .cloned()
+            .map(|p| byte_text::shown(p))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -935,7 +958,8 @@ impl ResultRow {
             out.push(self.payload_text());
         } else {
             for i in 0..sets {
-                out.push(self.payloads.get(i).cloned().flatten().unwrap_or_default());
+                let payload = self.payloads.get(i).and_then(Option::as_deref);
+                out.push(byte_text::shown(payload.unwrap_or_default()).into_owned());
             }
         }
         out.push(self.status.clone());
@@ -1063,7 +1087,44 @@ pub fn results_xml(rows: &[Arc<ResultRow>], sets: usize, cfg: &AttackSettings) -
     out
 }
 
-/// Row order for a click-sorted column: numeric when both cells parse.
+/// What a cell sorts by. One total order over all cells of a column (the
+/// variants in this order, then their values), however they are mixed: a
+/// comparison that is numeric for some pairs and textual for others can go
+/// in circles, and `sort_by` may panic on one that does.
+enum SortKey {
+    Empty,
+    Number(f64),
+    Text(String),
+}
+
+impl SortKey {
+    fn of(cell: String) -> SortKey {
+        if cell.is_empty() {
+            return SortKey::Empty;
+        }
+        // `parse` also takes "nan" and "inf", which are words in a payload.
+        match cell.parse::<f64>() {
+            Ok(n) if n.is_finite() => SortKey::Number(n),
+            _ => SortKey::Text(cell),
+        }
+    }
+
+    fn compare(&self, other: &SortKey) -> std::cmp::Ordering {
+        let rank = |key: &SortKey| match key {
+            SortKey::Empty => 0,
+            SortKey::Number(_) => 1,
+            SortKey::Text(_) => 2,
+        };
+        match (self, other) {
+            (SortKey::Number(a), SortKey::Number(b)) => a.total_cmp(b),
+            (SortKey::Text(a), SortKey::Text(b)) => a.cmp(b),
+            _ => rank(self).cmp(&rank(other)),
+        }
+    }
+}
+
+/// Row order for a click-sorted column: empty cells, then numbers by value,
+/// then text; equal cells by request number. Descending is the exact reverse.
 pub fn sort_order(
     rows: &[Arc<ResultRow>],
     sets: usize,
@@ -1072,17 +1133,21 @@ pub fn sort_order(
     asc: bool,
 ) -> Vec<usize> {
     let mut order: Vec<usize> = (0..rows.len()).collect();
-    let keys: Vec<String> = rows
+    let keys: Vec<SortKey> = rows
         .iter()
-        .map(|r| r.cells(sets, cfg).get(col).cloned().unwrap_or_default())
+        .map(|r| {
+            let mut cells = r.cells(sets, cfg);
+            SortKey::of(if col < cells.len() {
+                cells.swap_remove(col)
+            } else {
+                String::new()
+            })
+        })
         .collect();
     order.sort_by(|&a, &b| {
-        let (ka, kb) = (&keys[a], &keys[b]);
-        let ord = match (ka.parse::<f64>(), kb.parse::<f64>()) {
-            (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
-            _ => ka.cmp(kb),
-        };
-        let ord = ord.then(rows[a].number.cmp(&rows[b].number));
+        let ord = keys[a]
+            .compare(&keys[b])
+            .then(rows[a].number.cmp(&rows[b].number));
         if asc { ord } else { ord.reverse() }
     });
     order
@@ -1101,7 +1166,8 @@ pub struct RunState {
     pub paused: AtomicBool,
     pub stop: AtomicBool,
     pub done: AtomicUsize,
-    /// Requests planned; `None` while recursive grep keeps going.
+    /// Requests planned; `None` with recursive grep, or null payloads that
+    /// continue until the attack is stopped.
     pub total: Option<usize>,
     pub rows: Mutex<Vec<Arc<ResultRow>>>,
     /// Probe tasks deliver their rows over this channel (issue #42);
@@ -1169,7 +1235,7 @@ impl RunState {
                 total.map(|t| t.to_string()).unwrap_or_else(|| "?".into())
             ),
             (true, false, Some(t)) => format!("Attack running: {done} of {t}"),
-            (true, false, None) => format!("Attack running: {done} requests (recursive grep)"),
+            (true, false, None) => format!("Attack running: {done} requests"),
             (false, _, _) if self.error.lock().is_some() => format!(
                 "Stopped: payload processor failed: {}",
                 self.error.lock().clone().unwrap_or_default()
@@ -1246,7 +1312,7 @@ impl RunState {
 /// The attack's request source: a precomputed matrix or a recursive walk.
 enum Source {
     Matrix {
-        attacks: Vec<Attack>,
+        attacks: Matrix,
         next: AtomicUsize,
     },
     Recursive {
@@ -1409,18 +1475,20 @@ pub(crate) fn start_with_processor_within(
     settings: AttackSettings,
     (processor, processor_timeout): (Option<RecursiveProcessor>, Duration),
 ) -> Result<Arc<RunState>, StartError> {
-    let template = Template::parse(template_text)?;
+    let template = Template::for_attack(template_text)?;
     let positions = template.positions();
-    if positions == 0 {
-        return Err("no payload positions: mark at least one with §".into());
-    }
-    let sets = kind.sets_needed(positions);
+    crate::conversion_tags::check_template(&shared, &template).map_err(|e| e.to_string())?;
+    // Without a position only null payloads work, which `Matrix::new` checks.
+    let sets = kind.sets_needed(positions).max(1);
     if specs.len() < sets {
         return Err(format!("{} needs {sets} payload set(s)", kind.label()).into());
     }
     let state_template = template.clone();
     let (source, total, workers) = match RecursiveWalk::new(kind, &specs[..sets]) {
         Some(walk) => {
+            if positions == 0 {
+                return Err(intruder::IntruderError::NoPositions.into());
+            }
             if !settings.grep_extract.enabled || settings.grep_extract.items.is_empty() {
                 return Err(
                     "\"extract grep\" items must be defined to use recursive grep payloads.".into(),
@@ -1439,10 +1507,15 @@ pub(crate) fn start_with_processor_within(
             )
         }
         None => {
-            let attacks =
-                intruder::requests_specs(&template, kind, &specs, intruder::REQUEST_LIMIT)?;
-            let total = attacks.len();
-            let workers = settings.pool.max_concurrent.clamp(1, 999).min(total.max(1));
+            // Only the sets are in memory; each request is made when it is
+            // sent. The desktop asks first about more than `REQUEST_LIMIT`.
+            let attacks = Matrix::new(&template, kind, &specs)?;
+            let total = attacks.total();
+            let workers = settings
+                .pool
+                .max_concurrent
+                .clamp(1, 999)
+                .min(total.unwrap_or(usize::MAX).max(1));
             (
                 Source::Matrix {
                     attacks,
@@ -1450,11 +1523,7 @@ pub(crate) fn start_with_processor_within(
                 },
                 // Requests planned, including the baseline (request 0) when
                 // the template's method allows one.
-                Some(if baseline_allowed(&template) {
-                    total + 1
-                } else {
-                    total
-                }),
+                total.map(|n| n + usize::from(baseline_allowed(&template))),
                 workers,
             )
         }
@@ -1488,7 +1557,7 @@ pub(crate) fn start_with_processor_within(
         kind.label(),
         total
             .map(|t| t.to_string())
-            .unwrap_or_else(|| "recursive".into())
+            .unwrap_or_else(|| "an open number of".into())
     ));
     let source = Arc::new(source);
     // Throttle: the next permitted request start time and the request count.
@@ -1585,26 +1654,49 @@ fn execute_probe(
         .iter()
         .map(|p| p.as_deref().map(|v| state.settings.encoding.bytes(v)))
         .collect();
-    let request = state
-        .template
-        .render_bytes(&encoded.iter().map(|p| p.as_deref()).collect::<Vec<_>>());
-    let bytes = webprobe_support::util::update_content_length(
-        &webprobe_support::util::restore_binary_body(&request),
+    let request = crate::conversion_tags::place_payloads(
+        shared,
+        &state.template,
+        &encoded.iter().map(|p| p.as_deref()).collect::<Vec<_>>(),
     );
+    let restored = webprobe_support::util::restore_binary_body(&request);
+    // Conversion tags, after the payloads are in place. One that cannot be
+    // converted (a payload its operation refuses) stops this request.
+    let expansion = crate::conversion_tags::prepare(
+        shared,
+        crate::conversion_tags::TagTool::Intruder,
+        &restored,
+        false,
+    )
+    .map(crate::conversion_tags::changed);
+    let (converted, expanded, refused) = match expansion {
+        Ok(Some(out)) => (out, true, false),
+        Ok(None) => (restored, false, false),
+        Err(e) => {
+            shared.log(&format!("Intruder request {number} not sent: {e}"));
+            (restored, false, true)
+        }
+    };
+    let bytes = webprobe_support::util::update_content_length(&converted);
     let t0 = Instant::now();
-    let (resp, attempts) = send_with_retry(
-        &state.settings.retry,
-        || {
-            let up = if https {
-                net::send_tls_raw(shared, &host, port, &bytes)
-            } else {
-                net::send_raw(shared, &host, port, &bytes)
-            };
-            up.resp
-        },
-        |ms| nap(state, ms),
-        || state.stop.load(Ordering::SeqCst),
-    );
+    let (resp, attempts) = if refused {
+        (None, 0)
+    } else {
+        send_with_retry(
+            &state.settings.retry,
+            || {
+                let ctx = net::SendContext::capture().with_expanded_tags(expanded);
+                let up = if https {
+                    net::send_tls_raw_with(shared, &ctx, &host, port, &bytes, None)
+                } else {
+                    net::send_raw_with(shared, &ctx, &host, port, &bytes, None)
+                };
+                up.resp
+            },
+            |ms| nap(state, ms),
+            || state.stop.load(Ordering::SeqCst),
+        )
+    };
     let ms = t0.elapsed().as_millis();
     let status = resp
         .as_ref()
@@ -1808,7 +1900,7 @@ impl Dispatch<'_> {
         self.state.stop.load(Ordering::SeqCst)
     }
 
-    async fn matrix(&self, attacks: &[Attack], next: &AtomicUsize) {
+    async fn matrix(&self, attacks: &Matrix, next: &AtomicUsize) {
         let mut probes = tokio::task::JoinSet::new();
         loop {
             if self.paused_out().await {
@@ -1820,7 +1912,7 @@ impl Dispatch<'_> {
                 break;
             }
             let i = next.fetch_add(1, Ordering::SeqCst);
-            let Some(attack) = attacks.get(i).cloned() else {
+            let Some(attack) = attacks.attack(i) else {
                 break;
             };
             if self.napped(self.throttle_wait()).await {

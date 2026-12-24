@@ -6,8 +6,9 @@
 use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
+use webprobe_session::history::Which;
 
-use crate::net::{InterceptKind, RepTab, ScopeRule};
+use crate::net::{HistRow, InterceptKind, RepTab, ScopeRule};
 use crate::tasks::{self, TaskKind};
 
 use super::model::{ToolCall, ToolSpec};
@@ -38,7 +39,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec::new(
             "scan_start",
-            "Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). Returns the task id.",
+            "Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). A target outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id.",
             schema(
                 json!({
                     "urls": arr_prop("start URLs to crawl and audit", "string"),
@@ -61,7 +62,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "crawl_start",
-            "Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id.",
+            "Queue a crawl (site-map discovery, no auditing) from one or more URLs. A URL outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id.",
             schema(
                 json!({
                     "urls": arr_prop("start URLs", "string"),
@@ -81,9 +82,9 @@ pub fn specs() -> Vec<ToolSpec> {
                     "recurse": bool_prop("walk discovered directories (default true)"),
                     "max_depth": int_prop("directory depth limit (default 16)"),
                     "threads": int_prop("requests at once, 1-512 (default 50)"),
-                    "max_requests": int_prop("request cap; 0 or absent means none (scan_cancel-style cancellation still stops it)"),
+                    "max_requests": int_prop("request cap; 0 or absent means none (scan_cancel with the call's number still stops it)"),
                     "rate_limit": int_prop("most requests per second; 0 or absent means no limit"),
-                    "time_limit_seconds": int_prop("stop after this many seconds; 0 or absent means no limit"),
+                    "time_limit_seconds": int_prop("stop after this many seconds; 0 means no limit (default 600, or none when max_requests is given)"),
                     "one_request_per_word": bool_prop("feroxbuster's pattern: try each word once, finding directories from redirects and links, instead of also trying word/ (default false)"),
                     "extract_links": bool_prop("follow links found in results (default true, as in feroxbuster)"),
                     "head_first": bool_prop("probe with HEAD, falling back to GET when refused (default false)"),
@@ -196,10 +197,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({
                     "url": str_prop("the forbidden URL"),
                     "headers": arr_prop("headers every request carries, as 'Name: value' (a session cookie, say)", "string"),
+                    "write_methods": bool_prop("also try PUT and PATCH with an empty body, which can empty the resource (default false)"),
                 }),
                 &["url"],
             ),
         ).sends(),
+        super::smuggling::spec(),
         ToolSpec::new(
             "enumerate_subdomains",
             "Passive subdomain enumeration and live-host probing (subfinder / httpx style): names from certificate-transparency logs (Cert Spotter, crt.sh), resolved, and probed over HTTPS and HTTP for status and title. Sends the domain to those two services.",
@@ -228,7 +231,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "scan_status",
-            "One task's progress by id, or every task when no id is given.",
+            "One task's progress by id, or every task when no id is given, with the tool calls that are running now (calls: number, tool, task, seconds).",
             schema(json!({"id": int_prop("task id")}), &[]),
         ).reads(),
         ToolSpec::new(
@@ -259,8 +262,14 @@ pub fn specs() -> Vec<ToolSpec> {
         ).changes(),
         ToolSpec::new(
             "scan_cancel",
-            "Cancel a task and stop its work.",
-            schema(json!({"id": int_prop("task id")}), &["id"]),
+            "Cancel a task and stop its work, or stop a tool call that is still running, such as discover_content or fuzz: give id or call.",
+            schema(
+                json!({
+                    "id": int_prop("task id"),
+                    "call": int_prop("a running call's number, from scan_status"),
+                }),
+                &[],
+            ),
         ).destroys(),
         ToolSpec::new(
             "scan_remove",
@@ -296,17 +305,17 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "project_save",
-            "Save the current history, issues, site map, websockets and audit log to a project file.",
+            "Save the current history, issues, site map, websockets, Repeater tabs, Organizer and audit log to a project file.",
             schema(json!({"path": str_prop("project file path")}), &["path"]),
         ).destroys(),
         ToolSpec::new(
             "project_open",
-            "Load a project file's history, issues, site map, websockets, audit log and settings into this session.",
+            "Load a project file's history, issues, site map, websockets, Repeater tabs, Organizer, audit log and settings into this session.",
             schema(json!({"path": str_prop("project file path")}), &["path"]),
         ).destroys(),
         ToolSpec::new(
             "burp_project_import",
-            "Import a Burp Suite project file (.burp): history, site map, issues and WebSocket messages. into=current (default) adds them to this session; into=new replaces its traffic and issues and takes the file's target scope. Running scans stop. Repeater tabs and Organizer items are not added by this tool. Returns what was imported and what was not.",
+            "Import a Burp Suite project file (.burp): history, site map, issues, WebSocket messages, Repeater tabs and Organizer items. into=current (default) adds them to this session; into=new replaces what the session has of these and takes the file's target scope. Running scans stop. Returns what was imported and what was not.",
             schema(
                 json!({
                     "path": str_prop("Burp project file path"),
@@ -317,7 +326,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).destroys(),
         ToolSpec::new(
             "burp_project_export",
-            "Write this session's new Proxy history into a copy of a Burp project: out must not exist; base defaults to the .burp the project was imported from, and only items it does not hold are appended. Without an import, base is required and every item is appended. Repeater tabs, issues and the site map are not written.",
+            "Write what this session has and a Burp project has not into a copy of that project: Proxy history with its site map entries, changed notes and highlights, Repeater tabs, issues and Organizer items. out must not exist; base defaults to the .burp the project was imported from. Without an import and a base, a new Burp project with everything is written. An earlier export can be the base: only what is new since is added.",
             schema(
                 json!({
                     "out": str_prop("new .burp file to write"),
@@ -346,6 +355,14 @@ pub fn specs() -> Vec<ToolSpec> {
                     "input": str_prop("input text"),
                 }),
                 &["ops", "input"],
+            ),
+        ).reads(),
+        ToolSpec::new(
+            "tags_expand",
+            "Expand conversion tags such as <@base64-encode>text</@base64-encode> (every Decoder operation by its name, nestable) and return the result. Sends nothing; Repeater and Intruder sends expand them only with their switch on (settings_set).",
+            schema(
+                json!({"text": str_prop("text or request holding tags")}),
+                &["text"],
             ),
         ).reads(),
         ToolSpec::new(
@@ -396,7 +413,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).destroys(),
         ToolSpec::new(
             "scope_add",
-            "Add a Target scope rule.",
+            "Add a simple Target scope rule. For a URL on a port other than 80 or 443, or while advanced scope control is on, use scope_add_urls: a simple rule does not count there, and the answer's note says so.",
             schema(
                 json!({
                     "pattern": str_prop("host, URL or regex"),
@@ -419,7 +436,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "settings_set",
-            "Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, whether crawls discover content and guess hidden parameters first, extended link discovery, and whether scanner and crawler requests are listed in HTTP history.",
+            "Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, whether crawls discover content and guess hidden parameters first, extended link discovery, whether scanner and crawler requests are listed in HTTP history, and whether Repeater and Intruder expand conversion tags.",
             schema(
                 json!({
                     "speed": int_prop("0 fast, 1 normal, 2 thorough"),
@@ -432,6 +449,8 @@ pub fn specs() -> Vec<ToolSpec> {
                     "parallel_timing": bool_prop("time-based probes run beside the host's other scan requests instead of alone (WebProbe; faster, off by default as in Burp)"),
                     "keep_alive": bool_prop("reuse HTTP/1 connections (Burp's http.http1.enable_keep_alive; off by default)"),
                     "scanner_history": bool_prop("also list the Scanner's and its crawl's requests in HTTP history, each with its source (WebProbe; on by default)"),
+                    "repeater_expand_tags": bool_prop("Repeater sends expand conversion tags (off by default)"),
+                    "intruder_expand_tags": bool_prop("Intruder attacks expand conversion tags, after payload placement (off by default)"),
                     "disabled_checks": {"type": "array", "items": {"type": "string"}, "description": "check ids to leave out (replaces the list; [] runs every check), e.g. active.client-side-desync"},
                 }),
                 &[],
@@ -445,7 +464,7 @@ fn api_props() -> Value {
         "definition": str_prop("the definition document itself"),
         "definition_path": str_prop("or a path to it on the machine running WebProbe"),
         "base_url": str_prop("replaces the definition's server URL, e.g. https://api.test/v1"),
-        "workspace": {"type": "object", "description": "the API workspace, as webprobe-headless --api-workspace reads it: {variables: [{name, value, enabled}], auth: {type: none|bearer|basic|api_key|jwt|cookie, token | username, password | name, value, in_query | algorithm (HS256/384/512 with a shared secret, RS/PS256/384/512 or ES256/384 with a PEM private key in secret), secret, secret_base64, payload, prefix | cookies}, params: \"id=42\\n...\", headers: \"X-A: 1\\n...\", pre_request_script, post_response_script (Postman pm subset), disabled: [operation names], session: {operations: [names that log in again], on_status: [401], every_secs, off} (an expired credential is refreshed during the audit)}"},
+        "workspace": {"type": "object", "description": "the API workspace, as webprobe-headless --api-workspace reads it: {variables: [{name, value, enabled}], auth: {type: none|bearer|basic|api_key|jwt|cookie, token | username, password | name, value, in_query | algorithm (HS256/384/512 with a shared secret, RS/PS256/384/512 or ES256/384 with a PEM private key in secret), secret, secret_base64, payload, prefix | cookies}, params: \"id=42\\n...\", headers: \"X-A: 1\\n...\", pre_request_script, post_response_script (JavaScript with Postman's pm API), script_hosts: [hosts those may send to beside the operations' own], disabled: [operation names], session: {operations: [names that log in again], on_status: [401], every_secs, off} (an expired credential is refreshed during the audit)}"},
         "name": str_prop("task name (api_scan_start)"),
     })
 }
@@ -513,7 +532,7 @@ fn api_operations(_ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 "name": o.name,
                 "url": op_url(o),
                 "enabled": !ws.disabled.contains(&o.name),
-                "has_scripts": !o.pre_request_script.trim().is_empty() || !o.post_response_script.trim().is_empty(),
+                "has_scripts": !o.pre_request_scripts.is_empty() || !o.post_response_scripts.is_empty(),
                 "notes": o.notes,
             })
         })
@@ -530,10 +549,21 @@ fn api_operations(_ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
 }
 
 fn api_scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
-    let (ops, ws) = match api_load(args) {
+    let (ops, mut ws) = match api_load(args) {
         Ok(r) => r,
         Err(e) => return ToolOutcome::err(e),
     };
+    // The scripts keep to hosts checked here: the scan, and its credential
+    // refresh, go on after this call and its scope have ended.
+    ws.only_script_hosts = true;
+    let allowed = |host: &String| {
+        ["https", "http"]
+            .iter()
+            .any(|s| ctx.scope.in_scope_or_unscoped(&format!("{s}://{host}/")))
+    };
+    if let Some(host) = ws.script_hosts.iter().find(|h| !allowed(h)) {
+        return ToolOutcome::err(format!("the script host {host} is out of scope"));
+    }
     if let Some(op) = crate::api_workbench::enabled(&ops, &ws)
         .find(|o| !ctx.scope.in_scope_or_unscoped(&op_url(o)))
     {
@@ -583,13 +613,14 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "js_recon" => js_recon(ctx, args),
         "fuzz" => fuzz(ctx, args),
         "bypass_forbidden" => bypass_forbidden(ctx, args),
+        super::smuggling::NAME => super::smuggling::run(ctx, args),
         "enumerate_subdomains" => enumerate_subdomains(ctx, args),
         "recon" => recon(ctx, args),
         "scan_status" => scan_status(ctx, args),
         "crawl_live_status" => crawl_live_status(ctx, args),
         "scan_pause" => task_control(ctx, args, "pause"),
         "scan_resume" => task_control(ctx, args, "resume"),
-        "scan_cancel" => task_control(ctx, args, "cancel"),
+        "scan_cancel" => scan_cancel(ctx, args),
         "scan_remove" => task_control(ctx, args, "remove"),
         "scan_rename" => task_rename(ctx, args),
         "proxy_status" => proxy_status(ctx),
@@ -601,6 +632,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "burp_project_import" => burp_project_import(ctx, args),
         "burp_project_export" => burp_project_export(ctx, args),
         "decode" | "encode" => decode(ctx, args),
+        "tags_expand" => tags_expand(args),
         "repeater_create" => repeater_create(ctx, args),
         "repeater_send" => repeater_send(ctx, call),
         "repeater_delete" => repeater_delete(ctx, args),
@@ -640,6 +672,24 @@ fn id_list(value: Option<&Value>) -> Vec<u64> {
         .unwrap_or_default()
 }
 
+/// Why a scan or crawl may not start at `url` (#1841). The project's Target
+/// scope decides where one is set, and the call's `origins` can narrow it. A
+/// call that names no origins in a project with no scope is not limited, as
+/// when a scan is started in the desktop app.
+fn scan_refusal(ctx: &ToolCtx<'_>, url: &str) -> Option<String> {
+    let project = ctx.shared.scope.lock();
+    let refused = if project.excludes(url) {
+        "the project's Target scope excludes it"
+    } else if !project.in_scope_or_unscoped(url) {
+        "it is not in the project's Target scope"
+    } else if ctx.scope.has_includes() && !ctx.scope.in_scope(url) {
+        "it is not under the call's origins"
+    } else {
+        return None;
+    };
+    Some(format!("{url} is out of scope: {refused}"))
+}
+
 fn scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let name = as_str(args.get("name")).unwrap_or("api scan");
     let history_ids = id_list(args.get("history_ids"));
@@ -650,10 +700,17 @@ fn scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             let Some(entry) = ctx.shared.history.get(id) else {
                 return ToolOutcome::err(format!("history id {id} does not exist"));
             };
+            let url = format!("{}{}", crate::net::history_host(&entry), entry.path);
+            if let Some(why) = scan_refusal(ctx, &url) {
+                return ToolOutcome::err(format!("history id {id}: {why}"));
+            }
             entries.push(entry);
         }
         TaskKind::Audit(entries)
     } else if !urls.is_empty() {
+        if let Some(why) = urls.iter().find_map(|url| scan_refusal(ctx, url)) {
+            return ToolOutcome::err(why);
+        }
         TaskKind::CrawlAudit {
             urls,
             audit_only: args
@@ -673,6 +730,9 @@ fn crawl_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let urls = string_list(args.get("urls"));
     if urls.is_empty() {
         return ToolOutcome::err("crawl_start needs urls".into());
+    }
+    if let Some(why) = urls.iter().find_map(|url| scan_refusal(ctx, url)) {
+        return ToolOutcome::err(why);
     }
     let name = as_str(args.get("name")).unwrap_or("api crawl");
     let id = tasks::enqueue(ctx.shared, name, TaskKind::Crawl { urls });
@@ -723,7 +783,9 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     cfg.threads = num("threads", 50).clamp(1, discovery::MAX_THREADS);
     cfg.max_requests = num("max_requests", 0);
     cfg.rate_limit = num("rate_limit", 0).min(u32::MAX as usize) as u32;
-    cfg.time_limit_secs = num("time_limit_seconds", 0) as u64;
+    // The whole word list can take hours, and the caller may be gone by then.
+    let default_limit = if cfg.max_requests == 0 { 600 } else { 0 };
+    cfg.time_limit_secs = num("time_limit_seconds", default_limit) as u64;
     cfg.extract_links = flag("extract_links", true);
     cfg.slash_probe = !flag("one_request_per_word", false);
     cfg.match_status = nums("match_status").into_iter().map(|n| n as u16).collect();
@@ -759,6 +821,7 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         json!({
             "results": rows,
             "requests_sent": prog.sent.load(std::sync::atomic::Ordering::SeqCst),
+            "requests_failed": prog.failed.load(std::sync::atomic::Ordering::SeqCst),
             "stopped": *prog.error.lock(),
         })
         .to_string(),
@@ -850,6 +913,7 @@ fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 json!({
                     "parameters": done.hits,
                     "requests_sent": done.sent,
+                    "requests_failed": done.failed,
                     "stopped": done.stopped,
                     "issues_recorded": issues,
                 })
@@ -983,6 +1047,7 @@ fn discover_vhosts(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             json!({
                 "hosts": done.found,
                 "requests_sent": done.sent,
+                "requests_failed": done.failed,
                 "stopped": done.stopped,
             })
             .to_string(),
@@ -1015,11 +1080,17 @@ fn identify_technologies(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         td::detect_all(pages.iter().map(|(r, u)| (r.as_slice(), u.clone())))
     } else if let Some(origin) = as_str(args.get("origin")) {
         let origin = origin.trim_end_matches('/');
-        td::from_history(&ctx.shared.history.rows(), origin, ctx.cancel)
+        td::from_history(&rows_of(ctx, origin), origin, ctx.cancel)
     } else {
         return ToolOutcome::err("identify_technologies needs origin or urls".into());
     };
     ToolOutcome::ok(json!({ "technologies": found }).to_string())
+}
+
+/// The recorded exchanges with `origin` (`scheme://host[:port]`).
+fn rows_of(ctx: &ToolCtx<'_>, origin: &str) -> Vec<HistRow> {
+    let history = &ctx.shared.history;
+    history.select(Which::All, |e| crate::net::history_host_is(e, origin))
 }
 
 fn js_recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
@@ -1058,7 +1129,7 @@ fn js_recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         c.finish()
     } else if let Some(origin) = as_str(args.get("origin")) {
         let origin = origin.trim_end_matches('/');
-        jr::from_history(&ctx.shared.history.rows(), origin, ctx.cancel)
+        jr::from_history(&rows_of(ctx, origin), origin, ctx.cancel)
     } else {
         return ToolOutcome::err("js_recon needs origin or urls".into());
     };
@@ -1118,6 +1189,7 @@ fn fuzz(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             json!({
                 "results": done.hits,
                 "requests_sent": done.sent,
+                "requests_failed": done.failed,
                 "calibration": done.calibrated,
                 "stopped": done.stopped,
             })
@@ -1142,7 +1214,11 @@ fn bypass_forbidden(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         })
         .collect();
-    match fb::run_on(ctx.shared.clone(), url, &extra, ctx.cancel) {
+    let write_methods = args
+        .get("write_methods")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    match fb::run_on(ctx.shared.clone(), url, &extra, write_methods, ctx.cancel) {
         Ok(done) => ToolOutcome::ok(
             json!({
                 "baseline_status": done.baseline_status,
@@ -1172,29 +1248,13 @@ fn enumerate_subdomains(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         probe: args.get("probe").and_then(Value::as_bool).unwrap_or(true),
         ..Default::default()
     };
-    match sd::run_on(ctx.shared.clone(), domain, &cfg, ctx.cancel) {
-        Ok(done) => {
-            // Probes only report names whose site is in scope.
-            let found: Vec<_> = done
-                .found
-                .into_iter()
-                .map(|mut s| {
-                    if s.url
-                        .as_deref()
-                        .is_some_and(|u| !ctx.scope.in_scope_or_unscoped(u))
-                    {
-                        s.url = None;
-                        s.status = None;
-                        s.title = None;
-                    }
-                    s
-                })
-                .collect();
-            ToolOutcome::ok(
-                json!({"domain": done.domain, "subdomains": found, "sources": done.sources})
-                    .to_string(),
-            )
-        }
+    let (scope, shared) = (&ctx.scope, ctx.shared);
+    let in_scope = |u: &str| scope.admits_found(u) && !shared.scope.lock().excludes(u);
+    match sd::run_on(shared.clone(), domain, &cfg, &in_scope, ctx.cancel) {
+        Ok(done) => ToolOutcome::ok(
+            json!({"domain": done.domain, "subdomains": done.found, "sources": done.sources})
+                .to_string(),
+        ),
         Err(e) => ToolOutcome::err(e.0),
     }
 }
@@ -1235,22 +1295,10 @@ fn recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         discover_max_requests: num("discover_max_requests", d.discover_max_requests),
         ..d
     };
-    let scope = &ctx.scope;
-    let in_scope = |u: &str| scope.in_scope_or_unscoped(u);
-    match rc::run_on(ctx.shared.clone(), target, &cfg, &in_scope, ctx.cancel) {
-        Ok(mut r) => {
-            for s in &mut r.subdomains {
-                if s.url
-                    .as_deref()
-                    .is_some_and(|u| !scope.in_scope_or_unscoped(u))
-                {
-                    s.url = None;
-                    s.status = None;
-                    s.title = None;
-                }
-            }
-            ToolOutcome::ok(serde_json::to_string(&r).unwrap_or_default())
-        }
+    let (scope, shared) = (&ctx.scope, ctx.shared);
+    let in_scope = |u: &str| scope.admits_found(u) && !shared.scope.lock().excludes(u);
+    match rc::run_on(shared.clone(), target, &cfg, &in_scope, ctx.cancel) {
+        Ok(r) => ToolOutcome::ok(serde_json::to_string(&r).unwrap_or_default()),
         Err(e) => ToolOutcome::err(e.0),
     }
 }
@@ -1280,7 +1328,8 @@ fn scan_status(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         }
     } else {
         let rows: Vec<Value> = tasks.iter().map(task_json).collect();
-        ToolOutcome::ok(json!({"total": rows.len(), "tasks": rows}).to_string())
+        let calls = super::calls::running(ctx.shared, "scan_status");
+        ToolOutcome::ok(json!({"total": rows.len(), "tasks": rows, "calls": calls}).to_string())
     }
 }
 
@@ -1310,6 +1359,19 @@ fn crawl_live_status(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         out["frame_base64"] = json!(webprobe_support::util::b64_encode(frame));
     }
     ToolOutcome::ok(out.to_string())
+}
+
+/// Cancel a task by `id` or a running catalog call by `call`.
+fn scan_cancel(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(call) = as_u64(args.get("call")) else {
+        return task_control(ctx, args, "cancel");
+    };
+    match super::calls::cancel(ctx.shared, call) {
+        Some(tool) => {
+            ToolOutcome::ok(json!({"call": call, "tool": tool, "action": "cancel"}).to_string())
+        }
+        None => ToolOutcome::err(format!("no call {call} is running")),
+    }
 }
 
 fn task_control(ctx: &mut ToolCtx<'_>, args: &Value, action: &str) -> ToolOutcome {
@@ -1422,6 +1484,11 @@ fn project_save(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let shared: &crate::net::Shared = ctx.shared;
     let file = std::path::Path::new(path);
     let id = crate::ext_calls::project_id(shared);
+    // A project another WebProbe has open is not saved over: say so before
+    // the recovery log is told that a save begins.
+    if let Err(e) = crate::project::hold::check_save(file) {
+        return ToolOutcome::err(format!("project_save: {e}"));
+    }
     let mark = recovery_log::mark(shared, file);
     // The id tells a load which recovery log is this project's.
     let data = crate::project::ProjectData {
@@ -1444,7 +1511,7 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(path) = as_str(args.get("path")) else {
         return ToolOutcome::err("project_open needs a path".into());
     };
-    match crate::project::load(std::path::Path::new(path)) {
+    match crate::project::open(std::path::Path::new(path)) {
         Ok(data) => {
             // #1482: the outgoing project's scans report nothing into this
             // one, as in the desktop app.
@@ -1466,14 +1533,18 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             }
             let _ = crate::project::apply_engine_settings(ctx.shared.as_ref(), &data);
             crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
-            ToolOutcome::ok(
-                json!({
-                    "opened": path,
-                    "history": ctx.shared.history.len(),
-                    "issues": ctx.shared.issues.lock().len(),
-                })
-                .to_string(),
-            )
+            super::calls::forget_graphs(ctx.shared);
+            let mut opened = json!({
+                "opened": path,
+                "history": ctx.shared.history.len(),
+                "issues": ctx.shared.issues.lock().len(),
+                "repeaters": data.repeaters.len(),
+                "organizer": data.organizer.len(),
+            });
+            if crate::project::hold::is_refused(std::path::Path::new(path)) {
+                opened["note"] = "Another WebProbe has this project open: project_save to this path is refused. Save to another path.".into();
+            }
+            ToolOutcome::ok(opened.to_string())
         }
         Err(e) => ToolOutcome::err(format!("project_open: {e}")),
     }
@@ -1505,25 +1576,9 @@ fn burp_project_import(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     if into_new {
         crate::burp_project::replace_session(ctx.shared.as_ref(), &imported);
     } else {
-        if summary.scope_rules > 0 {
-            summary.scope_rules = 0;
-            summary
-                .notes
-                .push("The session's target scope was not changed".to_string());
-        }
-        let current = crate::project::capture_engine(ctx.shared.as_ref());
-        let data = crate::burp_project::merge(current, imported, &mut summary);
-        crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
+        crate::burp_project::add_to_session(ctx.shared.as_ref(), imported, &mut summary);
     }
-    // The tool puts no tabs into a session; say so rather than count them.
-    if summary.repeater_tabs + summary.organizer > 0 {
-        summary.notes.push(format!(
-            "{} Repeater tab(s) and {} Organizer item(s) were not added: use the desktop import",
-            summary.repeater_tabs, summary.organizer
-        ));
-        summary.repeater_tabs = 0;
-        summary.organizer = 0;
-    }
+    ctx.shared.wake();
     ToolOutcome::ok(
         json!({"imported": path, "summary": summary, "lines": summary.lines()}).to_string(),
     )
@@ -1566,6 +1621,23 @@ fn decode(_ct: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     }
 }
 
+fn tags_expand(args: &Value) -> ToolOutcome {
+    let Some(text) = as_str(args.get("text")) else {
+        return ToolOutcome::err("tags_expand needs text".into());
+    };
+    match crate::conversion_tags::expand(text.as_bytes()) {
+        Ok(out) => ToolOutcome::ok(
+            match std::str::from_utf8(&out) {
+                Ok(result) => json!({"result": result}),
+                // A decode can give bytes that are not text.
+                Err(_) => json!({"result_base64": webprobe_support::util::b64_encode(&out)}),
+            }
+            .to_string(),
+        ),
+        Err(e) => ToolOutcome::err(e.to_string()),
+    }
+}
+
 fn repeater_create(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(host) = as_str(args.get("host")) else {
         return ToolOutcome::err("repeater_create needs a host".into());
@@ -1579,8 +1651,8 @@ fn repeater_create(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let name = as_str(args.get("name"))
         .map(str::to_string)
         .unwrap_or_else(|| format!("{host}:{port}"));
+    let id = ctx.shared.rep.new_tab_id();
     let mut tabs = ctx.shared.repeaters.lock();
-    let id = tabs.iter().map(|tab| tab.id).max().unwrap_or(0) + 1;
     tabs.push(RepTab {
         id,
         name: name.clone(),
@@ -1641,37 +1713,73 @@ fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             )
         }
     };
+    // Conversion tags, when Repeater's switch is on. The tab keeps them;
+    // what goes out and is recorded is the expanded request.
+    let expanded = if crate::conversion_tags::switched_on(
+        ctx.shared,
+        crate::conversion_tags::TagTool::Repeater,
+    ) {
+        // Plain text gets its CRLF line endings first, as send_one would.
+        let wire = if request.contains("\r\n\r\n") {
+            request.clone().into_bytes()
+        } else {
+            crate::agent::tools::send::normalize_request(&request)
+        };
+        match crate::conversion_tags::prepare(
+            ctx.shared,
+            crate::conversion_tags::TagTool::Repeater,
+            &wire,
+            true,
+        )
+        .map(crate::conversion_tags::changed)
+        {
+            Ok(expanded) => expanded,
+            Err(e) => return ToolOutcome::err(e.to_string()),
+        }
+    } else {
+        None
+    };
     let send_args = json!({
         "https": https,
         "host": host,
         "port": port,
-        "request_b64": webprobe_support::util::b64_encode(request.as_bytes()),
+        "request_b64": webprobe_support::util::b64_encode(
+            expanded.as_deref().unwrap_or(request.as_bytes()),
+        ),
     });
     let send_ctx = super::tools::send_context(ctx);
     let outcome = super::tools::from_wp(
         crate::agent::tools::send::send_one(ctx.shared.as_ref(), &send_ctx, &send_args, &call.id),
         true,
     );
-    if let Some(id) = tab_id {
+    if expanded.is_some() {
+        crate::conversion_tags::mark_history(ctx.shared, &outcome.history);
+    }
+    // The tab shows the request with its own answer. One that was refused
+    // changes nothing.
+    if let Some(id) = tab_id
+        && let Some(sent) = outcome.history.first()
+    {
+        let entry = ctx.shared.history.get(*sent);
         let mut tabs = ctx.shared.repeaters.lock();
         if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
+            (tab.https, tab.host, tab.port) = (https, host, port);
             tab.request = request;
-            tab.result_line = outcome
-                .history
-                .first()
-                .map(|history| format!("history #{history}"))
-                .unwrap_or_default();
+            tab.response = entry.and_then(|e| e.resp_raw.as_ref().map(|r| r.to_vec()));
+            tab.result_line = format!("history #{sent}");
         }
     }
-    ToolOutcome::ok(
-        json!({
+    ToolOutcome {
+        content: json!({
             "ok": !outcome.is_error,
             "history_id": outcome.history.first(),
             "sends": outcome.sends,
             "detail": outcome.content,
+            "conversion_tags_expanded": expanded.is_some(),
         })
         .to_string(),
-    )
+        ..outcome
+    }
 }
 
 fn repeater_delete(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
@@ -1698,8 +1806,28 @@ fn scope_add(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         pattern: pattern.to_string(),
         is_regex: args.get("regex").and_then(Value::as_bool).unwrap_or(false),
     };
-    ctx.shared.scope.lock().push(rule);
-    ToolOutcome::ok(json!({"added": pattern}).to_string())
+    let mut scope = ctx.shared.scope.lock();
+    scope.push(rule);
+    let note = if scope.advanced_mode() {
+        Some("advanced scope control is on, so simple rules do not count: use scope_add_urls")
+    } else if names_other_port(pattern) {
+        Some(
+            "a simple rule does not let the sending tools reach a port other than 80 and 443: use scope_add_urls for this URL",
+        )
+    } else {
+        None
+    };
+    let mut out = json!({"added": pattern});
+    if let Some(note) = note {
+        out["note"] = note.into();
+    }
+    ToolOutcome::ok(out.to_string())
+}
+
+/// A URL with a port that is not its scheme's own.
+fn names_other_port(url: &str) -> bool {
+    crate::net::AdvancedScopeRule::from_url(url, true)
+        .is_some_and(|rule| rule.port != "^80$" && rule.port != "^443$")
 }
 
 fn scope_remove(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
@@ -1714,8 +1842,11 @@ fn scope_remove(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
 }
 
 fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
+    let tools = crate::tool_settings::get(ctx.shared.as_ref());
     ToolOutcome::ok(
         json!({
+            "repeater_expand_tags": tools.repeater_expand_tags,
+            "intruder_expand_tags": tools.intruder_expand_tags,
             "speed": ctx.shared.scan_cfg.speed.load(Ordering::SeqCst),
             "accuracy": ctx.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
             "extra_checks": ctx.shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
@@ -1747,6 +1878,17 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .scan_cfg
             .accuracy
             .store(accuracy.min(2) as u8, Ordering::SeqCst);
+    }
+    {
+        let mut tools = crate::tool_settings::get(ctx.shared.as_ref());
+        let switch = |key: &str| args.get(key).and_then(Value::as_bool);
+        let repeater = switch("repeater_expand_tags");
+        let intruder = switch("intruder_expand_tags");
+        if repeater.is_some() || intruder.is_some() {
+            tools.repeater_expand_tags = repeater.unwrap_or(tools.repeater_expand_tags);
+            tools.intruder_expand_tags = intruder.unwrap_or(tools.intruder_expand_tags);
+            crate::tool_settings::set(ctx.shared.as_ref(), tools);
+        }
     }
     if let Some(on) = args.get("scanner_history").and_then(Value::as_bool) {
         let mut edits = crate::net::incoming_request_edits(ctx.shared);

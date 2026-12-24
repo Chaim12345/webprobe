@@ -171,6 +171,12 @@ pub struct InsertionPoint {
     /// Base64, nested URL parameters); a query or cookie value is kept as
     /// sent (see [`InsertionPoint::decoded_value`]).
     pub value: String,
+    /// The value as the request wrote it, when `value` is its decoded form
+    /// (a form body or nested URL parameter). See [`InsertionPoint::raw_value`].
+    pub sent: Option<String>,
+    /// Which of the URL, body or nested URL parameters called `name` this is,
+    /// from 0: a payload goes in that one only.
+    pub occurrence: usize,
     /// For a nested point (burp.Zhs3), the point whose decoded value holds it.
     pub parent: Option<Box<InsertionPoint>>,
 }
@@ -181,6 +187,8 @@ impl InsertionPoint {
             kind,
             name: name.into(),
             value: value.into(),
+            sent: None,
+            occurrence: 0,
             parent: None,
         }
     }
@@ -195,8 +203,29 @@ impl InsertionPoint {
             kind,
             name: name.into(),
             value: value.into(),
+            sent: None,
+            occurrence: 0,
             parent: Some(Box::new(parent.clone())),
         }
+    }
+
+    /// The same point as parameter `occurrence` of its name.
+    pub fn at_occurrence(mut self, occurrence: usize) -> Self {
+        self.occurrence = occurrence;
+        self
+    }
+
+    /// The same point with the value as the request wrote it.
+    pub fn sent_as(mut self, raw: &str) -> Self {
+        self.sent = Some(raw.to_string());
+        self
+    }
+
+    /// The base value as the request wrote it, where that is known: what a
+    /// request that keeps the value has to send. `value` for the kinds that
+    /// keep theirs undecoded.
+    pub fn raw_value(&self) -> &str {
+        self.sent.as_deref().unwrap_or(&self.value)
     }
 
     /// The base value as Burp's point encoder decodes it (burp.Zr4u runs

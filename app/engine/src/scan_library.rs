@@ -929,6 +929,7 @@ const HEADLESS_APPLIED: &[&str] = &[
     "sessions.macros.macros",
     "sessions.session_handling_rules.",
     // `tool_settings::apply_options`.
+    "http.status_100_responses.",
     "misc.collaborator_server.poll_over_unencrypted_http",
     "misc.collaborator_server.type",
     "misc.embedded_browser.allow_running_without_sandbox",
@@ -1030,13 +1031,17 @@ fn not_applied_impl(
                     "http.http2.enable_http2" | "http.http1.enable_keep_alive"
                 )
                 // The default resource pool is applied by `resource_pool`
-                // (it names an unknown key itself); custom pools only when
-                // there are none.
+                // (it names an unknown key itself), and so is every custom
+                // pool with a name: a task can be assigned to it.
                 || stripped.starts_with("resource_pools.default_resource_pool.")
                 || stripped == "resource_pools.custom_resource_pools"
                     && get_path(&c.tree, &p)
                         .and_then(Value::as_array)
-                        .is_some_and(Vec::is_empty)
+                        .is_some_and(|pools| {
+                            pools
+                                .iter()
+                                .all(|p| p.get("name").is_some_and(Value::is_string))
+                        })
                 || scope_applied
                     && (stripped == "target.scope" || stripped.starts_with("target.scope."));
             // Keys whose value is what WebProbe always does.
@@ -1176,18 +1181,12 @@ pub fn file_name_for(name: &str) -> String {
 pub fn save_to_dir(dir: &Path, cfg: &LibraryConfig) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(file_name_for(&cfg.name));
-    let tmp = dir.join(format!(
-        ".{}.{}.tmp",
-        file_name_for(&cfg.name),
-        std::process::id()
-    ));
-    std::fs::write(&tmp, cfg.to_burp_json())?;
-    std::fs::rename(&tmp, &path)
+    webprobe_support::files::write_atomic(&path, cfg.to_burp_json().as_bytes())
 }
 
 /// Remove entry `name` from `dir` (no error when it is already gone).
 pub fn delete_from_dir(dir: &Path, name: &str) -> std::io::Result<()> {
-    match std::fs::remove_file(dir.join(file_name_for(name))) {
+    match webprobe_support::files::remove(&dir.join(file_name_for(name))) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         r => r,
     }

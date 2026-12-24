@@ -451,7 +451,7 @@ fn scanner_and_crawler_sends_are_listed_in_history_with_their_source() {
         ("Page", "a=b")
     );
     // The row is only stored: not audited, no diff count.
-    assert!(!scan.audited && scan.diffs == 0 && scan.listener_port == 0);
+    assert!(!scan.audited && scan.diffs.is_none() && scan.listener_port == 0);
     let crawled = &rows[1];
     assert_eq!(crawled.source, HistSource::Crawler);
     assert_eq!((crawled.path.as_str(), crawled.status.as_str()), ("/b", ""));
@@ -511,4 +511,31 @@ fn a_fenced_runs_scanner_send_adds_no_history_row() {
     );
     assert!(shared.history.is_empty());
     assert!(tool_rows(&shared).is_empty());
+}
+
+/// #1819: a scan's worker has a run of its own, made before the user opened
+/// another project. What it still gets adds nothing to that project.
+#[test]
+fn a_waiting_workers_exchange_adds_nothing_after_a_project_switch() {
+    let shared = Shared::in_memory();
+    let worker = shared.scan.open_task_run(9101).child();
+    let _run = enter_task_run(worker);
+    let mut ctx = SendContext::capture();
+    ctx.tool = Some("Scanner");
+    assert!(ctx.task_run.is_some(), "the send works for the run");
+    let send = || {
+        let request = b"GET / HTTP/1.1\r\n\r\n";
+        let response = up(Some(b"HTTP/1.1 200 OK\r\n\r\n"));
+        log_tool_exchange(&shared, &ctx, "lab.test", 80, false, request, &response);
+        shared.add_crawl_items([HistEntry::default()]);
+    };
+    send();
+    let before = (tool_rows(&shared).len(), shared.crawl.items.len());
+    assert_eq!(before, (1, 1), "the scan of an open project is recorded");
+    let rows = shared.history.len();
+    crate::tasks::fence_for_project_switch(&shared, std::time::Duration::ZERO);
+    send();
+    let after = (tool_rows(&shared).len(), shared.crawl.items.len());
+    assert_eq!(after, before);
+    assert_eq!(shared.history.len(), rows);
 }

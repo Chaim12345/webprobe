@@ -3,6 +3,8 @@
 //! scope. Metadata rows only for the list; bodies only through
 //! `exchange_read`, sliced and redacted before the model sees them.
 
+use webprobe_session::history::Which;
+
 use crate::net::ScopeRules;
 use crate::net::Shared;
 
@@ -38,18 +40,18 @@ pub fn history_list(shared: &Shared, scope: &ScopeRules, args: &serde_json::Valu
             }
         },
     };
-    let rows = shared.history.rows();
-    let mut scoped: Vec<_> = rows
-        .iter()
-        .filter(|e| source.is_none_or(|source| source == e.source))
-        .filter(|e| {
-            scope.has_includes() && scope.in_scope_exchange(e.https, &e.host, e.port, &e.path)
-        })
-        .collect();
-    scoped.sort_by_key(|e| std::cmp::Reverse(e.id));
+    let mut scoped = shared.history.ids(Which::All, |e| {
+        source.is_none_or(|source| source == e.source)
+            && scope.has_includes()
+            && scope.in_scope_exchange(e.https, e.host(), e.port, e.path())
+    });
+    scoped.sort_by_key(|id| std::cmp::Reverse(*id));
     let total = scoped.len();
     let start = page * HISTORY_PAGE_ROWS;
-    let page_rows: Vec<_> = scoped.iter().skip(start).take(HISTORY_PAGE_ROWS).collect();
+    let page_ids = scoped.iter().skip(start).take(HISTORY_PAGE_ROWS);
+    let page_rows: Vec<_> = page_ids
+        .filter_map(|id| shared.history.entry(*id))
+        .collect();
     let mut context = format!(
         "{total} exchanges in scope; page {page} ({} rows)\n",
         page_rows.len()

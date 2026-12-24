@@ -116,6 +116,7 @@ fn after_switch(app: &mut App, path: &str, what: &str) {
     // Switching projects drops any team attach (F-26): the new project is
     // a different document than the one the server holds.
     app.proj.team = None;
+    crate::recovery::switched(app, std::path::Path::new(path));
     // The session now belongs to a project that loaded.
     app.proj.load_failed = false;
     app.proj.status = what.to_string();
@@ -144,12 +145,12 @@ fn save_current(app: &mut App) -> Result<(), String> {
 }
 
 /// What was read off the UI thread: the project, or why it could not be
-/// read. The restore at start also converts the history items there
-/// (`project_io::history_entries`); Open leaves that to the switch.
+/// read. The history items are converted there too
+/// (`project_io::history_entries`): for a long history that writes a lot.
 type Loaded = Result<
     (
         webprobe_core::project::ProjectData,
-        Option<Vec<webprobe_core::net::HistEntry>>,
+        Option<webprobe_core::history::Prepared>,
     ),
     String,
 >;
@@ -183,8 +184,8 @@ impl Opening {
 /// no `--config-file` named it, which leaves the project's value alone.
 #[derive(Clone, Default)]
 pub struct StartupOverrides {
-    /// Set only when a config file named `http.http2.enable_http2`.
-    pub http: Option<webprobe_core::burp_config::HttpOptions>,
+    /// The HTTP options a config file named, each on its own.
+    pub http: webprobe_core::burp_config::NamedHttpOptions,
     pub scope: Option<webprobe_core::net::ScopeRules>,
     pub out_of_scope: Option<webprobe_core::net::OutOfScopeRequests>,
     pub timeouts: Option<webprobe_core::dns::Timeouts>,
@@ -207,9 +208,7 @@ impl StartupOverrides {
     /// (the headless commands do the same). Nothing after it was applied.
     pub fn apply(&self, app: &mut App) -> Result<(), String> {
         use webprobe_core::net;
-        if let Some(http) = &self.http {
-            webprobe_core::scan_config::apply_http_options(&app.shared, http);
-        }
+        webprobe_core::scan_config::apply_named_http_options(&app.shared, &self.http);
         if let Some(scope) = self.scope.clone() {
             *app.shared.scope.lock() = scope;
         }
@@ -273,7 +272,10 @@ pub fn open_in_background(app: &mut App, path: &str) -> Result<(), String> {
     let file = std::path::PathBuf::from(path);
     let Ok(result) = read_in_background(move || {
         project_files::checked_load(&file)
-            .map(|(_, data)| (data, None))
+            .map(|(_, data)| {
+                let history = crate::project_io::history_entries(&data);
+                (data, Some(history))
+            })
             .map_err(String::from)
     }) else {
         // No thread to read on: open on this one.
@@ -383,7 +385,7 @@ fn finish_burp_import(
         let merged = webprobe_core::burp_project::merge(current, data, &mut summary);
         crate::project_io::apply_project(app, &merged, true);
     } else {
-        switch_to(app, path, data)?;
+        switch_to(app, path, data, None)?;
     }
     app.proj.import_summary = Some(summary.lines());
     Ok(())
@@ -456,7 +458,7 @@ fn restore_behind_window(
 /// words `project_io::restore_project` reports a failure in, and convert
 /// its history items, which is most of the work of a large project.
 fn read_for_restore(file: &std::path::Path) -> Loaded {
-    let data = webprobe_core::project::load(file).map_err(|e| e.to_string())?;
+    let data = webprobe_core::project::open(file).map_err(|e| e.to_string())?;
     let history = crate::project_io::history_entries(&data);
     Ok((data, Some(history)))
 }
@@ -484,7 +486,7 @@ pub fn poll_opening(app: &mut App) -> bool {
     }
     let done = match &opening.burp {
         Some(import) => finish_burp_import(app, &path, import, loaded),
-        None => loaded.and_then(|(data, _)| switch_to(app, &path, data)),
+        None => loaded.and_then(|(data, history)| switch_to(app, &path, data, history)),
     };
     match done {
         Ok(()) => {
@@ -584,7 +586,7 @@ fn restoring_progress(bytes: u64, elapsed: std::time::Duration) -> String {
 /// what the save just wrote, not the older on-disk state.
 pub fn open(app: &mut App, path: &str) -> Result<(), String> {
     let (_, checked) = project_files::checked_load(std::path::Path::new(path))?;
-    switch_to(app, path, checked)
+    switch_to(app, path, checked, None)
 }
 
 /// Leave the current session for the project at `path`, whose file was
@@ -593,6 +595,7 @@ fn switch_to(
     app: &mut App,
     path: &str,
     checked: webprobe_core::project::ProjectData,
+    history: Option<webprobe_core::history::Prepared>,
 ) -> Result<(), String> {
     let p = std::path::Path::new(path);
     // Saving the session being left can only change the file being opened
@@ -608,14 +611,15 @@ fn switch_to(
         _ => true,
     };
     save_current(app)?;
-    let data = if same_file {
-        drop(checked);
-        webprobe_core::project::load(p).map_err(|e| format!("{path}: {e}"))?
+    let (data, history) = if same_file {
+        drop((checked, history));
+        let data = webprobe_core::project::open(p).map_err(|e| format!("{path}: {e}"))?;
+        (data, None)
     } else {
-        checked
+        (checked, history)
     };
     app.proj.path = path.to_string();
-    crate::project_io::apply_project(app, &data, true);
+    crate::project_io::apply_project_with(app, &data, true, history);
     after_switch(app, path, "Opened project");
     Ok(())
 }
@@ -663,6 +667,87 @@ fn resolved(path: &str) -> std::path::PathBuf {
             .join(name),
         _ => abs,
     }
+}
+
+/// `path` names the file the session belongs to, whatever its spelling.
+pub(crate) fn is_open_project(app: &App, path: &str) -> bool {
+    let open = &app.proj.path;
+    !path.is_empty()
+        && !open.is_empty()
+        && (resolved(path) == resolved(open)
+            || same_inode(std::path::Path::new(path), std::path::Path::new(open)))
+}
+
+/// The "Project file" box with Save and Restore.
+pub fn project_file_box(app: &mut App, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Project file")
+                .size(12.0)
+                .color(theme::ink_faint()),
+        );
+        let mut typed = (app.proj.path_draft.clone()).unwrap_or_else(|| app.proj.path.clone());
+        let field = crate::file_chooser::path_field(
+            ui,
+            "project_save_as",
+            &mut typed,
+            "/path/to/project.json",
+            360.0,
+            crate::file_chooser::Mode::Save,
+        );
+        if field.changed() {
+            app.proj.path_draft = (typed != app.proj.path).then(|| typed.clone());
+        }
+        if ui.button("Save project").clicked() {
+            save_project_at(app, ui.ctx(), &typed);
+        }
+        if ui.button("Restore project").clicked() {
+            restore_project_from(app, &typed);
+        }
+    });
+}
+
+/// "Save project" with `path` in the box. Another file than the session's
+/// becomes the session's once the save has succeeded; one that exists is
+/// only replaced by a second click (#1865).
+pub(crate) fn save_project_at(app: &mut App, ctx: &egui::Context, path: &str) {
+    if is_open_project(app, path) {
+        app.proj.path_draft = None;
+        let _ = crate::project_io::save_project(app, false);
+        return;
+    }
+    if path.trim().is_empty() {
+        say_failed(app, "Type a path to save the project to".into());
+        return;
+    }
+    if !crate::export_guard::may_write(ctx, "project_save", path) {
+        return;
+    }
+    let before = std::mem::replace(&mut app.proj.path, path.to_string());
+    if crate::project_io::save_project(app, false).is_ok() {
+        app.proj.path_draft = None;
+        // This file holds the session, whatever was wrong with the last.
+        app.proj.load_failed = false;
+    } else {
+        app.proj.path = before;
+    }
+}
+
+/// "Restore project" with `path` in the box: the session's own file is read
+/// again, any other is opened as Project > Open does, which saves the
+/// session to its own file first and leaves all as it is when `path` cannot
+/// be read.
+pub(crate) fn restore_project_from(app: &mut App, path: &str) {
+    if is_open_project(app, path) {
+        crate::project_io::restore_project(app, false);
+    } else if let Err(e) = open(app, path) {
+        say_failed(app, format!("restore failed: {e}"));
+    }
+}
+
+fn say_failed(app: &mut App, what: String) {
+    app.proj.status = what.clone();
+    feedback::toast(Level::Error, what);
 }
 
 /// Start an empty project saved at `path` (or a temporary one when `None`).
@@ -742,8 +827,13 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
 type StartAction = Box<dyn FnOnce(&mut App) -> Result<(), String>>;
 
 fn summary_line(s: &project_files::Summary) -> String {
+    let layout = if s.older_layout {
+        format!(". {}", crate::project_io::OLDER_LAYOUT)
+    } else {
+        String::new()
+    };
     webprobe_core::util::plurals(format!(
-        "{} request(s), {} issue(s), {} Repeater tab(s); saved {}; {} KB",
+        "{} request(s), {} issue(s), {} Repeater tab(s); saved {}; {} KB{layout}",
         s.history,
         s.issues,
         s.repeater_tabs,
@@ -1283,10 +1373,16 @@ mod tests {
         assert_eq!(behind.proj.status, before.proj.status);
         assert_eq!(behind.proj.load_failed, before.proj.load_failed);
         assert_eq!(behind.proj.path, before.proj.path);
-        assert_eq!(behind.proj.autosave_sig, before.proj.autosave_sig);
+        // Each session has a CA of its own.
+        let counts = |app: &App| {
+            let (history, issues, messages, _) = app.proj.autosave_sig;
+            (history, issues, messages)
+        };
+        assert_eq!(counts(&behind), counts(&before));
+        let latched = behind.proj.autosave_sig;
         assert_eq!(
-            behind.proj.autosave_sig,
-            crate::autosave_signature(&behind),
+            latched,
+            crate::autosave_signature(&mut behind),
             "the restore itself is not a change to save"
         );
         assert_eq!(behind.proj.chooser.open, before.proj.chooser.open);
@@ -1301,6 +1397,22 @@ mod tests {
         );
         assert_eq!(snapshot_json(&mut behind), snapshot_json(&mut before));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_in_the_older_layout_says_so_where_it_is_described() {
+        let mut summary = project_files::Summary {
+            version: 2,
+            saved_at: 0,
+            history: 1,
+            issues: 0,
+            repeater_tabs: 0,
+            bytes: 2048,
+            older_layout: false,
+        };
+        assert!(summary_line(&summary).ends_with("2 KB"));
+        summary.older_layout = true;
+        assert!(summary_line(&summary).ends_with(crate::project_io::OLDER_LAYOUT));
     }
 
     /// #1694: "Restore the autosaved project" in the crash-recovery prompt
@@ -1464,9 +1576,7 @@ mod tests {
         finish_restore_at_start(&mut app, &path, data, &StartupOverrides::default(), true).unwrap();
         assert_eq!(app.proj.path, here);
         assert!(
-            app.shared
-                .history
-                .with_rows(|h| h.iter().any(|e| e.id == 77)),
+            app.shared.history.row(77).is_some(),
             "the session keeps its own history"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -1525,11 +1635,6 @@ mod tests {
         app.log.store.lock().seen = 77;
         app.decoder.input = "previous secret".into();
         app.hist.sel = Some(77);
-        app.shared
-            .scan_cfg
-            .locations
-            .lock()
-            .insert("previous-project.test:80/".into());
         // Tools the project file does not hold.
         app.sequencer.requests.push(net::HistEntry {
             id: 77,
@@ -1543,6 +1648,52 @@ mod tests {
             text: "previous conversation".into(),
         });
         (app, dir)
+    }
+
+    /// #1882: what a save would write differently is a change, also when the
+    /// numbers of items stay as they are.
+    #[test]
+    fn the_autosave_sees_changes_that_keep_the_numbers() {
+        type Change = fn(&mut App);
+        let changes: [(&str, Change); 8] = [
+            ("note", |app| {
+                (app.shared.history).update(77, |e| e.note = Some("n".into()));
+            }),
+            ("false positive", |app| {
+                app.shared.issues.lock()[0].false_positive = true;
+            }),
+            ("Repeater edit of the same length", |app| {
+                // The first tab is the empty one of a new session.
+                let mut tabs = app.shared.repeaters.lock();
+                let tab = tabs.iter_mut().find(|t| t.id == 79).unwrap();
+                tab.request = tab.request.replace("GET", "PUT");
+            }),
+            ("Repeater name", |app| {
+                app.shared.repeaters.lock()[0].name = "login".into();
+            }),
+            ("Decoder", |app| app.decoder.input = "another text".into()),
+            ("Sequencer", |app| app.sequencer.requests.clear()),
+            ("macro", |app| {
+                app.shell.macro_ed.request = "GET /m HTTP/1.1\r\n\r\n".into();
+            }),
+            ("Intruder", |app| {
+                app.intr.target = "https://other.test".into()
+            }),
+        ];
+        let (mut app, dir) = session_with_traffic("autosave-changes");
+        let mut last = crate::autosave_signature(&mut app);
+        for (what, change) in changes {
+            change(&mut app);
+            let now = crate::autosave_signature(&mut app);
+            assert_ne!(now, last, "{what}");
+            assert_eq!((now.0, now.1, now.2), (last.0, last.1, last.2), "{what}");
+            assert_eq!(now, crate::autosave_signature(&mut app), "{what}: stable");
+            last = now;
+        }
+        // Another tab is not worth a save.
+        app.tab = crate::nav::Tab::Decoder;
+        assert_eq!(crate::autosave_signature(&mut app), last);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn assert_empty_session(app: &App) {
@@ -1576,10 +1727,6 @@ mod tests {
             "project inherited the assistant's conversation"
         );
         assert!(app.search.results.is_empty());
-        assert!(
-            app.shared.scan_cfg.locations.lock().is_empty(),
-            "project inherited the passive audit's location count"
-        );
     }
 
     #[test]

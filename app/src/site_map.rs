@@ -1,9 +1,9 @@
 //! Target > Site map without its drawing: the filter, the contents and
 //! their tree, and the issue markers.
 
-use crate::net::{HistEntry, HistRow, Shared};
+use crate::net::{HistRow, Listed, Shared};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use webprobe_core::history::Cursor;
+use webprobe_core::history::{Cursor, Row, Shot, index_of};
 
 /// Burp's site map filter (the subset WebProbe offers).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -30,18 +30,18 @@ impl SiteFilter {
     }
 
     /// Whether a requested item also passes the settings-mode rules.
-    pub fn keeps_entry(&self, e: &crate::net::HistEntry) -> bool {
-        if self.rules.only_commented && e.note.as_deref().is_none_or(|n| n.trim().is_empty()) {
+    pub fn keeps_entry(&self, e: &impl Listed) -> bool {
+        if self.rules.only_commented && e.note().is_none_or(|n| n.trim().is_empty()) {
             return false;
         }
-        if self.rules.only_highlighted && e.highlight.is_none() {
+        if self.rules.only_highlighted && e.highlight().is_none() {
             return false;
         }
         self.rules.keeps(
             crate::net::burp_mime_of(e),
-            &e.status,
-            &e.extension,
-            e.params,
+            e.status(),
+            e.extension(),
+            e.params(),
         )
     }
 }
@@ -258,26 +258,58 @@ impl MapNode {
     }
 }
 
+/// The most levels the tree has under a host. The tree is walked and drawn
+/// one call per level, so its depth is not the server's to choose.
+const MAX_LEVELS: usize = 32;
+
 /// The site map tree nodes for a path: its folders (with their trailing
 /// slash) and the file. The query is left out, so every query variant of
 /// a path sits under one node and shows as a Contents row (#951, as Burp).
+/// What is deeper than [`MAX_LEVELS`] is one node, named by the rest of the
+/// path.
 pub fn path_segments(path: &str) -> Vec<String> {
     let p = path.split(['?', '#']).next().unwrap_or(path);
-    let parts: Vec<&str> = p.split('/').collect();
-    let last = parts.len() - 1;
-    parts
-        .into_iter()
-        .enumerate()
-        .filter(|(_, seg)| !seg.is_empty())
-        // Folders keep their trailing slash, as Burp's tree shows them.
-        .map(|(i, seg)| {
-            if i < last {
-                format!("{seg}/")
-            } else {
-                seg.to_string()
-            }
-        })
-        .collect()
+    let mut segments: Vec<String> = Vec::new();
+    // Folders keep their trailing slash, as Burp's tree shows them.
+    for segment in p.split_inclusive('/').filter(|s| *s != "/") {
+        let full = segments.len() == MAX_LEVELS;
+        match segments.last_mut() {
+            Some(rest) if full => rest.push_str(segment),
+            _ => segments.push(segment.to_string()),
+        }
+    }
+    segments
+}
+
+/// An item of the site map: whether it is the crawler's, and its id. Proxy
+/// history and crawler items number independently.
+pub type ItemKey = (bool, u64);
+
+/// The items of the site map as they are at one moment: for the length of a
+/// frame, or of a worker's build, since the contents keep only ids (DL-6).
+pub struct Items {
+    history: Shot,
+    crawl: Shot,
+}
+
+impl Items {
+    pub fn of(shared: &Shared) -> Self {
+        Items {
+            history: shared.history.shot(),
+            crawl: shared.crawl.items.shot(),
+        }
+    }
+
+    /// What tables show of an item; `None` when it was deleted.
+    pub fn row(&self, (crawled, id): ItemKey) -> Option<Row> {
+        let shot = if crawled { &self.crawl } else { &self.history };
+        shot.row(id)
+    }
+
+    /// The whole item.
+    pub fn entry(&self, key: ItemKey) -> Option<HistRow> {
+        self.row(key).map(|row| row.entry())
+    }
 }
 
 /// What Target > Site map shows: the items and links that pass the filter,
@@ -286,9 +318,9 @@ pub fn path_segments(path: &str) -> Vec<String> {
 /// history again.
 #[derive(Clone, Default)]
 pub struct SiteContents {
-    history: Vec<HistRow>,
-    /// The crawler's items: they number independently of the history's.
-    crawl: Vec<HistRow>,
+    /// The ids of the items, oldest first.
+    history: Vec<u64>,
+    crawl: Vec<u64>,
     /// Unrequested items (origin, path): the passive crawl's links, then
     /// the folders in `emptied`.
     pub links: Vec<(String, String)>,
@@ -332,12 +364,12 @@ impl SiteContents {
         let before = (self.history.len(), self.crawl.len());
         for e in new.unwrap_or_default() {
             if self.take_in(shared, filter, keeps_row, &e, false) {
-                self.history.push(e);
+                self.history.push(e.id);
             }
         }
         for e in crawled.unwrap_or_default() {
             if self.take_in(shared, filter, keeps_row, &e, true) {
-                self.crawl.push(e);
+                self.crawl.push(e.id);
             }
         }
         let from = (links_len, self.emptied.len());
@@ -374,7 +406,7 @@ impl SiteContents {
         *self = Self::in_place_of(self.version);
     }
 
-    fn read(&mut self, shared: &Shared) -> (Option<Vec<HistRow>>, Option<Vec<HistRow>>) {
+    fn read(&mut self, shared: &Shared) -> (Option<Vec<Row>>, Option<Vec<Row>>) {
         // Proxied rows: a scan's requests listed in history (#1666) are not
         // site map contents. The crawler's are, from their own store (Burp
         // keeps them out of Proxy history but in the site map).
@@ -394,12 +426,12 @@ impl SiteContents {
         shared: &Shared,
         filter: &SiteFilter,
         keeps_row: &dyn Fn(u64) -> bool,
-        e: &HistEntry,
+        e: &Row,
         crawled: bool,
     ) -> bool {
         let origin = crate::net::history_host(e);
-        let url = || format!("{origin}{}", e.path);
-        if !filter.keeps(&origin, &e.path, || crate::net::in_scope(shared, &url())) {
+        let url = || format!("{origin}{}", e.path());
+        if !filter.keeps(&origin, e.path(), || crate::net::in_scope(shared, &url())) {
             return false;
         }
         let row = if crawled {
@@ -408,11 +440,11 @@ impl SiteContents {
             e.id
         };
         if filter.keeps_entry(e) && keeps_row(row) {
-            self.tree.entry(origin).or_default().insert(&e.path, true);
+            self.tree.entry(origin).or_default().insert(e.path(), true);
             return true;
         }
         if !filter.rules.hide_empty_folders
-            && let Some(folder) = folder_of(&e.path)
+            && let Some(folder) = folder_of(e.path())
         {
             self.emptied.insert((origin, folder));
         }
@@ -473,11 +505,10 @@ impl SiteContents {
         self.history.len() + self.crawl.len()
     }
 
-    /// The items: the history's, then the crawler's, each oldest first,
-    /// with whether the crawler requested it.
-    pub fn entries(&self) -> impl Iterator<Item = (bool, &HistEntry)> {
-        let history = self.history.iter().map(|e| (false, &**e));
-        history.chain(self.crawl.iter().map(|e| (true, &**e)))
+    /// The items: the history's, then the crawler's, each oldest first.
+    pub fn items(&self) -> impl Iterator<Item = ItemKey> {
+        let history = self.history.iter().map(|id| (false, *id));
+        history.chain(self.crawl.iter().map(|id| (true, *id)))
     }
 
     /// How many items there are, of the history and of the crawler.
@@ -486,31 +517,33 @@ impl SiteContents {
     }
 
     /// The items after the first `from` ([`Self::counts`]) in the order of
-    /// [`Self::entries`], each with its place among its kind.
-    pub fn after(&self, from: (usize, usize)) -> impl Iterator<Item = (bool, usize, &HistRow)> {
-        let of = |rows: &'_ [HistRow], from: usize| from.min(rows.len());
+    /// [`Self::items`], each with its place among its kind.
+    pub fn after(&self, from: (usize, usize)) -> impl Iterator<Item = (usize, ItemKey)> {
+        let of = |rows: &[u64], from: usize| from.min(rows.len());
         let (h, c) = (of(&self.history, from.0), of(&self.crawl, from.1));
         let history = self.history[h..].iter().enumerate();
         let crawl = self.crawl[c..].iter().enumerate();
         history
-            .map(move |(i, e)| (false, h + i, e))
-            .chain(crawl.map(move |(i, e)| (true, c + i, e)))
+            .map(move |(i, id)| (h + i, (false, *id)))
+            .chain(crawl.map(move |(i, id)| (c + i, (true, *id))))
     }
 
-    /// The `i`th of [`Self::entries`].
-    pub fn get(&self, i: usize) -> Option<(bool, &HistEntry)> {
-        match self.history.get(i) {
-            Some(e) => Some((false, e)),
-            None => self.crawl.get(i - self.history.len()).map(|e| (true, &**e)),
-        }
+    /// [`Self::find`] for a frame: not while a project just opened has yet to
+    /// read the item.
+    pub fn find_shown(&self, shared: &Shared, key: ItemKey) -> Option<HistRow> {
+        let row = Items::of(shared).row(key)?;
+        row.is_in().then(|| self.find(shared, key)).flatten()
     }
 
-    /// The item a selection key points at. Proxy history and crawler items
-    /// number independently, so the id alone is ambiguous: the key is
-    /// (is_crawl, id).
-    pub fn find(&self, (crawled, id): (bool, u64)) -> Option<&HistEntry> {
-        let rows = if crawled { &self.crawl } else { &self.history };
-        webprobe_core::history::index_of(rows, id).map(|i| &*rows[i])
+    /// The item a selection points at, while it is among these.
+    pub fn find(&self, shared: &Shared, key: ItemKey) -> Option<HistRow> {
+        let (crawled, id) = key;
+        let (ids, store) = if crawled {
+            (&self.crawl, &shared.crawl.items)
+        } else {
+            (&self.history, &shared.history)
+        };
+        index_of(ids, id).and_then(|_| store.entry(id))
     }
 }
 
@@ -535,6 +568,7 @@ pub fn folder_of(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::HistEntry;
 
     /// Burp 2026.11.3's default `target.filter`, read into a fresh filter
     /// and written again, gives the same object.
@@ -748,19 +782,11 @@ mod tests {
     }
 
     fn assert_same(a: &SiteContents, b: &SiteContents, what: &str) {
-        let rows = |c: &SiteContents| -> Vec<(bool, u64)> {
-            c.entries().map(|(crawled, e)| (crawled, e.id)).collect()
-        };
+        let rows = |c: &SiteContents| -> Vec<ItemKey> { c.items().collect() };
         assert_eq!(rows(a), rows(b), "{what}: rows");
         assert_eq!(a.links, b.links, "{what}: links");
         assert_eq!(a.tree, b.tree, "{what}: tree");
         assert_eq!(a.len(), rows(a).len());
-        for (i, key) in rows(a).into_iter().enumerate() {
-            let (crawled, e) = a.get(i).unwrap();
-            assert_eq!((crawled, e.id), key);
-            assert_eq!(a.find(key).unwrap().id, e.id);
-        }
-        assert!(a.get(a.len()).is_none());
     }
 
     #[test]
@@ -819,6 +845,11 @@ mod tests {
         c.follow(&shared, &filter, &keeps);
         assert_same(&c, &anew(&shared, &filter, &keeps), "removed links");
         assert!(!c.tree["http://a.test"].children.contains_key("link1/"));
+        for key in c.items() {
+            assert_eq!(c.find(&shared, key).unwrap().id, key.1);
+        }
+        assert!(c.find(&shared, (false, 2)).is_none(), "a removed row");
+        assert!(c.find(&shared, (true, 2)).is_none(), "not the crawler's");
         // An edited row or a changed filter: the caller asks for a rebuild.
         filter.rules.only_commented = true;
         shared.history.update(3, |e| e.note = Some("n".into()));
@@ -826,6 +857,26 @@ mod tests {
         c.follow(&shared, &filter, &keeps);
         assert_same(&c, &anew(&shared, &filter, &keeps), "another filter");
         assert_eq!(c.len(), 1);
+    }
+
+    #[test]
+    fn a_very_deep_path_ends_in_one_node() {
+        let path = format!("/{}end", "a/".repeat(50_000));
+        let segments = path_segments(&path);
+        assert_eq!(segments.len(), MAX_LEVELS);
+        assert_eq!(format!("/{}", segments.concat()), path);
+        assert_eq!(path_segments("//a//b/"), ["a/", "b/"]);
+
+        let shared = Shared::in_memory();
+        shared.history.push(entry(2, &path, "200"));
+        let mut c = anew(&shared, &SiteFilter::default(), &|_| true);
+        c.mark(&[("a.test".into(), path, 0)], "1", &|_| true);
+        let (mut levels, mut node) = (0, c.tree.values().next().unwrap());
+        while let Some(next) = node.children.values().next() {
+            assert_eq!(next.worst, Some(0));
+            (levels, node) = (levels + 1, next);
+        }
+        assert_eq!(levels, MAX_LEVELS);
     }
 
     #[test]

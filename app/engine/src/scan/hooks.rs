@@ -17,10 +17,6 @@ impl ScanHooks for LiveHooks {
         crate::crawl::crawl_links(origin, path, resp)
     }
 
-    fn crawl_max_unique_locations(&self) -> usize {
-        CRAWL_MAX_UNIQUE_LOCATIONS
-    }
-
     fn passive_check_live(&self, shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
         passive_check_live(shared, e)
     }

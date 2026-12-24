@@ -65,6 +65,8 @@ pub struct TargetView {
     pub window: Option<Box<SiteWindow>>,
     /// Contents menu > "Add notes", while its window is open.
     pub note_edit: Option<NoteEdit>,
+    /// While a node's menu is open: the item "Record an issue" is for.
+    pub menu_latest: RowCache<NodeMenuKey, Option<net::HistRow>>,
     pub map_cache_len: usize,
     /// Target > Authorization.
     pub authz: crate::authz_view::AuthzView,
@@ -90,6 +92,16 @@ impl TargetView {
     pub fn open_window(&mut self) {
         self.window.get_or_insert_with(Default::default);
     }
+}
+
+/// What [`TargetView::menu_latest`] was looked up for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeMenuKey {
+    pub origin: String,
+    pub branch: String,
+    /// The history's and the crawl items' (row count, newest id) and edits.
+    pub stamps: [(usize, u64); 2],
+    pub edits: [u64; 2],
 }
 
 /// The second site map window: its own node, filter and selection over the
@@ -191,6 +203,7 @@ impl Default for TargetView {
             site_tab: 0,
             window: None,
             note_edit: None,
+            menu_latest: Default::default(),
             map_cache_len: usize::MAX,
             authz: Default::default(),
         }

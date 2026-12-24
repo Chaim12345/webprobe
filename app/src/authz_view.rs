@@ -14,6 +14,7 @@ use webprobe_core::authz::{
 };
 use webprobe_core::net::{HistEntry, Shared};
 
+use crate::authz_session_ui::{self, SessionDialog, SignIn};
 use crate::row_cache::RowCache;
 use crate::{feedback, msgpane, table, theme};
 
@@ -32,6 +33,7 @@ pub struct Draft {
     pub headers: String,
     /// Header names, comma separated.
     pub remove: String,
+    pub sign_in: SignIn,
 }
 
 impl Draft {
@@ -46,6 +48,13 @@ impl Draft {
                 .collect::<Vec<_>>()
                 .join("\n"),
             remove: i.remove.join(", "),
+            sign_in: SignIn {
+                login: i.login.clone(),
+                keep_login: i.keep_login,
+                login_env: i.login_env.clone(),
+                expired_if: i.expired_if.clone(),
+                rules: i.rules.clone(),
+            },
         }
     }
 
@@ -66,6 +75,11 @@ impl Draft {
             "cookies": self.cookies,
             "headers": headers,
             "remove": remove,
+            "login": self.sign_in.login,
+            "keep_login": self.sign_in.keep_login,
+            "login_env": self.sign_in.login_env,
+            "expired_if": self.sign_in.expired_if,
+            "rules": self.sign_in.rules,
         })
     }
 }
@@ -101,6 +115,7 @@ pub struct AuthzView {
     /// The identities revision the drafts were read from.
     seen: Option<u64>,
     pub drafts: Vec<Draft>,
+    pub session: SessionDialog,
     error: String,
     pub branch: String,
     pub items: String,
@@ -120,6 +135,7 @@ impl Default for AuthzView {
         AuthzView {
             seen: None,
             drafts: Vec::new(),
+            session: SessionDialog::default(),
             error: String::new(),
             branch: String::new(),
             items: String::new(),
@@ -196,6 +212,7 @@ pub fn show<P: Copy>(
 ) -> Option<Command<P>> {
     follow_bar(view, shared, ui);
     identities(view, shared, ui);
+    session_dialog(view, shared, ui.ctx());
     run_bar(view, shared, ui);
     ui.add_space(theme::SPACE_XS);
     matrix(view, shared, issue_menu, ui)
@@ -248,6 +265,7 @@ fn identities(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
             .map(Draft::from_identity)
             .collect();
         view.error.clear();
+        view.session.editing = None;
     }
     let mut changed = false;
     egui::CollapsingHeader::new("Identities (highest privilege first)")
@@ -255,7 +273,7 @@ fn identities(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
         .default_open(true)
         .show(ui, |ui| {
             let count = view.drafts.len();
-            let (mut up, mut remove) = (None, None);
+            let (mut up, mut remove, mut edit) = (None, None, None);
             egui::ScrollArea::vertical()
                 .id_salt("authz_identity_list")
                 .max_height(150.0)
@@ -282,6 +300,9 @@ fn identities(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                                 )
                                 .changed();
                             changed |= field(ui, &mut d.remove, "Headers to remove", 160.0);
+                            if ui.button(authz_session_ui::BUTTON).clicked() {
+                                edit = Some(i);
+                            }
                             if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
                                 up = Some(i);
                             }
@@ -291,6 +312,12 @@ fn identities(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                         });
                     }
                 });
+            if edit.is_some() {
+                view.session.editing = edit;
+            }
+            if up.is_some() || remove.is_some() {
+                view.session.editing = None;
+            }
             if let Some(i) = up {
                 view.drafts.swap(i - 1, i);
                 changed = true;
@@ -319,9 +346,34 @@ fn identities(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                 ui.label(RichText::new(&view.error).size(12.0).color(theme::bad()));
             }
         });
-    if !changed {
-        return;
+    if changed {
+        apply(view, shared);
     }
+}
+
+/// The open identity's login and rules.
+fn session_dialog(view: &mut AuthzView, shared: &Arc<Shared>, ctx: &egui::Context) {
+    let Some(index) = view.session.editing else {
+        return;
+    };
+    let Some(draft) = view.drafts.get_mut(index) else {
+        view.session.editing = None;
+        return;
+    };
+    if authz_session_ui::show(
+        &mut view.session,
+        &draft.name,
+        &mut draft.sign_in,
+        &view.error,
+        shared,
+        ctx,
+    ) {
+        apply(view, shared);
+    }
+}
+
+/// Put the drafts in force, or say why not.
+fn apply(view: &mut AuthzView, shared: &Arc<Shared>) {
     let json = serde_json::Value::Array(view.drafts.iter().map(Draft::to_json).collect());
     let set = authz::parse_identities(&json).and_then(|list| authz::set_identities(shared, list));
     match set {

@@ -7,6 +7,8 @@ pub struct ExtView {
     /// Extensions (Burp layout).
     pub sub: usize,
     pub sel: Option<usize>,
+    /// How many rows the Installed table had in the last frame.
+    pub listed: usize,
     pub table: table::TableState,
     pub detail: usize,
     pub add_open: bool,
@@ -26,6 +28,8 @@ pub struct ExtView {
     pub add_result: std::sync::Arc<std::sync::Mutex<Option<crate::extensions_ui::AddResult>>>,
     /// A tab refresh is in flight / when the last one started (UI time).
     pub tab_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A stopped extension is being started again.
+    pub restarting: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// F-21: unanswered "may this extension use WebProbe AI?" questions.
     pub ai_consent: crate::extensions_ui::AiConsent,
     pub tab_at: f64,
@@ -70,6 +74,7 @@ impl Default for ExtView {
                 .filter(|n| *n < 6)
                 .unwrap_or(0),
             sel: None,
+            listed: 0,
             table: table::TableState::sorted(),
             detail: 0,
             add_open: false,
@@ -82,6 +87,7 @@ impl Default for ExtView {
             add_auto_reload: false,
             add_result: Default::default(),
             tab_busy: Default::default(),
+            restarting: Default::default(),
             tab_at: 0.0,
             bcheck_load_path: String::new(),
             bcheck_ui_cache: Default::default(),

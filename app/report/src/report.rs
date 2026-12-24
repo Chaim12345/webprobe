@@ -27,8 +27,9 @@
 
 mod issue_texts;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use webprobe_core::history::{ProxyHistory, Which};
 
 use webprobe_core::scan::ScanIssue;
 use webprobe_core::util::html_encode;
@@ -420,8 +421,13 @@ impl ReportIssue {
 /// `Some(Some(port))` for an explicit port, `Some(None)` for a Host header
 /// without one (the scheme's default), `None` when there is no evidence or
 /// no Host header for the issue's host.
-fn evidence_port(i: &ScanIssue) -> Option<Option<u16>> {
-    let req = &i.evidence.first()?.request;
+pub(crate) fn evidence_port(i: &ScanIssue) -> Option<Option<u16>> {
+    request_port(&i.evidence.first()?.request, &i.host)
+}
+
+/// The port the Host header of `req` names for `host`, as [`evidence_port`]
+/// gives it.
+pub(crate) fn request_port(req: &[u8], host: &str) -> Option<Option<u16>> {
     let head_end = req
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -443,7 +449,7 @@ fn evidence_port(i: &ScanIssue) -> Option<Option<u16>> {
     };
     h.trim_start_matches('[')
         .trim_end_matches(']')
-        .eq_ignore_ascii_case(i.host.trim_start_matches('[').trim_end_matches(']'))
+        .eq_ignore_ascii_case(host.trim_start_matches('[').trim_end_matches(']'))
         .then_some(port)
 }
 
@@ -462,6 +468,22 @@ fn origin_with_port(host: &str, port: Option<u16>) -> String {
         Some(80) | None => format!("http://{host}"),
         Some(p) => format!("http://{host}:{p}"),
     }
+}
+
+/// The rows of `store` that [`build_report_issues`] can look one of `issues`
+/// up in: those with an issue's host and path.
+pub fn rows_named_by(
+    issues: &[ScanIssue],
+    store: &ProxyHistory,
+    which: Which,
+) -> Vec<webprobe_core::net::HistRow> {
+    let named: HashSet<(&str, &str)> = (issues.iter())
+        .map(|i| (i.host.as_str(), i.path.as_str()))
+        .collect();
+    store.select(which, |e| {
+        let path = e.path().split('?').next().unwrap_or("");
+        named.contains(&(e.host(), path))
+    })
 }
 
 /// Assemble report issues. The evidence is the exchange(s) the scanner stored
@@ -531,7 +553,12 @@ pub fn build_report_issues(
                 origin,
                 ip: ev.map(|e| e.ip.clone()).unwrap_or_default(),
                 path: i.path.clone(),
-                location: i.path.clone(),
+                // As Burp writes it: `/search [q parameter]`.
+                location: if i.insertion_point.is_empty() {
+                    i.path.clone()
+                } else {
+                    format!("{} [{}]", i.path, i.insertion_point)
+                },
                 severity: severity_index(&i.sev),
                 confidence: confidence_index(&i.confidence),
                 false_positive: i.false_positive,
@@ -1181,6 +1208,12 @@ fn toc_html(sections: &[Section], prefix: &mut Vec<usize>, levels: u8, out: &mut
     }
 }
 
+/// An issue's own text: HTML in which only plain formatting tags count, as in
+/// the issue view (#1786).
+fn detail_html(text: &str) -> String {
+    webprobe_core::util::sanitize_issue_html(text).replace('\n', "<br>")
+}
+
 fn issue_body_html(is: &ReportIssue, o: &ReportOptions, out: &mut String) {
     out.push_str("<h2>Summary</h2>\n<table class=\"summary_table\">\n");
     out.push_str(&format!(
@@ -1215,13 +1248,13 @@ fn issue_body_html(is: &ReportIssue, o: &ReportOptions, out: &mut String) {
     if let (true, Some(d)) = (o.issue_detail, &is.detail) {
         out.push_str(&format!(
             "<h2>Issue detail</h2>\n<span class=\"TEXT\">{}</span>\n",
-            html_encode(d).replace('\n', "<br>")
+            detail_html(d)
         ));
     }
     if let (true, Some(d)) = (o.remediation_detail, &is.remediation_detail) {
         out.push_str(&format!(
             "<h2>Remediation detail</h2>\n<span class=\"TEXT\">{}</span>\n",
-            html_encode(d).replace('\n', "<br>")
+            detail_html(d)
         ));
     }
     let many = is.evidence.len() > 1;
@@ -1667,6 +1700,28 @@ mod tests {
         assert!(h.contains(
             "<td class=\"label sev_high\">High</td><td>1</td><td>1</td><td>0</td><td><b>2</b></td>"
         ));
+    }
+
+    /// #1786: the tags WebProbe writes in a detail are formatting, and what it
+    /// encoded there is shown as it was sent.
+    #[test]
+    fn html_detail_keeps_plain_formatting() {
+        let mut issue = rissue(1, 0, 0, "External service interaction (HTTP)", "/a");
+        issue.detail = Some(
+            "Induced.<br><br>The payload <b>x.oast.test</b> was submitted.\n\
+             Seen: GET /&lt;b&gt; <img src=x>"
+                .into(),
+        );
+        issue.remediation_detail = Some("Use <code>deny</code>.".into());
+        let h = html_report(&[issue], &ReportOptions::default(), "now");
+        assert!(
+            h.contains(
+                "Induced.<br><br>The payload <b>x.oast.test</b> was submitted.<br>\
+                 Seen: GET /&lt;b&gt; &lt;img src=x&gt;</span>"
+            ),
+            "{h}"
+        );
+        assert!(h.contains("Use <code>deny</code>.</span>"), "{h}");
     }
 
     #[test]

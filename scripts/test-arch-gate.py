@@ -4,7 +4,7 @@ throwaway tree: the gate must derive crate roots from the workspace members,
 follow a moved measured file, see a new cycle, a higher count, a lower count,
 pick up a newly added crate, and hard-error on an empty tree, a nonexistent
 member and a missing measured file. Run: python3 scripts/test-arch-gate.py"""
-import importlib.util, json, os, subprocess, sys, tempfile
+import importlib.util, json, os, shutil, subprocess, sys, tempfile
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,7 +27,7 @@ def check(label, ok):
         failures.append(label)
 
 
-MANIFEST = '[package]\nname = "webprobe"\nversion = "0.1.0"\n\n[workspace]\nmembers = [\n    "core",\n    "engine",\n]\n'
+MANIFEST = '[package]\nname = "webprobe"\nversion = "0.1.0"\n\n[workspace]\nmembers = [\n    "core",\n    "engine",\n    "session",\n]\n'
 
 
 def tree(files, manifest=MANIFEST):
@@ -96,6 +96,10 @@ acyclic = {
     "engine/src/lib.rs": "pub mod net;\n",
     "engine/src/net/mod.rs": "pub mod shared;\n",
     "engine/src/net/shared.rs": "pub struct Shared {\n    pub one: u8,\n    two: Vec<u8>,\n}\n",
+    "session/Cargo.toml": '[package]\nname = "webprobe-session"\nversion = "0.1.0"\n',
+    "session/src/lib.rs": "pub mod history;\npub mod ws_history;\n",
+    "session/src/ws_history.rs": "pub struct W {\n    rows: RwLock<Vec<Row>>,\n}\n",
+    "session/src/history.rs": "pub struct H {\n    rows: Mutex<Vec<Row>>,\n}\n",
     "src/main.rs": "pub struct App {\n    x: u8,\n}\nfn main() {}\n",
 }
 app = tree(acyclic)
@@ -120,6 +124,63 @@ with open(ca_test, "w") as fh:
     fh.write("// test-ca-exempt: asserts the constructor\nfn t() { let s = net::Shared::new(); }\n")
 check("a documented exemption passes", gate(app).returncode == 0)
 os.remove(ca_test)
+
+# DL-5: the history's lock stays with its owner, and whole copies are counted.
+history = os.path.join(app, "session/src/history.rs")
+owned = open(history).read()
+for label, leak in {
+    "lends the list to a closure": "impl H {\n    pub fn with_rows<R>(&self, f: impl FnOnce(&[Row]) -> R) -> R { f(&self.rows.lock()) }\n}\n",
+    "hands out the guard": "impl H {\n    pub fn lock(&self) -> MutexGuard<'_, Vec<Row>> { self.rows.lock() }\n}\n",
+    "makes the list public": "pub struct P {\n    pub rows: Mutex<Vec<Row>>,\n}\n",
+}.items():
+    with open(history, "w") as fh:
+        fh.write(owned + leak)
+    r = gate(app)
+    check(f"a history that {label} fails",
+          r.returncode == 1 and "WORSE   history_lock_exposed: 0 -> 1" in r.stdout)
+with open(history, "w") as fh:
+    fh.write(owned + "impl H {\n    fn locked(&self) -> MutexGuard<'_, Vec<Row>> { self.rows.lock() }\n    pub fn walk(&self, f: impl FnMut(&Row) -> bool) {}\n}\n")
+check("a private guard and a closure over one row pass", gate(app).returncode == 0)
+os.makedirs(os.path.join(app, "session/src/history"))
+part = os.path.join(app, "session/src/history/walk.rs")
+with open(part, "w") as fh:
+    fh.write("impl H {\n    pub fn all(&self, f: impl FnOnce(&Vec<Row>)) {}\n}\n")
+check("the owner's submodules are measured too", "history_lock_exposed: 0 -> 1" in gate(app).stdout)
+shutil.rmtree(os.path.dirname(part))
+os.rename(history, history + ".bak")
+check("a history that moved is a hard error", gate(app).returncode == 2)
+os.rename(history + ".bak", history)
+with open(history, "w") as fh:
+    fh.write(owned)
+# DL-9: the WebSocket history is measured the same way.
+sockets = os.path.join(app, "session/src/ws_history.rs")
+owned_sockets = open(sockets).read()
+with open(sockets, "w") as fh:
+    fh.write(owned_sockets + "impl W {\n    pub fn with_rows<R>(&self, f: impl FnOnce(&[Row]) -> R) -> R { f(&self.rows.read()) }\n}\n")
+check("a WebSocket history that lends its list fails",
+      "WORSE   history_lock_exposed: 0 -> 1" in gate(app).stdout)
+with open(sockets, "w") as fh:
+    fh.write(owned_sockets + "impl W {\n    pub fn lock(&self) -> RwLockReadGuard<'_, Vec<Row>> { self.rows.read() }\n}\n")
+check("a WebSocket history that hands out its guard fails",
+      "WORSE   history_lock_exposed: 0 -> 1" in gate(app).stdout)
+os.rename(sockets, sockets + ".bak")
+check("a WebSocket history that moved is a hard error", gate(app).returncode == 2)
+os.rename(sockets + ".bak", sockets)
+with open(sockets, "w") as fh:
+    fh.write(owned_sockets)
+for call in ("shared\n        .history\n        .rows()", "shared.crawl.items.snapshot()", "h.every_row()"):
+    with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
+        fh.write("pub struct B;\nfn f() { let all = " + call + "; }\n")
+    check(f"a whole copy is counted: {' '.join(call.split())}",
+          "WORSE   history_whole_copies: 0 -> 1" in gate(app).stdout)
+with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
+    fh.write("pub struct B;\nfn f() { let shown = cache.rows(); let issues = shared.issues.snapshot(); }\n")
+check("rows and snapshots of other things are not", gate(app).returncode == 0)
+
+with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
+    fh.write("pub struct B;\nfn f() { std::fs::rename(a, b); }\n#[cfg(test)]\nmod tests { fn g() { std::fs::remove_file(a); } }\n")
+check("a file moved without the helper is counted, a test's is not",
+      "WORSE   direct_file_moves: 0 -> 1" in gate(app).stdout)
 
 with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
     fh.write("use crate::{a::A};\npub struct B;\n")
@@ -148,7 +209,6 @@ with open(os.path.join(app, "Cargo.toml"), "w") as fh:
     fh.write(MANIFEST.replace('"engine",', '"engine",\n    "extra",'))
 r = gate(app)
 check("a new crate dir is picked up", r.returncode == 1 and "WORSE   thread_sleeps: 0 -> 1" in r.stdout)
-import shutil
 shutil.rmtree(os.path.join(app, "extra"))
 
 # A member without a crate dir is a hard error, not a silent skip.

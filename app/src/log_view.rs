@@ -33,6 +33,8 @@ pub struct RowsKey {
     pub sort: (usize, bool),
     /// The expression, highlight rules and columns in force.
     pub rules: std::sync::Arc<webprobe_core::log_expr::LoggerRules>,
+    /// `RulesUi::answers`: rows evaluated by a worker since.
+    pub answers: u64,
 }
 
 impl LogView {

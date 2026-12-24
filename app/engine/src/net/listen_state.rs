@@ -23,6 +23,8 @@ pub struct ListenState {
     /// The primary listener is switched off (Burp's "Running" box clear).
     /// Read, as `proxy_port` is, when the listener starts or restarts.
     pub off: AtomicBool,
+    /// No listener is opened yet: the project that says how is still to come.
+    pub held: AtomicBool,
     /// The primary listener takes connections on all interfaces, not only
     /// on loopback.
     pub all_interfaces: AtomicBool,
@@ -54,6 +56,7 @@ impl Default for ListenState {
             redirects: Mutex::new(std::collections::HashMap::new()),
             proxy_port: std::sync::atomic::AtomicU16::new(8080),
             off: AtomicBool::new(false),
+            held: AtomicBool::new(false),
             all_interfaces: AtomicBool::new(false),
             bound_port: std::sync::atomic::AtomicU16::new(0),
         }

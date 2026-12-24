@@ -4,6 +4,26 @@
 use super::*;
 use crate::dialog::WindowExt as _;
 
+/// Where the response a tab shows came from: the request that was sent for
+/// it, which the editor's text and target may have moved on from.
+fn response_source(tab: &net::RepTab) -> Option<crate::render_tab::Source> {
+    // Just sent, for all the tab knows: the newest recorded files fit it.
+    // The request line is all that is read of the request, on every frame.
+    let from = |https, host: &str, port, request: &str| {
+        let path = request.split_whitespace().nth(1).unwrap_or("/");
+        crate::render_tab::Source {
+            url: crate::render_tab::url_of(https, host, port, path),
+            at: None,
+        }
+    };
+    if let Some(Some(source)) = tab.response_sources.get(tab.hist_pos) {
+        let to = &source.service;
+        return Some(from(to.secure, &to.host, to.port, &source.request));
+    }
+    let sent = tab.history.get(tab.hist_pos)?;
+    Some(from(tab.https, &tab.host, tab.port, &sent.request))
+}
+
 pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
     // Burp's Repeater: a strip of numbered tabs (close cross, "+"), a toolbar
     // (orange Send, settings, Cancel, history arrows ... Target on the
@@ -165,7 +185,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                 };
                 let e = r.history[r.hist_pos].clone();
                 r.request = e.request.clone();
-                r.response = e.response.clone();
+                r.response = e.response.as_ref().map(|b| b.to_vec());
                 r.result_line = e.status.clone();
                 (r.id, r.request.clone(), e.request_body.clone())
             };
@@ -215,11 +235,16 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
         egui::Stroke::new(1.0, theme::line()),
     );
 
-    let resp = {
+    let (resp, shown) = {
         let reps = app.shared.repeaters.lock();
         let i = app.repeater.sel.min(reps.len().saturating_sub(1));
-        reps[i].response.clone()
+        (reps[i].response.clone(), (reps[i].id, reps[i].hist_pos))
     };
+    // A streaming response shows in the tab before its request is in the
+    // tab's history: until then the heads are the request before's.
+    let interim = (!busy)
+        .then(|| net::interim::of_sent(&app.shared, shown.0, shown.1))
+        .flatten();
     let status_h = 26.0;
     let body_h = (ui.available_height() - status_h).max(120.0);
     let dock_w = 32.0;
@@ -389,6 +414,14 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         r.y_range(),
                         egui::Stroke::new(1.0, theme::line()),
                     );
+                    let used = interim_line(ui, "rep_interim", interim.as_ref());
+                    let shared = &app.shared;
+                    let sel = app.repeater.sel;
+                    app.repeater.resp_pane.for_page(|| {
+                        let reps = shared.repeaters.lock();
+                        let r = reps.get(sel.min(reps.len().saturating_sub(1)))?;
+                        response_source(r)
+                    });
                     crate::msgpane::message_pane(
                         ui,
                         "rep_resp",
@@ -396,7 +429,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         resp.as_deref(),
                         &mut app.repeater.resp_pane,
                         true,
-                        body_h,
+                        body_h - used,
                     );
                 });
                 if side_w > 0.0 {
@@ -827,6 +860,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
     // E-02: Repeater settings > Follow redirections / Process cookies.
     let (follow, cookies) = (app.rops.follow, app.rops.process_cookies);
     let enforce_protocol = app.rops.enforce_protocol_in_redirections;
+    let update_cl = app.repeater.update_cl;
     // HTTP/1 or HTTP/2 as the request says (Burp's protocol control).
     let mut h2 = crate::repeater_ops::http2_choice(
         &request,
@@ -837,7 +871,8 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
     h2.reuse = net::ConnReuse {
         h1: Some(app.rops.reuse_h1),
         h2: Some(app.rops.reuse_h2),
-        client_header: false,
+        // The request goes out as it is written in the tab.
+        client_header: true,
     };
     webprobe_core::util::spawn_contained("ui", move || {
         let _tool = net::tool_scope("Repeater");
@@ -868,6 +903,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             follow,
             cookies,
             enforce_protocol,
+            update_cl,
             &stale,
             &progress,
         );
@@ -878,8 +914,12 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             timing: None,
             handled: None,
             reusable: false,
+            interim: fr.interim,
         };
         let followed = fr.followed;
+        // Expanded conversion tags: history keeps what was sent, the editor
+        // keeps the tags.
+        let expanded = fr.expanded;
         let source = net::RepResponseSource {
             request: fr.request,
             service: webprobe_core::ext_host::HttpService::new(
@@ -902,7 +942,13 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             let target = reps.iter_mut().find(|r| r.id == tab_id);
             if let Some(r) = target {
                 r.response = up.resp.clone();
-                let sent_req = request.clone();
+                let (sent_req, sent_body) = match &expanded {
+                    Some(out) => (
+                        String::from_utf8_lossy(out).into_owned(),
+                        util::binary_body_of_raw(out),
+                    ),
+                    None => (request.clone(), own_body),
+                };
                 r.result_line = match &up.resp {
                     Some(resp) => {
                         // Burp's Repeater status line: "Done" ... "1,976 bytes | 21 millis".
@@ -922,16 +968,21 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
                     }
                     None => format!("error: {}", up.error.clone().unwrap_or_default()),
                 };
+                if expanded.is_some() {
+                    r.result_line.push_str(" | ");
+                    r.result_line.push_str(webprobe_core::conversion_tags::MARK);
+                }
                 r.response_sources.resize_with(r.history.len(), || None);
                 r.response_sources.push(Some(source));
                 let entry = net::RepHistoryEntry {
                     request: sent_req,
-                    response: r.response.clone(),
+                    response: net::RepHistoryEntry::kept(r.response.as_deref()),
                     status: r.result_line.clone(),
-                    request_body: own_body,
+                    request_body: sent_body,
                 };
                 r.history.push(entry.into());
                 r.hist_pos = r.history.len() - 1;
+                net::interim::keep_sent(&sh, tab_id, r.hist_pos, &up.interim);
             }
             line = reps.iter().find(|r| r.id == tab_id).map(|r| r.result_line.clone()).unwrap_or_default();
             line.clone()

@@ -43,7 +43,9 @@ Two things to know:
   `repeater_send`, `intruder_attack`, `exchange_read`, `history_list`,
   `history_search` and `scanner_passive` only touch hosts inside the
   `origins` of the call, and with no origins they touch nothing. This is
-  the guard rail the built-in agent runs under. `history_rows` and
+  the guard rail the built-in agent runs under. `scan_start` and
+  `crawl_start` go by the project's Target scope when one is set, and the
+  call's `origins` can narrow it but not widen it. `history_rows` and
   `history_read` are not bounded by it: they read what was captured and
   send nothing.
 - **`history_search` is the Search tool's engine.** `q` alone is a
@@ -68,9 +70,17 @@ Two things to know:
   an error.
 - **A target on a port other than 80 or 443 needs `scope_add_urls`.** The
   sending tools reach such a port only through a scope rule that names it,
-  and a plain-text rule from `scope_add` does not. The sending tools also
-  report a refused send (for example `ScopeRejected`) in `content` with
-  `ok` true, so read the text.
+  and a plain-text rule from `scope_add` does not. It turns advanced scope
+  control on and copies the simple rules to advanced ones; it refuses when
+  an exclude rule can't be copied. A send that is refused (for example
+  `ScopeRejected`) has `ok` false and says why in `content`.
+- **Calls with the same `task` share one exploration graph.** What
+  `record_fact`, `report_finding`, `add_intent`, `add_hint`, `set_goals` and
+  `set_constraints` write is there for the next call until WebProbe ends or
+  `project_open` opens another project. Without `task` it is task 0's.
+- **A running call can be stopped.** `scan_status` without an id lists the
+  running calls under `calls`, and `scan_cancel` takes the number as `call`.
+  Over the REST API a call also stops when its client closes the connection.
 
 ## MCP
 
@@ -121,14 +131,17 @@ webprobe-headless proxy --burp-project base.burp --export-burp continued.burp --
   Repeater tabs, issues, Organizer items and target scope. The file is only
   read. With `--project NEW.wpdb` the session is also saved as a WebProbe
   project; an existing `--project` file is refused.
-* `--export-burp OUT` writes, when the run ends, a copy of the base with the
-  new Proxy history appended. `OUT` must not exist. `--burp-base BASE` names
-  the base for a session that was not imported from a `.burp`.
+* `--export-burp OUT` writes, when the run ends, a copy of the base with what
+  is new added: Proxy history and its site map entries, changed notes and
+  highlights of imported items, Repeater tabs, issues and Organizer items.
+  `OUT` must not exist. With nothing imported, `OUT` is a new Burp project
+  with everything in it. `--burp-base BASE` names another base, such as an
+  earlier `OUT`, which then gets only what is new since.
 * `scan --burp-project FILE` instead audits the file's history items.
 * The same two steps are the tools `burp_project_import` (`path`, `into`:
   `new` or `current`) and `burp_project_export` (`out`, `base`).
 
-Only Proxy history is written back. Layout and limits:
+The report names what was left out and why. Layout and limits:
 `docs/specs/BURP-PROJECT-FORMAT.md`.
 
 ## Who may call what
@@ -146,6 +159,10 @@ the WebProbe process. Do not expose the API beyond loopback without a key.
 `extension_list` and `extension_unload` always work. `extension_load` starts
 code from a path the caller names, so it is refused unless the process was
 started with `--allow-extension-load` (`api`, `mcp`, `tool`, `webprobe-mcp`).
+It waits `timeout_seconds` (60 by default) for the extension to start. The first
+Java extension in a data directory can take longer, by ten minutes at most:
+WebProbe compiles its bridge first, and downloads a JDK if
+`WEBPROBE_FETCH_JAVA=1` allows it. Give the call a timeout that allows for that.
 
 ## Content discovery
 
@@ -165,6 +182,14 @@ lines with `--json`). Every queued directory is walked at once, level by
 level. Requests go through WebProbe's own upstream stack, so upstream
 proxies, TLS settings, client certificates (`--client-cert`) and
 `--config-file` settings apply.
+
+Every command that sends requests takes the whole of a `--config-file` and a
+`--user-config-file`: upstream and SOCKS proxies, target scope and
+"drop out-of-scope requests", hostname overrides, timeouts, platform
+authentication, TLS negotiation, client certificates, HTTP/2 and keep-alive.
+What a file does not name stays as the project has it, and an option of the
+command itself wins over the file. `ports` connects directly, so it refuses
+to run when an upstream proxy is set for its host.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -333,9 +358,65 @@ filtered as a soft 404. Other flags: `-t` threads (40), `--rate` requests per
 second, `--max-requests`, `--json`. The desktop covers the same ground in
 Intruder.
 
+## When a server refuses the requests
+
+`discover`, `params`, `vhosts` and `fuzz` do not take a server that starts
+to refuse for a list of results:
+- An answer with status 429 or 503 is waited out (`Retry-After` in seconds,
+  else 1, 2, 4 and 8 seconds) and asked for again. All threads wait.
+- Before an answer counts, a request whose answer is known goes out again.
+  When that answer has changed for good, the run stops.
+- The run also stops when the server keeps refusing, asks for a wait of more
+  than a minute, or answers none of the first ten requests.
+
+The last line gives the reason and the number of requests without an answer
+(`stopped` and `requests_failed` in the agent tools). When no request was
+answered at all, the command ends with exit code 1. A status named in
+`--mc` (`match_status`) is always taken for an answer. `fuzz` checks only
+hits whose status differs from that of a nonsense word, which it sends first.
+
+## High-rate attacks
+
+`webprobe-headless fast`, the `fast_send_*` agent tools and the desktop's
+**Intruder > High-rate attack ...** send one request with many payloads over a
+few connections that stay open. `FUZZ` (or two section signs, as in Intruder)
+marks the place in the URL, headers, body or a `--request` file.
+
+- `--connections N` (5, at most 20) connections side by side
+- `--pipeline N` (1, at most 20) requests written on a connection before its
+  answers are read; over HTTP/2, streams opened together
+- `--gate N` (off, at most 30) holds back the end of N requests and releases
+  them together: the last byte of each over HTTP/1, on a connection of its own,
+  or the last DATA frame of each stream over HTTP/2, in one write. With
+  `--repeat N` that is a race on one request:
+  `fast --request redeem.txt --gate 20 --repeat 20`
+- `--learn N` (3) answers show what the usual one looks like, and later ones
+  that differ are marked; `--only-different` lists only those. With a word
+  list and GET, HEAD or OPTIONS these are extra requests with nonsense words
+- `--rate N` (20, at most 500) requests a second and `--max-requests N` (1,000,
+  at most 50,000) in all. Neither can be switched off, one run goes at a time,
+  and a gate or pipeline may not be larger than the rate
+
+Every request is checked against the scope as it goes: the named target, or the
+project's scope with `--project FILE`. The tools need the target both in the
+Target scope and in the call's origins. Requests go out as written: the cookie
+jar, session handling rules and extensions are not applied. A request without an
+answer is never sent again. A payload or script that would make two requests of
+one (a line break in the headers, a chunked body) is refused.
+
+`--script FILE.wat` (or `--example word-list|race|follow-up`) lets a WebAssembly
+text module queue the requests and react to each answer. It runs in the
+extension sandbox with no file or network access, 16 MiB of memory and half a
+second for each callback, under the same limits. The three examples, with
+comments, are in `app/wasmext/examples/attacks`; the functions a script can
+import are listed at the top of `app/wasmext/src/attack.rs`.
+
+A run started by `fast_send_start` goes on after the call, so use the tools
+with a process that stays (`api`, `mcp` or the desktop app).
+
 ## 401/403 bypass testing
 
-`webprobe-headless bypass URL [-H 'Name: value']...`, the `bypass_forbidden`
+`webprobe-headless bypass URL [-H 'Name: value'] [--write-methods]`, the `bypass_forbidden`
 agent tool and the desktop's site-map item **Engagement tools > Try 403
 bypasses** work like Burp's 403 Bypasser extension and byp4xx. A forbidden
 URL is asked for again in about 40 variants:
@@ -343,10 +424,57 @@ URL is asked for again in about 40 variants:
   `.json`, `/*`, `%2f` and upper case
 - override headers: `X-Original-URL`, `X-Rewrite-URL`, client-IP headers
   set to 127.0.0.1, `X-Forwarded-Host: localhost`, `Referer`
-- other methods, and `X-HTTP-Method-Override` on POST
+- other methods, and `X-HTTP-Method-Override` on POST. `PUT` and `PATCH`
+  carry an empty body, which can empty the resource, so they are sent only
+  with `--write-methods` (`write_methods` for the agent tool)
 
 A variant counts as a bypass when its answer is a 2xx (not HEAD or OPTIONS)
 that differs from the original answer and from the answer to a made-up path.
+`X-Original-URL` and `X-Rewrite-URL` are sent with a request for `/`, so
+their answer must also differ from the home page. A `TRACE` that sends the
+request back does not count.
+
+## Request smuggling probe
+
+`webprobe-headless smuggling URL` (or `smuggling --request FILE [--https]`),
+the `smuggling_probe` agent tool and the desktop's menu item
+**Engagement tools > Smuggling probe** (on a request in Proxy history,
+Repeater or the site map's Contents) run the scanner's request smuggling and
+desync checks, and no others, on one request. Each technique gets a row with
+its verdict, the longest wait and every request and response it sent:
+
+1. CL.TE and TE.CL, each with seven ways to write the Transfer-Encoding
+   header.
+2. H2.TE (two ways) and H2.CL, over HTTPS to a server that speaks HTTP/2.
+   H2.CL declares a `content-length` one byte longer than the body it sends.
+   A front end that copies the header into an HTTP/1.1 request makes the back
+   end wait for the missing byte. The hang must repeat four times out of four
+   while the full request is answered, and then the short body with its true
+   length must be answered too.
+3. CL.0 and client-side desync, on a request without a body.
+
+**Other users of a shared server can be affected.** The techniques in 1 and 2
+carry no second request, but each hang holds a back-end connection until it
+times out. H2.CL never sends more than it declares, so it leaves nothing on
+that connection. The TE.CL attack ends in one extra byte, which would spoil
+the next request on a server that is open to CL.TE instead; CL.TE is
+therefore always tried first and a finding ends the run of techniques. The
+checks in 3 put a second request in a body and follow it at once with
+the request meant to receive its answer. Behind a front end that shares
+back-end connections, another user's request can come between the two.
+They are therefore left out unless asked for: `--follow-ups`
+(`follow_ups: true`, or the checkbox in the window). Once a technique in 1 or 2 is found, the rest of them and CL.0 are
+not sent.
+
+The probe keeps to Target scope, the scan resource pool and the scan
+configuration's switches for `request-smuggling-timeout` and
+`client-side-desync` (`--disable-check` on the command line), and records
+issues as a scan does. A server that answers its ordinary requests more slowly
+than the 9 s wait gets no verdict. On most hosts the client-side desync pause
+makes the run take about a minute. `--json` prints one object per row.
+
+In a scan, H2.CL runs only with the WebProbe extra checks on
+(`--extra-checks`), because Burp's scan does not send it.
 
 ## Subdomain enumeration
 
@@ -357,7 +485,8 @@ like subfinder plus httpx:
    crt.sh. Names from `--wordlist` are added.
 2. Each name is resolved.
 3. Resolving names are asked for `/` over HTTPS, then HTTP, for status and
-   page title.
+   page title. A name outside the Target scope is not asked: it is listed
+   as "not probed: out of scope" (`out_of_scope` in the JSON).
 
 **The domain is sent to Cert Spotter and crt.sh.** Nothing else goes to a
 third party; the probes go to the subdomains themselves. Options:
@@ -366,8 +495,10 @@ third party; the probes go to the subdomains themselves. Options:
 - `--threads N` (default 32)
 - `--json`
 
-The agent tool refuses an out-of-scope domain and drops probe results for
-sites outside scope.
+The scope is the project's in the desktop and the last `--config-file`'s
+`target.scope` on the command line. The agent tool goes by the call's
+`origins` and the project's exclude rules, and refuses an out-of-scope
+domain.
 
 ## Recon pipeline
 
@@ -388,9 +519,9 @@ feroxbuster pipeline does:
    2000; 0 means no cap). The desktop item always runs this pass.
 
 **A domain is sent to Cert Spotter and crt.sh**, as in `subdomains`; a URL
-sends nothing to a third party. The agent tool refuses an out-of-scope
-target and looks only at live sites in scope. `--json` prints the whole
-report.
+sends nothing to a third party. The scope is asked
+as in `subdomains`, before every request to a site or a script. Stop also
+ends the content pass. `--json` prints the whole report.
 
 ## Content discovery inside a scan
 
@@ -592,10 +723,14 @@ When the original URL's path ends in a file extension (`logo.png`), a
 made-up path with the same extension (`/qhzkxwbtla.png`) is tried first.
 This catches fetchers that take only image URLs on targets that answer any
 path with a page of their own. If a line of it that the original response lacked comes back (also inside a
-JSON string), the issue is reported as "Server-side request forgery
-(in-band)" (High, Firm). Its id is `active.ssrf-in-band`.
+JSON string), the same URL is sent once more with a host name that does not
+exist. Without the line in that answer, the issue is reported as "Server-side
+request forgery (in-band)" (High, Firm). With it, the site shows the page for
+any value it does not know. The id is `active.ssrf-in-band`.
 
 Limits:
+- A fetcher that shows the target's home page when a fetch fails is found only
+  when the target has a `/robots.txt`.
 - A fetcher that accepts only certain paths is found only when the target
   answers a made-up path with that extension with a 2xx page.
 - A fetcher that returns nothing of what it fetched (blind SSRF) still needs
@@ -614,6 +749,14 @@ sent for its baseline and audited. The desktop app has the same scan:
 Dashboard > New scan > API-only scan. Agents have it as the `api_scan_start`
 tool, and `api_operations` lists the operations without sending anything.
 
+A request is what the definition says: paths keep a trailing slash, server
+variables take their defaults, a `servers` list on a path or an operation
+counts there, and a body has the content type the definition names (JSON,
+form, multipart, XML or text). Any other type is sent with an empty body when
+the definition has no example of it, and a note says so. A Postman request
+whose URL can't be read is left out with a note. When none of the operations
+gets an answer, the command ends with exit code 1.
+
 Around the definition, a workspace sets up what a tester would set up in
 Postman:
 
@@ -631,39 +774,95 @@ Postman:
   request. Its values may use variables. A
   collection's own auth, and a folder's or request's, is used when the
   workspace sets none. A request's `noauth` is kept.
+  From an OAuth 2.0 auth the token Postman saved is sent. A request with an
+  auth type that isn't supported (Digest, AWS, Hawk, NTLM, OAuth 1.0) is
+  sent with the workspace's auth, and the log says so.
 - **Bulk parameters.** `name=value` or `name:value` lines. Each sets that
   parameter wherever it appears: the query string, a form body, or a JSON
   body at any depth. A line starting with `//` or `#` is off.
 - **Bulk headers.** `Name: value` lines, added to every request.
-- **Pre-request and post-response scripts**, in part of Postman's `pm`
-  API. The workspace's scripts run first, then the collection's, then the
-  folders', then the request's own, in definition order. A variable a
-  script sets reaches every request after it, so a login's post-response
-  script can hand its token on. The scripts understand:
-  - `pm.environment`, `pm.variables`, `pm.collectionVariables` and
-    `pm.globals`: `.get`, `.set`, `.unset`, `.has`, `.replaceIn`;
-  - the old `postman.setEnvironmentVariable` family;
-  - `pm.response.json()` (with `.a.b[0]` after it), `.text()`, `.code`,
-    `.status` and `.headers.get()`;
-  - `responseBody`;
-  - `pm.request.headers` `.add`, `.upsert`, `.remove` and `.get`;
-  - `const`, `let` and `var`, template strings, `+`, `===`, `&&`, `||`
-    and `? :`;
-  - `btoa`, `atob`, `encodeURIComponent`, `JSON.parse`, `JSON.stringify`,
-    `Date.now()`, `new Date().toISOString()`, `Math.*` and
-    `crypto.randomUUID()`.
+- **Pre-request and post-response scripts**, in JavaScript with Postman's
+  `pm` API. The collection's scripts run first, then the workspace's, then
+  the folders', then the request's own, in definition order. Each is a
+  program of its own. A variable a script sets reaches every request after
+  it, so a login's post-response script can hand its token on. Beside the
+  language itself, a script has:
+  - `pm.environment`, `pm.variables`, `pm.collectionVariables`,
+    `pm.globals` and `pm.iterationData`: `.get`, `.set`, `.unset`,
+    `.has`, `.replaceIn` and `.toObject`. They are one set of variables,
+    whichever name is used. An object is stored as JSON;
+  - the old `postman.setEnvironmentVariable` family, `responseBody`,
+    `responseCode`, `responseHeaders` and `tests["name"] = passed`;
+  - `pm.response`: `.json()`, `.text()`, `.code`, `.status`,
+    `.responseSize`, `.responseTime` (in milliseconds) and `.headers` (`.get`, `.has`, `.all`);
+  - `pm.request`: `.method`, `.url` (the path and query, with
+    `.getHost()`, `.getPath()` and `.getQueryString()`), `.body` (text,
+    also as `.body.raw`) and `.headers` (`.add`, `.upsert`, `.remove`,
+    `.get`, `.has`). Only the headers can be changed, and only before the
+    request is sent;
+  - `pm.crypto.hash(algorithm, text[, encoding])` and
+    `.hmac(algorithm, key, text[, encoding])` with md5 (hash only), sha1,
+    sha256, sha384 or sha512, as hex, base64 or base64url;
+    `pm.crypto.encode` and `.decode(text, encoding)`;
+    `pm.jwt.sign(claims, secret[, algorithm])` and `.decode(token)`;
+    `pm.uuid()`;
+  - the hashes, HMACs and encodings of `CryptoJS` (not its ciphers), also as
+    `require("crypto-js")`; `btoa`, `atob`, `crypto.randomUUID()`;
+  - `pm.sendRequest(url or request[, callback])`, which also returns a
+    promise. The request (`url`, `method`, `header`, a `raw` or
+    `urlencoded` body) is sent when the script's own code has run, and a
+    script can send 50;
+  - `pm.info` (`.requestName`, `.requestId`, `.eventName`,
+    `.iteration`, `.iterationCount`). In a collection run also
+    `pm.execution.setNextRequest(name or id)`, with `null` to end the
+    iteration, and `pm.execution.skipRequest()` before the request is sent.
+    An API scan sends every request in order and says so if a script asks
+    for something else;
+  - `console.log` and its kin: the lines go to the log, and into the results
+    of a collection run.
 
-  Not run: `pm.sendRequest`, `if`, loops and functions. A statement that
-  is not understood is skipped and named in the log.
-- **Tests.** `pm.test("name", function () { ... })`, or an arrow
-  function, runs, and its result goes to the log as `PASS`, `FAIL` (with
-  the assertion's message) or `NOT RUN` (a statement in it was not
-  understood). A summary line follows the results. The assertions
-  understood are:
-  - `pm.expect(x)` with chai's chain words, `.not` and `.and`, then
-    `.eql`/`.equal`, `.include`/`.contain`, `.above`, `.below`, `.least`,
-    `.most`, `.oneOf`, `.property`, `.a`/`.an`, `.lengthOf`, `.match`,
-    `.true`, `.false`, `.null`, `.exist`, `.ok` and `.empty`;
+  A script cannot reach a file, a timer or a module, nor the network but
+  through `pm.sendRequest`. A collection's scripts may be a stranger's and
+  can read every variable, so where they may send is limited: with a target
+  scope in the project, the scope decides; without one, only the hosts the
+  collection's own requests use, and those given with `--script-host HOST`
+  (`script_hosts` in the workspace and in the `collection_run` tool, Script
+  hosts in the Runner). Anything else is not sent; the callback gets an
+  error and the log names the host.
+
+  A script is stopped after 5 seconds (`collection run --script-timeout
+  SECONDS` sets another limit), not counting the requests it waits for, or
+  when it needs more than 64 MiB of memory. It can read a response body of up
+  to 10 MiB. An error nothing in the script catches ends it there. The log
+  says why and at which line, and what the script had done by then stands.
+  In a collection run it is a failed test, `pre-request script` or
+  `post-response script`, so the run ends with exit code 5. The request of a
+  pre-request script that failed is still sent, as in Postman; `--bail` ends
+  the run after it.
+
+  **Send in the desktop's API tab** runs the same scripts in the same order
+  (collection, folders, request) while "Run scripts on Send" is on, and the
+  response view lists their tests, console lines and variables. What they
+  set goes to the active environment; with none it is kept in memory for
+  that collection until WebProbe closes. A script that changes where the
+  request or its token request goes is refused unless the project's scope
+  allows it or, with no scope, a request of the collection already goes to
+  that host and port or the host is under Script hosts. Such a variable is
+  not kept either. `api_request_send`, the agent tool that sends one request,
+  runs no scripts.
+- **Tests.** `pm.test("name", function () { ... })` runs, an `async`
+  function or one that takes `done` included, and its result goes to the log
+  as `PASS`, `FAIL` (with the message) or `NOT RUN` (it uses something
+  Postman has and WebProbe does not, such as `pm.cookies`, which the message
+  names). A summary line follows the results. The assertions are:
+  - `pm.expect(x[, message])` with chai's chain words, `.not`, `.nested`,
+    `.any` and `.all`, then `.eql`/`.equal` (both compare what is inside
+    arrays and objects), `.include`/`.contain`, `.above`, `.below`,
+    `.least`, `.most`, `.within`, `.closeTo`, `.oneOf`, `.property`,
+    `.keys`, `.members`, `.a`/`.an`, `.instanceof`, `.lengthOf`,
+    `.match`, `.string`, `.satisfy`, `.throw`, `.true`, `.false`,
+    `.null`, `.undefined`, `.exist`, `.ok`, `.finite`, `.NaN` and
+    `.empty`;
   - `pm.response.to.have.status(200 | "OK")`, `.header(name[, value])`,
     `.body(text)`, `.jsonBody([path[, value]])`, and
     `pm.response.to.be.ok`, `.success`, `.error`, `.clientError`,
@@ -672,10 +871,20 @@ Postman:
 
   With `--api-fail-on-test`, the run ends with exit code 5 when a test
   failed. It is checked after the reports are written, and before
-  `--fail-on`. `api_scan_start` returns the results under `tests`.
+  `--fail-on`. `collection run` always exits with 5 then, or with 8 when it
+  also ended at its limit of 10000 requests.
+  `api_scan_start` returns the results under `tests`.
   `--junit FILE` writes the results as a second test suite,
   `webprobe-api-tests`, one case per test (failed tests fail, tests that
   did not run are skipped), after the `webprobe` suite of issues.
+
+  A run that exited 0 with an older version can now exit 5, although neither
+  the collection nor the server changed. An error inside a test, such as
+  `pm.response.json()` on an HTML page, used to count as `NOT RUN`, and a
+  post-response script that broke off was only a note in the log. Both hid
+  checks that never took place. They now count as failed, as they do in
+  Postman; a script that broke off is listed as the test
+  `post-response script`.
 - **Operations left out**, by name.
 
 | Option | What it does |
@@ -684,6 +893,7 @@ Postman:
 | `--api-env FILE` | A Postman environment export, or a JSON object of names to values. Repeatable. |
 | `--api-var NAME=VALUE` | One variable. Repeatable. |
 | `--api-var-env NAME=ENVVAR` | One variable read from an environment variable, so a secret stays off the command line. |
+| `--script-host HOST` | A host scripts may send to beside the operations' own, when the project has no scope. Repeatable. |
 | `--api-list` | Print the operations' names (`off` after a left-out one) and exit. |
 | `--api-fail-on-test` | Exit with code 5 when a `pm.test` failed. |
 
@@ -759,7 +969,8 @@ between calls run `webprobe-headless api` (or `mcp`) and keep it with
   them; `api_collection_export` writes Postman v2.1;
   `api_collection_delete` removes one.
 - `api_environment_set` keeps variables. A `secret` one is shown masked
-  and is not written to the project file.
+  and is not written to the project file; one with `"enabled": false` is
+  kept but not used.
 - `api_request_send` sends one request. The environment's variables win
   over the collection's, and a request without auth of its own uses its
   folder's or collection's. It goes out through the project's upstream proxy
@@ -767,6 +978,24 @@ between calls run `webprobe-headless api` (or `mcp`) and keep it with
   session handling rules do not apply to it, and scripts are not run. The
   call's `origins` must name the target, as for `repeater_send`. A request
   whose body needs a file from disk is refused.
+
+- `api_collection_import` also reads `har`, `insomnia` (a v4 export),
+  `bruno` (a collection exported as one JSON file), `curl` command lines and
+  `raw`, one HTTP request. Files a document names are not read. Its answer
+  lists in `not_carried_over` what the document has and the collection has
+  not, such as Bruno's and Insomnia's scripts, further environments and auth
+  of an unsupported kind (such a request is sent with no credential). The
+  desktop's event log and `collection run FILE` say the same.
+- Auth: OAuth 2.0 (client credentials, password, refresh token), Digest,
+  AWS Signature Version 4 and HMAC work from a send. Tokens are kept in
+  memory, per environment, and a token request must be in the call's
+  origins too. The authorization code grant needs a browser, so it is
+  signed in from the desktop app only. A scan carries an OAuth 2.0 token
+  in the recorded request; it does not sign or refresh AWS, HMAC or Digest
+  requests again.
+- `api_code_generate`, `api_collection_diff` and `api_stream_run` are
+  described in the table below.
+- The secrets typed into those auth kinds are left out of an export.
 
 ```sh
 webprobe-headless tool api_request_send '{"collection": "ID", "request": "ID"}' \
@@ -874,27 +1103,30 @@ optional `delay_ms` between them).
 |---|---|
 | `add_hint` | Record a strategic hint for the planner. |
 | `add_intent` | Emit one exploration intent (a direction, not a finished test). Batch the highest-value directions in one call. |
+| `api_code_generate` | A saved request as curl, Python, JavaScript, Go, Rust or PowerShell code, secrets left out. |
 | `api_collection_delete` | Delete a saved API collection. |
+| `api_collection_diff` | What a new copy of a definition adds, removes and changes in a saved collection. |
 | `api_collection_export` | A saved collection as Postman v2.1, returned or written to a path. |
 | `api_collection_get` | One collection's folders and requests, with ids and names. |
-| `api_collection_import` | Import a Postman collection or an OpenAPI/Swagger document as a saved collection. |
+| `api_collection_import` | Import a Postman, OpenAPI/Swagger, HAR, Insomnia, Bruno, curl or raw HTTP document as a saved collection. |
 | `api_collections_list` | The project's API collections and environments. |
 | `api_environment_set` | Create or replace an environment's variables, and make it active. |
 | `api_request_get` | One saved request and the variables in force, secrets masked. |
 | `api_request_send` | Send one saved request to a host named in the call's origins. |
-| `authz_identities_set` | Replace the authorization matrix's identities (name, cookies, headers, headers to remove). |
+| `api_stream_run` | Open a saved WebSocket or server-sent events request, send its messages and list what comes back. |
+| `authz_identities_set` | Replace the authorization matrix's identities (name, cookies, headers, headers to remove, login request and value rules). |
 | `authz_results` | The authorization matrix's verdicts, or one request and response of it, credentials hidden. |
 | `authz_run` | Send history items or a scope branch again as every identity and with no credential, and compare. In scope only; GET, HEAD and OPTIONS unless state-changing methods are included. |
 | `bcheck_import` | Add a BCheck script to the scanner. Returns Burp's load status and any errors. |
 | `ca_certificate` | The proxy's CA certificate as PEM, for a client or browser to trust. |
 | `collaborator_interactions` | The DNS, HTTP and SMTP interactions seen so far for the given payload ids. |
 | `collaborator_payload` | A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions. |
-| `compare` | Compare two history exchanges by status, length and body bytes. |
+| `compare` | Compare two history exchanges in task scope by status, length and body. first_diff is an offset in the bodies; same_response also compares the headers. |
 | `bypass_forbidden` | 401/403 bypass testing (403 Bypasser style): path tricks, override headers and methods on a forbidden URL. |
 | `cookie_jar_clear` | Remove every cookie from the jar. |
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
 | `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
-| `crawl_start` | Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id. |
+| `crawl_start` | Queue a crawl (site-map discovery, no auditing) from one or more URLs. A URL outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id. |
 | `decode` | Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input. |
 | `discover_content` | Content discovery (Burp's Discover content, feroxbuster-style): brute-force files and directories under a URL with word lists, skip soft 404s, walk directories in parallel, follow links, and add hits to the site map. Runs to the end and returns the results. |
 | `discover_params` | Hidden parameter discovery (x8 / Param Miner style) on a URL or a history item; returns each name with what changed. |
@@ -905,7 +1137,11 @@ optional `delay_ms` between them).
 | `extension_list` | The loaded extensions: name, kind, source, whether enabled, and their last error lines. |
 | `extension_load` | Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load. |
 | `extension_unload` | Unload a loaded extension by name; its unloading handlers run first. |
-| `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids this task touched. |
+| `fast_send_cancel` | Cancel the high-rate attack, or hold it and let it go on with `pause`. |
+| `fast_send_results` | The high-rate attack's rows, or one row's request and response, credentials hidden. |
+| `fast_send_start` | Send one request with many payloads over reused connections, pipelined, through a gate or from a sandboxed script. In scope only; at most 500 requests a second and 50,000 in all. |
+| `fast_send_status` | How the high-rate attack stands: state, requests sent and answered, rate, limits and the script's log. |
+| `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids: for an agent those its task touched, over the API any in the call's origins. |
 | `fuzz` | Keyword fuzzing (ffuf style) with matchers, filters and auto-calibration. |
 | `get_worker_output` | The last result a worker wrote for one intent. |
 | `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
@@ -939,40 +1175,42 @@ optional `delay_ms` between them).
 | `organizer_remove` | Delete an Organizer item. |
 | `organizer_update` | Change an Organizer item's note or status (NEW, IN_PROGRESS, POSTPONED, DONE, IGNORED). |
 | `project_info` | Project name, task id and counts of history, issues, repeaters and tasks. |
-| `project_open` | Load a project file's history, issues, site map, websockets, audit log and settings into this session. |
-| `project_save` | Save the current history, issues, site map, websockets and audit log to a project file. |
+| `project_open` | Load a project file's history, issues, site map, websockets, Repeater tabs, Organizer, audit log and settings into this session. |
+| `project_save` | Save the current history, issues, site map, websockets, Repeater tabs, Organizer and audit log to a project file. |
 | `prove_goal` | Mark one goal met, citing the evidence node id. |
 | `proxy_start` | Start the proxy listener on 127.0.0.1, or move a running one to another port. Port 0 asks the system for a free port. Returns the port it listens on. |
 | `proxy_status` | Whether the proxy listener is running, its port, whether interception is on and how many items are held. |
 | `recon` | Subdomains, live sites, technologies, endpoints, secrets and (optionally) content in one run. A domain is sent to Cert Spotter and crt.sh. |
 | `record_fact` | Write one exploration fact back to the graph (summary + detail + confidence + evidence). |
 | `request_convert_body` | Convert a request body between URL-encoded form, JSON and XML; refused with the reason when something would be lost. |
+| `render_response` | A picture (PNG, base64) of one history item's response, drawn by a browser from the project alone; sends nothing. What the page loads is answered from the history where it was recorded and left out otherwise. HTML and SVG only; needs Chromium. `scripts` runs the page's scripts, still without a network, and is refused where the browser has no sandbox. |
 | `repeater_create` | Create a Repeater tab with a raw request. Returns the tab id. |
 | `repeater_delete` | Delete a Repeater tab by id. |
 | `repeater_list` | Open Repeater tabs and their targets. |
 | `repeater_send` | Send a raw request through the one-shot port under task scope, optionally from an existing Repeater tab. Records history. |
 | `report_finding` | Record a confirmed vulnerability with reproducible evidence. |
 | `report_write` | Write the Issues list as a report file: Burp's HTML report or XML issue export, SARIF 2.1.0, or JUnit XML. The format follows the file extension (.html, .xml, .sarif) unless format says otherwise; JUnit needs format "junit". |
-| `scan_cancel` | Cancel a task and stop its work. |
+| `scan_cancel` | Cancel a task and stop its work, or stop a tool call that is still running, such as discover_content or fuzz: give id or call. |
 | `scan_pause` | Pause a queued or running task. |
 | `scan_ports` | TCP port scan with service identification (RustScan style), limited to in-scope ports. |
 | `scan_remove` | Remove a finished, cancelled or queued task from the list. |
 | `scan_rename` | Give a task a new name; the project keeps it. |
 | `scan_resume` | Resume a paused task. |
-| `scan_start` | Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). Returns the task id. |
-| `scan_status` | One task's progress by id, or every task when no id is given. |
+| `scan_start` | Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). A target outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id. |
+| `scan_status` | One task's progress by id, or every task when no id is given, with the tool calls that are running now (calls: number, tool, task, seconds). |
 | `crawl_live_status` | What the crawl browser is doing now: page address, title, last action, pages loaded and queued, requests seen. With `frame: true` also the newest picture of the page (`frame_base64`, JPEG). Asking for a picture makes a running crawl take them for the next few seconds, so the first call may return none: call again. Pictures need the Chromium engine (`engine` in the answer says which one runs); with the engine left on automatic, a crawl started within a few seconds of a `frame: true` call uses Chromium. Pictures are never stored in the project. |
 | `scanner_passive` | Run the passive checks over one exchange; sends nothing. |
-| `scope_add` | Add a Target scope rule. |
-| `scope_add_urls` | Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on. Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it. |
-| `scope_list` | The task scope snapshot. |
+| `scope_add` | Add a simple Target scope rule. For a URL on a port other than 80 or 443, or while advanced scope control is on, use scope_add_urls: a simple rule does not count there, and the answer's note says so. |
+| `scope_add_urls` | Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on (the simple rules are copied to advanced ones then). Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it. |
+| `scope_list` | The scope of this call: one rule for each of the origins it was given. target_scope_list shows the Target scope, which bounds the sending tools too. |
 | `scope_remove` | Remove every scope rule whose pattern matches exactly. |
-| `send_one` | Send one exact HTTP request to an in-scope host. Pass the request as "request" (plain text, preferred) or "request_b64" (base64). Every line must end with CRLF; a bare LF inside "request" is fixed for you. |
+| `send_one` | Send one exact HTTP request to an in-scope host. Pass the request as "request" (plain text, preferred) or "request_b64" (base64). Every line must end with CRLF; a bare LF in the request line and headers is fixed for you, and the body is sent as written. |
 | `sequencer_analyze` | Sequencer's analysis of a list of tokens: count, unique tokens, entropy per character, effective alphabet, chi-square and numeric statistics. |
 | `set_constraints` | Record an operation constraint (allow or deny). |
 | `set_goals` | Add goals the task must reach. |
 | `settings_get` | Current scan speed, accuracy, extra checks, concurrency, whether scanner and crawler requests are listed in HTTP history, proxy port and interception state. |
 | `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, and whether scanner and crawler requests are listed in HTTP history (`scanner_history`). |
+| `smuggling_probe` | Run only the request smuggling and desync checks on one request (URL, history item, Repeater tab or raw text); a row per technique with timing, verdict and messages. Other users of a shared server can be affected. |
 | `sitemap` | Unique host and path entries seen in proxy history. |
 | `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
 | `task_engine` | Read the task execution engine's state, or pause or resume every scan task at once. |

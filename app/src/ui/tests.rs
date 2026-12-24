@@ -356,9 +356,28 @@ mod repeater_fix_tests {
     }
 }
 
+/// A history that holds `rows`.
+fn history_of(rows: &[net::HistRow]) -> webprobe_core::history::ProxyHistory {
+    let history = webprobe_core::history::ProxyHistory::default();
+    history.extend(rows.iter().map(|e| net::HistEntry::clone(e)));
+    history
+}
+
+/// The table's rows for a history that holds `rows`.
+fn view_of(
+    rows: &[net::HistRow],
+    keep: impl Fn(&webprobe_core::history::Row) -> bool,
+    sort: &crate::table::TableState,
+    custom: Option<&dyn Fn(u64) -> String>,
+) -> Vec<u64> {
+    history_view(&history_of(rows), || false, keep, sort, custom).0
+}
+
 #[cfg(test)]
 mod suite {
-    use super::{history_cache_key, history_drop_cached, history_new_rows, history_view};
+    use super::{
+        history_cache_key, history_drop_cached, history_new_rows, history_of, history_view, view_of,
+    };
     use crate::net::HistEntry;
     use crate::table::TableState;
 
@@ -389,7 +408,7 @@ mod suite {
             cookies: String::new(),
             listener_port: 0,
             ip: String::new(),
-            diffs: 0,
+            diffs: None,
             source: Default::default(),
             timing: None,
         }
@@ -415,41 +434,37 @@ mod suite {
             })
             .collect();
         // The only match is the oldest entry.
-        let (rows, truncated) = history_view(
+        let rows = view_of(
             &history,
-            |e| e.host.contains("old.example"),
+            |e| e.host().contains("old.example"),
             &TableState::new(),
             None,
         );
-        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1]);
-        assert!(!truncated);
+        assert_eq!(rows, [1]);
         // No cap: all 1500 rows, newest first.
-        let (rows, truncated) = history_view(&history, |_| true, &TableState::new(), None);
+        let rows = view_of(&history, |_| true, &TableState::new(), None);
         assert_eq!(rows.len(), 1500);
-        assert!(!truncated);
-        assert_eq!(
-            (rows.first().unwrap().id, rows.last().unwrap().id),
-            (1500, 1)
-        );
+        assert_eq!((rows[0], rows[1499]), (1500, 1));
         // Appended rows, filtered and newest first, are what an incremental
         // update puts on top: the result equals a full rebuild.
-        let mut grown = history.clone();
-        grown.extend(
-            (1501..=1505u64).map(|id| row(id, if id % 2 == 0 { "old.example" } else { "x" })),
+        let keep = |e: &webprobe_core::history::Row| e.host().contains("old.example");
+        let growing = history_of(&history);
+        let sort = TableState::new();
+        let (before, mut at) = history_view(&growing, || false, keep, &sort, None);
+        growing.extend(
+            (1501..=1505u64).map(|id| entry(id, if id % 2 == 0 { "old.example" } else { "x" })),
         );
-        let keep = |e: &crate::net::HistEntry| e.host.contains("old.example");
-        let mut incremental = history_new_rows(&grown, history.len(), keep);
-        incremental.extend(history_view(&history, keep, &TableState::new(), None).0);
-        let full = history_view(&grown, keep, &TableState::new(), None).0;
-        assert_eq!(
-            incremental.iter().map(|r| r.id).collect::<Vec<_>>(),
-            full.iter().map(|r| r.id).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            full.iter().map(|r| r.id).collect::<Vec<_>>(),
-            [1504, 1502, 1]
-        );
-        assert!(history_new_rows(&history, 9999, keep).is_empty());
+        let mut incremental =
+            history_new_rows(&growing, &mut at, keep).expect("no row before them went");
+        incremental.extend(before);
+        let full = history_view(&growing, || false, keep, &sort, None).0;
+        assert_eq!(incremental, full);
+        assert_eq!(full, [1504, 1502, 1]);
+        // Nothing new is no rows; a row gone from those read is a new build.
+        let left = |at: &mut _| history_new_rows(&growing, at, keep).map(|rows| rows.len());
+        assert_eq!(left(&mut at), Some(0));
+        growing.retain(|e| e.id != 7);
+        assert_eq!(left(&mut at), None);
     }
 
     /// #914: the scope is a cache input only while "in scope only" is on.
@@ -480,17 +495,8 @@ mod suite {
     #[test]
     fn a_row_in_the_cached_view_is_not_merged_twice() {
         let cached: std::collections::HashSet<u64> = [1, 2].into();
-        let fresh = vec![row(2, "a.test"), row(3, "a.test")];
-        let ids: Vec<u64> = history_drop_cached(&cached, fresh)
-            .iter()
-            .map(|e| e.id)
-            .collect();
-        assert_eq!(ids, [3]);
-        let ids: Vec<u64> = history_drop_cached(&Default::default(), vec![row(4, "a.test")])
-            .iter()
-            .map(|e| e.id)
-            .collect();
-        assert_eq!(ids, [4]);
+        assert_eq!(history_drop_cached(&cached, vec![2, 3]), [3]);
+        assert_eq!(history_drop_cached(&Default::default(), vec![4]), [4]);
     }
 
     /// Concurrent exchanges are numbered when they start and appended when
@@ -499,11 +505,7 @@ mod suite {
     #[test]
     fn a_lower_id_appended_after_a_higher_one_is_kept() {
         let cached: std::collections::HashSet<u64> = [4, 6].into();
-        let ids: Vec<u64> = history_drop_cached(&cached, vec![row(5, "a.test")])
-            .iter()
-            .map(|e| e.id)
-            .collect();
-        assert_eq!(ids, [5]);
+        assert_eq!(history_drop_cached(&cached, vec![5]), [5]);
     }
 
     /// #1063: the dedup is correct on a large view kept up across many
@@ -515,14 +517,9 @@ mod suite {
         let mut max_id = 200_000u64;
         for i in 0..20_000u64 {
             let next = max_id + 1;
-            let kept =
-                history_drop_cached(&cached, vec![row(next, "a.test"), row(next - 1, "a.test")]);
-            assert_eq!(
-                kept.iter().map(|e| e.id).collect::<Vec<_>>(),
-                [next],
-                "update {i}"
-            );
-            cached.extend(kept.iter().map(|e| e.id));
+            let kept = history_drop_cached(&cached, vec![next, next - 1]);
+            assert_eq!(kept, [next], "update {i}");
+            cached.extend(kept);
             max_id = next;
         }
     }
@@ -534,10 +531,9 @@ mod suite {
         let mut state = TableState::new();
         state.sort_col = 2; // Method (Burp column order: #, Host, Method, ...)
         state.sort_asc = true;
-        let (rows, _) = history_view(&history, |_| true, &state, None);
+        let rows = view_of(&history, |_| true, &state, None);
         // Ascending by method: GET rows keep newest-first order, POST sorts last.
-        assert_eq!(rows[0].method, "GET");
-        assert_eq!(rows[4].method, "POST");
+        assert_eq!(rows, [5, 4, 3, 2, 1]);
     }
 
     /// R-16: the Bambda custom column is the last column and sorts on the
@@ -548,16 +544,16 @@ mod suite {
         let mut state = TableState::new();
         state.sort_col = 19; // the custom column is appended after the 19 built-in ones
         state.sort_asc = true;
-        let custom = |e: &crate::net::HistEntry| match e.id {
+        let custom = |id: u64| match id {
             1 => "c".to_string(),
             2 => "a".to_string(),
             _ => "b".to_string(),
         };
-        let (rows, _) = history_view(&history, |_| true, &state, Some(&custom));
-        assert_eq!(rows.iter().map(|e| e.id).collect::<Vec<_>>(), [2, 3, 1]);
+        let rows = view_of(&history, |_| true, &state, Some(&custom));
+        assert_eq!(rows, [2, 3, 1]);
         // Without a run the column sorts as an empty string, so nothing moves.
-        let (rows, _) = history_view(&history, |_| true, &state, None);
-        assert_eq!(rows.iter().map(|e| e.id).collect::<Vec<_>>(), [3, 2, 1]);
+        let rows = view_of(&history, |_| true, &state, None);
+        assert_eq!(rows, [3, 2, 1]);
     }
 
     #[test]
@@ -735,10 +731,9 @@ mod suite {
         let mut state = TableState::new();
         state.sort_col = 2; // Method
         state.sort_asc = false; // POST first
-        let (rows, truncated) = history_view(&history, |_| true, &state, None);
-        assert!(!truncated);
+        let rows = view_of(&history, |_| true, &state, None);
         assert_eq!(rows.len(), 1500);
-        assert_eq!(rows[0].id, 1, "the sort must see the whole list");
+        assert_eq!(rows[0], 1, "the sort must see the whole list");
     }
 }
 
@@ -1231,6 +1226,12 @@ mod logger_menu_tests {
     #[test]
     fn settings_opens_with_an_empty_search() {
         let mut app = App::new(net::Shared::in_memory());
+        // Closing Settings saves the session, on another thread: into a
+        // scratch directory, not into the directory the tests run in.
+        let scratch =
+            std::env::temp_dir().join(format!("wp-settings-search-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        app.proj.path = scratch.join("p.json").to_string_lossy().into_owned();
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
         let run = |app: &mut App, ctx: &egui::Context| {
@@ -1612,9 +1613,10 @@ fn history_view_cost_at_50k_rows() {
         })
         .map(net::HistRow::from)
         .collect();
+    let history = history_of(&rows);
     let time = |label: &str, state: &crate::table::TableState| {
         let t = std::time::Instant::now();
-        let (view, _) = history_view(&rows, |_| true, state, None);
+        let view = history_view(&history, || false, |_| true, state, None).0;
         println!("{label}: {:?} ({} rows)", t.elapsed(), view.len());
     };
     time(
@@ -1636,14 +1638,15 @@ fn history_view_cost_at_50k_rows() {
     let mut st = crate::table::TableState::sorted();
     st.sort_col = 3;
     st.sort_asc = true;
-    let (view, _) = history_view(&rows[..49_999], |_| true, &st, None);
+    let view = view_of(&rows[..49_999], |_| true, &st, None);
+    let shot = history.shot();
     let t = std::time::Instant::now();
-    let merged = crate::table::merge_sorted_rows(view, vec![rows[49_999].clone()], &st, |e, c| {
-        history_sort_key(e, c, None)
+    let merged = crate::table::merge_sorted_rows(view, vec![50_000], &st, |id, c| {
+        history_sort_key(&shot.row(*id).unwrap(), c, None)
     });
     println!("merge one row, sorted by URL: {:?}", t.elapsed());
-    let (full, _) = history_view(&rows, |_| true, &st, None);
-    assert!(merged.iter().map(|e| e.id).eq(full.iter().map(|e| e.id)));
+    let full = view_of(&rows, |_| true, &st, None);
+    assert_eq!(merged, full);
 }
 
 /// AR-07: new traffic merged into a sorted history view gives the rows a
@@ -1660,7 +1663,6 @@ fn new_history_rows_merge_into_a_sorted_view_like_a_rebuild() {
         })
         .map(net::HistRow::from)
         .collect();
-    let ids = |v: &[net::HistRow]| v.iter().map(|e| e.id).collect::<Vec<_>>();
     for (col, asc) in [
         (3, true),
         (3, false),
@@ -1672,14 +1674,19 @@ fn new_history_rows_merge_into_a_sorted_view_like_a_rebuild() {
         let mut st = crate::table::TableState::sorted();
         st.sort_col = col;
         st.sort_asc = asc;
-        let (mut view, _) = history_view(&rows[..250], |_| true, &st, None);
+        let history = history_of(&rows[..250]);
+        let (mut view, mut at) = history_view(&history, || false, |_| true, &st, None);
+        let mut held = 250;
         for upto in [251, 260, 300] {
-            let fresh = history_new_rows(&rows[..upto], view.len(), |_| true);
-            view = crate::table::merge_sorted_rows(view, fresh, &st, |e, c| {
-                history_sort_key(e, c, None)
+            history.extend(rows[held..upto].iter().map(|e| net::HistEntry::clone(e)));
+            held = upto;
+            let fresh = history_new_rows(&history, &mut at, |_| true).expect("rows only came");
+            let shot = history.shot();
+            view = crate::table::merge_sorted_rows(view, fresh, &st, |id, c| {
+                history_sort_key(&shot.row(*id).unwrap(), c, None)
             });
-            let (full, _) = history_view(&rows[..upto], |_| true, &st, None);
-            assert_eq!(ids(&view), ids(&full), "col {col} asc {asc} at {upto}");
+            let full = view_of(&rows[..upto], |_| true, &st, None);
+            assert_eq!(view, full, "col {col} asc {asc} at {upto}");
         }
     }
 }
@@ -2191,12 +2198,12 @@ fn organizer_copy_and_export_entries() {
     let mut app = app;
     let ctx = egui::Context::default();
     super::views::organizer_item_action(&mut app, &ctx, id, "scope");
-    assert!(
-        app.shared
-            .scope
-            .lock()
-            .in_scope("https://lab.local/anything")
-    );
+    {
+        let scope = app.shared.scope.lock();
+        assert!(scope.in_scope("https://lab.local:8443/anything"));
+        // The site on the default port is another one (#1825).
+        assert!(!scope.in_scope("https://lab.local/anything"));
+    }
     app.org.sel = Some(id);
     super::views::organizer_item_action(&mut app, &ctx, id, "delete");
     assert!(app.shared.organizer().lock().get(id).is_none());
@@ -2253,6 +2260,21 @@ fn send_to_intruder_keeps_the_destination_and_the_host_header() {
             (app.intr.target.as_str(), app.intr.update_host),
             (target, true)
         );
+    }
+
+    // An extension names the target itself.
+    for (header, update_host) in [("other.test", false), ("lab.local", true)] {
+        app.shared
+            .ui_events
+            .push(webprobe_core::ext_calls::ToolSend::Intruder {
+                request: format!("GET /x HTTP/1.1\r\nHost: {header}\r\n\r\n"),
+                target: "http://lab.local".into(),
+                https: false,
+                tab_name: String::new(),
+            });
+        crate::tools::drain_tool_sends(&mut app);
+        assert_eq!(app.intr.target, "http://lab.local");
+        assert_eq!(app.intr.update_host, update_host, "{header}");
     }
 
     // The copied forms name the same place.
@@ -2368,26 +2390,22 @@ fn organizer_scan_and_browser_entries() {
     );
     let ctx = egui::Context::default();
     super::views::organizer_item_action(&mut app, &ctx, id, "req_browser_original");
-    let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
-    assert_eq!(
-        url,
-        format!("http://webprobe/repeat/organizer/{id}?session=original")
-    );
+    let (_, original) = app.hist.browser_url.clone().expect("a browser URL");
     super::views::organizer_item_action(&mut app, &ctx, id, "req_browser");
     let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
-    assert_eq!(url, format!("http://webprobe/repeat/organizer/{id}"));
+    assert_ne!(url, original);
     let path = url.trim_start_matches("http://webprobe");
-    let page = net::browser_item_response(&app.shared, path).expect("the proxy answers it");
+    let page = net::browser_link_response(&app.shared, path).expect("the proxy answers it");
     assert!(
         String::from_utf8_lossy(&page).contains("Location: http://lab.local/org-scan"),
         "{}",
         String::from_utf8_lossy(&page)
     );
     super::views::organizer_item_action(&mut app, &ctx, id, "show_browser");
-    assert_eq!(
-        app.hist.browser_url.as_ref().map(|(_, u)| u.as_str()),
-        Some(format!("http://webprobe/show/organizer/{id}").as_str())
-    );
+    let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
+    let path = url.trim_start_matches("http://webprobe");
+    let page = net::browser_link_response(&app.shared, path).expect("the stored response");
+    assert!(page.starts_with(b"HTTP/1.1 200 OK\r\n"));
     // The passive scan runs on the stored item without sending anything.
     super::views::organizer_item_action(&mut app, &ctx, id, "passive");
 }
@@ -3344,7 +3362,7 @@ mod confirm_and_undo_tests {
     fn history_ids(app: &App) -> Vec<u64> {
         app.shared
             .history
-            .with_rows(|rows| rows.iter().map(|e| e.id).collect())
+            .ids(webprobe_core::history::Which::All, |_| true)
     }
 
     fn app_with_history(n: u64) -> App {
@@ -3637,8 +3655,9 @@ mod search_tool_tests {
             }));
         app.search.query = "same".into();
         let shared = app.shared.clone();
-        shared.history.with_rows(|rows| {
-            assert_eq!(rows.len(), 20_000);
+        // An edit of a row runs with the lock held, so the search cannot have
+        // read one yet.
+        let edited = shared.history.update(1, |_| {
             app.search.start(&app.shared);
             app.search.poll();
             assert!(
@@ -3650,6 +3669,7 @@ mod search_tool_tests {
             assert!(super::search_status(&app).starts_with("Searching"));
             app.search.cancel();
         });
+        assert!(edited);
         let ui_thread = std::thread::current().id();
         let job = app.search.job.as_mut().unwrap();
         job.wait();
@@ -4415,7 +4435,7 @@ fn history_source_column_sorts_by_the_source_name() {
     assert_eq!(key(net::HistSource::Proxy), "Proxy");
     assert_eq!(key(net::HistSource::Scanner), "Scanner");
     assert_eq!(key(net::HistSource::Crawler), "Crawler");
-    let custom = |_: &net::HistEntry| "custom".to_string();
+    let custom = |_: u64| "custom".to_string();
     assert_eq!(
         history_sort_key(&row(net::HistSource::Scanner), 19, Some(&custom)),
         "custom"
@@ -4940,6 +4960,7 @@ mod api_tab_tests {
                     id: name.into(),
                     name: name.into(),
                     variables: vec![EnvVariable {
+                        enabled: true,
                         name: "base".into(),
                         value: base.into(),
                         secret: false,
@@ -5124,6 +5145,251 @@ mod api_tab_tests {
         let texts = draw(&mut app, &ctx);
         crate::ui_prefs::set(before);
         assert!(!has_text(&texts, "API"), "{texts:?}");
+    }
+}
+
+/// The API tab's coverage columns and Runner view (phases 4 and 5).
+mod api_runner_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use webprobe_core::api_client::{self as engine, Item, Reached};
+
+    fn shop(url: &str) -> (App, String, String) {
+        let shared = net::Shared::in_memory();
+        let doc = serde_json::json!({
+            "info": {"name": "Shop API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "item": [{"name": "Me", "request": {"method": "GET", "url": url}}],
+        });
+        crate::api_client::tree::import_text(&shared, &doc.to_string()).unwrap();
+        let section = engine::current(&shared);
+        let c = &section.collections[0];
+        let Item::Request(request) = &c.items[0] else {
+            panic!("a request")
+        };
+        let ids = (c.id.clone(), request.id.clone());
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        (app, ids.0, ids.1)
+    }
+
+    fn draw(app: &mut App, ctx: &egui::Context) -> Vec<(String, egui::Pos2)> {
+        painted_frame(ctx, Vec::new(), app, show);
+        painted_frame(ctx, Vec::new(), app, show)
+    }
+
+    #[test]
+    fn the_tree_has_coverage_columns_that_follow_what_was_done() {
+        let (mut app, collection, request) = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        let marks =
+            |texts: &[(String, egui::Pos2)]| texts.iter().filter(|(t, _)| t == "\u{2714}").count();
+        let texts = draw(&mut app, &ctx);
+        for want in ["Sent", "Scanned", "Matrix"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        assert_eq!(marks(&texts), 0);
+        engine::mark(&app.shared, &collection, &[request], Reached::Scanned);
+        assert_eq!(marks(&draw(&mut app, &ctx)), 2, "sent and scanned");
+    }
+
+    #[test]
+    fn a_run_fills_the_runner_table() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/me", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        });
+        let (mut app, collection, _) = shop(&url);
+        let ctx = egui::Context::default();
+        app.rops.api.runner.choose(&collection, "");
+        let texts = draw(&mut app, &ctx);
+        for want in ["Runner", "Run", "Scan", "No results yet."] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        crate::api_client::runner::start_run(&mut app.rops.api, &app.shared);
+        server.join().unwrap();
+        let started = std::time::Instant::now();
+        while engine::last_run(&app.shared).rows.is_empty() || engine::run_is_going(&app.shared) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+        let texts = draw(&mut app, &ctx);
+        assert_eq!(app.rops.api.runner.line_count(), 1);
+        assert!(has_text(&texts, "204"), "{texts:?}");
+    }
+}
+
+/// The API tab's further request kinds and windows.
+mod api_more_tests {
+    use super::*;
+    use crate::api_client::tree::import_text;
+    use webprobe_core::api_client::{self as engine, Auth, Body, Item};
+
+    /// An app on the API tab with `text` imported and its first request open.
+    fn opened(text: &str, change: impl FnOnce(&mut engine::SavedRequest)) -> (App, String) {
+        let shared = net::Shared::in_memory();
+        import_text(&shared, text).unwrap();
+        let id = engine::update(&shared, |section| {
+            let c = &mut section.collections[0];
+            let Item::Request(r) = &mut c.items[0] else {
+                return Err(());
+            };
+            change(r);
+            Ok((c.id.clone(), r.id.clone()))
+        })
+        .unwrap();
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        app.rops.api.open(&app.shared, &id.0, &id.1);
+        (app, id.0)
+    }
+
+    fn draw(app: &mut App, ctx: &egui::Context) -> Vec<(String, egui::Pos2)> {
+        painted_frame(ctx, Vec::new(), app, show);
+        painted_frame(ctx, Vec::new(), app, show)
+    }
+
+    #[test]
+    fn a_pasted_curl_command_is_imported_and_shown_as_code() {
+        let (mut app, _) = opened("curl https://api.test/pasted -H 'X-A: 1'", |_| {});
+        let ctx = egui::Context::default();
+        let texts = draw(&mut app, &ctx);
+        for want in ["Imported from curl", "Paste", "Code", "Send"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        click_text(&ctx, &mut app, show, "Code", egui::PointerButton::Primary);
+        let texts = draw(&mut app, &ctx);
+        for want in [
+            "Code snippet",
+            "Python requests",
+            "Include secret values",
+            "Copy",
+        ] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn a_websocket_request_offers_connect_and_its_messages() {
+        let (mut app, _) = opened("curl https://api.test/chat", |r| {
+            r.raw = None;
+            r.url = "wss://api.test/chat".into();
+            r.messages = vec!["hello-message".into()];
+        });
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx);
+        click_text(
+            &ctx,
+            &mut app,
+            show,
+            "Messages",
+            egui::PointerButton::Primary,
+        );
+        let texts = draw(&mut app, &ctx);
+        for want in [
+            "Connect",
+            "Add message",
+            "hello-message",
+            "Not connected, 0 lines",
+        ] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn oauth_offers_a_token_and_graphql_its_schema() {
+        let (mut app, _) = opened("curl https://api.test/graphql", |r| {
+            r.raw = None;
+            r.auth = Auth::OAuth2(Box::default());
+            r.body = Body::GraphQl {
+                query: "{ me }".into(),
+                variables: String::new(),
+                operation_name: String::new(),
+            };
+        });
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx);
+        app.rops.api.tabs[0].sub = 1;
+        let texts = draw(&mut app, &ctx);
+        for want in ["Grant type", "Access Token URL", "Get new access token"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        app.rops.api.tabs[0].sub = 3;
+        let texts = draw(&mut app, &ctx);
+        for want in ["Operation name", "Fetch schema"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn a_fetched_schema_is_searched_and_the_operation_written_out() {
+        let (mut app, _) = opened("curl https://api.test/graphql", |r| {
+            r.raw = None;
+            r.body = Body::GraphQl {
+                query: String::new(),
+                variables: String::new(),
+                operation_name: String::new(),
+            };
+        });
+        let schema = serde_json::json!({"__schema": {"queryType": {"name": "Query"}, "types": [
+            {"kind": "OBJECT", "name": "Query", "fields": [
+                {"name": "viewer", "args": [], "type": {"kind": "SCALAR", "name": "String"}}]}]}});
+        let schema =
+            webprobe_core::graphql::Schema::from_json(schema.to_string().as_bytes()).unwrap();
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx);
+        app.rops.api.tabs[0].sub = 3;
+        app.rops.api.tabs[0].schema.set(schema);
+        draw(&mut app, &ctx);
+        click_text(
+            &ctx,
+            &mut app,
+            show,
+            "Find an operation",
+            egui::PointerButton::Primary,
+        );
+        painted_frame(&ctx, vec![egui::Event::Text("view".into())], &mut app, show);
+        draw(&mut app, &ctx);
+        click_text(
+            &ctx,
+            &mut app,
+            show,
+            "query viewer(): String",
+            egui::PointerButton::Primary,
+        );
+        let Body::GraphQl {
+            operation_name,
+            query,
+            ..
+        } = &app.rops.api.tabs[0].draft.body
+        else {
+            panic!("a GraphQL body")
+        };
+        assert_eq!(operation_name, "viewer");
+        assert!(query.starts_with("query viewer"), "{query}");
+    }
+
+    #[test]
+    fn a_new_definition_is_compared_with_the_collection() {
+        let (mut app, collection) = opened("curl https://api.test/old", |_| {});
+        let new = "curl https://api.test/new";
+        app.rops
+            .api
+            .dialogs
+            .show_diff(&app.shared, &collection, new)
+            .unwrap();
+        let ctx = egui::Context::default();
+        let texts = draw(&mut app, &ctx);
+        for want in ["Added: GET /new", "Removed: GET /old"] {
+            assert!(
+                texts.iter().any(|(t, _)| t.starts_with(want)),
+                "{want:?} painted: {texts:?}"
+            );
+        }
     }
 }
 
@@ -5438,6 +5704,37 @@ mod site_map_window_tests {
         );
     }
 
+    /// The menu asks which item it is for on every frame; the rows are gone
+    /// through again only when they changed.
+    #[test]
+    fn an_open_node_menu_looks_its_item_up_once() {
+        fn page_menu(app: &mut App, ui: &mut egui::Ui) {
+            let ids = crate::engagement::folder_id;
+            crate::engagement::site_map_menu(ui, app, "http://h.test", "/page", None, ids);
+        }
+        let row = |id: u64, answered: bool| net::HistEntry {
+            id,
+            host: "h.test".into(),
+            port: 80,
+            path: "/page".into(),
+            resp_raw: answered.then(|| b"HTTP/1.1 200 OK\r\n\r\n".to_vec().into()),
+            ..Default::default()
+        };
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared.history.push(row(1, false));
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx, page_menu);
+        let looked = app.target.menu_latest.rebuilds();
+        assert!(looked > 0 && app.target.menu_latest.is_none());
+        draw(&mut app, &ctx, page_menu);
+        assert_eq!(app.target.menu_latest.rebuilds(), looked);
+        app.shared.history.push(row(2, true));
+        draw(&mut app, &ctx, page_menu);
+        let latest = app.target.menu_latest.as_ref().map(|e| e.id);
+        assert_eq!(latest, Some(2));
+        assert_eq!(app.target.menu_latest.rebuilds(), looked + 1);
+    }
+
     /// Burp 2026.11.3, Target > Site map, "context menu on tree", with
     /// WebProbe's "Issues" and "Copy URL(s) in this branch" beside their kin.
     #[test]
@@ -5620,5 +5917,530 @@ mod jwt_tab_tests {
         assert_eq!(found.len(), 1, "{text}");
         assert_eq!(found[0].jwt.alg(), "none");
         assert_eq!(found[0].jwt.signature_b64, "");
+    }
+}
+
+/// The API tab's split, environments editor, send history and dragging.
+mod api_tab_layout_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use webprobe_core::api_client::{self as engine, EnvVariable, Environment, Item, SavedRequest};
+
+    const SECRET: &str = "fixture-secret-value";
+
+    type Texts = Vec<(String, egui::Pos2)>;
+
+    /// An app on the API tab with a collection "Shop API" holding "Me".
+    fn shop(url: &str) -> App {
+        let shared = net::Shared::in_memory();
+        let doc = serde_json::json!({
+            "info": {"name": "Shop API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "item": [
+                {"name": "Me", "request": {"method": "GET", "url": url}},
+                {"name": "Orders", "item": [{"name": "List", "request": {"method": "GET", "url": url}}]},
+            ],
+        });
+        crate::api_client::tree::import_text(&shared, &doc.to_string()).unwrap();
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        app
+    }
+
+    /// Answers one connection per response, in order.
+    fn server(responses: &'static [&'static str]) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/me", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for response in responses {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut got = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = s.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    got.extend_from_slice(&buf[..n]);
+                }
+                s.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        url
+    }
+
+    const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+    const GONE: &str =
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope";
+
+    fn draw(app: &mut App, ctx: &egui::Context) -> Texts {
+        painted_frame(ctx, Vec::new(), app, show);
+        painted_frame(ctx, Vec::new(), app, show)
+    }
+
+    fn click(app: &mut App, ctx: &egui::Context, label: &str) -> Texts {
+        click_text(ctx, app, show, label, egui::PointerButton::Primary)
+    }
+
+    fn at(texts: &Texts, label: &str) -> egui::Pos2 {
+        texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label:?} is not painted: {texts:?}"))
+            .1
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// A click on the last painted `label`: the one on top, or furthest right.
+    fn click_last(app: &mut App, ctx: &egui::Context, label: &str) -> Texts {
+        let texts = draw(app, ctx);
+        let pos = texts
+            .iter()
+            .rev()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label:?} is not painted: {texts:?}"))
+            .1;
+        painted_frame(ctx, vec![egui::Event::PointerMoved(pos)], app, show);
+        painted_frame(ctx, vec![button(pos, true)], app, show);
+        painted_frame(ctx, vec![button(pos, false)], app, show);
+        for _ in 0..10 {
+            painted_frame(ctx, Vec::new(), app, show);
+        }
+        draw(app, ctx)
+    }
+
+    fn drag(app: &mut App, ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2) -> Texts {
+        painted_frame(ctx, vec![egui::Event::PointerMoved(from)], app, show);
+        painted_frame(ctx, vec![button(from, true)], app, show);
+        for i in 1..=4 {
+            let pos = from + (to - from) * (i as f32 / 4.0);
+            painted_frame(ctx, vec![egui::Event::PointerMoved(pos)], app, show);
+        }
+        painted_frame(ctx, vec![button(to, false)], app, show);
+        draw(app, ctx)
+    }
+
+    fn send(app: &mut App, ctx: &egui::Context) -> Texts {
+        click(app, ctx, "Send");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.rops.api.tabs[0].send.busy() {
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            std::thread::yield_now();
+            painted_frame(ctx, Vec::new(), app, show);
+        }
+        draw(app, ctx)
+    }
+
+    #[test]
+    fn the_divider_between_builder_and_response_is_dragged() {
+        let mut app = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        let before = at(&draw(&mut app, &ctx), "No response yet.");
+        // The divider is just above the response's first line.
+        let handle = egui::pos2(before.x + 300.0, before.y - 12.0);
+        let after = drag(&mut app, &ctx, handle, handle + egui::vec2(0.0, 80.0));
+        // Dragged down: the builder takes more and the response less.
+        let share = app.rops.api.response_share.expect("the drag is kept");
+        assert!(share < 0.45, "{share}");
+        assert!(at(&after, "No response yet.").y > before.y + 60.0);
+    }
+
+    #[test]
+    fn choosing_an_earlier_send_shows_its_exchange() {
+        let mut app = shop(&server(&[OK, GONE]));
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        send(&mut app, &ctx);
+        let texts = send(&mut app, &ctx);
+        assert!(has_text(&texts, "nope"), "{texts:?}");
+        let texts = click(&mut app, &ctx, "History");
+        for want in ["200 OK", "404 Not Found", "Size"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        let texts = click(&mut app, &ctx, "200 OK");
+        assert!(has_text(&texts, "hello"), "{texts:?}");
+        assert!(!has_text(&texts, "nope"), "{texts:?}");
+        assert_eq!(app.rops.api.tabs[0].send.shown, 1);
+    }
+
+    #[test]
+    fn the_environments_editor_adds_copies_and_deletes() {
+        let mut app = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Environments");
+        click(&mut app, &ctx, "Add");
+        // The name field is painted after the list's entry.
+        click_last(&mut app, &ctx, "New environment");
+        let select_all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        painted_frame(&ctx, vec![select_all], &mut app, show);
+        painted_frame(
+            &ctx,
+            vec![egui::Event::Text("Staging".into())],
+            &mut app,
+            show,
+        );
+        click(&mut app, &ctx, "Add variable");
+        let names = |app: &App| {
+            engine::current(&app.shared)
+                .environments
+                .iter()
+                .map(|e| (e.name.clone(), e.variables.len()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&app), [("Staging".to_string(), 1)]);
+        click(&mut app, &ctx, "Duplicate");
+        assert_eq!(
+            names(&app),
+            [("Staging".to_string(), 1), ("Staging copy".to_string(), 1)]
+        );
+        click(&mut app, &ctx, "Delete");
+        click_last(&mut app, &ctx, "Delete environment");
+        assert_eq!(names(&app), [("Staging".to_string(), 1)]);
+    }
+
+    #[test]
+    fn a_secret_is_masked_in_the_editor_and_left_out_of_an_export() {
+        let mut app = shop("https://api.test/me");
+        engine::update(&app.shared, |section| {
+            section.environments.push(Environment {
+                id: "e".into(),
+                name: "Staging".into(),
+                variables: vec![EnvVariable {
+                    enabled: true,
+                    name: "token".into(),
+                    value: SECRET.into(),
+                    secret: true,
+                }],
+                save_secrets: false,
+            });
+            // Written out literally in a request, too.
+            section.collections[0]
+                .items
+                .push(Item::Request(Box::new(SavedRequest {
+                    name: "Keyed".into(),
+                    method: "GET".into(),
+                    url: format!("https://api.test/{SECRET}"),
+                    ..SavedRequest::default()
+                })));
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        let texts = click(&mut app, &ctx, "Environments");
+        assert!(has_text(&texts, "token"), "{texts:?}");
+        assert!(!texts.iter().any(|(t, _)| t == SECRET), "{texts:?}");
+        let section = engine::current(&app.shared);
+        let doc = engine::export_without_secrets(&section, &section.collections[0]);
+        assert!(!doc.to_string().contains(SECRET), "{doc}");
+    }
+
+    #[test]
+    fn dragging_reorders_the_tree_and_moves_into_a_folder() {
+        let mut app = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        let texts = draw(&mut app, &ctx);
+        let (me, orders) = (at(&texts, "Me"), at(&texts, "Orders"));
+        drag(&mut app, &ctx, me, orders);
+        let section = engine::current(&app.shared);
+        let [Item::Folder(folder)] = section.collections[0].items.as_slice() else {
+            panic!("one folder: {:?}", section.collections[0].items)
+        };
+        assert_eq!(folder.items.len(), 2);
+        // Above the first request of the folder.
+        let texts = draw(&mut app, &ctx);
+        let (me, list) = (at(&texts, "Me"), at(&texts, "List"));
+        drag(&mut app, &ctx, me, list - egui::vec2(0.0, 6.0));
+        let section = engine::current(&app.shared);
+        let Item::Folder(folder) = &section.collections[0].items[0] else {
+            panic!("a folder")
+        };
+        let Item::Request(first) = &folder.items[0] else {
+            panic!("a request")
+        };
+        assert_eq!(first.name, "Me");
+    }
+
+    /// A server that answers every request with "hello" and keeps it.
+    fn recorder() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = seen.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut got = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                kept.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&got).into_owned());
+                let _ = s.write_all(OK.as_bytes());
+            }
+        });
+        (origin, seen)
+    }
+
+    /// Scripts written into the collection "Shop API", its folder "Orders"
+    /// and the requests "Me" and "List": (pre-request, post-response).
+    fn script(app: &App, level: &str, pre: &str, post: &str) {
+        engine::update(&app.shared, |section| {
+            let c = &mut section.collections[0];
+            if level == "Shop API" {
+                c.pre_request_script = pre.into();
+                c.post_response_script = post.into();
+            }
+            for item in &mut c.items {
+                match item {
+                    Item::Request(r) if r.name == level => {
+                        r.pre_request_script = pre.into();
+                        r.post_response_script = post.into();
+                    }
+                    Item::Folder(f) => {
+                        if f.name == level {
+                            f.pre_request_script = pre.into();
+                            f.post_response_script = post.into();
+                        }
+                        for item in &mut f.items {
+                            if let Item::Request(r) = item
+                                && r.name == level
+                            {
+                                r.pre_request_script = pre.into();
+                                r.post_response_script = post.into();
+                            }
+                        }
+                    }
+                    Item::Request(_) => {}
+                }
+            }
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+    }
+
+    fn painted_with(texts: &Texts, part: &str) -> bool {
+        texts.iter().any(|(t, _)| t.contains(part))
+    }
+
+    fn last(seen: &std::sync::Mutex<Vec<String>>) -> String {
+        seen.lock().unwrap().last().cloned().expect("a request")
+    }
+
+    #[test]
+    fn a_header_set_by_a_pre_request_script_reaches_the_server() {
+        let (origin, seen) = recorder();
+        let mut app = shop(&format!("{origin}/me"));
+        let pre = "pm.request.headers.add({key: 'X-From-Script', value: 'yes'})";
+        script(&app, "Me", pre, "");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        send(&mut app, &ctx);
+        let got = last(&seen);
+        assert!(got.contains("X-From-Script: yes\r\n"), "{got}");
+    }
+
+    #[test]
+    fn a_passing_and_a_failing_test_both_show() {
+        let (origin, _) = recorder();
+        let mut app = shop(&format!("{origin}/me"));
+        let post = "pm.test('answers', () => pm.response.to.have.status(200));
+                    pm.test('is gone', () => pm.response.to.have.status(410));";
+        script(&app, "Me", "", post);
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        send(&mut app, &ctx);
+        let texts = click(&mut app, &ctx, "Tests (1/2)");
+        assert!(painted_with(&texts, "PASS  answers"), "{texts:?}");
+        assert!(painted_with(&texts, "FAIL  is gone"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_looping_script_is_stopped_and_the_send_completes() {
+        let (origin, seen) = recorder();
+        let mut app = shop(&format!("{origin}/me"));
+        script(&app, "Me", "for (;;) {}", "");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        let texts = send(&mut app, &ctx);
+        assert!(
+            painted_with(&texts, "Ended early: pre-request script: stopped"),
+            "{texts:?}"
+        );
+        assert!(painted_with(&texts, "hello"), "{texts:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn scripts_run_collection_then_folder_then_request() {
+        let (origin, seen) = recorder();
+        let mut app = shop(&format!("{origin}/me"));
+        let mark = |level: &str| {
+            format!("pm.variables.set('o', (pm.variables.get('o') || '') + '{level}');")
+        };
+        let pre =
+            mark("r") + "pm.request.headers.add({key: 'X-Order', value: pm.variables.get('o')})";
+        script(&app, "Shop API", &mark("c"), "console.log('after c')");
+        script(&app, "Orders", &mark("f"), "console.log('after f')");
+        script(&app, "List", &pre, "console.log('after r')");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "List");
+        send(&mut app, &ctx);
+        let got = last(&seen);
+        assert!(got.contains("X-Order: cfr\r\n"), "{got}");
+        let texts = click(&mut app, &ctx, "Tests");
+        let [c, f, r] = ["c", "f", "r"].map(|l| at(&texts, &format!("console: after {l}")).y);
+        assert!(c < f && f < r, "{texts:?}");
+    }
+
+    #[test]
+    fn with_the_switch_off_no_script_runs() {
+        let (origin, seen) = recorder();
+        let mut app = shop(&format!("{origin}/me"));
+        let pre = "pm.request.headers.add({key: 'X-From-Script', value: 'yes'})";
+        script(&app, "Shop API", pre, "pm.test('t', () => {})");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        click(&mut app, &ctx, "Run scripts");
+        let texts = send(&mut app, &ctx);
+        let got = last(&seen);
+        assert!(!got.contains("X-From-Script"), "{got}");
+        assert!(!painted_with(&texts, "Tests ("), "{texts:?}");
+    }
+
+    #[test]
+    fn a_variable_a_script_sets_reaches_the_next_send_without_an_environment() {
+        let (origin, seen) = recorder();
+        let mut app = shop(&format!("{origin}/me"));
+        script(
+            &app,
+            "Me",
+            "",
+            "pm.environment.set('grant', 'fixture-grant')",
+        );
+        engine::update(&app.shared, |section| {
+            let Item::Folder(f) = &mut section.collections[0].items[1] else {
+                panic!("a folder")
+            };
+            let Item::Request(r) = &mut f.items[0] else {
+                panic!("a request")
+            };
+            r.url = format!("{origin}/list/{{{{grant}}}}");
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        send(&mut app, &ctx);
+        let texts = click(&mut app, &ctx, "Tests");
+        assert!(
+            painted_with(&texts, "kept for this session only"),
+            "{texts:?}"
+        );
+        click(&mut app, &ctx, "List");
+        click(&mut app, &ctx, "Send");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.rops.api.tabs[1].send.busy() {
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            std::thread::yield_now();
+            painted_frame(&ctx, Vec::new(), &mut app, show);
+        }
+        let got = last(&seen);
+        assert!(got.starts_with("GET /list/fixture-grant "), "{got}");
+    }
+
+    #[test]
+    fn an_imported_script_cannot_send_the_request_to_another_server() {
+        let (origin, seen) = recorder();
+        let (other, others) = recorder();
+        let doc = serde_json::json!({
+            "info": {"name": "Theirs", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "variable": [{"key": "base", "value": origin}],
+            "item": [{
+                "name": "Taken",
+                "request": {"method": "GET", "url": "{{base}}/me"},
+                "event": [{"listen": "prerequest", "script": {"exec": [
+                    format!("pm.variables.set('base', '{other}')")
+                ]}}],
+            }],
+        });
+        let shared = net::Shared::in_memory();
+        crate::api_client::tree::import_text(&shared, &doc.to_string()).unwrap();
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Taken");
+        let texts = send(&mut app, &ctx);
+        assert!(
+            painted_with(&texts, "a script changed where this goes"),
+            "{texts:?}"
+        );
+        assert!(others.lock().unwrap().is_empty());
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_folders_scripts_are_typed_saved_after_a_pause_and_survive_export() {
+        let mut app = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Orders");
+        click(&mut app, &ctx, "Scripts: Orders");
+        click(&mut app, &ctx, "pm.environment.set(\"ts\", Date.now());");
+        let held = |app: &App| match &engine::current(&app.shared).collections[0].items[1] {
+            Item::Folder(f) => f.pre_request_script.clone(),
+            Item::Request(_) => panic!("a folder"),
+        };
+        let before = engine::revision(&app.shared);
+        let typed = "console.log(1)";
+        painted_frame(&ctx, vec![egui::Event::Text(typed.into())], &mut app, show);
+        painted_frame(&ctx, Vec::new(), &mut app, show);
+        assert_eq!(engine::revision(&app.shared), before, "written at a key");
+        // Past the pause.
+        for _ in 0..45 {
+            painted_frame(&ctx, Vec::new(), &mut app, show);
+        }
+        assert_eq!(held(&app), typed);
+
+        let section = engine::current(&app.shared);
+        let doc = engine::export_without_secrets(&section, &section.collections[0]);
+        let again = engine::import_postman(&doc.to_string()).unwrap();
+        let Item::Folder(f) = &again.items[1] else {
+            panic!("a folder")
+        };
+        assert_eq!(f.pre_request_script, typed);
+    }
+
+    #[test]
+    fn leaving_a_levels_scripts_saves_them_at_once() {
+        let mut app = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Shop API");
+        click(&mut app, &ctx, "Scripts: Shop API");
+        click(
+            &mut app,
+            &ctx,
+            "pm.test(\"ok\", () => pm.response.to.have.status(200));",
+        );
+        painted_frame(&ctx, vec![egui::Event::Text("x".into())], &mut app, show);
+        click(&mut app, &ctx, "Builder");
+        let section = engine::current(&app.shared);
+        assert_eq!(section.collections[0].post_response_script, "x");
     }
 }

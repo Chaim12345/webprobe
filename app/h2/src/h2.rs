@@ -38,6 +38,12 @@ pub const SETTINGS_MAX_FRAME_SIZE: u16 = 0x5;
 
 pub const DEFAULT_WINDOW: i64 = 65_535;
 pub const DEFAULT_MAX_FRAME: usize = 16_384;
+/// What a server may send us before it waits for a WINDOW_UPDATE, for each
+/// stream and for the connection. A download gets at most one window a
+/// round trip, so the protocol's 64 KB default holds it to about 1.3 MB/s
+/// at 50 ms (#1803). Nothing is set aside for it: frames are read one at a
+/// time, and what is not read yet stays with the socket.
+const RECV_WINDOW: u32 = 4 * 1024 * 1024;
 /// Frames larger than this can never be legal (24-bit length field is smaller),
 /// so treat it as a hard ceiling for anything we allocate.
 const MAX_FRAME: usize = 0xFF_FFFF;
@@ -50,6 +56,8 @@ const LOCAL_MAX_STREAMS: u32 = 100;
 /// endless CONTINUATION frames must not grow memory without bound
 /// (the CVE-2024-27316 class).
 const MAX_HEADER_BLOCK: usize = 256 * 1024;
+/// The most bytes the fields of one header block may come to.
+const MAX_HEADER_LIST: usize = 512 * 1024;
 
 pub fn write_frame<W: Write>(
     w: &mut W,
@@ -65,15 +73,14 @@ pub fn write_frame<W: Write>(
             "frame too large",
         ));
     }
-    let mut head = [0u8; 9];
-    head[0] = (len >> 16) as u8;
-    head[1] = (len >> 8) as u8;
-    head[2] = len as u8;
-    head[3] = ty;
-    head[4] = flags;
-    head[5..9].copy_from_slice(&stream.to_be_bytes());
-    w.write_all(&head)?;
-    w.write_all(payload)?;
+    // One write for head and payload: over TLS each write is a record and a
+    // system call of its own.
+    let mut frame = Vec::with_capacity(9 + len);
+    frame.extend_from_slice(&(len as u32).to_be_bytes()[1..]);
+    frame.extend_from_slice(&[ty, flags]);
+    frame.extend_from_slice(&stream.to_be_bytes());
+    frame.extend_from_slice(payload);
+    w.write_all(&frame)?;
     w.flush()
 }
 
@@ -131,7 +138,8 @@ fn read_frame<R: Read>(r: &mut R) -> std::io::Result<Frame> {
     Ok(Frame {
         ty: head[3],
         flags: head[4],
-        stream: u32::from_be_bytes([head[5], head[6], head[7], head[8]]),
+        // The first bit is reserved and says nothing (RFC 9113 §4.1).
+        stream: u32::from_be_bytes([head[5], head[6], head[7], head[8]]) & 0x7fff_ffff,
         payload,
     })
 }
@@ -204,7 +212,9 @@ pub struct H2Request {
     pub scheme: String,
     pub authority: String,
     pub path: String,
-    pub headers: Vec<(String, String)>,
+    /// Names, and the values as the bytes they are: a tester may send, and a
+    /// server answer, what is not UTF-8.
+    pub headers: Vec<(String, Vec<u8>)>,
     pub body: Vec<u8>,
     /// A Connection header to send anyway (Repeater with "Strip Connection
     /// header over HTTP/2" off); otherwise connection headers are dropped.
@@ -215,6 +225,11 @@ pub struct H2Request {
     /// a value with CRLF in it, which RFC 9113 forbids. Host and
     /// Content-Length are still taken from the request itself.
     pub verbatim: bool,
+    /// The `content-length` to declare when it must not be the length of
+    /// `body`: the scanner's H2.CL probe (NX-13). Only the header changes:
+    /// the DATA frames carry `body` and nothing else, END_STREAM on the
+    /// last. None declares the body's own length, as every other send does.
+    pub declared_length: Option<usize>,
 }
 
 /// Hop-by-hop headers that must not appear in HTTP/2 (RFC 9113 §8.2.2).
@@ -252,6 +267,7 @@ pub enum StreamError {
 }
 
 const REFUSED_STREAM: u32 = 0x7;
+const CANCEL: u32 = 0x8;
 
 impl StreamError {
     fn fatal(message: impl Into<String>) -> Self {
@@ -285,7 +301,7 @@ impl StreamError {
 /// Per-stream response assembly plus outbound flow-control accounting.
 struct StreamRx {
     status: Option<String>,
-    headers: Vec<(String, String)>,
+    headers: Vec<(String, Vec<u8>)>,
     body: Vec<u8>,
     block: Vec<u8>,
     in_continuation: bool,
@@ -293,6 +309,8 @@ struct StreamRx {
     got_headers: bool,
     done: bool,
     stream_window: i64,
+    /// DATA received that no WINDOW_UPDATE has given back to this stream.
+    unacked: u32,
     /// What the response sink chose once the head was in (None: no sink
     /// or not asked yet; buffered responses keep `None`).
     mode: Option<webprobe_support::streaming::BodyMode>,
@@ -304,7 +322,15 @@ struct StreamRx {
     /// Fields of a header block after the body (F-27 slice 1b, #1318):
     /// gRPC's grpc-status travels here, so they stay trailers in the
     /// HTTP/1.1 form (a chunked body's trailer section), not head fields.
-    trailers: Vec<(String, String)>,
+    trailers: Vec<(String, Vec<u8>)>,
+    /// `done` was decided here, for a response nobody wants the body of: the
+    /// server goes on sending it.
+    unread: bool,
+    /// The response was whole before the request was: its body is not sent
+    /// to the end.
+    unsent: bool,
+    /// The names of header fields with a CR, LF or NUL in them, escaped.
+    odd: Vec<String>,
 }
 
 impl StreamRx {
@@ -319,16 +345,21 @@ impl StreamRx {
             got_headers: false,
             done: false,
             stream_window,
+            unacked: 0,
             mode: None,
             client_gone: false,
             first_at: None,
             trailers: Vec::new(),
+            unread: false,
+            unsent: false,
+            odd: Vec::new(),
         }
     }
 
     /// The HTTP/1.1 head of the response so far (no framing headers).
     fn head_h1(&self, framing: &str) -> Vec<u8> {
-        let mut out = format!("HTTP/1.1 {}\r\n", self.status.as_deref().unwrap_or("502"));
+        let status = self.status.as_deref().unwrap_or("502");
+        let mut out = format!("HTTP/1.1 {status}\r\n").into_bytes();
         for (k, v) in &self.headers {
             let lower = k.to_ascii_lowercase();
             if lower == "content-length"
@@ -337,11 +368,11 @@ impl StreamRx {
             {
                 continue;
             }
-            out.push_str(&format!("{k}: {v}\r\n"));
+            push_field(&mut out, k, v);
         }
-        out.push_str(framing);
-        out.push_str("\r\n");
-        out.into_bytes()
+        out.extend_from_slice(framing.as_bytes());
+        out.extend_from_slice(b"\r\n");
+        out
     }
 
     /// The head is in: ask the sink how to read the body. Streamed to an
@@ -368,7 +399,10 @@ impl StreamRx {
                         .is_err();
                 }
             }
-            webprobe_support::streaming::BodyMode::HeadOnly => self.done = true,
+            webprobe_support::streaming::BodyMode::HeadOnly => {
+                self.unread = !self.done;
+                self.done = true;
+            }
             webprobe_support::streaming::BodyMode::Buffer => {}
         }
     }
@@ -377,31 +411,65 @@ impl StreamRx {
         self.mode == Some(webprobe_support::streaming::BodyMode::Stream)
     }
 
+    /// The body held for the sink is larger than a message may be: go on as
+    /// a stream, with what is here first, when the sink takes that (#1826).
+    fn outgrown(
+        &mut self,
+        sink: &mut Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+    ) {
+        if self.mode != Some(webprobe_support::streaming::BodyMode::Buffer)
+            || self.body.len() <= webprobe_codec::codec::MAX_BODY
+        {
+            return;
+        }
+        let Some(s) = sink.as_deref_mut() else {
+            return;
+        };
+        if !s.oversized(&self.head_h1("")) {
+            return;
+        }
+        self.mode = Some(webprobe_support::streaming::BodyMode::Stream);
+        let body = std::mem::take(&mut self.body);
+        s.payload(&body);
+        self.client_gone = s
+            .wire(&self.head_h1("Transfer-Encoding: chunked\r\n"))
+            .and_then(|()| s.wire(format!("{:x}\r\n", body.len()).as_bytes()))
+            .and_then(|()| s.wire(&body))
+            .and_then(|()| s.wire(b"\r\n"))
+            .is_err();
+    }
+
     /// Decode one complete header block. `dec` is the connection HPACK
     /// decoder: it keeps the dynamic table, so blocks are fed in frame order.
     fn absorb_block(&mut self, dec: &mut Decoder<'static>) -> Result<(), StreamError> {
         let block = std::mem::take(&mut self.block);
-        // hpack 0.3 panics on some truncated encodings (e.g. a dynamic table
-        // size update cut short); a hostile server must not take the proxy
-        // thread down. The connection is dropped with the error.
-        let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dec.decode(&block)))
-            .map_err(|_| StreamError::fatal("h2 decode: malformed header block"))?;
-        let fields = decoded.map_err(|e| StreamError::fatal(format!("h2 decode: {e:?}")))?;
+        // An error drops the connection.
+        let fields = crate::hpack_block::decode_block(dec, &block, MAX_HEADER_LIST)
+            .map_err(|e| StreamError::fatal(format!("h2 decode: {e}")))?
+            .ok_or_else(|| StreamError::fatal("h2: header list too large"))?;
         let mut status: Option<String> = None;
-        let mut headers: Vec<(String, String)> = Vec::new();
+        let mut headers: Vec<(String, Vec<u8>)> = Vec::new();
         for (name, value) in fields {
-            let name = String::from_utf8_lossy(&name).into_owned();
-            let value = String::from_utf8_lossy(&value).into_owned();
             // Never let a decoded field break the normalized HTTP/1.1 view
-            // (CR/LF would split headers or the message body).
-            if name.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-                || value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-            {
+            // (CR/LF would split headers or the message body). HTTP/2 can
+            // carry them, a front end that writes HTTP/1 from it is open to
+            // response splitting, so the field is shown escaped and reported.
+            let odd = splits_a_line(&name) || splits_a_line(&value);
+            let (name, value) = if odd {
+                (escaped(&name), escaped(&value))
+            } else {
+                (name, value)
+            };
+            let name = String::from_utf8_lossy(&name).into_owned();
+            if odd && name.starts_with(':') {
                 continue;
+            }
+            if odd {
+                self.odd.push(name.clone());
             }
             if let Some(rest) = name.strip_prefix(':') {
                 if rest == "status" {
-                    status = Some(value);
+                    status = Some(String::from_utf8_lossy(&value).into_owned());
                 }
                 continue;
             }
@@ -417,6 +485,9 @@ impl StreamRx {
                 self.headers = headers;
                 self.got_headers = true;
                 Ok(())
+            }
+            None if !self.trailers.is_empty() => {
+                Err(StreamError::fatal("h2: more than one block of trailers"))
             }
             None => {
                 // Trailers follow the body: they close the chunked framing.
@@ -479,7 +550,7 @@ impl StreamRx {
             {
                 continue;
             }
-            out.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+            push_field(&mut out, k, v);
         }
         if let Some(last_chunk) = last_chunk {
             // HTTP/1.1 carries trailers only after a chunked body.
@@ -503,11 +574,47 @@ impl StreamRx {
     fn last_chunk(&self) -> Vec<u8> {
         let mut out = b"0\r\n".to_vec();
         for (k, v) in &self.trailers {
-            out.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+            push_field(&mut out, k, v);
         }
         out.extend_from_slice(b"\r\n");
         out
     }
+}
+
+/// Whether a header name or value holds a byte that ends a line, or a NUL.
+fn splits_a_line(field: &[u8]) -> bool {
+    field.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))
+}
+
+/// `field` with such bytes written out, as `\r`, `\n` and `\0`.
+fn escaped(field: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(field.len() + 2);
+    for b in field {
+        match b {
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            0 => out.extend_from_slice(b"\\0"),
+            other => out.push(*other),
+        }
+    }
+    out
+}
+
+/// One header line, the value byte for byte.
+fn push_field(out: &mut Vec<u8>, name: &str, value: &[u8]) {
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(b": ");
+    out.extend_from_slice(value);
+    out.extend_from_slice(b"\r\n");
+}
+
+/// What [`Conn::gated_frames`] made: the frames to write now, the frames that
+/// complete every request, and the stream of each request in order.
+#[derive(Debug, Default)]
+pub struct GatedBurst {
+    pub held: Vec<u8>,
+    pub release: Vec<u8>,
+    pub ids: Vec<u32>,
 }
 
 /// One HTTP/2 connection: the single owner of the socket, both HPACK
@@ -546,6 +653,10 @@ pub struct Conn<S> {
     retired: bool,
     /// Peer's SETTINGS_MAX_CONCURRENT_STREAMS once observed.
     peer_max_streams: Option<u32>,
+    /// DATA received that no connection WINDOW_UPDATE has given back yet.
+    unacked: u32,
+    /// The peer closed its side under a WINDOW_UPDATE: no more are sent.
+    credit_lost: bool,
     /// Called once per exchange, with the sink's idle limit in
     /// milliseconds, when the sink chose to stream the response: the owner
     /// of the socket sets its read timeout (this type only reads and
@@ -556,6 +667,8 @@ pub struct Conn<S> {
     /// The last [`Conn::exchange`]'s timing: when its request went out and
     /// the nanoseconds to the response's first HEADERS and to its end.
     last_timing: Option<webprobe_support::hist::Timing>,
+    /// See [`Conn::take_odd_headers`].
+    odd_headers: Vec<String>,
 }
 
 impl<S: Read + Write> Conn<S> {
@@ -589,9 +702,12 @@ impl<S: Read + Write> Conn<S> {
             committed: false,
             retired: false,
             peer_max_streams: None,
+            unacked: 0,
+            credit_lost: false,
             stream_idle: None,
             stream_idle_applied: false,
             last_timing: None,
+            odd_headers: Vec::new(),
         }
     }
 
@@ -624,12 +740,18 @@ impl<S: Read + Write> Conn<S> {
         if self.preface_sent {
             return Ok(());
         }
-        self.io
-            .write_all(PREFACE)
+        // Our SETTINGS: ENABLE_PUSH=0 (id 0x2) and the streams' window. The
+        // connection's window has no setting: a WINDOW_UPDATE raises it.
+        let mut settings = vec![0, 2, 0, 0, 0, 0];
+        settings.extend_from_slice(&SETTINGS_INITIAL_WINDOW_SIZE.to_be_bytes());
+        settings.extend_from_slice(&RECV_WINDOW.to_be_bytes());
+        let more = RECV_WINDOW - DEFAULT_WINDOW as u32;
+        let mut hello = PREFACE.to_vec();
+        write_frame(&mut hello, FRAME_SETTINGS, 0, 0, &settings)
+            .and_then(|()| write_frame(&mut hello, FRAME_WINDOW_UPDATE, 0, 0, &more.to_be_bytes()))
+            .and_then(|()| self.io.write_all(&hello))
+            .and_then(|()| self.io.flush())
             .map_err(|e| StreamError::fatal(format!("h2 preface: {e}")))?;
-        // Our SETTINGS: ENABLE_PUSH=0 (id 0x2), INITIAL_WINDOW_SIZE default.
-        write_frame(&mut self.io, FRAME_SETTINGS, 0, 0, &[0, 2, 0, 0, 0, 0])
-            .map_err(|e| StreamError::fatal(format!("h2 settings: {e}")))?;
         self.preface_sent = true;
         Ok(())
     }
@@ -689,17 +811,24 @@ impl<S: Read + Write> Conn<S> {
     /// HEADERS frame is a FRAME_SIZE_ERROR. Before the peer's SETTINGS the
     /// default 16 KiB (§6.5.2) is the only safe bound.
     fn head_frames(&mut self, id: u32, req: &H2Request) -> Result<Vec<u8>, StreamError> {
+        self.head_frames_ending(id, req, req.body.is_empty())
+    }
+
+    /// [`Conn::head_frames`] with END_STREAM set or not as `ends` says: a
+    /// gated request without a body leaves the stream open for its release.
+    fn head_frames_ending(
+        &mut self,
+        id: u32,
+        req: &H2Request,
+        ends: bool,
+    ) -> Result<Vec<u8>, StreamError> {
         let block = self.encode_headers(req);
         let max = if self.settings_seen {
             self.max_frame
         } else {
             DEFAULT_MAX_FRAME
         };
-        let end_stream = if req.body.is_empty() {
-            FLAG_END_STREAM
-        } else {
-            0
-        };
+        let end_stream = if ends { FLAG_END_STREAM } else { 0 };
         let mut out = Vec::new();
         let mut rest = block.as_slice();
         let mut first = true;
@@ -761,6 +890,73 @@ impl<S: Read + Write> Conn<S> {
         // every request head, so a later failure is an unknown outcome.
         self.committed = true;
         Ok(out)
+    }
+
+    /// A burst in two parts, for a gate: [`GatedBurst::held`] opens every
+    /// stream and sends all but its end, [`GatedBurst::release`] ends them
+    /// all. No request is complete at the server before the release, which
+    /// is ten bytes a stream at most and so fits one packet. Unlike
+    /// [`Conn::burst_frames`] it counts the bodies against the connection's
+    /// send window, so one connection can carry burst after burst.
+    pub fn gated_frames(&mut self, reqs: &[H2Request]) -> Result<GatedBurst, StreamError> {
+        let total: usize = reqs.iter().map(|r| r.body.len()).sum();
+        let largest = reqs.iter().map(|r| r.body.len()).max().unwrap_or(0);
+        if total as i64 > self.send_window || largest as i64 > self.peer_initial_window {
+            return Err(StreamError::fatal(format!(
+                "h2: the burst's bodies ({total} bytes) do not fit the server's flow-control window"
+            )));
+        }
+        self.start()?;
+        let max = if self.settings_seen {
+            self.max_frame
+        } else {
+            DEFAULT_MAX_FRAME
+        };
+        let mut burst = GatedBurst::default();
+        for req in reqs {
+            let made = self.gated_stream(req, max, &mut burst);
+            if let Err(e) = made {
+                // Streams were opened that will never be written.
+                self.retired = true;
+                return Err(e);
+            }
+        }
+        self.send_window -= total as i64;
+        self.committed = true;
+        Ok(burst)
+    }
+
+    /// One request of [`Conn::gated_frames`].
+    fn gated_stream(
+        &mut self,
+        req: &H2Request,
+        max: usize,
+        burst: &mut GatedBurst,
+    ) -> Result<(), StreamError> {
+        let data = |e: std::io::Error| StreamError::fatal(format!("h2 data: {e}"));
+        let id = self.alloc()?;
+        let head = self.head_frames_ending(id, req, false)?;
+        burst.held.extend_from_slice(&head);
+        let (early, last) = req.body.split_at(req.body.len().saturating_sub(1));
+        for chunk in early.chunks(max) {
+            write_frame(&mut burst.held, FRAME_DATA, 0, id, chunk).map_err(data)?;
+        }
+        write_frame(&mut burst.release, FRAME_DATA, FLAG_END_STREAM, id, last).map_err(data)?;
+        self.streams
+            .insert(id, StreamRx::new(self.peer_initial_window));
+        burst.ids.push(id);
+        Ok(())
+    }
+
+    /// Whether an open stream's response arrived whole: after a failed
+    /// [`Conn::pump_all`] some streams may be complete and others not.
+    pub fn stream_done(&self, id: u32) -> bool {
+        self.streams.get(&id).is_some_and(|s| s.done)
+    }
+
+    /// When the first HEADERS frame of an open stream's response arrived.
+    pub fn first_response_at(&self, id: u32) -> Option<std::time::Instant> {
+        self.streams.get(&id).and_then(|s| s.first_at)
     }
 
     /// Read frames until every open stream is done, feeding each frame to
@@ -842,10 +1038,11 @@ impl<S: Read + Write> Conn<S> {
         let sent_ms = webprobe_support::util::now_millis();
         let sent = std::time::Instant::now();
         let outcome = self.pump(id, body, &mut sink);
-        let Some(srx) = self.streams.remove(&id) else {
+        let Some(mut srx) = self.streams.remove(&id) else {
             self.retired = true;
             return Err(StreamError::fatal("h2: stream state lost"));
         };
+        self.odd_headers = std::mem::take(&mut srx.odd);
         let nanos = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
         self.last_timing = Some(webprobe_support::hist::Timing {
             sent_ms,
@@ -863,6 +1060,8 @@ impl<S: Read + Write> Conn<S> {
             if let Some(s) = sink {
                 s.end(false);
             }
+        } else if srx.unread || srx.unsent {
+            self.abandon(id, srx.unread);
         }
         match srx.finish() {
             Ok(response) => Ok(response),
@@ -873,10 +1072,26 @@ impl<S: Read + Write> Conn<S> {
         }
     }
 
+    /// Tell the server that stream `id` is over although one side is not done.
+    /// When that is the server's side, frames of the stream are still on their
+    /// way, and the next request would run into them: the connection is not
+    /// used again.
+    fn abandon(&mut self, id: u32, more_to_come: bool) {
+        let told = write_frame(&mut self.io, FRAME_RST_STREAM, 0, id, &CANCEL.to_be_bytes());
+        self.retired |= more_to_come || told.is_err();
+    }
+
     /// When the last [`Conn::exchange`]'s request went out and how long its
     /// response took (Burp's TimingData).
     pub fn last_timing(&self) -> Option<webprobe_support::hist::Timing> {
         self.last_timing
+    }
+
+    /// The names of headers in the last [`Conn::exchange`]'s response that
+    /// had a CR, LF or NUL in them. RFC 9113 §8.2.1 forbids those; the
+    /// response shows them escaped.
+    pub fn take_odd_headers(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.odd_headers)
     }
 
     /// Continue an h2c upgrade (RFC 7540 §3.2): stream 1 *is* the HTTP/1.1
@@ -921,19 +1136,19 @@ impl<S: Read + Write> Conn<S> {
                 continue;
             }
             // `te` is the one connection header HTTP/2 allows, and only "trailers".
-            if !req.verbatim && lower == "te" && !v.eq_ignore_ascii_case("trailers") {
+            if !req.verbatim && lower == "te" && !v.eq_ignore_ascii_case(b"trailers") {
                 continue;
             }
-            headers.push((lower.into_bytes(), v.as_bytes().to_vec()));
+            headers.push((lower.into_bytes(), v.clone()));
         }
         if let Some(c) = &req.connection {
             headers.push((b"connection".to_vec(), c.as_bytes().to_vec()));
         }
-        if !req.body.is_empty() {
-            headers.push((
-                b"content-length".to_vec(),
-                req.body.len().to_string().into_bytes(),
-            ));
+        let length = req
+            .declared_length
+            .or_else(|| (!req.body.is_empty()).then_some(req.body.len()));
+        if let Some(length) = length {
+            headers.push((b"content-length".to_vec(), length.to_string().into_bytes()));
         }
         if self.settings_seen {
             self.enc
@@ -1002,8 +1217,11 @@ impl<S: Read + Write> Conn<S> {
                     }
                 }
             }
-            match self.streams.get(&active) {
-                Some(s) if s.done => return Ok(()),
+            match self.streams.get_mut(&active) {
+                Some(s) if s.done => {
+                    s.unsent = sending;
+                    return Ok(());
+                }
                 None => return Ok(()),
                 _ => {}
             }
@@ -1283,6 +1501,9 @@ impl<S: Read + Write> Conn<S> {
                     }
                 } else {
                     s.body.extend_from_slice(&payload);
+                    if is_active {
+                        s.outgrown(sink);
+                    }
                 }
                 if s.body.len() > MAX_BODY {
                     return Err(StreamError::fatal("h2: response body too large"));
@@ -1293,28 +1514,38 @@ impl<S: Read + Write> Conn<S> {
                     }
                     s.done = true;
                 }
-                if !f.payload.is_empty() && !self.retired {
+                if !f.payload.is_empty() && !self.credit_lost {
                     // Flow control counts the whole DATA payload, padding
                     // included, and must be replenished or a body larger
-                    // than the initial window stalls. Connection credit is
-                    // replenished even for the stream-final DATA frame: the
-                    // connection is pooled and its receive window is shared
-                    // by every later stream, so skipping final frames would
-                    // drain it over successive requests.
-                    let inc = (f.payload.len() as u32).to_be_bytes();
-                    let mut credit = write_frame(&mut self.io, FRAME_WINDOW_UPDATE, 0, 0, &inc);
+                    // than the window stalls: once half of it is used, so a
+                    // server seldom waits and most responses need no
+                    // WINDOW_UPDATE. Connection credit is replenished even
+                    // for the stream-final DATA frame: the connection is
+                    // pooled and its receive window is shared by every later
+                    // stream, so skipping final frames would drain it over
+                    // successive requests. A retired connection still
+                    // finishes its exchange, so it gets credit too.
+                    let mut credit = Vec::new();
+                    take_credit(&mut credit, &mut self.unacked, 0, f.payload.len());
                     // Stream credit is pointless after END_STREAM: the peer
                     // already closed the stream and often the connection.
-                    if credit.is_ok() && f.flags & FLAG_END_STREAM == 0 {
-                        credit = write_frame(&mut self.io, FRAME_WINDOW_UPDATE, 0, f.stream, &inc);
+                    if f.flags & FLAG_END_STREAM == 0 {
+                        take_credit(&mut credit, &mut s.unacked, f.stream, f.payload.len());
                     }
-                    if credit.is_err() {
+                    if !credit.is_empty()
+                        && self
+                            .io
+                            .write_all(&credit)
+                            .and_then(|()| self.io.flush())
+                            .is_err()
+                    {
                         // The peer closed its side under the WINDOW_UPDATE.
                         // What it already sent (the rest of the body, a
                         // gRPC trailer) may still be waiting to be read, so
                         // reading goes on: a read that finds the connection
                         // gone fails the exchange then. The connection
                         // takes no further writes and is never reused.
+                        self.credit_lost = true;
                         self.retired = true;
                     }
                 }
@@ -1322,6 +1553,16 @@ impl<S: Read + Write> Conn<S> {
             _ => unreachable!("only stream frames reach here"),
         }
         Ok(())
+    }
+}
+
+/// Count `n` received DATA bytes in `unacked` and, once half of
+/// [`RECV_WINDOW`] is used, add the WINDOW_UPDATE that gives them back.
+fn take_credit(out: &mut Vec<u8>, unacked: &mut u32, stream: u32, n: usize) {
+    *unacked += n as u32;
+    if *unacked >= RECV_WINDOW / 2 {
+        let _ = write_frame(out, FRAME_WINDOW_UPDATE, 0, stream, &unacked.to_be_bytes());
+        *unacked = 0;
     }
 }
 
@@ -1485,6 +1726,27 @@ pub fn empty_settings_value() -> String {
     base64url(&[0, 2, 0, 0, 0, 0])
 }
 
+/// The values of a head's header lines as `parse_http` finds them, but as
+/// bytes: it makes text of them, which changes what is not UTF-8.
+fn header_values(head: &[u8]) -> Vec<Vec<u8>> {
+    let mut values: Vec<Vec<u8>> = Vec::new();
+    for line in head.split(|b| *b == b'\n').skip(1) {
+        if line.trim_ascii().is_empty() {
+            continue;
+        }
+        if matches!(line[0], b' ' | b'\t') {
+            // A folded line belongs to the header before it.
+            if let Some(value) = values.last_mut() {
+                value.push(b' ');
+                value.extend_from_slice(line.trim_ascii());
+            }
+        } else if let Some(colon) = line.iter().position(|b| *b == b':') {
+            values.push(line[colon + 1..].trim_ascii().to_vec());
+        }
+    }
+    values
+}
+
 /// Build an `H2Request` from a raw origin-form HTTP/1.x request.
 pub fn request_from_raw(raw: &[u8], scheme: &str) -> Option<H2Request> {
     let parts = webprobe_support::util::parse_http(raw);
@@ -1495,12 +1757,18 @@ pub fn request_from_raw(raw: &[u8], scheme: &str) -> Option<H2Request> {
     if authority.is_empty() {
         return None;
     }
+    let mut values = header_values(&raw[..parts.head_len]);
+    if values.len() != parts.headers.len() {
+        // The two readings of the head differ: take the one the names are from.
+        values = (parts.headers.iter())
+            .map(|(_, v)| v.as_bytes().to_vec())
+            .collect();
+    }
     let mut headers = Vec::new();
-    for (k, v) in &parts.headers {
-        if k.eq_ignore_ascii_case("Host") {
-            continue;
+    for ((k, _), v) in parts.headers.iter().zip(values) {
+        if !k.eq_ignore_ascii_case("Host") {
+            headers.push((k.clone(), v));
         }
-        headers.push((k.clone(), v.clone()));
     }
     let mut body = raw[parts.head_len..].to_vec();
     // HTTP/2 has no chunked transfer coding; send the decoded octets.
@@ -1523,6 +1791,7 @@ pub fn request_from_raw(raw: &[u8], scheme: &str) -> Option<H2Request> {
         body,
         connection: None,
         verbatim: false,
+        declared_length: None,
     })
 }
 
@@ -1546,6 +1815,47 @@ mod tests {
         assert!(check_burst_window([]).is_ok());
     }
 
+    /// Nothing a gate holds back ends a stream; the release ends them all.
+    #[test]
+    fn a_gated_burst_ends_no_stream_before_its_release() {
+        let mk = |body: &[u8]| H2Request {
+            method: "POST".into(),
+            scheme: "https".into(),
+            authority: "h.test".into(),
+            path: "/".into(),
+            headers: Vec::new(),
+            body: body.to_vec(),
+            declared_length: None,
+            connection: None,
+            verbatim: false,
+        };
+        let flags = |mut bytes: &[u8]| {
+            let mut out = Vec::new();
+            while let Some((f, used)) = parse_frame(bytes, DEFAULT_MAX_FRAME).unwrap() {
+                out.push((
+                    f.ty,
+                    f.flags & FLAG_END_STREAM != 0,
+                    f.stream,
+                    f.payload.len(),
+                ));
+                bytes = &bytes[used..];
+            }
+            out
+        };
+        let mut conn = Conn::new(Cursor::new(Vec::new()));
+        let burst = conn.gated_frames(&[mk(b""), mk(b"code=1")]).unwrap();
+        assert_eq!(burst.ids, [1, 3]);
+        let held = flags(&burst.held);
+        assert!(held.iter().all(|(_, ends, _, _)| !ends), "{held:?}");
+        assert_eq!(held.last(), Some(&(FRAME_DATA, false, 3, 5)));
+        assert_eq!(
+            flags(&burst.release),
+            [(FRAME_DATA, true, 1, 0), (FRAME_DATA, true, 3, 1)]
+        );
+        // Bodies past what is left of the window are refused.
+        assert!(conn.gated_frames(&[mk(&[b'a'; 65_530])]).is_err());
+    }
+
     /// A body bigger than the peer's default SETTINGS_MAX_FRAME_SIZE
     /// (16,384) goes out as several DATA frames, END_STREAM on the last, or
     /// the burst earns a PROTOCOL_ERROR.
@@ -1560,6 +1870,7 @@ mod tests {
             body,
             connection: None,
             verbatim: false,
+            declared_length: None,
         };
         let mut conn = Conn::new(Cursor::new(Vec::new()));
         let burst = conn.burst_frames(&[mk(vec![7u8; 40_000])]).unwrap();
@@ -1727,7 +2038,157 @@ mod tests {
             body: Vec::new(),
             connection: None,
             verbatim: false,
+            declared_length: None,
         }
+    }
+
+    /// #1805: header values are bytes. What is not UTF-8 reaches the server,
+    /// and comes back from it, as it was written, as over HTTP/1.
+    #[test]
+    fn header_values_that_are_not_utf8_keep_their_bytes() {
+        let raw = b"GET / HTTP/1.1\r\nHost: h.test\r\nX-Sent: a\xe9\xff\r\n  b\xfe\r\n\r\n";
+        let req = request_from_raw(raw, "https").unwrap();
+        let mut enc = Encoder::new();
+        let head = enc.encode(vec![
+            (b":status".as_ref(), b"200".as_ref()),
+            (b"x-got".as_ref(), b"caf\xe9".as_ref()),
+        ]);
+        let trailer = enc.encode(vec![(b"x-last".as_ref(), b"\xff".as_ref())]);
+        let mut conn = Conn::new(scripted(&[
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, FLAG_END_HEADERS, 1, &head),
+            (FRAME_DATA, 0, 1, b"ok"),
+            (
+                FRAME_HEADERS,
+                FLAG_END_HEADERS | FLAG_END_STREAM,
+                1,
+                &trailer,
+            ),
+        ]));
+        let answer = conn.exchange(&req, None).unwrap();
+        let has = |part: &[u8]| answer.windows(part.len()).any(|w| w == part);
+        assert!(has(b"\r\nx-got: caf\xe9\r\n") && has(b"\r\nx-last: \xff\r\n"));
+        let written = conn.into_inner().out;
+        let mut rest = &written[PREFACE.len()..];
+        let block = loop {
+            let (f, used) = parse_frame(rest, MAX_FRAME).unwrap().unwrap();
+            rest = &rest[used..];
+            if f.ty == FRAME_HEADERS {
+                break f.payload;
+            }
+        };
+        let sent = Decoder::new().decode(&block).unwrap();
+        assert!(sent.contains(&(b"x-sent".to_vec(), b"a\xe9\xff b\xfe".to_vec())));
+    }
+
+    /// #1805: a header that would break an HTTP/1 head in two is worth
+    /// knowing about. It is shown escaped, and reported.
+    #[test]
+    fn a_header_with_a_line_end_in_it_is_shown_escaped() {
+        let head = Encoder::new().encode(vec![
+            (b":status".as_ref(), b"200".as_ref()),
+            (b"x-a".as_ref(), b"1\r\nSet-Cookie: b=2\0".as_ref()),
+            (b"x-c".as_ref(), b"3".as_ref()),
+        ]);
+        let ends = FLAG_END_HEADERS | FLAG_END_STREAM;
+        let mut conn = Conn::new(scripted(&[
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, ends, 1, &head),
+        ]));
+        let answer = conn.exchange(&get_request(), None).unwrap();
+        assert_eq!(
+            String::from_utf8(answer).unwrap(),
+            "HTTP/1.1 200\r\nx-a: 1\\r\\nSet-Cookie: b=2\\0\r\nx-c: 3\r\nContent-Length: 0\r\n\r\n"
+        );
+        assert_eq!(conn.take_odd_headers(), ["x-a"]);
+        assert!(conn.take_odd_headers().is_empty());
+    }
+
+    /// The RST_STREAM frames in what the client wrote: stream and code.
+    fn resets(written: &[u8]) -> Vec<(u32, u32)> {
+        let mut rest = &written[PREFACE.len()..];
+        let mut resets = Vec::new();
+        while let Some((f, used)) = parse_frame(rest, MAX_FRAME).unwrap() {
+            if f.ty == FRAME_RST_STREAM {
+                let code = f.payload.as_slice().try_into().unwrap();
+                resets.push((f.stream, u32::from_be_bytes(code)));
+            }
+            rest = &rest[used..];
+        }
+        resets
+    }
+
+    /// #1805: a sink that wants the head alone leaves the server sending. The
+    /// stream is cancelled, and the connection not used for another request,
+    /// which would get the rest of the old body.
+    #[test]
+    fn a_response_cut_after_its_head_retires_the_connection() {
+        struct HeadOnly;
+        impl webprobe_support::streaming::ResponseSink for HeadOnly {
+            fn head(&mut self, _: &[u8]) -> webprobe_support::streaming::BodyMode {
+                webprobe_support::streaming::BodyMode::HeadOnly
+            }
+            fn wire(&mut self, _: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn payload(&mut self, _: &[u8]) {}
+            fn end(&mut self, _: bool) {}
+        }
+        for (ends, wanted) in [(0, vec![(1, CANCEL)]), (FLAG_END_STREAM, vec![])] {
+            let head = Encoder::new().encode(vec![(b":status".as_ref(), b"200".as_ref())]);
+            let mut conn = Conn::new(scripted(&[
+                (FRAME_SETTINGS, 0, 0, &[]),
+                (FRAME_HEADERS, FLAG_END_HEADERS | ends, 1, &head),
+            ]));
+            let mut sink = HeadOnly;
+            conn.exchange(&get_request(), Some(&mut sink)).unwrap();
+            // A response without a body was whole: nothing to cancel.
+            assert_eq!(conn.idle(), wanted.is_empty());
+            assert_eq!(resets(&conn.into_inner().out), wanted);
+        }
+    }
+
+    /// #1805: an answer that comes before the request's body is through ends
+    /// the exchange. The server is told that the rest does not come, and the
+    /// connection stays good.
+    #[test]
+    fn a_request_answered_early_is_cancelled() {
+        let mut enc = Encoder::new();
+        let window = 4u32.to_be_bytes();
+        let mut settings = SETTINGS_INITIAL_WINDOW_SIZE.to_be_bytes().to_vec();
+        settings.extend_from_slice(&window);
+        let refused = enc.encode(vec![(b":status".as_ref(), b"413".as_ref())]);
+        let next = enc.encode(vec![(b":status".as_ref(), b"200".as_ref())]);
+        let ends = FLAG_END_HEADERS | FLAG_END_STREAM;
+        let mut conn = Conn::new(scripted(&[
+            (FRAME_SETTINGS, 0, 0, &settings),
+            (FRAME_HEADERS, ends, 1, &refused),
+            (FRAME_HEADERS, ends, 3, &next),
+        ]));
+        let upload = H2Request {
+            method: "POST".into(),
+            body: vec![b'x'; 100],
+            ..get_request()
+        };
+        let answer = conn.exchange(&upload, None).unwrap();
+        assert!(answer.starts_with(b"HTTP/1.1 413"));
+        assert!(conn.idle(), "nothing more comes on the old stream");
+        let answer = conn.exchange(&get_request(), None).unwrap();
+        assert!(answer.starts_with(b"HTTP/1.1 200"));
+        assert_eq!(resets(&conn.into_inner().out), [(1, CANCEL)]);
+    }
+
+    /// #1805: the reserved bit of a stream id is ignored.
+    #[test]
+    fn a_reserved_bit_in_the_stream_id_is_ignored() {
+        let head = Encoder::new().encode(vec![(b":status".as_ref(), b"200".as_ref())]);
+        let ends = FLAG_END_HEADERS | FLAG_END_STREAM;
+        let mut conn = Conn::new(scripted(&[
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, ends, 0x8000_0001, &head),
+        ]));
+        let answer = conn.exchange(&get_request(), None).unwrap();
+        assert!(answer.starts_with(b"HTTP/1.1 200"));
     }
 
     /// R-06: an event-stream response over an h2 upstream goes to the sink
@@ -1775,6 +2236,71 @@ mod tests {
         assert!(wire.contains("Transfer-Encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n9\r\ndata: 2\n\n\r\n0\r\n\r\n"), "{wire}");
         assert_eq!(rec.1, b"data: 1\n\ndata: 2\n\n");
         assert_eq!((rec.2, rec.3 >= 2), (Some(true), true));
+    }
+
+    /// #1826: a body that outgrows what is held goes on to a sink that takes
+    /// it, what was held first; one that does not gets the response whole.
+    #[test]
+    fn a_body_too_large_to_hold_goes_on_to_the_sink() {
+        struct Rec {
+            takes: bool,
+            wire: Vec<u8>,
+            payload: usize,
+            ended: Option<bool>,
+        }
+        impl webprobe_support::streaming::ResponseSink for Rec {
+            fn head(&mut self, _: &[u8]) -> webprobe_support::streaming::BodyMode {
+                webprobe_support::streaming::BodyMode::Buffer
+            }
+            fn oversized(&mut self, head: &[u8]) -> bool {
+                assert!(head.starts_with(b"HTTP/1.1 200"));
+                self.takes
+            }
+            fn wire(&mut self, b: &[u8]) -> std::io::Result<()> {
+                self.wire.extend_from_slice(b);
+                Ok(())
+            }
+            fn payload(&mut self, b: &[u8]) {
+                self.payload += b.len();
+            }
+            fn end(&mut self, complete: bool) {
+                self.ended = Some(complete);
+            }
+        }
+        let hb = Encoder::new().encode(vec![(b":status".as_ref(), b"200".as_ref())]);
+        let part = vec![b'x'; 16 * 1024];
+        let count = webprobe_codec::codec::MAX_BODY / part.len() + 4;
+        let mut frames: Vec<(u8, u8, u32, &[u8])> = vec![
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, FLAG_END_HEADERS, 1, &hb),
+        ];
+        frames.resize(count + 1, (FRAME_DATA, 0, 1, &part));
+        frames.push((FRAME_DATA, FLAG_END_STREAM, 1, &part));
+        for takes in [true, false] {
+            let mut rec = Rec {
+                takes,
+                wire: Vec::new(),
+                payload: 0,
+                ended: None,
+            };
+            let got = exchange(&mut scripted(&frames), &get_request(), Some(&mut rec)).unwrap();
+            let size = count * part.len();
+            if !takes {
+                assert!(got.len() > size && rec.wire.is_empty());
+                continue;
+            }
+            assert!(got.ends_with(b"\r\n\r\n") && got.len() < 100);
+            assert_eq!((rec.payload, rec.ended), (size, Some(true)));
+            let head = webprobe_support::util::find_head_end(&rec.wire).unwrap();
+            let mut body = 0;
+            let mut chunks = webprobe_support::streaming::Dechunker::default();
+            let fed = chunks.feed(&rec.wire[head..], |b| body += b.len());
+            assert_eq!(
+                fed,
+                webprobe_support::streaming::Fed::Done(rec.wire.len() - head)
+            );
+            assert_eq!(body, size);
+        }
     }
 
     /// A streaming sink's idle limit reaches the socket's owner once, when
@@ -1846,6 +2372,17 @@ mod tests {
             (FRAME_HEADERS, FLAG_END_HEADERS, 1, &[0x3f]),
         ]);
         assert!(exchange(&mut s, &get_request(), None).is_err());
+        // A small block that stands for megabytes: a table entry of 3,900
+        // bytes and one byte for each repeat of it.
+        let mut block = vec![0x40, 1, b'a', 0x7f, 0xbd, 0x1d];
+        block.extend(vec![b'v'; 3_900]);
+        block.extend(vec![0xbe; 10_000]);
+        let mut s = scripted(&[
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, FLAG_END_HEADERS, 1, &block),
+        ]);
+        let err = exchange(&mut s, &get_request(), None).unwrap_err();
+        assert!(err.contains("header list too large"), "{err}");
         // Endless CONTINUATION frames: stopped at MAX_HEADER_BLOCK.
         let chunk = vec![0x40u8; 16_000];
         let mut frames: Vec<(u8, u8, u32, &[u8])> =
@@ -2037,6 +2574,7 @@ mod tests {
             body,
             connection: None,
             verbatim: false,
+            declared_length: None,
         };
         let resp = exchange(&mut tcp, &req, None).expect("flow-controlled upload");
         t.join().unwrap();
@@ -2070,10 +2608,11 @@ mod tests {
             scheme: "https".into(),
             authority: "example.com".into(),
             path: "/".into(),
-            headers: vec![("cookie".to_string(), big)],
+            headers: vec![("cookie".to_string(), big.into())],
             body: vec![],
             connection: None,
             verbatim: false,
+            declared_length: None,
         };
         let mut conn = Conn::new(Sink(Vec::new()));
         let want = conn.encode_headers(&req);
@@ -2083,13 +2622,16 @@ mod tests {
         );
         conn.start_request(&req).unwrap();
         let out = conn.into_inner().0;
-        // Skip the preface and our SETTINGS frame: the block frames follow.
+        // Skip the preface, our SETTINGS and the connection's window: the
+        // block frames follow.
         let mut buf = &out[PREFACE.len()..];
-        let (settings, used) = parse_frame(buf, DEFAULT_MAX_FRAME)
-            .expect("frame within the advertised limit")
-            .expect("a whole frame");
-        assert_eq!(settings.ty, FRAME_SETTINGS);
-        buf = &buf[used..];
+        for ty in [FRAME_SETTINGS, FRAME_WINDOW_UPDATE] {
+            let (opening, used) = parse_frame(buf, DEFAULT_MAX_FRAME)
+                .expect("frame within the advertised limit")
+                .expect("a whole frame");
+            assert_eq!((opening.ty, opening.stream), (ty, 0));
+            buf = &buf[used..];
+        }
         let sink = Sink(buf.to_vec());
         // Replay the frames: HEADERS, then CONTINUATIONs, all on stream 1,
         // every payload within the peer's limit, END_HEADERS on the last only.
@@ -2411,18 +2953,24 @@ mod tests {
         let mut enc = Encoder::new();
         let head = enc.encode(vec![(b":status".as_ref(), b"200".as_ref())]);
         let trailer = enc.encode(vec![(b"grpc-status".as_ref(), b"0".as_ref())]);
+        // Enough DATA that the client gives credit, and more after that.
+        let filler = vec![b'.'; DEFAULT_MAX_FRAME];
+        let mut frames: Vec<(u8, u8, u32, &[u8])> = vec![
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, FLAG_END_HEADERS, 1, &head),
+        ];
+        for _ in 0..RECV_WINDOW as usize / 2 / filler.len() {
+            frames.push((FRAME_DATA, 0, 1, &filler));
+        }
+        frames.push((FRAME_DATA, 0, 1, b"payload"));
+        frames.push((
+            FRAME_HEADERS,
+            FLAG_END_HEADERS | FLAG_END_STREAM,
+            1,
+            &trailer,
+        ));
         let io = ClosedAfterRequest {
-            input: Cursor::new(server_bytes(&[
-                (FRAME_SETTINGS, 0, 0, &[]),
-                (FRAME_HEADERS, FLAG_END_HEADERS, 1, &head),
-                (FRAME_DATA, 0, 1, b"payload"),
-                (
-                    FRAME_HEADERS,
-                    FLAG_END_HEADERS | FLAG_END_STREAM,
-                    1,
-                    &trailer,
-                ),
-            ])),
+            input: Cursor::new(server_bytes(&frames)),
             closed: false,
         };
         let mut conn = Conn::new(io);
@@ -2437,12 +2985,13 @@ mod tests {
 
     #[test]
     fn final_data_frames_replenish_the_connection_window() {
-        // Six 15 KB single-DATA responses: 90 KB total exceeds the 65 535
+        // 300 single-DATA responses of 15 KB: 4.5 MB in all exceeds the
         // connection window, so the client must keep sending connection-level
         // WINDOW_UPDATE increments even though every DATA frame is the final
         // frame of its stream.
+        const RESPONSES: u32 = 300;
         let mut frames: Vec<(u8, u8, u32, Vec<u8>)> = vec![(FRAME_SETTINGS, 0, 0, Vec::new())];
-        for i in 0..6u32 {
+        for i in 0..RESPONSES {
             let sid = 2 * i + 1;
             let mut enc = Encoder::new();
             let hb = enc.encode(vec![(b":status".as_ref(), b"200".as_ref())]);
@@ -2454,7 +3003,7 @@ mod tests {
             .map(|(t, f, s, p)| (*t, *f, *s, p.as_slice()))
             .collect();
         let mut conn = Conn::new(scripted(&refs));
-        for _ in 0..6 {
+        for _ in 0..RESPONSES {
             let resp = conn.exchange(&get_request(), None).expect("exchange");
             assert!(resp.starts_with(b"HTTP/1.1 200"));
             assert_eq!(
@@ -2487,9 +3036,14 @@ mod tests {
             pos += 9 + len;
         }
         assert_eq!(pos, out.len());
-        assert_eq!(
-            conn_wu, 90_000,
-            "connection window not replenished for final DATA frames"
+        // What the server may still send. Without the credit of the final
+        // frames it would be below zero.
+        let received = 15_000 * RESPONSES;
+        assert!(received > RECV_WINDOW);
+        let left = DEFAULT_WINDOW + i64::from(conn_wu) - i64::from(received);
+        assert!(
+            (i64::from(RECV_WINDOW / 2)..=i64::from(RECV_WINDOW)).contains(&left),
+            "connection window not replenished for final DATA frames: {left}"
         );
         assert!(conn.idle());
     }
@@ -2614,3 +3168,6 @@ mod tests {
 #[cfg(test)]
 #[path = "h2_coverage_tests.rs"]
 mod coverage_tests;
+
+#[cfg(test)]
+mod window_tests;

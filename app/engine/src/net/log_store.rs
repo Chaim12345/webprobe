@@ -63,7 +63,7 @@ pub fn evaluate_logger_row(shared: &Shared, compiled: &Compiled, row: &LogEntry)
     let item = row
         .hist_id
         .filter(|_| compiled.needs_history())
-        .and_then(|id| shared.history.get(id));
+        .and_then(|id| shared.history.entry(id));
     let exchange = match &item {
         Some(i) => Exchange::new(row, i.https, Some(&i.req_raw), i.resp_raw.as_deref()),
         None => Exchange::new(
@@ -117,28 +117,59 @@ impl LoggerState {
         if self.at == Default::default() {
             self.known = self.seen;
         }
+        let mut left = limit;
+        // Some at a time: the items are read whole, and a long history's do
+        // not fit in memory.
+        while left > 0 && shared.history.unread(&self.at).is_some_and(|n| n > 0) {
+            let step = left.min(FRAME_ROWS);
+            if !self.follow_some(shared, step) {
+                return;
+            }
+            left -= step;
+        }
+    }
+
+    /// False when rows were removed just now, which is for the next call to
+    /// sort out.
+    fn follow_some(&mut self, shared: &Shared, limit: usize) -> bool {
         let (known, on) = (self.known, self.on);
         let mut newest = self.seen;
-        let mut pick = |e: &super::HistRow| {
+        let mut pick = |e: &webprobe_session::history::Row| {
             newest = newest.max(e.id);
             // #1666: a Scanner or crawl request listed in history has its
             // own row, from the send; its history row would list it twice.
-            (on && e.id > known && e.source.is_proxy()).then(|| e.clone())
+            (on && e.id > known && e.source.is_proxy()).then(|| {
+                // Not waited for in a frame when a project was opened just
+                // now: only the item's identity is then missing.
+                let content_type = webprobe_support::hist::Listed::content_type(e);
+                (e.listed(), e.is_in(), content_type)
+            })
         };
-        // `None`, rows removed just now, is for the next call to sort out.
         let new = shared.history.read_some(&mut self.at, limit, &mut pick);
-        let new = new.unwrap_or_default();
         self.seen = newest;
-        if new.is_empty() {
-            return;
-        }
+        let Some(new) = new else {
+            return false;
+        };
         let filter = self.filtering();
-        for e in new {
-            let mime = response_mime(&e);
+        for (e, is_in, content_type) in new {
+            // The messages of an opened project are in its file (DL-6). They
+            // are not read for a row, and not for every row at once: this
+            // runs in a frame.
+            let messages = [Some(&e.req_raw), e.resp_raw.as_ref()];
+            let in_file =
+                !is_in || (messages.into_iter().flatten()).any(|body| body.filed_as().is_some());
+            let mime = if !in_file {
+                response_mime(&e)
+            } else if content_type.is_empty() {
+                e.extension.clone()
+            } else {
+                content_type
+            };
             // An exchange the capture filter turns away never becomes a row
-            // and is not looked at again.
-            if let Some(capture) = &filter
-                && !capture.accepts(&CaptureRow {
+            // and is not looked at again. Its search term is for traffic as
+            // it is captured, which what is in the file was before.
+            if let Some(capture) = &filter {
+                let mut row = CaptureRow {
                     tool: "Proxy",
                     status: &e.status,
                     mime: &mime,
@@ -147,17 +178,28 @@ impl LoggerState {
                         .lock()
                         .in_scope_exchange(e.https, &e.host, e.port, &e.path),
                     parameterized: e.params,
-                    request: &e.req_raw,
-                    response: e.resp_raw.as_deref().unwrap_or_default(),
-                })
-            {
-                continue;
+                    request: &[],
+                    response: &[],
+                };
+                let accepted = if in_file {
+                    capture.accepts_listed(&row)
+                } else {
+                    row.request = &e.req_raw;
+                    row.response = e.resp_raw.as_deref().unwrap_or_default();
+                    capture.accepts(&row)
+                };
+                if !accepted {
+                    continue;
+                }
             }
             self.logger.push(LogEntry {
                 ts: e.ts,
                 tool: "Proxy".to_string(),
-                req_len: e.req_raw.len(),
-                resp_len: e.resp_raw.as_ref().map_or(e.resp_len, |r| r.len()),
+                req_len: if in_file { 0 } else { e.req_raw.len() },
+                resp_len: match &e.resp_raw {
+                    Some(resp) if !in_file => resp.len(),
+                    _ => e.resp_len,
+                },
                 method: e.method.clone(),
                 host: e.host.clone(),
                 port: e.port,
@@ -171,6 +213,7 @@ impl LoggerState {
                 ..Default::default()
             });
         }
+        true
     }
 }
 
@@ -398,6 +441,43 @@ mod tests {
         assert_eq!(paths(&shared).len(), FRAME_ROWS);
         assert!(!sync_logger_for_a_frame(&shared));
         assert_eq!(paths(&shared).len(), n as usize);
+    }
+
+    /// The Logger lists the items of an opened project without reading their
+    /// messages, a million of which would be read in the frames after it.
+    #[test]
+    fn the_items_of_an_opened_project_are_listed_without_their_messages() {
+        let name = format!(
+            "wp-logger-{}-{:016x}.wpdb",
+            std::process::id(),
+            rand::random::<u64>()
+        );
+        let path = std::env::temp_dir().join(name);
+        let saved = Shared::in_memory();
+        saved.history.extend((1..=5).map(|id| item(id, "/p")));
+        let length = saved.history.get(1).unwrap().resp_raw.unwrap().len();
+        crate::project::save(&path, &crate::project::capture_engine(&saved)).unwrap();
+        let data = crate::project::open(&path).unwrap();
+        let shared = Shared::in_memory();
+        let ready = crate::project::prepare_history(&data);
+        shared.history.replace_with(ready);
+        // A term none of them has: it is for traffic as it comes in.
+        log_store(&shared).lock().logger.capture.by_search.term = "nowhere".into();
+        #[cfg(debug_assertions)]
+        let reads = crate::project::db::reads_here();
+        while sync_logger_for_a_frame(&shared) {}
+        #[cfg(debug_assertions)]
+        assert_eq!(crate::project::db::reads_here(), reads);
+        let store = log_store(&shared);
+        let state = store.lock();
+        assert_eq!(state.logger.entries.len(), 5);
+        let row = &state.logger.entries[0];
+        assert_eq!(
+            (row.mime.as_str(), row.resp_len),
+            ("application/json", length)
+        );
+        assert_eq!(row.hist_id, Some(1));
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A stored message is cut at the capture size and says so.

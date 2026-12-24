@@ -90,6 +90,11 @@ pub(crate) fn search_status(app: &App) -> String {
     if let Some(e) = &s.error {
         return e.clone();
     }
+    if s.is_running()
+        && let Some(percent) = s.reading_file
+    {
+        return format!("Searching: reading the project file, {percent} %, {results}");
+    }
     if s.is_running() {
         return format!(
             "Searching: searched {} of {} items, {results}",
@@ -345,11 +350,16 @@ pub(crate) fn search_view(app: &mut App, ui: &mut Ui) {
                     );
                     return;
                 };
+                if !crate::detail_view::at_hand(&app.shared, &e) {
+                    ui.spinner();
+                    return;
+                }
                 let h = ui.available_height().max(full * 0.4);
                 let req = (!e.req_raw.is_empty()).then_some(&e.req_raw[..]);
                 // #1693: stored bodies are known by their place in the store.
                 app.search.req_pane.stable = e.req_raw.stored_identity();
                 app.search.resp_pane.stable = e.resp_raw.as_ref().and_then(|b| b.stored_identity());
+                app.search.resp_pane.for_page(|| Some(page_source(&e)));
                 egui_extras::StripBuilder::new(ui)
                     .size(egui_extras::Size::remainder())
                     .size(egui_extras::Size::remainder())

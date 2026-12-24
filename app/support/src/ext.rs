@@ -44,6 +44,16 @@ impl HttpService {
     }
 }
 
+/// Whether an installed extension's code runs (#1796). A switched-off one
+/// is listed by a stand-in that is `Off`, or `Changing` while the extension
+/// starts or stops behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunState {
+    Running,
+    Off,
+    Changing,
+}
+
 /// The hook surface an extension registers. Every method defaults to
 /// Continue with no edits, mirroring Montoya's default implementations.
 pub trait ProxyHooks: Send + Sync {
@@ -152,6 +162,16 @@ pub trait ProxyHooks: Send + Sync {
     /// everything through).
     fn healthy(&self) -> bool {
         true
+    }
+    /// Whether it stopped because the user or the extension itself wanted it
+    /// to.
+    fn ended_as_asked(&self) -> bool {
+        false
+    }
+    /// [`RunState::Running`] for everything but a switched-off extension's
+    /// stand-in.
+    fn run_state(&self) -> RunState {
+        RunState::Running
     }
     /// The extension's Swing UI, for extensions that have one (Montoya).
     fn ui(&self) -> Option<ExtUi> {
@@ -580,7 +600,7 @@ pub fn save_ext_settings(settings: &ExtSettings) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let text = serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?;
-    std::fs::write(file, text)
+    crate::util::write_private_atomic(&file, text.as_bytes())
 }
 
 /// Montoya annotations of one exchange: the comment and highlight Proxy
@@ -617,6 +637,11 @@ pub struct Annotations {
     /// and its response (Montoya `messageId()`: a response handler gets the
     /// request handler's id). 0 until a handler first sees the message.
     pub message_id: u32,
+    /// Output, not an annotation: the extensions that did not answer in time
+    /// for this message, which went on without them. Kept apart from the
+    /// notes, which every later handler sees and may replace; the history
+    /// entry's note names them after all others.
+    pub unanswered: Vec<String>,
     /// Input: the caller runs the HTTP handlers as a stage of their own (the
     /// proxy listener, as Burp does), so the proxy hooks must not run them.
     pub split_stages: bool,

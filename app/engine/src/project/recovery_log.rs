@@ -23,7 +23,7 @@
 
 use super::{ProjectData, ProjectHistory, ProjectWebsocket, ProjectWsService};
 use crate::net::Shared;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -62,7 +62,10 @@ const WRITE_BYTES: usize = 4 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecoveryError {
-    #[error("another WebProbe is recording to {}", .0.display())]
+    #[error(
+        "Another WebProbe has {} open. What you do here is not saved to it: use Save as to keep it",
+        .0.display()
+    )]
     InUse(PathBuf),
     #[error("cannot keep a recovery log for {}: {source}", .path.display())]
     Io {
@@ -134,6 +137,8 @@ impl Queue {
 
 struct Running {
     project: PathBuf,
+    /// The session's project is not another WebProbe's to save over.
+    _hold: super::hold::Hold,
     queue: Arc<Queue>,
     /// The number of the file records go to now.
     number: AtomicU64,
@@ -175,7 +180,16 @@ fn files(project: &Path) -> Vec<(u64, PathBuf)> {
 
 /// Whether a running WebProbe writes to the log file `path`.
 fn locked(path: &Path) -> bool {
-    File::open(path).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    File::open(path).is_ok_and(|f| match f.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Ok(()) => {
+            // On Windows a file that is only closed gives its lock back at some
+            // later time, and the next look would take it for a writer's.
+            let _ = f.unlock();
+            false
+        }
+        Err(std::fs::TryLockError::Error(_)) => false,
+    })
 }
 
 /// Whether a running WebProbe writes to one of `files`.
@@ -190,11 +204,19 @@ pub fn exists(project: &Path) -> bool {
     !files.is_empty() && !in_use(&files)
 }
 
+/// Whether another WebProbe, or another session of this one, keeps a log for
+/// `project`: it has it open.
+pub(super) fn is_open_elsewhere(project: &Path) -> bool {
+    in_use(&files(project))
+}
+
 /// Keep a log for `project` from now on; a log kept for another project
 /// ends. `known` rows of the session are in the project file; the ones after
 /// them are logged at once.
 pub fn start(shared: &Arc<Shared>, project: &Path, known: Known) -> Result<(), RecoveryError> {
     stop(shared);
+    let held = super::hold::take(project);
+    let hold = held.map_err(|_| RecoveryError::InUse(project.to_path_buf()))?;
     let found = files(project);
     if in_use(&found) {
         return Err(RecoveryError::InUse(project.to_path_buf()));
@@ -224,6 +246,7 @@ pub fn start(shared: &Arc<Shared>, project: &Path, known: Known) -> Result<(), R
     })?;
     *log(shared).lock() = Some(Running {
         project: project.to_path_buf(),
+        _hold: hold,
         queue: queue.clone(),
         number: AtomicU64::new(number),
         writer,
@@ -300,9 +323,15 @@ pub fn mark(shared: &Shared, target: &Path) -> Option<Mark> {
 }
 
 /// The session with the project id `id` was saved to `project` with no
-/// [`Mark`], because no log was kept for that file: what an earlier session
-/// left there was loaded with the project, so the save holds it. Left in
-/// place, the next load would put it over the save.
+/// [`Mark`], because no log was kept for that file. A log an earlier session
+/// left there is deleted: left in place, the next load would put it over the
+/// save.
+///
+/// If this session opened `project`, the log was loaded with it and the save
+/// holds its rows. If it did not (a copy of the same project, saved over by
+/// its path), the log's rows are lost, unread, with the file they add to
+/// (#1782): the save replaced that file, and rows of the old one do not
+/// belong in the new one.
 pub fn saved_unlogged(shared: &Shared, project: &Path, id: &str) {
     // A log begun in the meantime may hold what the save does not.
     if self::project(shared).as_deref() != Some(project) {
@@ -314,7 +343,7 @@ pub fn saved_unlogged(shared: &Shared, project: &Path, id: &str) {
 pub fn rename(from: &Path, to: &Path) {
     let (dir, prefix) = names(to);
     for (number, path) in files(from) {
-        let _ = std::fs::rename(path, dir.join(format!("{prefix}{number}")));
+        let _ = webprobe_support::files::replace(&path, &dir.join(format!("{prefix}{number}")));
     }
 }
 
@@ -328,7 +357,7 @@ fn delete(project: &Path, end: u64, id: &str) {
             read_head(&mut head).map(|head| head.id)
         };
         if number < end && !locked(&path) && own().is_none_or(|found| found == id) {
-            let _ = std::fs::remove_file(&path);
+            let _ = webprobe_support::files::remove(&path);
         }
     }
 }
@@ -418,6 +447,16 @@ impl Writer {
 
     fn put_row(&mut self, list: u8, e: &HistEntry) {
         let mut meta = ProjectHistory::from_entry(e);
+        // One that cannot be read is not logged as an empty message, which a
+        // recovery would put in the place of the item in the project file.
+        let messages = [Some(&meta.request), meta.response.as_ref()];
+        let originals = [
+            meta.original_request.as_ref(),
+            meta.original_response.as_ref(),
+        ];
+        if (messages.iter().chain(&originals).flatten()).any(|body| body.checked().is_err()) {
+            return;
+        }
         // The messages follow as they are, not as JSON text.
         let bodies = [
             Some(std::mem::take(&mut meta.request)),
@@ -667,6 +706,79 @@ impl<T> Rows<T> {
     }
 }
 
+/// The history of a project the log changes: a list of items, or the rows of
+/// a project opened from its index, of which only what changes is touched.
+enum HistoryRows {
+    Items(Rows<ProjectHistory>),
+    Opened {
+        rows: webprobe_session::history::Shot,
+        cleared: bool,
+        removed: HashSet<u64>,
+        put: Rows<ProjectHistory>,
+    },
+}
+
+impl HistoryRows {
+    fn of(mut history: super::HistoryItems) -> Self {
+        let none = || Rows::new(Vec::new(), |r: &ProjectHistory| r.id);
+        match history.session.take() {
+            Some(rows) => HistoryRows::Opened {
+                rows,
+                cleared: false,
+                removed: HashSet::new(),
+                put: none(),
+            },
+            None => HistoryRows::Items(Rows::new(history.into_iter().collect(), |r| r.id)),
+        }
+    }
+
+    fn put(&mut self, row: ProjectHistory) {
+        let (HistoryRows::Items(list) | HistoryRows::Opened { put: list, .. }) = self;
+        list.put(row.id, row);
+    }
+
+    fn remove(&mut self, id: u64) {
+        match self {
+            HistoryRows::Items(list) => list.remove(id),
+            HistoryRows::Opened { removed, put, .. } => {
+                removed.insert(id);
+                put.remove(id);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            HistoryRows::Items(list) => list.clear(),
+            HistoryRows::Opened { cleared, put, .. } => {
+                *cleared = true;
+                put.clear();
+            }
+        }
+    }
+
+    /// The items, and how many of them the project file did not have.
+    fn finish(self) -> (super::HistoryItems, usize) {
+        match self {
+            HistoryRows::Items(list) => {
+                let (rows, new) = list.finish();
+                (rows.into(), new)
+            }
+            HistoryRows::Opened {
+                mut rows,
+                cleared,
+                removed,
+                put,
+            } => {
+                let put = put.finish().0;
+                let put = put.iter().map(ProjectHistory::to_entry);
+                let new = rows.catch_up(cleared, &removed, put);
+                (super::HistoryItems::of_session(rows), new)
+            }
+        }
+    }
+}
+
 /// Apply the log beside `project` to `data`, as read from the project file.
 /// Says whether there was one.
 pub(super) fn recover(project: &Path, mut data: ProjectData) -> (ProjectData, bool) {
@@ -674,10 +786,8 @@ pub(super) fn recover(project: &Path, mut data: ProjectData) -> (ProjectData, bo
     if files.is_empty() || in_use(&files) {
         return (data, false);
     }
-    let mut history = Rows::new(
-        std::mem::take(&mut data.history).into_iter().collect(),
-        |r| r.id,
-    );
+    let read_from = data.history.file.clone();
+    let mut history = HistoryRows::of(std::mem::take(&mut data.history));
     let mut crawl = Rows::new(std::mem::take(&mut data.crawl_items), |r| r.id);
     let mut messages = Rows::new(std::mem::take(&mut data.websockets), |r| r.id);
     let mut services: HashMap<u64, ProjectWsService> = std::mem::take(&mut data.websocket_services)
@@ -687,7 +797,7 @@ pub(super) fn recover(project: &Path, mut data: ProjectData) -> (ProjectData, bo
     // Opening a project gives its WebSocket connections new numbers, so
     // until a session saves, its numbers are not those of the file: they are
     // kept apart by the session, whose number goes above them.
-    let mut saved = std::collections::HashSet::new();
+    let mut saved = HashSet::new();
     let mut payload = Vec::new();
     let mut applied = false;
     for (_, path) in &files {
@@ -733,28 +843,30 @@ pub(super) fn recover(project: &Path, mut data: ProjectData) -> (ProjectData, bo
                 }
                 continue;
             }
-            let (list, op) = if kind >= CRAWL {
-                (&mut crawl, kind - CRAWL)
-            } else {
-                (&mut history, kind - HISTORY)
-            };
-            match op {
-                CLEARED => list.clear(),
+            let crawled = kind >= CRAWL;
+            match kind - if crawled { CRAWL } else { HISTORY } {
+                CLEARED if crawled => crawl.clear(),
+                CLEARED => history.clear(),
                 REMOVED => {
                     while let Some(id) = parts.number() {
-                        list.remove(id);
+                        if crawled {
+                            crawl.remove(id);
+                        } else {
+                            history.remove(id);
+                        }
                     }
                 }
-                _ => {
-                    if let Some(row) = parts.row() {
-                        list.put(row.id, row);
-                    }
-                }
+                _ => match parts.row() {
+                    Some(row) if crawled => crawl.put(row.id, row),
+                    Some(row) => history.put(row),
+                    None => {}
+                },
             }
         }
     }
-    let (rows, new_history) = history.finish();
-    data.history = rows.into();
+    let (items, new_history) = history.finish();
+    data.history = items;
+    data.history.file = read_from;
     let (rows, new_crawl) = crawl.finish();
     data.crawl_items = rows;
     let (rows, new_messages) = messages.finish();

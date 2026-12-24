@@ -48,6 +48,19 @@ pub fn quick_ack(socket: &TcpStream) {
     }
 }
 
+/// How long a tunnel is silent before the kernel asks whether the peer is
+/// still there.
+const KEEP_ALIVE_AFTER: Duration = Duration::from_secs(60);
+
+/// Turn on TCP keep-alive: a peer that disappeared without closing (a laptop
+/// put to sleep, a dropped network) then ends the connection with an error
+/// instead of leaving it open for good. For connections that may be silent
+/// for long and are not bounded by a read timeout. Best effort.
+pub fn keep_alive(socket: &TcpStream) {
+    let _ = socket2::SockRef::from(socket)
+        .set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(KEEP_ALIVE_AFTER));
+}
+
 impl ResponseRead for TcpStream {
     fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
         self.set_read_timeout(crate::dns::socket_timeout(ms))
@@ -114,6 +127,30 @@ pub fn wait_readable(sockets: &[&TcpStream], timeout: Duration) {
     #[cfg(not(unix))]
     let _ = sockets;
     fallback_pause(timeout.min(SOCKET_WAIT_PAUSE));
+}
+
+/// Make our end of a child's stdin non-blocking, or blocking again. The
+/// child's end is another open file and stays as it is. An error where std and
+/// the system calls we have cannot do it (not Unix).
+pub fn set_stdin_nonblocking(stdin: &std::process::ChildStdin, on: bool) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        rustix::io::ioctl_fionbio(stdin, on).map_err(Into::into)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (stdin, on);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Let the pipe to a child's stdin hold up to `bytes`, where the system lets us
+/// (Linux, within the user's limits); it stays as it is elsewhere.
+pub fn enlarge_stdin(stdin: &std::process::ChildStdin, bytes: usize) {
+    #[cfg(target_os = "linux")]
+    let _ = rustix::pipe::fcntl_setpipe_size(stdin, bytes);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (stdin, bytes);
 }
 
 /// Block until `socket` can take more bytes (or has an error) or `timeout`
@@ -296,6 +333,26 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::{Shutdown, TcpListener};
+
+    /// A child that reads nothing: what its stdin takes is what the pipe holds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_enlarged_pipe_takes_a_large_message_at_once() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        enlarge_stdin(&stdin, 1 << 20);
+        set_stdin_nonblocking(&stdin, true).unwrap();
+        let holds = rustix::pipe::fcntl_getpipe_size(&stdin).unwrap();
+        let taken = stdin.write(&vec![b'x'; 200_000]).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // Where the user's limit refused it the pipe is as it was.
+        assert_eq!(taken, holds.min(200_000));
+    }
 
     fn pair() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

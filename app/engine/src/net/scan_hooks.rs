@@ -17,8 +17,6 @@ pub trait ScanHooks: Send + Sync {
     /// Links in a proxied response, for the live passive crawl (Dashboard
     /// task 1: same-origin links become unrequested site-map items).
     fn crawl_links(&self, origin: &str, path: &str, resp: &[u8]) -> Vec<String>;
-    /// The crawler's unique-location cap (CrawlDefaults.json: 1500).
-    fn crawl_max_unique_locations(&self) -> usize;
     /// The live passive audit of one proxied exchange
     /// (AuditDefaults.json: scan_type_passive).
     fn passive_check_live(&self, shared: &Shared, e: &HistEntry) -> Vec<ScanIssue>;

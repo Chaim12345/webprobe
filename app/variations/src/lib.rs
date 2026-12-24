@@ -249,8 +249,7 @@ fn tokenize(html: &str) -> Vec<Tok> {
             out.push(Tok::Start(name.clone(), attrs));
             if raw {
                 let close = format!("</{name}");
-                let lower = html[i..].to_ascii_lowercase();
-                let end = lower.find(&close).map(|x| x + i).unwrap_or(n);
+                let end = webprobe_support::util::find_ci(&html[i..], &close).map_or(n, |x| x + i);
                 if end > i {
                     out.push(Tok::Text(html[i..end].to_string()));
                 }
@@ -993,6 +992,16 @@ mod tests {
         assert_eq!(status, 200);
         // No ETag header: recorded as 0.
         assert_eq!(got.iter().find(|(n, _)| *n == "ETAG_HEADER").unwrap().1, 0);
+    }
+
+    #[test]
+    fn many_style_elements_are_read_once() {
+        let page = "<STYLE>a</Style>".repeat(200_000);
+        let started = std::time::Instant::now();
+        let tokens = tokenize(&page);
+        assert_eq!(tokens.len(), 600_000);
+        assert!(matches!(&tokens[1], Tok::Text(t) if t == "a"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
     }
 
     #[test]

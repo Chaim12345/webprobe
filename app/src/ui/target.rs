@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::dialog::WindowExt as _;
+use crate::site_map::Items;
 use crate::site_rows::{SITE_KEY_CRAWL, site_key};
+use webprobe_core::history::{ProxyHistory, Which};
 
 /// Discover: WebProbe's own learning page (Burp's Discover tab slot). It
 /// scrolls, so the checklist and its buttons stay reachable in a short
@@ -243,6 +245,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         app.dash.new_live_scope = 0;
                         app.dash.new_live_custom.clear();
                         app.dash.new_live_pool = None;
+                        app.dash.new_live_existing = None;
                         app.dash.new_live_open = true;
                     }
                     #[cfg(feature = "agent")]
@@ -760,13 +763,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         };
                         let rows = app.dash.items_rows.rows_for(key, || {
                             let task_rows = task_rows(&app.shared.tasks.lock(), card);
-                            let mut rows: Vec<net::HistRow> = history.with_rows(|h| {
-                                h.iter()
-                                    .rev()
-                                    .filter(|e| card_row_matches(card, &task_rows, e))
-                                    .take(2000)
-                                    .cloned()
-                                    .collect()
+                            let mut rows = history.newest(Which::Proxied, 2000, |e| {
+                                card_row_matches(card, &task_rows, e)
                             });
                             table::sort_rows(&mut rows, &st, |e, col| match col {
                                 0 => format!("{:020}", e.id),
@@ -936,19 +934,9 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(6.0);
                 ui.label(RichText::new("Crawl and audit follows links, robots.txt and sitemap.xml from each URL on the same origin within the scan configuration's crawl limits, then audits every item found. Crawl does the same crawl and fills the site map without auditing anything. Audit selected items audits only the URLs listed.").size(12.0).color(theme::ink_hint()));
                 ui.add_space(8.0);
-                // #1027: Burp's Resource pool. WebProbe has one default pool
-                // (Settings > Scanner's concurrent requests); a new pool sets
-                // this scan's own limit.
+                // #1027: Burp's Resource pool.
                 ui.label(RichText::new("Resource pool").strong().size(14.0));
-                let default_pool = app.shared.scan_cfg.concurrency();
-                ui.radio_value(&mut app.dash.new_scan_new_pool, false, format!("Use existing resource pool: Default resource pool ({default_pool} concurrent requests)"));
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut app.dash.new_scan_new_pool, true, "Create new resource pool, maximum concurrent requests:");
-                    ui.add_enabled(
-                        app.dash.new_scan_new_pool,
-                        egui::DragValue::new(&mut app.dash.new_scan_pool_concurrency).range(1..=webprobe_core::net::MAX_SCAN_CONCURRENCY),
-                    );
-                });
+                crate::pool_ui::new_scan_step(app, ui);
                 ui.add_space(8.0);
                 crate::scan_library_ui::launch_picker(app, ui);
                 ui.add_space(8.0);
@@ -958,9 +946,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         let urls: Vec<String> = app.dash.new_scan_urls.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
                         let urls = with_protocols(urls, app.dash.new_scan_both_protocols);
                         let (mut settings, applied) = crate::scan_library_ui::launch_settings(app);
-                        if app.dash.new_scan_new_pool {
-                            settings.concurrency = app.dash.new_scan_pool_concurrency.clamp(1, webprobe_core::net::MAX_SCAN_CONCURRENCY);
-                        }
+                        let (pool, added) = crate::pool_ui::new_scan_pool(app);
+                        settings.pool = pool.clone();
                         settings.config.crawl.exclude = exclude_prefixes(&app.dash.new_scan_exclude);
                         settings.config.crawl.login = new_scan_login(&app.dash);
                         settings.config.crawl.session_cookies = new_scan_cookies(&app.dash);
@@ -970,6 +957,9 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         if api_scan {
                             if start_api_scan(app, &applied, settings) {
                                 app.dash.new_scan_open = false;
+                            } else if let Some(name) = pool.filter(|_| added) {
+                                // The dialog stays open: a retry adds it again.
+                                webprobe_core::resource_pool::remove_pool(&app.shared, &name);
                             }
                         } else {
                             start_url_scan(app, urls, &applied, settings);
@@ -1057,10 +1047,13 @@ fn new_agent_dialog(app: &mut App, ui: &mut Ui) {
                 // The base journal path; the engine mints the per-task
                 // <base>-<id>.json from it (#1373 r1).
                 let (journal, project) = if app.proj.path.is_empty() {
-                    (
-                        std::env::temp_dir().join("webprobe.agent.json"),
-                        "unsaved".to_string(),
-                    )
+                    let dir =
+                        std::env::temp_dir().join(format!("webprobe-agent-{}", std::process::id()));
+                    if let Err(e) = crate::util::private_dir(&dir) {
+                        app.shared
+                            .log(&format!("Agent journal folder {}: {e}", dir.display()));
+                    }
+                    (dir.join("webprobe.agent.json"), "unsaved".to_string())
                 } else {
                     let p = std::path::Path::new(&app.proj.path);
                     (
@@ -1497,17 +1490,11 @@ fn crawl_summary(app: &mut App, ui: &mut Ui) {
                             app.shared.crawl.captured.lock().iter().cloned().collect();
                         // #1329 r3: newest first, filter, stop after 200 - a
                         // full history no longer walks from the front.
-                        let rows = std::sync::Arc::new(app.shared.history.with_rows(|h| {
-                            h.iter()
-                                .rev()
-                                .filter(|e| captured.contains(&e.id))
-                                .take(200)
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .into_iter()
-                                .rev()
-                                .collect::<Vec<_>>()
-                        }));
+                        let history = &app.shared.history;
+                        let mut rows =
+                            history.newest(Which::All, 200, |e| captured.contains(&e.id));
+                        rows.reverse();
+                        let rows = std::sync::Arc::new(rows);
                         ui.data_mut(|d| d.insert_temp::<Cache>(cache_id, (stamp, rows.clone())));
                         rows
                     }
@@ -2048,7 +2035,11 @@ fn audit_points_text(record: Option<&webprobe_core::scan::audit_record::AuditRec
 
 /// Whether history row `e` belongs on card `card`. A removed task (its card
 /// still selected) has no rows: it must not fall back to the live audit set.
-fn card_row_matches(card: crate::dash_view::DashCard, rows: &TaskRows, e: &net::HistEntry) -> bool {
+fn card_row_matches(
+    card: crate::dash_view::DashCard,
+    rows: &TaskRows,
+    e: &webprobe_core::history::Row,
+) -> bool {
     // #1666: a task's items are proxied rows; the requests a scan sent,
     // when they are listed in history too, are not items of any card.
     if !e.source.is_proxy() {
@@ -2060,7 +2051,7 @@ fn card_row_matches(card: crate::dash_view::DashCard, rows: &TaskRows, e: &net::
         (_, TaskRows::Missing) => false,
         (_, TaskRows::Ids(ids)) => ids.contains(&e.id),
         (_, TaskRows::Urls(urls)) if !urls.is_empty() => {
-            let key = format!("{}{}", history_host(e), e.path);
+            let key = format!("{}{}", history_host(e), e.path());
             urls.iter().any(|u| seed_matches(&key, u))
         }
         _ => e.audited,
@@ -2372,12 +2363,21 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             scripts,
             stamp,
             || {
-                webprobe_core::bambda_rows::site_map_snapshot(
-                    &shared.history.proxied_rows(),
-                    &shared.crawl.items.rows(),
+                let cap = webprobe_core::bambda::MAX_TABLE_ROWS;
+                let newest = |store: &ProxyHistory, which| {
+                    let mut rows = store.newest(which, cap, |_| true);
+                    rows.reverse();
+                    rows
+                };
+                let mut snapshot = webprobe_core::bambda_rows::site_map_snapshot(
+                    &newest(&shared.history, Which::Proxied),
+                    &newest(&shared.crawl.items, Which::All),
                     &shared.issues.lock(),
-                    webprobe_core::bambda::MAX_TABLE_ROWS,
-                )
+                    cap,
+                );
+                // Of the whole site map, not of the rows handed over.
+                snapshot.stamp = stamp;
+                snapshot
             },
         );
     }
@@ -2503,14 +2503,15 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 };
                 update_site_rows(
                     ui.ctx(),
-                    &mut app.target.site_rows,
-                    &mut app.target.site_rows_build,
+                    &app.shared,
+                    (&mut app.target.site_rows, &mut app.target.site_rows_build),
                     &mut app.target.site_multi,
                     "site-rows",
                     shown,
                     &contents,
                 );
                 let rows = app.target.site_rows.clone();
+                let items = Items::of(&app.shared);
                 let tabs = app.target.site_tabs;
                 if tabs && let Some(tab) = sub_tabs(ui, &SITE_TABS, app.target.site_tab) {
                     app.target.site_tab = tab;
@@ -2533,7 +2534,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 &mut app.target.entry,
                                 &mut st,
                                 20,
-                                |r| (r.crawled, r.entry.id),
+                                |r| r.key,
                             ) && let Some(entry) = app.target.entry
                             {
                                 let shift = ui.input(|i| i.modifiers.shift);
@@ -2551,6 +2552,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             let clicks = site_contents_table(
                                 ui,
                                 "site_contents",
+                                &items,
                                 &rows.rows,
                                 &rows.keys,
                                 &mut st,
@@ -2585,11 +2587,11 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                     "SITE_MAP_CONTENTS_TABLE",
                                     None,
                                     || {
-                                        let entry = contents.find(key)?;
+                                        let entry = contents.find(&app.shared, key)?;
                                         Some(webprobe_core::ext_host::MenuContext {
                                             tool: "Target".into(),
                                             invocation: "SITE_MAP_TABLE".into(),
-                                            messages: vec![crate::ext_menu::message_of(entry)],
+                                            messages: vec![crate::ext_menu::message_of(&entry)],
                                             editor: None,
                                         })
                                     },
@@ -2600,14 +2602,20 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             if !show_messages {
                                 return;
                             }
-                            let e = app.target.entry.and_then(|key| contents.find(key).cloned());
-                            let (req, resp) = site_messages(e.as_ref());
+                            let e = app.target.entry;
+                            let e = e
+                                .and_then(|key| contents.find_shown(&app.shared, key))
+                                .filter(|e| crate::detail_view::at_hand(&app.shared, e));
+                            let (req, resp) = site_messages(e.as_deref());
                             // #1693: stored bodies are known by their place in
                             // the store; the panes need not fingerprint them.
                             app.target.site_req_pane.stable =
                                 e.as_ref().and_then(|e| e.req_raw.stored_identity());
                             app.target.site_resp_pane.stable =
                                 resp.as_ref().and_then(|b| b.stored_identity());
+                            app.target
+                                .site_resp_pane
+                                .for_page(|| e.as_deref().map(page_source));
                             let h = ui.available_height().max(full_h * 0.5);
                             // #956: Burp's Inspector sits beside Request and
                             // Response; the dock on the right collapses it,
@@ -2928,8 +2936,11 @@ fn site_part_sizes(table: bool, messages: bool) -> (egui_extras::Size, egui_extr
 /// there are many.
 fn update_site_rows(
     ctx: &egui::Context,
-    rows: &mut std::sync::Arc<crate::site_rows::SiteRows>,
-    build: &mut crate::background_view::Build<crate::site_rows::SiteRows>,
+    shared: &std::sync::Arc<net::Shared>,
+    (rows, build): (
+        &mut std::sync::Arc<crate::site_rows::SiteRows>,
+        &mut crate::background_view::Build<crate::site_rows::SiteRows>,
+    ),
     multi: &mut table::MultiSelect,
     name: &'static str,
     shown: crate::site_rows::Shown,
@@ -2940,14 +2951,15 @@ fn update_site_rows(
         Some(n) if n <= crate::background_view::FRAME_ROWS => {
             // Not shared between frames.
             if let Some(rows) = std::sync::Arc::get_mut(rows) {
-                rows.take_in(contents, &Default::default());
+                rows.take_in(contents, &Items::of(shared), &Default::default());
             }
         }
         _ => {
             let key = format!("{shown:?}|{}", contents.made);
             let (from, n) = (contents.clone(), contents.len());
+            let shared = shared.clone();
             let make = move |stop: &crate::background_view::Stop| {
-                crate::site_rows::SiteRows::new(shown, &from, stop)
+                crate::site_rows::SiteRows::new(shown, &from, &Items::of(&shared), stop)
             };
             if let Some(made) = build.get(ctx, name, &key, n, make) {
                 multi.retain_visible(&made.keys);
@@ -2984,6 +2996,7 @@ struct TableClicks {
 fn site_contents_table(
     ui: &mut Ui,
     id: &str,
+    items: &Items,
     rows: &[crate::site_rows::SiteRow],
     order: &[u64],
     st: &mut table::TableState,
@@ -2998,7 +3011,11 @@ fn site_contents_table(
     let h = ui.available_height();
     let view = st.view();
     table::table_body(ui, id, &cols, rows, st, 19.0, h, &mut |row, ui| {
-        let (is_crawl, e) = (row.crawled, &*row.entry);
+        let Some(item) = items.row(row.key) else {
+            return missing_row(ui, 19.0);
+        };
+        let (entry, is_in) = (item.listed(), item.is_in());
+        let (is_crawl, e) = (row.key.0, &*entry);
         let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 19.0));
         let key = site_key((is_crawl, e.id));
         // With a team session the server's annotations are the history's.
@@ -3056,6 +3073,10 @@ fn site_contents_table(
             out.pick = Some((is_crawl, e.id));
             let m = ui.input(|i| i.modifiers);
             out.click = Some((key, m.command, m.shift));
+        }
+        if !is_in {
+            // A command would act on an item without its messages.
+            return;
         }
         row.context_menu(|ui| {
             ui.set_min_width(240.0);
@@ -3175,10 +3196,11 @@ pub(crate) fn run_site_menu(
     key: u64,
     pick: RowPick,
 ) {
+    let items = Items::of(&app.shared);
     let Some(clicked) = rows
         .iter()
-        .find(|r| site_key((r.crawled, r.entry.id)) == key)
-        .map(|r| r.entry.clone())
+        .find(|r| site_key(r.key) == key)
+        .and_then(|r| items.entry(r.key))
     else {
         return;
     };
@@ -3186,6 +3208,13 @@ pub(crate) fn run_site_menu(
     let cmd = match pick {
         RowPick::Tool(crate::engagement::Tool::CsrfPoc) => {
             app.hist.csrf_poc = Some(csrf_poc_html(&clicked));
+            return;
+        }
+        RowPick::Tool(crate::engagement::Tool::SmugglingProbe) => {
+            let e = &clicked;
+            app.eng
+                .smuggling
+                .open_for(e.https, &e.host, e.port, &e.req_raw);
             return;
         }
         // A row has its own message to read the schema and headers from.
@@ -3200,8 +3229,12 @@ pub(crate) fn run_site_menu(
         RowPick::Command(cmd) => cmd,
     };
     let targets = || {
-        let all: Vec<(bool, &net::HistEntry)> =
-            rows.iter().map(|r| (r.crawled, &*r.entry)).collect();
+        let picked: Vec<(bool, net::HistRow)> = rows
+            .iter()
+            .filter(|r| keys.contains(&site_key(r.key)))
+            .filter_map(|r| Some((r.key.0, items.entry(r.key)?)))
+            .collect();
+        let all: Vec<(bool, &net::HistEntry)> = picked.iter().map(|(c, e)| (*c, &**e)).collect();
         site_selection_entries(&all, keys)
     };
     match cmd {
@@ -3273,7 +3306,11 @@ impl Annotation {
 pub(crate) fn annotate_site_rows(app: &mut App, keys: &[u64], change: &Annotation) {
     let (history_ids, crawl_ids) = split_site_keys(keys);
     for id in history_ids {
-        let uuid = app.shared.history.row(id).and_then(|e| e.item_uuid.clone());
+        let uuid = app
+            .shared
+            .history
+            .entry(id)
+            .and_then(|e| e.item_uuid.clone());
         let by_team = uuid.is_some_and(|uuid| match change {
             Annotation::Note(note) => {
                 crate::team_ui::add_note(app, &uuid, note.as_deref().unwrap_or(""))
@@ -3282,7 +3319,6 @@ pub(crate) fn annotate_site_rows(app: &mut App, keys: &[u64], change: &Annotatio
         });
         if !by_team {
             app.shared.history.update(id, |e| change.apply(e));
-            history_patch_row(app, id, |e| change.apply(e));
             app.hist.cache.invalidate();
         }
     }
@@ -3353,6 +3389,7 @@ fn second_site_window(app: &mut App, ctx: &egui::Context) {
 /// holds `query` (the Search box of the second window).
 pub(crate) fn site_tree_matching(
     contents: &crate::site_map::SiteContents,
+    items: &Items,
     query: &str,
 ) -> std::collections::BTreeMap<String, crate::site_map::MapNode> {
     use crate::site_map::{MapNode, path_segments};
@@ -3364,8 +3401,9 @@ pub(crate) fn site_tree_matching(
     };
     let query = query.trim().to_ascii_lowercase();
     let items = contents
-        .entries()
-        .map(|(_, e)| (crate::site_index::origin_of(e), e.path.clone()));
+        .items()
+        .filter_map(|key| items.row(key))
+        .map(|e| (crate::site_index::origin_of(&e), e.path().to_string()));
     let mut out = std::collections::BTreeMap::new();
     for (origin, path) in items.chain(contents.links.iter().cloned()) {
         if !format!("{origin}{path}")
@@ -3395,14 +3433,17 @@ pub(crate) fn site_tree_matching(
 /// The rows whose URL holds `query`, in their order.
 pub(crate) fn site_rows_matching(
     rows: &[crate::site_rows::SiteRow],
+    items: &Items,
     query: &str,
 ) -> Vec<crate::site_rows::SiteRow> {
     let query = query.trim().to_ascii_lowercase();
     rows.iter()
         .filter(|r| {
-            crate::site_index::url_of(&r.entry)
-                .to_ascii_lowercase()
-                .contains(&query)
+            items.row(r.key).is_some_and(|e| {
+                crate::site_index::url_of(&e)
+                    .to_ascii_lowercase()
+                    .contains(&query)
+            })
         })
         .cloned()
         .collect()
@@ -3436,7 +3477,11 @@ fn site_window_body(
             version: contents.version,
             marked: contents.marked().to_string(),
             filter: w.filter.clone(),
-            nodes: std::sync::Arc::new(site_tree_matching(&contents, &w.filter)),
+            nodes: std::sync::Arc::new(site_tree_matching(
+                &contents,
+                &Items::of(&app.shared),
+                &w.filter,
+            )),
         });
     }
     let pruned = w.filtered_tree.as_ref().map(|t| t.nodes.clone());
@@ -3491,13 +3536,14 @@ fn site_window_contents(
     };
     update_site_rows(
         ui.ctx(),
-        &mut w.rows,
-        &mut w.rows_build,
+        &app.shared,
+        (&mut w.rows, &mut w.rows_build),
         &mut w.multi,
         "site-window-rows",
         shown,
         contents,
     );
+    let items = Items::of(&app.shared);
     // Filtered again only when the rows or the text change.
     let at = std::sync::Arc::as_ptr(&w.rows) as usize;
     let count = w.rows.keys.len();
@@ -3506,11 +3552,8 @@ fn site_window_contents(
     } else if !w.filtered.as_ref().is_some_and(|f| {
         f.made == contents.made && f.from.0 == at && f.from.1 == count && f.from.2 == w.filter
     }) {
-        let rows = site_rows_matching(&w.rows.rows, &w.filter);
-        let keys = rows
-            .iter()
-            .map(|r| site_key((r.crawled, r.entry.id)))
-            .collect();
+        let rows = site_rows_matching(&w.rows.rows, &items, &w.filter);
+        let keys = rows.iter().map(|r| site_key(r.key)).collect();
         w.filtered = Some(crate::target_view::FilteredRows {
             made: contents.made,
             from: (at, count, w.filter.clone()),
@@ -3543,6 +3586,7 @@ fn site_window_contents(
                     clicks = site_contents_table(
                         ui,
                         "site_window_contents",
+                        &items,
                         rows,
                         order,
                         &mut w.table,
@@ -3558,10 +3602,13 @@ fn site_window_contents(
                 if !show_messages {
                     return;
                 }
-                let e = w.entry.and_then(|key| contents.find(key).cloned());
-                let (req, resp) = site_messages(e.as_ref());
+                let e = (w.entry)
+                    .and_then(|key| contents.find_shown(&app.shared, key))
+                    .filter(|e| crate::detail_view::at_hand(&app.shared, e));
+                let (req, resp) = site_messages(e.as_deref());
                 w.req_pane.stable = e.as_ref().and_then(|e| e.req_raw.stored_identity());
                 w.resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());
+                w.resp_pane.for_page(|| e.as_deref().map(page_source));
                 let h = ui.available_height();
                 ui.columns(2, |c| {
                     crate::msgpane::message_pane(
@@ -3736,19 +3783,22 @@ fn site_rows_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
         "show_browser" => {
             app.hist.browser_url = Some((
                 "Show response in browser".into(),
-                format!("http://webprobe/show/{}", first.id),
+                net::browser_link(&app.shared, &format!("/show/{}", first.id)),
             ))
         }
         "req_browser" => {
             app.hist.browser_url = Some((
                 "Request in browser".into(),
-                format!("http://webprobe/repeat/{}", first.id),
+                net::browser_link(&app.shared, &format!("/repeat/{}", first.id)),
             ))
         }
         "req_browser_original" => {
             app.hist.browser_url = Some((
                 "Request in browser (original session)".into(),
-                format!("http://webprobe/repeat/{}?session=original", first.id),
+                net::browser_link(
+                    &app.shared,
+                    &format!("/repeat/{}?session=original", first.id),
+                ),
             ))
         }
         "save_item" => {
@@ -3902,9 +3952,7 @@ mod site_selection_tests {
         site_rows_command(&mut app, &rows, "organizer");
         assert_eq!(shared.organizer().lock().items.len(), 2);
 
-        let ids = |s: &webprobe_core::history::ProxyHistory| {
-            s.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>())
-        };
+        let ids = |s: &webprobe_core::history::ProxyHistory| s.ids(Which::All, |_| true);
         assert_eq!(history::delete_site_rows(&mut app, &[1], &[2]), 2);
         assert_eq!(
             (ids(&shared.history), ids(&shared.crawl.items)),
@@ -3930,11 +3978,9 @@ mod site_selection_tests {
         annotate_site_rows(&mut app, &keys, &Annotation::Highlight(Some(3)));
         annotate_site_rows(&mut app, &keys, &Annotation::Note(Some("seen".into())));
         let marks = |s: &webprobe_core::history::ProxyHistory| {
-            s.with_rows(|r| {
-                r.iter()
-                    .map(|e| (e.highlight, e.note.clone()))
-                    .collect::<Vec<_>>()
-            })
+            let rows = s.every_row().into_iter();
+            rows.map(|e| (e.highlight, e.note.clone()))
+                .collect::<Vec<_>>()
         };
         let marked = (Some(3), Some("seen".to_string()));
         assert_eq!(marks(&shared.history), [(None, None), marked.clone()]);
@@ -3974,12 +4020,17 @@ mod site_selection_tests {
             .extend([entry(1, "/Admin/users"), entry(2, "/public")]);
         let mut contents = crate::site_map::SiteContents::in_place_of(0);
         contents.follow(&shared, &crate::site_map::SiteFilter::default(), &|_| true);
-        let rows =
-            crate::site_rows::SiteRows::new(Default::default(), &contents, &Default::default());
+        let items = Items::of(&shared);
+        let rows = crate::site_rows::SiteRows::new(
+            Default::default(),
+            &contents,
+            &items,
+            &Default::default(),
+        );
         let ids = |query: &str| {
-            site_rows_matching(&rows.rows, query)
+            site_rows_matching(&rows.rows, &items, query)
                 .iter()
-                .map(|r| r.entry.id)
+                .map(|r| r.key.1)
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids(" admin "), [1]);
@@ -4074,21 +4125,21 @@ mod site_selection_tests {
         shared.history.push(entry.clone());
         let mut app = App::new(shared);
         let rows = [entry];
+        let answer = |app: &App| {
+            let (_, url) = app.hist.browser_url.as_ref().expect("a browser URL");
+            let path = url.trim_start_matches("http://webprobe");
+            net::browser_link_response(&app.shared, path)
+        };
         site_rows_command(&mut app, &rows, "decoder");
         assert!(app.decoder.input.starts_with(b"GET /x HTTP/1.1"));
         assert!(app.tab == Tab::Decoder);
         site_rows_command(&mut app, &rows, "sequencer");
         assert_eq!(app.sequencer.requests.len(), 1);
         site_rows_command(&mut app, &rows, "req_browser_original");
-        assert_eq!(
-            app.hist.browser_url.as_ref().map(|(_, u)| u.as_str()),
-            Some("http://webprobe/repeat/7?session=original")
-        );
+        let page = String::from_utf8(answer(&app).expect("the repeat")).unwrap();
+        assert!(page.contains("Location: http://h.test/x\r\n"), "{page}");
         site_rows_command(&mut app, &rows, "show_browser");
-        assert_eq!(
-            app.hist.browser_url.as_ref().map(|(_, u)| u.as_str()),
-            Some("http://webprobe/show/7")
-        );
+        assert!(answer(&app).is_none(), "no response is stored");
     }
 }
 
@@ -4175,12 +4226,20 @@ mod dashboard_missing_task_tests {
         }
     }
 
+    /// `e` as the history lists it, which is what the cards are asked about.
+    fn listed(e: net::HistEntry) -> webprobe_core::history::Row {
+        let history = ProxyHistory::default();
+        let id = e.id;
+        history.push(e);
+        history.row(id).expect("the row just recorded")
+    }
+
     /// #591: select a task, delete it: the card has no rows, not the
     /// live-audit set.
     #[test]
     fn a_removed_task_shows_no_rows() {
         let card = crate::dash_view::DashCard::Task(7);
-        let row = audited_row(1);
+        let row = listed(audited_row(1));
         let with_task = vec![task(7, crate::tasks::TaskKind::Audit(vec![audited_row(1)]))];
         let rows = task_rows(&with_task, card);
         assert!(card_row_matches(card, &rows, &row), "its own item shows");
@@ -4196,11 +4255,11 @@ mod dashboard_missing_task_tests {
     /// The live cards keep their meaning.
     #[test]
     fn live_cards_are_unchanged() {
-        let audited = audited_row(1);
-        let plain = net::HistEntry {
+        let audited = listed(audited_row(1));
+        let plain = listed(net::HistEntry {
             audited: false,
             ..audited_row(2)
-        };
+        });
         assert_eq!(
             task_rows(&[], crate::dash_view::DashCard::Audit),
             TaskRows::NotATask
@@ -4445,8 +4504,9 @@ mod new_scan_tests {
         let d = crate::dash_view::DashView::default();
         assert!(d.new_scan_both_protocols);
         assert!(!d.new_scan_new_pool);
+        assert_eq!(d.new_scan_existing_pool, None);
         assert_eq!(
-            d.new_scan_pool_concurrency,
+            d.new_scan_pool.limit,
             webprobe_core::net::DEFAULT_SCAN_CONCURRENCY
         );
     }

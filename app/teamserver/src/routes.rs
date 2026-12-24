@@ -75,8 +75,8 @@ fn retain_audit(request: &IncomingRequest, state: &ServerState) {
 }
 
 fn route(request: &IncomingRequest, state: &ServerState) -> Response {
-    let Some(account) = authenticate(request, &state.accounts) else {
-        return Response::json_error(401, "every /v1/team request needs a valid bearer token");
+    let Some(account) = authenticate(&request.headers, &state.accounts) else {
+        return unauthorized();
     };
     let path = request.path.split('?').next().unwrap_or("");
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
@@ -136,9 +136,11 @@ fn route(request: &IncomingRequest, state: &ServerState) -> Response {
 
 /// The bearer token names the account (design §7: "the authenticated
 /// account, never a self-claimed name").
-fn authenticate(request: &IncomingRequest, accounts: &AccountStore) -> Option<String> {
-    let (_, value) = request
-        .headers
+pub(crate) fn authenticate(
+    headers: &[(String, String)],
+    accounts: &AccountStore,
+) -> Option<String> {
+    let (_, value) = headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))?;
     let (scheme, token) = value.split_once(' ')?;
@@ -146,6 +148,11 @@ fn authenticate(request: &IncomingRequest, accounts: &AccountStore) -> Option<St
         return None;
     }
     accounts.authenticate(token.trim())
+}
+
+/// The answer to a request without a valid token.
+pub(crate) fn unauthorized() -> Response {
+    Response::json_error(401, "every /v1/team request needs a valid bearer token")
 }
 
 /// `POST /v1/team/projects`: upload a project file once (design §3 import
@@ -312,6 +319,21 @@ pub(crate) fn ensure_runtime(state: &ServerState, id: &str) -> Result<(), Respon
     }
 }
 
+/// After an append that left an unfinished frame in a log, forget the
+/// project's state: nothing may be appended behind that frame. The next
+/// request loads the project from disk, which removes the frame, or fails
+/// while the disk does. The live feeds end and reconnect with `since=`.
+fn reload_if_unfinished(
+    registry: &mut std::collections::BTreeMap<String, ops::ProjectRuntime>,
+    id: &str,
+    error: &StoreError,
+) {
+    if matches!(error, StoreError::Unfinished { .. }) {
+        tracing::error!(error = %error, project = id, "the project is loaded again");
+        registry.remove(id);
+    }
+}
+
 /// `POST /v1/team/projects/{id}/ops`: one annotation op (§5.2). Validate,
 /// append to the op log (fsynced), apply, audit, answer with the sequenced
 /// record. A retry with a seen op_id returns the sequenced op instead of
@@ -375,6 +397,7 @@ fn post_op(request: &IncomingRequest, state: &ServerState, id: &str, account: &s
 
     let record = ops::sequence(runtime, account, op.op_id(), log_op);
     if let Err(e) = ops::append_op(&pdir, &record) {
+        reload_if_unfinished(&mut registry, id, &e);
         return match e {
             StoreError::LogFull(cap) => Response::json_error(
                 429,
@@ -498,6 +521,11 @@ fn post_history(
     // The items first, flushed; then the op that names them (`history`).
     let stored = history::append_batch(&pdir, &batch).and_then(|location| {
         if let Err(e) = ops::append_op(&pdir, &record) {
+            // The op may be whole in the log after all, and then it names
+            // the batch: the reload finds out.
+            if matches!(e, StoreError::Unfinished { .. }) {
+                return Err(e);
+            }
             // No op names the batch: take it back out, so the sequence
             // this op did not get can go to another batch.
             if let Err(undo) = history::discard_batch(&pdir, location) {
@@ -510,6 +538,7 @@ fn post_history(
     let location = match stored {
         Ok(location) => location,
         Err(e) => {
+            reload_if_unfinished(&mut registry, id, &e);
             return match e {
                 StoreError::LogFull(_) | StoreError::HistoryFull(_) => {
                     Response::json_error(429, &e.to_string())
@@ -780,9 +809,7 @@ fn feed_checks(
     id: &str,
     query: &str,
 ) -> Result<(String, u64), Response> {
-    let account = authenticate(request, &state.accounts).ok_or_else(|| {
-        Response::json_error(401, "every /v1/team request needs a valid bearer token")
-    })?;
+    let account = authenticate(&request.headers, &state.accounts).ok_or_else(unauthorized)?;
     match store::role_of(&state.data_dir, id, &account) {
         // Every member may read the feed; the viewer role is read-only
         // about writes, not about watching them.
@@ -1149,6 +1176,43 @@ mod tests {
         );
         let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
         body["project_id"].as_str().expect("id").to_string()
+    }
+
+    /// `/dev/full` refuses the write and cannot be cut back either: the
+    /// project is loaded again before the next append (#1784).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_append_that_cannot_be_undone_reloads_the_project() {
+        let (dir, state, token) = state_with_account("routes-unfinished");
+        let id = upload_project_with_item(&state, &token);
+        let post = |op_id: &str| {
+            let body = format!(
+                r#"{{"op":"add_comment","item_uuid":"item-a","op_id":"{op_id}","body":"{op_id}"}}"#
+            );
+            dispatch(
+                &request(
+                    "POST",
+                    &format!("/v1/team/projects/{id}/ops"),
+                    Some(&token),
+                    body.as_bytes(),
+                ),
+                &state,
+            )
+        };
+        assert_eq!(post("op-1").status, 201);
+        let log = ops::ops_log_path(&store::projects_dir(&dir).join(&id));
+        let aside = log.with_extension("aside");
+        std::fs::rename(&log, &aside).expect("aside");
+        std::os::unix::fs::symlink("/dev/full", &log).expect("link");
+        assert_eq!(post("op-2").status, 500);
+        assert!(!state.projects.lock().contains_key(&id));
+
+        std::fs::remove_file(&log).expect("unlink");
+        std::fs::rename(&aside, &log).expect("back");
+        assert_eq!(post("op-2").status, 201);
+        state.projects.lock().clear();
+        assert!(ensure_runtime(&state, &id).is_ok());
+        assert_eq!(state.projects.lock()[&id].log.len(), 2);
     }
 
     #[test]

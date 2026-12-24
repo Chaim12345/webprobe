@@ -29,7 +29,9 @@ pub struct SsiHit {
 }
 
 /// burp.Zexx echo-based SSI: a server that processes SSI emits value1value2
-/// as bare text, which the reflected payload never shows contiguously.
+/// as bare text, which the reflected payload never shows contiguously. So a
+/// page that also shows the value as it was sent, in its search field say,
+/// is judged as any other (#1830).
 pub fn run_ssi_check<F: FnMut(&str) -> Option<String>>(value: &str, mut send: F) -> Option<SsiHit> {
     let token: String = {
         use rand::Rng;
@@ -40,9 +42,6 @@ pub fn run_ssi_check<F: FnMut(&str) -> Option<String>>(value: &str, mut send: F)
     };
     let (payload, expected) = ssi_payload(&token);
     let body = send(&format!("{value}{payload}"))?;
-    if body.contains(&payload) {
-        return None;
-    }
     body.contains(&expected).then_some(SsiHit { payload })
 }
 
@@ -57,13 +56,54 @@ pub struct SstiProbe {
     pub expected: Vec<String>,
 }
 
+/// What may stand between the thousands of a number an engine prints:
+/// FreeMarker writes 56,088 by default, other locales write it in their way.
+const THOUSANDS: [&str; 10] = [
+    "", ",", ".", " ", "\u{a0}", "\u{202f}", "'", "\u{2019}", "&nbsp;", "&#39;",
+];
+
+/// The products between `prefix` and `suffix` as an engine may print them.
+/// Each product has five or six digits, so one separator at most.
+fn printed(prefix: &str, products: &[u32], suffix: &str) -> Vec<String> {
+    THOUSANDS
+        .iter()
+        .map(|sep| {
+            let numbers: String = products
+                .iter()
+                .map(|n| format!("{}{sep}{:03}", n / 1000, n % 1000))
+                .collect();
+            format!("{prefix}{numbers}{suffix}")
+        })
+        .collect()
+}
+
+/// WebProbe's probes for engines Burp's list has no form for: ERB, EJS and
+/// JSP, Razor, and Velocity, which needs a statement to do arithmetic.
+pub fn ssti_extra_probes(prefix: &str, suffix: &str) -> Vec<SstiProbe> {
+    use rand::Rng;
+    let mut g = rand::thread_rng();
+    let (a, b): (u32, u32) = (g.gen_range(100..1000), g.gen_range(100..1000));
+    [
+        ("ERB/EJS/JSP <%= %>", format!("<%= {a}*{b} %>")),
+        ("Razor @()", format!("@({a}*{b})")),
+        ("Velocity #set", format!("#set($wp={a}*{b})${{wp}}")),
+    ]
+    .into_iter()
+    .map(|(engine, expr)| SstiProbe {
+        engine,
+        payload: format!("{prefix}{expr}{suffix}"),
+        expected: printed(prefix, &[a * b], suffix),
+    })
+    .collect()
+}
+
 /// burp.Znq echo-based detectors (Zsl3, Zhuy, Zieh, Zgok, Zpk0, Zbrp, Ziyq,
 /// Zxpo arithmetic; Zp1w, Zpjg, Zi1a identity). Random prefix/suffix and
 /// factors per Zg_o.ZP/Zu, so a literal reflection cannot collide.
 pub fn ssti_probes(prefix: &str, suffix: &str) -> Vec<SstiProbe> {
     use rand::Rng;
     let mut g = rand::thread_rng();
-    let n = |g: &mut rand::rngs::ThreadRng| g.gen_range(100..1000);
+    let n = |g: &mut rand::rngs::ThreadRng| g.gen_range(100..1000u32);
     let (a, b, c, d) = (n(&mut g), n(&mut g), n(&mut g), n(&mut g));
     let p = |engine: &'static str, payload: String, expected: Vec<String>| SstiProbe {
         engine,
@@ -74,40 +114,41 @@ pub fn ssti_probes(prefix: &str, suffix: &str) -> Vec<SstiProbe> {
         p(
             "Freemarker/EL ${}",
             format!("{prefix}${{{a}*{b}}}{suffix}"),
-            vec![format!("{prefix}{}{suffix}", a * b)],
+            printed(prefix, &[a * b], suffix),
         ),
         p(
             "Jinja/Twig {{}}",
             format!("{prefix}{{{{{a}*{b}}}}}{suffix}"),
-            vec![format!("{prefix}{}{suffix}", a * b)],
+            printed(prefix, &[a * b], suffix),
         ),
         p(
             "Spring/Thymeleaf #{}",
             format!("{prefix}#{{{a}*{b}}}{suffix}"),
-            vec![format!("{prefix}{}{suffix}", a * b)],
+            printed(prefix, &[a * b], suffix),
         ),
         p(
             "Struts/OGNL %{}",
             format!("{prefix}%{{{a}*{b}}}{suffix}"),
-            vec![format!("{prefix}{}{suffix}", a * b)],
+            printed(prefix, &[a * b], suffix),
         ),
         p(
             "Angular/other [[]]",
             format!("{prefix}[[{a}*{b}]]{suffix}"),
-            vec![format!("{prefix}{}{suffix}", a * b)],
+            printed(prefix, &[a * b], suffix),
         ),
         p(
             "Smarty {}",
             format!("{prefix}{{{a}*{b}}}{{*commentedout*}}{{{c}*{d}}}{suffix}"),
-            vec![format!("{prefix}{}{}{suffix}", a * b, c * d)],
+            printed(prefix, &[a * b, c * d], suffix),
         ),
         p(
             "Twig {{*'*'}}",
             format!("{prefix}{{{{{a}*'{b}'}}}}{{#commentedout#}}{{{{{c}*{d}}}}}{suffix}"),
-            vec![
-                format!("{prefix}{}{suffix}", c * d),
-                format!("{prefix}{}{}{suffix}", a * b, c * d),
-            ],
+            [
+                printed(prefix, &[c * d], suffix),
+                printed(prefix, &[a * b, c * d], suffix),
+            ]
+            .concat(),
         ),
         p(
             "EL ${''.class}",
@@ -137,9 +178,12 @@ pub struct SstiHit {
 
 /// burp.Zi6p echo-based template/code injection: for each detector, send
 /// `<prefix>EXPR<suffix>` and report when the rendered `expected` appears in
-/// the response while the raw payload does not (so a literal echo is rejected).
+/// the response. The payload never contains it, so an echo is no match, and a
+/// page that shows the value both ways is reported (#1830). With `extra`,
+/// [`ssti_extra_probes`] too.
 pub fn run_ssti_check<F: FnMut(&str) -> Option<String>>(
     value: &str,
+    extra: bool,
     mut send: F,
 ) -> Option<SstiHit> {
     use rand::Rng;
@@ -150,13 +194,14 @@ pub fn run_ssti_check<F: FnMut(&str) -> Option<String>>(
             .collect::<String>()
     };
     let (prefix, suffix) = (rnd(&mut g), rnd(&mut g));
-    for probe in ssti_probes(&prefix, &suffix) {
+    let mut probes = ssti_probes(&prefix, &suffix);
+    if extra {
+        probes.extend(ssti_extra_probes(&prefix, &suffix));
+    }
+    for probe in probes {
         let Some(body) = send(&format!("{value}{}", probe.payload)) else {
             continue;
         };
-        if body.contains(&probe.payload) {
-            continue; // literal echo, not evaluation
-        }
         if probe.expected.iter().any(|e| body.contains(e)) {
             return Some(SstiHit {
                 engine: probe.engine,
@@ -269,5 +314,81 @@ mod include_probe_tests {
         assert_eq!(run(strip), None);
         assert_eq!(run(|v| v.to_string()), None);
         assert_eq!(run(webprobe_support::util::html_encode), None);
+    }
+}
+
+#[cfg(test)]
+mod ssti_tests {
+    use super::*;
+
+    /// What an engine that evaluates `open` A*B `close` makes of `text`,
+    /// with `print` for its number format.
+    fn render(text: &str, open: &str, close: &str, print: fn(u32) -> String) -> String {
+        let re = regex::Regex::new(&format!(
+            r"{}(\d+)\*(\d+){}",
+            regex::escape(open),
+            regex::escape(close)
+        ))
+        .unwrap();
+        re.replace_all(text, |c: &regex::Captures| {
+            print(c[1].parse::<u32>().unwrap() * c[2].parse::<u32>().unwrap())
+        })
+        .into_owned()
+    }
+
+    fn found(extra: bool, page: impl Fn(&str) -> String) -> Option<&'static str> {
+        run_ssti_check("q", extra, |p| Some(page(p))).map(|hit| hit.engine)
+    }
+
+    /// #1830: a search page shows the value in its field as it was sent and
+    /// in its heading as the template made it.
+    #[test]
+    fn a_page_that_echoes_and_evaluates_is_reported() {
+        let page = |p: &str| {
+            let heading = render(p, "{{", "}}", |n| n.to_string());
+            format!("<input value=\"{p}\"><h1>Results for {heading}</h1>")
+        };
+        assert_eq!(found(false, page), Some("Jinja/Twig {{}}"));
+        assert_eq!(found(true, |p| format!("<input value=\"{p}\">{p}")), None);
+        // The same for server-side includes.
+        let includes = |p: &str| {
+            let values: Vec<&str> = p
+                .split("value=\"")
+                .skip(1)
+                .filter_map(|v| v.split('"').next())
+                .collect();
+            Some(format!("<input value='{p}'>{}", values.concat()))
+        };
+        assert!(run_ssi_check("q", includes).is_some());
+    }
+
+    #[test]
+    fn a_number_printed_with_a_thousands_separator_is_read() {
+        for (open, close) in [("${", "}"), ("{{", "}}")] {
+            let comma = |n: u32| format!("{},{:03}", n / 1000, n % 1000);
+            let narrow = |n: u32| format!("{}\u{202f}{:03}", n / 1000, n % 1000);
+            assert!(found(false, |p| render(p, open, close, comma)).is_some());
+            assert!(found(false, |p| render(p, open, close, narrow)).is_some());
+        }
+    }
+
+    #[test]
+    fn the_extra_forms_are_sent_only_when_asked_for() {
+        let erb = |p: &str| render(p, "<%= ", " %>", |n| n.to_string());
+        assert_eq!(found(true, erb), Some("ERB/EJS/JSP <%= %>"));
+        assert_eq!(found(false, erb), None);
+        let razor = |p: &str| render(p, "@(", ")", |n| n.to_string());
+        assert_eq!(found(true, razor), Some("Razor @()"));
+        let velocity = |p: &str| {
+            let set = render(p, "#set($wp=", ")", |n| format!("={n}="));
+            let Some((_, rest)) = set.split_once('=') else {
+                return set;
+            };
+            let Some((n, _)) = rest.split_once('=') else {
+                return set;
+            };
+            set.replace(&format!("={n}="), "").replace("${wp}", n)
+        };
+        assert_eq!(found(true, velocity), Some("Velocity #set"));
     }
 }

@@ -669,7 +669,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     }
     hint(
         ui,
-        "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.",
+        "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins. http://host is that host on every port, http://host:3000 only on that one, and http://host/ only on the default port. An exclude rule without a port holds on every port.",
     );
 }
 
@@ -1581,6 +1581,7 @@ pub fn drain_tool_sends(app: &mut App) {
                 app.intr.https = https;
                 if !target.is_empty() {
                     app.intr.target = target;
+                    app.intr.keep_other_host_header();
                 }
                 crate::feedback::toast(
                     crate::feedback::Level::Success,
@@ -1837,7 +1838,7 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
     // Burp's layout and printing (sections under project_options).
     webprobe_core::burp_config::nest_project_options(&mut json);
     // The file holds the REST API keys: private from the first write.
-    match webprobe_core::util::write_private(
+    match webprobe_core::util::write_private_atomic(
         std::path::Path::new(path.trim()),
         webprobe_core::burp_config::burp_json(&json).as_bytes(),
     ) {
@@ -1869,7 +1870,8 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
     match loaded {
         Ok((text, json)) => {
             let mut listener = webprobe_core::burp_config::ProxyListener::of(&app.shared);
-            let mut http = webprobe_core::burp_config::HttpOptions::default();
+            // What the file does not name stays as it is (#1869).
+            let mut http = webprobe_core::scan_config::http_options(&app.shared);
             let mut notes = Vec::new();
             webprobe_core::burp_config::apply_project_options(
                 &json,
@@ -2015,7 +2017,7 @@ pub(crate) fn save_user_options(app: &mut App, path: &str) {
     }
     // The file holds the REST API keys and upstream proxy passwords:
     // private from the first write.
-    match webprobe_core::util::write_private(
+    match webprobe_core::util::write_private_atomic(
         std::path::Path::new(path.trim()),
         serde_json::to_string_pretty(&json)
             .unwrap_or_default()
@@ -2233,7 +2235,7 @@ mod tests {
             ..Default::default()
         };
         let json = webprobe_core::burp_config::export_user_options(&api);
-        webprobe_core::util::write_private(
+        webprobe_core::util::write_private_atomic(
             &path,
             serde_json::to_string_pretty(&json).unwrap().as_bytes(),
         )
@@ -2616,7 +2618,7 @@ mod save_restore_tests {
             history: vec![
                 net::RepHistoryEntry {
                     request: "GET /1 HTTP/1.1\r\n\r\n".into(),
-                    response: Some(b"HTTP/1.1 200\r\n\r\n".to_vec()),
+                    response: net::RepHistoryEntry::kept(Some(b"HTTP/1.1 200\r\n\r\n")),
                     status: "200".into(),
                     request_body: None,
                 }
@@ -2859,7 +2861,7 @@ mod save_restore_tests {
             history: vec![
                 net::RepHistoryEntry {
                     request: text.clone(),
-                    response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+                    response: net::RepHistoryEntry::kept(Some(b"HTTP/1.1 200 OK\r\n\r\n")),
                     status: "200".into(),
                     request_body: None,
                 }

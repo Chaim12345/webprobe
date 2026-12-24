@@ -78,6 +78,9 @@ fn csv_field_quotes_only_when_needed() {
     );
     assert_eq!(csv_field("@SUM(1)"), "'@SUM(1)");
     assert_eq!(csv_field("-1"), "'-1");
+    // A spreadsheet drops these before it looks for a formula.
+    assert_eq!(csv_field("\t=1+1"), "'\t=1+1");
+    assert_eq!(csv_field("\r=1+1"), "\"'\r=1+1\"");
 }
 
 #[test]
@@ -228,6 +231,67 @@ fn sort_order_is_stable_for_ties_and_handles_missing_columns() {
     // A column index beyond the table keys everything as empty: request order.
     assert_eq!(sort_order(&rows, 1, &cfg, 99, true), vec![0, 1, 2]);
     assert!(sort_order(&[], 1, &cfg, 0, true).is_empty());
+}
+
+/// Numbers, words and empty cells in one column have one order, whatever
+/// order the rows came in. A comparison that is numeric for some pairs and
+/// textual for others goes in circles ("9" < "10" < "1a" < "9") and could
+/// make the sort panic (#1839).
+#[test]
+fn sort_order_of_a_mixed_column_is_one_order() {
+    let cfg = AttackSettings::default();
+    let cells: Vec<String> = (0..400)
+        .map(|i| match i % 5 {
+            0 => format!("{}", (i * 37) % 101),
+            1 => format!("{}a", (i * 53) % 97),
+            2 => format!("-{}.5", (i * 11) % 89),
+            3 => ["nan", "inf", "", "1e3", "-infinity"][(i / 5) % 5].to_string(),
+            _ => format!("w{}", (i * 7) % 83),
+        })
+        .collect();
+    let sorted = |start: usize, step: usize, asc: bool| -> Vec<usize> {
+        let rows: Vec<_> = (0..cells.len())
+            .map(|k| (start + k * step) % cells.len())
+            .map(|n| {
+                Arc::new(ResultRow {
+                    number: n,
+                    status: cells[n].clone(),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        sort_order(&rows, 1, &cfg, 2, asc)
+            .into_iter()
+            .map(|i| rows[i].number)
+            .collect()
+    };
+    let first = sorted(0, 1, true);
+    // Steps that share no factor with 400 visit every row once.
+    for (start, step) in [(7, 1), (0, 3), (13, 7), (399, 399), (5, 171)] {
+        assert_eq!(
+            sorted(start, step, true),
+            first,
+            "start {start} step {step}"
+        );
+    }
+    let mut back = sorted(0, 3, false);
+    back.reverse();
+    assert_eq!(back, first);
+
+    // Empty cells, then numbers by value, then text ("nan" is a word).
+    let kind = |n: &usize| match cells[*n].as_str() {
+        "" => 0,
+        "nan" | "inf" | "-infinity" => 2,
+        cell if cell.parse::<f64>().is_ok() => 1,
+        _ => 2,
+    };
+    assert!(first.iter().map(kind).is_sorted());
+    let numbers: Vec<f64> = first
+        .iter()
+        .filter(|n| kind(n) == 1)
+        .map(|n| cells[*n].parse().unwrap())
+        .collect();
+    assert!(numbers.is_sorted());
 }
 
 #[test]

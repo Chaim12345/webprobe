@@ -45,6 +45,48 @@ fn dom_xss_hash_slice_against_a_live_lab() {
     );
 }
 
+/// #1862: the wrapped `RegExp` has the static members of the real one, so a
+/// page script that uses them reaches its sink. Skipped when no Chromium is
+/// available.
+#[test]
+fn a_page_that_uses_regexp_statics_is_analysed_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, _path, _raw| {
+        let body = "<html><body><script>\
+            /(\\w+)=(\\d+)/.test('key=12');\
+            var seen = RegExp.$1.toUpperCase() + RegExp.lastMatch.length;\
+            RegExp.input = 'set';\
+            class Tagged extends RegExp { tag() { return this.source; } }\
+            Tagged.count = 1;\
+            var same = /a/;\
+            if (seen === 'KEY6' && RegExp.input === 'set' && RegExp[Symbol.species]\
+                && new Tagged('b').tag() === 'b' && Tagged[Symbol.species] === Tagged\
+                && RegExp.count === undefined && RegExp(same) === same\
+                && new RegExp('c') instanceof RegExp && /d/ instanceof RegExp) {\
+              document.write('<p>' + location.hash.slice(1) + '</p>');\
+            }</script></body></html>";
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let got = lab_scan(
+        port,
+        &["active.dom-xss"],
+        "GET",
+        "/statics",
+        format!("GET /statics HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    );
+    assert!(
+        got.iter()
+            .any(|(n, ..)| n == "Cross-site scripting (DOM-based)"),
+        "{got:?}"
+    );
+}
+
 /// R-13 batch 1: the JavaScript-injection, open-redirection and
 /// cookie-manipulation DOM families against live lab pages driven by a
 /// real browser. Skipped when no Chromium is available.
@@ -666,6 +708,79 @@ fn every_burp_issue_name_has_a_type() {
     ] {
         assert_ne!(issue_type_id(k.kb_name()), 0, "{}", k.kb_name());
     }
+}
+
+/// A server whose pages redirect as `to` says, and the paths it was asked for.
+fn redirecting_lab(
+    to: impl Fn(&str) -> Option<&'static str> + Send + Sync + 'static,
+) -> (
+    u16,
+    std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>,
+) {
+    let seen = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, move |_method, path, _raw| {
+        log.lock().push(path.to_string());
+        match to(path) {
+            Some(location) => format!(
+                "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+            None => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".into(),
+        }
+    });
+    (port, seen)
+}
+
+/// #1858: a check's redirects reach the page the site sent it to, each
+/// resolved against the request that was redirected.
+#[test]
+fn a_check_follows_redirects_as_a_browser_does() {
+    let (port, seen) = redirecting_lab(|path| match path {
+        "/a/page" => Some("?step=2"),
+        "/a/page?step=2" => Some("../b/./c#top"),
+        "/b/c" => Some("//other.test/x"),
+        _ => None,
+    });
+    let cx = timing_gate_tests::ctx(&crate::net::Shared::in_memory(), port);
+    let chain = cx.send_following(&format!(
+        "GET /a/page HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+    ));
+    assert_eq!(chain.len(), 3);
+    assert_eq!(*seen.lock(), ["/a/page", "/a/page?step=2", "/b/c"]);
+}
+
+/// #1858: the PHP check's second redirect is relative to the first one's
+/// page, not to the upload form.
+#[test]
+fn the_php_check_follows_a_chain_of_relative_redirects() {
+    let (port, seen) = redirecting_lab(|path| match path {
+        "/form/upload" => Some("/files/list"),
+        "/files/list" => Some("?new=1"),
+        "/files/list?new=1" => Some("last"),
+        _ => None,
+    });
+    let body = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhi\r\n--b--\r\n";
+    let issues = lab_scan(
+        port,
+        &["active.php-code-injection"],
+        "POST",
+        "/form/upload",
+        format!(
+            "POST /form/upload HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(issues.is_empty(), "{issues:?}");
+    let seen = seen.lock();
+    assert!(
+        seen.ends_with(&[
+            "/files/list".into(),
+            "/files/list?new=1".into(),
+            "/files/last".into()
+        ]),
+        "{seen:?}"
+    );
 }
 
 #[test]
@@ -2298,6 +2413,149 @@ try { document.evaluate(s, document, null, 0, null); } catch (e) {}
             "{name}: {got:?}"
         );
     }
+}
+
+/// A script that reads one named query parameter (issue #1832), against
+/// the same page written safely. Skipped when no Chromium is available.
+#[test]
+fn dom_named_query_parameter_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let requests = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, move |_method, path, raw| {
+        if raw.is_empty() {
+            return String::new();
+        }
+        seen.lock().push(path.to_string());
+        let (page, query) = path.split_once('?').unwrap_or((path, ""));
+        let param = |name: &str| {
+            query
+                .split('&')
+                .find_map(|p| p.strip_prefix(&format!("{name}=")))
+                .map(util::url_decode)
+                .unwrap_or_default()
+        };
+        const Q: &str = "var p = new URLSearchParams(location.search), q = p.get('q');\
+             var o = document.getElementById('o');";
+        const ESC: &str =
+            "function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;'); }";
+        let body = match page {
+            // The four pages of the issue.
+            "/d1" => "o.innerHTML = new URLSearchParams(location.search).get('q');".to_string(),
+            "/d2" => "var v = {}; location.search.slice(1).split('&').forEach(function (kv) {\
+                      var i = kv.indexOf('='); v[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });\
+                      o.innerHTML = v.q;"
+                .into(),
+            "/d3" => format!("{Q} o['inner' + 'HTML'] = q;"),
+            "/d4" => "o.innerHTML = location.hash;".into(),
+            // Deep in a template, and a parameter with a bracket in its name.
+            "/deep" => format!("{Q} o.innerHTML = '<p>' + 'x'.repeat(600) + q + '</p>';"),
+            "/bracket" => format!("{Q} o.innerHTML = p.get('f[x]');"),
+            // The script hangs on another parameter's value.
+            "/mode" => format!("{Q} if (p.get('mode') === 'view') {{ o.innerHTML = q; }}"),
+            // The server does: any other id is not found.
+            "/id" => format!("{Q} o.innerHTML = q;"),
+            "/idhash" => "o.innerHTML = location.hash;".into(),
+            // The safe twins.
+            "/s1" => format!("{Q} o.textContent = q;"),
+            "/s2" => format!("{ESC} {Q} o.innerHTML = '<b>' + esc(q) + '</b>';"),
+            "/s3" => format!("{Q} o.innerHTML = '<i>' + encodeURIComponent(q) + '</i>';"),
+            "/s4" => format!("{Q} o.title = q; o['text' + 'Content'] = q;"),
+            // Only the server reflects it, encoded; the script moves the markup.
+            "/s5" => "document.getElementById('c').innerHTML = document.getElementById('r').innerHTML;".into(),
+            // Reflected as it is, which the reflected check is for.
+            "/s6" => "o.innerHTML = '<p>static</p>';".into(),
+            // Links and requests that pass the value on as an argument.
+            "/s7" => format!(
+                "{Q} var a = document.createElement('a'); a.href = '/find?q=' + encodeURIComponent(q);\
+                 history.replaceState(null, '', '?q=' + encodeURIComponent(q));"
+            ),
+            _ => String::new(),
+        };
+        let reflected = match page {
+            "/s5" => util::html_encode(&param("q")),
+            "/s6" => param("q"),
+            _ => String::new(),
+        };
+        let found = !page.starts_with("/id") || param("id") == "5";
+        let body = if found {
+            format!(
+                "<html><body><div id=o></div><p id=r>{reflected}</p><p id=c></p><script>{body}</script></body></html>"
+            )
+        } else {
+            "<html><body>not found</body></html>".into()
+        };
+        format!(
+            "HTTP/1.1 {}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            if found { "200 OK" } else { "404 Not Found" },
+            body.len()
+        )
+    });
+    let host = format!("127.0.0.1:{port}");
+    let dom: Vec<&str> = crate::scan::check_catalogue()
+        .into_iter()
+        .map(|(id, ..)| id)
+        .filter(|id| id.starts_with("active.dom-"))
+        .collect();
+    let scan = |path: &str| {
+        let got = lab_scan(
+            port,
+            &dom,
+            "GET",
+            path,
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        );
+        let page = |p: &str| p.split('?').next().unwrap_or(p).to_string();
+        let requests = requests.lock();
+        let sent = requests.iter().filter(|p| page(p) == page(path));
+        (got, sent.count())
+    };
+    let xss = |confidence: &str| {
+        vec![(
+            "Cross-site scripting (DOM-based)".to_string(),
+            "high".to_string(),
+            confidence.to_string(),
+        )]
+    };
+    // (page, its findings, requests: the baseline, then the loads and, for
+    // a page that refused the changed values, one per value).
+    let cases = [
+        ("/d1?q=hello", xss("Tentative"), 2),
+        ("/d2?q=hello", xss("Tentative"), 2),
+        ("/d3?q=hello", xss("Tentative"), 2),
+        ("/d4?q=hello", xss("Firm"), 2),
+        ("/deep?q=", xss("Tentative"), 2),
+        ("/bracket?f[x]=hello", xss("Tentative"), 2),
+        ("/mode?mode=view&q=hello", xss("Tentative"), 3),
+        ("/id?id=5&q=hello", xss("Tentative"), 5),
+        ("/idhash?id=5", xss("Firm"), 3),
+        ("/s1?q=hello", vec![], 2),
+        ("/s2?q=hello", vec![], 2),
+        ("/s3?q=hello", vec![], 2),
+        ("/s4?q=hello", vec![], 2),
+        ("/s5?q=hello", vec![], 2),
+        ("/s6?q=hello", vec![], 2),
+        ("/s7?q=hello", vec![], 2),
+    ];
+    let mut wrong: Vec<String> = Vec::new();
+    for group in cases.chunks(3) {
+        std::thread::scope(|threads| {
+            let running: Vec<_> = group
+                .iter()
+                .map(|(path, ..)| threads.spawn(|| scan(path)))
+                .collect();
+            for ((path, findings, sent), scan) in group.iter().zip(running) {
+                let got = scan.join().unwrap();
+                if (&got.0, got.1) != (findings, *sent) {
+                    wrong.push(format!("{path}: {got:?}"));
+                }
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// DOM family scope: a POST history entry and a non-HTML baseline each
@@ -5399,6 +5657,12 @@ fn os_command_output_is_found_and_an_echo_is_not() {
     );
     let ignore = |value: &str| Some((value.as_bytes().to_vec(), page("ok")));
     assert!(os_cmd_output_hit("localhost", ignore).is_none());
+
+    // A first payload the server gives no answer to does not end the check
+    // (#1837).
+    let filtered = |value: &str| (!value.contains("$(")).then(|| cmd(value)).flatten();
+    let (payload, _, _) = os_cmd_output_hit("localhost", filtered).expect("a later payload");
+    assert!(payload.contains('^'), "{payload}");
 }
 
 /// How the HTTP/2 front-end of [`h2_downgrade_lab`] writes a request out
@@ -5579,6 +5843,9 @@ fn h2_smuggling_against(
                 return H2Sent::NotH2;
             }
             let resp = got.response.unwrap_or_default();
+            if resp.is_empty() && !got.timed_out {
+                return H2Sent::Refused(resp);
+            }
             H2Sent::Answered(resp.clone(), resp)
         }
     }
@@ -5667,6 +5934,108 @@ fn request_smuggling_check_reports_h2_te_over_https() {
                 .to_ascii_lowercase()
                 .contains("transfer-encoding: chunked"),
         "{control}"
+    );
+}
+
+/// One stand-alone server that reads chunked bodies by the book and closes
+/// the connection on a chunk size that is none. `closed` counts those.
+fn closes_on_a_bad_chunk(closed: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    /// None: the body breaks the rules, or the client went away.
+    fn read_body(r: &mut impl BufRead, chunked: bool, length: usize) -> Option<()> {
+        if !chunked {
+            return r.read_exact(&mut vec![0; length]).ok();
+        }
+        loop {
+            let mut line = String::new();
+            r.read_line(&mut line).ok()?;
+            let size = usize::from_str_radix(line.trim_end(), 16).ok()?;
+            // The chunk (or the empty trailer) and its line end.
+            r.read_exact(&mut vec![0; size + 2]).ok()?;
+            if size == 0 {
+                return Some(());
+            }
+        }
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let closed = closed.clone();
+            std::thread::spawn(move || {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(20)));
+                let mut r = BufReader::new(s);
+                let (mut chunked, mut length) = (false, 0);
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).is_err() || line.is_empty() {
+                        return;
+                    }
+                    let line = line.trim_end().to_ascii_lowercase();
+                    if line.is_empty() {
+                        break;
+                    }
+                    chunked |= line == "transfer-encoding: chunked";
+                    if let Some(n) = line.strip_prefix("content-length: ") {
+                        length = n.parse().unwrap_or(0);
+                    }
+                }
+                if read_body(&mut r, chunked, length).is_none() {
+                    closed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+                let _ = r.get_mut().write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            });
+        }
+    });
+    port
+}
+
+/// A server that refuses the attack by closing the connection did not hang
+/// on it: no smuggling issue (#1833).
+#[test]
+fn request_smuggling_check_does_not_take_a_closed_connection_for_a_hang() {
+    let closed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let port = closes_on_a_bad_chunk(closed.clone());
+    let shared = crate::net::Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    for (id, ..) in crate::scan::check_catalogue() {
+        if id != "active.request-smuggling-timeout" {
+            cfg.disabled_checks.insert(id.into());
+        }
+    }
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    let mut e = crate::net::HistEntry {
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port,
+        path: "/item?id=1".into(),
+        ..Default::default()
+    };
+    e.req_raw = format!("GET /item?id=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+        .into_bytes()
+        .into();
+    crate::scan::start_active_scan(shared.clone(), e, &[], &[]);
+    let t0 = std::time::Instant::now();
+    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(180) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!shared.scan.is_busy(), "scan did not finish");
+    assert!(
+        closed.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "the attack was sent and refused"
+    );
+    let names: Vec<String> = shared
+        .issues
+        .lock()
+        .iter()
+        .map(|i| i.name.clone())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n == "HTTP request smuggling"),
+        "{names:?}"
     );
 }
 

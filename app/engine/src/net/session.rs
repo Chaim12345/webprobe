@@ -172,46 +172,70 @@ fn warn_unfilled<'a>(shared: &Shared, who: &str, names: impl Iterator<Item = &'a
 /// `noaccept` turn those off per step. Stops at the first step with no
 /// response.
 pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
+    let (results, last) = run_macro_steps(
+        &crate::macros::parse(text),
+        &shared.session.cookie_jar,
+        &mut |host, port, https, request| {
+            // Explicit context: the guard no longer travels through a
+            // thread-local (AR-04), so nested sends cannot lose it.
+            let ctx = SendContext::capture().for_session();
+            if https {
+                send_tls_raw_with(shared, &ctx, host, port, request, None).resp
+            } else {
+                send_raw_with(shared, &ctx, host, port, request, None).resp
+            }
+        },
+    );
+    if let Some(resp) = last {
+        *shared
+            .tool_state
+            .get_or_insert::<MacroLastResponse>()
+            .lock() = resp;
+    }
+    results
+}
+
+/// How a macro step is sent: host, port, whether to use TLS and the request;
+/// the response, or `None` to end the run.
+pub type MacroSend<'a> = dyn FnMut(&str, u16, bool, &[u8]) -> Option<Vec<u8>> + 'a;
+
+/// The steps of a macro against any cookie jar and any way of sending: the
+/// suite's macros use the shared jar, an authorization identity its own.
+/// `send` gets host, port, whether to use TLS and the request, and returns
+/// the response; `None` ends the run. Returns each step's result and the last
+/// step's answer.
+pub fn run_macro_steps(
+    steps: &[crate::macros::Step],
+    jar: &Mutex<webprobe_session::cookie_jar::CookieJar>,
+    send: &mut MacroSend<'_>,
+) -> (Vec<MacroStepResult>, Option<crate::macros::Answer>) {
     let mut results: Vec<MacroStepResult> = Vec::new();
     let mut answers: Vec<Option<crate::macros::Answer>> = Vec::new();
-    for step in crate::macros::parse(text) {
+    for step in steps {
         let prior: Vec<_> = answers.iter().map(Option::as_ref).collect();
-        let (request, derived) = crate::macros::prepare_with(&step, &prior);
+        let (request, derived) = crate::macros::prepare_with(step, &prior);
         let p = util::parse_http(&request);
         let (host, port) = host_of(&p, if step.https { 443 } else { 80 });
         let https = step.https || port == 443;
         let request = if step.use_cookies {
-            shared
-                .session
-                .cookie_jar
-                .lock()
-                .apply(&request, &host, https, util::now_secs())
+            jar.lock().apply(&request, &host, https, util::now_secs())
         } else {
             request
         };
-        // Explicit context: the guard no longer travels through a
-        // thread-local (AR-04), so nested sends cannot lose it.
-        let ctx = SendContext::capture().for_session();
-        let up = if https {
-            send_tls_raw_with(shared, &ctx, &host, port, &request, None)
-        } else {
-            send_raw_with(shared, &ctx, &host, port, &request, None)
-        };
-        if let Some(resp) = up.resp.as_ref().filter(|_| step.accept_cookies) {
-            shared.session.cookie_jar.lock().update_from_response(
-                &host,
-                &p.path,
-                resp,
-                util::now_secs(),
-            );
+        let response = send(&host, port, https, &request);
+        if let Some(resp) = response.as_ref().filter(|_| step.accept_cookies) {
+            jar.lock()
+                .update_from_response(&host, &p.path, resp, util::now_secs());
         }
-        let failed = up.resp.is_none();
-        let answer = (up.resp.clone()).map(|resp| crate::macros::Answer::of(&step, resp));
+        let failed = response.is_none();
+        let answer = response
+            .clone()
+            .map(|resp| crate::macros::Answer::of(step, resp));
         let captured = answer.as_ref().map(|a| a.captured.clone());
         answers.push(answer);
         results.push(MacroStepResult {
             request,
-            response: up.resp,
+            response,
             derived,
             captured: captured.unwrap_or_default(),
         });
@@ -219,13 +243,8 @@ pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
             break;
         }
     }
-    if let Some(resp) = answers.pop().flatten() {
-        *shared
-            .tool_state
-            .get_or_insert::<MacroLastResponse>()
-            .lock() = resp;
-    }
-    results
+    // The last step's answer: what a rule's placeholders are filled from.
+    (results, answers.pop().flatten())
 }
 
 /// A rule value with each `{name}` replaced by that value from the most
@@ -241,6 +260,11 @@ pub fn expand_placeholders(shared: &Shared, value: &str) -> String {
         .get_or_insert::<MacroLastResponse>()
         .lock()
         .clone();
+    expand_from(&last, value)
+}
+
+/// [`expand_placeholders`] from one macro response.
+fn expand_from(last: &crate::macros::Answer, value: &str) -> String {
     let mut out = String::new();
     let mut rest = value;
     while let Some(open) = rest.find('{') {
@@ -291,6 +315,7 @@ pub fn apply_session_rules(
     shared: &Shared,
     req: &[u8],
     default_port: u16,
+    https: bool,
 ) -> Result<Vec<u8>, String> {
     apply_session_rules_for(
         shared,
@@ -298,7 +323,7 @@ pub fn apply_session_rules(
         "Proxy",
         req,
         default_port,
-        default_port == 443,
+        https,
     )
 }
 
@@ -350,6 +375,11 @@ fn rule_applies(
 /// * check session: send the request as it stands and look for the rule's
 ///   expression in the response; when that shows the session is invalid,
 ///   run the named macro (a login) and update the request's cookies
+///
+/// A `{name}` in a value is filled from the macro that ran for this request,
+/// if one did: requests of other threads run the same macros meanwhile, and
+/// each must send the token it was given. Otherwise from the last macro run
+/// for any request.
 pub fn apply_session_rules_for(
     shared: &Shared,
     ctx: &SendContext,
@@ -371,8 +401,14 @@ pub fn apply_session_rules_for(
     let from_jar = |rule: &SessionRule, out: &[u8]| {
         let jar = shared.session.cookie_jar.lock();
         jar.apply_some(out, &host, https, util::now_secs(), |name| {
-            rule.cookies.admits(name)
+            rule.cookies.admits(name) && ctx.sets_cookie(out, name)
         })
+    };
+    // What the last macro run for this request answered.
+    let own = std::cell::RefCell::new(None::<crate::macros::Answer>);
+    let fill = |value: &str| match own.borrow().as_ref() {
+        Some(answer) => expand_from(answer, value),
+        None => expand_placeholders(shared, value),
     };
     // Run the rule's macro and update the request from what it left.
     let after_macro = |rule: &SessionRule, out: &[u8]| {
@@ -383,7 +419,7 @@ pub fn apply_session_rules_for(
         if let Some(last) = &last {
             let mut unfilled = Vec::new();
             for name in crate::macros::param_names(&out) {
-                if !rule.params.admits(&name) {
+                if !rule.params.admits(&name) || !ctx.sets_param(&out, &name) {
                     continue;
                 }
                 match last.value(&name) {
@@ -399,7 +435,11 @@ pub fn apply_session_rules_for(
                 warn_unfilled(shared, &who, unfilled.iter().map(String::as_str));
             }
         }
-        (out, last.is_some())
+        let ran = last.is_some();
+        if ran {
+            *own.borrow_mut() = last;
+        }
+        (out, ran)
     };
     for rule in rules {
         if !rule_applies(shared, &rule, tool, (&host, port, https), &out) {
@@ -407,7 +447,7 @@ pub fn apply_session_rules_for(
         }
         match rule.action.as_str() {
             "set header" => {
-                let filled = expand_placeholders(shared, &rule.value);
+                let filled = fill(&rule.value);
                 if let Some((name, value)) = filled.split_once(':') {
                     out = webprobe_support::util::replace_or_add_header(
                         &out,
@@ -422,8 +462,10 @@ pub fn apply_session_rules_for(
                 }
             }
             "set cookie" => {
-                let filled = expand_placeholders(shared, &rule.value);
-                if let Some((name, value)) = filled.split_once('=') {
+                let filled = fill(&rule.value);
+                if let Some((name, value)) = filled.split_once('=')
+                    && ctx.sets_cookie(&out, name.trim())
+                {
                     out = set_request_cookie(&out, name.trim(), value.trim());
                     shared.log(&format!(
                         "Session rule '{}' set cookie {}",
@@ -433,8 +475,10 @@ pub fn apply_session_rules_for(
                 }
             }
             "set parameter" => {
-                let filled = expand_placeholders(shared, &rule.value);
-                if let Some((name, value)) = filled.split_once('=') {
+                let filled = fill(&rule.value);
+                if let Some((name, value)) = filled.split_once('=')
+                    && ctx.sets_param(&out, name.trim())
+                {
                     out = crate::macros::substitute_param(&out, name.trim(), value.trim());
                     shared.log(&format!(
                         "Session rule '{}' set parameter {}",
@@ -444,7 +488,9 @@ pub fn apply_session_rules_for(
                 }
             }
             "use cookie" => {
-                if let Some(value) = latest_cookie(shared, rule.value.trim()) {
+                if ctx.sets_cookie(&out, rule.value.trim())
+                    && let Some(value) = latest_cookie(shared, rule.value.trim())
+                {
                     out = append_cookie(&out, rule.value.trim(), &value);
                     shared.log(&format!(
                         "Session rule '{}' reused cookie {}",

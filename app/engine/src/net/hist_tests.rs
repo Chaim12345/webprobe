@@ -217,6 +217,60 @@ fn annotations_join_notes_and_set_highlight() {
         Some("x"),
         "an empty note is replaced, not joined"
     );
+    annotate(
+        &mut e,
+        &Annotations {
+            notes: "y".into(),
+            unanswered: vec!["Late one".into()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        e.note.as_deref(),
+        Some("x; y; Went on without the extension Late one, which did not answer in time"),
+        "after what is there already"
+    );
+}
+
+/// #1818: a gzip body of which the last part is cut off is shown as far as it
+/// goes, and the row says that this is not all.
+#[test]
+fn a_body_that_could_not_be_decoded_to_its_end_has_a_note() {
+    use std::io::Write as _;
+    let part = |text: &[u8]| {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(text).unwrap();
+        gz.finish().unwrap()
+    };
+    let mut body = [part(b"whole part"), part(b"cut part")].concat();
+    body.truncate(body.len() - 6);
+    let mut response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    response.extend(body);
+    let shared = Shared::in_memory();
+    record(
+        &shared,
+        b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n",
+        Some(response),
+        Some("seen".into()),
+        80,
+        false,
+        8080,
+        false,
+        &Annotations::default(),
+        Default::default(),
+    );
+    let row = shared.history.last().unwrap();
+    let shown = String::from_utf8_lossy(row.resp_raw.as_deref().unwrap()).into_owned();
+    assert!(shown.contains("whole part"), "{shown}");
+    let note = row.note.as_deref().unwrap();
+    assert!(
+        note.starts_with("seen; ") && note.contains("cut off"),
+        "{note}"
+    );
 }
 
 #[test]
@@ -606,10 +660,45 @@ fn an_https_response_records_its_alt_svc_h3_alternative() {
     assert_eq!(shared.egress.alt_svc.len(), 1, "plain HTTP teaches nothing");
 }
 
+/// #1824: the live audit goes on however many pages were seen, and a row says
+/// it was audited only when it was.
+#[test]
+fn the_live_audit_does_not_stop_after_many_locations() {
+    crate::scan::register_scan_hooks();
+    let shared = Shared::in_memory();
+    let (queue, queued) = std::sync::mpsc::sync_channel(4096);
+    assert!(live_audit(&shared).install_queue(queue));
+    let proxied = |host: &str, path: &str| {
+        let id = record(
+            &shared,
+            format!("GET http://{host}{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+            Some(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nok".to_vec()),
+            None,
+            80,
+            false,
+            8080,
+            false,
+            &Annotations::default(),
+            Default::default(),
+        );
+        shared.history.get(id).unwrap().audited
+    };
+    for n in 0..1_600 {
+        assert!(proxied("site.test", &format!("/orders/{n}")), "order {n}");
+    }
+    assert_eq!(queued.try_iter().count(), 1_600);
+
+    // With a scope set, a row outside it is neither audited nor said to be.
+    assert!(shared.scope.lock().add_url("http://site.test/", true));
+    assert!(!proxied("other.test", "/"));
+    assert!(proxied("site.test", "/last"));
+    assert_eq!(queued.try_iter().count(), 1);
+}
+
 /// #1666: a Scanner request listed in history is only a row. The live
 /// passive crawl does not process it, the live audit is not handed it, no
-/// passive check runs on it and it takes no slot of the audit's location
-/// cap; the same exchange through the proxy does all of that.
+/// passive check runs on it; the same exchange through the proxy does all of
+/// that.
 #[test]
 fn a_scanner_row_in_history_feeds_no_live_crawl_and_no_live_audit() {
     use webprobe_support::hist::HistSource;
@@ -652,7 +741,6 @@ fn a_scanner_row_in_history_feeds_no_live_crawl_and_no_live_audit() {
         let p = shared.crawl.progress.lock();
         assert_eq!((p.queued.len(), p.processed, p.added), (0, 0, 0));
     }
-    assert!(shared.scan_cfg.locations.lock().is_empty());
     assert!(shared.issues.lock().is_empty(), "no passive check ran");
     assert_eq!(shared.conn.messages.load(Ordering::SeqCst), 0);
 
@@ -688,6 +776,5 @@ fn a_scanner_row_in_history_feeds_no_live_crawl_and_no_live_audit() {
         [id]
     );
     assert!(!shared.crawl.links.lock().is_empty());
-    assert_eq!(shared.scan_cfg.locations.lock().len(), 1);
     assert_eq!((shared.history.len(), shared.history.proxied_len()), (3, 1));
 }

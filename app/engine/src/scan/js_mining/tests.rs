@@ -82,6 +82,16 @@ fn secrets_are_reported_masked_in_the_text_and_the_evidence() {
 }
 
 #[test]
+fn a_short_secret_is_masked_alike_in_the_text_and_the_evidence() {
+    let value = ["s3cr", "3tPa", "ss0r"].concat();
+    let found = only(&js(&format!("var password = '{value}';")), CH_JS_SECRETS);
+    assert_eq!(found.len(), 1);
+    for text in [&found[0].detail, &evidence_text(&found[0])] {
+        assert!(text.contains("s3********0r"), "{text}");
+    }
+}
+
+#[test]
 fn placeholders_and_a_bare_key_header_are_not_secrets() {
     let body = r#"var apiKey = "your_api_key_here"; if (pem.startsWith("-----BEGIN PRIVATE KEY-----")) {}"#;
     assert!(only(&js(body), CH_JS_SECRETS).is_empty());

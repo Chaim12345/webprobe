@@ -1,11 +1,19 @@
 use super::*;
 use crate::project;
+use crate::project::db::formats::{Begin, format_3, in_both_formats, newest};
+
+in_both_formats! {
+    a_save_ends_the_log_before_it_and_a_clean_end_leaves_one_file
+    a_log_applied_to_an_index_is_in_the_save_that_deletes_it
+}
 
 struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("wp-recovery-{name}-{}", std::process::id()));
+        // Its own also for a test that runs twice at a time.
+        let own = rand::random::<u32>();
+        let dir = std::env::temp_dir().join(format!("wp-recovery-{name}-{own:08x}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Dir(dir)
@@ -80,9 +88,11 @@ fn ids(data: &ProjectData) -> Vec<u64> {
 /// `stop` leaves what a killed process leaves: nothing is saved or deleted.
 #[test]
 fn a_killed_session_comes_back_as_it_was() {
-    for name in ["p.json", "p.wpdb"] {
+    let kinds: [(&str, Begin); 3] = [("p.json", newest), ("p.wpdb", newest), ("p.wpdb", format_3)];
+    for (name, begin) in kinds {
         let dir = Dir::new(name);
         let path = dir.0.join(name);
+        begin(&path);
         let shared = Shared::in_memory();
         shared.history.extend([row(1), row(2), row(3)]);
         project::save(&path, &capture(&shared)).unwrap();
@@ -105,29 +115,32 @@ fn a_killed_session_comes_back_as_it_was() {
         // No longer followed.
         shared.history.push(row(7));
 
-        let back = project::load(&path).unwrap();
-        assert_eq!(ids(&back), [1, 3, 4, 6]);
-        assert_eq!(back.recovered, 4, "4 and 6, the crawl item, the message");
-        assert!(notice(&back).unwrap().contains("4 items"));
-        let rows: Vec<HistEntry> = back.history.iter().map(|h| h.to_entry()).collect();
-        assert_eq!(rows[0].note.as_deref(), Some("seen"));
-        assert_eq!(rows[2].req_raw[..], row(4).req_raw[..]);
-        assert_eq!(rows[2].resp_raw.as_deref(), row(4).resp_raw.as_deref());
-        assert_eq!(
-            rows[3].orig_req.as_deref(),
-            Some(&b"GET /old HTTP/1.1\r\n\r\n"[..])
-        );
-        assert_eq!(back.crawl_items[0].id, 9);
-        assert_eq!(back.websockets[0].to_entry(), message(1, 0));
+        // A session takes a database from its index; the log goes over that.
+        for read in [project::load, project::open] {
+            let back = read(&path).unwrap();
+            assert_eq!(ids(&back), [1, 3, 4, 6]);
+            assert_eq!(back.recovered, 4, "4 and 6, the crawl item, the message");
+            assert!(notice(&back).unwrap().contains("4 items"));
+            let rows: Vec<HistEntry> = back.history.iter().map(|h| h.to_entry()).collect();
+            assert_eq!(rows[0].note.as_deref(), Some("seen"));
+            assert_eq!(rows[2].req_raw[..], row(4).req_raw[..]);
+            assert_eq!(rows[2].resp_raw.as_deref(), row(4).resp_raw.as_deref());
+            assert_eq!(
+                rows[3].orig_req.as_deref(),
+                Some(&b"GET /old HTTP/1.1\r\n\r\n"[..])
+            );
+            assert_eq!(back.crawl_items[0].id, 9);
+            assert_eq!(back.websockets[0].to_entry(), message(1, 0));
+        }
         // Loading changes nothing: a second crash loses nothing either.
         assert_eq!(ids(&project::load(&path).unwrap()), [1, 3, 4, 6]);
     }
 }
 
-#[test]
-fn a_save_ends_the_log_before_it_and_a_clean_end_leaves_one_file() {
+fn a_save_ends_the_log_before_it_and_a_clean_end_leaves_one_file(begin: Begin) {
     let dir = Dir::new("save");
     let path = dir.0.join("p.wpdb");
+    begin(&path);
     let shared = Shared::in_memory();
     start(&shared, &path, Known::default()).unwrap();
     assert!(
@@ -295,4 +308,86 @@ fn a_new_connection_is_not_taken_for_one_in_the_file() {
     shared.ws.history.push(message(4, 5));
     stop(&shared);
     assert_eq!(sockets(&project::load(&path).unwrap()), [0, 1, 2, 2]);
+}
+
+/// A save made with no log running deletes what an earlier session left,
+/// because that was loaded with the project. So it is of a project opened
+/// from its index too: the log's rows are in the session before any save.
+fn a_log_applied_to_an_index_is_in_the_save_that_deletes_it(begin: Begin) {
+    let dir = Dir::new("unlogged");
+    let path = dir.0.join("p.wpdb");
+    begin(&path);
+    let killed = Shared::in_memory();
+    crate::ext_calls::open_project_identity(&killed, "p.wpdb", None);
+    let id = crate::ext_calls::project_id(&killed);
+    let captured = |shared: &Shared| ProjectData {
+        project_id: id.clone(),
+        ..project::capture_engine(shared)
+    };
+    killed.history.extend([row(1), row(2), row(3)]);
+    project::save(&path, &captured(&killed)).unwrap();
+    let known = Known {
+        history: 3,
+        ..Default::default()
+    };
+    start(&killed, &path, known).unwrap();
+    killed.history.push(row(4));
+    killed.history.update(1, |e| e.note = Some("logged".into()));
+    killed.history.remove_where(|e| e.id == 2);
+    stop(&killed);
+    killed.history.clear();
+
+    let data = project::open(&path).unwrap();
+    let session = Shared::in_memory();
+    session
+        .history
+        .replace_with(project::prepare_history(&data));
+    let third = session.history.get(3).unwrap();
+    assert!(third.req_raw.filed_as().is_some(), "from the index");
+    assert_eq!(session.history.len(), 3);
+    project::save(&path, &captured(&session)).unwrap();
+    saved_unlogged(&session, &path, &id);
+    assert!(files(&path).is_empty(), "the log is gone");
+    for read in [project::load, project::open] {
+        let back = read(&path).unwrap();
+        assert_eq!((ids(&back), back.recovered), (vec![1, 3, 4], 0));
+        assert_eq!(back.history[0].note.as_deref(), Some("logged"));
+        assert_eq!(back.history[2].request, row(4).req_raw);
+        assert_eq!(back.history[2].response, row(4).resp_raw);
+    }
+}
+
+/// #1782: the log belongs to the file that was replaced. Kept, it would mix
+/// the old copy's rows into the save, since both have the same project id.
+#[test]
+fn a_save_over_a_copy_of_the_project_never_opened_here_deletes_the_copys_log() {
+    for name in ["copy.json", "copy.wpdb"] {
+        let dir = Dir::new("copy");
+        let path = dir.0.join(name);
+        let killed = Shared::in_memory();
+        crate::ext_calls::open_project_identity(&killed, "p.wpdb", None);
+        let id = crate::ext_calls::project_id(&killed);
+        let captured = |shared: &Shared| ProjectData {
+            project_id: id.clone(),
+            ..project::capture_engine(shared)
+        };
+        killed.history.push(row(1));
+        project::save(&path, &captured(&killed)).unwrap();
+        let known = Known {
+            history: 1,
+            ..Default::default()
+        };
+        start(&killed, &path, known).unwrap();
+        killed.history.push(row(2));
+        stop(&killed);
+        assert!(exists(&path), "the copy's session left a log");
+
+        let session = Shared::in_memory();
+        session.history.push(row(7));
+        project::save(&path, &captured(&session)).unwrap();
+        saved_unlogged(&session, &path, &id);
+        assert!(files(&path).is_empty(), "the log is gone");
+        let back = project::load(&path).unwrap();
+        assert_eq!((ids(&back), back.recovered), (vec![7], 0));
+    }
 }

@@ -1,26 +1,69 @@
 //! Proxy history (and the crawl's site map items) as an owned type (N-07).
 //!
-//! The entries are private: every write goes through a method that moves the
-//! bodies into the on-disk store (`HistEntry::spilled`), so a path that
-//! forgets to spill no longer compiles. Readers get short, scoped access
-//! (`with_rows`, `get`, `snapshot`) and never hold the lock while doing UI or
-//! network work.
+//! In memory are an index row for each item and a handle to the rest of it in
+//! the on-disk store ([`blocks`], DL-6). Every write goes through a method that
+//! moves the item there, so a path that forgets to no longer compiles. Readers
+//! get short, scoped access (a row by id, or the questions in `walk`): none of
+//! them can run code of its own while the lock is held, or keep it.
 
 use crate::follow::{Change, Followed, Follower};
+use crate::rows::{self, List as _};
+use blocks::{Blocks, Ready};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use webprobe_support::body::Bodies;
+#[cfg(test)]
+use webprobe_support::body::Body;
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::{Mutex, MutexGuard};
 
-/// One entry as the history holds it. A reader keeps the handle, not a copy:
-/// an entry has a dozen strings, and copying them for every row was most of
-/// the time a table took to open. An edit makes a new entry when a reader
-/// still holds the old one, so what a reader holds never changes under it.
-pub type Row = Arc<HistEntry>;
+mod blocks;
+pub mod index;
+mod record;
+mod walk;
+
+pub use blocks::{Row, Shot};
+pub use record::{Stored, are_records, encode_records, messages_in};
+pub use walk::Which;
+
+/// A whole item read from the history ([`Row::entry`]), shared by whoever
+/// looks at it. An edit does not reach it.
+pub type Entry = Arc<HistEntry>;
+
+/// The items of a project made ready for a history, which takes long for
+/// many; [`ProxyHistory::replace_with`] puts them in at once.
+pub struct Prepared(Blocks);
+
+impl Prepared {
+    pub fn of(entries: impl IntoIterator<Item = HistEntry>) -> Self {
+        let mut rows = Blocks::default();
+        for e in entries {
+            rows.push(&Ready::of(e));
+        }
+        Prepared(rows)
+    }
+
+    /// The items of a project as its index lists them: `chunks`, whose records
+    /// and messages are in `bodies` and are not read. `None` when the chunks
+    /// do not have the same strings.
+    pub fn of_index(chunks: Vec<index::Chunk>, bodies: Arc<dyn Bodies>) -> Option<Self> {
+        Blocks::of_index(chunks, &bodies).map(Prepared)
+    }
+
+    /// Rows that are ready already.
+    pub fn of_shot(rows: Shot) -> Self {
+        Prepared(rows.0)
+    }
+
+    /// The rows as the history will have them.
+    pub fn shot(&self) -> Shot {
+        Shot(self.0.clone())
+    }
+}
 
 #[derive(Default)]
 pub struct ProxyHistory {
-    rows: Mutex<Vec<Row>>,
+    rows: Mutex<Blocks>,
     /// Largest id ever held (0 when empty), maintained on writes so readers
     /// answer "was anything added?" in O(1) instead of scanning every row.
     max_id: AtomicU64,
@@ -58,39 +101,31 @@ pub struct Cursor {
 }
 
 impl Cursor {
-    fn lines_up(&self, rows: &[Row]) -> bool {
-        self.rows <= rows.len() && (self.rows == 0 || rows[self.rows - 1].id == self.last_id)
+    /// The place after the first `n` of `rows`.
+    fn after(rows: &Blocks, n: usize) -> Self {
+        Cursor {
+            rows: n,
+            last_id: n.checked_sub(1).map_or(0, |at| rows.number_at(at)),
+        }
+    }
+
+    fn lines_up(&self, rows: &Blocks) -> bool {
+        self.rows <= rows.count()
+            && (self.rows == 0 || rows.number_at(self.rows - 1) == self.last_id)
     }
 }
 
-fn tool_rows_in(rows: &[Row]) -> usize {
-    rows.iter().filter(|e| !e.source.is_proxy()).count()
-}
-
-/// Where the entry with `id` is. Proxy threads wait for the lock this runs
-/// under, and the detail panes ask on every frame, so it must not walk the
-/// table: the newest row first (live tasks and the crawl queue ask for the
-/// row just recorded), then a binary search, since ids rise with position
-/// but for a few neighbours (a row is numbered when its exchange starts and
-/// appended when it ends) and restored rows. Only when that misses is the
-/// table walked, newest first.
-pub fn index_of(rows: &[Row], id: u64) -> Option<usize> {
-    let last = rows.len().checked_sub(1)?;
-    if rows[last].id == id {
-        return Some(last);
-    }
-    let at = rows.partition_point(|e| e.id < id);
-    // Around the place the search lands: rows that finished out of order.
-    let near = at.saturating_sub(16)..(at + 16).min(rows.len());
-    if let Some(i) = near.clone().find(|&i| rows[i].id == id) {
-        return Some(i);
-    }
-    rows.iter().rposition(|e| e.id == id)
+/// Where `id` is among `ids`, which rise with their place but for a few
+/// neighbours (a row is numbered when its exchange starts and appended when
+/// it ends): for a view that keeps the ids of what it shows. Not a walk
+/// through the list unless the id is far from where it belongs.
+pub fn index_of(ids: &[u64], id: u64) -> Option<usize> {
+    rows::index_of(&rows::Ids(ids), id)
 }
 
 impl ProxyHistory {
     /// The rows under their lock: every access goes through here.
-    fn locked(&self) -> MutexGuard<'_, Vec<Row>> {
+    fn locked(&self) -> MutexGuard<'_, Blocks> {
         #[cfg(debug_assertions)]
         self.locks.fetch_add(1, Ordering::Relaxed);
         self.rows.lock()
@@ -107,64 +142,66 @@ impl ProxyHistory {
     /// told: it comes for every row of a host at once.
     pub fn follow(&self, known: usize, follower: Option<Follower<HistEntry>>) {
         let rows = self.locked();
-        self.follower
-            .set(follower, rows.get(known..).unwrap_or_default());
+        let missed = (known..rows.count()).map(|at| rows.row(at).entry());
+        self.follower.set(follower, missed);
     }
 
-    /// Append one entry (bodies spilled).
+    /// Take `added` into the largest id and the count of tool rows. Both are
+    /// changed only with the rows' lock held: a recount by a removal running
+    /// at the same time would otherwise lose a row that is counted but not
+    /// yet in the list.
+    fn count_added(&self, added: &HistEntry) {
+        self.max_id.fetch_max(added.id, Ordering::SeqCst);
+        self.tool_rows
+            .fetch_add((!added.source.is_proxy()).into(), Ordering::SeqCst);
+    }
+
+    /// Work the largest id and the count of tool rows out again from `rows`,
+    /// the list under its lock.
+    fn recount(&self, rows: &Blocks) {
+        self.max_id.store(rows.max_id(), Ordering::SeqCst);
+        self.tool_rows.store(rows.tool_rows(), Ordering::SeqCst);
+    }
+
+    /// Append one entry.
     pub fn push(&self, e: HistEntry) {
-        let e = e.spilled();
-        self.max_id.fetch_max(e.id, Ordering::SeqCst);
-        if !e.source.is_proxy() {
-            self.tool_rows.fetch_add(1, Ordering::SeqCst);
-        }
-        let e = Arc::new(e);
-        let mut rows = self.locked();
-        self.follower.tell(|| Change::Put(e.clone()));
-        rows.push(e);
+        self.extend([e]);
     }
 
-    /// Append several entries (bodies spilled), in order.
+    /// Append several entries, in order.
     pub fn extend(&self, entries: impl IntoIterator<Item = HistEntry>) {
-        let entries: Vec<Row> = entries.into_iter().map(|e| Arc::new(e.spilled())).collect();
-        for e in &entries {
-            self.max_id.fetch_max(e.id, Ordering::SeqCst);
-        }
-        self.tool_rows
-            .fetch_add(tool_rows_in(&entries), Ordering::SeqCst);
+        // Written to the store first: the lock is for putting them in.
+        let entries: Vec<Ready> = entries.into_iter().map(Ready::of).collect();
         let mut rows = self.locked();
-        for e in &entries {
-            self.follower.tell(|| Change::Put(e.clone()));
+        for item in &entries {
+            self.count_added(item.entry());
+            rows.push(item);
+            self.tell_of(&rows, rows.count() - 1);
         }
-        rows.extend(entries);
     }
 
-    /// Replace every entry (project load), bodies spilled.
+    /// Replace every entry (project load).
     pub fn replace_all(&self, entries: impl IntoIterator<Item = HistEntry>) {
-        let entries: Vec<Row> = entries.into_iter().map(|e| Arc::new(e.spilled())).collect();
-        let max = entries.iter().map(|e| e.id).max().unwrap_or(0);
-        self.max_id.store(max, Ordering::SeqCst);
-        self.tool_rows
-            .store(tool_rows_in(&entries), Ordering::SeqCst);
+        self.replace_with(Prepared::of(entries));
+    }
+
+    /// [`Self::replace_all`] with items made ready before, which costs the
+    /// same however many they are.
+    pub fn replace_with(&self, Prepared(entries): Prepared) {
         let mut rows = self.locked();
-        *rows = entries;
-        self.follower.tell(|| Change::Replaced(rows.clone()));
+        let old = std::mem::replace(&mut *rows, entries);
+        self.recount(&rows);
+        self.follower
+            .tell(|| Change::Replaced(rows.iter().map(|row| row.entry()).collect()));
         self.loads.fetch_add(1, Ordering::SeqCst);
         self.responses.fetch_add(1, Ordering::SeqCst);
         drop(rows);
+        drop(old);
         self.edited();
     }
 
     pub fn clear(&self) {
-        let mut rows = self.locked();
-        rows.clear();
-        self.follower.tell(|| Change::Replaced(Vec::new()));
-        self.loads.fetch_add(1, Ordering::SeqCst);
-        self.responses.fetch_add(1, Ordering::SeqCst);
-        drop(rows);
-        self.tool_rows.store(0, Ordering::SeqCst);
-        self.max_id.store(0, Ordering::SeqCst);
-        self.edited();
+        self.replace_with(Prepared(Blocks::default()));
     }
 
     /// The largest id in the history (0 when empty), maintained on writes.
@@ -186,45 +223,68 @@ impl ProxyHistory {
 
     /// [`Self::read_new`] for at most `limit` rows, for a reader that must
     /// not be held up by a long history; [`Self::unread`] says what is left.
+    ///
+    /// `pick` runs without the lock. When the rows before `at` change while
+    /// it does, what was read so far is returned, and the next call says
+    /// `None`.
     pub fn read_some<T>(
         &self,
         at: &mut Cursor,
         limit: usize,
-        pick: impl FnMut(&Row) -> Option<T>,
+        mut pick: impl FnMut(&Row) -> Option<T>,
     ) -> Option<Vec<T>> {
-        let rows = self.locked();
-        if !at.lines_up(&rows) {
-            *at = Cursor::default();
-            return None;
+        let mut new = Vec::new();
+        // Where this call ends, and which history it reads.
+        let mut started: Option<(usize, u64)> = None;
+        loop {
+            let (batch, end) = {
+                let rows = self.locked();
+                let (end, loads) = match started {
+                    Some((_, loads)) if loads != self.loads() => return Some(new),
+                    Some(_) if !at.lines_up(&rows) => return Some(new),
+                    Some(started) => started,
+                    None if at.lines_up(&rows) => {
+                        let end = rows.count().min(at.rows.saturating_add(limit));
+                        (end, self.loads())
+                    }
+                    None => {
+                        *at = Cursor::default();
+                        return None;
+                    }
+                };
+                started = Some((end, loads));
+                let from = at.rows;
+                // Rows after `at` may have been removed since.
+                let end = end.min(rows.count());
+                *at = Cursor::after(&rows, end.min(from + crate::rows::BATCH));
+                (rows.take(from..at.rows), end)
+            };
+            new.extend(batch.iter().filter_map(&mut pick));
+            if at.rows >= end {
+                return Some(new);
+            }
         }
-        let end = rows.len().min(at.rows.saturating_add(limit));
-        let new = rows[at.rows..end].iter().filter_map(pick).collect();
-        *at = Cursor {
-            rows: end,
-            last_id: rows[..end].last().map_or(0, |e| e.id),
-        };
-        Some(new)
     }
 
     /// How many rows [`Self::read_new`] has yet to read from `at`; `None`
     /// when the rows before it changed.
     pub fn unread(&self, at: &Cursor) -> Option<usize> {
         let rows = self.locked();
-        at.lines_up(&rows).then(|| rows.len() - at.rows)
+        at.lines_up(&rows).then(|| rows.count() - at.rows)
     }
 
     pub fn len(&self) -> usize {
-        self.locked().len()
+        self.locked().count()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// How many entries are proxy traffic (see [`Self::proxied_snapshot`]).
+    /// How many entries are proxy traffic: [`Which::Proxied`].
     pub fn proxied_len(&self) -> usize {
         let rows = self.locked();
-        rows.len()
+        rows.count()
             .saturating_sub(self.tool_rows.load(Ordering::SeqCst))
     }
 
@@ -253,7 +313,8 @@ impl ProxyHistory {
     /// are counted by [`Self::edits`].
     pub fn stamp(&self) -> (usize, u64) {
         let rows = self.locked();
-        (rows.len(), rows.last().map(|e| e.id).unwrap_or(0))
+        let newest = rows.count().checked_sub(1);
+        (rows.count(), newest.map_or(0, |at| rows.number_at(at)))
     }
 
     /// Changes whenever a stored response was removed, restored or
@@ -263,165 +324,137 @@ impl ProxyHistory {
         self.responses.load(Ordering::SeqCst)
     }
 
-    /// The entry with `id`.
+    /// A copy of the entry with `id`.
     pub fn get(&self, id: u64) -> Option<HistEntry> {
-        self.row(id).map(Arc::unwrap_or_clone)
+        self.entry(id).map(Arc::unwrap_or_clone)
     }
 
-    /// The entry with `id`, as a handle: for a reader that only looks.
+    /// The whole item with `id`.
+    pub fn entry(&self, id: u64) -> Option<Entry> {
+        self.row(id).map(|row| row.entry())
+    }
+
+    /// The row with `id`: what tables show of it, and its messages when asked
+    /// for them.
     pub fn row(&self, id: u64) -> Option<Row> {
         let rows = self.locked();
-        index_of(&rows, id).map(|i| rows[i].clone())
-    }
-
-    /// Every entry, oldest first, as handles.
-    pub fn rows(&self) -> Vec<Row> {
-        self.locked().clone()
+        rows.index_of(id).map(|at| rows.row(at))
     }
 
     /// The newest entry.
     pub fn last(&self) -> Option<HistEntry> {
-        self.locked().last().map(|e| HistEntry::clone(e))
+        let rows = self.locked();
+        let newest = rows.count().checked_sub(1).map(|at| rows.row(at));
+        drop(rows);
+        newest.map(|row| Arc::unwrap_or_clone(row.entry()))
     }
 
-    /// A copy of every entry, oldest first, for a caller that takes them
-    /// over or changes them; [`Self::rows`] is for one that reads.
+    /// The history as it is at this moment: for a frame that looks up many
+    /// rows, and for a save or an export, which must be of one state. The
+    /// lock is held for a handle to every thousand rows. Not to be kept: what
+    /// changes while it is held is copied.
+    pub fn shot(&self) -> Shot {
+        Shot(self.locked().clone())
+    }
+
+    /// A copy of every entry, oldest first. For tests: a reader asks for the
+    /// rows it needs, and a save takes [`Self::shot`].
     pub fn snapshot(&self) -> Vec<HistEntry> {
-        self.rows().into_iter().map(Arc::unwrap_or_clone).collect()
+        self.shot().entries().map(Arc::unwrap_or_clone).collect()
     }
 
-    /// The entries the proxy recorded, oldest first: every row whose
-    /// source is the proxy. Rows a tool's send added (#1666) are left
-    /// out, for readers that mean "what was browsed".
+    /// [`Self::snapshot`] of the entries the proxy recorded, without the rows
+    /// a tool's send added (#1666).
     pub fn proxied_snapshot(&self) -> Vec<HistEntry> {
-        let rows = self.proxied_rows().into_iter();
+        let rows = self.select(Which::Proxied, |_| true).into_iter();
         rows.map(Arc::unwrap_or_clone).collect()
     }
 
-    /// [`Self::proxied_snapshot`] as handles.
-    pub fn proxied_rows(&self) -> Vec<Row> {
-        let mut rows = self.rows();
-        rows.retain(|e| e.source.is_proxy());
-        rows
+    /// Keep the rows `keep` accepts; returns how many were removed.
+    pub fn retain(&self, mut keep: impl FnMut(&Row) -> bool) -> usize {
+        self.take_out(|row| !keep(row)).len()
     }
 
-    /// Read access for the length of `f`. Keep `f` short: proxy threads
-    /// wait for this lock to record traffic.
-    pub fn with_rows<R>(&self, f: impl FnOnce(&[Row]) -> R) -> R {
-        f(&self.locked())
-    }
-
-    /// Keep the entries `keep` accepts; returns how many were removed.
-    pub fn retain(&self, mut keep: impl FnMut(&HistEntry) -> bool) -> usize {
-        let mut rows = self.locked();
-        let before = rows.len();
-        let mut gone = Vec::new();
-        rows.retain(|e| {
-            let kept = keep(e);
-            if !kept {
-                gone.push(e.id);
-            }
-            kept
-        });
-        let removed = before - rows.len();
-        if removed > 0 {
-            self.follower.tell(|| Change::Removed(gone));
-            let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
-            self.max_id.store(max, Ordering::SeqCst);
-            self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
-            self.responses.fetch_add(1, Ordering::SeqCst);
-        }
-        removed
-    }
-
-    /// Remove the entries `pick` selects and hand them back with the index
+    /// Remove the rows `pick` selects and hand them back with the index
     /// each one had, oldest first, so [`Self::restore`] can undo the removal.
-    pub fn remove_where(&self, mut pick: impl FnMut(&HistEntry) -> bool) -> Vec<(usize, Row)> {
-        let mut rows = self.locked();
-        let mut removed = Vec::new();
-        let mut kept = Vec::with_capacity(rows.len());
-        for (i, e) in std::mem::take(&mut *rows).into_iter().enumerate() {
-            if pick(&e) {
-                removed.push((i, e));
-            } else {
-                kept.push(e);
-            }
-        }
-        *rows = kept;
+    pub fn remove_where(&self, pick: impl FnMut(&Row) -> bool) -> Vec<(usize, Row)> {
+        let removed = self.take_out(pick);
         if !removed.is_empty() {
-            self.follower
-                .tell(|| Change::Removed(removed.iter().map(|(_, e)| e.id).collect()));
-            let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
-            self.max_id.store(max, Ordering::SeqCst);
-            self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
-            self.responses.fetch_add(1, Ordering::SeqCst);
             self.edited();
         }
         removed
     }
 
-    /// Put back what [`Self::remove_where`] returned: each entry returns to
+    fn take_out(&self, pick: impl FnMut(&Row) -> bool) -> Vec<(usize, Row)> {
+        let mut rows = self.locked();
+        let removed = rows.remove(pick);
+        if !removed.is_empty() {
+            self.follower
+                .tell(|| Change::Removed(removed.iter().map(|(_, e)| e.id).collect()));
+            self.recount(&rows);
+            self.responses.fetch_add(1, Ordering::SeqCst);
+        }
+        removed
+    }
+
+    /// Put back what [`Self::remove_where`] returned: each row returns to
     /// the index it had, with its id, so the rows are in their old order;
-    /// rows recorded since stay after them. An entry whose id is in use
+    /// rows recorded since stay after them. A row whose id is in use
     /// again (traffic recorded since took it) is left out. Returns how many
     /// were put back.
-    pub fn restore(&self, removed: Vec<(usize, Row)>) -> usize {
+    pub fn restore(&self, mut removed: Vec<(usize, Row)>) -> usize {
         let mut rows = self.locked();
-        let taken: std::collections::HashSet<u64> = rows.iter().map(|e| e.id).collect();
-        let mut removed = removed
-            .into_iter()
-            .filter(|(_, e)| !taken.contains(&e.id))
-            .peekable();
-        let mut current = std::mem::take(&mut *rows).into_iter().peekable();
-        let mut out = Vec::with_capacity(current.len() + removed.size_hint().0);
-        let mut restored = 0;
-        loop {
-            let due = removed.peek().is_some_and(|(i, _)| *i <= out.len());
-            if due || current.peek().is_none() {
-                let Some((_, e)) = removed.next() else { break };
-                self.max_id.fetch_max(e.id, Ordering::SeqCst);
-                self.follower.tell(|| Change::Put(e.clone()));
-                out.push(e);
-                restored += 1;
-            } else if let Some(e) = current.next() {
-                out.push(e);
-            }
-        }
-        *rows = out;
+        let taken: std::collections::HashSet<u64> = rows.ids().collect();
+        removed.retain(|(_, e)| !taken.contains(&e.id));
+        let restored = removed.len();
         if restored > 0 {
-            self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
+            for (_, row) in &removed {
+                self.follower.tell(|| Change::Put(row.entry()));
+            }
+            rows.restore(removed);
+            self.recount(&rows);
             self.responses.fetch_add(1, Ordering::SeqCst);
             self.edited();
         }
         restored
     }
 
-    fn edit(&self, e: &mut Row, f: impl FnOnce(&mut HistEntry)) {
-        let e = Arc::make_mut(e);
-        // The same bytes at the same place: the response was not touched.
-        let at = |e: &HistEntry| e.resp_raw.as_ref().map(|b| (b.as_ptr() as usize, b.len()));
-        let (before, held) = (at(e), e.resp_raw.clone());
-        f(e);
-        if at(e) != before {
+    /// Change the entry of row `at`. An edit is rare and small: its record is
+    /// written with the lock held. Messages that stay as they are and are in
+    /// a project file are not read.
+    fn edit(&self, rows: &mut Blocks, at: usize, f: impl FnOnce(&mut HistEntry)) {
+        let (types, mut e) = {
+            let row = rows.row(at);
+            (row.types(), Arc::unwrap_or_clone(row.entry()))
+        };
+        let before = e.resp_raw.clone();
+        f(&mut e);
+        let same = match (&before, &e.resp_raw) {
+            (Some(before), Some(now)) => before.same_place(now),
+            (before, now) => before.is_none() && now.is_none(),
+        };
+        let item = if same {
+            Ready::with(e, types)
+        } else {
             self.responses.fetch_add(1, Ordering::SeqCst);
-        }
-        drop(held);
-        *e = std::mem::take(e).spilled();
+            Ready::of(e)
+        };
+        rows.set(at, item);
+        self.tell_of(rows, at);
     }
 
-    fn tell_of(&self, e: &Row) {
-        self.follower.tell(|| Change::Put(e.clone()));
+    fn tell_of(&self, rows: &Blocks, at: usize) {
+        self.follower.tell(|| Change::Put(rows.row(at).entry()));
     }
 
     /// Change the entry with `id` in place (notes, highlight); false when
-    /// there is none. Bodies set by `f` are spilled.
+    /// there is none.
     pub fn update(&self, id: u64, f: impl FnOnce(&mut HistEntry)) -> bool {
         let mut rows = self.locked();
-        let Some(i) = index_of(&rows, id) else {
+        let Some(at) = rows.index_of(id) else {
             return false;
         };
-        self.edit(&mut rows[i], f);
-        self.tell_of(&rows[i]);
+        self.edit(&mut rows, at, f);
         self.edited();
         true
     }
@@ -429,14 +462,7 @@ impl ProxyHistory {
     /// Give the entries of `host` that have no IP address `ip`, which was
     /// resolved after they were recorded.
     pub fn fill_ip(&self, host: &str, ip: &str) {
-        let mut rows = self.locked();
-        let mut n = 0;
-        let late = |e: &&mut Row| e.host == host && e.ip.is_empty();
-        for e in rows.iter_mut().filter(late) {
-            Arc::make_mut(e).ip = ip.to_string();
-            n += 1;
-        }
-        if n > 0 {
+        if self.locked().fill_ip(host, ip) {
             self.edits.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -444,20 +470,20 @@ impl ProxyHistory {
     /// Change every entry `pick` selects; returns how many.
     pub fn update_where(
         &self,
-        mut pick: impl FnMut(&HistEntry) -> bool,
+        mut pick: impl FnMut(&Row) -> bool,
         mut f: impl FnMut(&mut HistEntry),
     ) -> usize {
         let mut rows = self.locked();
-        let mut n = 0;
-        for e in rows.iter_mut().filter(|e| pick(e)) {
-            self.edit(e, &mut f);
-            self.tell_of(e);
-            n += 1;
+        let picked: Vec<usize> = (0..rows.count())
+            .filter(|at| pick(&rows.row(*at)))
+            .collect();
+        for at in &picked {
+            self.edit(&mut rows, *at, &mut f);
         }
-        if n > 0 {
+        if !picked.is_empty() {
             self.edited();
         }
-        n
+        picked.len()
     }
 }
 
@@ -493,7 +519,7 @@ mod tests {
         );
         assert_eq!(copy.lock().keys().copied().collect::<Vec<_>>(), [2]);
         let same = |step: &str| {
-            let rows = h.rows();
+            let rows = h.every_row();
             let want: std::collections::BTreeMap<_, _> =
                 rows.iter().map(|e| (e.id, e.note.clone())).collect();
             assert_eq!(*copy.lock(), want, "{step}");
@@ -654,10 +680,7 @@ mod tests {
         assert_eq!(h.get(2).unwrap().note.as_deref(), Some("n"));
         assert_eq!(h.update_where(|e| e.id >= 2, |e| e.highlight = Some(1)), 2);
         assert_eq!(h.retain(|e| e.id != 3), 1);
-        assert_eq!(
-            h.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>()),
-            [1, 2]
-        );
+        assert_eq!(h.ids(Which::All, |_| true), [1, 2]);
         h.replace_all([HistEntry {
             id: 7,
             ..Default::default()
@@ -676,7 +699,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        let ids = |h: &ProxyHistory| h.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>());
+        let ids = |h: &ProxyHistory| h.ids(Which::All, |_| true);
         let removed = h.remove_where(|e| matches!(e.id, 2 | 3 | 6));
         assert_eq!(ids(&h), [1, 4, 5]);
         assert_eq!(h.max_id(), 5);
@@ -696,6 +719,38 @@ mod tests {
         });
         assert_eq!(h.restore(removed), 0);
         assert_eq!(ids(&h), [1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    /// A row recorded while others are being removed is counted: the counts
+    /// change together with the list, not before the row is in it.
+    #[test]
+    fn a_row_recorded_during_a_removal_is_counted() {
+        use webprobe_support::hist::HistSource;
+        let row = |id: u64| HistEntry {
+            id,
+            source: HistSource::Scanner,
+            ..Default::default()
+        };
+        let h = ProxyHistory::default();
+        h.extend([row(1), row(2)]);
+        std::thread::scope(|threads| {
+            let mut recording = false;
+            h.retain(|e| {
+                // The removal holds the lock here, so the other thread can
+                // get as far as the lock and no further. It is given time to
+                // count its row too early, which must not happen.
+                if !std::mem::replace(&mut recording, true) {
+                    threads.spawn(|| h.push(row(9)));
+                    let end = std::time::Instant::now() + std::time::Duration::from_millis(300);
+                    while h.max_id() != 9 && std::time::Instant::now() < end {
+                        std::thread::yield_now();
+                    }
+                }
+                e.id != 1
+            });
+        });
+        assert_eq!(h.max_id(), 9);
+        assert_eq!((h.len(), h.proxied_len()), (2, 0));
     }
 
     #[test]
@@ -736,11 +791,11 @@ mod tests {
             id: 1,
             ..Default::default()
         });
-        let held = h.row(1).unwrap();
+        let (held, row) = (h.entry(1).unwrap(), h.row(1).unwrap());
         assert!(h.update(1, |e| e.note = Some("n".into())));
         assert_eq!(held.note, None);
-        assert_eq!(h.row(1).unwrap().note.as_deref(), Some("n"));
-        assert!(Arc::ptr_eq(&h.rows()[0], &h.row(1).unwrap()));
+        assert!(!row.has_note && h.row(1).unwrap().has_note);
+        assert_eq!(h.entry(1).unwrap().note.as_deref(), Some("n"));
     }
 
     #[test]
@@ -755,8 +810,8 @@ mod tests {
         let shown = h.shown_edits();
         h.fill_ip("a.test", "127.0.0.1");
         assert_eq!((h.edits(), h.shown_edits()), (1, shown));
-        assert_eq!(h.row(1).unwrap().ip, "127.0.0.1");
-        assert_eq!(h.row(2).unwrap().ip, "");
+        assert_eq!(h.row(1).unwrap().ip(), "127.0.0.1");
+        assert_eq!(h.row(2).unwrap().ip(), "");
         // Nothing left to fill in: not an edit.
         h.fill_ip("a.test", "127.0.0.2");
         assert_eq!(h.edits(), 1);
@@ -812,5 +867,323 @@ mod tests {
         assert!(h.update(8, |e| e.note = Some("n".into())));
         assert_eq!(h.get(8).and_then(|e| e.note), Some("n".to_string()));
         assert!(!h.update(9999, |_| ()));
+    }
+
+    /// An item with everything set, of a size that depends on its id.
+    fn full(id: u64) -> HistEntry {
+        let text = |len: usize| format!("{id}-").repeat(len).into_bytes();
+        HistEntry {
+            id,
+            ts: 1_700_000_000 + id,
+            method: "POST".into(),
+            host: format!("h{}.test", id % 3),
+            port: 8443,
+            https: true,
+            path: format!("/p/{id}?q=1"),
+            status: "404".into(),
+            resp_len: 77,
+            req_raw: text(1).into(),
+            resp_raw: Some(text(if id == 2 { 40_000 } else { 90 }).into()),
+            note: Some(format!("note {id}")),
+            highlight: Some(3),
+            audited: true,
+            params: true,
+            edited: true,
+            orig_req: (id != 1).then(|| text(2).into()),
+            orig_resp: Some(Default::default()),
+            extension: "php".into(),
+            title: format!("title {id}"),
+            cookies: "a=b".into(),
+            listener_port: 7000,
+            ip: "127.0.0.1".into(),
+            diffs: Some(id as u32),
+            item_uuid: Some(format!("uuid-{id}")),
+            timing: Some(webprobe_support::hist::Timing {
+                sent_ms: 5,
+                start_nanos: Some(0),
+                end_nanos: None,
+            }),
+            source: webprobe_support::hist::HistSource::Crawler,
+            mime_memo: Default::default(),
+        }
+    }
+
+    fn assert_same_entry(a: &HistEntry, b: &HistEntry) {
+        let strings = |e: &HistEntry| {
+            [
+                &e.method,
+                &e.host,
+                &e.path,
+                &e.status,
+                &e.extension,
+                &e.title,
+                &e.cookies,
+                &e.ip,
+            ]
+            .map(String::clone)
+        };
+        assert_eq!(strings(a), strings(b));
+        assert_eq!((a.id, a.ts, a.port, a.https), (b.id, b.ts, b.port, b.https));
+        assert_eq!((a.resp_len, a.diffs), (b.resp_len, b.diffs));
+        assert_eq!(
+            (&a.note, a.highlight, a.audited),
+            (&b.note, b.highlight, b.audited)
+        );
+        assert_eq!(
+            (a.params, a.edited, a.listener_port),
+            (b.params, b.edited, b.listener_port)
+        );
+        assert_eq!(
+            (&a.item_uuid, a.timing, a.source),
+            (&b.item_uuid, b.timing, b.source)
+        );
+        assert_eq!((&a.req_raw, &a.resp_raw), (&b.req_raw, &b.resp_raw));
+        assert_eq!((&a.orig_req, &a.orig_resp), (&b.orig_req, &b.orig_resp));
+        assert_eq!(a.mime_code(), b.mime_code());
+    }
+
+    /// The table's row and the rest of the item, which is in the store, are
+    /// the item that was put in, also after it was changed.
+    #[test]
+    fn an_item_comes_back_as_it_was_put_in() {
+        use webprobe_support::hist::Listed;
+        let h = ProxyHistory::default();
+        h.extend((1..=3).map(full));
+        // A large message that is in the store already is not copied.
+        let mut stored = full(4);
+        stored.resp_raw = Some(webprobe_support::body::spill(&vec![b'x'; 100_000].into()));
+        let place = stored.resp_raw.as_ref().and_then(|b| b.stored_key());
+        h.push(stored.clone());
+        h.push(HistEntry::default());
+        for id in 1..=3 {
+            assert_same_entry(&h.entry(id).unwrap(), &full(id));
+        }
+        let back = h.entry(4).unwrap();
+        assert_same_entry(&back, &stored);
+        assert_eq!(back.resp_raw.as_ref().and_then(|b| b.stored_key()), place);
+        assert_same_entry(&h.entry(0).unwrap(), &HistEntry::default());
+        let row = h.row(2).unwrap();
+        assert_eq!(
+            (row.title(), row.cookies()),
+            ("title 2".into(), "a=b".into())
+        );
+        assert_eq!(row.note().as_deref(), Some("note 2"));
+        assert_eq!(row.request(), full(2).req_raw);
+        assert_eq!(row.response(), full(2).resp_raw);
+
+        let change = |e: &mut HistEntry| {
+            e.note = None;
+            e.path = "/another/path".into();
+        };
+        h.update(2, change);
+        let mut changed = full(2);
+        change(&mut changed);
+        assert_same_entry(&h.entry(2).unwrap(), &changed);
+        assert_same_entry(&h.entry(3).unwrap(), &full(3));
+    }
+
+    use webprobe_support::body::Unreadable;
+
+    /// A project's messages, counted as they are read.
+    #[derive(Default)]
+    struct Kept {
+        messages: std::collections::HashMap<[u8; 32], Body>,
+        records: Vec<Body>,
+        /// Their records are not in yet.
+        late: std::sync::atomic::AtomicBool,
+        reads: AtomicU64,
+    }
+
+    impl Bodies for Kept {
+        fn read(&self, named: &webprobe_support::body::Named) -> Result<Body, Unreadable> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let found = self.messages.get(&named.hash).cloned();
+            found.ok_or_else(|| Unreadable("not there".into()))
+        }
+        fn read_ahead(&self, named: &webprobe_support::body::Named) -> Result<Body, Unreadable> {
+            self.read(named)
+        }
+        fn records(&self, n: usize) -> Result<&Body, Unreadable> {
+            self.late.store(false, Ordering::SeqCst);
+            self.records.get(n).ok_or(Unreadable("no records".into()))
+        }
+        fn has_records(&self, _: usize) -> bool {
+            !self.late.load(Ordering::SeqCst)
+        }
+        fn packed(
+            &self,
+            _: &[u8; 32],
+            _: &std::path::Path,
+        ) -> Result<Option<webprobe_support::body::Packed>, Unreadable> {
+            Ok(None)
+        }
+        fn at_hand(&self, _: &[u8; 32]) -> Option<Option<Body>> {
+            None
+        }
+        fn matching(
+            &self,
+            _: &(dyn Fn(&[u8]) -> bool + Sync),
+            _: &(dyn Fn() -> bool + Sync),
+            _: &(dyn Fn(f64) + Sync),
+        ) -> Option<std::collections::HashSet<[u8; 32]>> {
+            None
+        }
+    }
+
+    /// The items `ids` as a project gives them back: two blocks of the
+    /// index, and the messages apart.
+    fn opened(ids: std::ops::Range<u64>) -> (ProxyHistory, Arc<Kept>) {
+        let mut kept = Kept::default();
+        let strings = Arc::new(index::Strings::default());
+        let entries: Vec<HistEntry> = ids.map(full).collect();
+        let mut chunks = Vec::new();
+        for part in entries.chunks(entries.len().div_ceil(2)) {
+            let mut chunk = index::Chunk::new(strings.clone());
+            let mut messages = Vec::new();
+            for e in part {
+                chunk.push(e);
+                let mut name = |body: Option<&Body>, part: u8| {
+                    let Some(body) = body else {
+                        return Stored::Absent;
+                    };
+                    let mut hash = [part; 32];
+                    hash[..8].copy_from_slice(&e.id.to_le_bytes());
+                    kept.messages.insert(hash, body.clone());
+                    Stored::As(hash)
+                };
+                messages.push([
+                    name(Some(&e.req_raw), 0),
+                    name(e.resp_raw.as_ref(), 1),
+                    name(e.orig_req.as_ref(), 2),
+                    name(e.orig_resp.as_ref(), 3),
+                ]);
+            }
+            let bytes = encode_records(part.iter().zip(messages));
+            assert!(are_records(&bytes, part.len()) && !are_records(&bytes, 1 + part.len()));
+            kept.records.push(webprobe_support::body::store_all(&bytes));
+            chunks.push(chunk);
+        }
+        let kept = Arc::new(kept);
+        let ready = Prepared::of_index(chunks, kept.clone()).expect("they go together");
+        let history = ProxyHistory::default();
+        history.replace_with(ready);
+        (history, kept)
+    }
+
+    /// What a table shows and what a person changes needs no message.
+    #[test]
+    fn the_messages_of_an_opened_project_are_read_only_when_asked_for() {
+        use webprobe_support::hist::Listed;
+        let (h, kept) = opened(1..8);
+        let reads = || kept.reads.load(Ordering::SeqCst);
+        let row = h.row(2).unwrap();
+        assert_eq!(row.title(), full(2).title);
+        assert_eq!(row.cookies(), full(2).cookies);
+        assert_eq!(row.note().as_deref(), Some("note 2"));
+        let mark = row.mark();
+        assert_eq!(h.row(2).unwrap().mark(), mark, "the same until it changes");
+        let entry = h.entry(2).unwrap();
+        assert_eq!(entry.mime_code(), full(2).mime_code());
+        assert_eq!(entry.timing, full(2).timing);
+        let responses = h.responses_rev();
+        h.update(2, |e| e.note = Some("seen".into()));
+        assert_ne!(h.row(2).unwrap().mark(), mark);
+        assert_eq!(h.responses_rev(), responses);
+        h.remove_where(|e| e.id == 3);
+        h.push(full(20));
+        assert_eq!(reads(), 0);
+
+        for id in [1, 2, 7, 20] {
+            let mut expected = full(id);
+            if id == 2 {
+                expected.note = Some("seen".into());
+            }
+            assert_same_entry(&h.get(id).unwrap(), &expected);
+        }
+        assert!(reads() > 0);
+        h.update(1, |e| e.resp_raw = Some("other".into()));
+        assert_ne!(h.responses_rev(), responses);
+        assert_eq!(h.get(1).unwrap().resp_raw.unwrap(), "other");
+    }
+
+    #[test]
+    fn an_opened_project_is_brought_up_to_date_with_what_was_logged() {
+        use webprobe_support::hist::Listed;
+        let (h, _) = opened(1..8);
+        let mut shot = h.shot();
+        let noted = HistEntry {
+            note: Some("late".into()),
+            ..full(5)
+        };
+        let removed = [2, 6].into();
+        assert_eq!(shot.catch_up(false, &removed, [full(9), noted, full(6)]), 2);
+        let ids: Vec<u64> = shot.rows().map(|row| row.id).collect();
+        assert_eq!(ids, [1, 3, 4, 5, 7, 9, 6]);
+        assert_eq!(shot.row(5).unwrap().note().as_deref(), Some("late"));
+        assert_eq!(h.len(), 7, "the history is left as it is");
+        assert_eq!(shot.catch_up(true, &removed, [full(1)]), 1);
+        assert_eq!(shot.len(), 1);
+    }
+
+    /// A table shows the rows of a project that is still being read, and a
+    /// save of them asks for the rest.
+    #[test]
+    fn rows_can_be_listed_before_their_records_are_in() {
+        let (h, kept) = opened(1..8);
+        kept.late.store(true, Ordering::SeqCst);
+        let row = h.row(2).unwrap();
+        let mark = row.mark();
+        let listed = row.listed();
+        assert!(!row.is_in(), "not read for the table");
+        assert_eq!((&listed.host, &listed.path), (&full(2).host, &full(2).path));
+        assert_eq!(
+            (listed.resp_len, listed.mime_code()),
+            (77, full(2).mime_code())
+        );
+        assert!(listed.title.is_empty() && listed.note.is_none() && listed.req_raw.is_empty());
+        assert!(listed.resp_raw.is_some(), "there is a response");
+        assert_eq!(h.shot().read_in(), Ok(()));
+        assert!(row.is_in());
+        assert_same_entry(&row.listed(), &full(2));
+        assert_eq!(row.mark(), mark, "the item did not change");
+
+        let nothing = Arc::new(Kept::default());
+        let mut chunk = index::Chunk::new(Default::default());
+        chunk.push(&full(1));
+        let ready = Prepared::of_index(vec![chunk], nothing).expect("one chunk");
+        assert!(ready.shot().read_in().is_err());
+    }
+
+    /// Rows go and come back across the blocks they are kept in, and what was
+    /// taken before a change does not see it.
+    #[test]
+    fn rows_come_and_go_in_a_history_of_several_blocks() {
+        let n = 3 * index::ROWS as u64 + 10;
+        let row = |id: u64| HistEntry {
+            id,
+            path: format!("/{id}"),
+            ..Default::default()
+        };
+        let h = ProxyHistory::default();
+        h.extend((1..=n).map(row));
+        let before = h.shot();
+        let gone = |id: u64| id.is_multiple_of(7) || (1500..2500).contains(&id) || id == n;
+        let removed = h.remove_where(|e| gone(e.id));
+        let left: Vec<u64> = (1..=n).filter(|id| !gone(*id)).collect();
+        assert_eq!(h.ids(Which::All, |_| true), left);
+        assert_eq!(h.stamp(), (left.len(), left[left.len() - 1]));
+        for id in &left {
+            assert_eq!(h.row(*id).unwrap().path(), format!("/{id}"));
+        }
+        assert!(h.row(7).is_none());
+        h.push(row(n + 5));
+        assert_eq!(before.len() as u64, n);
+        assert!(before.rows().map(|e| e.id).eq(1..=n));
+        assert_eq!(h.restore(removed), n as usize - left.len());
+        let all: Vec<u64> = (1..=n).chain([n + 5]).collect();
+        assert_eq!(h.ids(Which::All, |e| e.path() == format!("/{}", e.id)), all);
+        // Nothing gone: nothing is made anew.
+        assert_eq!(h.retain(|_| true), 0);
+        assert_eq!(before.entry(1500).unwrap().path, "/1500");
     }
 }

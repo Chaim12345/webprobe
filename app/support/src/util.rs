@@ -21,6 +21,11 @@ pub fn b64_encode(data: &[u8]) -> String {
     base64::Engine::encode(&base64::engine::general_purpose::STANDARD, data)
 }
 
+/// [`b64_encode`] onto the end of `out`.
+pub fn b64_encode_onto(out: &mut String, data: &[u8]) {
+    base64::Engine::encode_string(&base64::engine::general_purpose::STANDARD, data, out);
+}
+
 /// Lenient standard base64, for text a user pastes or a server sends:
 /// whitespace and `=` are ignored wherever they are, padding is optional
 /// and a dangling final character is dropped. Any other character outside
@@ -390,6 +395,45 @@ pub fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
     memchr::memmem::find(hay, needle)
 }
 
+/// Where `needle` starts in `hay`, whatever the case of its ASCII letters.
+/// For a search repeated along a text: lower-casing the rest of it each time
+/// reads the whole rest, however near the match is.
+pub fn find_ci(hay: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let needle = needle.as_bytes();
+    hay.as_bytes()
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+}
+
+/// The next place of something at or after a position, for a loop that only
+/// moves forward: the last answer is kept while it still holds, so a text
+/// without the thing looked for is read once and not once per question.
+pub struct NextAt<F> {
+    find: F,
+    last: Option<(usize, Option<usize>)>,
+}
+
+impl<F: Fn(usize) -> Option<usize>> NextAt<F> {
+    /// `find` gives the first place at or after the position it is handed.
+    pub fn new(find: F) -> NextAt<F> {
+        NextAt { find, last: None }
+    }
+
+    pub fn at(&mut self, from: usize) -> Option<usize> {
+        match self.last {
+            Some((asked, found)) if from >= asked && found.is_none_or(|f| f >= from) => found,
+            _ => {
+                let found = (self.find)(from);
+                self.last = Some((from, found));
+                found
+            }
+        }
+    }
+}
+
 /// Byte offset just past the CRLFCRLF (or LFLF) that ends the message head.
 pub fn find_head_end(raw: &[u8]) -> Option<usize> {
     find_sub(raw, b"\r\n\r\n")
@@ -397,35 +441,94 @@ pub fn find_head_end(raw: &[u8]) -> Option<usize> {
         .or_else(|| find_sub(raw, b"\n\n").map(|i| i + 2))
 }
 
-/// Replace or add an arbitrary request header.
-pub fn patch_header(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
-    let head_end = find_sub(raw, b"\r\n\r\n")
-        .map(|i| i + 4)
-        .unwrap_or(raw.len());
-    let head = String::from_utf8_lossy(&raw[..head_end]);
-    let mut lines = head.lines();
-    // The request or status line is kept as it is; only header lines are
-    // candidates for removal. (An empty message used to panic here, and a
-    // first line starting with the header name was dropped; found by the
-    // fuzz test.)
-    let first = lines.next().unwrap_or_default().to_string();
-    let prefix = format!("{}:", name.to_ascii_lowercase());
-    // The blank line that ends the head is not a header: re-emitting it put
-    // the patched header into the body.
-    let rest: Vec<&str> = lines
-        .filter(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with(&prefix))
-        .collect();
-    let mut out = Vec::with_capacity(raw.len() + 32);
-    out.extend_from_slice(first.as_bytes());
-    out.extend_from_slice(b"\r\n");
-    for line in &rest {
-        out.extend_from_slice(line.as_bytes());
-        out.extend_from_slice(b"\r\n");
+/// The head of a message as its own bytes: what is not changed on purpose
+/// goes out as it came in, bytes that are not UTF-8 and bare line feeds
+/// included.
+pub struct RawHead<'a> {
+    first: &'a [u8],
+    /// Each header with its line end and the folded lines that continue it.
+    pub fields: Vec<&'a [u8]>,
+    blank: &'a [u8],
+    body: &'a [u8],
+    /// The line end of the first line, for lines that are added.
+    pub eol: &'static [u8],
+}
+
+impl<'a> RawHead<'a> {
+    pub fn of(raw: &'a [u8]) -> Self {
+        let (head, body) = raw.split_at(find_head_end(raw).unwrap_or(raw.len()));
+        let blank = if head.ends_with(b"\n\r\n") {
+            2
+        } else {
+            usize::from(head.ends_with(b"\n\n"))
+        };
+        let (lines, blank) = head.split_at(head.len() - blank);
+        let first_end = lines
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(lines.len(), |i| i + 1);
+        let (first, lines) = lines.split_at(first_end);
+        let mut fields = Vec::new();
+        let (mut start, mut end) = (0, 0);
+        for line in lines.split_inclusive(|b| *b == b'\n') {
+            if end > start && !line.starts_with(b" ") && !line.starts_with(b"\t") {
+                fields.push(&lines[start..end]);
+                start = end;
+            }
+            end += line.len();
+        }
+        if end > start {
+            fields.push(&lines[start..end]);
+        }
+        let bare = first.ends_with(b"\n") && !first.ends_with(b"\r\n");
+        RawHead {
+            first,
+            fields,
+            blank,
+            body,
+            eol: if bare { b"\n" } else { b"\r\n" },
+        }
     }
-    out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
-    out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(&raw[head_end..]);
-    out
+
+    /// The message with `fields` in place of its headers. Lines and the head
+    /// are ended where the message did not end them.
+    pub fn with_fields<F: AsRef<[u8]>>(&self, fields: impl IntoIterator<Item = F>) -> Vec<u8> {
+        let mut out = Vec::with_capacity(
+            self.first.len()
+                + self.fields.iter().map(|f| f.len()).sum::<usize>()
+                + 64
+                + self.body.len(),
+        );
+        let mut line = |bytes: &[u8]| {
+            out.extend_from_slice(bytes);
+            if !bytes.ends_with(b"\n") {
+                out.extend_from_slice(self.eol);
+            }
+        };
+        line(self.first);
+        for field in fields {
+            line(field.as_ref());
+        }
+        line(self.blank);
+        out.extend_from_slice(self.body);
+        out
+    }
+}
+
+/// Whether a header line of [`RawHead`] has this name.
+pub fn field_is(field: &[u8], name: &str) -> bool {
+    field
+        .split_at_checked(name.len())
+        .is_some_and(|(n, rest)| n.eq_ignore_ascii_case(name.as_bytes()) && rest.starts_with(b":"))
+}
+
+/// Replace or add an arbitrary request header. The other lines keep their
+/// bytes.
+pub fn patch_header(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
+    let head = RawHead::of(raw);
+    let added = format!("{name}: {value}");
+    let kept = head.fields.iter().copied().filter(|f| !field_is(f, name));
+    head.with_fields(kept.chain([added.as_bytes()]))
 }
 
 /// Whether a request path belongs to the site map branch `branch`: a
@@ -442,34 +545,50 @@ pub fn path_in_branch(path: &str, branch: &str) -> bool {
     }
 }
 
+/// The words of the first line of a message, as ranges of its bytes.
+pub fn first_line_words(raw: &[u8]) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let end = raw.iter().position(|b| *b == b'\n').unwrap_or(raw.len());
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let start = at + raw[at..end].iter().position(|b| !b.is_ascii_whitespace())?;
+        at = raw[start..end]
+            .iter()
+            .position(|b| b.is_ascii_whitespace())
+            .map_or(end, |n| start + n);
+        Some(start..at)
+    })
+}
+
 /// Convert an absolute-form request URI (proxy form) to origin form before
-/// sending to an origin server (HTTP/1.1 spec §5.3.2).
+/// sending to an origin server (HTTP/1.1 spec §5.3.2). Only the scheme and
+/// the authority are taken out; every other byte stays.
 pub fn origin_form(raw: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    let line_end = match raw.iter().position(|&b| b == b'\n') {
-        Some(i) => i + 1,
-        None => return raw.into(),
-    };
-    let line = String::from_utf8_lossy(&raw[..line_end])
-        .trim_end()
-        .to_string();
-    let mut it = line.split_whitespace();
-    let method = it.next().unwrap_or("");
-    let uri = it.next().unwrap_or("");
-    let ver = it.next().unwrap_or("HTTP/1.1");
-    if method.is_empty() || uri.is_empty() || method.eq_ignore_ascii_case("CONNECT") {
+    const SCHEME: &[u8] = b"http://";
+    if !raw.contains(&b'\n') {
         return raw.into();
     }
-    let new_uri = if let Some(rest) = uri.strip_prefix("http://") {
-        match rest.find('/') {
-            Some(i) => rest[i..].to_string(),
-            None => "/".to_string(),
-        }
-    } else {
+    let mut words = first_line_words(raw);
+    let (Some(method), Some(uri)) = (words.next(), words.next()) else {
         return raw.into();
     };
+    if raw[method].eq_ignore_ascii_case(b"CONNECT") || !raw[uri.clone()].starts_with(SCHEME) {
+        return raw.into();
+    }
+    let authority = uri.start + SCHEME.len();
+    let path = raw[authority..uri.end]
+        .iter()
+        .position(|b| matches!(b, b'/' | b'?' | b'#'))
+        .map_or(uri.end, |i| authority + i);
     let mut out = Vec::with_capacity(raw.len());
-    out.extend_from_slice(format!("{method} {new_uri} {ver}\r\n").as_bytes());
-    out.extend_from_slice(&raw[line_end.min(raw.len())..]);
+    out.extend_from_slice(&raw[..uri.start]);
+    if path == uri.end || raw[path] != b'/' {
+        out.push(b'/');
+    }
+    out.extend_from_slice(&raw[path..uri.end]);
+    if words.next().is_none() {
+        out.extend_from_slice(b" HTTP/1.1");
+    }
+    out.extend_from_slice(&raw[uri.end..]);
     out.into()
 }
 
@@ -658,6 +777,55 @@ mod tests {
         );
     }
 
+    /// #1788: only the length is written, whatever the rest of the head is.
+    #[test]
+    fn content_length_leaves_every_other_byte() {
+        let odd = b"POST  /a b HTTP/1.1\r\nHost : h\r\nno colon\r\nX: 1\n\
+            Y:\t\xff\xfe  \r\nFolded: a\r\n\tb\r\n";
+        for (line, stamped) in [
+            ("Content-Length: 9\r\n", "Content-Length: 3\r\n"),
+            ("content-length :9 \r\n", "content-length :3 \r\n"),
+            ("Content-Length:\r\n 9\r\n", "Content-Length:\r\n 3\r\n"),
+            ("Content-Length:\r\n", "Content-Length: 3\r\n"),
+            ("Content-Length: \r\n", "Content-Length: 3 \r\n"),
+            ("", "Content-Length: 3\r\n"),
+            // The first of two that are both wrong.
+            (
+                "Content-Length: 9\r\nContent-Length: 8\r\n",
+                "Content-Length: 3\r\nContent-Length: 8\r\n",
+            ),
+            // One that is right is left alone, as it is written.
+            ("Content-Length: 003\r\n", "Content-Length: 003\r\n"),
+            (
+                "Content-Length: 9\r\nContent-Length: 3\r\n",
+                "Content-Length: 9\r\nContent-Length: 3\r\n",
+            ),
+            // Chunked, also where the header is malformed.
+            (
+                "Transfer-Encoding : chunked\r\n",
+                "Transfer-Encoding : chunked\r\n",
+            ),
+            (
+                "Transfer-Encoding:\r\n\tChunked\r\nContent-Length: 9\r\n",
+                "Transfer-Encoding:\r\n\tChunked\r\nContent-Length: 9\r\n",
+            ),
+        ] {
+            let message = |line: &str| [&odd[..], line.as_bytes(), b"\r\nabc"].concat();
+            assert_eq!(
+                update_content_length(&message(line))
+                    .escape_ascii()
+                    .to_string(),
+                message(stamped).escape_ascii().to_string(),
+                "{line:?}"
+            );
+        }
+        // Text that looks like a header in the first line is not one.
+        assert_eq!(
+            update_content_length(b"Content-Length: 9\r\n\r\nabc"),
+            b"Content-Length: 9\r\nContent-Length: 3\r\n\r\nabc".to_vec()
+        );
+    }
+
     /// A-04: obsolete line folding (RFC 9112 §5.2) is joined into one value.
     #[test]
     fn folded_header_lines_are_joined() {
@@ -692,9 +860,49 @@ mod tests {
         let text = String::from_utf8_lossy(&out);
         assert!(text.starts_with("GET /path?q=1 HTTP/1.1\r\n"));
         assert!(text.contains("Host: example.com"));
+        // A query may follow the authority at once (#1793).
+        for (target, path) in [
+            ("http://h?x=/1", "/?x=/1"),
+            ("http://h:81/?x=1", "/?x=1"),
+            ("http://h", "/"),
+        ] {
+            let raw = format!("GET {target} HTTP/1.1\r\nHost: h\r\n\r\n");
+            let expected = format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n");
+            assert_eq!(&*origin_form(raw.as_bytes()), expected.as_bytes());
+        }
         // origin-form input passes through untouched
         let direct = b"POST /submit HTTP/1.1\r\nHost: x\r\n\r\nbody";
         assert_eq!(&*origin_form(direct), &direct[..]);
+        // No path, and a query with no path before it.
+        assert_eq!(
+            &*origin_form(b"GET http://h:81 HTTP/1.1\r\n\r\n"),
+            b"GET / HTTP/1.1\r\n\r\n"
+        );
+        assert_eq!(
+            &*origin_form(b"GET http://h?q=/1 HTTP/1.1\r\n\r\n"),
+            b"GET /?q=/1 HTTP/1.1\r\n\r\n"
+        );
+    }
+
+    /// What is not changed on purpose keeps its bytes (#1821).
+    #[test]
+    fn head_edits_keep_bytes_that_are_not_utf8_and_bare_line_feeds() {
+        assert_eq!(
+            &*origin_form(b"GET http://h/caf\xE9?x=\xFF HTTP/1.1\nX: Jos\xE9\n\n"),
+            b"GET /caf\xE9?x=\xFF HTTP/1.1\nX: Jos\xE9\n\n"
+        );
+        assert_eq!(
+            patch_header(
+                b"GET /\xE9 HTTP/1.1\nX: \xE9\nA: 1\n folded\nB: 2\n\nA: body\xE9",
+                "a",
+                "3"
+            ),
+            b"GET /\xE9 HTTP/1.1\nX: \xE9\nB: 2\na: 3\n\nA: body\xE9"
+        );
+        assert_eq!(
+            patch_header(b"GET / HTTP/1.1\r\nA: 1", "B", "2"),
+            b"GET / HTTP/1.1\r\nA: 1\r\nB: 2\r\n\r\n"
+        );
     }
 
     #[test]
@@ -776,48 +984,66 @@ pub fn process_exists(pid: u32) -> bool {
 pub fn kill_marked(marker: &str) {
     #[cfg(unix)]
     for p in processes_with(marker) {
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", &p.to_string()])
-            .output();
+        if let Some(pid) = unix_pid(p) {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
     }
     #[cfg(not(unix))]
     let _ = marker;
 }
 
+#[cfg(unix)]
+fn unix_pid(pid: u32) -> Option<rustix::process::Pid> {
+    // Not 0: that is this process's own group.
+    rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)
+}
+
 /// End a process group started with `own_process_group` (SIGTERM, then
 /// SIGKILL after `grace`), plus any stragglers that still carry `marker` in
 /// their command line (a browser's unique --user-data-dir), which catches
-/// helpers that moved to another group.
+/// helpers that moved to another group. On Windows the process and those it
+/// started are ended at once.
 pub fn kill_process_tree(pid: u32, marker: Option<&str>, grace: std::time::Duration) {
     #[cfg(unix)]
     {
-        let group = format!("-{pid}");
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", "--", &group])
-            .output();
-        let t0 = std::time::Instant::now();
-        while t0.elapsed() < grace {
-            let alive = std::process::Command::new("kill")
-                .args(["-0", "--", &group])
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            if !alive {
-                break;
+        use rustix::process::{Signal, kill_process_group, test_kill_process_group};
+        if let Some(group) = unix_pid(pid) {
+            let _ = kill_process_group(group, Signal::TERM);
+            let t0 = std::time::Instant::now();
+            while t0.elapsed() < grace && test_kill_process_group(group).is_ok() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            let _ = kill_process_group(group, Signal::KILL);
         }
-        let _ = std::process::Command::new("kill")
-            .args(["-KILL", "--", &group])
-            .output();
         if let Some(m) = marker {
             kill_marked(m);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = (pid, marker, grace);
+        let _ = (marker, grace);
+        // Part of every Windows; by its path, so no other program of that
+        // name is run.
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let taskkill = std::path::Path::new(&system).join("System32\\taskkill.exe");
+        let _ = std::process::Command::new(taskkill)
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .output();
     }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (pid, marker, grace);
+}
+
+/// [`kill_process_tree`] for a child of this process, which is waited for.
+/// The child itself is killed in any case, so the wait ends.
+pub fn end_child(
+    child: &mut std::process::Child,
+    marker: Option<&str>,
+    grace: std::time::Duration,
+) {
+    kill_process_tree(child.id(), marker, grace);
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Other processes whose command line contains `marker`: from /proc where
@@ -867,6 +1093,32 @@ mod ps_tests {
             super::ps_matches(text, "--user-data-dir=/tmp/wp-7", 999),
             vec![412]
         );
+    }
+}
+
+#[cfg(test)]
+mod end_child_tests {
+    /// #1791: the wait after it ends on every system.
+    #[test]
+    fn an_ended_child_does_not_keep_the_wait() {
+        let mut cmd = if cfg!(windows) {
+            let mut cmd = std::process::Command::new("cmd");
+            cmd.args(["/C", "ping -n 120 127.0.0.1"]);
+            cmd
+        } else {
+            let mut cmd = std::process::Command::new("sleep");
+            cmd.arg("120");
+            cmd
+        };
+        cmd.stdout(std::process::Stdio::piped());
+        super::own_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let mut out = child.stdout.take().unwrap();
+        let t0 = std::time::Instant::now();
+        super::end_child(&mut child, None, std::time::Duration::from_millis(200));
+        // The pipe closes once the last process that holds it is gone.
+        std::io::Read::read_to_end(&mut out, &mut Vec::new()).unwrap();
+        assert!(t0.elapsed() < std::time::Duration::from_secs(60));
     }
 }
 
@@ -946,23 +1198,91 @@ mod process_tree_tests {
 /// Burp's "Update Content-Length": restamp the header to the body length
 /// (added when the message has a body but no header). Messages without a
 /// head/body separator are returned unchanged.
+///
+/// Only the length itself is written. Every other byte of the head stays as
+/// it was typed, also where it is malformed on purpose (#1788). A header
+/// that is right already is kept as it is, and of a repeated one that is
+/// nowhere right the first is changed.
 pub fn update_content_length(raw: &[u8]) -> Vec<u8> {
     let Some(head_end) = find_sub(raw, b"\r\n\r\n").map(|i| i + 4) else {
         return raw.to_vec();
     };
     let body_len = raw.len() - head_end;
-    let head = String::from_utf8_lossy(&raw[..head_end]);
-    let has_cl = head
-        .lines()
-        .any(|l| l.to_ascii_lowercase().starts_with("content-length:"));
-    let chunked = head.lines().any(|l| {
-        l.to_ascii_lowercase().starts_with("transfer-encoding:")
-            && l.to_ascii_lowercase().contains("chunked")
+    let fields = header_fields(&raw[..head_end - 2]);
+    let named = |name: &str| {
+        let name = name.as_bytes().to_vec();
+        fields
+            .iter()
+            .filter(move |(n, _)| raw[n.clone()].eq_ignore_ascii_case(&name))
+            .map(|(_, value)| value.clone())
+    };
+    let chunked = named("Transfer-Encoding").any(|value| {
+        raw[value]
+            .to_ascii_lowercase()
+            .windows(b"chunked".len())
+            .any(|w| w == b"chunked")
     });
-    if chunked || (!has_cl && body_len == 0) {
+    let right = |value: std::ops::Range<usize>| {
+        std::str::from_utf8(&raw[value]).is_ok_and(|v| v.parse::<usize>() == Ok(body_len))
+    };
+    if chunked || named("Content-Length").any(right) {
         return raw.to_vec();
     }
-    replace_or_add_header(raw, "Content-Length", &body_len.to_string())
+    let (at, text) = match named("Content-Length").next() {
+        // An empty value stands right behind the colon.
+        Some(v) if v.is_empty() => (v, format!(" {body_len}")),
+        Some(v) => (v, body_len.to_string()),
+        None if body_len == 0 => return raw.to_vec(),
+        None => (
+            head_end - 2..head_end - 2,
+            format!("Content-Length: {body_len}\r\n"),
+        ),
+    };
+    [&raw[..at.start], text.as_bytes(), &raw[at.end..]].concat()
+}
+
+/// Where the name and the value of each header line of `head` (first line,
+/// then header lines) stand, without the white space around them. A folded
+/// value goes on to its last line. Lines without a colon are left out.
+fn header_fields(head: &[u8]) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let trimmed = |mut at: std::ops::Range<usize>| {
+        // The end first: a value of white space only is empty at its colon.
+        while at.start < at.end && head[at.end - 1].is_ascii_whitespace() {
+            at.end -= 1;
+        }
+        while at.start < at.end && head[at.start].is_ascii_whitespace() {
+            at.start += 1;
+        }
+        at
+    };
+    let mut fields: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> = Vec::new();
+    // Whether the line before was a header, which a folded line goes on.
+    let mut open = false;
+    let mut start = 0;
+    for (n, line) in head.split_inclusive(|&b| b == b'\n').enumerate() {
+        let end = start + line.len();
+        if n > 0 && matches!(line.first(), Some(b' ' | b'\t')) {
+            if open && let Some((_, value)) = fields.last_mut() {
+                let more = trimmed(start..end);
+                if value.start == value.end && !more.is_empty() {
+                    *value = more;
+                } else if !more.is_empty() {
+                    value.end = more.end;
+                }
+            }
+        } else if n > 0 {
+            let colon = line.iter().position(|&b| b == b':');
+            open = colon.is_some();
+            if let Some(colon) = colon {
+                fields.push((
+                    trimmed(start..start + colon),
+                    trimmed(start + colon + 1..end),
+                ));
+            }
+        }
+        start = end;
+    }
+    fields
 }
 
 /// Read until EOF, at most `cap` bytes: more is an error naming `what`
@@ -1360,40 +1680,9 @@ pub fn rnd_id(n: usize) -> String {
         .collect()
 }
 
-/// Write a file only its owner can read, replacing any existing file
-/// atomically. For files that hold credentials (API keys). On Unix the mode
-/// is 0600 from creation; an existing file's looser mode is not kept. The
-/// temporary file is created exclusively; if its name is taken the write
-/// fails and nothing is touched.
+/// [`write_private_atomic`], for files that hold credentials (API keys).
 pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".tmp-{}", std::process::id()));
-    let tmp = path.with_file_name(name);
-    // Exclusive create: a name someone else planted (a symlink, say) is
-    // never opened, followed or truncated.
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
-    let result = (|| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    write_private_atomic(path, bytes)
 }
 
 /// Bodies that are not valid UTF-8, remembered when a captured request is
@@ -1414,6 +1703,13 @@ struct BinaryBody {
     body: Vec<u8>,
 }
 
+impl BinaryBody {
+    /// The bytes it takes in memory.
+    fn size(&self) -> usize {
+        self.head.len() + self.text.len() + self.body.len()
+    }
+}
+
 static BINARY_BODIES: std::sync::Mutex<std::collections::VecDeque<BinaryBody>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 /// Bounds on what is remembered: enough for every tab of a large project
@@ -1426,69 +1722,41 @@ fn body_start(raw: &[u8]) -> Option<usize> {
     raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
-/// Write `bytes` to `path` so that a failure leaves the old file as it was
-/// and nothing is exposed: the data goes to a new file in the same folder
-/// (mode 0600, created with `create_new`, so an existing file or symlink is
-/// never opened), then replaces `path` by rename (a symlink at `path` is
-/// replaced, not followed). For files that hold session tokens or other
-/// secrets, such as the Sequencer's exports. Limits: the 0600 mode is Unix
-/// only (elsewhere the file has the folder's permissions), and the write runs
-/// on the calling thread.
-pub fn write_private_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = match path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => std::path::Path::new("."),
-    };
-    if path.file_name().is_none() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "no file name",
-        ));
+pub use crate::files::write_private_atomic;
+
+/// Make `dir` for this user alone (0700 on Unix). One that is there already
+/// is taken only when it is this user's and closed to others: in a shared
+/// temporary directory anyone can be first with a name that is expected.
+pub fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "the mode is set on Unix"))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    match builder.create(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        made => return made,
     }
-    // A short temp name of its own (not built from the destination's name,
-    // which may be near the length limit), unique per call, and another
-    // name when one is taken (a stale or planted file).
-    let mut attempt = 0u32;
-    let (tmp, mut file) = loop {
-        let unique = format!(
-            ".wp-{:x}-{:x}-{:x}.tmp",
-            std::process::id(),
-            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            now_secs() ^ u64::from(attempt)
-        );
-        let tmp = dir.join(unique);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+    let found = std::fs::symlink_metadata(dir)?;
+    if !found.is_dir() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // A new file in it has this user's id.
+        let probe = dir.join(format!(".wp-{}", rnd_id(16)));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)?;
+        let ours = file.metadata()?.uid();
+        std::fs::remove_file(&probe)?;
+        if found.uid() != ours || found.mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is open to other users", dir.display()),
+            ));
         }
-        match options.open(&tmp) {
-            Ok(f) => break (tmp, f),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => {
-                attempt += 1;
-            }
-            Err(e) => return Err(e),
-        }
-    };
-    let result = (|| {
-        // The umask can clear owner bits of the mode given at creation.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok::<(), std::io::Error>(())
-    })();
-    drop(file);
-    if let Err(e) = result.and_then(|()| std::fs::rename(&tmp, path)) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
     }
     Ok(())
 }
@@ -1524,12 +1792,12 @@ pub fn remember_binary_body(raw: &[u8]) {
         text,
         body: body.to_vec(),
     });
-    let mut bytes: usize = known.iter().map(|k| k.body.len() + k.head.len()).sum();
+    let mut bytes: usize = known.iter().map(BinaryBody::size).sum();
     while known.len() > BINARY_BODIES_MAX_ENTRIES
         || (bytes > BINARY_BODIES_MAX_BYTES && known.len() > 1)
     {
         if let Some(old) = known.pop_front() {
-            bytes -= old.body.len() + old.head.len();
+            bytes -= old.size();
         }
     }
 }
@@ -1566,6 +1834,55 @@ pub fn restore_binary_body(request: &[u8]) -> Vec<u8> {
         Some((start, body)) => [&request[..start], body.as_slice()].concat(),
         None => request.to_vec(),
     }
+}
+
+/// Java's `Matcher.replaceAll` replacement syntax in the `regex` crate's:
+/// `$n` takes as many digits as name an existing group (`$1abc` is group 1
+/// then "abc", where the crate would read a group named "1abc"), `\x` is a
+/// literal x, `${name}` stays.
+pub fn java_replacement(rep: &str, groups: usize) -> String {
+    let b: Vec<char> = rep.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            '\\' if i + 1 < b.len() => {
+                if b[i + 1] == '$' {
+                    out.push_str("$$");
+                } else {
+                    out.push(b[i + 1]);
+                }
+                i += 2;
+            }
+            '$' if i + 1 < b.len() && b[i + 1].is_ascii_digit() => {
+                let mut n = b[i + 1].to_digit(10).unwrap_or(0) as usize;
+                let mut j = i + 2;
+                while j < b.len() && b[j].is_ascii_digit() {
+                    let next = n * 10 + b[j].to_digit(10).unwrap_or(0) as usize;
+                    if next >= groups {
+                        break;
+                    }
+                    n = next;
+                    j += 1;
+                }
+                out.push_str(&format!("${{{n}}}"));
+                i = j;
+            }
+            '$' if i + 1 < b.len() && b[i + 1] == '{' => {
+                out.push('$');
+                i += 1;
+            }
+            '$' => {
+                out.push_str("$$");
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// burp.Zc1o, the URL-parameter encoder (URL / body parameters, cookies and
@@ -1609,8 +1926,59 @@ pub fn encode_url_param(s: &str) -> String {
 }
 
 #[cfg(test)]
+mod next_at_tests {
+    use super::{NextAt, find_ci};
+
+    #[test]
+    fn a_kept_place_answers_until_it_is_passed() {
+        let calls = std::cell::Cell::new(0);
+        let text = b"..x...x...";
+        let mut next = NextAt::new(|from| {
+            calls.set(calls.get() + 1);
+            (from..text.len()).find(|&i| text[i] == b'x')
+        });
+        let all: Vec<_> = (0..text.len()).map(|i| next.at(i)).collect();
+        let want: Vec<_> = (0..text.len())
+            .map(|i| (i..text.len()).find(|&k| text[k] == b'x'))
+            .collect();
+        assert_eq!(all, want);
+        assert_eq!(calls.get(), 3, "once per place, and once for none left");
+        // A step back asks again.
+        assert_eq!(next.at(0), Some(2));
+    }
+
+    #[test]
+    fn find_ci_gives_the_place_in_the_text_itself() {
+        assert_eq!(find_ci("é</ScRipt>", "</script"), Some(2));
+        assert_eq!(find_ci("</scrip", "</script"), None);
+    }
+}
+
+#[cfg(test)]
 mod private_write_tests {
-    use super::write_private_atomic;
+    use super::{private_dir, write_private_atomic};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_directory_is_0700_and_an_open_one_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wp-private-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        private_dir(&dir).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // Again: it is this user's, and the check leaves nothing in it.
+        private_dir(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_dir(&dir).is_err());
+        // Nor is a link to a directory taken for one.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(private_dir(&link).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Session tokens are saved privately, atomically, and never through a
     /// symlink.

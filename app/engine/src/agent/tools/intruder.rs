@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 
 use webprobe_support::util;
 
+use webprobe_intruder::byte_text;
 use webprobe_intruder::intruder::{self, AttackType, Template};
 
 use crate::net::Shared;
@@ -1075,6 +1076,9 @@ pub fn attack(
             ),
         );
     }
+    if let Err(e) = crate::conversion_tags::check_template(shared, &parsed) {
+        return reject("bad_args", format!("intruder.attack: {e}"));
+    }
     let sources: Vec<intruder::PayloadSource> = sets
         .iter()
         .zip(&special)
@@ -1182,7 +1186,45 @@ pub fn attack(
             },
         };
         let k = i + 1;
-        let request = util::update_content_length(attack.request.as_bytes());
+        // Conversion tags, after the payloads are in place.
+        let converted = if crate::conversion_tags::switched_on(
+            shared,
+            crate::conversion_tags::TagTool::Intruder,
+        ) {
+            let payloads: Vec<Option<&[u8]>> = attack
+                .payloads
+                .iter()
+                .map(|p| p.as_deref().map(str::as_bytes))
+                .collect();
+            let placed_request = crate::conversion_tags::place_payloads(shared, &parsed, &payloads);
+            crate::conversion_tags::prepare(
+                shared,
+                crate::conversion_tags::TagTool::Intruder,
+                &placed_request,
+                false,
+            )
+            .map(crate::conversion_tags::changed)
+        } else {
+            Ok(None)
+        };
+        let (request, expanded) = match converted {
+            Ok(Some(out)) => (util::update_content_length(&out), true),
+            Ok(None) => (
+                util::update_content_length(&parsed.render_wire(&attack.payloads)),
+                false,
+            ),
+            Err(e) => {
+                rows.push_str(&format!(
+                    "{k} {} -> not sent: {e}\n",
+                    placed(&attack.payloads)
+                ));
+                // A recursive walk has no response to go on from.
+                if walk.is_some() {
+                    break;
+                }
+                continue;
+            }
+        };
         let out = send_request(
             shared,
             ctx,
@@ -1194,6 +1236,9 @@ pub fn attack(
         );
         if counted_send_result(&out.result) {
             sent += 1;
+        }
+        if expanded {
+            crate::conversion_tags::mark_history(shared, &out.history);
         }
         let entry = out.history.first().and_then(|id| shared.history.get(*id));
         let (status, len, hit) = match &entry {
@@ -1255,7 +1300,7 @@ pub fn attack(
 /// row keeps its `pos N payload "x"` form, the other types list every
 /// position.
 fn placed(payloads: &[Option<String>]) -> String {
-    let shown = |p: &str| -> String { p.chars().take(PAYLOAD_SHOWN).collect() };
+    let shown = |p: &str| -> String { byte_text::shown(p).chars().take(PAYLOAD_SHOWN).collect() };
     let set: Vec<(usize, &str)> = payloads
         .iter()
         .enumerate()

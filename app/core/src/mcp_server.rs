@@ -59,7 +59,7 @@ prompts/list has step-by-step workflows.";
 /// The protocol revisions this server speaks, newest first. What it sends
 /// (tools with annotations, prompts, `structuredContent` beside the text) is
 /// valid in each of them.
-pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// The revision to answer initialize with: the client's when this server
 /// speaks it, otherwise the newest one it does (the client then decides).

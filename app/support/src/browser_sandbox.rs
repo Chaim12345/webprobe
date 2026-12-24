@@ -52,10 +52,7 @@ impl Off {
 pub fn running_as_root() -> bool {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata("/proc/self")
-            .map(|m| m.uid() == 0)
-            .unwrap_or(false)
+        rustix::process::geteuid().is_root()
     }
     #[cfg(not(unix))]
     {
@@ -104,10 +101,12 @@ const TRIAL: Duration = Duration::from_secs(20);
 /// an empty page and exit.
 fn starts_sandboxed(bin: &Path) -> bool {
     let profile = std::env::temp_dir().join(format!(
-        "webprobe-sandbox-trial-{}-{:x}",
-        std::process::id(),
-        crate::util::now_millis()
+        "webprobe-sandbox-trial-{}",
+        crate::util::rnd_id(16)
     ));
+    if crate::util::private_dir(&profile).is_err() {
+        return false;
+    }
     let mut cmd = std::process::Command::new(bin);
     cmd.args([
         "--headless=new",

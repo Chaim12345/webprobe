@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use webprobe_core::net::ScopeRules;
-use webprobe_core::project::{self, ProjectData, ProjectError, SaveDone};
+use webprobe_core::project::{self, ProjectData, ProjectError, SaveData, SaveDone};
 
 use crate::App;
 
@@ -30,12 +30,13 @@ fn part_path(project: &Path) -> PathBuf {
     project.with_file_name(name)
 }
 
-/// Queue a backup of `data` for the project at `path` on the save worker.
-pub fn write_backup(path: &Path, data: ProjectData, done: SaveDone) {
+/// Queue a backup of what `data` makes, on the save worker, for the project
+/// at `path`.
+pub fn write_backup(path: &Path, data: SaveData, done: SaveDone) {
     let part = part_path(path);
     let target = backup_path(path);
     let written = part.clone();
-    project::save_in_background(
+    project::save_made_in_background(
         part,
         data,
         Box::new(move |result| {
@@ -47,13 +48,17 @@ pub fn write_backup(path: &Path, data: ProjectData, done: SaveDone) {
                     let _ =
                         std::fs::set_permissions(&written, std::fs::Permissions::from_mode(0o600));
                 }
-                std::fs::rename(&written, &target).map_err(|source| ProjectError::Replace {
-                    path: target.clone(),
-                    source,
+                // Another WebProbe may have the last backup open as a project.
+                project::hold::check_save(&target)?;
+                webprobe_core::files::replace(&written, &target).map_err(|source| {
+                    ProjectError::Replace {
+                        path: target.clone(),
+                        source,
+                    }
                 })
             });
             if result.is_err() {
-                let _ = std::fs::remove_file(&written);
+                let _ = webprobe_core::files::remove(&written);
             }
             done(result);
         }),
@@ -61,13 +66,12 @@ pub fn write_backup(path: &Path, data: ProjectData, done: SaveDone) {
 }
 
 /// "Include in-scope items only": drop the recorded traffic the target
-/// scope does not cover. Everything else is kept.
+/// scope does not cover, and what could not be read. Everything else is kept.
 pub fn keep_in_scope(data: &mut ProjectData, scope: &ScopeRules) {
     let inside = |https: bool, host: &str, port: u16, path: &str| {
         scope.in_scope_exchange(https, host, port, path)
     };
-    data.history
-        .retain(|h| inside(h.https, &h.host, h.port, &h.path));
+    data.history.keep(inside);
     data.crawl_items
         .retain(|h| inside(h.https, &h.host, h.port, &h.path));
     data.logger
@@ -77,6 +81,8 @@ pub fn keep_in_scope(data: &mut ProjectData, scope: &ScopeRules) {
         scope.in_scope(&format!("https://{}/", w.host))
             || scope.in_scope(&format!("http://{}/", w.host))
     });
+    // Nobody can say whose traffic it is. The project itself keeps it.
+    data.kept.clear();
 }
 
 /// Whether the session is a project that can be backed up: the cases the
@@ -106,13 +112,18 @@ pub fn tick(app: &mut App, temporary: bool) {
         return;
     }
     app.proj.backup_at = Instant::now();
-    let mut data = crate::project_io::project_snapshot(app);
-    if in_scope_only {
-        keep_in_scope(&mut data, &app.shared.scope.lock());
-    }
+    // As the autosave does it: a long history is gone through on the worker.
+    let (data, recorded) = crate::project_io::project_parts(app);
+    let scope = in_scope_only.then(|| app.shared.scope.lock().clone());
     write_backup(
         Path::new(&app.proj.path),
-        data,
+        Box::new(move || {
+            let mut data = recorded.put_into(data);
+            if let Some(scope) = scope {
+                keep_in_scope(&mut data, &scope);
+            }
+            data
+        }),
         Box::new(|result| {
             if let Err(e) = result {
                 crate::feedback::toast(
@@ -130,7 +141,14 @@ pub fn on_exit(app: &App, saved: bool) {
     let delete = crate::ui_prefs::with(|p| p.suite.backup_enabled && p.suite.backup_delete_on_exit);
     if delete && saved {
         project::wait_for_saves();
-        let _ = std::fs::remove_file(backup_path(Path::new(&app.proj.path)));
+        let backup = backup_path(Path::new(&app.proj.path));
+        // Not one that another WebProbe works on.
+        if project::hold::check_save(&backup).is_ok()
+            && let Err(e) = webprobe_core::files::remove(&backup)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(target: "webprobe", event_code = "project.backup.not_removed", error = %e, "The backup could not be removed");
+        }
     }
 }
 
@@ -150,7 +168,12 @@ mod tests {
                 project_id: "first".into(),
                 ..Default::default()
             };
-            write_backup(&path, data.clone(), Box::new(|r| r.expect("backup")));
+            let first = data.clone();
+            write_backup(
+                &path,
+                Box::new(move || first),
+                Box::new(|r| r.expect("backup")),
+            );
             project::wait_for_saves();
             let backup = backup_path(&path);
             assert_eq!(backup, dir.join(format!("{name}.backup")));
@@ -166,7 +189,7 @@ mod tests {
             };
             write_backup(
                 &path,
-                second,
+                Box::new(move || second),
                 Box::new(move |r| seen.store(r.is_err(), std::sync::atomic::Ordering::SeqCst)),
             );
             project::wait_for_saves();
@@ -174,6 +197,51 @@ mod tests {
             assert_eq!(project::load(&backup).expect("kept").project_id, "first");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// The last backup may be open as a project in this session: the next one
+    /// takes its place, and the session keeps its messages.
+    #[test]
+    fn a_backup_that_is_open_as_a_project_is_replaced() {
+        let dir = std::env::temp_dir().join(format!("wp-backup-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.wpdb");
+        let with = |id: u64| {
+            let e = webprobe_core::net::HistEntry {
+                id,
+                req_raw: format!("GET /{id} HTTP/1.1\r\n\r\n").into(),
+                ..Default::default()
+            };
+            ProjectData {
+                history: vec![project::ProjectHistory::from_entry(&e)].into(),
+                ..Default::default()
+            }
+        };
+        let write = |id: u64| {
+            let data = with(id);
+            write_backup(
+                &path,
+                Box::new(move || data),
+                Box::new(|r| r.expect("backup")),
+            );
+            project::wait_for_saves();
+        };
+        write(1);
+        let backup = backup_path(&path);
+        let session = webprobe_core::net::Shared::in_memory();
+        let data = project::open(&backup).unwrap();
+        session
+            .history
+            .replace_with(project::prepare_history(&data));
+        write(2);
+        assert_eq!(project::load(&backup).unwrap().history.ids(), [2]);
+        assert_eq!(
+            session.history.get(1).unwrap().req_raw,
+            "GET /1 HTTP/1.1\r\n\r\n"
+        );
+        drop(session);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

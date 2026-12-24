@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use crate::h2::{
     DEFAULT_MAX_FRAME, DEFAULT_WINDOW, FLAG_ACK, FLAG_END_HEADERS, FLAG_END_STREAM,
@@ -27,13 +28,13 @@ use crate::h2::{
     FRAME_PUSH_PROMISE, FRAME_RST_STREAM, FRAME_SETTINGS, FRAME_WINDOW_UPDATE, PREFACE,
     data_payload, header_fragment, is_connection_header, parse_frame, write_frame,
 };
+pub use crate::hpack_block::HEADER_TABLE_SIZE;
+use crate::hpack_block::decode_block;
 use webprobe_primitives::idle_backoff::IdleBackoff;
 use webprobe_support::streaming::{Dechunker, Fed};
 
 /// Streams a client may have open at once (our SETTINGS).
 pub const MAX_CONCURRENT_STREAMS: usize = 100;
-/// Our HPACK dynamic table limit (SETTINGS_HEADER_TABLE_SIZE, default).
-pub const HEADER_TABLE_SIZE: usize = 4096;
 /// Largest decoded header list (SETTINGS_MAX_HEADER_LIST_SIZE).
 pub const MAX_HEADER_LIST: usize = 64 * 1024;
 /// Largest header block (HEADERS + CONTINUATION payloads) accepted.
@@ -42,14 +43,24 @@ const MAX_HEADER_BLOCK: usize = 2 * MAX_HEADER_LIST;
 const MAX_CONTINUATIONS: usize = 64;
 /// Response bytes queued per stream before its handler is made to wait.
 const PENDING_LIMIT: usize = 256 * 1024;
+/// Largest piece of a response a handler hands over in one go: with
+/// [`PENDING_LIMIT`] it bounds what a stream holds, however large the body.
+const PIECE: usize = 64 * 1024;
+/// Response bytes a stream may frame before the next stream has its turn.
+const TURN: usize = 64 * 1024;
+/// Output bytes queued before responses wait for the socket. A client may
+/// allow a window of many megabytes and read slower than that.
+const OUTPUT_LOW: usize = 256 * 1024;
 /// Output bytes queued before the peer is judged to be flooding us
-/// (PING / SETTINGS replies it never reads).
+/// (PING / SETTINGS replies it never reads). Responses stop at
+/// [`OUTPUT_LOW`], so they never reach it.
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
 /// Largest request body accepted on one stream.
 const MAX_REQUEST_BODY: usize = webprobe_codec::codec::MAX_BODY;
 const MAX_WINDOW: i64 = 0x7fff_ffff;
 
 const PROTOCOL_ERROR: u32 = 0x1;
+const INTERNAL_ERROR: u32 = 0x2;
 const FLOW_CONTROL_ERROR: u32 = 0x3;
 const STREAM_CLOSED: u32 = 0x5;
 const FRAME_SIZE_ERROR: u32 = 0x6;
@@ -69,7 +80,32 @@ pub type Handler = Arc<dyn Fn(Vec<u8>, ResponseWriter) + Send + Sync>;
 pub struct ResponseWriter {
     tx: mpsc::SyncSender<Vec<u8>>,
     closed: Arc<AtomicBool>,
+    // Last: dropped after `tx`, so the loop it wakes sees the end.
+    wake: Wake,
 }
+
+/// Ends the connection loop's idle wait: after each write of a handler and,
+/// on drop, when its response is over.
+struct Wake(mpsc::SyncSender<()>);
+
+impl Wake {
+    fn now(&self) {
+        // One wake waiting to be seen is enough.
+        let _ = self.0.try_send(());
+    }
+}
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        self.now();
+    }
+}
+
+/// First wait of the connection loop after progress. The wait doubles while
+/// nothing comes, so a request is seen after at most about as long as the
+/// connection has been quiet, and never more than [`MAX_IDLE`] late.
+const MIN_IDLE: Duration = Duration::from_micros(250);
+const MAX_IDLE: Duration = Duration::from_millis(30);
 
 impl Write for ResponseWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -79,12 +115,14 @@ impl Write for ResponseWriter {
                 "the HTTP/2 stream was closed",
             ));
         }
-        if !buf.is_empty() {
-            self.tx.send(buf.to_vec()).map_err(|_| {
+        let piece = &buf[..buf.len().min(PIECE)];
+        if !piece.is_empty() {
+            self.tx.send(piece.to_vec()).map_err(|_| {
                 std::io::Error::new(ErrorKind::BrokenPipe, "the HTTP/2 connection closed")
             })?;
+            self.wake.now();
         }
-        Ok(buf.len())
+        Ok(piece.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
@@ -128,6 +166,9 @@ struct Stream {
     /// HPACK block of the chunked body's trailer section: sent as the
     /// HEADERS frame that ends the stream (F-27 slice 1b: gRPC status).
     trailers: Option<Vec<u8>>,
+    /// The response broke off: once `pending` is sent the stream is reset,
+    /// since an ordinary end would pass what there is for the whole.
+    cut: bool,
 }
 
 /// A connection error: GOAWAY with this code, then close.
@@ -150,28 +191,18 @@ struct Conn {
     block: Option<(u32, bool, Vec<u8>, usize)>,
     goaway_received: bool,
     out: Vec<u8>,
+    /// The stream that framed a response last: the next turn starts after it.
+    served: u32,
+    /// Handed to every handler's writer.
+    wake: mpsc::SyncSender<()>,
 }
 
 /// Serve one HTTP/2 connection whose preface may still be unread. `io`
 /// must be non-blocking (or return `WouldBlock`/`TimedOut` when idle); it
 /// returns when the peer closes, after GOAWAY, or on an I/O error.
 pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
-    let mut conn = Conn {
-        handler,
-        dec: hpack::Decoder::new(),
-        streams: HashMap::new(),
-        last_stream: 0,
-        opened: 0,
-        resets: 0,
-        settings_seen: false,
-        peer_initial_window: DEFAULT_WINDOW,
-        peer_max_frame: DEFAULT_MAX_FRAME,
-        send_window: DEFAULT_WINDOW,
-        recv_window: DEFAULT_WINDOW,
-        block: None,
-        goaway_received: false,
-        out: Vec::new(),
-    };
+    let (wake, woken) = mpsc::sync_channel::<()>(1);
+    let mut conn = Conn::new(handler, wake);
     conn.dec.set_max_table_size(HEADER_TABLE_SIZE);
     // Our SETTINGS: MAX_CONCURRENT_STREAMS, MAX_HEADER_LIST_SIZE, ENABLE_PUSH 0.
     let mut settings = Vec::new();
@@ -187,7 +218,7 @@ pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
     let mut inbuf: Vec<u8> = Vec::new();
     let mut preface_done = false;
     let mut chunk = vec![0u8; 16384];
-    let mut backoff = IdleBackoff::standard();
+    let mut backoff = IdleBackoff::new(MIN_IDLE, MAX_IDLE);
     let result: Result<(), ConnError> = loop {
         let mut progressed = false;
         match io.read(&mut chunk) {
@@ -259,7 +290,8 @@ pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
             break Ok(());
         }
         if let Some(wait) = backoff.observe(progressed) {
-            std::thread::sleep(wait);
+            // A handler with output ends the wait early.
+            let _ = woken.recv_timeout(wait);
         }
     };
     if let Err(ConnError(code, _why)) = result {
@@ -277,7 +309,7 @@ pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
                 }
                 Ok(_) => break,
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
-                    std::thread::sleep(std::time::Duration::from_millis(2))
+                    std::thread::sleep(Duration::from_millis(2))
                 }
                 Err(_) => break,
             }
@@ -288,87 +320,6 @@ pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
     for s in conn.streams.values() {
         s.closed.store(true, Ordering::SeqCst);
     }
-}
-
-/// Why an HPACK header block is refused (RFC 7541).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-enum HpackError {
-    #[error("hpack: truncated integer")]
-    TruncatedInteger,
-    #[error("hpack: integer too large")]
-    IntegerTooLarge,
-    #[error("hpack: truncated string")]
-    TruncatedString,
-    #[error("hpack: dynamic table size update after a field")]
-    SizeUpdateAfterField,
-    #[error("hpack: dynamic table size update above SETTINGS_HEADER_TABLE_SIZE")]
-    SizeUpdateTooLarge,
-}
-
-/// HPACK size updates may only lower the dynamic table to at most what we
-/// advertised (RFC 7541 §4.2, §6.3); the decoder itself accepts any size,
-/// so the block is walked first. Also rejects truncated representations
-/// (the decoder would panic on some).
-fn check_hpack_block(block: &[u8]) -> Result<(), HpackError> {
-    fn int(b: &[u8], i: &mut usize, prefix: u8) -> Result<usize, HpackError> {
-        let first = *b.get(*i).ok_or(HpackError::TruncatedInteger)?;
-        *i += 1;
-        let max = (1usize << prefix) - 1;
-        let mut v = (first as usize) & max;
-        if v < max {
-            return Ok(v);
-        }
-        let mut shift = 0;
-        loop {
-            let byte = *b.get(*i).ok_or(HpackError::TruncatedInteger)?;
-            *i += 1;
-            if shift > 28 {
-                return Err(HpackError::IntegerTooLarge);
-            }
-            v += ((byte & 0x7f) as usize) << shift;
-            shift += 7;
-            if byte & 0x80 == 0 {
-                return Ok(v);
-            }
-        }
-    }
-    fn string(b: &[u8], i: &mut usize) -> Result<(), HpackError> {
-        let len = int(b, i, 7)?;
-        if b.len() - *i < len {
-            return Err(HpackError::TruncatedString);
-        }
-        *i += len;
-        Ok(())
-    }
-    let mut i = 0;
-    let mut fields = false;
-    while i < block.len() {
-        let b = block[i];
-        if b & 0x80 != 0 {
-            int(block, &mut i, 7)?;
-            fields = true;
-        } else if b & 0xc0 == 0x40 {
-            if int(block, &mut i, 6)? == 0 {
-                string(block, &mut i)?;
-            }
-            string(block, &mut i)?;
-            fields = true;
-        } else if b & 0xe0 == 0x20 {
-            if fields {
-                return Err(HpackError::SizeUpdateAfterField);
-            }
-            if int(block, &mut i, 5)? > HEADER_TABLE_SIZE {
-                return Err(HpackError::SizeUpdateTooLarge);
-            }
-        } else {
-            if int(block, &mut i, 4)? == 0 {
-                string(block, &mut i)?;
-            }
-            string(block, &mut i)?;
-            fields = true;
-        }
-    }
-    Ok(())
 }
 
 /// Writes a header block as one HEADERS frame and as many CONTINUATION
@@ -406,7 +357,8 @@ fn write_header_block(
 
 /// A header field as an HPACK literal without indexing, never Huffman: our
 /// encoder keeps no dynamic table, so the peer's table size cannot matter.
-fn encode_field(out: &mut Vec<u8>, name: &str, value: &str) {
+fn encode_field(out: &mut Vec<u8>, name: &str, value: impl AsRef<[u8]>) {
+    let value = value.as_ref();
     fn int(out: &mut Vec<u8>, mut v: usize, prefix: u8, flags: u8) {
         let max = (1usize << prefix) - 1;
         if v < max {
@@ -425,10 +377,31 @@ fn encode_field(out: &mut Vec<u8>, name: &str, value: &str) {
     int(out, name.len(), 7, 0);
     out.extend_from_slice(name.as_bytes());
     int(out, value.len(), 7, 0);
-    out.extend_from_slice(value.as_bytes());
+    out.extend_from_slice(value);
 }
 
 impl Conn {
+    fn new(handler: Handler, wake: mpsc::SyncSender<()>) -> Self {
+        Conn {
+            handler,
+            dec: hpack::Decoder::new(),
+            streams: HashMap::new(),
+            last_stream: 0,
+            opened: 0,
+            resets: 0,
+            settings_seen: false,
+            peer_initial_window: DEFAULT_WINDOW,
+            peer_max_frame: DEFAULT_MAX_FRAME,
+            send_window: DEFAULT_WINDOW,
+            recv_window: DEFAULT_WINDOW,
+            block: None,
+            goaway_received: false,
+            out: Vec::new(),
+            served: 0,
+            wake,
+        }
+    }
+
     fn stream_reset(&mut self, id: u32, code: u32) {
         let _ = write_frame(&mut self.out, FRAME_RST_STREAM, 0, id, &code.to_be_bytes());
         if let Some(s) = self.streams.remove(&id) {
@@ -667,11 +640,8 @@ impl Conn {
 
     /// A complete header block for stream `id`.
     fn headers(&mut self, id: u32, end_stream: bool, block: Vec<u8>) -> Result<(), ConnError> {
-        check_hpack_block(&block).map_err(|e| ConnError(COMPRESSION_ERROR, e.to_string()))?;
-        let decoded =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dec.decode(&block)))
-                .map_err(|_| ConnError(COMPRESSION_ERROR, "malformed header block".into()))?
-                .map_err(|e| ConnError(COMPRESSION_ERROR, format!("{e:?}")))?;
+        let decoded = decode_block(&mut self.dec, &block, MAX_HEADER_LIST)
+            .map_err(|e| ConnError(COMPRESSION_ERROR, e.to_string()))?;
         if let Some(s) = self.streams.get_mut(&id) {
             // Trailers: they must end the stream; their fields are dropped.
             if s.req_done || !end_stream {
@@ -693,11 +663,7 @@ impl Conn {
             self.stream_reset(id, REFUSED_STREAM);
             return Ok(());
         }
-        let list: usize = decoded.iter().map(|(n, v)| n.len() + v.len() + 32).sum();
-        let Some((method, head)) = (list <= MAX_HEADER_LIST)
-            .then(|| request_head(&decoded))
-            .flatten()
-        else {
+        let Some((method, head)) = decoded.as_deref().and_then(request_head) else {
             self.stream_reset(id, PROTOCOL_ERROR);
             return Ok(());
         };
@@ -719,6 +685,7 @@ impl Conn {
                 ending: false,
                 finished: false,
                 trailers: None,
+                cut: false,
             },
         );
         if end_stream {
@@ -748,17 +715,26 @@ impl Conn {
         let writer = ResponseWriter {
             tx,
             closed: Arc::clone(&s.closed),
+            wake: Wake(self.wake.clone()),
         };
         let handler = Arc::clone(&self.handler);
         webprobe_support::util::spawn_contained("h2_server", move || handler(raw, writer));
     }
 
     /// Move handler output into frames: HEADERS as soon as the head is in,
-    /// DATA as flow control allows. True when anything moved.
+    /// DATA as flow control allows, while the socket keeps up. The streams
+    /// take turns, so a large download does not hold back the others. True
+    /// when anything moved.
     fn pump_responses(&mut self) -> bool {
         let mut moved = false;
-        let ids: Vec<u32> = self.streams.keys().copied().collect();
+        let mut ids: Vec<u32> = self.streams.keys().copied().collect();
+        ids.sort_unstable();
+        let next = ids.partition_point(|&id| id <= self.served);
+        ids.rotate_left(next);
         for id in ids {
+            if self.out.len() >= OUTPUT_LOW {
+                break;
+            }
             let Some(s) = self.streams.get_mut(&id) else {
                 continue;
             };
@@ -786,29 +762,38 @@ impl Conn {
                     self.stream_reset(id, CANCEL);
                     continue;
                 }
-                s.ending = true;
+                // A body that runs until the close ends here; any other had
+                // more to come.
+                s.cut |= matches!(&s.resp, Resp::Body(left) if !matches!(left, BodyLeft::Close));
+                s.ending = !s.cut;
             }
             // DATA within the windows.
-            while !s.pending.is_empty() && self.send_window > 0 && s.send_window > 0 {
-                let n = (s.pending.len() as i64)
+            let mut sent = 0;
+            while sent < s.pending.len().min(TURN) && self.send_window > 0 && s.send_window > 0 {
+                let left = &s.pending[sent..];
+                let n = (left.len() as i64)
                     .min(self.send_window)
                     .min(s.send_window)
                     .min(self.peer_max_frame as i64) as usize;
-                let last = s.ending && n == s.pending.len() && s.trailers.is_none();
+                let last = s.ending && n == left.len() && s.trailers.is_none();
                 let _ = write_frame(
                     &mut self.out,
                     FRAME_DATA,
                     if last { FLAG_END_STREAM } else { 0 },
                     id,
-                    &s.pending[..n],
+                    &left[..n],
                 );
-                s.pending.drain(..n);
+                sent += n;
                 self.send_window -= n as i64;
                 s.send_window -= n as i64;
                 moved = true;
                 if last {
                     s.finished = true;
                 }
+            }
+            if sent > 0 {
+                s.pending.drain(..sent);
+                self.served = id;
             }
             if s.ending && s.pending.is_empty() && !s.finished {
                 match s.trailers.take() {
@@ -827,6 +812,11 @@ impl Conn {
                 }
                 s.finished = true;
                 moved = true;
+            }
+            if s.cut && s.pending.is_empty() {
+                self.stream_reset(id, INTERNAL_ERROR);
+                moved = true;
+                continue;
             }
             if s.finished && s.req_done {
                 self.streams.remove(&id);
@@ -927,7 +917,7 @@ fn feed_body(s: &mut Stream, input: &[u8]) {
                     s.resp = Resp::Done;
                 }
                 Fed::Malformed => {
-                    s.ending = true;
+                    s.cut = true;
                     s.resp = Resp::Done;
                 }
                 Fed::More => {}
@@ -958,11 +948,11 @@ fn trailer_block(fields: &[(String, String)]) -> Vec<u8> {
 /// The HPACK block of a response head (status and ordinary headers;
 /// connection-specific ones dropped, names lower-cased).
 fn response_block(head: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(head);
-    let mut lines = text.split("\r\n");
-    let status = lines
-        .next()
-        .unwrap_or("")
+    // As bytes: a value need not be UTF-8.
+    let mut lines = head
+        .split(|b| *b == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l));
+    let status = String::from_utf8_lossy(lines.next().unwrap_or_default())
         .split_whitespace()
         .nth(1)
         .filter(|c| c.len() == 3)
@@ -971,14 +961,15 @@ fn response_block(head: &[u8]) -> Vec<u8> {
     let mut block = Vec::new();
     encode_field(&mut block, ":status", &status);
     for line in lines.take_while(|l| !l.is_empty()) {
-        let Some((k, v)) = line.split_once(':') else {
+        let Some(colon) = line.iter().position(|b| *b == b':') else {
             continue;
         };
-        let name = k.trim().to_ascii_lowercase();
+        let (k, v) = (&line[..colon], &line[colon + 1..]);
+        let name = String::from_utf8_lossy(k.trim_ascii()).to_ascii_lowercase();
         if name.is_empty() || is_connection_header(&name) || name == "host" {
             continue;
         }
-        encode_field(&mut block, &name, v.trim());
+        encode_field(&mut block, &name, v.trim_ascii());
     }
     block
 }
@@ -987,13 +978,13 @@ fn response_block(head: &[u8]) -> Vec<u8> {
 /// the request is malformed (RFC 9113 §8.3).
 fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
     let (mut method, mut path, mut authority, mut scheme) = (None, None, None, None);
-    let mut headers: Vec<(String, String)> = Vec::new();
-    let mut cookies: Vec<String> = Vec::new();
+    let mut headers: Vec<(String, &[u8])> = Vec::new();
+    let mut cookies: Vec<&[u8]> = Vec::new();
     let mut regular = false;
     for (n, v) in fields {
         let name = std::str::from_utf8(n).ok()?;
-        let value = String::from_utf8_lossy(v).into_owned();
-        if value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+        let value = v.as_slice();
+        if value.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))
             || name.bytes().any(|b| {
                 b.is_ascii_uppercase()
                     || b == b'\r'
@@ -1014,7 +1005,10 @@ fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
                 "scheme" => &mut scheme,
                 _ => return None,
             };
-            if slot.replace(value).is_some() {
+            if slot
+                .replace(String::from_utf8_lossy(value).into_owned())
+                .is_some()
+            {
                 return None;
             }
             continue;
@@ -1023,7 +1017,7 @@ fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
         if is_connection_header(name) && name != "te" {
             return None;
         }
-        if name == "te" && !value.eq_ignore_ascii_case("trailers") {
+        if name == "te" && !value.eq_ignore_ascii_case(b"trailers") {
             return None;
         }
         if name == "cookie" {
@@ -1039,19 +1033,22 @@ fn request_head(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<(String, Vec<u8>)> {
         headers
             .iter()
             .find(|(k, _)| k == "host")
-            .map(|(_, v)| v.clone())
+            .map(|(_, v)| String::from_utf8_lossy(v).into_owned())
     })?;
     // Shown as Burp shows an HTTP/2 request: HTTP/1-style text, version
     // HTTP/2 (an HTTP/1 upstream gets HTTP/1.1, see net::as_http1).
-    let mut out = format!("{method} {path} HTTP/2\r\nHost: {host}\r\n");
-    for (k, v) in headers.iter().filter(|(k, _)| k != "host") {
-        out.push_str(&format!("{k}: {v}\r\n"));
+    let mut out = format!("{method} {path} HTTP/2\r\nHost: {host}\r\n").into_bytes();
+    let cookie = cookies.join(&b"; "[..]);
+    let cookie = (!cookies.is_empty()).then_some(("cookie", cookie.as_slice()));
+    let headers = headers.iter().filter(|(k, _)| k != "host");
+    for (k, v) in headers.map(|(k, v)| (k.as_str(), *v)).chain(cookie) {
+        out.extend_from_slice(k.as_bytes());
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(v);
+        out.extend_from_slice(b"\r\n");
     }
-    if !cookies.is_empty() {
-        out.push_str(&format!("cookie: {}\r\n", cookies.join("; ")));
-    }
-    out.push_str("\r\n");
-    Some((method, out.into_bytes()))
+    out.extend_from_slice(b"\r\n");
+    Some((method, out))
 }
 
 // Local-type impl of the support-crate trait (moved with io_traits in L8, #38).
@@ -1064,6 +1061,9 @@ impl webprobe_support::io_traits::ProxyIo for ResponseWriter {
         self.closed.load(Ordering::SeqCst)
     }
 }
+
+#[cfg(test)]
+mod wake_tests;
 
 #[cfg(test)]
 mod trailer_frame_tests {
@@ -1103,6 +1103,73 @@ mod trailer_frame_tests {
         assert_eq!(joined, block);
     }
 
+    /// #1805: a response that breaks off is reset once what there is of it is
+    /// out. With an ordinary end the browser would take it for the whole.
+    #[test]
+    fn a_response_that_breaks_off_is_reset() {
+        let whole = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+        let until_close = "HTTP/1.1 200 OK\r\n\r\nhi";
+        let short = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhi";
+        let no_last_chunk = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n";
+        let bad_chunk = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\nzz\r\n";
+        for (response, cut) in [
+            (whole, false),
+            (until_close, false),
+            (short, true),
+            (no_last_chunk, true),
+            (bad_chunk, true),
+        ] {
+            let mut conn = Conn::new(Arc::new(|_, _| {}), mpsc::sync_channel(1).0);
+            conn.last_stream = 1;
+            conn.opened = 1;
+            conn.settings_seen = true;
+            let (tx, rx) = mpsc::sync_channel(1);
+            let mut s = stream("GET");
+            s.rx = Some(rx);
+            conn.streams.insert(1, s);
+            tx.send(response.as_bytes().to_vec()).unwrap();
+            drop(tx);
+            while conn.pump_responses() {}
+            assert!(conn.streams.is_empty(), "{response}");
+            let sent = frames(&conn.out);
+            let body: Vec<u8> = (sent.iter())
+                .filter(|f| f.0 == FRAME_DATA)
+                .flat_map(|f| f.2.clone())
+                .collect();
+            assert_eq!(body, b"hi", "{response}");
+            let (ty, flags, payload) = sent.last().unwrap();
+            if cut {
+                assert_eq!(*ty, FRAME_RST_STREAM, "{response}");
+                assert_eq!(payload[..], INTERNAL_ERROR.to_be_bytes());
+            } else {
+                assert_eq!((*ty, *flags), (FRAME_DATA, FLAG_END_STREAM), "{response}");
+            }
+        }
+    }
+
+    /// #1805: header values are bytes, in both directions.
+    #[test]
+    fn header_values_that_are_not_utf8_keep_their_bytes() {
+        let field = |n: &[u8], v: &[u8]| (n.to_vec(), v.to_vec());
+        let (_, head) = request_head(&[
+            field(b":method", b"GET"),
+            field(b":scheme", b"https"),
+            field(b":authority", b"h.test"),
+            field(b":path", b"/"),
+            field(b"x-a", b"caf\xe9"),
+            field(b"cookie", b"a=\xff"),
+            field(b"cookie", b"b=1"),
+        ])
+        .unwrap();
+        assert_eq!(
+            head,
+            b"GET / HTTP/2\r\nHost: h.test\r\nx-a: caf\xe9\r\ncookie: a=\xff; b=1\r\n\r\n"
+        );
+        let block = response_block(b"HTTP/1.1 200 OK\r\nX-B: \xe9 \r\n\r\n");
+        let fields = hpack::Decoder::new().decode(&block).unwrap();
+        assert_eq!(fields, [field(b":status", b"200"), field(b"x-b", b"\xe9")]);
+    }
+
     #[test]
     fn a_small_trailer_block_is_one_headers_frame() {
         let block = trailer_block(&[("grpc-status".into(), "0".into())]);
@@ -1130,7 +1197,60 @@ mod trailer_frame_tests {
             ending: false,
             finished: false,
             trailers: None,
+            cut: false,
         }
+    }
+
+    /// #1802: with windows far larger than the output buffer, two large
+    /// responses are framed in turns, and only as fast as the socket takes
+    /// them. Every byte still goes out, in order.
+    #[test]
+    fn large_responses_take_turns_and_wait_for_the_socket() {
+        const LEN: usize = 6 * 1024 * 1024;
+        let body: Vec<u8> = (0..LEN).map(|i| (i / 7 % 251) as u8).collect();
+        let mut conn = Conn::new(Arc::new(|_, _| {}), mpsc::sync_channel(1).0);
+        conn.send_window = MAX_WINDOW;
+        for id in [1, 3] {
+            let mut s = stream("GET");
+            s.id = id;
+            s.send_window = MAX_WINDOW;
+            s.resp = Resp::Done;
+            s.pending = body.clone();
+            s.ending = true;
+            conn.streams.insert(id, s);
+        }
+        // Nothing is written yet: the queue stops far below the flood limit.
+        for _ in 0..200 {
+            conn.pump_responses();
+        }
+        assert!(conn.out.len() >= OUTPUT_LOW);
+        assert!(conn.out.len() < OUTPUT_LOW + 2 * TURN, "{}", conn.out.len());
+        let mut got: HashMap<u32, Vec<u8>> = HashMap::new();
+        let mut ended = Vec::new();
+        loop {
+            let mut at = 0;
+            while let Ok(Some((f, n))) = parse_frame(&conn.out[at..], DEFAULT_MAX_FRAME) {
+                at += n;
+                assert_eq!(f.ty, FRAME_DATA);
+                got.entry(f.stream)
+                    .or_default()
+                    .extend_from_slice(&f.payload);
+                if f.flags & FLAG_END_STREAM != 0 {
+                    ended.push(f.stream);
+                }
+            }
+            assert_eq!(at, conn.out.len());
+            conn.out.clear();
+            let len = |id| got.get(&id).map_or(0, Vec::len);
+            assert!(len(1).abs_diff(len(3)) <= TURN, "{} {}", len(1), len(3));
+            if !conn.pump_responses() {
+                break;
+            }
+        }
+        ended.sort_unstable();
+        assert_eq!(ended, [1, 3]);
+        assert!(got[&1] == body && got[&3] == body);
+        assert!(conn.streams.is_empty());
     }
 
     /// #1480: a response whose header block is over the peer's frame size
@@ -1219,53 +1339,5 @@ mod trailer_frame_tests {
         assert!(f.iter().all(|x| x.2.len() <= 16));
         assert_eq!(f[3].1, FLAG_END_HEADERS);
         assert!(f[1..3].iter().all(|x| x.1 == 0));
-    }
-}
-
-#[cfg(test)]
-mod hpack_error_tests {
-    use super::*;
-
-    /// #34: a header block the walk refuses says why with a typed error, and
-    /// its text is what it always was.
-    #[test]
-    fn hpack_refusals_are_typed_and_keep_their_text() {
-        let cases: [(&[u8], HpackError, &str); 5] = [
-            (
-                &[0xff],
-                HpackError::TruncatedInteger,
-                "hpack: truncated integer",
-            ),
-            (
-                &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
-                HpackError::IntegerTooLarge,
-                "hpack: integer too large",
-            ),
-            (
-                &[0x00, 0x05],
-                HpackError::TruncatedString,
-                "hpack: truncated string",
-            ),
-            (
-                &[0x82, 0x20],
-                HpackError::SizeUpdateAfterField,
-                "hpack: dynamic table size update after a field",
-            ),
-            (
-                // A size update of 4097, one above what we advertise.
-                &[0x3f, 0xe2, 0x1f],
-                HpackError::SizeUpdateTooLarge,
-                "hpack: dynamic table size update above SETTINGS_HEADER_TABLE_SIZE",
-            ),
-        ];
-        for (block, error, text) in cases {
-            let got = check_hpack_block(block).unwrap_err();
-            assert_eq!(got, error, "{block:02x?}");
-            assert_eq!(got.to_string(), text);
-        }
-        // An indexed field, and a size update at the start within the limit.
-        assert_eq!(check_hpack_block(&[0x82]), Ok(()));
-        assert_eq!(check_hpack_block(&[0x3f, 0xe1, 0x1f, 0x82]), Ok(()));
-        assert_eq!(check_hpack_block(&[]), Ok(()));
     }
 }

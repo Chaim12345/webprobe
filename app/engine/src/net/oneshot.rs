@@ -162,7 +162,8 @@ pub struct OneShotOutcome {
     /// The exact bytes the call carried (evidence: what was validated is
     /// what was sent).
     pub request: Arc<[u8]>,
-    /// The bounded response bytes, when any arrived.
+    /// The bounded bytes of the final response, when any arrived. Interim
+    /// (1xx) heads before it are left out; `bytes_read` counts them.
     pub response: Option<Arc<[u8]>>,
     /// Human context for non-success outcomes; never carries secrets.
     pub detail: Option<String>,
@@ -702,7 +703,7 @@ fn run(
                 };
                 let detail = if complete {
                     None
-                } else if buf.is_empty() {
+                } else if nonempty(&buf).is_none() {
                     Some("the connection closed without a response".into())
                 } else {
                     Some("the connection closed mid-body".into())
@@ -797,7 +798,9 @@ fn certainty_after_write(written: usize, read: usize) -> Certainty {
     }
 }
 
+/// The final response in what was read, when any of it arrived.
 fn nonempty(buf: &[u8]) -> Option<Arc<[u8]>> {
+    let buf = &buf[final_start(buf)..];
     if buf.is_empty() {
         None
     } else {
@@ -1031,23 +1034,28 @@ fn validate_framing(call: &OneShotCall) -> Result<String, FramingError> {
     }
 }
 
-/// The response's final head: the first head that is not an interim 1xx
-/// (RFC 9110 15.2: every 1xx but 101 is interim and a further head
-/// follows; 101 Switching Protocols is final). Returns the head's end
-/// offset in `buf` and its parsed parts, or None while the final head
-/// has not fully arrived.
-fn final_head(buf: &[u8]) -> Option<(usize, util::HttpParts)> {
-    let mut offset = 0;
-    loop {
-        let head_end = util::find_sub(&buf[offset..], b"\r\n\r\n").map(|i| offset + i + 4)?;
-        let parts = util::parse_http(&buf[offset..head_end]);
+/// Where the final response starts: past the interim heads that have fully
+/// arrived (RFC 9110 15.2: every 1xx but 101 is interim and a further head
+/// follows; 101 Switching Protocols is final).
+fn final_start(buf: &[u8]) -> usize {
+    let mut start = 0;
+    while let Some(len) = util::find_sub(&buf[start..], b"\r\n\r\n").map(|i| i + 4) {
+        let parts = util::parse_http(&buf[start..start + len]);
         let status: u16 = parts.status.parse().unwrap_or(0);
-        if (100..200).contains(&status) && status != 101 {
-            offset = head_end;
-            continue;
+        if !(100..200).contains(&status) || status == 101 {
+            break;
         }
-        return Some((head_end, parts));
+        start += len;
     }
+    start
+}
+
+/// The final response's head: its end offset in `buf` and its parsed
+/// parts, or None while it has not fully arrived.
+fn final_head(buf: &[u8]) -> Option<(usize, util::HttpParts)> {
+    let start = final_start(buf);
+    let end = util::find_sub(&buf[start..], b"\r\n\r\n").map(|i| start + i + 4)?;
+    Some((end, util::parse_http(&buf[start..end])))
 }
 
 /// The response in `buf` is complete per its own framing. A response
@@ -1806,8 +1814,9 @@ mod tests {
         assert!(outcome.complete);
         assert_eq!(
             &*outcome.response.unwrap(),
-            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
         );
+        assert_eq!(outcome.bytes_read, 68, "the interim head was read too");
     }
 
     #[test]

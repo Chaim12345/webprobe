@@ -134,6 +134,30 @@ fn a_tree_of_2000_requests_draws_in_under_2_ms() {
     assert!(runs[20] < 2.0, "the usual frame took {:.2} ms", runs[20]);
 }
 
+/// The same goal, counted rather than timed, so it runs everywhere: a frame
+/// of a tree of 2,000 requests builds no rows and draws as many as a frame of
+/// one of 200.
+#[test]
+fn a_frame_of_2000_requests_draws_only_the_rows_in_view() {
+    let drawn = |requests| {
+        let shared = net::Shared::in_memory();
+        add_requests(&shared, requests);
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        let ctx = egui::Context::default();
+        settle(&mut app, &ctx);
+        let built = app.rops.api.tree.builds;
+        for _ in 0..20 {
+            frame(&mut app, &ctx);
+        }
+        assert_eq!(app.rops.api.tree.builds, built, "rows built again");
+        app.rops.api.tree.drawn
+    };
+    let (few, many) = (drawn(200), drawn(2_000));
+    assert!(few > 0 && few < 100, "{few} rows drawn");
+    assert_eq!(many, few);
+}
+
 /// A frame, its build and its tessellation in ms, and how many shapes it has.
 fn frame(app: &mut App, ctx: &egui::Context) -> (f64, f64, usize) {
     frame_with(app, ctx, Vec::new())
@@ -194,25 +218,24 @@ fn a_long_history_is_not_gone_through_in_a_frame() {
     assert!(app.hist.build.is_running());
     assert_eq!(app.hist.sel, Some(ROWS), "the selection waits for the view");
     settle(&mut app, &ctx);
-    let ids = |app: &App| app.hist.cache.iter().map(|e| e.id).collect::<Vec<_>>();
+    let ids = |app: &App| app.hist.cache.to_vec();
     assert_eq!(ids(&app), (1..=ROWS).rev().collect::<Vec<_>>());
-    assert_eq!(*app.hist.cache_order, ids(&app));
 
     // While another order is being made the old one stays, a row that comes
     // in meanwhile is there afterwards, and so is a note given meanwhile.
     app.hist.table.sort_col = 0;
     app.hist.table.sort_asc = true;
     frame(&mut app, &ctx);
-    assert_eq!(app.hist.cache[0].id, ROWS);
+    assert_eq!(app.hist.cache[0], ROWS);
     let mut row = app.shared.history.get(5).unwrap();
     row.id = ROWS + 1;
     app.shared.history.push(row);
     let noted = |h: &mut net::HistEntry| h.note = Some("n".into());
     app.shared.history.update(7, noted);
-    super::history::history_patch_row(&mut app, 7, noted);
     settle(&mut app, &ctx);
     assert_eq!(ids(&app), (1..=ROWS + 1).collect::<Vec<_>>());
-    assert_eq!(app.hist.cache[6].note.as_deref(), Some("n"));
+    let seventh = app.shared.history.entry(app.hist.cache[6]).unwrap();
+    assert_eq!((seventh.id, seventh.note.as_deref()), (7, Some("n")));
 
     // Rows deleted while a view is being made do not come back with it.
     app.hist.table.sort_asc = false;
@@ -240,6 +263,50 @@ fn a_long_history_is_not_gone_through_in_a_frame() {
     frame(&mut app, &ctx);
     assert!(!app.target.site_build.is_running());
     assert_eq!(app.target.site_cache.version, version);
+}
+
+/// The table lists each row once, whatever comes and goes between two frames
+/// without the table being told (#913, #1063): a row numbered before one that
+/// is already there, and as many new rows as were removed.
+#[test]
+fn the_history_table_follows_rows_that_come_and_go() {
+    let mut app = full_app(20);
+    let ctx = egui::Context::default();
+    app.tab = Tab::Proxy;
+    app.hist.proxy_sub = 1;
+    let row = |id: u64| net::HistEntry {
+        id,
+        ..Default::default()
+    };
+    let listed = |app: &mut App| {
+        settle(app, &ctx);
+        app.hist.cache.to_vec()
+    };
+    let down = |without: &'static [u64], from: u64| -> Vec<u64> {
+        (1..=from)
+            .rev()
+            .filter(|id| !without.contains(id))
+            .collect()
+    };
+    assert_eq!(listed(&mut app), down(&[], 20));
+    // 21 ends after 22 does.
+    app.shared.history.push(row(22));
+    assert_eq!(listed(&mut app), down(&[21], 22));
+    app.shared.history.push(row(21));
+    assert_eq!(listed(&mut app), down(&[], 22));
+    // An agent tool removes a row and the proxy records one: as many as before.
+    let removed = app.shared.history.remove_where(|e| e.id == 4);
+    app.shared.history.push(row(23));
+    assert_eq!(listed(&mut app), down(&[4], 23));
+    // Put back in its old place, before rows the table has read.
+    app.shared.history.restore(removed);
+    assert_eq!(listed(&mut app), down(&[], 23));
+    // The newest one goes, which is where the table had read to.
+    app.shared.history.retain(|e| e.id != 23);
+    app.shared.history.push(row(24));
+    assert_eq!(listed(&mut app), down(&[23], 24));
+    app.shared.history.clear();
+    assert!(listed(&mut app).is_empty());
 }
 
 /// Down, Up and End move the selection of whichever table has the keyboard,
@@ -391,8 +458,71 @@ fn a_screen_left_alone_does_no_work_that_grows_with_its_data() {
     );
 }
 
+/// The messages of an opened project are in its file (DL-6). The panes show
+/// them, and the thread that draws does not read the file for it.
+#[cfg(debug_assertions)]
+#[test]
+fn the_messages_of_an_opened_project_are_read_by_a_worker() {
+    use webprobe_core::project;
+    let dir = std::env::temp_dir().join(format!("wp-frame-filed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("p.wpdb");
+    let mut app = full_app(50);
+    project::save(&path, &project::capture_engine(&app.shared)).unwrap();
+    let recorded = app.shared.history.get(7).unwrap();
+    let data = project::open(&path).unwrap();
+    app.shared
+        .history
+        .replace_with(project::prepare_history(&data));
+    let in_file = app.shared.history.get(7).unwrap();
+    assert!(in_file.req_raw.filed_as().is_some(), "it is in the file");
+
+    let ctx = egui::Context::default();
+    let reads = project::db::reads_here();
+    app.tab = Tab::Proxy;
+    app.hist.proxy_sub = 1;
+    app.hist.start_over();
+    settle(&mut app, &ctx);
+    app.hist.sel = Some(7);
+    let start = std::time::Instant::now();
+    while app.detail.shown.is_none() && start.elapsed().as_secs() < 20 {
+        frame(&mut app, &ctx);
+    }
+    let shown = app.detail.shown.as_ref().expect("the item is shown");
+    assert_eq!(shown.entry.resp_raw, recorded.resp_raw);
+    assert_eq!(shown.entry.req_raw, recorded.req_raw);
+    for _ in 0..20 {
+        frame(&mut app, &ctx);
+    }
+    assert_eq!(project::db::reads_here(), reads, "read while drawing");
+
+    // The Logger's rules look at the messages of every row.
+    app.log.store.lock().rules = std::sync::Arc::new(webprobe_core::log_expr::LoggerRules {
+        expression: "response.body contains \":7,\"".into(),
+        ..Default::default()
+    });
+    app.tab = Tab::Logger;
+    let start = std::time::Instant::now();
+    frame(&mut app, &ctx);
+    while (app.log.rows_cache.is_empty() || app.log.rules_ui.is_waiting())
+        && start.elapsed().as_secs() < 20
+    {
+        frame(&mut app, &ctx);
+    }
+    let kept: Vec<_> = app.log.rows_cache.iter().map(|row| row.hist_id).collect();
+    assert_eq!(kept, [Some(7)]);
+    assert_eq!(
+        project::db::reads_here(),
+        reads,
+        "read for the Logger's rules"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(debug_assertions)]
 fn guard_screens() {
+    let file_reads = webprobe_core::project::db::reads_here;
     let parses = || crate::util::PARSE_HTTP_CALLS.load(std::sync::atomic::Ordering::SeqCst);
     let mut app = full_app(GUARD_ROWS);
     app.shared
@@ -448,8 +578,12 @@ fn guard_screens() {
         );
         for n in 1..=20 {
             let parsed = parses();
+            let read = file_reads();
             let locked = app.shared.history.lock_count();
             frame(&mut app, &ctx);
+            if file_reads() != read {
+                failed.push(format!("{screen}, frame {n}: the project file was read"));
+            }
             let parsed = parses() - parsed;
             let locked = app.shared.history.lock_count() - locked;
             if parsed != 0 {
@@ -473,6 +607,245 @@ fn guard_screens() {
     assert!(!app.dash.scan_rows.is_empty());
     assert_eq!(app.org.rows.len() as u64, GUARD_ROWS);
     assert!(app.detail.insp.rebuilds() > 0);
+    guard_render_view(&mut app, &ctx);
+    guard_api_scripts();
+}
+
+/// The same for the API tab with the scripts and their results showing
+/// (AC-7): 2,000 requests and test lines cost a frame no parse, no rebuild
+/// of the tree, no write and no more shapes than a few dozen do.
+#[cfg(debug_assertions)]
+fn guard_api_scripts() {
+    use webprobe_core::api_client::{self as engine, HandReport, TestLine};
+    use webprobe_core::api_workbench::TestOutcome;
+    let parses = || crate::util::PARSE_HTTP_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+    let shared = net::Shared::in_memory();
+    add_requests(&shared, 2_000);
+    let script = "pm.test('ok', () => {});\n".repeat(200);
+    let written = engine::update(&shared, |section| {
+        let c = &mut section.collections[0];
+        c.pre_request_script.clone_from(&script);
+        c.post_response_script.clone_from(&script);
+        Ok::<_, std::convert::Infallible>(())
+    });
+    assert!(written.is_ok());
+    let mut app = App::new(shared);
+    app.tab = Tab::Api;
+    let (collection, id) = {
+        let section = engine::current(&app.shared);
+        let c = &section.collections[0];
+        let first = engine::all_requests(c)[0].request.id.clone();
+        (c.id.clone(), first)
+    };
+    app.rops.api.open(&app.shared, &collection, &id);
+    app.rops.api.tabs[0].sub = 5;
+    let report = |n: usize| HandReport {
+        tests: (0..n)
+            .map(|i| TestLine {
+                name: format!("test {i}"),
+                outcome: TestOutcome::Passed,
+            })
+            .collect(),
+        ..HandReport::default()
+    };
+    let ctx = egui::Context::default();
+    let still = |app: &mut App, what: &str| {
+        settle(app, &ctx);
+        let built = app.rops.api.tree.builds;
+        let revision = engine::revision(&app.shared);
+        let mut shapes = 0;
+        for n in 1..=20 {
+            let parsed = parses();
+            shapes = frame(app, &ctx).2;
+            assert_eq!(parses() - parsed, 0, "{what}, frame {n}: parse_http calls");
+        }
+        assert_eq!(
+            app.rops.api.tree.builds, built,
+            "{what}: the tree was built"
+        );
+        assert_eq!(engine::revision(&app.shared), revision, "{what}: written");
+        assert!(app.rops.api.tree.drawn < 100, "{what}");
+        shapes
+    };
+    app.rops.api.tabs[0].send.show_report(report(100));
+    let few = still(&mut app, "Scripts and Tests");
+    app.rops.api.tabs[0].send.show_report(report(2_000));
+    let many = still(&mut app, "Scripts and 2,000 tests");
+    assert!(many <= few + 4, "{few} shapes became {many}");
+
+    app.rops.api.tree.selected = Some(crate::api_client::tree::NodeKey {
+        collection,
+        path: Vec::new(),
+    });
+    app.rops.api.levels.open = true;
+    still(&mut app, "a collection's scripts");
+    assert!(app.rops.api.levels.open);
+}
+
+/// The same for the Render view (#1707): once a response is shown, a frame
+/// parses nothing and has no page drawn, whether it is no page, an image, a
+/// page's text or its picture.
+#[cfg(debug_assertions)]
+fn guard_render_view(app: &mut App, ctx: &egui::Context) {
+    let parses = || crate::util::PARSE_HTTP_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+    crate::render_tab::publish(ctx, &app.shared, |_| None);
+    let pages = webprobe_core::render_page::worker::Pages::of(&app.shared);
+    let mut row = app.shared.history.get(GUARD_ROWS).expect("a row");
+    let mut add = |kind: &str, body: &[u8]| {
+        row.id += 1;
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n\r\n");
+        row.resp_raw = Some([head.as_bytes(), body].concat().into());
+        app.shared.history.push(row.clone());
+        row.id
+    };
+    let page = add("text/html", b"<h1>Hello</h1>");
+    let image = add("image/png", b"\x89PNG\r\n\x1a\n");
+    app.tab = Tab::Proxy;
+    app.hist.proxy_sub = 1;
+    app.detail.resp_pane.view = 3;
+    // The default filter hides images, and a hidden row is not selected.
+    app.hist.filter.show_images = true;
+    settle(app, ctx);
+    let mut failed = Vec::new();
+    for (what, id, picture) in [
+        ("a JSON response", GUARD_ROWS, false),
+        ("an image", image, false),
+        ("a page's text", page, false),
+        ("a page's picture", page, true),
+    ] {
+        // As text first: the picture is put in place below, so that no
+        // browser is started for it.
+        app.detail.resp_pane.render_as_text = true;
+        app.hist.sel = Some(id);
+        settle(app, ctx);
+        assert_eq!(app.hist.sel, Some(id), "{what} is selected");
+        assert_eq!(app.detail.resp_pane.view, 3, "{what} is in Render");
+        if picture {
+            app.detail.resp_pane.set_page_drawn(ctx);
+            app.detail.resp_pane.render_as_text = false;
+        }
+        frame(app, ctx);
+        for n in 1..=20 {
+            let before = parses();
+            frame(app, ctx);
+            let parsed = parses() - before;
+            if parsed != 0 {
+                failed.push(format!(
+                    "Render, {what}, frame {n}: {parsed} parse_http calls"
+                ));
+            }
+        }
+        assert_eq!(app.detail.resp_pane.page_is_drawn(), picture, "{what}");
+        assert_eq!(pages.asked(), 0, "{what}: a page was asked for");
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    guard_render_screens(app, ctx, page);
+}
+
+/// And for the other screens that give the Render view a page's address:
+/// with history row `page` shown, Render parses no more in a frame than
+/// Pretty does there, whatever the rest of the screen costs.
+#[cfg(debug_assertions)]
+fn guard_render_screens(app: &mut App, ctx: &egui::Context, page: u64) {
+    type Pick = fn(&mut App, &net::HistEntry);
+    type Pane = fn(&mut App) -> &mut crate::msgpane::PaneState;
+    /// The most parse_http calls of a frame, of twenty.
+    fn parsed(app: &mut App, ctx: &egui::Context) -> u64 {
+        let parses = || crate::util::PARSE_HTTP_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+        frame(app, ctx);
+        let calls = (0..20).map(|_| {
+            let before = parses();
+            frame(app, ctx);
+            parses() - before
+        });
+        calls.max().unwrap_or(0)
+    }
+    let screens: [(&str, Tab, Pick, Pane); 4] = [
+        (
+            "Site map",
+            Tab::Target,
+            |a, e| {
+                a.target.node = Some((net::history_host(e), "/".into()));
+                a.target.entry = Some((false, e.id));
+            },
+            |a| &mut a.target.site_resp_pane,
+        ),
+        (
+            "Logger",
+            Tab::Logger,
+            |a, e| {
+                let row = a.log.rows_cache.iter().find(|r| r.hist_id == Some(e.id));
+                a.log.sel = Some(row.expect("the Logger mirrors the row").id);
+            },
+            |a| &mut a.log.resp_pane,
+        ),
+        (
+            "Repeater",
+            Tab::Repeater,
+            |a, e| {
+                let request = String::from_utf8_lossy(&e.req_raw).into_owned();
+                let response = e.resp_raw.as_ref().map(|r| r.to_vec());
+                let mut reps = a.shared.repeaters.lock();
+                reps.push(net::RepTab {
+                    id: 1,
+                    name: "1".into(),
+                    host: e.host.clone(),
+                    port: e.port,
+                    https: e.https,
+                    request: request.clone(),
+                    response: response.clone(),
+                    result_line: String::new(),
+                    history: vec![std::sync::Arc::new(net::RepHistoryEntry {
+                        request,
+                        response: net::RepHistoryEntry::kept(response.as_deref()),
+                        status: String::new(),
+                        request_body: None,
+                    })],
+                    response_sources: Vec::new(),
+                    hist_pos: 0,
+                    ws: None,
+                });
+                a.repeater.sel = reps.len() - 1;
+            },
+            |a| &mut a.repeater.resp_pane,
+        ),
+        (
+            "Search",
+            Tab::Search,
+            |a, e| a.search.sel_entry = Some(e.clone()),
+            |a| &mut a.search.resp_pane,
+        ),
+    ];
+    let pages = webprobe_core::render_page::worker::Pages::of(&app.shared);
+    let entry = app.shared.history.get(page).expect("the page's row");
+    let mut failed = Vec::new();
+    for (screen, tab, pick, pane) in screens {
+        app.tab = tab;
+        settle(app, ctx);
+        pick(app, &entry);
+        pane(app).view = 0;
+        settle(app, ctx);
+        let pretty = parsed(app, ctx);
+        // As text before the view changes, so that no browser is started.
+        pane(app).render_as_text = true;
+        pane(app).view = 3;
+        settle(app, ctx);
+        let text = parsed(app, ctx);
+        assert!(!pane(app).page_is_drawn(), "{screen}: the text is shown");
+        pane(app).set_page_drawn(ctx);
+        pane(app).render_as_text = false;
+        let picture = parsed(app, ctx);
+        assert!(pane(app).page_is_drawn(), "{screen}: the picture is shown");
+        for (what, calls) in [("text", text), ("picture", picture)] {
+            if calls > pretty {
+                failed.push(format!(
+                    "{screen}, Render ({what}): {calls} parse_http calls a frame, Pretty: {pretty}"
+                ));
+            }
+        }
+        assert_eq!(pages.asked(), 0, "{screen}: a page was asked for");
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 #[test]

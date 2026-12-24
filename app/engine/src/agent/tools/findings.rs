@@ -10,7 +10,7 @@ use crate::net::Shared;
 use super::ToolResult;
 
 /// The severities the UI knows (DarkTheme.json ui.issue colors).
-const SEVERITIES: [&str; 4] = ["high", "medium", "low", "info"];
+pub const SEVERITIES: [&str; 4] = ["high", "medium", "low", "info"];
 
 /// Args: `name`, `severity` (high|medium|low|info), `detail`, `host`,
 /// `path`, `evidence` (array of history ids). `owns` answers "did this

@@ -5,11 +5,12 @@
 //! path lands in slice 4). The op log (`ops.log`) arrives with slice 3.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use webprobe_engine::project::{self, ProjectData, ProjectError};
+use webprobe_support::files::write_private_atomic;
 use webprobe_support::util::now_secs;
 
 use crate::{hex_lower, random_bytes};
@@ -138,6 +139,19 @@ pub enum StoreError {
     HistoryBatchTooLarge(usize),
     #[error("the stored history batch of op {0} is missing or damaged")]
     HistoryDamaged(u64),
+    /// An append failed and what it wrote could not be taken back out. The
+    /// file must be read again, which repairs its end, before the next
+    /// append.
+    #[error("cannot write {}: {source}; the unfinished part is still in the file ({undo})", .path.display())]
+    Unfinished {
+        path: PathBuf,
+        source: std::io::Error,
+        undo: std::io::Error,
+    },
+    #[error(
+        "{} holds an operation at byte {offset} that this version of the server cannot read; it may come from a newer version", .path.display()
+    )]
+    UnknownOp { path: PathBuf, offset: usize },
 }
 
 pub(crate) fn io<'a>(
@@ -148,6 +162,39 @@ pub(crate) fn io<'a>(
         action,
         path: path.to_path_buf(),
         source,
+    }
+}
+
+/// Append to a log file and flush it: all of what `write` writes, or
+/// nothing. When the write or the flush fails (a full disk), the file is cut
+/// back to its old length, so the next append does not land after half a
+/// frame. Returns where the new bytes start.
+///
+/// The caller holds the lock that orders the writers of this file.
+pub(crate) fn append_whole(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<u64, StoreError> {
+    // Not append mode: Windows does not let such a handle cut the file.
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(io("open", path))?;
+    let start = file
+        .seek(std::io::SeekFrom::End(0))
+        .map_err(io("read", path))?;
+    let Err(source) = write(&mut file).and_then(|()| file.sync_data()) else {
+        return Ok(start);
+    };
+    match file.set_len(start).and_then(|()| file.sync_data()) {
+        Ok(()) => Err(io("write", path)(source)),
+        Err(undo) => Err(StoreError::Unfinished {
+            path: path.to_path_buf(),
+            source,
+            undo,
+        }),
     }
 }
 
@@ -175,34 +222,13 @@ fn new_op_id() -> String {
 
 /// Serialize `value` and atomically replace `path`, the desktop save path's
 /// discipline: a unique sibling temp file, flushed, then renamed into place.
+/// Only the server's user can read it.
 pub(crate) fn write_json_atomic<T: Serialize>(
     path: &Path,
     value: &T,
 ) -> Result<(), std::io::Error> {
     let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("data")
-        .to_string();
-    let temporary = path.with_file_name(format!(
-        ".{file_name}.{}-{}.tmp",
-        std::process::id(),
-        hex_lower(&random_bytes::<4>())
-    ));
-    let write = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, path)
-    })();
-    if write.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    write
+    write_private_atomic(path, &bytes)
 }
 
 /// Design D4: the server never stores client-cert private keys. Embedded
@@ -709,34 +735,6 @@ fn append_event(pdir: &Path, meta: &mut ProjectMeta, event: &AuditEvent) -> Resu
     write_json_atomic(&pdir.join(META_FILE), meta).map_err(io("write", &pdir.join(META_FILE)))
 }
 
-/// Write `bytes` to `path` through a flushed sibling temp file and a
-/// rename, so a reader sees the old file or the whole new one.
-fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("data")
-        .to_string();
-    let temporary = path.with_file_name(format!(
-        ".{file_name}.{}-{}.tmp",
-        std::process::id(),
-        hex_lower(&random_bytes::<4>())
-    ));
-    let write = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, path)
-    })();
-    if write.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    write
-}
-
 /// The fewest records `--audit-max-records` accepts. Every move to an
 /// archive starts the live log with one link record, so a smaller cap
 /// would archive on every append.
@@ -786,7 +784,7 @@ pub fn enforce_audit_retention(
     let name = archive_name(first_seq, tail.seq);
     let archive = pdir.join(&name);
     let live = std::fs::read(&path).map_err(io("read", &path))?;
-    write_bytes_atomic(&archive, &live).map_err(io("write", &archive))?;
+    write_private_atomic(&archive, &live).map_err(io("write", &archive))?;
     let mut meta = load_meta(&pdir)?;
     let seq = meta.next_audit_seq.max(tail.seq + 1);
     let record = serde_json::json!({
@@ -805,7 +803,7 @@ pub fn enforce_audit_retention(
         source,
     })?;
     line.push(b'\n');
-    write_bytes_atomic(&path, &line).map_err(io("write", &path))?;
+    write_private_atomic(&path, &line).map_err(io("write", &path))?;
     meta.next_audit_seq = seq + 1;
     write_json_atomic(&pdir.join(META_FILE), &meta).map_err(io("write", &pdir.join(META_FILE)))?;
     Ok(Some(name))
@@ -1057,7 +1055,7 @@ pub fn create_project(
     summary.uuids_assigned = stamp_item_identity(&mut data);
     let id = new_project_id();
     let pdir = dir.join(&id);
-    std::fs::create_dir(&pdir).map_err(io("create", &pdir))?;
+    webprobe_support::util::private_dir(&pdir).map_err(io("create", &pdir))?;
     // Nobody else knows the new id yet, but the lock is the rule for every
     // audit append, so the import takes it like any other writer.
     let _lock = lock_project(&pdir)?;

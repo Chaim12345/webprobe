@@ -4,13 +4,14 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, RichText, Ui, text::LayoutJob};
-use webprobe_core::api_client::{self as engine, Auth};
+use webprobe_core::api_client::{self as engine, Auth, Body, StreamKind};
 use webprobe_core::api_workbench::{Vars, unresolved};
 use webprobe_core::net;
 
 use crate::{msgpane, theme};
 
 use super::ApiView;
+use super::auth::text_row as field;
 use super::tabs::RequestTab;
 
 const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
@@ -52,7 +53,7 @@ fn variable_help(ui: &mut Ui, tab: &RequestTab, names: &[String]) {
     }
 }
 
-fn environment_selector(view: &ApiView, shared: &net::Shared, ui: &mut Ui) {
+pub(super) fn environment_selector(view: &ApiView, shared: &net::Shared, ui: &mut Ui) {
     let active = view.active_environment.as_deref();
     let shown = view
         .environments
@@ -104,6 +105,8 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
         return;
     };
     let mut send = false;
+    let mut code = false;
+    let stream_kind = engine::stream_kind(&tab.draft, &tab.context.vars);
     ui.horizontal(|ui| {
         let before = tab.draft.method.clone();
         egui::ComboBox::from_id_salt("api_method")
@@ -129,7 +132,9 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
             ui.painter()
                 .layout_job(url_job(text.as_str(), vars, font.clone()))
         };
-        let width = (ui.available_width() - 150.0).max(120.0);
+        let scripted = stream_kind.is_none() && tab.has_scripts();
+        let beside = if scripted { 330.0 } else { 210.0 };
+        let width = (ui.available_width() - beside).max(120.0);
         let field = ui.add(
             egui::TextEdit::singleline(&mut tab.url)
                 .id(egui::Id::unique(("api_url", tab.id.as_str())))
@@ -149,13 +154,51 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
             let names = engine::variable_names(&tab.url);
             field.on_hover_ui(|ui| variable_help(ui, tab, &names));
         }
-        if tab.send.busy() {
-            if ui.button("Cancel").clicked() {
-                tab.send.cancel();
-                send = false;
+        match stream_kind {
+            Some(kind) => {
+                let (open, close) = if kind == StreamKind::WebSocket {
+                    ("Connect", "Disconnect")
+                } else {
+                    ("Listen", "Stop")
+                };
+                if tab.stream.connected() {
+                    send = false;
+                    if ui.button(close).clicked() {
+                        tab.stream.disconnect();
+                    }
+                } else if ui.button(open).clicked() {
+                    send = true;
+                }
             }
-        } else if ui.button("Send").clicked() {
-            send = true;
+            None if tab.send.busy() => {
+                let stop = if tab.send.scripts_running() {
+                    "Stop scripts"
+                } else {
+                    "Cancel"
+                };
+                if ui.button(stop).clicked() {
+                    tab.send.cancel();
+                    send = false;
+                }
+            }
+            None => {
+                if ui.button("Send").clicked() {
+                    send = true;
+                }
+            }
+        }
+        if scripted {
+            let mut run = !tab.skip_scripts;
+            if ui
+                .checkbox(&mut run, "Run scripts")
+                .on_hover_text("Run the pre-request and post-response scripts on Send")
+                .changed()
+            {
+                tab.skip_scripts = !run;
+            }
+        }
+        if ui.button("Code").clicked() {
+            code = true;
         }
         if ui
             .add_enabled(tab.dirty && !tab.orphan, egui::Button::new("Save"))
@@ -164,15 +207,38 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
             tab.save(shared);
         }
     });
-    if send && !tab.send.busy() {
-        super::response::start(tab, shared, &view.allowed_files);
+    match stream_kind {
+        Some(kind) if send && !tab.stream.connected() => {
+            super::stream::connect(tab, shared, kind);
+        }
+        None if send && !tab.send.busy() => {
+            if tab.runs_scripts() {
+                let hosts = &view.runner.script_hosts;
+                super::response::start_scripted(tab, shared, &view.allowed_files, hosts);
+            } else {
+                super::response::start(tab, shared, &view.allowed_files);
+            }
+        }
+        _ => {}
     }
-    if let Some(sub) = msgpane::sub_tabs(ui, &["Params", "Auth", "Headers", "Body", "Raw"], tab.sub)
-    {
+    if code {
+        view.dialogs.open_code(shared, tab);
+    }
+    let names: &[&str] = if stream_kind == Some(StreamKind::WebSocket) {
+        &[
+            "Params", "Auth", "Headers", "Body", "Raw", "Messages", "Scripts",
+        ]
+    } else {
+        // The request may have been a WebSocket one a moment ago.
+        tab.sub = tab.sub.min(5);
+        &["Params", "Auth", "Headers", "Body", "Raw", "Scripts"]
+    };
+    if let Some(sub) = msgpane::sub_tabs(ui, names, tab.sub) {
         tab.sub = sub;
     }
+    let section = names.get(tab.sub).copied().unwrap_or_default();
     // A request that does not parse has no fields to edit.
-    if tab.draft.method.is_empty() && tab.sub != 4 {
+    if tab.draft.method.is_empty() && tab.sub != 4 && section != "Scripts" {
         ui.label(
             RichText::new("This request is kept raw and is sent as typed. Edit it under Raw.")
                 .color(theme::ink_dim()),
@@ -189,13 +255,35 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
                     tab.edited();
                 }
             }
-            1 => auth(tab, ui),
+            1 => {
+                auth(tab, ui);
+                super::auth::token_row(tab, shared, ui);
+            }
             2 => {
                 if super::rows::show(ui, "header", &mut tab.draft.headers, &mut tab.headers_bulk) {
                     tab.edited();
                 }
             }
-            3 => super::body::show(tab, &mut view.allowed_files, ui),
+            3 => {
+                if matches!(tab.draft.body, Body::GraphQl { .. }) {
+                    super::graphql::show(tab, shared, ui);
+                }
+                super::body::show(tab, &mut view.allowed_files, ui);
+            }
+            _ if section == "Scripts" => {
+                if stream_kind.is_some() {
+                    ui.label(
+                        RichText::new("Scripts do not run on a WebSocket or event stream.")
+                            .color(theme::ink_dim()),
+                    );
+                }
+                super::scripts::request_section(tab, &mut view.runner.script_hosts, ui);
+            }
+            5 => {
+                if super::stream::messages(tab, ui) {
+                    tab.edited();
+                }
+            }
             _ => raw(tab, &view.allowed_files, ui),
         });
 }
@@ -207,21 +295,12 @@ fn auth_name(a: &Auth) -> &'static str {
         Auth::Bearer { .. } => "Bearer",
         Auth::Basic { .. } => "Basic",
         Auth::ApiKey { .. } => "API key",
+        Auth::Digest { .. } => "Digest",
+        Auth::AwsSigV4(_) => "AWS Signature",
+        Auth::Hmac(_) => "HMAC",
+        Auth::OAuth2(_) => "OAuth 2.0",
         Auth::Other { .. } => "Imported",
     }
-}
-
-fn field(ui: &mut Ui, label: &str, text: &mut String, secret: bool) -> bool {
-    ui.label(label);
-    let changed = ui
-        .add(
-            egui::TextEdit::singleline(text)
-                .password(secret)
-                .desired_width(360.0),
-        )
-        .changed();
-    ui.end_row();
-    changed
 }
 
 fn auth(tab: &mut RequestTab, ui: &mut Ui) {
@@ -246,7 +325,10 @@ fn auth(tab: &mut RequestTab, ui: &mut Ui) {
                     value: String::new(),
                     in_query: false,
                 },
-            ] {
+            ]
+            .into_iter()
+            .chain(super::auth::kinds())
+            {
                 let name = auth_name(&a);
                 if ui.selectable_label(current == name, name).clicked() && current != name {
                     pick = Some(a);
@@ -292,6 +374,13 @@ fn auth(tab: &mut RequestTab, ui: &mut Ui) {
                 });
                 ui.end_row();
             }
+            Auth::Digest { username, password } => {
+                changed |= field(ui, "Username", username, false);
+                changed |= field(ui, "Password", password, true);
+            }
+            Auth::AwsSigV4(c) => changed |= super::auth::aws_fields(ui, c),
+            Auth::Hmac(c) => changed |= super::auth::hmac_fields(ui, c),
+            Auth::OAuth2(c) => changed |= super::auth::oauth_fields(ui, c),
             Auth::Other { .. } => {
                 ui.label("An auth kind kept as Postman wrote it.");
                 ui.end_row();

@@ -5,12 +5,14 @@
 //! Organizer and the session cookie jar. What goes to Intruder, Comparer
 //! and Decoder (desktop state) waits in `Shared::tool_sends`.
 
+use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 
 use crate::ext_host::{RedirectMode, SendOpts};
 use crate::net::{HistEntry, Shared};
+use webprobe_session::history::{Row, Which};
 use webprobe_support::util;
 
 pub use webprobe_support::ext::ToolSend;
@@ -299,6 +301,7 @@ pub fn apply_extension_list_processors(
                     .is_some_and(|u| u.processors.iter().any(|p| p == name))
             })
             .ok_or_else(|| PayloadError::NoProcessor(name.clone()))?;
+        spec.make_list().map_err(|e| PayloadError::Extension(e.0))?;
         match spec {
             SetSpec::List(list) => {
                 *list = ext
@@ -312,7 +315,7 @@ pub fn apply_extension_list_processors(
                         .map_err(PayloadError::Extension)?;
                 }
             }
-            SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
+            SetSpec::Counted(_) | SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
         }
     }
     Ok(())
@@ -350,6 +353,9 @@ pub fn apply_extension_copy_processors(
                     .is_some_and(|u| u.processors.iter().any(|p| p == name))
             })
             .ok_or_else(|| PayloadError::NoProcessor(name.clone()))?;
+        specs[src]
+            .make_list()
+            .map_err(|e| PayloadError::Extension(e.0))?;
         let SetSpec::List(source) = &specs[src] else {
             return Err(PayloadError::CopyOfRecursive {
                 name: name.clone(),
@@ -447,17 +453,26 @@ pub fn timing_json(t: webprobe_support::hist::Timing) -> Value {
 /// ignored, and a URL with a query also gets a node without a response for
 /// its path.
 pub fn site_map_add(shared: &Shared, mut e: HistEntry) {
-    fn same(a: &HistEntry, https: bool, host: &str, port: u16, path: &str) -> bool {
-        a.https == https && a.port == port && a.host.eq_ignore_ascii_case(host) && a.path == path
+    fn same(a: &Row, https: bool, host: &str, port: u16, path: &str) -> bool {
+        a.https == https
+            && a.port == port
+            && a.host().eq_ignore_ascii_case(host)
+            && a.path() == path
     }
-    let old = shared.crawl.items.with_rows(|rows| {
-        let mut rows = rows.iter();
-        rows.find(|r| same(r, e.https, &e.host, e.port, &e.path))
-            .cloned()
-    });
-    if let Some(old) = old {
-        if old.resp_raw.is_none() && e.resp_raw.is_some() {
-            shared.crawl.items.update(old.id, |r| {
+    let held = |path: &str| {
+        let mut found = None;
+        shared.crawl.items.walk(Which::All, |r| {
+            if same(r, e.https, &e.host, e.port, path) {
+                found = Some((r.id, r.has_response));
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        });
+        found
+    };
+    if let Some((old, answered)) = held(&e.path) {
+        if !answered && e.resp_raw.is_some() {
+            shared.crawl.items.update(old, |r| {
                 let id = r.id;
                 *r = e;
                 r.id = id;
@@ -466,10 +481,7 @@ pub fn site_map_add(shared: &Shared, mut e: HistEntry) {
         return;
     }
     if let Some((base, _)) = e.path.split_once('?')
-        && !shared
-            .crawl
-            .items
-            .with_rows(|rows| (rows.iter()).any(|r| same(r, e.https, &e.host, e.port, base)))
+        && held(base).is_none()
     {
         let mut node = e.clone();
         node.req_raw = without_query(&e.req_raw).into();
@@ -1105,12 +1117,63 @@ fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, S
     Ok(json!(id))
 }
 
+crate::net::tool_slot!(
+    /// What was said about extensions that stopped, oldest first.
+    StoppedExtensions(webprobe_support::sync::Mutex<Vec<String>>)
+);
+crate::net::tool_slot!(
+    /// Called when an extension has stopped by itself.
+    WhenStopped(webprobe_support::sync::Mutex<Option<Then>>)
+);
+type Then = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// Tell the user, wherever they look, about an extension that stopped: the
+/// event log, a headless run's console, and its result.
+pub fn report_extension(shared: &Shared, text: &str) {
+    shared.log(text);
+    webprobe_support::notice::on_console(text);
+    let stopped: StoppedExtensions = shared.tool_state.get_or_insert();
+    stopped.lock().push(text.to_string());
+    shared.wake();
+}
+
+/// An extension stopped without being unloaded.
+fn extension_stopped(shared: &Shared, text: &str) {
+    report_extension(shared, text);
+    webprobe_support::notice::toast(
+        webprobe_support::notice::Level::Error,
+        format!("{text}. Restart it under Extensions."),
+    );
+    let slot: WhenStopped = shared.tool_state.get_or_insert();
+    let then = slot.lock().clone();
+    if let Some(then) = then {
+        then();
+    }
+}
+
+/// Have `then` called whenever an extension has stopped by itself, on the
+/// thread that found out.
+pub fn when_extension_stops(shared: &Shared, then: Then) {
+    let slot: WhenStopped = shared.tool_state.get_or_insert();
+    *slot.lock() = Some(then);
+}
+
+/// What was said about the extensions that stopped in this run without being
+/// unloaded, oldest first.
+pub fn stopped_extensions(shared: &Shared) -> Vec<String> {
+    let stopped: StoppedExtensions = shared.tool_state.get_or_insert();
+    let texts = stopped.lock();
+    texts.clone()
+}
+
 /// The host link to a running WebProbe for a sidecar or helper process:
 /// sends with net::send_raw / send_tls_raw, events to the event log, engine
 /// calls to dispatch. Holds the engine weakly (the engine owns its
 /// extensions).
 pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_host::HostLink> {
-    let (a, b, c) = (
+    let (a, b, c, d, e) = (
+        std::sync::Arc::downgrade(shared),
+        std::sync::Arc::downgrade(shared),
         std::sync::Arc::downgrade(shared),
         std::sync::Arc::downgrade(shared),
         std::sync::Arc::downgrade(shared),
@@ -1122,7 +1185,13 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {
-                shared.log(&format!("Extension event ({level}): {msg}"));
+                if level == crate::ext_host::STOPPED_EVENT {
+                    extension_stopped(&shared, msg);
+                } else if level == crate::ext_host::OWN_EVENT {
+                    shared.log(msg);
+                } else {
+                    shared.log(&format!("Extension event ({level}): {msg}"));
+                }
             }
         }),
         call: Box::new(move |ext, op, args| {
@@ -1136,6 +1205,13 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
             }
             dispatch(&shared, ext, op, args).map_err(String::from)
         }),
+        ws: Box::new(move |svc, handshake| match d.upgrade() {
+            Some(shared) => {
+                crate::net::ext_ws_connect(&shared, &svc.host, svc.port, svc.secure, handshake)
+            }
+            None => crate::net::ExtWsOpen::Failed("WebProbe is shutting down".into()),
+        }),
+        pool: Box::new(move |name| crate::resource_pool::named_pool(e.upgrade().as_deref()?, name)),
     })
 }
 
@@ -1182,29 +1258,39 @@ pub fn dispatch(
     match op {
         // The proxy's own rows: a Scanner or crawl request listed in HTTP
         // history (#1666) is not proxy history to an extension.
-        "proxy.history" => Ok(Value::Array(shared.history.proxied_rows().iter().map(|e| entry_json(e)).collect())),
+        "proxy.history" => {
+            let mut items = Vec::new();
+            shared.history.walk(Which::Proxied, |e| {
+                items.push(entry_json(&e.entry()));
+                ControlFlow::Continue(())
+            });
+            Ok(Value::Array(items))
+        }
         // Messages only, as Burp lists them: text and binary, each with the
         // upgrade request of its socket and its annotations (golden
         // montoya-websocket).
         "proxy.ws-history" => {
             let notes = shared.ws.annotations.lock().clone();
-            Ok(Value::Array(shared.ws.history.with_rows(|rows| {
-                let upgrade: std::collections::HashMap<u64, String> = rows
-                    .iter()
-                    .filter(|w| w.direction == "handshake" && w.opcode == "request")
-                    .map(|w| (w.socket, util::b64_encode(&w.payload)))
-                    .collect();
-                rows.iter()
-                    .filter(|w| w.id != 0 && (w.opcode == "text" || w.opcode == "binary"))
-                    .map(|w| {
-                        let ann = notes.get(&w.id).cloned().unwrap_or_default();
-                        json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode,
-                            "payload": w.text(), "bytes": util::b64_encode(&w.payload), "socket": w.socket,
-                            "upgrade": upgrade.get(&w.socket),
-                            "notes": ann.notes, "highlight": ann.colour_name()})
-                    })
-                    .collect()
-            })))
+            // One pass takes both, so they are of the same history.
+            let mut upgrade = std::collections::HashMap::new();
+            let mut messages = Vec::new();
+            shared.ws.history.walk(|w| {
+                if w.direction == "handshake" && w.opcode == "request" {
+                    upgrade.insert(w.socket, util::b64_encode(&w.payload));
+                }
+                if w.id != 0 && (w.opcode == "text" || w.opcode == "binary") {
+                    messages.push(w.clone());
+                }
+                ControlFlow::Continue(())
+            });
+            let listed = messages.iter().map(|w| {
+                let ann = notes.get(&w.id).cloned().unwrap_or_default();
+                json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode,
+                    "payload": w.text(), "bytes": util::b64_encode(&w.payload), "socket": w.socket,
+                    "upgrade": upgrade.get(&w.socket),
+                    "notes": ann.notes, "highlight": ann.colour_name()})
+            });
+            Ok(Value::Array(listed.collect()))
         }
         "proxy.intercept" => {
             crate::net::set_intercept(shared, args["on"].as_bool().unwrap_or(false));
@@ -1310,9 +1396,17 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "sitemap.items" => {
-            let mut rows = shared.history.proxied_rows();
-            rows.extend(shared.crawl.items.rows());
-            Ok(Value::Array(rows.iter().map(|e| entry_json(e)).collect()))
+            let mut items = Vec::new();
+            for (store, which) in [
+                (&shared.history, Which::Proxied),
+                (&shared.crawl.items, Which::All),
+            ] {
+                store.walk(which, |e| {
+                    items.push(entry_json(&e.entry()));
+                    ControlFlow::Continue(())
+                });
+            }
+            Ok(Value::Array(items))
         }
         "sitemap.add" => {
             let e = entry_of(args).ok_or(CallError::NoRequest)?;
@@ -1517,6 +1611,8 @@ pub fn dispatch(
             crate::tasks::set_engine_paused(shared, paused);
             Ok(Value::Null)
         }
+        // ResourcePool.existingResourcePool: has the project this pool?
+        "engine.pool-exists" => Ok(crate::resource_pool::find_pool(shared, args["name"].as_str().unwrap_or_default()).is_some().into()),
         "burp.task-engine-state" => Ok(json!({"paused": crate::tasks::engine_paused(shared)})),
         "ai.enabled" => Ok(crate::ext_ai::ext_ai().configured().into()),
         "ai.prompt" => {
@@ -2059,7 +2155,7 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "collab.payload" => {
-            shared.oob.want(true);
+            let _wanted = shared.oob.want();
             let got = shared.oob.take(1, std::time::Duration::from_secs(5));
             let Some((id, payload)) = got.into_iter().next() else {
                 return Err(CallError::NoCollaboratorPayload);
@@ -2907,7 +3003,7 @@ mod tests {
         assert!(closes.iter().all(|(_, f)| f[0] & 0x0f == 8));
         // The relay records an extension's frames (after the handlers and the
         // intercept saw them); the call itself writes no history row.
-        assert!(shared.ws.history.with_rows(|rows| rows.is_empty()));
+        assert!(shared.ws.history.is_empty());
         // A socket that is gone: send says so, close does nothing.
         assert!(
             dispatch(

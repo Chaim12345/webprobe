@@ -179,6 +179,27 @@ impl ScanCtx {
         self.exchange_with(raw, &crate::net::SendContext::capture())
     }
 
+    /// Send `raw`, which puts back what a check changed on the target, and
+    /// return its answer. Unlike every other send it goes out after the scan
+    /// was stopped (#1837), so its waits are bounded; the target scope and
+    /// the resource pool hold for it as for the rest. The stop may cut the
+    /// connections of the scan just as this one opens, so it is tried again.
+    pub fn restore(&self, raw: &[u8]) -> Option<Vec<u8>> {
+        let wait = crate::resource_pool::RESTORE_WAIT;
+        let ctx = crate::net::SendContext::capture().restoring(wait);
+        let started = std::time::Instant::now();
+        for _ in 0..3 {
+            let answer = self.exchange_with(raw, &ctx).resp;
+            if answer.as_ref().is_some_and(|r| !r.is_empty()) {
+                return answer;
+            }
+            if started.elapsed() >= wait {
+                break;
+            }
+        }
+        None
+    }
+
     /// One time-based probe: `raw` with its own response timeout (HTTP/1;
     /// HTTP/2 keeps the pool's wait), timed on the wall clock. A send that
     /// got no response and waited out (nearly) the whole timeout is a

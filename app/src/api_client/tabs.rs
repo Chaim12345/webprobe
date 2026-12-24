@@ -6,13 +6,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::api_client::{
     self as engine, ApiClientError, Auth, Body, Prepared, ProjectApiClient, SavedRequest,
+    SessionVars,
 };
 use webprobe_core::api_workbench::{Vars, resolve};
 
 use crate::theme;
 
 use super::ApiView;
+use super::auth::TokenState;
+use super::graphql::SchemaState;
 use super::response::SendState;
+use super::stream::StreamState;
 
 /// What a request gets from where it is saved, derived once per change.
 #[derive(Default)]
@@ -26,9 +30,25 @@ pub struct Context {
     pub inherited_from: String,
     /// "Collection / folder / folder".
     pub path: String,
+    /// The active environment's id, and the names of the secret variables in
+    /// force.
+    pub environment: String,
+    pub secret_names: Vec<String>,
+    /// The collection or a folder above has a script.
+    pub inherited_scripts: bool,
 }
 
-fn context(section: &ProjectApiClient, collection: &str, id: &str) -> Option<Context> {
+fn has_script(pre: &str, post: &str) -> bool {
+    !pre.trim().is_empty() || !post.trim().is_empty()
+}
+
+/// `session` is what scripts set for this collection with no environment.
+fn context(
+    section: &ProjectApiClient,
+    session: &SessionVars,
+    collection: &str,
+    id: &str,
+) -> Option<Context> {
     let c = section.collections.iter().find(|c| c.id == collection)?;
     let mut above = Vec::new();
     engine::find_request(&c.items, id, &mut above)?;
@@ -38,7 +58,11 @@ fn context(section: &ProjectApiClient, collection: &str, id: &str) -> Option<Con
         let from = format!("collection {}", c.name);
         sources.insert(v.name.clone(), (v.value.clone(), from));
     }
-    for v in env.into_iter().flat_map(|e| &e.variables) {
+    for v in env
+        .into_iter()
+        .flat_map(|e| &e.variables)
+        .filter(|v| v.enabled)
+    {
         let from = format!("environment {}", env.map_or("", |e| e.name.as_str()));
         let shown = if v.secret {
             "********".to_string()
@@ -47,6 +71,33 @@ fn context(section: &ProjectApiClient, collection: &str, id: &str) -> Option<Con
         };
         sources.insert(v.name.clone(), (shown, from));
     }
+    let mut vars = engine::variables(c, env);
+    let mut secret_names: Vec<String> = env
+        .into_iter()
+        .flat_map(|e| &e.variables)
+        .filter(|v| v.secret)
+        .map(|v| v.name.clone())
+        .collect();
+    if env.is_none() {
+        engine::overlay_session(&mut vars, session);
+        for (name, var) in session {
+            let Some(var) = var else {
+                sources.remove(name);
+                continue;
+            };
+            let shown = if var.secret {
+                secret_names.push(name.clone());
+                "********".to_string()
+            } else {
+                var.value.clone()
+            };
+            sources.insert(name.clone(), (shown, "scripts of this session".to_string()));
+        }
+    }
+    let inherited_scripts = has_script(&c.pre_request_script, &c.post_response_script)
+        || above
+            .iter()
+            .any(|f| has_script(&f.pre_request_script, &f.post_response_script));
     let inherited_from = above
         .iter()
         .rev()
@@ -58,11 +109,14 @@ fn context(section: &ProjectApiClient, collection: &str, id: &str) -> Option<Con
         path.push_str(&f.name);
     }
     Some(Context {
-        vars: engine::variables(c, env),
+        vars,
         sources,
         inherited: engine::inherited_auth(c, &above).clone(),
         inherited_from,
         path,
+        environment: env.map(|e| e.id.clone()).unwrap_or_default(),
+        secret_names,
+        inherited_scripts,
     })
 }
 
@@ -88,8 +142,10 @@ pub struct RequestTab {
     /// The collection no longer has it: it cannot be saved back.
     pub orphan: bool,
     pub context: Context,
-    /// Params, Auth, Headers, Body, Raw.
+    /// Params, Auth, Headers, Body, Raw, (Messages,) Scripts.
     pub sub: usize,
+    /// The user switched "Run scripts on Send" off.
+    pub skip_scripts: bool,
     /// The URL field's text: the URL with its query.
     pub url: String,
     pub params_bulk: Option<String>,
@@ -99,10 +155,18 @@ pub struct RequestTab {
     /// What the other body modes held, so switching back loses nothing.
     pub body_stash: Vec<Body>,
     pub send: SendState,
+    pub stream: StreamState,
+    pub token: TokenState,
+    pub schema: SchemaState,
 }
 
 impl RequestTab {
-    pub fn new(section: &ProjectApiClient, collection: &str, id: &str) -> Option<RequestTab> {
+    pub fn new(
+        section: &ProjectApiClient,
+        session: &SessionVars,
+        collection: &str,
+        id: &str,
+    ) -> Option<RequestTab> {
         let c = section.collections.iter().find(|c| c.id == collection)?;
         let r = engine::find_request(&c.items, id, &mut Vec::new())?.clone();
         Some(RequestTab {
@@ -111,14 +175,14 @@ impl RequestTab {
             url: engine::full_url(&r),
             saved: r.clone(),
             draft: r,
-            context: context(section, collection, id)?,
+            context: context(section, session, collection, id)?,
             ..RequestTab::default()
         })
     }
 
     /// Take over what changed in the collection. False: close the tab (its
     /// request is gone and nothing typed here would be lost).
-    pub fn refresh(&mut self, section: &ProjectApiClient) -> bool {
+    pub fn refresh(&mut self, section: &ProjectApiClient, session: &SessionVars) -> bool {
         let found = section
             .collections
             .iter()
@@ -141,13 +205,24 @@ impl RequestTab {
             self.saved = stored.clone();
         }
         self.dirty = self.draft != self.saved;
-        if let Some(context) = context(section, &self.collection, &self.id) {
+        if let Some(context) = context(section, session, &self.collection, &self.id) {
             self.context = context;
         }
         // Variables may have changed: the Raw view is made again.
         self.raw = None;
         self.raw_error = None;
         true
+    }
+
+    /// The request, its collection or a folder above has a script.
+    pub fn has_scripts(&self) -> bool {
+        let r = &self.draft;
+        self.context.inherited_scripts || has_script(&r.pre_request_script, &r.post_response_script)
+    }
+
+    /// Send runs them.
+    pub fn runs_scripts(&self) -> bool {
+        !self.skip_scripts && self.has_scripts()
     }
 
     /// After an edit of the draft in a structured field.
@@ -190,12 +265,30 @@ impl RequestTab {
     /// The bytes and target a Send of this tab uses.
     pub fn prepare(&self, allowed: &BTreeSet<String>) -> Result<Prepared, ApiClientError> {
         let read = super::response::reader(allowed);
-        engine::prepare(
+        let mut prepared = engine::prepare(
             &self.draft,
             &self.context.inherited,
             &self.context.vars,
             &read,
-        )
+        )?;
+        prepared.environment.clone_from(&self.context.environment);
+        Ok(prepared)
+    }
+
+    /// [`RequestTab::prepare`] with secret variables left as `{{name}}` and
+    /// the secrets typed into the auth hidden, for code that is shown.
+    pub fn prepare_masked(&self) -> Result<Prepared, ApiClientError> {
+        let mut vars = self.context.vars.clone();
+        for name in &self.context.secret_names {
+            vars.set(name, &format!("{{{{{name}}}}}"));
+        }
+        let mut draft = self.draft.clone();
+        draft.auth.hide_secrets("********");
+        let mut inherited = self.context.inherited.clone();
+        inherited.hide_secrets("********");
+        let none = BTreeSet::new();
+        let read = super::response::reader(&none);
+        engine::prepare(&draft, &inherited, &vars, &read)
     }
 
     /// `path` as the request builder will ask for it.

@@ -1,0 +1,180 @@
+order.started = [or0, or1, or2, or3] requested=6 completed=0 failed=0 inFlight=4 pending=2 finished=false
+order.after1 = [or0, or1, or2, or3, or4] requested=6 completed=1 failed=0 inFlight=4 pending=1
+order.after2 = [or0, or1, or2, or3, or4, or5] requested=6 completed=2 failed=0 inFlight=4 pending=0
+order.after3 = [or0, or1, or2, or3, or4, or5] requested=6 completed=3 failed=0 inFlight=3 pending=0
+order.after4 = [or0, or1, or2, or3, or4, or5] requested=6 completed=4 failed=0 inFlight=2 pending=0
+order.after5 = [or0, or1, or2, or3, or4, or5] requested=6 completed=5 failed=0 inFlight=1 pending=0
+order.after6 = [or0, or1, or2, or3, or4, or5] requested=6 completed=6 failed=0 inFlight=0 pending=0
+order.results = [L3:RESPONDED:200:hits=1, L1:RESPONDED:200:hits=1, L0:RESPONDED:200:hits=1, L2:RESPONDED:200:hits=1, L5:RESPONDED:200:hits=1, L4:RESPONDED:200:hits=1]
+order.end = requested=6 completed=6 failed=0 inFlight=0 pending=0 cancelled=false finished=true
+order.elapsedStopsAtTheEnd = true
+order.controlAfterTheEnd = false requested=6 completed=6 failed=0 inFlight=0 pending=0
+order.timing = true
+labels.results = [:RESPONDED:200:hits=1, null:RESPONDED:200:hits=1, same:RESPONDED:200:hits=1, same:RESPONDED:200:hits=1]
+labels.emptyQueue = true [] requested=0 completed=0 failed=0 inFlight=0 pending=0
+limit.started = [lm0, lm1] requested=4 completed=0 failed=0 inFlight=2 pending=2
+limit.results = [L0:RESPONDED:200:hits=1, L1:RESPONDED:200:hits=1, L2:RESPONDED:200:hits=1, L3:RESPONDED:200:hits=1]
+limit.stats = requested=4 completed=4 failed=0 inFlight=0 pending=0 cancelled=false
+shared.waiting = [sha0] requested=2 completed=0 failed=0 inFlight=0 pending=2
+shared.cancelled.results = [B0:DROPPED:no-response:hits=0, B1:DROPPED:no-response:hits=0]
+shared.cancelled.stats = requested=2 completed=0 failed=2 inFlight=0 pending=0 cancelled=true
+shared.deadline.results = [C0:TIMED_OUT:no-response:hits=0, C1:TIMED_OUT:no-response:hits=0]
+shared.deadline.stats = requested=2 completed=0 failed=2 inFlight=0 pending=0 cancelled=false
+shared.holder = requested=1 completed=0 failed=0 inFlight=1 pending=0
+shared.beforeRelease = 0
+shared.holder.results = [A0:RESPONDED:200:hits=1]
+shared.holder.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+shared.next.results = [D0:RESPONDED:200:hits=1]
+shared.next.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+shared.default = 3+1 requested=3 completed=0 failed=0 inFlight=3 pending=0 / requested=3 completed=0 failed=0 inFlight=1 pending=2
+shared.defaultA.results = [P0:RESPONDED:200:hits=1, P1:RESPONDED:200:hits=1, P2:RESPONDED:200:hits=1]
+shared.defaultA.stats = requested=3 completed=3 failed=0 inFlight=0 pending=0 cancelled=false
+shared.defaultB.results = [Q0:RESPONDED:200:hits=1, Q1:RESPONDED:200:hits=1, Q2:RESPONDED:200:hits=1]
+shared.defaultB.stats = requested=3 completed=3 failed=0 inFlight=0 pending=0 cancelled=false
+pause.inFlight = requested=5 completed=0 failed=0 inFlight=2 pending=3
+pause.held = [pa0, pa1] requested=5 completed=2 failed=0 inFlight=0 pending=3 finished=false
+pause.resumed = [pa0, pa1, pa2, pa3] requested=5 completed=2 failed=0 inFlight=2 pending=1
+pause.resumedTwice = [pa0, pa1, pa2, pa3]
+pause.results = [P0:RESPONDED:200:hits=1, P1:RESPONDED:200:hits=1, P2:RESPONDED:200:hits=1, P3:RESPONDED:200:hits=1, P4:RESPONDED:200:hits=1]
+pause.stats = requested=5 completed=5 failed=0 inFlight=0 pending=0 cancelled=false
+pause.cancelled = true
+pause.cancelled.results = [C0:RESPONDED:200:hits=1, C1:DROPPED:no-response:hits=0, C2:DROPPED:no-response:hits=0]
+pause.cancelled.stats = requested=3 completed=1 failed=2 inFlight=0 pending=0 cancelled=true
+cancel.inFlight = requested=5 completed=0 failed=3 inFlight=2 pending=0 finished=false
+cancel.results = [C0:RESPONDED:200:hits=1, C1:RESPONDED:200:hits=1, C2:DROPPED:no-response:hits=0, C3:DROPPED:no-response:hits=0, C4:DROPPED:no-response:hits=0]
+cancel.stats = requested=5 completed=2 failed=3 inFlight=0 pending=0 cancelled=true
+cancel.order = [DROPPED, DROPPED, DROPPED, RESPONDED, RESPONDED]
+cancel.sent = [ca0, ca1]
+deadline.before = requested=4 completed=0 failed=0 inFlight=2 pending=2
+deadline.passed = requested=4 completed=0 failed=2 inFlight=2 pending=0 finished=false
+deadline.results = [D0:RESPONDED:200:hits=1, D1:RESPONDED:200:hits=1, D2:TIMED_OUT:no-response:hits=0, D3:TIMED_OUT:no-response:hits=0]
+deadline.stats = requested=4 completed=2 failed=2 inFlight=0 pending=0 cancelled=false
+deadline.paused.results = [P0:RESPONDED:200:hits=1, P1:RESPONDED:200:hits=1, P2:TIMED_OUT:no-response:hits=0, P3:TIMED_OUT:no-response:hits=0]
+deadline.paused.stats = requested=4 completed=2 failed=2 inFlight=0 pending=0 cancelled=false
+deadline.cancelled.results = [C0:RESPONDED:200:hits=1, C1:DROPPED:no-response:hits=0, C2:DROPPED:no-response:hits=0]
+deadline.cancelled.stats = requested=3 completed=1 failed=2 inFlight=0 pending=0 cancelled=true
+deadline.endless.results = [L0:RESPONDED:200:hits=1]
+deadline.endless.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+complete.before = []
+complete.awaitWaitsForHandlers = true
+complete.calls = [first, second [C0:RESPONDED:200:hits=1] requested=1 completed=1 failed=0 inFlight=0 pending=0, inside 1]
+complete.late = late 1 of 4
+complete.followOn = [F1:RESPONDED:200:hits=1]
+complete.interrupted = still waiting
+complete.interruptedEnd = 1 result(s), interrupted=true
+again.busy = java.lang.IllegalStateException: sendAll: this request engine already has an active run; wait for it to finish. Cancelling stops the requests not yet sent, but the engine stays busy until a send already on the wire completes
+again.busyAfterCancel = java.lang.IllegalStateException: sendAll: this request engine already has an active run; wait for it to finish. Cancelling stops the requests not yet sent, but the engine stays busy until a send already on the wire completes
+again.first.results = [A0:RESPONDED:200:hits=1]
+again.first.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=true
+again.second.results = [A1:RESPONDED:200:hits=1]
+again.second.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+again.third.results = []
+again.third.stats = requested=0 completed=0 failed=0 inFlight=0 pending=0 cancelled=false
+again.firstUnchanged = [A0:RESPONDED:200:hits=1]
+add.running = requested=3 completed=0 failed=0 inFlight=1 pending=2
+add.paused = [ad0, ad1] requested=4 completed=2 failed=0 inFlight=0 pending=2
+add.results = [A0:RESPONDED:200:hits=1, A1:RESPONDED:200:hits=1, :RESPONDED:200:hits=1, A3:RESPONDED:200:hits=1] requested=4 completed=4 failed=0 inFlight=0 pending=0
+add.finished = java.lang.IllegalStateException: this request execution has finished; queue the request on the engine and call sendAll again hits=0
+add.null = java.lang.IllegalArgumentException: request must not be null
+add.cancelled = ok requested=2 completed=0 failed=1 inFlight=1 pending=0
+add.cancelled.results = [C0:RESPONDED:200:hits=1, C1:DROPPED:no-response:hits=0]
+add.cancelled.stats = requested=2 completed=1 failed=1 inFlight=0 pending=0 cancelled=true
+handler.told0 = H0:RESPONDED:200:hits=1 requested=5 completed=0 failed=0 inFlight=1 pending=4
+handler.told1 = H1:RESPONDED:200:hits=1 requested=5 completed=1 failed=0 inFlight=1 pending=3
+handler.told2 = H2:RESPONDED:200:hits=1 requested=5 completed=2 failed=0 inFlight=1 pending=2
+handler.told3 = H3:RESPONDED:200:hits=1 requested=5 completed=3 failed=0 inFlight=1 pending=1
+handler.told4 = H4:CONNECTION_FAILED:0 wrong body:hits=1 requested=5 completed=4 failed=0 inFlight=1 pending=0
+handler.kept = [H0:RESPONDED:200:hits=1, H2:RESPONDED:200:hits=1, H3:RESPONDED:200:hits=1, H4:CONNECTION_FAILED:0 wrong body:hits=1] requested=5 completed=4 failed=1 inFlight=0 pending=0
+handler.cancels.results = [C0:RESPONDED:200:hits=1, C1:RESPONDED:200:hits=1, C2:DROPPED:no-response:hits=0, C3:DROPPED:no-response:hits=0]
+handler.cancels.stats = requested=4 completed=2 failed=2 inFlight=0 pending=0 cancelled=true
+handler.cancelsCalls = 2
+handler.queues = [Q0:RESPONDED:200:hits=1, Q1:RESPONDED:200:hits=1]
+handler.awaitsItself = java.lang.IllegalStateException: awaitCompletion was called from this execution's own response handler; the execution finishes only after the handler returns
+handler.deadline.results = [D0:RESPONDED:200:hits=1, D1:TIMED_OUT:no-response:hits=0, D2:TIMED_OUT:no-response:hits=0]
+handler.deadline.stats = requested=3 completed=1 failed=2 inFlight=0 pending=0 cancelled=false
+handler.deadlineCalls = 1
+blocks.held = [bl0] requested=2 completed=0 failed=0 inFlight=1 pending=1
+blocks.otherEngine = [O0:RESPONDED:200:hits=1]
+blocks.results = [B0:RESPONDED:200:hits=1, B1:RESPONDED:200:hits=1]
+blocks.stats = requested=2 completed=2 failed=0 inFlight=0 pending=0 cancelled=false
+blocks.sideBySide = 4 4
+blocks.sideBySide.results = [S0:RESPONDED:200:hits=1, S1:RESPONDED:200:hits=1, S2:RESPONDED:200:hits=1, S3:RESPONDED:200:hits=1, S4:RESPONDED:200:hits=1, S5:RESPONDED:200:hits=1]
+blocks.sideBySide.stats = requested=6 completed=6 failed=0 inFlight=0 pending=0 cancelled=false
+source.queueFirst = pulls=0 requested=1 completed=0 failed=0 inFlight=1 pending=0
+source.first = pulls=1 requested=2 completed=1 failed=0 inFlight=1 pending=0
+source.paused = pulls=1 requested=2 completed=2 failed=0 inFlight=0 pending=0 finished=false
+source.results = [Q:RESPONDED:200:hits=1, S0:RESPONDED:200:hits=1, S1:RESPONDED:200:hits=1, S2:RESPONDED:200:hits=1] requested=4 completed=4 failed=0 inFlight=0 pending=0
+source.pulls = 4
+source.workers.results = [Na:RESPONDED:200:hits=1, Nb:RESPONDED:200:hits=1, Nc:RESPONDED:200:hits=1, Nd:RESPONDED:200:hits=1, Ne:RESPONDED:200:hits=1, Nf:RESPONDED:200:hits=1, Ng:RESPONDED:200:hits=1, Nh:RESPONDED:200:hits=1, Ni:RESPONDED:200:hits=1, Nj:RESPONDED:200:hits=1, Nk:RESPONDED:200:hits=1, Nl:RESPONDED:200:hits=1]
+source.workers.stats = requested=12 completed=12 failed=0 inFlight=0 pending=0 cancelled=false
+source.pullsAtOnce = 1
+source.stream.results = [:RESPONDED:200:hits=1, :RESPONDED:200:hits=1]
+source.stream.stats = requested=2 completed=2 failed=0 inFlight=0 pending=0 cancelled=false
+source.handler.results = [:RESPONDED:200:hits=1, :RESPONDED:200:hits=1]
+source.handler.stats = requested=2 completed=2 failed=0 inFlight=0 pending=0 cancelled=false
+source.handlerTold = [sh0, sh1]
+sourceEnds.null.results = [:RESPONDED:200:hits=1]
+sourceEnds.null.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+sourceEnds.null.pulls = 2
+sourceEnds.noSuchElement.results = [:RESPONDED:200:hits=1]
+sourceEnds.noSuchElement.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+sourceEnds.noSuchElement.pulls = 2
+sourceEnds.throws.results = [:RESPONDED:200:hits=1]
+sourceEnds.throws.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+sourceEnds.throws.pulls = 2
+sourceEnds.nullRequest.results = [:RESPONDED:200:hits=1]
+sourceEnds.nullRequest.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+sourceEnds.nullRequest.pulls = 2
+sourceEnds.requestThrows.results = [:RESPONDED:200:hits=1]
+sourceEnds.requestThrows.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+sourceEnds.requestThrows.pulls = 2
+sourceEnds.labelThrows.results = [:RESPONDED:200:hits=1]
+sourceEnds.labelThrows.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+sourceEnds.labelThrows.pulls = 2
+sourceEnds.unreadableItemSent = 0
+sourceStops.cancel.results = [E:RESPONDED:200:hits=1]
+sourceStops.cancel.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=true
+sourceStops.cancelPulls = 1
+sourceStops.deadline = pulledSome=true pulledAfterTheEnd=0 noPullLost=true onlyRespondedOrTimedOut=true serverAgrees=true cancelled=false
+throttle.results = [T0:RESPONDED:200:hits=1, T1:RESPONDED:200:hits=1, T2:RESPONDED:200:hits=1, T3:RESPONDED:200:hits=1]
+throttle.stats = requested=4 completed=4 failed=0 inFlight=0 pending=0 cancelled=false
+throttle.spaced = true
+throttle.sharedA.results = [A0:RESPONDED:200:hits=1, A1:RESPONDED:200:hits=1]
+throttle.sharedA.stats = requested=2 completed=2 failed=0 inFlight=0 pending=0 cancelled=false
+throttle.sharedB.results = [B0:RESPONDED:200:hits=1, B1:RESPONDED:200:hits=1]
+throttle.sharedB.stats = requested=2 completed=2 failed=0 inFlight=0 pending=0 cancelled=false
+throttle.sharedSpaced = true
+throttle.cancelled.results = [C0:RESPONDED:200:hits=1, C1:DROPPED:no-response:hits=0, C2:DROPPED:no-response:hits=0, C3:DROPPED:no-response:hits=0]
+throttle.cancelled.stats = requested=4 completed=1 failed=3 inFlight=0 pending=0 cancelled=true
+retry.none = CONNECTION_FAILED requested=1 completed=0 failed=1 inFlight=0 pending=0 sent=true
+retry.two = CONNECTION_FAILED requested=1 completed=0 failed=1 inFlight=0 pending=0 attempts=3.0
+retry.answered.results = [R:RESPONDED:200:hits=1]
+retry.answered.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+retry.cancelled = [R0:CONNECTION_FAILED, R1:DROPPED] requested=2 completed=0 failed=2 inFlight=0 pending=0 attempts=1.0 other=0
+retry.handlerCalls = 1
+failed.results = [refused:CONNECTION_FAILED:no-response:hits=0, no service:CONNECTION_FAILED:no-response:hits=0, after:RESPONDED:200:hits=1] requested=3 completed=1 failed=2 inFlight=0 pending=0
+named.Default resource pool.results = [N:RESPONDED:200:hits=1]
+named.Default resource pool.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+named.no such pool.results = [N:RESPONDED:200:hits=1]
+named.no such pool.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+named.limit = java.lang.IllegalStateException: This resource pool is managed by Burp and cannot be customised; use ResourcePool.resourcePool() to build a tunable pool.
+named.throttle = java.lang.IllegalStateException: This resource pool is managed by Burp and cannot be customised; use ResourcePool.resourcePool() to build a tunable pool.
+named.retries = java.lang.IllegalStateException: This resource pool is managed by Burp and cannot be customised; use ResourcePool.resourcePool() to build a tunable pool.
+named.limit = java.lang.IllegalStateException: This resource pool is managed by Burp and cannot be customised; use ResourcePool.resourcePool() to build a tunable pool.
+named.throttle = java.lang.IllegalStateException: This resource pool is managed by Burp and cannot be customised; use ResourcePool.resourcePool() to build a tunable pool.
+named.retries = java.lang.IllegalStateException: This resource pool is managed by Burp and cannot be customised; use ResourcePool.resourcePool() to build a tunable pool.
+race.cancel = results=800 wrongRounds=0 serverDisagrees=0 roundsWithMoreThanFourSendsAfterCancel=0
+race.start = 20 of 20 with one winner
+arguments.queueNull = java.lang.IllegalArgumentException: Request cannot be null
+arguments.zero = java.lang.IllegalArgumentException: sendAll timeout must be positive: PT0S
+arguments.negative = java.lang.IllegalArgumentException: sendAll timeout must be positive: PT-0.001S
+arguments.nullTimeout = java.lang.IllegalArgumentException: sendAll arguments must not be null
+arguments.nullSource = java.lang.IllegalArgumentException: sendAll arguments must not be null
+arguments.nullHandler = java.lang.IllegalArgumentException: sendAll arguments must not be null
+arguments.results = [A0:RESPONDED:200:hits=1]
+arguments.stats = requested=1 completed=1 failed=0 inFlight=0 pending=0 cancelled=false
+unload.before = requested=3 completed=1 failed=0 inFlight=0 pending=2
+final.neverSentButArrived = []
+final.waitsRunOut = 0
+unload paused = [U0:RESPONDED:200:hits=1, U1:DROPPED:no-response:hits=0, U2:DROPPED:no-response:hits=0] requested=3 completed=1 failed=2 inFlight=0 pending=0 cancelled=true
+unload started = [D0:DROPPED:no-response:hits=0] requested=1 completed=0 failed=1 inFlight=0 pending=0 cancelled=true

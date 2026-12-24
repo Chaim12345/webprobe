@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Map, Value, json};
+use webprobe_session::history::Which;
 use webprobe_support::util;
 
 use crate::api_client::{self, Body, Collection, Folder, Item, SavedRequest};
@@ -26,6 +27,9 @@ pub const DEFAULT_DEPTH: usize = 3;
 pub const MAX_DEPTH: usize = 6;
 /// Fields one operation may select: depth alone does not bound a wide schema.
 const FIELD_BUDGET: usize = 400;
+/// Values the variables of one operation may hold: generated schemas (Hasura,
+/// PostGraphile) have filter types that refer to each other in every field.
+const VALUE_BUDGET: usize = 400;
 /// The largest schema document read.
 pub const SCHEMA_MAX_BYTES: usize = 32 << 20;
 
@@ -348,12 +352,16 @@ impl Schema {
         let mut declared = String::new();
         let mut passed = String::new();
         let mut variables = Map::new();
+        let mut budget = VALUE_BUDGET;
         for (i, a) in field.args.iter().enumerate() {
             let comma = if i == 0 { "" } else { ", " };
             declared.push_str(&format!("{comma}${}: {}", a.name, a.ty.written()));
             passed.push_str(&format!("{comma}{}: ${}", a.name, a.name));
             let mut stack = Vec::new();
-            variables.insert(a.name.clone(), self.placeholder(&a.ty, &mut stack));
+            variables.insert(
+                a.name.clone(),
+                self.placeholder(&a.ty, &mut stack, &mut budget),
+            );
         }
         let wrap = |s: &str| {
             if s.is_empty() {
@@ -383,13 +391,16 @@ impl Schema {
         })
     }
 
-    /// A value of the right type. An input object met again inside itself is
-    /// cut: `null`, or an empty list.
-    fn placeholder(&self, ty: &TypeRef, stack: &mut Vec<String>) -> Value {
+    /// A value of the right type. An input object has every field it needs
+    /// and, when it is an argument itself, its optional ones that hold plain
+    /// values, for the tester to edit. Optional objects inside it are left
+    /// out: a filter type may have hundreds, each with as many again.
+    fn placeholder(&self, ty: &TypeRef, stack: &mut Vec<String>, budget: &mut usize) -> Value {
+        *budget = budget.saturating_sub(1);
         match ty {
-            TypeRef::NonNull(inner) => self.placeholder(inner, stack),
+            TypeRef::NonNull(inner) => self.placeholder(inner, stack, budget),
             TypeRef::List(inner) => {
-                let item = self.placeholder(inner, stack);
+                let item = self.placeholder(inner, stack, budget);
                 if item.is_null() {
                     json!([])
                 } else {
@@ -412,12 +423,27 @@ impl Schema {
                             if stack.len() >= MAX_DEPTH || stack.contains(name) {
                                 return Value::Null;
                             }
-                            stack.push(name.clone());
-                            let fields: Map<String, Value> = def
+                            let plain = |i: &Arg| {
+                                stack.is_empty()
+                                    && self
+                                        .types
+                                        .get(i.ty.named())
+                                        .is_none_or(|t| t.kind != "INPUT_OBJECT")
+                            };
+                            let wanted: Vec<&Arg> = def
                                 .inputs
                                 .iter()
-                                .map(|i| (i.name.clone(), self.placeholder(&i.ty, stack)))
+                                .filter(|i| i.required() || plain(i))
                                 .collect();
+                            stack.push(name.clone());
+                            let mut fields = Map::new();
+                            for i in wanted {
+                                if *budget == 0 && !i.required() {
+                                    continue;
+                                }
+                                let value = self.placeholder(&i.ty, stack, budget);
+                                fields.insert(i.name.clone(), value);
+                            }
                             stack.pop();
                             Value::Object(fields)
                         }
@@ -740,6 +766,7 @@ pub fn collection(endpoint: &Endpoint, built: &[Built]) -> Collection {
                 );
                 r.name = b.name.clone();
                 r.body = Body::GraphQl {
+                    operation_name: b.name.clone(),
                     query: b.query.clone(),
                     variables: serde_json::to_string_pretty(&b.variables)
                         .unwrap_or_else(|_| b.variables.to_string()),
@@ -775,11 +802,19 @@ pub fn collection(endpoint: &Endpoint, built: &[Built]) -> Collection {
 /// every operation has the same URL. A request already there is left alone.
 /// Returns how many were added.
 pub fn add_to_site_map(shared: &Shared, endpoint: &Endpoint, built: &[Built]) -> usize {
-    let held = shared.crawl.items.snapshot();
+    let mut wanted: Vec<_> = (built.iter())
+        .map(|b| (endpoint.request(b), false))
+        .collect();
+    shared.crawl.items.walk(Which::All, |r| {
+        let request = r.request();
+        for (raw, held) in &mut wanted {
+            *held = *held || request[..] == raw[..];
+        }
+        std::ops::ControlFlow::Continue(())
+    });
     let mut added = 0;
-    for b in built {
-        let raw = endpoint.request(b);
-        if held.iter().any(|r| r.req_raw[..] == raw[..]) {
+    for (raw, held) in wanted {
+        if held {
             continue;
         }
         let mut entry = endpoint.entry(raw);

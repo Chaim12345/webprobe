@@ -141,7 +141,9 @@ UI base themes: mono[1] used for window/group backgrounds; primary palette = ora
 | HTTP/1 keep-alive for outgoing suite requests | disabled (`enable_keep_alive=false`) | http.http1.enable_keep_alive |
 | HTTP/2 supported | enabled | http.http2.enable_http2 |
 | Understand 3xx redirects | true | http.redirections.understand_3xx_status_code |
-| Strip 100-continue | false (keep) | http.status_100_responses |
+| Interim responses (100 Continue, 103 Early Hints) | the stored and shown response is always the final one; the heads before it are kept beside it and named above the response pane ("Keep interim responses", on; the opposite of Burp's remove_100_continue_responses). HTTP/1 only: over HTTP/2 and HTTP/3 they are dropped | http.status_100_responses |
+| 103 Early Hints to the browser | not passed on: it would reach the browser before interception and match and replace could act on the response, and needs a change to the response sink | WebProbe |
+| Expect: 100-continue | the proxy tells an HTTP/1.1 client to go on itself, since it reads a request whole before sending it; an HTTP/2 client that waits is not answered | WebProbe |
 | Concurrent request limit | 10 | resource_pools.default_resource_pool.concurrent_request_limit |
 | Throttle interval | 500 ms (off by default) | resource_pools.default_resource_pool.throttle_interval_millis |
 | Back off on 429 | true | resource_pools.default_resource_pool.auto_backoff_after_429_status_returned |
@@ -164,7 +166,7 @@ UI base themes: mono[1] used for window/group backgrounds; primary palette = ora
 | Crawl: max unique locations | 1500 (max crawl time 150 min, max request count unlimited) | CrawlDefaults.json crawl_limits |
 | Crawl: robots.txt / sitemap.xml / speculative links | requested (on) | CrawlDefaults.json customization.request_robots_txt/request_sitemap/request_speculative |
 | Live passive crawl add-policy | item itself + links, same-domain only by default | LivePassiveCrawlDefaults.json crawler.live_passive_crawl |
-| Unique locations audited per session | capped at 1500 (CrawlDefaults.json crawl_limits.maximum_unique_locations) | CrawlDefaults.json crawl_limits.maximum_unique_locations |
+| Live passive audit | every proxied response in scope; no limit on the number of locations | AuditDefaults.json scan_type_passive |
 | Issue severities modeled | high / medium / low / info + confidence | bundled burp.api.montoya.scanner.audit.issues.AuditIssue |
 | Severity + confidence enums | severity = HIGH, MEDIUM, LOW, INFORMATION, FALSE_POSITIVE; confidence = CERTAIN, FIRM, TENTATIVE | bundled burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.java / AuditIssueConfidence.java |
 | Duplicate issue handling | duplicates get ConsolidationAction KEEP_EXISTING / KEEP_BOTH / KEEP_NEW; passive consolidation is enabled by default | bundled burp.api.montoya.scanner.ConsolidationAction.java + AuditDefaults.json scanner.audit_optimization.consolidate_passive_issues |

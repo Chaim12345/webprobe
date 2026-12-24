@@ -3,7 +3,8 @@
 //! (`/%2e/admin`, `/admin/.`, `//admin//`, `/admin;/`, case changes),
 //! override headers (`X-Original-URL`, `X-Forwarded-For: 127.0.0.1`, ...)
 //! and other methods, and each variant that gets a different, successful
-//! answer is reported.
+//! answer is reported. An answer that is only the home page or the request
+//! sent back does not count.
 //!
 //! Shared by `webprobe-headless bypass`, the `bypass_forbidden` agent tool
 //! and the desktop's "Try 403 bypasses" site-map action.
@@ -48,8 +49,10 @@ impl std::fmt::Display for BypassError {
     }
 }
 
-/// The variants for `path` (absolute, may carry a query).
-pub fn variants(path: &str) -> Vec<Variant> {
+/// The variants for `path` (absolute, may carry a query). `PUT` and `PATCH`
+/// only with `write_methods`: with their empty body they empty the resource
+/// on a server that takes them.
+pub fn variants(path: &str, write_methods: bool) -> Vec<Variant> {
     let (p, q) = match path.split_once('?') {
         Some((p, q)) => (p.to_string(), format!("?{q}")),
         None => (path.to_string(), String::new()),
@@ -152,6 +155,9 @@ pub fn variants(path: &str) -> Vec<Variant> {
     }
     // Methods.
     for m in ["POST", "HEAD", "OPTIONS", "PUT", "PATCH", "TRACE"] {
+        if matches!(m, "PUT" | "PATCH") && !write_methods {
+            continue;
+        }
         v.push(Variant {
             label: format!("method {m}"),
             method: m.into(),
@@ -199,12 +205,46 @@ fn status_len(resp: &[u8]) -> (u16, usize) {
     (status, resp.len() - head)
 }
 
+fn body_of(resp: &[u8]) -> &[u8] {
+    let head = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
+    &resp[head..]
+}
+
+/// Whether the answer to a `TRACE` is the request sent back, which says
+/// nothing about the page.
+fn is_trace_echo(resp: &[u8]) -> bool {
+    let body = body_of(resp);
+    let head = String::from_utf8_lossy(&resp[..resp.len() - body.len()]).to_ascii_lowercase();
+    body.starts_with(b"TRACE ") || head.contains("message/http")
+}
+
+/// The home page, asked for twice: what the variants that ask for `/` and
+/// name the forbidden page in a header get from a server that ignores the
+/// header.
+struct Home(Vec<u8>, Vec<u8>);
+
+impl Home {
+    fn is(&self, resp: &[u8]) -> bool {
+        let (first, second) = (status_len(&self.0), status_len(&self.1));
+        let (status, len) = status_len(resp);
+        if first.0 == second.0 && body_of(&self.0) == body_of(&self.1) {
+            return status == first.0 && body_of(resp) == body_of(&self.0);
+        }
+        // A page that is never the same twice is known by its size.
+        [first, second]
+            .iter()
+            .any(|(s, l)| status == *s && len.abs_diff(*l) <= l / 20 + 16)
+    }
+}
+
 /// Try the variants of `path` on the server `send` reaches. `extra` are
-/// headers every request carries (a session cookie, say).
+/// headers every request carries (a session cookie, say); `write_methods` is
+/// for [`variants`].
 pub fn run(
     authority: &str,
     path: &str,
     extra: &[(String, String)],
+    write_methods: bool,
     send: &Sender,
     stop: &AtomicBool,
 ) -> Result<BypassRun, BypassError> {
@@ -234,9 +274,22 @@ pub fn run(
     let nf = send(&build(authority, &base_headers, &nf))
         .map(|r| status_len(&r))
         .unwrap_or((0, 0));
-    let list = variants(path);
+    let query = path
+        .split_once('?')
+        .map_or(String::new(), |(_, q)| format!("?{q}"));
+    let home_path = format!("/{query}");
+    let home = Variant {
+        path: home_path.clone(),
+        ..base.clone()
+    };
+    let home = build(authority, &base_headers, &home);
+    let home = match (send(&home), send(&home)) {
+        (Ok(first), Ok(second)) => Some(Home(first, second)),
+        _ => None,
+    };
+    let list = variants(path, write_methods);
     let next = AtomicUsize::new(0);
-    let sent = AtomicUsize::new(2);
+    let sent = AtomicUsize::new(4);
     let found = webprobe_support::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for _ in 0..8 {
@@ -256,7 +309,13 @@ pub fn run(
                         (200..300).contains(&status) && v.method != "OPTIONS" && v.method != "HEAD";
                     let differs = status != bstatus || len.abs_diff(blen) > blen / 10 + 16;
                     let generic = status == nf.0 && len.abs_diff(nf.1) <= nf.1 / 20 + 16;
-                    if success && differs && !generic {
+                    // Without a home page to compare with, an answer to `/`
+                    // shows nothing.
+                    let ignored = v.path == home_path
+                        && path != home_path
+                        && home.as_ref().is_none_or(|home| home.is(&resp));
+                    let echo = v.method == "TRACE" && is_trace_echo(&resp);
+                    if success && differs && !generic && !ignored && !echo {
                         found.lock().push(Bypass {
                             technique: v.label.clone(),
                             status,
@@ -283,6 +342,7 @@ pub fn run_on(
     shared: std::sync::Arc<crate::net::Shared>,
     url: &str,
     extra: &[(String, String)],
+    write_methods: bool,
     stop: &AtomicBool,
 ) -> Result<BypassRun, BypassError> {
     let (scheme, rest) = url
@@ -295,7 +355,7 @@ pub fn run_on(
     let (https, host, port, _) = crate::discovery::parse_origin(&format!("{scheme}://{authority}"))
         .ok_or_else(|| BypassError(format!("not a URL: {url}")))?;
     let send = crate::discovery::sender_for(shared, https, host, port);
-    run(authority, path, extra, &send, stop)
+    run(authority, path, extra, write_methods, &send, stop)
 }
 
 #[cfg(test)]
@@ -338,16 +398,75 @@ mod tests {
 
     #[test]
     fn finds_the_bypasses_and_nothing_else() {
-        let got = run("h", "/admin", &[], &server(), &AtomicBool::new(false)).unwrap();
+        let stop = AtomicBool::new(false);
+        let got = run("h", "/admin", &[], false, &server(), &stop).unwrap();
         assert_eq!(got.baseline_status, 403);
         let t: Vec<&str> = got.found.iter().map(|b| b.technique.as_str()).collect();
         assert_eq!(t, vec!["X-Original-URL", "trailing /."], "{t:?}");
-        assert_eq!(got.sent, 2 + variants("/admin").len());
+        assert_eq!(got.sent, 4 + variants("/admin", false).len());
+    }
+
+    /// `/` answers 200 whatever the headers say, `/admin` is forbidden with
+    /// every method but `TRACE`, which sends the request back.
+    fn deaf_server(changing: bool) -> Sender {
+        let count = AtomicUsize::new(0);
+        Arc::new(move |req: &[u8]| {
+            let (method, path) = line(req);
+            let n = count.fetch_add(1, Ordering::SeqCst);
+            let mark = if changing { n } else { 0 };
+            let (status, body) = match (method.as_str(), path.as_str()) {
+                ("TRACE", _) => ("200 OK", String::from_utf8_lossy(req).to_string()),
+                (_, "/" | "/?a=1") => ("200 OK", format!("{mark:04}{}", "home ".repeat(200))),
+                (_, "/admin" | "/admin?a=1") => ("403 Forbidden", "forbidden".to_string()),
+                _ => ("404 Not Found", "not found".to_string()),
+            };
+            Ok(format!("HTTP/1.1 {status}\r\n\r\n{body}").into_bytes())
+        })
+    }
+
+    #[test]
+    fn the_home_page_and_a_trace_echo_are_no_bypass() {
+        for changing in [false, true] {
+            for path in ["/admin", "/admin?a=1"] {
+                let stop = AtomicBool::new(false);
+                let got = run("h", path, &[], false, &deaf_server(changing), &stop).unwrap();
+                let found: Vec<&str> = got.found.iter().map(|b| b.technique.as_str()).collect();
+                assert!(found.is_empty(), "{path}: {found:?}");
+            }
+        }
+    }
+
+    /// The page behind the header is as long as the home page: only the text
+    /// tells them apart.
+    #[test]
+    fn a_page_as_long_as_the_home_page_is_still_a_bypass() {
+        let send: Sender = Arc::new(|req: &[u8]| {
+            let named = String::from_utf8_lossy(req).contains("X-Rewrite-URL: /admin");
+            let (status, body) = match line(req).1.as_str() {
+                "/" if named => ("200 OK", "admin".repeat(100)),
+                "/" => ("200 OK", "home!".repeat(100)),
+                _ => ("403 Forbidden", "forbidden".to_string()),
+            };
+            Ok(format!("HTTP/1.1 {status}\r\n\r\n{body}").into_bytes())
+        });
+        let got = run("h", "/admin", &[], false, &send, &AtomicBool::new(false)).unwrap();
+        let found: Vec<&str> = got.found.iter().map(|b| b.technique.as_str()).collect();
+        assert_eq!(found, ["X-Rewrite-URL"]);
+    }
+
+    #[test]
+    fn put_and_patch_are_sent_only_when_asked_for() {
+        let writes = |on: bool| {
+            (variants("/admin", on).iter())
+                .filter(|v| matches!(v.method.as_str(), "PUT" | "PATCH"))
+                .count()
+        };
+        assert_eq!((writes(false), writes(true)), (0, 2));
     }
 
     #[test]
     fn variants_cover_paths_headers_and_methods() {
-        let v = variants("/api/admin?x=1");
+        let v = variants("/api/admin?x=1", true);
         let paths: Vec<&str> = v.iter().map(|v| v.path.as_str()).collect();
         for p in [
             "/api/admin/.?x=1",
