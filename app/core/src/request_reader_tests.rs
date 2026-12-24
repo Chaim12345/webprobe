@@ -34,6 +34,7 @@ impl RequestReader {
             ReadOutcome::Message(m)
             | ReadOutcome::Incomplete(m)
             | ReadOutcome::Malformed(m)
+            | ReadOutcome::TooLarge(m)
             | ReadOutcome::Ambiguous(_, m) => m,
             ReadOutcome::Eof => Vec::new(),
         })

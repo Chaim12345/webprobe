@@ -582,6 +582,47 @@ fn capture_unforwardable(
     shared.log(&format!("Not forwarded: {why}"));
 }
 
+/// #1826: a request whose body is larger than one may be. The client is told
+/// so, and history has what was received.
+fn refuse_too_large<S: ProxyIo>(
+    shared: &Shared,
+    client: &mut S,
+    captured: &[u8],
+    default_port: u16,
+    https: bool,
+) {
+    let body = "WebProbe: request bodies over 64 MB are not forwarded.";
+    let resp = format!(
+        "HTTP/1.1 413 Content Too Large\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes();
+    let _ = client.write_all(&resp);
+    let _ = client.flush();
+    super::hist::record_entry_verbatim(
+        shared,
+        captured,
+        Some(webprobe_support::body::Body::from(resp)),
+        Some("Request body over 64 MB: not forwarded".to_string()),
+        default_port,
+        https,
+        listener_port(&*client, shared),
+        false,
+        &webprobe_support::ext::Annotations::default(),
+        false,
+        Default::default(),
+    );
+    shared.log("Not forwarded: a request body over 64 MB (the client got 413)");
+    // A close on unread bytes resets the connection, which can cost the
+    // client the answer: read what it still sends, for a short while.
+    if let Some(socket) = client.socket() {
+        let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
+    }
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut rest = vec![0u8; 64 * 1024];
+    while Instant::now() < until && client.read(&mut rest).is_ok_and(|n| n > 0) {}
+}
+
 const INCOMPLETE: &str = "Incomplete request: the client closed before the message ended";
 const MALFORMED: &str = "Malformed chunked request body";
 
@@ -638,6 +679,10 @@ fn serve_plain(shared: Arc<Shared>, mut stream: TcpStream, mut pending: Vec<u8>,
                 let _ = stream.set_nonblocking(true);
                 let mut sink = [0u8; 8192];
                 while stream.read(&mut sink).map(|n| n > 0).unwrap_or(false) {}
+                return;
+            }
+            Ok(ReadOutcome::TooLarge(b)) => {
+                refuse_too_large(&shared, &mut stream, &b, port, false);
                 return;
             }
             Ok(ReadOutcome::Incomplete(b)) => {
@@ -926,6 +971,12 @@ fn serve_mitm_conn<S: ProxyIo>(
                 let _ = tls.flush();
                 return;
             }
+            Ok(ReadOutcome::TooLarge(b)) => {
+                refuse_too_large(&shared, &mut tls, &b, 443, true);
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+                return;
+            }
             Ok(ReadOutcome::Incomplete(b)) => {
                 capture_unforwardable(
                     &shared,
@@ -1061,6 +1112,8 @@ pub struct ProxySink<'a, W: Write> {
     url: String,
     settings: webprobe_support::streaming::StreamSettings,
     head: Option<Vec<u8>>,
+    /// It streams for its size only (#1826).
+    large: bool,
     tee: Option<webprobe_support::streaming::Tee>,
     wired: usize,
     complete: bool,
@@ -1073,6 +1126,7 @@ pub struct Streamed {
     message: webprobe_support::body::Body,
     note: String,
     stored: bool,
+    large: bool,
     /// The whole response reached the client intact.
     clean: bool,
 }
@@ -1084,10 +1138,25 @@ impl<'a, W: Write> ProxySink<'a, W> {
             url: url.to_string(),
             settings: shared.streaming().lock().clone(),
             head: None,
+            large: false,
             tee: None,
             wired: 0,
             complete: false,
             client_gone: false,
+        }
+    }
+
+    /// From here on the response goes to the client as it arrives.
+    fn begin(&mut self, head: &[u8]) {
+        self.head = Some(head.to_vec());
+        if self.settings.store {
+            let mut tee = webprobe_support::streaming::Tee::new();
+            tee.push(&if self.settings.strip_chunked {
+                webprobe_support::streaming::unframed_head(head)
+            } else {
+                head.to_vec()
+            });
+            self.tee = Some(tee);
         }
     }
 
@@ -1107,7 +1176,11 @@ impl<'a, W: Write> ProxySink<'a, W> {
                 false,
             ),
         };
-        let mut note = String::from("Streaming response");
+        let mut note = if self.large {
+            LARGE_RESPONSE.to_string()
+        } else {
+            String::from("Streaming response")
+        };
         if !stored {
             note.push_str(" (not stored)");
         } else if cut {
@@ -1123,6 +1196,7 @@ impl<'a, W: Write> ProxySink<'a, W> {
             message,
             note,
             stored,
+            large: self.large,
             clean: self.complete && !self.client_gone,
         })
     }
@@ -1135,17 +1209,19 @@ impl<W: Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
         {
             return webprobe_support::streaming::BodyMode::Buffer;
         }
-        self.head = Some(head.to_vec());
-        if self.settings.store {
-            let mut tee = webprobe_support::streaming::Tee::new();
-            tee.push(&if self.settings.strip_chunked {
-                webprobe_support::streaming::unframed_head(head)
-            } else {
-                head.to_vec()
-            });
-            self.tee = Some(tee);
-        }
+        self.begin(head);
         webprobe_support::streaming::BodyMode::Stream
+    }
+
+    /// #1826: a body too large to hold goes on to the client all the same.
+    /// History keeps its first part whatever the streaming settings say,
+    /// which are about responses that do not end.
+    fn oversized(&mut self, head: &[u8]) -> bool {
+        self.large = true;
+        self.settings.store = true;
+        self.settings.strip_chunked = true;
+        self.begin(head);
+        true
     }
 
     fn streamed(&self) -> bool {
@@ -1185,9 +1261,14 @@ impl<W: Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
     }
 }
 
-/// A streaming response passes through unmodified, as in Burp: say once
-/// per host and reason that response interception, response
-/// match-and-replace or extension response handlers did not apply to it.
+/// The history note of a response that was too large to hold.
+const LARGE_RESPONSE: &str = "Larger than 64 MB: passed on as it arrived";
+const _: () = assert!(webprobe_codec::codec::MAX_BODY == 64 * 1024 * 1024);
+
+/// A streaming response passes through unmodified, as in Burp, and so does
+/// one too large to hold (`large`): say once per host and reason that
+/// response interception, response match-and-replace or extension response
+/// handlers did not apply to it.
 pub fn report_stream_skips(
     shared: &Shared,
     host: &str,
@@ -1195,6 +1276,7 @@ pub fn report_stream_skips(
     url: &str,
     head: &[u8],
     st: ReqState,
+    large: bool,
 ) {
     let mut reasons: Vec<&'static str> = Vec::new();
     if shared.intercept.on.load(Ordering::SeqCst) {
@@ -1218,10 +1300,20 @@ pub fn report_stream_skips(
     if !shared.ext_hooks.lock().active_hooks().is_empty() {
         reasons.push("extension response handlers");
     }
+    let which = if large {
+        "Responses over 64 MB"
+    } else {
+        "Streaming responses"
+    };
     for reason in reasons {
         let skips: StreamSkips = shared.tool_state.get_or_insert();
-        if skips.lock().insert((host.to_string(), reason)) {
-            shared.log(&format!("Streaming responses from {host} pass straight through: {reason} did not apply to them"));
+        if skips
+            .lock()
+            .insert((format!("{which} from {host}"), reason))
+        {
+            shared.log(&format!(
+                "{which} from {host} pass straight through: {reason} did not apply to them"
+            ));
         }
     }
 }
@@ -1670,7 +1762,15 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             && exchange_reusable
             && super::conn_reuse::response_headers_allow_reuse(&done.head)
             && stream_head_reusable(&done.head, &parts.method);
-        report_stream_skips(shared, &host, &parts.method, &url, &done.head, req_state);
+        report_stream_skips(
+            shared,
+            &host,
+            &parts.method,
+            &url,
+            &done.head,
+            req_state,
+            done.large,
+        );
         let status = util::parse_http(&done.head)
             .first
             .split_whitespace()
