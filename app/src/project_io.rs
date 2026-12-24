@@ -57,13 +57,15 @@ pub fn save_project(app: &mut App, quiet: bool) -> Result<(), String> {
 /// "Save project" for the session's own file: queued as the autosave is, and
 /// said when it is on disk. What the autosave does not write to is written
 /// here and now.
-pub fn save_own_project(app: &mut App) {
+///
+/// The error is of a save that did not begin; one that fails later is
+/// reported by [`drain_save_results`].
+pub fn save_own_project(app: &mut App, quiet: bool) -> Result<(), String> {
     let now = app.proj.load_failed
         || app.proj.restoring_at_start()
         || project::hold::is_refused(std::path::Path::new(&app.proj.path));
     app.proj.status = format!("saving {}...", app.proj.path);
-    // A failure is reported by the save.
-    let _ = save_project_with(app, false, !now);
+    save_project_with(app, quiet, !now)
 }
 
 /// Autosave: queue the save and return; the UI thread only takes the
