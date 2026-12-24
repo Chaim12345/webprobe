@@ -327,6 +327,7 @@ pub fn test_run(
                     )
                 })
                 .collect(),
+            run: None,
         };
         let issues = sidecar.scan_active(&message, &target);
         Ok(TestRun {
@@ -498,6 +499,7 @@ return AuditResult.auditResult(AuditIssue.auditIssue("Reflected probe",
                 crate::ext_host::ScanPoint::new("q", "a", "PARAM_URL"),
                 crate::ext_host::ScanPoint::new("id", "7", "PARAM_URL"),
             ],
+            run: None,
         };
         let issues = sidecar.scan_active(&message, &target);
         let sent = target.0.lock().clone();

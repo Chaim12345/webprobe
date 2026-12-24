@@ -624,6 +624,7 @@ final class Legacy {
         // Issues this check has reported, by URL path, so a later duplicate
         // can be consolidated against them as Burp does (bounded; #962).
         final Memory memory = new Memory();
+        MEMORIES.add(memory);
         ScanCheck check = new ScanCheck() {
             /** Applies the legacy consolidateDuplicateIssues answer: KEEP_EXISTING
              *  drops the new issue; KEEP_NEW and KEEP_BOTH report it (an issue
@@ -664,7 +665,10 @@ final class Legacy {
                                         Logs.error("[bridge] legacy consolidateDuplicateIssues failed; both issues are kept: " + t);
                                         v = 0;
                                     }
-                                    if (v < 0) { drop = true; break; }
+                                    if (v < 0) {
+                                        if (Engine.stillReported(memory.scanOf(existing), auditIssue(existing))) { drop = true; break; }
+                                        replaced.add(existing);
+                                    }
                                     if (v > 0) replaced.add(existing);
                                 }
                                 if (drop) continue;
@@ -714,6 +718,14 @@ final class Legacy {
         }
     }
 
+    /** Every registered check's memory. */
+    private static final List<Memory> MEMORIES = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** Another project was loaded (Engine.forgetScans). */
+    static void forgetScans() {
+        for (Memory m : MEMORIES) m.clear();
+    }
+
     /** A legacy check's reported issues by URL path, for duplicate
      *  consolidation (#962). Accepted issues are reserved while their call
      *  is compared (other calls compare against them too) and become
@@ -730,10 +742,23 @@ final class Legacy {
         private final java.util.LinkedHashMap<String, List<Object>> byPath = new java.util.LinkedHashMap<>();
         private final java.util.Map<String, List<Object>> reserved = new java.util.HashMap<>();
         private final java.util.Map<Object, Boolean> superseded = new java.util.IdentityHashMap<>();
+        /** The scan each reserved or remembered issue came from (Engine.SCAN). */
+        private final java.util.Map<Object, String> scans = new java.util.IdentityHashMap<>();
         private int count;
         private boolean capLogged;
 
         Batch batch() { return new Batch(); }
+
+        /** The scan that reported an issue of the compare set. */
+        String scanOf(Object issue) { return scans.getOrDefault(issue, ""); }
+
+        /** Forget the remembered issues; reserved ones belong to a call that
+         *  is still running. */
+        synchronized void clear() {
+            for (List<Object> l : byPath.values()) for (Object o : l) { superseded.remove(o); scans.remove(o); }
+            byPath.clear();
+            count = 0;
+        }
 
         /** Remembered and reserved issues at path that nothing replaced. */
         List<Object> compareSet(String path) {
@@ -757,6 +782,7 @@ final class Legacy {
             /** Caller holds the Memory's lock. */
             void reserve(String path, Object issue, List<Object> replaced) {
                 reserved.computeIfAbsent(path, k -> new ArrayList<>()).add(issue);
+                scans.put(issue, Engine.SCAN.get());
                 for (Object r : replaced) superseded.put(r, Boolean.TRUE);
                 items.add(new Object[] { path, issue, replaced });
             }
@@ -774,7 +800,7 @@ final class Legacy {
                         List<Object> replaced = (List<Object>) it[2];
                         List<Object> l = byPath.remove(path);
                         if (l == null) l = new ArrayList<>();
-                        for (Object r : replaced) if (removeSame(l, r)) count--;
+                        for (Object r : replaced) if (removeSame(l, r)) { count--; scans.remove(r); }
                         l.add(it[1]);
                         count++;
                         byPath.put(path, l); // now the most recent path
@@ -783,7 +809,7 @@ final class Legacy {
                     while (count > MEMORY_CAP && e.hasNext()) {
                         var oldest = e.next();
                         count -= oldest.getValue().size();
-                        for (Object o : oldest.getValue()) superseded.remove(o);
+                        for (Object o : oldest.getValue()) { superseded.remove(o); scans.remove(o); }
                         e.remove();
                         if (!capLogged) {
                             capLogged = true;
@@ -807,6 +833,7 @@ final class Legacy {
                         @SuppressWarnings("unchecked")
                         List<Object> replaced = (List<Object>) it[2];
                         for (Object r : replaced) superseded.remove(r);
+                        scans.remove(it[1]);
                     }
                 }
             }

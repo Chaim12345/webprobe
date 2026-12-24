@@ -62,6 +62,8 @@ pub struct Admission {
     session: Arc<SessionClaims>,
 }
 pub struct AttemptScope {
+    /// Tells one logical run from another.
+    pub id: u64,
     /// Sticky logical-run identity. Only accepted scope construction makes a
     /// new false value; resetting legacy UI state cannot revive this owner.
     #[cfg(test)] // Experimental token until unified production lifecycle wiring.
@@ -89,7 +91,9 @@ impl AttemptScope {
     }
 
     fn new(dedup: Arc<ScanDedup>, session: Arc<SessionClaims>) -> Arc<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Arc::new(Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             #[cfg(test)]
             cancelled: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]

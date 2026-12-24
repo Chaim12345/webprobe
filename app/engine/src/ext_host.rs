@@ -148,6 +148,7 @@ impl ExtensionHost {
                         .unwrap_or(&serde_json::json!({})),
                 );
             }
+            e.hooks.project_loaded();
         }
         self.saved_data = data;
     }
@@ -1872,6 +1873,7 @@ impl ProxyHooks for JavaSidecar {
         });
         line["type"] = "scan-active".into();
         line["id"] = id.into();
+        line["run"] = msg.run.into();
         line["points"] = msg
             .points
             .iter()
@@ -1936,6 +1938,7 @@ impl ProxyHooks for JavaSidecar {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         line["type"] = "scan-passive".into();
         line["id"] = id.into();
+        line["run"] = msg.run.into();
         let reply = self.exchange(line, HOOK_TIMEOUT);
         self.tell_scan_received("scan-passive-received", id, reply.is_ok());
         reply.map(|r| issues_of(&r, &self.name)).unwrap_or_default()
@@ -2063,6 +2066,10 @@ impl ProxyHooks for JavaSidecar {
         // while the project was loading has already landed on the new data
         // here, but not there. The bridge's whole store settles it.
         self.tell(serde_json::json!({"type": "persist-snapshot"}).to_string());
+    }
+
+    fn project_loaded(&self) {
+        self.tell(serde_json::json!({"type": "project-loaded"}).to_string());
     }
 
     fn handle_http_request(
@@ -2942,6 +2949,7 @@ mod tests {
             response: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec()),
             service: HttpService::new("h", 80, false),
             points: Vec::new(),
+            run: None,
         };
         let passive = |issues: Vec<webprobe_support::issues::ScanIssue>| {
             issues.iter().filter(|i| i.name == "Legacy passive").count()
@@ -2974,6 +2982,76 @@ mod tests {
             sc.errors()
         );
         sc.unload();
+    }
+
+    /// #1854: an extension check's issue is held back only by one that is
+    /// still listed, a per-host check runs once in each scan of a host, and
+    /// neither remembers anything across a project load.
+    #[test]
+    fn montoya_a_rescan_reports_an_issue_that_is_no_longer_listed() {
+        struct Idle;
+        impl ScanHelper for Idle {
+            fn send(&self, _req: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn build(&self, _point: usize, _payload: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+            fn stopped(&self) -> bool {
+                false
+            }
+        }
+        let Some(dir) = stage_extension("RescanExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| sc.ui().filter(|u| u.active_checks == 2));
+        // Scan the page in run `run`, list what is reported, and name it.
+        let scan = |run: Option<u64>| {
+            let msg = ScanMessage {
+                request: b"GET /p?q=a HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec()),
+                service: HttpService::new("h.test", 80, false),
+                points: vec![ScanPoint::new("q", "a", "PARAM_URL")],
+                run,
+            };
+            let issues = sc.scan_active(&msg, &Idle);
+            let mut names: Vec<String> = issues.iter().map(|i| i.name.clone()).collect();
+            names.sort();
+            crate::scan::add_issues(&shared, issues);
+            names
+        };
+        let both = ["Rescan per host", "Rescan per request"];
+        let none: [&str; 0] = [];
+        assert_eq!(scan(Some(1)), both);
+        assert_eq!(scan(Some(2)), none, "both are listed");
+        shared.issues.lock().clear();
+        assert_eq!(scan(Some(2)), both[1..], "the host was done in this scan");
+        shared.issues.lock().clear();
+        assert_eq!(scan(Some(3)), both, "another scan of the host");
+        // The audits without a run share one claim on a host, until another
+        // project is loaded.
+        shared.issues.lock().clear();
+        assert_eq!(scan(None), both);
+        shared.issues.lock().clear();
+        assert_eq!(scan(None), both[1..]);
+        shared.issues.lock().clear();
+        sc.project_loaded();
+        let again = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while scan(None) != both {
+            // The message has a lane of its own: it may run after the scan.
+            assert!(std::time::Instant::now() < again, "{:#?}", sc.errors());
+            shared.issues.lock().clear();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Legacy IScannerCheck in WebProbe's real passive and active scans,
@@ -8089,6 +8167,7 @@ mod tests {
             response: None,
             service: HttpService::new("h", 80, false),
             points: vec![ScanPoint::new("q", "a", "PARAM_URL")],
+            run: None,
         };
         assert!(sc.scan_active(&msg, &stopped).is_empty());
         assert_eq!(
@@ -8712,6 +8791,7 @@ mod tests {
             response: None,
             service: HttpService::new("h", 80, false),
             points: vec![ScanPoint::new("q", "a", "PARAM_URL")],
+            run: None,
         };
         let (hooked, issues) = std::thread::scope(|s| {
             let scan = s.spawn(|| sc.scan_active(&msg, &held));

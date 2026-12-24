@@ -59,6 +59,7 @@ pub fn passive_check_filtered(
             response: e.resp_raw.as_ref().map(|r| r.to_vec()),
             service: crate::ext_host::HttpService::new(&e.host, e.port, e.https),
             points: Vec::new(),
+            run: None,
         };
         // The scan configuration's issue selection applies to extension
         // checks like any other passive finding; a Wasm guest's check is

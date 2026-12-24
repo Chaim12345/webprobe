@@ -45,6 +45,7 @@
 //                                                      (preferences() changed; WebProbe writes F)
 //   -> {"type":"show"}                                (open / raise the window)
 //   -> {"type":"restore","data":{..}}                 (a project was loaded)
+//   -> {"type":"project-loaded"}                      (the same, to every extension)
 //   -> {"type":"menu","id":N,"tool","invocation","messages":[{request,response,host,port,secure}],
 //       "editor":{"context","start","end","caret"}}   <= {"id":N,"items":[{"id","label"}]}
 //   -> {"type":"menu-invoke","id":N,"item":id}         <= {"id":N,"ok","request"?,"response"?}
@@ -260,6 +261,7 @@ public class MontoyaBridge {
     static String lane(String type) {
         switch (type) {
             case "request": case "response": return "http";
+            case "project-loaded": return "project";
             // A scan's receipt runs on the scan's lane, after its handler.
             case "scan-active": case "scan-active-received": return "active";
             case "scan-passive": case "scan-passive-received": return "passive";
@@ -321,6 +323,7 @@ public class MontoyaBridge {
                 case "ws-message" -> Engine.wsMessage(mid, msg);
                 case "request", "response" -> exchange(msg, type.equals("request"));
                 case "ws-close" -> { Engine.wsClose(msg); yield null; }
+                case "project-loaded" -> { Engine.forgetScans(); yield null; }
                 case "scope-change" -> { SCOPE_PENDING.set(false); Engine.scopeChanged(); yield null; }
                 default -> null;
             };

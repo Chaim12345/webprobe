@@ -859,20 +859,56 @@ final class Engine {
     static final List<Active> ACTIVE = new CopyOnWriteArrayList<>();
     static final List<Passive> PASSIVE = new CopyOnWriteArrayList<>();
     record Passive(PassiveScanCheck check, ScanCheckType type) {}
-    /** Hosts an audit has reached ("host:port:tls"). Burp runs PER_HOST
-     *  checks, passive and active alike, for a host's first audited item
-     *  only (golden montoya-scanner: a second passive audit and a later
-     *  active audit of the same host call no PER_HOST check). */
+    /** Hosts an audit has reached ("run host:port:tls"). A scan the user
+     *  starts has a run of its own, so its PER_HOST checks run once for each
+     *  host in every such scan. The live audit and the audits an extension
+     *  starts share the run "": there Burp runs PER_HOST checks, passive and
+     *  active alike, for a host's first audited item only (golden
+     *  montoya-scanner: a second passive audit and a later active audit of
+     *  the same host call no PER_HOST check). */
     static final java.util.Set<String> HOSTS_AUDITED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** What the scan message on this thread belongs to: its run, or the
+     *  message alone when it has none. */
+    static final ThreadLocal<String> SCAN = ThreadLocal.withInitial(() -> "");
+
+    /** Note the scan message this thread works for; its run, "" for none. */
+    private static String enterScan(int id, Map<String, Object> m) {
+        String run = m.get("run") instanceof Number n ? String.valueOf(n.longValue()) : "";
+        SCAN.set(run.isEmpty() ? "message " + id : "run " + run);
+        return run;
+    }
+
+    /** Another project was loaded: what the checks reported and the hosts
+     *  they reached belong to the project before it. */
+    static void forgetScans() {
+        HOSTS_AUDITED.clear();
+        synchronized (REPORTED) { REPORTED.clear(); }
+        Legacy.forgetScans();
+    }
+
+    /** Whether an issue a check reported before can still hold back a new
+     *  one: it came from the same scan (WebProbe may not have listed it yet),
+     *  or it is still in WebProbe's issue list. A deleted issue is not, and
+     *  neither is one of another project. */
+    static boolean stillReported(String scan, AuditIssue issue) {
+        if (SCAN.get().equals(scan)) return true;
+        try {
+            return !Boolean.FALSE.equals(Wire.call("scanner.has-issue", "{\"name\":" + Wire.Json.esc(issue.name())
+                    + ",\"baseUrl\":" + Wire.Json.esc(issue.baseUrl() == null ? "" : issue.baseUrl()) + "}"));
+        } catch (RuntimeException e) {
+            return true; // no answer: as before
+        }
+    }
 
     static Object notNull(Object o, String message) {
         if (o == null) throw new IllegalArgumentException(message);
         return o;
     }
 
-    static boolean firstForHost(HttpRequestResponse base) {
+    static boolean firstForHost(String run, HttpRequestResponse base) {
         HttpService s = base.request().httpService();
-        return s != null && HOSTS_AUDITED.add(s.host() + ":" + s.port() + ":" + s.secure());
+        return s != null && HOSTS_AUDITED.add(run + " " + s.host() + ":" + s.port() + ":" + s.secure());
     }
     static final List<ScanCheck> LEGACY = new CopyOnWriteArrayList<>();
     static final List<AuditInsertionPointProvider> POINT_PROVIDERS = new CopyOnWriteArrayList<>();
@@ -1333,37 +1369,51 @@ final class Engine {
     /** All or nothing: an issue that cannot be serialized leaves the reply
      *  as it was, so a legacy check's issues are either all in the reply
      *  (and remembered) or none are (#1100 review). */
+    /** An issue a check reported, and the scan it came from ({@link #SCAN}). */
+    private record Reported(AuditIssue issue, String scan) {}
+
+    /** Most URL and name pairs remembered for one check. They hold whole
+     *  issues with their messages, which consolidateIssues is given. */
+    private static final int REPORTED_KEYS = 1000;
+
     /** Issues each Montoya check has reported, by origin, URL path and name,
-     *  for consolidation (bounded per check). */
-    static final Map<Object, Map<String, List<AuditIssue>>> REPORTED = new java.util.IdentityHashMap<>();
+     *  for consolidation (bounded per check, the least recently used first). */
+    static final Map<Object, Map<String, List<Reported>>> REPORTED = new java.util.IdentityHashMap<>();
 
     /** A Montoya check's issues, consolidated as Burp does (burp.Zwf_ over
      *  ExtensionPassiveScanCheckAdapter / ExtensionActiveScanCheckAdapter):
      *  a new issue at the same origin and URL path as one this check already
      *  reported is passed to consolidateIssues(new, existing) for each such
-     *  issue. KEEP_EXISTING drops it; KEEP_NEW reports it and makes it the
+     *  issue. KEEP_EXISTING drops it while the existing one is still
+     *  reported ({@link #stillReported}); KEEP_NEW reports it and makes it the
      *  one later issues are compared with (a reported issue cannot be taken
      *  back); KEEP_BOTH reports it. A failing call keeps both. */
     private static void collect(Object check, java.util.function.BinaryOperator<Object> consolidate, AuditResult r, List<String> out) {
         if (r == null || r.auditIssues() == null) return;
         synchronized (REPORTED) {
-            Map<String, List<AuditIssue>> seen = REPORTED.computeIfAbsent(check, k -> new java.util.HashMap<>());
+            Map<String, List<Reported>> seen = REPORTED.computeIfAbsent(check, k -> new java.util.LinkedHashMap<String, List<Reported>>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, List<Reported>> eldest) { return size() > REPORTED_KEYS; }
+            });
             for (AuditIssue i : r.auditIssues()) {
                 if (i == null) continue;
                 String key = consolidationKey(i);
-                List<AuditIssue> existing = seen.computeIfAbsent(key, k -> new ArrayList<>());
+                List<Reported> existing = seen.computeIfAbsent(key, k -> new ArrayList<>());
                 boolean drop = false;
-                List<AuditIssue> replaced = new ArrayList<>();
-                for (AuditIssue e : List.copyOf(existing)) {
+                List<Reported> replaced = new ArrayList<>();
+                for (Reported e : List.copyOf(existing)) {
                     Object action;
-                    try { action = consolidate.apply(i, e); }
+                    try { action = consolidate.apply(i, e.issue()); }
                     catch (Throwable t) { Logs.error("[bridge] consolidateIssues failed; both issues are kept: " + Logs.trace(t)); action = null; }
-                    if (action == burp.api.montoya.scanner.ConsolidationAction.KEEP_EXISTING) { drop = true; break; }
+                    if (action == burp.api.montoya.scanner.ConsolidationAction.KEEP_EXISTING) {
+                        if (stillReported(e.scan(), e.issue())) { drop = true; break; }
+                        replaced.add(e);
+                    }
                     if (action == burp.api.montoya.scanner.ConsolidationAction.KEEP_NEW) replaced.add(e);
                 }
                 if (drop) continue;
                 existing.removeAll(replaced);
-                if (existing.size() < 64) existing.add(i);
+                if (existing.size() < 64) existing.add(new Reported(i, SCAN.get()));
                 out.add(issueJson(i));
             }
         }
@@ -1386,6 +1436,7 @@ final class Engine {
     /** WebProbe's active scan reached the extension checks for one request. */
     @SuppressWarnings("unchecked")
     static String scanActive(int id, Map<String, Object> m) {
+        String run = enterScan(id, m);
         HttpRequestResponse base = Ui.pair(m);
         List<AuditInsertionPoint> points = new ArrayList<>();
         Object ps = m.get("points");
@@ -1403,7 +1454,7 @@ final class Engine {
         List<String> issues = new ArrayList<>();
         burp.api.montoya.http.Http http = scanHttp(id);
         AuditInsertionPoint whole = points.isEmpty() ? null : points.get(0);
-        boolean firstForHost = firstForHost(base);
+        boolean firstForHost = firstForHost(run, base);
         for (Active a : ACTIVE) {
             if (a.type() == ScanCheckType.PER_HOST && !firstForHost) continue;
             try {
@@ -1422,9 +1473,10 @@ final class Engine {
     }
 
     static String scanPassive(int id, Map<String, Object> m) {
+        String run = enterScan(id, m);
         HttpRequestResponse base = Ui.pair(m);
         List<String> issues = new ArrayList<>();
-        boolean firstForHost = firstForHost(base);
+        boolean firstForHost = firstForHost(run, base);
         for (Passive c : PASSIVE) {
             if (c.type() == ScanCheckType.PER_HOST && !firstForHost) continue;
             try { collect(c.check(), (n, e) -> c.check().consolidateIssues((AuditIssue) n, (AuditIssue) e), c.check().doCheck(base), issues); }

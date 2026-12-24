@@ -251,6 +251,7 @@ mod tests {
             response: Some(b"HTTP/1.1 200 OK\r\nServer: nginx\r\n\r\n".to_vec()),
             service: HttpService::new("example.test", 443, true),
             points: Vec::new(),
+            run: None,
         }
     }
 

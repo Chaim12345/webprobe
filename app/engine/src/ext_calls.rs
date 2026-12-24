@@ -1391,6 +1391,16 @@ pub fn dispatch(
                     .collect(),
             ))
         }
+        // Whether an issue an extension's check reported before is still
+        // listed: not once it was deleted or another project was opened.
+        "scanner.has-issue" => {
+            let name = args["name"].as_str().unwrap_or_default();
+            let url = args["baseUrl"].as_str().unwrap_or_default();
+            let url = url.split(['?', '#']).next().unwrap_or(url);
+            Ok(Value::Bool(shared.issues.lock().iter().any(|i| {
+                i.name == name && i.base_url.as_deref().unwrap_or_default() == url
+            })))
+        }
         "scanner.add-issues" => {
             let issues = args["issues"].as_array().map(|a| a.iter().map(|i| issue_of(i, extension)).collect()).unwrap_or_default();
             crate::scan::add_issues(shared, issues);

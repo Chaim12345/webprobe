@@ -507,6 +507,12 @@ pub fn run_extension_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
                 )
             })
             .collect(),
+        // A scan the user started runs the per-host checks on each of its
+        // hosts, whatever an earlier scan or the live audit has seen. The
+        // audits an extension starts share one claim, as in Burp.
+        run: crate::audit_plan::plan_of(&cx.shared, cx.shared.scan.current_task())
+            .is_none()
+            .then_some(cx.host_scope.id),
     };
     let helper = Helper { cx, points };
     for e in exts {

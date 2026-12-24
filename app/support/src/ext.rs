@@ -284,6 +284,9 @@ pub trait ProxyHooks: Send + Sync {
     }
     /// Replace the extension's saved data (a project was loaded).
     fn restore_data(&self, _data: &serde_json::Value) {}
+    /// Another project was loaded: what the extension's checks reported and
+    /// the hosts they reached belong to the project before it.
+    fn project_loaded(&self) {}
     /// Unload now: the extension's unloading handlers run and it stops
     /// (#881: at app exit, while WebProbe is still running). Calling it
     /// again does nothing.
@@ -360,6 +363,10 @@ pub struct ScanMessage {
     pub response: Option<Vec<u8>>,
     pub service: HttpService,
     pub points: Vec<ScanPoint>,
+    /// The scan this message belongs to, for the checks that run once for
+    /// each host; `None` for the live audit and the audits extensions start,
+    /// which share one claim on a host.
+    pub run: Option<u64>,
 }
 
 /// One insertion point given to an extension's active check: its name, base
