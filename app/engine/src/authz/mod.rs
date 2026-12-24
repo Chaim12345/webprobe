@@ -1172,6 +1172,17 @@ pub fn cancel(shared: &Shared) {
     slot(shared).stop.store(true, Ordering::SeqCst);
 }
 
+/// Holds the background run's place; dropped however the run ends, a panic
+/// included.
+struct Claim(Arc<Shared>);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        slot(&self.0).running.store(false, Ordering::SeqCst);
+        self.0.wake();
+    }
+}
+
 /// Test `items` on a worker thread (the desktop). Problems with the
 /// identities are reported at once.
 pub fn start(
@@ -1187,26 +1198,21 @@ pub fn start(
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(AuthzError::Busy);
     }
+    let claim = Claim(shared.clone());
     state.stop.store(false, Ordering::SeqCst);
     state.done.store(0, Ordering::SeqCst);
     state.total.store(items.len(), Ordering::SeqCst);
     let worker = shared.clone();
-    let spawned = util::try_spawn_named("authz-run", move || {
+    // Without a thread the closure is dropped, and the claim with it.
+    util::try_spawn_named("authz-run", move || {
+        let _claim = claim;
         let state = slot(&worker);
         let stop = || state.stop.load(Ordering::SeqCst);
         if let Err(e) = run(&worker, &items, options, &everything, &stop) {
             webprobe_support::notice::toast(webprobe_support::notice::Level::Warn, e.to_string());
         }
-        state.running.store(false, Ordering::SeqCst);
-        worker.wake();
-    });
-    match spawned {
-        Ok(_) => Ok(()),
-        Err(e) => {
-            state.running.store(false, Ordering::SeqCst);
-            Err(e.into())
-        }
-    }
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]

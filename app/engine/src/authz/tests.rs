@@ -333,6 +333,19 @@ fn long_answers_that_end_differently_are_not_the_same() {
 }
 
 #[test]
+fn a_run_that_panics_does_not_leave_the_matrix_busy() {
+    let shared = Shared::in_memory();
+    slot(&shared).running.store(true, Ordering::SeqCst);
+    let claim = Claim(shared.clone());
+    let run = std::thread::spawn(move || {
+        let _claim = claim;
+        panic!("a fault in the run");
+    });
+    assert!(run.join().is_err());
+    assert!(!progress(&shared).running);
+}
+
+#[test]
 fn identity_names_are_unique_and_headers_cannot_hold_line_breaks() {
     for bad in [
         json!([{"name": ""}]),
