@@ -1793,6 +1793,12 @@ pub struct ProjectLoggerEntry {
     /// The scan task whose Scanner sent the row (0 or absent: none).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub task: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_count: Option<u32>,
+    /// When the request went out (Unix milliseconds), and the nanoseconds
+    /// until the response started and ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<(u64, Option<u64>, Option<u64>)>,
 }
 
 /// One Organizer item: a request the user pinned for later.
@@ -5847,6 +5853,8 @@ mod tests {
                 hist_id: Some(7),
                 item_uuid: None,
                 task: 4,
+                param_count: Some(1),
+                timing: Some((1_760_000_003_000, Some(2_000_000), None)),
             }],
             organizer: vec![ProjectOrganizerItem {
                 id: 19,

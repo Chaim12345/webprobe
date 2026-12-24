@@ -507,6 +507,8 @@ pub(crate) fn history_sort_key(
         16 => format!("{:05}", e.listener_port()),
         17 => e.diffs().map_or_else(String::new, |n| format!("{n:010}")),
         18 => e.source().label().to_string(),
+        19 => (e.timing().and_then(|t| t.start_ms()))
+            .map_or_else(String::new, |ms| format!("{ms:010}")),
         _ => custom.map_or_else(String::new, |text| text(e.id())),
     }
 }
@@ -1089,6 +1091,8 @@ fn proxy_history_with_browser_launcher(
         table::Column::new("Diff count", 64.0),
         // #1666: the tool the row came from (Proxy, Scanner, Crawler).
         table::Column::new("Source", 64.0),
+        // Milliseconds; off by default, like "Diff count".
+        table::Column::new("Start response timer", 120.0),
     ];
     // The Bambda custom column is last, like a Burp "Add column" column, and
     // `history_view` sorts it by the text the script returned.
@@ -1102,6 +1106,7 @@ fn proxy_history_with_browser_launcher(
     if app.hist.table.hidden.len() < columns.len() {
         let mut v = vec![true; columns.len()];
         v[17] = false;
+        v[19] = false;
         for (i, x) in app.hist.table.hidden.iter().enumerate() {
             v[i] = *x;
         }
@@ -1301,6 +1306,12 @@ fn proxy_history_with_browser_launcher(
                         (16, e.listener_port.to_string(), ink),
                         (17, e.diffs.map_or_else(String::new, |n| n.to_string()), ink),
                         (18, e.source.label().to_string(), ink),
+                        (
+                            19,
+                            (e.timing.and_then(|t| t.start_ms()))
+                                .map_or_else(String::new, |ms| ms.to_string()),
+                            ink,
+                        ),
                     ];
                     if let Some(index) = bambda_column {
                         cells.push((

@@ -574,7 +574,7 @@ mod suite {
     fn history_sorts_by_the_bambda_custom_column() {
         let history: Vec<_> = (1..=3).map(|id| row(id, "example.test")).collect();
         let mut state = TableState::new();
-        state.sort_col = 19; // the custom column is appended after the 19 built-in ones
+        state.sort_col = 20; // the custom column is appended after the 20 built-in ones
         state.sort_asc = true;
         let custom = |id: u64| match id {
             1 => "c".to_string(),
@@ -4573,9 +4573,29 @@ fn history_source_column_sorts_by_the_source_name() {
     assert_eq!(key(net::HistSource::Crawler), "Crawler");
     let custom = |_: u64| "custom".to_string();
     assert_eq!(
-        history_sort_key(&row(net::HistSource::Scanner), 19, Some(&custom)),
+        history_sort_key(&row(net::HistSource::Scanner), 20, Some(&custom)),
         "custom"
     );
+}
+
+/// "Start response timer" sorts by the number, and a row without a timing
+/// has no text.
+#[test]
+fn history_sorts_by_the_start_of_the_response() {
+    let key = |start_nanos: Option<u64>| {
+        let timing = start_nanos.map(|n| webprobe_core::hist::Timing {
+            sent_ms: 1,
+            start_nanos: Some(n),
+            end_nanos: None,
+        });
+        let row = net::HistEntry {
+            timing,
+            ..Default::default()
+        };
+        history_sort_key(&row, 19, None)
+    };
+    assert!(key(Some(9_000_000)) < key(Some(120_000_000)));
+    assert_eq!(key(None), "");
 }
 
 /// #1694: the history filter does not parse a response again once its MIME

@@ -727,6 +727,53 @@ pub(crate) const LOGGER_MENU: &[(&str, &str)] = &[
     ("", ""),
 ];
 
+/// The Logger's own columns; the user's regex columns and the Bambda column
+/// come after them.
+const LOGGER_COLUMNS: usize = 13;
+
+fn logger_columns() -> [table::Column; LOGGER_COLUMNS] {
+    [
+        table::Column::new("#", 50.0),
+        table::Column::new("Time", 150.0),
+        table::Column::new("Tool", 70.0),
+        table::Column::new("Method", 60.0),
+        table::Column::new("Host", 170.0),
+        table::Column::new("Path", 200.0),
+        table::Column::new("Query", 120.0),
+        table::Column::new("Param count", 80.0),
+        table::Column::new("Status code", 80.0),
+        table::Column::new("Length", 70.0),
+        table::Column::new("MIME type", 90.0),
+        table::Column::new("Start response timer", 130.0),
+        table::Column::new("Notes", 160.0),
+    ]
+}
+
+/// Milliseconds from the request to the first byte of its response.
+fn logger_start_ms(e: &crate::logger::LogEntry) -> Option<u64> {
+    e.timing?.start_ms()
+}
+
+/// What the Logger shows of `e` in column `col` of [`logger_columns`].
+fn logger_cell(e: &crate::logger::LogEntry, col: usize) -> String {
+    let (path, query) = (e.path.split_once('?')).unwrap_or((&e.path, ""));
+    match col {
+        0 => e.id.to_string(),
+        1 => crate::timefmt::display_time(e.ts),
+        2 => e.tool.clone(),
+        3 => e.method.clone(),
+        4 => e.host.clone(),
+        5 => path.to_string(),
+        6 => query.to_string(),
+        7 => e.param_count.map_or_else(String::new, |n| n.to_string()),
+        8 => e.status.clone(),
+        9 => e.resp_len.to_string(),
+        10 => logger_mime_label(&e.mime),
+        11 => logger_start_ms(e).map_or_else(String::new, |ms| ms.to_string()),
+        _ => e.note.clone(),
+    }
+}
+
 /// The ids of the Logger's rows that pass the filters, in the order of the
 /// table. New rows are put among those there are; all of them are gone through
 /// only when `key` differs (#1877).
@@ -760,17 +807,14 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
     let text = |e: &crate::logger::LogEntry, col: usize| match col {
         0 => format!("{:020}", e.id),
         1 => format!("{:020}", e.ts),
-        2 => e.tool.clone(),
-        3 => e.method.clone(),
-        4 => e.host.clone(),
-        5 => e.path.clone(),
-        6 => e.status.clone(),
-        7 => format!("{:020}", e.resp_len),
-        8 => logger_mime_label(&e.mime),
-        9 => e.note.clone(),
+        9 => format!("{:020}", e.resp_len),
+        // Rows without a number come before those with one.
+        7 => (e.param_count).map_or_else(String::new, |n| format!("{n:020}")),
+        11 => (logger_start_ms(e)).map_or_else(String::new, |ms| format!("{ms:020}")),
+        _ if col < LOGGER_COLUMNS => logger_cell(e, col),
         // A regex column; past them is the Bambda column.
         _ => (rules_ui.verdict(e.id))
-            .and_then(|v| v.cells.get(col - 10).cloned())
+            .and_then(|v| v.cells.get(col - LOGGER_COLUMNS).cloned())
             .unwrap_or_else(|| e.note.clone()),
     };
     if current {
@@ -1181,18 +1225,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         });
         return;
     }
-    let mut cols = vec![
-        table::Column::new("#", 50.0),
-        table::Column::new("Time", 150.0),
-        table::Column::new("Tool", 70.0),
-        table::Column::new("Method", 60.0),
-        table::Column::new("Host", 170.0),
-        table::Column::new("Path", 240.0),
-        table::Column::new("Status code", 80.0),
-        table::Column::new("Length", 70.0),
-        table::Column::new("MIME type", 90.0),
-        table::Column::new("Notes", 160.0),
-    ];
+    let mut cols = Vec::from(logger_columns());
     let rule_columns = app.log.rules_ui.column_labels();
     let rule_column_count = rule_columns.len();
     for label in rule_columns {
@@ -1264,32 +1297,16 @@ let view = st.view();
                         };
                         let row = ui
                             .horizontal(|ui| {
-                                let mut cells = vec![
-                                    (0, e.id.to_string(), ink),
-                                    (1, crate::timefmt::display_time(e.ts), ink),
-                                    (2, e.tool.clone(), ink),
-                                    (3, e.method.clone(), ink),
-                                    (4, e.host.clone(), ink),
-                                    (5, e.path.clone(), ink),
-                                    (6, e.status.clone(), ink),
-                                    (7, e.resp_len.to_string(), ink),
-                                    (8, logger_mime_label(&e.mime), ink),
-                                    (
-                                        9,
-                                        if team_rows.is_active() {
-                                            team_rows
-                                                .note_of(e.item_uuid.as_deref())
-                                                .unwrap_or("")
-                                                .to_string()
-                                        } else {
-                                            e.note.clone()
-                                        },
-                                        ink,
-                                    ),
-                                ];
+                                let mut cells: Vec<_> = (0..LOGGER_COLUMNS)
+                                    .map(|col| (col, logger_cell(&e, col), ink))
+                                    .collect();
+                                if team_rows.is_active() {
+                                    let note = team_rows.note_of(e.item_uuid.as_deref());
+                                    cells[LOGGER_COLUMNS - 1].1 = note.unwrap_or("").to_string();
+                                }
                                 for i in 0..rule_column_count {
                                     let text = verdict.and_then(|v| v.cells.get(i).cloned());
-                                    cells.push((10 + i, text.unwrap_or_default(), ink));
+                                    cells.push((LOGGER_COLUMNS + i, text.unwrap_or_default(), ink));
                                 }
                                 if let Some(index) = bambda_column {
                                     cells.push((
@@ -2466,7 +2483,7 @@ mod logger_selection_tests {
 
 /// The Organizer Contents columns, Burp's set and order (#931), with their
 /// starting widths.
-pub(crate) const ORGANIZER_COLUMNS: [(&str, f32); 10] = [
+pub(crate) const ORGANIZER_COLUMNS: [(&str, f32); 11] = [
     (crate::organizer::COLUMNS[0], 50.0),
     (crate::organizer::COLUMNS[1], 140.0),
     (crate::organizer::COLUMNS[2], 90.0),
@@ -2477,6 +2494,7 @@ pub(crate) const ORGANIZER_COLUMNS: [(&str, f32); 10] = [
     (crate::organizer::COLUMNS[7], 160.0),
     (crate::organizer::COLUMNS[8], 90.0),
     (crate::organizer::COLUMNS[9], 90.0),
+    (crate::organizer::COLUMNS[10], 80.0),
 ];
 
 /// The Contents table's rows: each item with its parsed columns (from
@@ -2529,7 +2547,8 @@ pub(crate) fn organizer_sort_key(
         6 => ic.path.clone(),
         7 => ic.query.clone(),
         8 => format!("{:020}", ic.params),
-        _ => ic.status_code.clone(),
+        9 => ic.status_code.clone(),
+        _ => format!("{:020}", it.response_bytes().len()),
     }
 }
 
@@ -2554,7 +2573,8 @@ mod organizer_column_tests {
                 "Path",
                 "Query",
                 "Param count",
-                "Status code"
+                "Status code",
+                "Length"
             ]
         );
         let mut org = Organizer::default();
@@ -2627,6 +2647,7 @@ mod organizer_column_tests {
                 "/x",
                 "a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9&j=10",
                 "10",
+                "",
                 ""
             ]
             .map(String::from)
@@ -2643,6 +2664,45 @@ mod organizer_column_tests {
             )
         };
         assert!(k(9) < k(10));
+    }
+}
+
+#[cfg(test)]
+mod logger_column_tests {
+    use crate::logger::LogEntry;
+
+    /// UG-19: the path without its query, the query on its own, and nothing
+    /// for a number that is not known.
+    #[test]
+    fn logger_rows_show_the_query_the_parameters_and_the_response_time() {
+        let shown = |e: &LogEntry| -> Vec<(String, String)> {
+            let cells = (0..super::LOGGER_COLUMNS).map(|col| super::logger_cell(e, col));
+            let labels = super::logger_columns().map(|c| c.label);
+            labels.into_iter().zip(cells).collect()
+        };
+        let cell = |e: &LogEntry, label: &str| {
+            let found = shown(e).into_iter().find(|(l, _)| l == label);
+            found.expect("a column").1
+        };
+        let mut e = LogEntry {
+            path: "/a?x=1&next=/b?c".into(),
+            note: "mine".into(),
+            param_count: Some(2),
+            timing: Some(webprobe_core::hist::Timing {
+                start_nanos: Some(41_900_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(cell(&e, "Path"), "/a");
+        assert_eq!(cell(&e, "Query"), "x=1&next=/b?c");
+        assert_eq!(cell(&e, "Param count"), "2");
+        assert_eq!(cell(&e, "Start response timer"), "41");
+        assert_eq!(cell(&e, "Notes"), "mine");
+        (e.path, e.param_count, e.timing) = ("/a".into(), None, None);
+        for blank in ["Query", "Param count", "Start response timer"] {
+            assert_eq!(cell(&e, blank), "", "{blank}");
+        }
     }
 }
 
