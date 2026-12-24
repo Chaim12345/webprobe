@@ -109,6 +109,7 @@ mod repaint;
 mod repeater_groups;
 mod repeater_ops;
 mod report;
+mod sequencer_run;
 mod sequencer_ui;
 mod sessions_ui;
 use webprobe_core::rules;

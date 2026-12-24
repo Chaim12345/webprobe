@@ -24,6 +24,7 @@
 
 mod bits;
 mod chars;
+mod progress;
 mod stats;
 mod tables;
 #[cfg(test)]
@@ -35,12 +36,19 @@ use std::fmt;
 use base64::Engine as _;
 use serde::Serialize;
 
+use progress::Step;
+
+pub use progress::Progress;
 pub use text::decimal;
 
 /// Burp analyses from 100 tokens (its tables start there) ...
 pub const MIN_SAMPLES: usize = 100;
 /// ... and at most the first 20,000.
 pub const MAX_SAMPLES: usize = 20_000;
+/// The correlation test compares every bit with every other one, so its work
+/// grows with the square of the token length. Tokens with more bits than this
+/// (2,048 hex digits) get no correlation test, and the notes say so.
+pub const MAX_CORRELATION_BITS: usize = 8192;
 /// Each anomaly list keeps this many entries; the totals keep counting.
 pub const ANOMALY_LIMIT: usize = 100;
 
@@ -122,6 +130,8 @@ pub enum Refusal {
     TooFewTokens(usize),
     /// Every test is switched off.
     NoTestEnabled,
+    /// Stopped by [`Progress::stop`] before it was done.
+    Stopped,
 }
 
 impl fmt::Display for Refusal {
@@ -132,6 +142,7 @@ impl fmt::Display for Refusal {
                 "The analysis needs at least {MIN_SAMPLES} tokens ({n} collected)."
             ),
             Self::NoTestEnabled => f.write_str("No analysis tests are selected."),
+            Self::Stopped => f.write_str("The analysis was stopped."),
         }
     }
 }
@@ -209,6 +220,9 @@ pub struct Report {
     pub long_run: Option<BitTest>,
     pub spectral: Option<BitTest>,
     pub correlation: Option<BitTest>,
+    /// The correlation test was selected but skipped: more than
+    /// [`MAX_CORRELATION_BITS`] bits.
+    pub correlation_skipped: bool,
     pub compression: Option<Compression>,
     /// Smallest bit-level significance of each bit, after correlation.
     pub bit_significance: Vec<f64>,
@@ -251,6 +265,15 @@ fn clamp(p: f64) -> f64 {
 
 /// Analyse the tokens (at most the first [`MAX_SAMPLES`] are used).
 pub fn analyze(samples: &[Vec<u8>], settings: &Settings) -> Result<Report, Refusal> {
+    analyze_watched(samples, settings, &Progress::default())
+}
+
+/// [`analyze`] for a caller that shows how far it is and may stop it.
+pub fn analyze_watched(
+    samples: &[Vec<u8>],
+    settings: &Settings,
+    progress: &Progress,
+) -> Result<Report, Refusal> {
     if !settings.char_tests() && !settings.bit_tests() {
         return Err(Refusal::NoTestEnabled);
     }
@@ -258,12 +281,13 @@ pub fn analyze(samples: &[Vec<u8>], settings: &Settings) -> Result<Report, Refus
     if tokens.len() < MIN_SAMPLES {
         return Err(Refusal::TooFewTokens(tokens.len()));
     }
-    Ok(run(tokens, settings))
+    run(tokens, settings, progress).ok_or(Refusal::Stopped)
 }
 
-/// The analysis itself. `tokens` holds 1 to 20,000 tokens.
-fn run(samples: &[Vec<u8>], settings: &Settings) -> Report {
+/// The analysis itself. `tokens` holds 1 to 20,000 tokens. None: stopped.
+fn run(samples: &[Vec<u8>], settings: &Settings, progress: &Progress) -> Option<Report> {
     let n = samples.len();
+    progress.begin(Step::Tokens, 1)?;
     let decoded: Vec<Vec<u8>> = samples
         .iter()
         .map(|t| {
@@ -345,6 +369,7 @@ fn run(samples: &[Vec<u8>], settings: &Settings) -> Report {
         long_run: None,
         spectral: None,
         correlation: None,
+        correlation_skipped: false,
         compression: None,
         bit_significance: Vec::new(),
         bit_entropy: [0.0; 5],
@@ -356,11 +381,11 @@ fn run(samples: &[Vec<u8>], settings: &Settings) -> Report {
             &tokens,
             &ranks,
             &by_rank,
-            count_on,
-            transitions_on,
-        );
+            (count_on, transitions_on),
+            progress,
+        )?;
     }
-    bit_level(&mut report, &tokens, &ranks, settings);
+    bit_level(&mut report, &tokens, &ranks, settings, progress)?;
 
     let bit_on = settings.bit_tests();
     let char_entropy = report.char_entropy.unwrap_or_default();
@@ -371,7 +396,7 @@ fn run(samples: &[Vec<u8>], settings: &Settings) -> Report {
         (true, false) => char_entropy[k],
         (false, false) => 0.0,
     });
-    report
+    Some(report)
 }
 
 fn character_level(
@@ -379,10 +404,11 @@ fn character_level(
     tokens: &[Vec<u8>],
     ranks: &[[u16; 256]],
     by_rank: &[Vec<u8>],
-    count_on: bool,
-    transitions_on: bool,
-) {
+    (count_on, transitions_on): (bool, bool),
+    progress: &Progress,
+) -> Option<()> {
     let len = by_rank.len();
+    progress.begin(Step::Characters, len)?;
     let positions = chars::Positions {
         tokens,
         ranks,
@@ -395,6 +421,7 @@ fn character_level(
     let mut trans = vec![0.0f64; len];
     let (mut count_anomalies, mut trans_anomalies) = (Anomalies::default(), Anomalies::default());
     for j in 0..len {
+        progress.reach(j)?;
         if by_rank[j].len() <= 1 {
             continue;
         }
@@ -459,6 +486,7 @@ fn character_level(
     });
     report.char_significance = Some(significance);
     report.char_entropy = Some(entropy);
+    Some(())
 }
 
 /// FIPS 140-2 bounds on the runs-array counts at 20,000 tokens (index 1..6).
@@ -479,7 +507,13 @@ fn bit_test(bits: usize, fips: bool) -> BitTest {
     }
 }
 
-fn bit_level(report: &mut Report, tokens: &[Vec<u8>], ranks: &[[u16; 256]], settings: &Settings) {
+fn bit_level(
+    report: &mut Report,
+    tokens: &[Vec<u8>],
+    ranks: &[[u16; 256]],
+    settings: &Settings,
+    progress: &Progress,
+) -> Option<()> {
     let matrix = bits::BitMatrix::new(tokens, ranks, &report.charset_sizes);
     let n = matrix.n;
     let ni = n as i64;
@@ -490,10 +524,12 @@ fn bit_level(report: &mut Report, tokens: &[Vec<u8>], ranks: &[[u16; 256]], sett
     report.bits_per_position = matrix.bits_per_position.clone();
     report.total_bits = total;
     report.bit_weights = matrix.weights.clone();
+    progress.begin(Step::Fips, total)?;
 
     if settings.monobit {
         let mut t = bit_test(total, true);
         for (b, row) in matrix.rows.iter().enumerate() {
+            progress.reach(b)?;
             let ones = bits::ones(row, n);
             let p = lookup(tables::Table::Monobit, ones);
             t.significance[b] = p;
@@ -519,6 +555,7 @@ fn bit_level(report: &mut Report, tokens: &[Vec<u8>], ranks: &[[u16; 256]], sett
     if settings.poker {
         let mut t = bit_test(total, true);
         for (b, row) in matrix.rows.iter().enumerate() {
+            progress.reach(b)?;
             let chi = bits::poker_statistic(row, n);
             let p = stats::poker_significance(chi);
             t.significance[b] = p;
@@ -546,6 +583,7 @@ fn bit_level(report: &mut Report, tokens: &[Vec<u8>], ranks: &[[u16; 256]], sett
         let mut runs_test = bit_test(total, true);
         let mut long_test = bit_test(total, true);
         for (b, row) in matrix.rows.iter().enumerate() {
+            progress.reach(b)?;
             let (counts, longest) = bits::runs(row, n);
             if settings.runs {
                 let mut pass = true;
@@ -592,9 +630,11 @@ fn bit_level(report: &mut Report, tokens: &[Vec<u8>], ranks: &[[u16; 256]], sett
         report.long_run = settings.long_run.then_some(long_test);
     }
     if settings.spectral {
+        progress.begin(Step::Spectral, total)?;
         let mut t = bit_test(total, false);
         let mut maps = HashMap::new();
         for (b, row) in matrix.rows.iter().enumerate() {
+            progress.reach(b)?;
             let anomalies = &mut t.anomalies;
             t.significance[b] = bits::spectral(row, n, &mut maps, |a| {
                 anomalies.note(|| {
@@ -614,11 +654,13 @@ fn bit_level(report: &mut Report, tokens: &[Vec<u8>], ranks: &[[u16; 256]], sett
         report.spectral = Some(t);
     }
     if settings.compression {
+        progress.begin(Step::Compression, total)?;
         let mut c = Compression {
             ratio: Vec::with_capacity(total),
             notes: Anomalies::default(),
         };
         for (b, row) in matrix.rows.iter().enumerate() {
+            progress.reach(b)?;
             let ratio = bits::compression_ratio(row);
             c.ratio.push(ratio);
             if ratio >= 0.1 {
@@ -650,9 +692,14 @@ fn bit_level(report: &mut Report, tokens: &[Vec<u8>], ranks: &[[u16; 256]], sett
             *s = s.min(*p);
         }
     }
-    if settings.correlation {
+    report.correlation_skipped = settings.correlation && total > MAX_CORRELATION_BITS;
+    if settings.correlation && !report.correlation_skipped {
+        progress.begin(Step::Correlation, total * total.saturating_sub(1) / 2)?;
         let mut t = bit_test(total, false);
+        let mut pairs = 0;
         for a in 0..total {
+            progress.reach(pairs)?;
+            pairs += total - a - 1;
             for c in a + 1..total {
                 let m = bits::matches(&matrix.rows[a], &matrix.rows[c], n);
                 let adjusted = (m - ni / 2) / 2 + ni / 2;
@@ -685,6 +732,7 @@ fn bit_level(report: &mut Report, tokens: &[Vec<u8>], ranks: &[[u16; 256]], sett
         }
     }
     report.bit_significance = sig;
+    Some(())
 }
 
 impl Report {
@@ -759,6 +807,13 @@ pub fn notes(report: &Report) -> Vec<String> {
     let mut out = Vec::new();
     if report.char_tests_skipped {
         out.push("Note: Character-level analysis was not performed because the sample size is too small relative to the size of the character set used in the sampled tokens.".to_string());
+    }
+    if report.correlation_skipped {
+        out.push(format!(
+            "Note: The correlation test was not performed because the tokens have {} bits of data, more than its limit of {}.",
+            decimal(report.total_bits as f64),
+            decimal(MAX_CORRELATION_BITS as f64)
+        ));
     }
     let compressed = report.total_max_entropy - report.total_bits as f64;
     if compressed > 0.0 {

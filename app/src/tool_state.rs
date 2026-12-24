@@ -241,6 +241,8 @@ pub struct SequencerState {
     /// The analysis of `samples` (or why it was refused) and the file its
     /// export buttons write to.
     pub bits: Option<Result<seq_bits::Report, seq_bits::Refusal>>,
+    /// The analysis that runs now, beside the view.
+    pub analysis: crate::sequencer_run::AnalysisRun,
     /// Burp's token handling and analysis options.
     pub settings: seq_bits::Settings,
     pub export_path: String,
@@ -274,6 +276,7 @@ impl Default for SequencerState {
             stats: None,
             report: None,
             bits: None,
+            analysis: Default::default(),
             settings: seq_bits::Settings::default(),
             export_path: std::env::temp_dir()
                 .join("sequencer-analysis.csv")

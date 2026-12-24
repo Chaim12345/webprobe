@@ -3,7 +3,6 @@
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
-use crate::analysis;
 use crate::net;
 use crate::theme::{self};
 use crate::tools::hint;
@@ -116,22 +115,10 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
         // reaches a size of Burp's sample grid (100, 200, ..., 20,000).
         let after = app.sequencer.samples.len();
         if app.sequencer.auto_analyze && crate::seq_bits::auto_analyze_due(before, after) {
-            app.sequencer.bits = Some(crate::seq_bits::analyze(
-                &app.sequencer.samples,
-                &app.sequencer.settings,
-            ));
-            app.sequencer.stats = Some(analysis::analyze_tokens(&app.sequencer.samples));
-            let tokens: Vec<String> = app
-                .sequencer
-                .samples
-                .iter()
-                .map(|s| String::from_utf8_lossy(s).into_owned())
-                .collect();
-            app.sequencer.report = Some(analysis::analyze_sequence(&tokens));
-            app.sequencer.status =
-                webprobe_core::util::plurals(format!("analyzed {after} sample(s)"));
+            crate::sequencer_run::start_or_queue(app);
         }
     }
+    crate::sequencer_run::poll(app);
     // Drain the capture thread's outcome (auto-stop reason / final
     // count) so the status line never keeps claiming "running" after
     // the thread has exited (#577).
@@ -336,23 +323,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                         ))
                         .clicked()
                     {
-                        app.sequencer.bits = Some(crate::seq_bits::analyze(
-                            &app.sequencer.samples,
-                            &app.sequencer.settings,
-                        ));
-                        app.sequencer.stats =
-                            Some(analysis::analyze_tokens(&app.sequencer.samples));
-                        let tokens: Vec<String> = app
-                            .sequencer
-                            .samples
-                            .iter()
-                            .map(|s| String::from_utf8_lossy(s).into_owned())
-                            .collect();
-                        app.sequencer.report = Some(analysis::analyze_sequence(&tokens));
-                        app.sequencer.status = webprobe_core::util::plurals(format!(
-                            "analyzed {} sample(s)",
-                            app.sequencer.samples.len()
-                        ));
+                        crate::sequencer_run::start(app);
                     }
                     // Burp's "Copy tokens" and "Save tokens": one per line.
                     if ui.button("Copy tokens").clicked() {
@@ -614,18 +585,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                     {
                         add_sequencer_sample(app, line.trim().as_bytes().to_vec());
                     }
-                    app.sequencer.bits = Some(crate::seq_bits::analyze(
-                        &app.sequencer.samples,
-                        &app.sequencer.settings,
-                    ));
-                    app.sequencer.stats = Some(analysis::analyze_tokens(&app.sequencer.samples));
-                    let tokens: Vec<String> = app
-                        .sequencer
-                        .samples
-                        .iter()
-                        .map(|s| String::from_utf8_lossy(s).into_owned())
-                        .collect();
-                    app.sequencer.report = Some(analysis::analyze_sequence(&tokens));
+                    crate::sequencer_run::start_afresh(app);
                 }
                 crate::tool_pages::manual_load_summary(ui, &app.sequencer.manual);
             });
@@ -636,6 +596,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
             analysis_settings(ui, &mut app.sequencer.settings);
         }
     }
+    crate::sequencer_run::show(app, ui);
     if let Some(stats) = &app.sequencer.stats {
         ui.add_space(10.0);
         ui.label(
@@ -786,6 +747,8 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
     app.sequencer.live_counts = Some(counts.clone());
     app.sequencer.live_outcome = Some(outcome.clone());
     app.sequencer.samples.clear();
+    // A run of the tokens that were just cleared.
+    app.sequencer.analysis = Default::default();
     app.sequencer.status = "live capture running".into();
     let shared = app.shared.clone();
     // Burp captures at most 20,000 tokens; fewer when the user asks.
