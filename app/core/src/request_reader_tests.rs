@@ -35,6 +35,7 @@ impl RequestReader {
             | ReadOutcome::Incomplete(m)
             | ReadOutcome::Malformed(m)
             | ReadOutcome::Ambiguous(_, m) => m,
+            ReadOutcome::TooLarge(_) => return Err(std::io::ErrorKind::InvalidData.into()),
             ReadOutcome::Eof => Vec::new(),
         })
     }

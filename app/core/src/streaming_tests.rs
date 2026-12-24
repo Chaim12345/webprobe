@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use crate::net::Shared;
 
-fn proxy() -> Arc<Shared> {
+pub(crate) fn proxy() -> Arc<Shared> {
     let shared = Shared::new();
     // Port 0: the listener takes a free port itself and publishes it.
     // Picking one here and releasing it for the listener to bind later
@@ -31,7 +31,7 @@ fn proxy() -> Arc<Shared> {
 
 /// How the test server frames its stream.
 #[derive(Clone, Copy)]
-enum Framing {
+pub(crate) enum Framing {
     Chunked,
     Length,
     Close,
@@ -39,7 +39,7 @@ enum Framing {
 
 /// A one-connection server: sends `head`, then each event when `go` says
 /// so, then ends the body. Reports when it is done (or the write failed).
-fn server(
+pub(crate) fn server(
     content_type: &'static str,
     framing: Framing,
     events: Vec<Vec<u8>>,
@@ -84,7 +84,7 @@ fn server(
     (port, go, done)
 }
 
-fn client(shared: &Shared, port: u16, path: &str) -> BufReader<TcpStream> {
+pub(crate) fn client(shared: &Shared, port: u16, path: &str) -> BufReader<TcpStream> {
     let mut c =
         TcpStream::connect(("127.0.0.1", shared.listen.proxy_port.load(Ordering::SeqCst))).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
@@ -111,7 +111,7 @@ fn read_until(r: &mut BufReader<TcpStream>, want: &str) -> String {
     }
 }
 
-fn history_entry(shared: &Shared, path: &str) -> crate::net::HistEntry {
+pub(crate) fn history_entry(shared: &Shared, path: &str) -> crate::net::HistEntry {
     for _ in 0..1000 {
         if let Some(e) = shared
             .history

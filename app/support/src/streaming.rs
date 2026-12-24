@@ -190,6 +190,20 @@ pub trait ResponseSink {
     /// Streaming: what arrived so far was handed over and the reader is
     /// about to wait for more (a moment to show it).
     fn flush(&mut self) {}
+    /// Most body bytes the reader may hold for this sink after
+    /// [`BodyMode::Buffer`]; past it, [`ResponseSink::over_limit`] says how
+    /// to go on. `None`: the reader's own cap, where it stops.
+    fn hold_limit(&self) -> Option<usize> {
+        None
+    }
+    /// The body is larger than [`ResponseSink::hold_limit`], by its
+    /// `Content-Length` or by what arrived so far. `Stream` passes on what
+    /// is held and the rest as it arrives, as for a streaming response;
+    /// `HeadOnly` gives the response up and closes the connection; `Buffer`
+    /// ends the message at the limit.
+    fn over_limit(&mut self, _head: &[u8]) -> BodyMode {
+        BodyMode::Buffer
+    }
     /// True once this sink has taken a response as a streaming one: what
     /// it was given has gone on (to the client), so the exchange cannot be
     /// made again behind its back.
@@ -336,6 +350,7 @@ pub const TEE_MAX: u64 = 256 * 1024 * 1024;
 /// [`TEE_BUFFER`] bytes), the rest in an unlinked file of the body store,
 /// handed over as a file-backed [`crate::body::Body`] at the end.
 pub struct Tee {
+    max: u64,
     buf: Vec<u8>,
     file: Option<std::fs::File>,
     written: u64,
@@ -351,7 +366,13 @@ impl Default for Tee {
 
 impl Tee {
     pub fn new() -> Self {
+        Self::with_max(TEE_MAX)
+    }
+
+    /// A copy that keeps at most `max` bytes.
+    pub fn with_max(max: u64) -> Self {
         Tee {
+            max,
             buf: Vec::with_capacity(TEE_BUFFER),
             file: None,
             written: 0,
@@ -360,9 +381,9 @@ impl Tee {
         }
     }
 
-    /// Keep `bytes` (up to [`TEE_MAX`] in total).
+    /// Keep `bytes` (up to the copy's limit in total).
     pub fn push(&mut self, bytes: &[u8]) {
-        let room = TEE_MAX.saturating_sub(self.len()) as usize;
+        let room = self.max.saturating_sub(self.len()) as usize;
         if bytes.len() > room {
             self.truncated = true;
         }
@@ -737,5 +758,11 @@ mod tests {
         let mut small = Tee::new();
         small.push(b"abc");
         assert_eq!(&*small.finish(), b"abc");
+        let mut cut = Tee::with_max(4);
+        cut.push(b"abc");
+        assert!(!cut.truncated());
+        cut.push(b"def");
+        assert!(cut.truncated());
+        assert_eq!(&*cut.finish(), b"abcd");
     }
 }

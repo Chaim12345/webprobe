@@ -528,6 +528,11 @@ impl CompiledResponseInterceptRules {
         *self = Self::new(rules);
     }
 
+    /// Whether a rule looks at the response body.
+    pub fn reads_body(&self) -> bool {
+        self.enabled && self.table.looks_at(Kind::Body)
+    }
+
     /// Whether the rules hold this response (its head, when it is passed on
     /// as it arrives) to `method url`.
     pub fn hold(

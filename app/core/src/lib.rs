@@ -134,6 +134,8 @@ pub use webprobe_setup_page::setup_page;
 pub mod sitemap_compare;
 pub use webprobe_stored::stored;
 #[cfg(test)]
+mod large_body_tests;
+#[cfg(test)]
 mod streaming_tests;
 pub use webprobe_engine::target_analysis;
 pub use webprobe_engine::tasks;

@@ -451,7 +451,9 @@ pub fn normalize_response(raw: &[u8]) -> Vec<u8> {
 /// With a `sink`, the sink sees the head first and picks how the body is
 /// read ([`webprobe_support::streaming::BodyMode`]): buffered as above, streamed to the
 /// sink as it arrives (the returned message is then the head only), or not
-/// read at all (head only, connection closed).
+/// read at all (head only, connection closed). A buffered body over the
+/// sink's own limit is put to it again
+/// ([`webprobe_support::streaming::ResponseSink::over_limit`]).
 pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
     stream: &mut R,
     buffer: &mut Vec<u8>,
@@ -517,7 +519,7 @@ pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead
         break head_end;
     };
     let body_start = head_end;
-    if let Some(sink) = sink {
+    if let Some(sink) = sink.as_deref_mut() {
         match sink.head(&buffer[..head_end]) {
             webprobe_support::streaming::BodyMode::Buffer => {}
             webprobe_support::streaming::BodyMode::HeadOnly => {
@@ -531,19 +533,24 @@ pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead
             }
         }
     }
-    match response_body_kind(&buffer[..head_end], method) {
-        BodyKind::None => Ok((buffer.drain(..head_end).collect(), true)),
+    let kind = response_body_kind(&buffer[..head_end], method);
+    let sinks_limit = sink.as_deref().and_then(|s| s.hold_limit());
+    let limit = sinks_limit.unwrap_or(MAX_BODY);
+    // Each arm returns the message, or ends with the body over `limit`.
+    match kind {
+        BodyKind::None => return Ok((buffer.drain(..head_end).collect(), true)),
         BodyKind::Length(n) => {
             let end = body_start.saturating_add(n);
-            while buffer.len() < end {
-                if buffer.len() - body_start > MAX_BODY {
-                    return Ok((std::mem::take(buffer), false));
-                }
+            // The sink decides at once; without one the first part is read.
+            let known = sinks_limit.is_some() && n > limit;
+            while !known && buffer.len() < end && buffer.len() - body_start <= limit {
                 if read_more(stream, buffer)? == 0 {
                     return Ok((std::mem::take(buffer), false));
                 }
             }
-            Ok((buffer.drain(..end).collect(), true))
+            if !known && buffer.len() >= end {
+                return Ok((buffer.drain(..end).collect(), true));
+            }
         }
         BodyKind::Chunked => {
             let mut cur = ChunkCursor::default();
@@ -555,7 +562,10 @@ pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead
                     Chunked::Malformed => return Ok((std::mem::take(buffer), false)),
                     Chunked::Partial => {}
                 }
-                if buffer.len() - body_start > MAX_BODY || read_more(stream, buffer)? == 0 {
+                if buffer.len() - body_start > limit {
+                    break;
+                }
+                if read_more(stream, buffer)? == 0 {
                     return Ok((std::mem::take(buffer), false));
                 }
             }
@@ -581,14 +591,25 @@ pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead
                     {
                         return Err(e);
                     }
-                    Ok(0) | Err(_) => break,
-                    Ok(_) if buffer.len() > MAX_BODY => break,
+                    Ok(0) | Err(_) => return Ok((std::mem::take(buffer), false)),
+                    Ok(_) if buffer.len() - body_start > limit => break,
                     Ok(_) => {}
                 }
             }
-            Ok((std::mem::take(buffer), false))
         }
     }
+    if let Some(sink) = sink {
+        match sink.over_limit(&buffer[..head_end]) {
+            webprobe_support::streaming::BodyMode::Buffer => {}
+            webprobe_support::streaming::BodyMode::HeadOnly => {
+                buffer.truncate(head_end);
+            }
+            webprobe_support::streaming::BodyMode::Stream => {
+                return stream_body(stream, buffer, head_end, kind, sink).map(|head| (head, false));
+            }
+        }
+    }
+    Ok((std::mem::take(buffer), false))
 }
 
 /// Pass a response body to `sink` as it arrives, framed as the head says
@@ -647,6 +668,10 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
             break false;
         }
         pending.drain(..take);
+        // What a buffered body left behind is not needed for the rest of it.
+        if pending.capacity() > 1024 * 1024 {
+            pending.shrink_to(chunk.len());
+        }
         if !sent_head {
             sent_head = true;
             if left == Some(0) {
@@ -1003,6 +1028,128 @@ mod tests {
         )
         .unwrap();
         (resp, reusable, buffer)
+    }
+
+    /// A sink that holds up to `limit` body bytes and then does `then`.
+    struct Holding {
+        limit: usize,
+        then: webprobe_support::streaming::BodyMode,
+        asked: usize,
+        wire: Vec<u8>,
+        payload: Vec<u8>,
+        ended: Vec<bool>,
+    }
+    impl webprobe_support::streaming::ResponseSink for Holding {
+        fn head(&mut self, _head: &[u8]) -> webprobe_support::streaming::BodyMode {
+            webprobe_support::streaming::BodyMode::Buffer
+        }
+        fn hold_limit(&self) -> Option<usize> {
+            Some(self.limit)
+        }
+        fn over_limit(&mut self, head: &[u8]) -> webprobe_support::streaming::BodyMode {
+            assert!(head.starts_with(b"HTTP/1.1 200") && head.ends_with(b"\r\n\r\n"));
+            self.asked += 1;
+            self.then
+        }
+        fn wire(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+            self.wire.extend_from_slice(bytes);
+            Ok(())
+        }
+        fn payload(&mut self, bytes: &[u8]) {
+            self.payload.extend_from_slice(bytes);
+        }
+        fn end(&mut self, complete: bool) {
+            self.ended.push(complete);
+        }
+    }
+
+    /// #1826: a body over the sink's limit, however it is delimited, goes to
+    /// the sink whole and once, and its connection is not reused. One within
+    /// the limit is the returned message, as without a limit.
+    #[test]
+    fn a_body_over_the_sinks_limit_is_passed_on_whole() {
+        use webprobe_support::streaming::BodyMode;
+        let body = b"0123456789abcdefghij".repeat(3000);
+        let mut chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        for piece in body.chunks(7000) {
+            chunked.extend_from_slice(format!("{:x}\r\n", piece.len()).as_bytes());
+            chunked.extend_from_slice(piece);
+            chunked.extend_from_slice(b"\r\n");
+        }
+        chunked.extend_from_slice(b"0\r\n\r\n");
+        let length = [
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes(),
+            &body,
+        ]
+        .concat();
+        let close = [&b"HTTP/1.1 200 OK\r\n\r\n"[..], &body].concat();
+        for wire in [&length, &chunked, &close] {
+            for limit in [0, 1, 20_000, body.len() - 1] {
+                let mut sink = Holding {
+                    limit,
+                    then: BodyMode::Stream,
+                    asked: 0,
+                    wire: Vec::new(),
+                    payload: Vec::new(),
+                    ended: Vec::new(),
+                };
+                let (head, reusable) = read_message(
+                    &mut Script(std::io::Cursor::new(wire.clone())),
+                    &mut Vec::new(),
+                    "GET",
+                    Some(&mut sink),
+                )
+                .unwrap();
+                assert_eq!(sink.asked, 1);
+                assert!(sink.wire == *wire, "every byte once, limit {limit}");
+                assert!(sink.payload == body, "limit {limit}");
+                assert_eq!((sink.ended, reusable), (vec![true], false));
+                assert!(head.ends_with(b"\r\n\r\n") && wire.starts_with(&head));
+            }
+            let mut sink = Holding {
+                limit: wire.len(),
+                then: BodyMode::Stream,
+                asked: 0,
+                wire: Vec::new(),
+                payload: Vec::new(),
+                ended: Vec::new(),
+            };
+            let mut buffer = Vec::new();
+            let got = read_message(
+                &mut Script(std::io::Cursor::new(wire.clone())),
+                &mut buffer,
+                "GET",
+                Some(&mut sink),
+            )
+            .unwrap();
+            assert_eq!((got.0, got.1, buffer), read_all(wire, "GET"));
+            assert!(sink.asked == 0 && sink.wire.is_empty());
+        }
+    }
+
+    /// #1826: a sink that gives a body over its limit up gets no byte of
+    /// it, and neither does the caller.
+    #[test]
+    fn a_body_over_the_limit_can_be_given_up() {
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n";
+        let wire = [&head[..], &[b'x'; 40]].concat();
+        let mut sink = Holding {
+            limit: 39,
+            then: webprobe_support::streaming::BodyMode::HeadOnly,
+            asked: 0,
+            wire: Vec::new(),
+            payload: Vec::new(),
+            ended: Vec::new(),
+        };
+        let got = read_message(
+            &mut Script(std::io::Cursor::new(wire)),
+            &mut Vec::new(),
+            "GET",
+            Some(&mut sink),
+        )
+        .unwrap();
+        assert_eq!(got, (head.to_vec(), false));
+        assert!(sink.asked == 1 && sink.wire.is_empty() && sink.ended.is_empty());
     }
 
     /// A reader that delivers its bytes and then times out, as a socket

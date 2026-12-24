@@ -35,6 +35,12 @@ pub fn read_request_pending<R: Read>(
     pending: &mut Vec<u8>,
 ) -> std::io::Result<Vec<u8>> {
     Ok(match read_request_outcome(stream, pending, false)? {
+        ReadOutcome::TooLarge(_) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "request body too large",
+            ));
+        }
         ReadOutcome::Message(m)
         | ReadOutcome::Incomplete(m)
         | ReadOutcome::Malformed(m)
@@ -60,6 +66,9 @@ pub enum ReadOutcome {
         webprobe_primitives::strict_request::RequestFramingError,
         Vec<u8>,
     ),
+    /// The body is over the limit: the head and what of the body was read.
+    /// The rest is still to be read from the client.
+    TooLarge(Vec<u8>),
 }
 
 /// [`read_request_pending`] with a typed outcome. Only `Message` is a
@@ -81,6 +90,17 @@ pub fn read_request_outcome<R: Read>(
     read_request_outcome_within(stream, pending, guard, deadline)
 }
 
+/// The next request of a proxy client, guarded as [`read_request_outcome`]
+/// guards, with at most `limit` bytes of its body held.
+pub fn read_client_request<R: Read>(
+    stream: &mut R,
+    pending: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<ReadOutcome> {
+    let deadline = webprobe_support::dns::socket_timeout(webprobe_support::dns::read_timeout_ms());
+    read_request_limited(stream, pending, true, deadline, limit)
+}
+
 /// [`read_request_outcome`] with the head deadline given: `None` waits as
 /// long as each read is answered.
 pub fn read_request_outcome_within<R: Read>(
@@ -88,6 +108,18 @@ pub fn read_request_outcome_within<R: Read>(
     pending: &mut Vec<u8>,
     guard: bool,
     head_deadline: Option<std::time::Duration>,
+) -> std::io::Result<ReadOutcome> {
+    let limit = webprobe_codec::codec::MAX_BODY;
+    read_request_limited(stream, pending, guard, head_deadline, limit)
+}
+
+/// The reader behind the ones above.
+fn read_request_limited<R: Read>(
+    stream: &mut R,
+    pending: &mut Vec<u8>,
+    guard: bool,
+    head_deadline: Option<std::time::Duration>,
+    limit: usize,
 ) -> std::io::Result<ReadOutcome> {
     let mut buf: Vec<u8> = std::mem::take(pending);
     let mut head_started = (!buf.is_empty()).then(std::time::Instant::now);
@@ -147,8 +179,6 @@ pub fn read_request_outcome_within<R: Read>(
     {
         return Ok(ReadOutcome::Ambiguous(why, buf));
     }
-    let too_large =
-        || std::io::Error::new(std::io::ErrorKind::InvalidData, "request body too large");
     // Transfer-Encoding wins over Content-Length (RFC 9112 §6.3). A chunked
     // upload is read to its last chunk; it used to be forwarded with only the
     // bytes of the first read.
@@ -170,8 +200,8 @@ pub fn read_request_outcome_within<R: Read>(
                     return Ok(ReadOutcome::Malformed(buf));
                 }
                 webprobe_codec::codec::Chunked::Partial => {
-                    if buf.len() - head_len > webprobe_codec::codec::MAX_BODY {
-                        return Err(too_large());
+                    if buf.len() - head_len > limit {
+                        return Ok(ReadOutcome::TooLarge(buf));
                     }
                     let n = stream.read(&mut chunk)?;
                     if n == 0 {
@@ -182,8 +212,8 @@ pub fn read_request_outcome_within<R: Read>(
             }
         }
     } else if let Some(len) = content_length(&buf[..head_len]) {
-        if len > webprobe_codec::codec::MAX_BODY {
-            return Err(too_large());
+        if len > limit {
+            return Ok(ReadOutcome::TooLarge(buf));
         }
         while buf.len() < head_len + len {
             let n = stream.read(&mut chunk)?;

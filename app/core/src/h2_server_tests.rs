@@ -908,3 +908,31 @@ fn an_h2_request_from_the_listener_reaches_an_http1_upstream_as_http1() {
     });
     assert_eq!(first, "GET /x HTTP/2");
 }
+
+/// #1826: over HTTPS too, from an HTTP/1.1 server to a client of either
+/// protocol, a body over the limit arrives whole and is stored in part.
+#[test]
+fn a_download_over_the_limit_reaches_https_clients_whole() {
+    const LIMIT: usize = 100_000;
+    let shared = proxy();
+    crate::net::set_body_limit(&shared, LIMIT);
+    let port = upstream(&shared, Arc::new(Mutex::new(None)));
+    let whole = vec![b'b'; 1 << 20];
+    let mut h2 = Client::new(connect(&shared, port, &[b"h2"]));
+    h2.request(1, "GET", "/big?2", &format!("localhost:{port}"), None);
+    let r = h2.responses(&[1], |_, _| {});
+    assert!(r[0].0 == "200" && r[0].1 == whole);
+    let mut h1 = connect(&shared, port, &[b"http/1.1"]);
+    write!(h1, "GET /big?1 HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n").unwrap();
+    let mut answer = Vec::new();
+    h1.read_to_end(&mut answer).unwrap();
+    assert!(answer.ends_with(&whole) && answer.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    for path in ["/big?1", "/big?2"] {
+        let row = super::streaming_tests::history_entry(&shared, path);
+        let note = row.note.unwrap_or_default();
+        assert!(note.contains("stored body cut"), "{path}: {note}");
+        let stored = row.resp_raw.unwrap();
+        let head = crate::util::find_head_end(&stored).unwrap();
+        assert_eq!(stored.len() - head, LIMIT);
+    }
+}

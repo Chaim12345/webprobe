@@ -11,7 +11,7 @@ tool_slot!(
 tool_slot!(
     /// (host, reason) pairs already reported as skipped for a streaming
     /// response: the Event log says it once per host and reason.
-    StreamSkips(Mutex<std::collections::HashSet<(String, &'static str)>>)
+    pub(super) StreamSkips(Mutex<std::collections::HashSet<(String, &'static str)>>)
 );
 
 /// The embedded browser's own listener. Burp's browser does not use the
@@ -585,7 +585,8 @@ pub fn handle_conn(shared: Arc<Shared>, stream: TcpStream) {
 fn serve_plain(shared: Arc<Shared>, mut stream: TcpStream, mut pending: Vec<u8>, port: u16) {
     loop {
         discard_blank(&mut pending);
-        let req = match read_request_outcome(&mut stream, &mut pending, true) {
+        let limit = body_limit(&shared);
+        let req = match read_client_request(&mut stream, &mut pending, limit) {
             Ok(ReadOutcome::Message(r)) => r,
             Ok(ReadOutcome::Ambiguous(why, b)) => {
                 refuse_ambiguous(&shared, &mut stream, &b, why, port, false);
@@ -596,6 +597,12 @@ fn serve_plain(shared: Arc<Shared>, mut stream: TcpStream, mut pending: Vec<u8>,
                 let _ = stream.set_nonblocking(true);
                 let mut sink = [0u8; 8192];
                 while stream.read(&mut sink).map(|n| n > 0).unwrap_or(false) {}
+                return;
+            }
+            Ok(ReadOutcome::TooLarge(b)) => {
+                super::large_body::refuse_request(&shared, &mut stream, &b, port, false);
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                super::large_body::drain_client(&mut stream);
                 return;
             }
             Ok(ReadOutcome::Incomplete(b)) => {
@@ -873,13 +880,21 @@ fn serve_mitm_conn<S: ProxyIo>(
     let mut first_request = true;
     loop {
         discard_blank(&mut pending);
-        let req = match read_request_outcome(&mut tls, &mut pending, true) {
+        let limit = body_limit(&shared);
+        let req = match read_client_request(&mut tls, &mut pending, limit) {
             Ok(ReadOutcome::Message(req)) => req,
             Ok(ReadOutcome::Eof) => return,
             Ok(ReadOutcome::Ambiguous(why, b)) => {
                 refuse_ambiguous(&shared, &mut tls, &b, why, 443, true);
                 tls.conn.send_close_notify();
                 let _ = tls.flush();
+                return;
+            }
+            Ok(ReadOutcome::TooLarge(b)) => {
+                super::large_body::refuse_request(&shared, &mut tls, &b, 443, true);
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+                super::large_body::drain_client(&mut tls);
                 return;
             }
             Ok(ReadOutcome::Incomplete(b)) => {
@@ -1009,12 +1024,22 @@ pub fn forwarded(original: Vec<u8>, shown: &str, edited: String) -> (Vec<u8>, bo
 
 /// The Proxy's response sink: a streaming response is written to the
 /// client as it arrives, and kept for history in a bounded [`Tee`] when
-/// "Store streaming responses" is on.
+/// "Store streaming responses" is on. A response over the proxy's body limit
+/// (#1826) goes the same way, its first part always kept.
 ///
 /// [`Tee`]: webprobe_support::streaming::Tee
 pub struct ProxySink<'a, W: Write> {
     client: &'a mut W,
-    url: String,
+    exchange: super::large_body::LargeResponse<'a>,
+    limit: usize,
+    /// Set for a body over the limit.
+    large: bool,
+    /// What needs the whole of a body over the limit: not passed on.
+    refused: Option<&'static str>,
+    /// Body bytes passed on.
+    passed: u64,
+    /// The head as the server sent it, where the client got another.
+    received_head: Option<Vec<u8>>,
     settings: webprobe_support::streaming::StreamSettings,
     head: Option<Vec<u8>>,
     tee: Option<webprobe_support::streaming::Tee>,
@@ -1029,16 +1054,24 @@ pub struct Streamed {
     message: webprobe_support::body::Body,
     note: String,
     stored: bool,
+    large: bool,
+    /// The head as the server sent it, where the client got another.
+    received_head: Option<Vec<u8>>,
     /// The whole response reached the client intact.
     clean: bool,
 }
 
 impl<'a, W: Write> ProxySink<'a, W> {
-    fn new(shared: &Shared, client: &'a mut W, url: &str) -> Self {
+    fn new(client: &'a mut W, exchange: super::large_body::LargeResponse<'a>) -> Self {
         ProxySink {
             client,
-            url: url.to_string(),
-            settings: shared.streaming().lock().clone(),
+            limit: body_limit(exchange.shared),
+            large: false,
+            refused: None,
+            passed: 0,
+            received_head: None,
+            settings: exchange.shared.streaming().lock().clone(),
+            exchange,
             head: None,
             tee: None,
             wired: 0,
@@ -1064,7 +1097,14 @@ impl<'a, W: Write> ProxySink<'a, W> {
             ),
         };
         let mut note = String::from("Streaming response");
-        if !stored {
+        if self.large {
+            let head_len = util::find_head_end(&message).unwrap_or(message.len());
+            note = if cut {
+                super::large_body::stored_part(message.len() - head_len, self.passed)
+            } else {
+                String::from("Large response")
+            };
+        } else if !stored {
             note.push_str(" (not stored)");
         } else if cut {
             note.push_str(" (stored copy cut at the size limit)");
@@ -1079,6 +1119,8 @@ impl<'a, W: Write> ProxySink<'a, W> {
             message,
             note,
             stored,
+            large: self.large,
+            received_head: self.received_head,
             clean: self.complete && !self.client_gone,
         })
     }
@@ -1086,7 +1128,8 @@ impl<'a, W: Write> ProxySink<'a, W> {
 
 impl<W: Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
     fn head(&mut self, head: &[u8]) -> webprobe_support::streaming::BodyMode {
-        if webprobe_support::streaming::decide(&self.url, head, &self.settings)
+        self.refused = None;
+        if webprobe_support::streaming::decide(self.exchange.url, head, &self.settings)
             == webprobe_support::streaming::Decision::Buffered
         {
             return webprobe_support::streaming::BodyMode::Buffer;
@@ -1108,11 +1151,49 @@ impl<W: Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
         self.head.is_some()
     }
 
+    fn hold_limit(&self) -> Option<usize> {
+        Some(self.limit)
+    }
+
+    fn over_limit(&mut self, head: &[u8]) -> webprobe_support::streaming::BodyMode {
+        let pass = match self.exchange.head_to_pass(head) {
+            Ok(pass) => pass,
+            Err(needs) => {
+                self.refused = Some(needs);
+                return webprobe_support::streaming::BodyMode::HeadOnly;
+            }
+        };
+        self.large = true;
+        // Stored without the chunked framing, whatever the setting for
+        // streaming responses; a Content-Length stays, it names the size
+        // the stored body was cut from.
+        self.settings.strip_chunked = true;
+        let kind = webprobe_codec::codec::response_body_kind(&pass, self.exchange.method);
+        let stored = match kind {
+            webprobe_codec::codec::BodyKind::Chunked => {
+                webprobe_support::streaming::unframed_head(&pass)
+            }
+            _ => pass.clone(),
+        };
+        let mut tee =
+            webprobe_support::streaming::Tee::with_max((stored.len() + self.limit) as u64);
+        tee.push(&stored);
+        self.tee = Some(tee);
+        self.received_head = (pass != head).then(|| head.to_vec());
+        self.head = Some(pass);
+        webprobe_support::streaming::BodyMode::Stream
+    }
+
     fn wire(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         if bytes.is_empty() {
             return Ok(());
         }
         self.wired += 1;
+        // The head of a large response goes out with the edits made to it.
+        let bytes = match &self.head {
+            Some(head) if self.large && self.wired == 1 => head,
+            _ => bytes,
+        };
         // Without stripping, the stored copy is the body as it was framed.
         if !self.settings.strip_chunked
             && self.wired > 1
@@ -1120,15 +1201,17 @@ impl<W: Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
         {
             t.push(bytes);
         }
-        let sent = self
-            .client
-            .write_all(bytes)
+        // In pieces: an HTTP/2 stream's writer copies what it is given.
+        let sent = bytes
+            .chunks(64 * 1024)
+            .try_for_each(|piece| self.client.write_all(piece))
             .and_then(|()| self.client.flush());
         self.client_gone = sent.is_err();
         sent
     }
 
     fn payload(&mut self, bytes: &[u8]) {
+        self.passed += bytes.len() as u64;
         if self.settings.strip_chunked
             && let Some(t) = self.tee.as_mut()
         {
@@ -1575,7 +1658,15 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     }) + &path_of(&parts);
     // A streaming response (Burp's rule, `streaming::decide`) goes to the
     // client as it arrives, straight from the response reader.
-    let mut sink = ProxySink::new(shared, stream, &url);
+    let exchange = super::large_body::LargeResponse {
+        shared,
+        host: &host,
+        method: &parts.method,
+        url: &url,
+        request: req_state,
+        rules_apply: mr_on,
+    };
+    let mut sink = ProxySink::new(stream, exchange);
     // Proxy > Miscellaneous: HTTP/1.0 in requests to the server. Only the
     // bytes on the wire change; history and the hooks keep the request.
     let wire_req = if super::incoming_request_edits(shared).http10_to_server {
@@ -1606,13 +1697,36 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // interception and nested sends cannot change it.
     let exchange_reusable = up.reusable;
     let up_timing = up.timing;
+    if let Some(needs) = sink.refused {
+        let note = sink.exchange.refuse(sink.client, needs);
+        record_entry(
+            shared,
+            &req_hist,
+            up.resp.map(Into::into),
+            Some(note),
+            default_port,
+            use_tls,
+            listener_port(&*stream, shared),
+            was_edited,
+            &ann,
+            true,
+            Originals {
+                req: original_request(&req, &req_hist),
+                resp: None,
+                timing: up_timing,
+            },
+        );
+        return true;
+    }
     if let Some(done) = sink.finish() {
         let reusable = client_keeps
             && done.clean
             && exchange_reusable
             && super::conn_reuse::response_headers_allow_reuse(&done.head)
             && stream_head_reusable(&done.head, &parts.method);
-        report_stream_skips(shared, &host, &parts.method, &url, &done.head, req_state);
+        if !done.large {
+            report_stream_skips(shared, &host, &parts.method, &url, &done.head, req_state);
+        }
         let status = util::parse_http(&done.head)
             .first
             .split_whitespace()
@@ -1631,10 +1745,11 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             &ann,
             done.stored,
             // #942: a streamed response goes out as it arrives; only the
-            // request side can have been rewritten.
+            // request side can have been rewritten, and the head of a
+            // large response.
             Originals {
                 req: original_request(&req, &req_hist),
-                resp: None,
+                resp: done.received_head.map(Into::into),
                 timing: up_timing,
             },
         );

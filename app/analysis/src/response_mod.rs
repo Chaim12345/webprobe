@@ -179,7 +179,8 @@ impl ResponseModification {
             }
     }
 
-    fn edits_body(&self) -> bool {
+    /// Whether an option that rewrites the body (of HTML) is on.
+    pub fn edits_body(&self) -> bool {
         self.convert_https_links_to_http
             || self.enable_disabled_form_fields
             || self.remove_all_javascript
