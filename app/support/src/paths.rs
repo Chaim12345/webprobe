@@ -1092,7 +1092,7 @@ mod tests {
             dir("local").join("webprobe").join("data")
         );
         assert_eq!(lk.config_dir_on(false), None);
-        assert_eq!(lk.data_dir_on(false), std::env::temp_dir().join("webprobe"));
+        assert_eq!(lk.data_dir_on(false), temporary_data_dir());
         // Settings saved under a home folder stay in use.
         let home = Lookup::with_vars(vars.into_iter().chain([("HOME", dir("home"))]));
         assert_eq!(home.config_dir_on(true), home.config_dir_on(false));

@@ -1663,8 +1663,10 @@ mod tests {
                 app.shared.issues.lock()[0].false_positive = true;
             }),
             ("Repeater edit of the same length", |app| {
+                // The first tab is the empty one of a new session.
                 let mut tabs = app.shared.repeaters.lock();
-                tabs[0].request = tabs[0].request.replace("GET", "PUT");
+                let tab = tabs.iter_mut().find(|t| t.id == 79).unwrap();
+                tab.request = tab.request.replace("GET", "PUT");
             }),
             ("Repeater name", |app| {
                 app.shared.repeaters.lock()[0].name = "login".into();

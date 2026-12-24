@@ -287,7 +287,7 @@ fn autosave_signature(app: &mut App) -> (usize, usize, usize, u64) {
     let mut messages = 0;
     for tab in shared.repeaters.lock().iter() {
         messages += tab.history.len() + tab.request.len();
-        (tab.history.len(), &tab.request, &tab.response).hash(h);
+        (tab.history.len(), &tab.response).hash(h);
     }
     let parked = app.intr.parked_views().map(|(_, view)| &view.x.run);
     let saved = (app.dash.attacks.entries.iter()).filter(|e| e.saved);

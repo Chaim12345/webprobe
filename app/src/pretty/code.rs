@@ -405,14 +405,21 @@ pub(super) mod tests {
     /// Broken code costs time in step with its size.
     #[test]
     fn broken_code_does_not_take_long() {
-        let started = std::time::Instant::now();
+        let time = |bad: &str, size: usize| {
+            let text = bad.repeat(size / bad.len());
+            let started = std::time::Instant::now();
+            let _ = script(&text);
+            let _ = style(&text);
+            started.elapsed()
+        };
         for bad in [
             "{", "(", "}", "`${", "/", "/*", "=/[", "'", "a=/x", "é", "{a:",
         ] {
-            let text = bad.repeat((1 << 18) / bad.len());
-            let _ = script(&text);
-            let _ = style(&text);
+            // Eight times the text: about 8 times as long, or 64 times if each
+            // piece reads the rest. A busy machine slows both.
+            let (small, large) = (time(bad, 1 << 15), time(bad, 1 << 18));
+            let most = small * 32 + std::time::Duration::from_secs(2);
+            assert!(large < most, "{bad}: {small:?}, then {large:?}");
         }
-        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
     }
 }
