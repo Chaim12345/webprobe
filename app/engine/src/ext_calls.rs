@@ -416,6 +416,76 @@ fn entry_json(e: &HistEntry) -> Value {
     v
 }
 
+/// How much one reply with history items carries, in characters of base64: a
+/// history of gigabytes is neither made nor read as one line (#1860).
+const PAGE_CHARS: usize = 4 << 20;
+
+/// A page of the items of `stores`, one store after the other, at least one
+/// item when there is one: `{"items": [..], "next": ..}`. The next page is
+/// asked for with `{"next": <that text>}`, and it is null on the last one.
+/// The pages hold what was there when the first was asked for; items deleted
+/// since are left out, and another project opened meanwhile ends the list.
+fn entry_page(stores: &[(&webprobe_session::history::ProxyHistory, Which)], args: &Value) -> Value {
+    // For each store: the lowest id to read, the highest, and which load of
+    // the history they are of.
+    let asked: Option<Vec<(u64, u64, u64)>> = (args["next"].as_str())
+        .and_then(|text| serde_json::from_str(text).ok())
+        .filter(|places: &Vec<_>| places.len() == stores.len());
+    let mut places = asked.unwrap_or_else(|| {
+        (stores.iter())
+            .map(|(store, _)| (0, store.max_id(), store.loads()))
+            .collect()
+    });
+    let mut items = Vec::new();
+    let mut room = PAGE_CHARS;
+    let mut more = false;
+    for ((store, which), (from, upto, loads)) in stores.iter().zip(&mut places) {
+        if more {
+            break;
+        }
+        if store.loads() != *loads {
+            continue;
+        }
+        let rows = store.shot();
+        let mut at = first_from(&rows, *from);
+        while let Some(row) = rows.at(at).filter(|row| row.id <= *upto) {
+            if *which == Which::All || row.source.is_proxy() {
+                if room == 0 {
+                    more = true;
+                    break;
+                }
+                let item = entry_json(&row.entry());
+                room = room.saturating_sub(message_chars(&item));
+                items.push(item);
+            }
+            *from = row.id + 1;
+            at += 1;
+        }
+    }
+    json!({"items": items, "next": more.then(|| json!(places).to_string())})
+}
+
+/// The place of the first row with an id of at least `id`; ids ascend.
+fn first_from(rows: &webprobe_session::history::Shot, id: u64) -> usize {
+    let (mut low, mut high) = (0, rows.len());
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if rows.at(mid).is_some_and(|row| row.id < id) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// The length of an item's messages as sent, and something for the rest.
+fn message_chars(item: &Value) -> usize {
+    let messages = ["request", "response", "originalRequest", "originalResponse"];
+    let chars = messages.iter().filter_map(|k| item[*k].as_str());
+    chars.map(str::len).sum::<usize>() + 256
+}
+
 /// A Proxy history item as the Montoya bridge builds a
 /// `ProxyHttpRequestResponse` from it (`Engine.historyItem`), without the
 /// request and response, which the caller adds: the notes, highlight, edited
@@ -1258,14 +1328,7 @@ pub fn dispatch(
     match op {
         // The proxy's own rows: a Scanner or crawl request listed in HTTP
         // history (#1666) is not proxy history to an extension.
-        "proxy.history" => {
-            let mut items = Vec::new();
-            shared.history.walk(Which::Proxied, |e| {
-                items.push(entry_json(&e.entry()));
-                ControlFlow::Continue(())
-            });
-            Ok(Value::Array(items))
-        }
+        "proxy.history" => Ok(entry_page(&[(&shared.history, Which::Proxied)], args)),
         // Messages only, as Burp lists them: text and binary, each with the
         // upgrade request of its socket and its annotations (golden
         // montoya-websocket).
@@ -1395,19 +1458,13 @@ pub fn dispatch(
             shared.wake();
             Ok(Value::Null)
         }
-        "sitemap.items" => {
-            let mut items = Vec::new();
-            for (store, which) in [
+        "sitemap.items" => Ok(entry_page(
+            &[
                 (&shared.history, Which::Proxied),
                 (&shared.crawl.items, Which::All),
-            ] {
-                store.walk(which, |e| {
-                    items.push(entry_json(&e.entry()));
-                    ControlFlow::Continue(())
-                });
-            }
-            Ok(Value::Array(items))
-        }
+            ],
+            args,
+        )),
         "sitemap.add" => {
             let e = entry_of(args).ok_or(CallError::NoRequest)?;
             site_map_add(shared, e);
@@ -2770,6 +2827,61 @@ mod tests {
         assert!(collab_custom_data(&shared).0.lock().get("nope").is_none());
     }
 
+    /// #1860: a history goes to an extension in pages of a bounded size, each
+    /// item once and in order, and what is recorded or deleted meanwhile
+    /// neither repeats an item nor keeps the reader going.
+    #[test]
+    fn history_is_answered_in_pages() {
+        let shared = crate::net::Shared::in_memory();
+        let row = |id: u64, source| HistEntry {
+            id,
+            host: "p.test".into(),
+            port: 80,
+            source,
+            req_raw: format!("GET /{id} HTTP/1.1\r\n\r\n").into_bytes().into(),
+            resp_raw: Some(vec![b'x'; PAGE_CHARS / 4].into()),
+            ..Default::default()
+        };
+        let proxied = webprobe_support::hist::HistSource::Proxy;
+        shared.history.extend((1..=10).map(|id| row(id, proxied)));
+        let read = |op: &str, between: &dyn Fn(usize)| -> (Vec<u64>, usize) {
+            let (mut ids, mut pages, mut args) = (Vec::new(), 0, json!({"next": ""}));
+            loop {
+                let page = dispatch(&shared, "x", op, &args).unwrap();
+                let items = page["items"].as_array().unwrap();
+                assert!(items.len() < 10, "one page is not everything");
+                ids.extend(items.iter().map(|i| i["id"].as_u64().unwrap()));
+                pages += 1;
+                assert!(pages < 20, "the pages end");
+                if page["next"].is_null() {
+                    return (ids, pages);
+                }
+                between(pages);
+                args = json!({"next": page["next"]});
+            }
+        };
+        let (ids, pages) = read("proxy.history", &|_| {});
+        assert_eq!(ids, (1..=10).collect::<Vec<_>>());
+        assert!(pages >= 3, "{pages}");
+        // Traffic goes on, and an item not read yet is deleted.
+        let (ids, _) = read("proxy.history", &|page| {
+            shared.history.push(row(100 + page as u64, proxied));
+            shared.history.retain(|e| e.id != 9);
+        });
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8, 10]);
+
+        // The site map is the history and what was crawled; an empty history
+        // has one page.
+        shared.history.clear();
+        assert_eq!(read("proxy.history", &|_| {}), (vec![], 1));
+        shared.history.push(row(200, proxied));
+        shared
+            .crawl
+            .items
+            .extend((1..=5).map(|id| row(id, proxied)));
+        assert_eq!(read("sitemap.items", &|_| {}).0, [200, 1, 2, 3, 4, 5]);
+    }
+
     /// #584: organizer items report the service captured with them, not a
     /// guess from the Host header (`secure` used to be `port == 443`).
     #[test]
@@ -3736,8 +3848,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            dispatch(&shared, "x", "sitemap.items", &json!({}))
-                .unwrap()
+            dispatch(&shared, "x", "sitemap.items", &json!({})).unwrap()["items"]
                 .as_array()
                 .unwrap()
                 .len(),

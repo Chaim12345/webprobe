@@ -205,23 +205,19 @@ final class Messages {
 
     // ------------------------------------------------------------ raw messages
 
-    /** A parsed HTTP message: first line, header lines, body. */
+    /** The header lines of an HTTP message. */
     static final class Raw {
-        String first;
         final List<String[]> headers = new ArrayList<>();
-        byte[] body;
 
         static Raw parse(byte[] b) {
             Raw r = new Raw();
-            int end = -1, sep = 0;
+            int end = -1;
             for (int i = 0; i + 1 < b.length; i++) {
-                if (b[i] == '\n' && b[i + 1] == '\n') { end = i; sep = 2; break; }
-                if (i + 3 < b.length && b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n') { end = i; sep = 4; break; }
+                if (b[i] == '\n' && b[i + 1] == '\n') { end = i; break; }
+                if (i + 3 < b.length && b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n') { end = i; break; }
             }
             String head = new String(b, 0, end < 0 ? b.length : end, L1);
-            r.body = end < 0 ? new byte[0] : Arrays.copyOfRange(b, end + sep, b.length);
             String[] lines = head.split("\r?\n", -1);
-            r.first = lines.length > 0 ? lines[0] : "";
             for (int i = 1; i < lines.length; i++) {
                 String l = lines[i];
                 if (l.isEmpty()) continue;
@@ -231,38 +227,9 @@ final class Messages {
             return r;
         }
 
-        byte[] build() {
-            StringBuilder s = new StringBuilder(first);
-            for (String[] h : headers) s.append("\r\n").append(h[0]).append(": ").append(h[1]);
-            s.append("\r\n\r\n");
-            byte[] head = s.toString().getBytes(L1);
-            byte[] out = Arrays.copyOf(head, head.length + body.length);
-            System.arraycopy(body, 0, out, head.length, body.length);
-            return out;
-        }
-
-        int bodyOffset(byte[] b) { return b.length - body.length; }
-
         String value(String name) {
             for (String[] h : headers) if (h[0].equalsIgnoreCase(name)) return h[1];
             return null;
-        }
-
-        void set(String name, String value, boolean addIfMissing) {
-            boolean found = false;
-            for (String[] h : headers) if (h[0].equalsIgnoreCase(name)) { h[1] = value; found = true; }
-            if (!found && addIfMissing) headers.add(new String[] { name, value });
-        }
-
-        void remove(String name) { headers.removeIf(h -> h[0].equalsIgnoreCase(name)); }
-
-        /** A new body, with Content-Length following it (added unless the
-         *  message is chunked or had neither a length nor a body). */
-        void setBody(byte[] nb) {
-            boolean chunked = value("Transfer-Encoding") != null && value("Transfer-Encoding").toLowerCase(Locale.ROOT).contains("chunked");
-            if (chunked) remove("Transfer-Encoding");
-            if (value("Content-Length") != null || nb.length > 0 || chunked) set("Content-Length", String.valueOf(nb.length), true);
-            body = nb;
         }
 
         List<HttpHeader> headerList() {
@@ -296,10 +263,6 @@ final class Messages {
          .on("headerValue", a -> r.value(String.valueOf(a[0])))
          .on("hasHeader", 1, a -> a[0] instanceof HttpHeader h ? h.value().equals(r.value(h.name())) : r.value(String.valueOf(a[0])) != null)
          .on("hasHeader", 2, a -> String.valueOf(a[1]).equals(r.value(String.valueOf(a[0]))))
-         .on("httpVersion", a -> version(r))
-         .on("bodyOffset", a -> r.bodyOffset(raw))
-         .on("body", a -> bytes(r.body.clone()))
-         .on("bodyToString", a -> new String(r.body, L1))
          .on("markers", a -> List.of())
          .on("toByteArray", a -> bytes(raw.clone()))
          .on("contains", a -> a[0] instanceof Pattern p ? p.matcher(new String(raw, L1)).find()
@@ -310,12 +273,6 @@ final class Messages {
     private static String headerName(Raw r, String want) {
         for (String[] h : r.headers) if (h[0].equalsIgnoreCase(want)) return h[0];
         return want;
-    }
-
-    private static String version(Raw r) {
-        String[] p = r.first.split(" ");
-        if (r.first.startsWith("HTTP/")) return p[0];
-        return p.length >= 3 ? p[2] : "HTTP/1.1";
     }
 
     // ------------------------------------------------------------ requests
@@ -360,7 +317,6 @@ final class Messages {
         int q = path.indexOf('?');
         String noQuery = q < 0 ? path : path.substring(0, q);
         int bo = BurpHttp.bodyOffset(raw);
-        byte[] body = Arrays.copyOfRange(raw, bo, raw.length);
         List<ParsedHttpParameter>[] cache = new List[1];
         java.util.function.Supplier<List<ParsedHttpParameter>> all = () -> {
             if (cache[0] == null) {
@@ -389,8 +345,8 @@ final class Messages {
          .on("fileExtension", a -> BurpHttp.fileExtension(noQuery))
          .on("httpVersion", a -> version)
          .on("bodyOffset", a -> bo)
-         .on("body", a -> bytes(body.clone()))
-         .on("bodyToString", a -> new String(body, L1))
+         .on("body", a -> bytes(Arrays.copyOfRange(raw, bo, raw.length)))
+         .on("bodyToString", a -> new String(raw, bo, raw.length - bo, L1))
          .on("contentType", a -> Enum.valueOf(burp.api.montoya.http.message.ContentType.class,
                  BurpHttp.montoyaContentType(BurpHttp.bodyKind(raw, BurpHttp.contentTypeLine(raw, BurpHttp.headers(raw)), bo))))
          .on("parameters", 0, a -> all.get())
@@ -461,8 +417,7 @@ final class Messages {
          .on("markers", a -> ms)
          .state(new Msg(raw, noService ? null : svc, ms))
          .on("equals", a -> a[0] != null && Api.stateOf(a[0]) instanceof Msg m && m.request && m.equals(new Msg(raw, noService ? null : svc, ms)))
-         .on("hashCode", a -> new Msg(raw, noService ? null : svc, ms).hashCode())
-         .text(new String(raw, L1));
+         .on("hashCode", a -> new Msg(raw, noService ? null : svc, ms).hashCode());
         if (extra != null) o.impl.putAll(extra.impl);
         return Api.make(new Class<?>[] { iface }, o);
     }
@@ -540,7 +495,6 @@ final class Messages {
         common(o, raw, r);
         BurpHttp.Status st = new BurpHttp.Status(raw);
         int bo = BurpHttp.bodyOffset(raw);
-        byte[] body = Arrays.copyOfRange(raw, bo, raw.length);
         short stated = BurpHttp.statedMime(raw);
         short[] inferred = { -1 };
         java.util.function.Supplier<Short> inf = () -> {
@@ -564,8 +518,8 @@ final class Messages {
          .on("reasonPhrase", a -> st.reason)
          .on("httpVersion", a -> st.version)
          .on("bodyOffset", a -> bo)
-         .on("body", a -> bytes(body.clone()))
-         .on("bodyToString", a -> new String(body, L1))
+         .on("body", a -> bytes(Arrays.copyOfRange(raw, bo, raw.length)))
+         .on("bodyToString", a -> new String(raw, bo, raw.length - bo, L1))
          .on("cookies", a -> cookies.get())
          .on("cookie", a -> named.apply(String.valueOf(a[0])))
          .on("cookieValue", a -> { burp.api.montoya.http.message.Cookie c = named.apply(String.valueOf(a[0])); return c == null ? null : c.value(); })
@@ -612,8 +566,7 @@ final class Messages {
          .on("equals", a -> a[0] != null && Api.stateOf(a[0]) instanceof Msg m && !m.request && m.equals(new Msg(raw, ms)))
          .on("hashCode", a -> new Msg(raw, ms).hashCode())
          .onP("attributes", (self, proxy, a) -> VariationAnalysis.attributes((HttpResponse) proxy, a))
-         .onP("keywordCounts", (self, proxy, a) -> KeywordAnalysis.keywordCounts((HttpResponse) proxy, a))
-         .text(new String(raw, L1));
+         .onP("keywordCounts", (self, proxy, a) -> KeywordAnalysis.keywordCounts((HttpResponse) proxy, a));
         if (extra != null) o.impl.putAll(extra.impl);
         return Api.make(new Class<?>[] { iface }, o);
     }

@@ -16,6 +16,9 @@ import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.http.message.responses.HttpResponse;
+import burp.api.montoya.organizer.OrganizerItem;
+import burp.api.montoya.proxy.ProxyHttpRequestResponse;
+import burp.api.montoya.proxy.ProxyWebSocketMessage;
 import burp.api.montoya.scanner.AuditResult;
 import burp.api.montoya.scanner.ScanCheck;
 import burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPoint;
@@ -31,6 +34,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 @SuppressWarnings("deprecation")
 final class Engine {
@@ -51,11 +56,29 @@ final class Engine {
                 + (r == null ? "" : ",\"response\":" + Wire.Json.esc(Wire.b64(Messages.rawOf(r)))) + "}";
     }
 
+    /** The items of a list WebProbe sends a page at a time (#1860) that
+     *  `keep` accepts; what it refuses is let go of with its page. */
     @SuppressWarnings("unchecked")
-    static List<HttpRequestResponse> pairs(Object result) {
-        List<HttpRequestResponse> out = new ArrayList<>();
-        if (result instanceof List<?> l) for (Object o : l) out.add(Ui.pair((Map<String, Object>) o));
+    static <T> List<T> paged(String op, Function<Map<String, Object>, T> make, Predicate<? super T> keep) {
+        List<T> out = new ArrayList<>();
+        Object next = "";
+        do {
+            Map<String, Object> page = (Map<String, Object>) Wire.call(op, "{\"next\":" + Wire.Json.esc((String) next) + "}");
+            for (Object o : (List<?>) page.get("items")) {
+                T item = make.apply((Map<String, Object>) o);
+                if (keep.test(item)) out.add(item);
+            }
+            next = page.get("next");
+        } while (next != null);
         return out;
+    }
+
+    /** An extension's filter; an item it fails on is left out. */
+    static <T> Predicate<T> safely(Predicate<T> filter) {
+        return item -> {
+            try { return filter.test(item); }
+            catch (Exception e) { Logs.error("[bridge] history filter failed: " + e); return false; }
+        };
     }
 
     // ------------------------------------------------------------ proxy(), scope(), siteMap(), tools
@@ -95,7 +118,7 @@ final class Engine {
                 .on("contains", a -> a[0] instanceof java.util.regex.Pattern p ? p.matcher(notes).find() || rr.request().contains(p) || (resp != null && resp.contains(p))
                         : notesContain(notes, (String) a[0], (Boolean) a[1]) || rr.request().contains((String) a[0], (Boolean) a[1]) || (resp != null && resp.contains((String) a[0], (Boolean) a[1])))
                 .text(rr.request().url())
-                .as(burp.api.montoya.proxy.ProxyHttpRequestResponse.class);
+                .as(ProxyHttpRequestResponse.class);
     }
 
     /** Burp's notes search in a history item's contains (burp.Zg7w). */
@@ -104,35 +127,13 @@ final class Engine {
         return caseSensitive ? notes.contains(term) : notes.toLowerCase(java.util.Locale.UK).contains(term.toLowerCase(java.util.Locale.UK));
     }
 
-    @SuppressWarnings({ "unchecked", "rawtypes" })
-    static List<Object> filtered(List<Object> items, Object filter, String method) {
-        if (filter == null) return items;
-        List<Object> out = new ArrayList<>();
-        for (Object o : items) {
-            try {
-                // The filter interface's own method (a lambda's class is not accessible).
-                java.lang.reflect.Method m = null;
-                for (Class<?> i : filter.getClass().getInterfaces())
-                    for (java.lang.reflect.Method x : i.getMethods()) if (x.getName().equals(method) && x.getParameterCount() == 1) m = x;
-                if (m != null && Boolean.TRUE.equals(m.invoke(filter, o))) out.add(o);
-            } catch (Exception e) {
-                Logs.error("[bridge] history filter failed: " + e);
-            }
-        }
-        return out;
+    static List<ProxyHttpRequestResponse> history(burp.api.montoya.proxy.ProxyHistoryFilter filter) {
+        return paged("proxy.history", m -> (ProxyHttpRequestResponse) historyItem(m), filter == null ? item -> true : safely(filter::matches));
     }
 
     @SuppressWarnings("unchecked")
-    static List<Object> history() {
-        List<Object> out = new ArrayList<>();
-        Object r = Wire.call("proxy.history", null);
-        if (r instanceof List<?> l) for (Object o : l) out.add(historyItem((Map<String, Object>) o));
-        return out;
-    }
-
-    @SuppressWarnings("unchecked")
-    static List<Object> wsHistory() {
-        List<Object> out = new ArrayList<>();
+    static List<ProxyWebSocketMessage> wsHistory() {
+        List<ProxyWebSocketMessage> out = new ArrayList<>();
         Object r = Wire.call("proxy.ws-history", null);
         if (r instanceof List<?> l) {
             for (Object o : l) {
@@ -153,7 +154,7 @@ final class Engine {
                         .on("time", a -> java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochSecond((long) Wire.num(m.get("time"))), java.time.ZoneOffset.UTC))
                         .on("annotations", a -> ann)
                         .text(Wire.str(m, "payload", ""))
-                        .as(burp.api.montoya.proxy.ProxyWebSocketMessage.class));
+                        .as(ProxyWebSocketMessage.class));
             }
         }
         return out;
@@ -174,10 +175,14 @@ final class Engine {
     }
 
     static void proxyApi(Api.Obj o) {
-        o.on("history", 0, a -> history())
-         .on("history", 1, a -> filtered(history(), a[0], "matches"))
+        o.on("history", 0, a -> history(null))
+         .on("history", 1, a -> history((burp.api.montoya.proxy.ProxyHistoryFilter) a[0]))
          .on("webSocketHistory", 0, a -> wsHistory())
-         .on("webSocketHistory", 1, a -> filtered(wsHistory(), a[0], "matches"))
+         .on("webSocketHistory", 1, a -> {
+             List<ProxyWebSocketMessage> all = wsHistory();
+             if (a[0] != null) all.removeIf(safely(((burp.api.montoya.proxy.ProxyWebSocketHistoryFilter) a[0])::matches).negate());
+             return all;
+         })
          .on("enableIntercept", a -> { Wire.call("proxy.intercept", "{\"on\":true}"); return null; })
          .on("disableIntercept", a -> { Wire.call("proxy.intercept", "{\"on\":false}"); return null; })
          .on("isInterceptEnabled", a -> Boolean.TRUE.equals(Wire.call("proxy.intercept-state", null)))
@@ -487,12 +492,10 @@ final class Engine {
 
     static burp.api.montoya.sitemap.SiteMap siteMap() {
         return Api.obj()
-                .on("requestResponses", 0, a -> pairs(Wire.call("sitemap.items", null)))
+                .on("requestResponses", 0, a -> paged("sitemap.items", Ui::pair, rr -> true))
                 .on("requestResponses", 1, a -> {
-                    List<HttpRequestResponse> out = new ArrayList<>();
-                    if (a[0] == null) return out; // Burp: no filter, no items
-                    for (HttpRequestResponse rr : pairs(Wire.call("sitemap.items", null))) if (((burp.api.montoya.sitemap.SiteMapFilter) a[0]).matches(node(rr))) out.add(rr);
-                    return out;
+                    if (a[0] == null) return new ArrayList<>(); // Burp: no filter, no items
+                    return paged("sitemap.items", Ui::pair, rr -> ((burp.api.montoya.sitemap.SiteMapFilter) a[0]).matches(node(rr)));
                 })
                 .on("issues", 0, a -> issues())
                 .on("issues", 1, a -> {
@@ -596,7 +599,9 @@ final class Engine {
                 .on("items", 0, a -> organizerItems())
                 .on("items", 1, a -> {
                     if (a[0] == null) throw new NullPointerException();
-                    return filtered(organizerItems(), a[0], "matches");
+                    List<OrganizerItem> all = organizerItems();
+                    all.removeIf(safely(((burp.api.montoya.organizer.OrganizerItemFilter) a[0])::matches).negate());
+                    return all;
                 })
                 .as(burp.api.montoya.organizer.Organizer.class);
     }
@@ -608,8 +613,8 @@ final class Engine {
     }
 
     @SuppressWarnings("unchecked")
-    static List<Object> organizerItems() {
-        List<Object> out = new ArrayList<>();
+    static List<OrganizerItem> organizerItems() {
+        List<OrganizerItem> out = new ArrayList<>();
         Object r = Wire.call("organizer.items", null);
         if (r instanceof List<?> l) {
             for (Object o : l) {
@@ -621,7 +626,7 @@ final class Engine {
                         .on("request", a -> rr.request()).on("response", a -> rr.response()).on("hasResponse", a -> rr.response() != null)
                         .on("httpService", a -> rr.request().httpService()).on("url", a -> rr.request().url())
                         .on("annotations", a -> Messages.annotations(Wire.str(m, "notes", ""), HighlightColor.NONE))
-                        .as(burp.api.montoya.organizer.OrganizerItem.class));
+                        .as(OrganizerItem.class));
             }
         }
         return out;
