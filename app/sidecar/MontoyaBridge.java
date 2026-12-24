@@ -480,9 +480,7 @@ public class MontoyaBridge {
         // An HTTP handler's annotations hold no notes until one is set: Burp
         // answers null there, and "" to a proxy handler (goldens montoya-proxy
         // and montoya-http-handlers).
-        Annotations[] ann = { stage.equals("http") && notesIn.isEmpty()
-                ? new Messages.Ann(null, color(Wire.str(msg, "highlight", "")))
-                : Messages.annotations(notesIn, color(Wire.str(msg, "highlight", ""))) };
+        Annotations[] ann = { new Messages.Ann(stage.equals("http") && notesIn.isEmpty() ? null : notesIn, color(Wire.str(msg, "highlight", "")), "") };
         byte[] raw = original;
         boolean drop = false;
         byte[] spoof = null;

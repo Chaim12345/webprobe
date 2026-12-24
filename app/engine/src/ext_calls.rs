@@ -426,7 +426,8 @@ const PAGE_CHARS: usize = 4 << 20;
 /// asked for with `{"next": <that text>}`, and it is null on the last one.
 /// The pages hold what was there when the first was asked for; items deleted
 /// since are left out, and another project opened meanwhile ends the list.
-fn entry_page(stores: &[(&webprobe_session::history::ProxyHistory, Which)], args: &Value) -> Value {
+/// Each item carries the `row` that `row.annotate` takes.
+fn entry_page(stores: &[(&ItemStore, Which)], args: &Value) -> Value {
     // For each store: the lowest id to read, the highest, and which load of
     // the history they are of.
     let asked: Option<Vec<(u64, u64, u64)>> = (args["next"].as_str())
@@ -434,13 +435,13 @@ fn entry_page(stores: &[(&webprobe_session::history::ProxyHistory, Which)], args
         .filter(|places: &Vec<_>| places.len() == stores.len());
     let mut places = asked.unwrap_or_else(|| {
         (stores.iter())
-            .map(|(store, _)| (0, store.max_id(), store.loads()))
+            .map(|((_, store), _)| (0, store.max_id(), store.loads()))
             .collect()
     });
     let mut items = Vec::new();
     let mut room = PAGE_CHARS;
     let mut more = false;
-    for ((store, which), (from, upto, loads)) in stores.iter().zip(&mut places) {
+    for (((name, store), which), (from, upto, loads)) in stores.iter().zip(&mut places) {
         if more {
             break;
         }
@@ -455,7 +456,8 @@ fn entry_page(stores: &[(&webprobe_session::history::ProxyHistory, Which)], args
                     more = true;
                     break;
                 }
-                let item = entry_json(&row.entry());
+                let mut item = entry_json(&row.entry());
+                item["row"] = format!("{name}:{loads}:{}", row.id).into();
                 room = room.saturating_sub(message_chars(&item));
                 items.push(item);
             }
@@ -464,6 +466,63 @@ fn entry_page(stores: &[(&webprobe_session::history::ProxyHistory, Which)], args
         }
     }
     json!({"items": items, "next": more.then(|| json!(places).to_string())})
+}
+
+/// A list of items by the name its rows have for the bridge.
+type ItemStore<'a> = (&'static str, &'a webprobe_session::history::ProxyHistory);
+
+/// Whether the desktop app shows a dark theme (Montoya `currentTheme`). It
+/// is of the process, as the app's theme is.
+static DARK_THEME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The app's theme changed.
+pub fn set_dark_theme(dark: bool) {
+    DARK_THEME.store(dark, Ordering::SeqCst);
+}
+
+/// Set what an extension set on the annotations of a listed item: `row` is
+/// "store:load:id", and `notes` or `highlight` the new value. An item of a
+/// project that is no longer open is left alone.
+fn annotate_row(shared: &Shared, args: &Value) {
+    let mut row = args["row"].as_str().unwrap_or_default().split(':');
+    let store = row.next().unwrap_or_default();
+    let mut number = || row.next().and_then(|n| n.parse::<u64>().ok());
+    let (Some(load), Some(id)) = (number(), number()) else {
+        return;
+    };
+    let notes = args["notes"].as_str();
+    let mut given = webprobe_support::ext::Annotations::default();
+    given.set_colour(args["highlight"].as_str());
+    let coloured = args["highlight"].is_string();
+    if store == "ws" {
+        if shared.ws.history.loads() == load {
+            let mut all = shared.ws.annotations.lock();
+            let kept = all.entry(id).or_default();
+            if let Some(notes) = notes {
+                kept.notes = notes.to_string();
+            }
+            if coloured {
+                kept.highlight = given.highlight;
+            }
+        }
+    } else {
+        let items = match store {
+            "history" => &shared.history,
+            "crawl" => &shared.crawl.items,
+            _ => return,
+        };
+        if items.loads() == load {
+            items.update(id, |e| {
+                if let Some(notes) = notes {
+                    e.note = (!notes.is_empty()).then(|| notes.to_string());
+                }
+                if coloured {
+                    e.highlight = given.highlight;
+                }
+            });
+        }
+    }
+    shared.wake();
 }
 
 /// The place of the first row with an id of at least `id`; ids ascend.
@@ -1317,13 +1376,25 @@ pub fn dispatch(
     match op {
         // The proxy's own rows: a Scanner or crawl request listed in HTTP
         // history (#1666) is not proxy history to an extension.
-        "proxy.history" => Ok(entry_page(&[(&shared.history, Which::Proxied)], args)),
+        "proxy.history" => Ok(entry_page(
+            &[(&("history", &shared.history), Which::Proxied)],
+            args,
+        )),
+        "row.annotate" => {
+            annotate_row(shared, args);
+            Ok(Value::Null)
+        }
+        "ui.theme" => {
+            let dark = DARK_THEME.load(Ordering::SeqCst);
+            Ok(if dark { "DARK" } else { "LIGHT" }.into())
+        }
         // Messages only, as Burp lists them: text and binary, each with the
         // upgrade request of its socket and its annotations (golden
         // montoya-websocket).
         "proxy.ws-history" => {
             let notes = shared.ws.annotations.lock().clone();
             let services = shared.ws.known_services();
+            let loads = shared.ws.history.loads();
             // One pass takes both, so they are of the same history.
             let mut upgrade = std::collections::HashMap::new();
             let mut messages = Vec::new();
@@ -1341,6 +1412,7 @@ pub fn dispatch(
                 json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode,
                     "payload": w.text(), "bytes": util::b64_encode(&w.payload), "socket": w.socket,
                     "upgrade": upgrade.get(&w.socket),
+                    "row": format!("ws:{loads}:{}", w.id),
                     "secure": services.get(&w.socket).is_some_and(|(tls, _)| *tls),
                     "notes": ann.notes, "highlight": ann.colour_name()})
             });
@@ -1451,8 +1523,8 @@ pub fn dispatch(
         }
         "sitemap.items" => Ok(entry_page(
             &[
-                (&shared.history, Which::Proxied),
-                (&shared.crawl.items, Which::All),
+                (&("history", &shared.history), Which::Proxied),
+                (&("crawl", &shared.crawl.items), Which::All),
             ],
             args,
         )),
@@ -2309,6 +2381,62 @@ fn interaction_json(i: &webprobe_collab::collaborator::Interaction) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// #1864: `row.annotate` sets only what it is given, on the list the row
+    /// is of, and nothing once another project's items are there.
+    #[test]
+    fn an_extension_annotates_the_row_it_listed() {
+        let shared = Shared::in_memory();
+        let entry = || HistEntry {
+            id: 1,
+            ..Default::default()
+        };
+        shared.history.push(entry());
+        shared.crawl.items.push(entry());
+        let set = |row: &str, what: &str, value: &str| {
+            let args = json!({"row": row, what: value});
+            dispatch(&shared, "x", "row.annotate", &args).unwrap();
+        };
+        let old = format!("history:{}:1", shared.history.loads());
+        set(&old, "notes", "mine");
+        set(&old, "highlight", "RED");
+        let row = shared.history.get(1).unwrap();
+        assert_eq!(
+            (row.note.as_deref(), row.highlight),
+            (Some("mine"), Some(0))
+        );
+        let crawled = shared.crawl.items.get(1).unwrap();
+        assert_eq!((crawled.note.as_deref(), crawled.highlight), (None, None));
+
+        set(
+            &format!("crawl:{}:1", shared.crawl.items.loads()),
+            "highlight",
+            "GRAY",
+        );
+        assert_eq!(shared.crawl.items.get(1).unwrap().highlight, Some(8));
+
+        set(&old, "highlight", "NONE");
+        set(&old, "notes", "");
+        let row = shared.history.get(1).unwrap();
+        assert_eq!((row.note.as_deref(), row.highlight), (None, None));
+
+        let ws = format!("ws:{}:3", shared.ws.history.loads());
+        set(&ws, "notes", "frame");
+        set(&ws, "highlight", "BLUE");
+        let kept = shared.ws.annotations.lock()[&3].clone();
+        assert_eq!((kept.notes.as_str(), kept.highlight), ("frame", Some(5)));
+
+        shared.history.replace_all([entry()]);
+        shared.ws.history.clear();
+        set(&old, "notes", "of the other project");
+        set(&ws, "notes", "of the other project");
+        assert_eq!(shared.history.get(1).unwrap().note, None);
+        assert_eq!(shared.ws.annotations.lock()[&3].notes, "frame");
+        for junk in ["", "history", "history:x:1", "nothing:0:1"] {
+            set(junk, "notes", "junk");
+        }
+        assert_eq!(shared.crawl.items.get(1).unwrap().note, None);
+    }
+
     fn fake_bambda_import(text: &str) -> Vec<String> {
         if text.starts_with("id:") {
             Vec::new()

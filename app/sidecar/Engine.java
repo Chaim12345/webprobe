@@ -97,13 +97,12 @@ final class Engine {
         // zone (qa/burp-captures-2026-12-09/proxy-history/).
         Object orig = m.get("originalResponse");
         HttpResponse resp = orig instanceof String s && !s.isEmpty() ? (HttpResponse) Messages.response(Wire.unb64(s), null, HttpResponse.class) : rr.response();
-        String notes = Wire.str(m, "notes", "");
         return Api.obj()
                 .on("request", a -> rr.request()).on("finalRequest", a -> rr.request())
                 .on("response", a -> resp).on("originalResponse", a -> resp)
                 .on("hasResponse", a -> resp != null)
                 .on("mimeType", a -> rr.response() == null ? burp.api.montoya.http.message.MimeType.NONE : rr.response().mimeType())
-                .on("annotations", a -> Messages.annotations(notes, MontoyaBridge.color(Wire.str(m, "highlight", ""))))
+                .on("annotations", a -> rr.annotations())
                 .on("httpService", a -> rr.request().httpService())
                 .on("url", a -> rr.request().url()).on("method", a -> rr.request().method()).on("path", a -> rr.request().path())
                 .on("host", a -> Messages.svcOf(rr.request().httpService()).host()).on("port", a -> Messages.svcOf(rr.request().httpService()).port())
@@ -115,8 +114,8 @@ final class Engine {
                 .on("listenerPort", a -> (int) Wire.num(m.get("listenerPort")))
                 .on("timingData", a -> Messages.timing(m.get("timing")))
                 .on("id", a -> id)
-                .on("contains", a -> a[0] instanceof java.util.regex.Pattern p ? p.matcher(notes).find() || rr.request().contains(p) || (resp != null && resp.contains(p))
-                        : notesContain(notes, (String) a[0], (Boolean) a[1]) || rr.request().contains((String) a[0], (Boolean) a[1]) || (resp != null && resp.contains((String) a[0], (Boolean) a[1])))
+                .on("contains", a -> a[0] instanceof java.util.regex.Pattern p ? p.matcher(java.util.Objects.toString(rr.annotations().notes(), "")).find() || rr.request().contains(p) || (resp != null && resp.contains(p))
+                        : notesContain(rr.annotations().notes(), (String) a[0], (Boolean) a[1]) || rr.request().contains((String) a[0], (Boolean) a[1]) || (resp != null && resp.contains((String) a[0], (Boolean) a[1])))
                 .text(rr.request().url())
                 .as(ProxyHttpRequestResponse.class);
     }
@@ -142,7 +141,7 @@ final class Engine {
                 byte[] bytes = Wire.unb64(Wire.str(m, "bytes", ""));
                 String upgrade = Wire.str(m, "upgrade", "");
                 Messages.Svc svc = wsService(Wire.str(m, "host", ""), Boolean.TRUE.equals(m.get("secure")));
-                Annotations ann = Messages.annotations(Wire.str(m, "notes", ""), MontoyaBridge.color(Wire.str(m, "highlight", "")));
+                Annotations ann = Messages.annotations(m);
                 out.add(Api.obj()
                         .on("id", a -> (int) Wire.num(m.get("id")))
                         .on("webSocketId", a -> (int) Wire.num(m.get("socket")))
@@ -163,13 +162,7 @@ final class Engine {
     /** The service of a WebSockets history row's "host" ("name:port" or "name"). */
     static Messages.Svc wsService(String host, boolean secure) {
         int colon = host.lastIndexOf(':');
-        if (colon > 0) {
-            try {
-                return new Messages.Svc(host.substring(0, colon), Integer.parseInt(host.substring(colon + 1)), secure);
-            } catch (NumberFormatException ignored) {
-                // Not a port: the whole value is the host.
-            }
-        }
+        if (colon > 0 && host.substring(colon + 1).matches("\\d{1,5}")) return new Messages.Svc(host.substring(0, colon), Integer.parseInt(host.substring(colon + 1)), secure);
         return new Messages.Svc(host, secure ? 443 : 80, secure);
     }
 

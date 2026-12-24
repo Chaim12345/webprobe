@@ -346,7 +346,7 @@ final class Ui {
                     });
                 })
                 .on("applyThemeToComponent", a -> null)
-                .on("currentTheme", a -> Theme.LIGHT)
+                .on("currentTheme", a -> "DARK".equals(Wire.call("ui.theme", null)) ? Theme.DARK : Theme.LIGHT)
                 .on("currentEditorFont", a -> new Font(Font.MONOSPACED, Font.PLAIN, 13))
                 .on("currentDisplayFont", a -> new Font(Font.SANS_SERIF, Font.PLAIN, 13))
                 .on("swingUtils", a -> swingUtils())
@@ -673,7 +673,7 @@ final class Ui {
         HttpRequest req = (HttpRequest) Messages.request(Wire.unb64(Wire.str(m, "request", "")), svc, null, HttpRequest.class);
         Object r = m.get("response");
         HttpResponse resp = r instanceof String s && !s.isEmpty() ? (HttpResponse) Messages.response(Wire.unb64(s), null, HttpResponse.class) : null;
-        return Messages.requestResponse(req, resp, Messages.annotations("", HighlightColor.NONE));
+        return Messages.requestResponse(req, resp, Messages.annotations(m));
     }
 
     static ContextMenuEvent event(Map<String, Object> m) {

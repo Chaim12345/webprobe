@@ -114,6 +114,12 @@ impl rows::Batched for WsHistory {
 }
 
 impl WsHistory {
+    /// Which load of the history this is: it changes when another project's
+    /// messages take the place of these.
+    pub fn loads(&self) -> u64 {
+        self.loads.load(Ordering::SeqCst)
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

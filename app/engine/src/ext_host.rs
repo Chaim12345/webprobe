@@ -5973,6 +5973,64 @@ mod tests {
         );
     }
 
+    /// #1864: what an extension sets on the annotations of a listed item is
+    /// set on its row, and a copy made of them is not.
+    #[test]
+    fn montoya_annotations_set_on_listed_items_are_kept() {
+        let Some(dir) = stage_extension("AnnotateExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        shared.history.push(crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port: 18951,
+            path: "/one".into(),
+            req_raw: b"GET /one HTTP/1.1\r\nHost: 127.0.0.1:18951\r\n\r\n"
+                .to_vec()
+                .into(),
+            ..Default::default()
+        });
+        shared
+            .ws
+            .history
+            .push(webprobe_session::ws_history::WsEntry {
+                id: 7,
+                ts: 0,
+                host: "127.0.0.1:18951".into(),
+                direction: "client -> server".into(),
+                opcode: "text".into(),
+                payload: b"hello".to_vec().into(),
+                socket: 1,
+            });
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("annotate done"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("annotate ").map(|i| l[i + 9..].to_string()))
+            .filter(|l| !l.starts_with("theme="))
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(got, ["contains=true", "again=seen \"/one\",CYAN", "done"]);
+        let row = shared.history.get(1).expect("the row");
+        assert_eq!(row.note.as_deref(), Some("seen \"/one\""));
+        assert_eq!(row.highlight, Some(4));
+        assert_eq!(shared.ws.annotations.lock()[&7].notes, "frame");
+    }
+
     /// proxy().history() items as Burp 2026.7.3 builds them (burp.Ziv6,
     /// qa/burp-captures-2026-12-09/proxy-history/): request() and
     /// finalRequest() are the edited request; response() and
