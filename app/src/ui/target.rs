@@ -5,7 +5,7 @@ use super::*;
 use crate::dialog::WindowExt as _;
 use crate::site_map::Items;
 use crate::site_rows::{SITE_KEY_CRAWL, site_key};
-use webprobe_core::history::{ProxyHistory, Which};
+use webprobe_core::history::Which;
 
 /// Discover: WebProbe's own learning page (Burp's Discover tab slot). It
 /// scrolls, so the checklist and its buttons stay reachable in a short
@@ -2380,21 +2380,12 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             scripts,
             stamp,
             || {
-                let cap = webprobe_core::bambda::MAX_TABLE_ROWS;
-                let newest = |store: &ProxyHistory, which| {
-                    let mut rows = store.newest(which, cap, |_| true);
-                    rows.reverse();
-                    rows
-                };
-                let mut snapshot = webprobe_core::bambda_rows::site_map_snapshot(
-                    &newest(&shared.history, Which::Proxied),
-                    &newest(&shared.crawl.items, Which::All),
-                    &shared.issues.lock(),
-                    cap,
-                );
-                // Of the whole site map, not of the rows handed over.
-                snapshot.stamp = stamp;
-                snapshot
+                webprobe_core::bambda_rows::site_map_snapshot(
+                    &shared.history,
+                    &shared.crawl.items,
+                    shared.issues.snapshot(),
+                    webprobe_core::bambda::MAX_TABLE_ROWS,
+                )
             },
         );
     }
@@ -4275,7 +4266,7 @@ mod dashboard_missing_task_tests {
 
     /// `e` as the history lists it, which is what the cards are asked about.
     fn listed(e: net::HistEntry) -> webprobe_core::history::Row {
-        let history = ProxyHistory::default();
+        let history = webprobe_core::history::ProxyHistory::default();
         let id = e.id;
         history.push(e);
         history.row(id).expect("the row just recorded")

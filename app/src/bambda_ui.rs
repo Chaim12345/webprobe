@@ -5,8 +5,10 @@ use std::{
     time::Duration,
 };
 use webprobe_core::{
-    bambda::{Exchange, Program, RowResult},
+    bambda::{MAX_TABLE_ROWS, Program, RowResult},
     bambda_library::{Function, Script, Store},
+    bambda_rows::{history_row, newest_entries},
+    bambda_scan::run_passive,
     history::Which,
     net,
 };
@@ -19,6 +21,11 @@ const ACTION: &str = "var request = requestResponse.request();\napi.logging().lo
 /// A site map filter's starting code: it gets `node`, a `SiteMapNode`.
 const SITE_MAP_FILTER: &str = "var requestResponse = node.requestResponse();\nif (!requestResponse.hasResponse()) return false;\nreturn requestResponse.response().statusCode() >= 400;";
 const COLUMN: &str = "if (!requestResponse.hasResponse()) return \"\";\nreturn requestResponse.response().headerValue(\"Server\");";
+
+/// How long a script may take for one exchange.
+const ROW_DEADLINE: Duration = Duration::from_secs(10);
+/// Exchanges a preview runs on.
+const PREVIEW_ROWS: usize = 20;
 
 /// The public result-state seam: failed jobs never replace a good snapshot.
 #[derive(Default)]
@@ -70,8 +77,6 @@ pub struct State {
 struct Job {
     label: String,
     result: Result<(Vec<RowResult>, usize), String>,
-    /// S-03: issues a reported passive-check run added to the issue list.
-    reported: Option<usize>,
     /// What to say when the job is done, when it is not a preview.
     note: Option<String>,
 }
@@ -147,10 +152,6 @@ impl State {
             Some(Ok(job)) => {
                 if let Some(note) = job.note {
                     self.status = note;
-                } else if let Some(n) = job.reported {
-                    self.status = webprobe_core::util::plurals(format!(
-                        "The check raised {n} issue(s) on the previewed exchanges; new ones are in the issue list as \"Bambda generated issue\"."
-                    ));
                 }
                 self.preview.complete(job.label, job.result);
                 self.pending = None;
@@ -203,7 +204,6 @@ impl State {
                             return Ok((
                                 Vec::new(),
                                 0,
-                                None,
                                 Some("The active check compiles.".to_string()),
                             ));
                         }
@@ -219,7 +219,6 @@ impl State {
                         return Ok((
                             Vec::new(),
                             0,
-                            Some(raised),
                             Some(webprobe_core::util::plurals(format!(
                                 "Test run against {} {}{}: {} insertion point(s), {} request(s) sent, {raised} issue(s) raised{}",
                                 entry.method,
@@ -244,78 +243,32 @@ impl State {
                         cancelled,
                     )
                     .map_err(|e| e.to_string())?;
-                    let mut rows = Vec::new();
-                    let mut skipped = 0;
-                    let cap = if report {
-                        webprobe_core::bambda::MAX_TABLE_ROWS
-                    } else {
-                        20
-                    };
-                    let history = shared.history.newest(Which::All, cap, |_| true);
-                    for entry in &history {
-                        let size = entry
-                            .req_raw
-                            .len()
-                            .saturating_add(entry.resp_raw.as_ref().map_or(0, |b| b.len()))
-                            .saturating_add(entry.host.len());
-                        if size > webprobe_core::bambda::MAX_RAW_BATCH_BYTES {
-                            skipped += 1;
-                            continue;
-                        }
-                        rows.push(Exchange {
-                            id: entry.id,
-                            host: entry.host.clone(),
-                            port: entry.port,
-                            secure: entry.https,
-                            request: entry.req_raw.to_vec(),
-                            response: entry.resp_raw.as_ref().map(|b| b.to_vec()),
-                            item: Some(webprobe_core::ext_calls::history_item_meta(entry)),
-                        });
+                    let entries = newest_entries(shared.history.shot());
+                    if report && script.function == Function::ScanCheckPassive {
+                        let run = run_passive(&program, entries.take(MAX_TABLE_ROWS), ROW_DEADLINE)
+                            .map_err(|e| e.to_string())?;
+                        let raised = run.issues.len();
+                        webprobe_core::scan::add_passive_issues(&shared, run.issues);
+                        let note = webprobe_core::util::plurals(format!(
+                            "The check raised {raised} issue(s) on {} exchange(s); new ones are in the issue list as \"Bambda generated issue\". {} row error(s), {} too large to check.",
+                            run.rows, run.row_errors, run.skipped
+                        ));
+                        return Ok((Vec::new(), run.skipped, Some(note)));
                     }
-                    let results = program
-                        .evaluate_chunked(&rows, Duration::from_secs(10))
+                    let mut results = Vec::new();
+                    let rows = entries.take(PREVIEW_ROWS).map(|e| history_row(&e));
+                    let skipped = program
+                        .each(rows, ROW_DEADLINE, |row| results.push(row))
                         .map_err(|e| e.to_string())?;
-                    let skipped = skipped + results.skipped_ids.len();
-                    if !report || script.function != Function::ScanCheckPassive {
-                        return Ok((results.rows, skipped, None, None));
-                    }
-                    // The same results, read as a check's verdicts.
-                    let copy: Vec<RowResult> = results
-                        .rows
-                        .iter()
-                        .map(|r| RowResult {
-                            id: r.id,
-                            value: r.value.clone(),
-                            error: r.error.clone(),
-                        })
-                        .collect();
-                    let outcome = webprobe_core::bambda::Outcome::interpret(
-                        webprobe_core::bambda::Kind::PassiveCheck,
-                        copy,
-                        Vec::new(),
-                    );
-                    let mut issues = Vec::new();
-                    for (id, found) in &outcome.issues {
-                        if let Some(entry) = history.iter().find(|e| e.id == *id) {
-                            issues.extend(
-                                found
-                                    .iter()
-                                    .map(|f| webprobe_core::bambda_scan::issue(entry, f)),
-                            );
-                        }
-                    }
-                    let raised = issues.len();
-                    webprobe_core::scan::add_passive_issues(&shared, issues);
-                    Ok((results.rows, skipped, Some(raised), None))
+                    Ok((results, skipped.len(), None))
                 })();
-                let (result, reported, note) = match result {
-                    Ok((rows, skipped, reported, note)) => (Ok((rows, skipped)), reported, note),
-                    Err(e) => (Err(e), None, None),
+                let (result, note) = match result {
+                    Ok((rows, skipped, note)) => (Ok((rows, skipped)), note),
+                    Err(e) => (Err(e), None),
                 };
                 let _ = tx.send(Job {
                     label: script.name,
                     result,
-                    reported,
                     note,
                 });
                 ctx.request_repaint();
@@ -552,7 +505,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                     }).clicked()
                 { state.preview(shared.clone(), ui.ctx().clone(), true); }
                 if state.editor.as_ref().is_some_and(|s| s.function == Function::ScanCheckPassive)
-                    && ui.add_enabled(state.trusted, egui::Button::new("Run check on HTTP history and report issues")).on_hover_text("Runs the check on the newest 200 exchanges and adds what it raises to the issue list as \"Bambda generated issue\".").clicked()
+                    && ui.add_enabled(state.trusted, egui::Button::new("Run check on HTTP history and report issues")).on_hover_text("Runs the check on the HTTP history (the newest 100,000 exchanges) and adds what it raises to the issue list as \"Bambda generated issue\".").clicked()
                 { state.preview(shared.clone(), ui.ctx().clone(), true); }
                 // S-03: run this saved check after every scan. The tick is
                 // stored against the saved source, so an edit withdraws it.
@@ -585,14 +538,14 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                 }
             }
         });
-        if busy { if ui.button("Cancel preview").clicked() { state.cancelled.store(true, std::sync::atomic::Ordering::Relaxed); } ui.horizontal(|ui| { ui.spinner(); ui.label("Compiling/evaluating in a worker. At most 20 recent exchanges, 5 rows / 1 MiB per batch; 60s compile + 10s per batch."); }); }
+        if busy { if ui.button("Cancel preview").clicked() { state.cancelled.store(true, std::sync::atomic::Ordering::Relaxed); } ui.horizontal(|ui| { ui.spinner(); ui.label("Compiling/evaluating in a worker. A preview runs on the 20 newest exchanges; 60 s to compile, 10 s for each exchange."); }); }
         if !state.status.is_empty() { ui.label(&state.status); }
         for error in &state.load_errors { ui.colored_label(crate::theme::bad(), error); }
         if let Some(error) = &state.preview.error { ui.colored_label(crate::theme::bad(), error); ui.label("The last successful preview is unchanged."); }
         if !state.preview.label.is_empty() {
             ui.separator();
             ui.strong(format!("Last successful preview: {} ({} rows, {} oversized/skipped)", state.preview.label, state.preview.rows.len(), state.preview.skipped));
-            if state.preview.rows.is_empty() { ui.label("Compilation succeeded. No recent HTTP exchanges were available within the preview cap."); }
+            if state.preview.rows.is_empty() { ui.label("Compilation succeeded. There are no results to show."); }
             egui::Grid::new("bambda_preview_results").striped(crate::ui_prefs::striped()).show(ui, |ui| {
                 ui.strong("ID"); ui.strong("Value / row error"); ui.end_row();
                 for row in &state.preview.rows {

@@ -3763,7 +3763,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 webprobe_core::bambda_rows::websocket_snapshot(
                     history,
                     webprobe_core::bambda::MAX_TABLE_ROWS,
-                    |socket| shared.ws.service_of(socket),
+                    shared.ws.known_services(),
                 )
             },
         );

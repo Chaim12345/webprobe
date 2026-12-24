@@ -4,7 +4,7 @@
 //! an `AuditResult`. Every issue in it is reported as Burp's type
 //! "Bambda generated issue" (0x09008000) against that exchange, with the
 //! script's own issue name at the top of the detail.
-use crate::bambda::{CheckIssue, Error, Kind, MAX_TABLE_ROWS, Program};
+use crate::bambda::{CheckIssue, Error, Kind, Outcome, Program};
 use crate::net::HistEntry;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -17,10 +17,12 @@ pub const ISSUE_NAME: &str = webprobe_support::issues::BAMBDA_ISSUE_NAME;
 #[derive(Default)]
 pub struct Report {
     pub issues: Vec<ScanIssue>,
+    /// Exchanges the script was given.
+    pub rows: usize,
     /// Exchanges whose script threw or returned something other than an
     /// `AuditResult`.
     pub row_errors: usize,
-    /// Exchanges too large for one batch, never shown to the script.
+    /// Exchanges too large for a script, never shown to it.
     pub skipped: usize,
 }
 
@@ -70,26 +72,37 @@ pub fn issue(entry: &HistEntry, found: &CheckIssue) -> ScanIssue {
     out
 }
 
-/// Run a compiled passive check over `entries`. The deadline is per JVM
-/// batch. A failed batch fails the run; a failed row is counted.
-pub fn run_passive(
+/// Run a compiled passive check over `entries`, each taken when the one
+/// before it is done. The deadline is per exchange. A failed run gives no
+/// issues; a failed row is counted.
+pub fn run_passive<Entry: std::borrow::Borrow<HistEntry>>(
     program: &Program,
-    entries: &[impl std::borrow::Borrow<HistEntry>],
+    entries: impl IntoIterator<Item = Entry>,
     deadline: Duration,
 ) -> Result<Report, Error> {
     let mut report = Report::default();
-    for chunk in entries.chunks(MAX_TABLE_ROWS) {
-        let (exchanges, skipped) = crate::bambda_rows::history_rows(chunk);
-        report.skipped += skipped.len();
-        let outcome = program.apply(Kind::PassiveCheck, &exchanges, deadline)?;
+    // The entry whose row the program has.
+    let current = std::cell::RefCell::new(None);
+    let rows = entries.into_iter().map(|entry| {
+        let row = crate::bambda_rows::history_row(entry.borrow());
+        current.replace(Some(entry));
+        row
+    });
+    let skipped = program.each(rows, deadline, |row| {
+        let mut outcome = Outcome::default();
+        outcome.add(Kind::PassiveCheck, row);
+        report.rows += 1;
         report.row_errors += outcome.row_errors;
-        for (id, found) in &outcome.issues {
-            let Some(entry) = chunk.iter().map(|e| e.borrow()).find(|e| e.id == *id) else {
-                continue;
-            };
-            report.issues.extend(found.iter().map(|f| issue(entry, f)));
+        let entry = current.borrow();
+        let Some(entry) = entry.as_ref() else {
+            return;
+        };
+        for (_, found) in &outcome.issues {
+            let issues = found.iter().map(|f| issue(entry.borrow(), f));
+            report.issues.extend(issues);
         }
-    }
+    })?;
+    report.skipped = skipped.len();
     Ok(report)
 }
 
@@ -173,7 +186,7 @@ pub fn register_post_scan() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bambda::{Outcome, RowResult};
+    use crate::bambda::RowResult;
 
     fn row(id: u64, json: &str) -> RowResult {
         serde_json::from_str(&format!("{{\"id\":{id},{json}}}")).unwrap()

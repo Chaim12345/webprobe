@@ -5,26 +5,36 @@
 //! not confidentiality. Call from a worker, never from an egui frame.
 use serde::{Deserialize, Serialize};
 use std::{
-    io::Read,
+    borrow::Borrow,
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, sync_channel},
     },
     time::{Duration, Instant},
 };
 
 const MAX_OUTPUT: usize = 8 * 1024 * 1024;
-const MAX_INPUT: usize = 16 * 1024 * 1024;
 pub const MAX_SOURCE: usize = 128 * 1024;
-/// Maximum aggregate raw bytes passed to one JVM batch.
-pub const MAX_RAW_BATCH_BYTES: usize = 1024 * 1024;
+/// Most bytes of one row (request, response and host) a script is given: the
+/// JVM has a heap of 256 MB and holds a row several times over.
+pub const MAX_ROW_BYTES: usize = 8 * 1024 * 1024;
 
-/// Rows one table application covers, newest first. The evaluator starts a
-/// fresh JVM per batch, so a run over a whole 50,000-row history would keep a
-/// worker busy for minutes; the tables say which rows the script saw.
-pub const MAX_TABLE_ROWS: usize = 200;
+/// Rows one table application covers, newest first: about a minute for
+/// responses of 20 KB (10,000 of them took 6 s, #1799). The tables say which
+/// rows the script saw.
+pub const MAX_TABLE_ROWS: usize = 100_000;
+
+/// How long a JVM may take to start and load the script.
+const START: Duration = Duration::from_secs(60);
+/// How often a wait for the JVM looks whether it was cancelled.
+const TICK: Duration = Duration::from_millis(20);
+/// Rows of one run that may end their JVM (a loop, an exit) before the run
+/// fails: each costs a whole deadline and a new JVM.
+const MAX_LOST: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -102,68 +112,73 @@ impl Outcome {
             ..Self::default()
         };
         for row in results {
-            match kind {
-                Kind::Filter => {
-                    let verdict = if row.error.is_some() {
-                        Verdict::Failed
-                    } else {
-                        match row.value {
-                            Some(serde_json::Value::Bool(true)) => Verdict::Pass,
-                            Some(serde_json::Value::Bool(false)) => Verdict::Hide,
-                            // A filter must return a boolean; anything else is a
-                            // script defect, reported per row.
-                            _ => Verdict::Failed,
-                        }
-                    };
-                    if verdict == Verdict::Failed {
-                        out.row_errors += 1;
-                    }
-                    out.verdicts.push((row.id, verdict));
-                }
-                Kind::PassiveCheck => {
-                    // null (no AuditResult) is "nothing found"; any other
-                    // shape is a script defect, reported per row.
-                    let found = match (row.error, row.value) {
-                        (Some(_), _) => None,
-                        (None, None | Some(serde_json::Value::Null)) => Some(Vec::new()),
-                        (None, Some(mut value)) => value
-                            .get_mut("issues")
-                            .map(serde_json::Value::take)
-                            .and_then(|v| serde_json::from_value::<Vec<CheckIssue>>(v).ok()),
-                    };
-                    match found {
-                        Some(found) if found.is_empty() => {}
-                        Some(found) => out.issues.push((row.id, found)),
-                        None => out.row_errors += 1,
-                    }
-                }
-                Kind::CustomAction => {
-                    let cell = match action_output(&row) {
-                        Ok(text) => Cell::Text(text),
-                        Err(_) => {
-                            out.row_errors += 1;
-                            Cell::Failed(row.error.clone().unwrap_or_default())
-                        }
-                    };
-                    out.cells.push((row.id, cell));
-                }
-                Kind::Column => {
-                    let cell = match (row.error, row.value) {
-                        (Some(error), _) => {
-                            out.row_errors += 1;
-                            Cell::Failed(error)
-                        }
-                        (None, Some(value)) => Cell::Text(cell_text(&value)),
-                        (None, None) => {
-                            out.row_errors += 1;
-                            Cell::Failed("the script returned no value".into())
-                        }
-                    };
-                    out.cells.push((row.id, cell));
-                }
-            }
+            out.add(kind, row);
         }
         out
+    }
+
+    /// Add the result of one more row.
+    pub fn add(&mut self, kind: Kind, row: RowResult) {
+        match kind {
+            Kind::Filter => {
+                let verdict = if row.error.is_some() {
+                    Verdict::Failed
+                } else {
+                    match row.value {
+                        Some(serde_json::Value::Bool(true)) => Verdict::Pass,
+                        Some(serde_json::Value::Bool(false)) => Verdict::Hide,
+                        // A filter must return a boolean; anything else is a
+                        // script defect, reported per row.
+                        _ => Verdict::Failed,
+                    }
+                };
+                if verdict == Verdict::Failed {
+                    self.row_errors += 1;
+                }
+                self.verdicts.push((row.id, verdict));
+            }
+            Kind::PassiveCheck => {
+                // null (no AuditResult) is "nothing found"; any other
+                // shape is a script defect, reported per row.
+                let found = match (row.error, row.value) {
+                    (Some(_), _) => None,
+                    (None, None | Some(serde_json::Value::Null)) => Some(Vec::new()),
+                    (None, Some(mut value)) => value
+                        .get_mut("issues")
+                        .map(serde_json::Value::take)
+                        .and_then(|v| serde_json::from_value::<Vec<CheckIssue>>(v).ok()),
+                };
+                match found {
+                    Some(found) if found.is_empty() => {}
+                    Some(found) => self.issues.push((row.id, found)),
+                    None => self.row_errors += 1,
+                }
+            }
+            Kind::CustomAction => {
+                let cell = match action_output(&row) {
+                    Ok(text) => Cell::Text(text),
+                    Err(_) => {
+                        self.row_errors += 1;
+                        Cell::Failed(row.error.clone().unwrap_or_default())
+                    }
+                };
+                self.cells.push((row.id, cell));
+            }
+            Kind::Column => {
+                let cell = match (row.error, row.value) {
+                    (Some(error), _) => {
+                        self.row_errors += 1;
+                        Cell::Failed(error)
+                    }
+                    (None, Some(value)) => Cell::Text(cell_text(&value)),
+                    (None, None) => {
+                        self.row_errors += 1;
+                        Cell::Failed("the script returned no value".into())
+                    }
+                };
+                self.cells.push((row.id, cell));
+            }
+        }
     }
 }
 
@@ -174,7 +189,9 @@ pub struct Exchange {
     pub host: String,
     pub port: u16,
     pub secure: bool,
+    #[serde(serialize_with = "serialize_bytes")]
     pub request: Vec<u8>,
+    #[serde(serialize_with = "serialize_response")]
     pub response: Option<Vec<u8>>,
     /// The rest of the item Burp's `ProxyHttpRequestResponse` exposes (notes,
     /// highlight, edited flag, time, listener port, the response before the
@@ -183,6 +200,17 @@ pub struct Exchange {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item: Option<serde_json::Value>,
 }
+
+impl Exchange {
+    /// Its bytes as [`MAX_ROW_BYTES`] counts them.
+    fn size(&self) -> usize {
+        self.request.len() + self.response.as_ref().map_or(0, Vec::len) + self.host.len()
+    }
+}
+
+/// A row for a script, made when its turn comes, or the id of one that is not
+/// given to it: larger than [`MAX_ROW_BYTES`], or without its messages.
+pub type Made<Row = Exchange> = Result<Row, u64>;
 
 /// Opens a site map row's packed issues (see [`pack_site_map_issues`]).
 const SITE_MAP_ISSUES_MARK: &str = "\u{1d}issues\u{1e}";
@@ -227,6 +255,20 @@ return found;
 
 fn serialize_id<S: serde::Serializer>(id: &u64, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&id.to_string())
+}
+
+fn serialize_bytes<S: serde::Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&webprobe_support::util::b64_encode(bytes))
+}
+
+fn serialize_response<S: serde::Serializer>(
+    bytes: &Option<Vec<u8>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match bytes {
+        Some(bytes) => serialize_bytes(bytes, serializer),
+        None => serializer.serialize_none(),
+    }
 }
 
 /// #1205: a custom action's output: what it logged, then what it returned
@@ -281,12 +323,6 @@ pub enum Error {
     Cancelled,
     #[error("Bambda limit exceeded: {0}")]
     Limit(&'static str),
-}
-
-#[derive(Debug)]
-pub struct ChunkedResults {
-    pub rows: Vec<RowResult>,
-    pub skipped_ids: Vec<u64>,
 }
 
 #[derive(Debug)]
@@ -448,118 +484,233 @@ impl Program {
         })
     }
 
-    /// Compile and run one table snapshot, interpreting the results by kind.
-    /// Any failed batch fails the whole application: a table never shows a
-    /// half-evaluated filter.
+    /// Run the program on `rows` and fold the results by `kind`. A run that
+    /// fails gives nothing: a table never shows a half-evaluated filter.
     pub fn apply(
         &self,
         kind: Kind,
-        rows: &[Exchange],
+        rows: impl IntoIterator<Item = Made>,
         deadline: Duration,
     ) -> Result<Outcome, Error> {
-        let results = self.evaluate_chunked(rows, deadline)?;
-        Ok(Outcome::interpret(kind, results.rows, results.skipped_ids))
+        let mut outcome = Outcome::default();
+        let skipped = self.each(rows, deadline, |row| outcome.add(kind, row))?;
+        outcome.skipped = skipped;
+        Ok(outcome)
     }
 
-    /// Evaluate at most five rows / 1 MiB per JVM batch. The deadline is per
-    /// batch; any failed batch returns an error, never a partial success.
-    /// Individually oversized rows are reported explicitly in skipped_ids.
-    pub fn evaluate_chunked(
+    /// Run the program on each of `rows` in one JVM and give `done` its
+    /// result before the next row is made, so a run of any length holds one
+    /// row. `deadline` is for a row. One that passes it, or ends the JVM, is a
+    /// row error and a new JVM goes on after it, [`MAX_LOST`] times. Returns
+    /// the ids of the rows left out.
+    pub fn each(
         &self,
-        rows: &[Exchange],
+        rows: impl IntoIterator<Item = Made>,
         deadline: Duration,
-    ) -> Result<ChunkedResults, Error> {
-        if rows.len() > 10_000 {
-            return Err(Error::Limit("more than 10000 rows"));
+        done: impl FnMut(RowResult),
+    ) -> Result<Vec<u64>, Error> {
+        self.run_rows(rows, deadline, MAX_LOST, done)
+    }
+
+    /// The result of every one of `rows`, of which none may be too large, pass
+    /// `deadline` or end the JVM. Concurrent calls have a JVM each.
+    pub fn evaluate(&self, rows: &[Exchange], deadline: Duration) -> Result<Vec<RowResult>, Error> {
+        if rows.iter().any(|row| row.size() > MAX_ROW_BYTES) {
+            return Err(Error::Limit("the message is larger than 8 MB"));
         }
-        let mut result = ChunkedResults {
-            rows: Vec::new(),
-            skipped_ids: Vec::new(),
-        };
-        let mut batch = Vec::new();
-        let mut raw_bytes = 0;
+        let mut results = Vec::with_capacity(rows.len());
+        self.run_rows(rows.iter().map(Ok), deadline, 0, |row| results.push(row))?;
+        Ok(results)
+    }
+
+    fn run_rows<Row: Borrow<Exchange>>(
+        &self,
+        rows: impl IntoIterator<Item = Made<Row>>,
+        deadline: Duration,
+        may_lose: usize,
+        mut done: impl FnMut(RowResult),
+    ) -> Result<Vec<u64>, Error> {
+        let mut skipped = Vec::new();
+        let mut jvm: Option<Jvm> = None;
+        let mut lost = 0;
         for row in rows {
-            let size = row
-                .request
-                .len()
-                .saturating_add(row.response.as_ref().map_or(0, Vec::len))
-                .saturating_add(row.host.len());
-            if size > MAX_RAW_BATCH_BYTES {
-                result.skipped_ids.push(row.id);
+            if self.cancelled.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let row = match row {
+                Ok(row) => row,
+                Err(id) => {
+                    skipped.push(id);
+                    continue;
+                }
+            };
+            let row: &Exchange = row.borrow();
+            if row.size() > MAX_ROW_BYTES {
+                skipped.push(row.id);
                 continue;
             }
-            if !batch.is_empty() && (batch.len() == 5 || raw_bytes + size > MAX_RAW_BATCH_BYTES) {
-                result.rows.extend(self.evaluate(&batch, deadline)?);
-                batch.clear();
-                raw_bytes = 0;
-            }
-            raw_bytes += size;
-            batch.push(row.clone());
+            let running = match &mut jvm {
+                Some(running) => running,
+                None => jvm.insert(Jvm::start(self)?),
+            };
+            let result = match running.ask(row, deadline, &self.cancelled) {
+                Ok(result) => result,
+                Err(e @ (Error::Cancelled | Error::Limit(_))) => return Err(e),
+                Err(e) if lost == may_lose => return Err(e),
+                Err(e) => {
+                    lost += 1;
+                    jvm = None;
+                    RowResult {
+                        id: row.id,
+                        value: None,
+                        error: Some(e.to_string()),
+                    }
+                }
+            };
+            done(result);
         }
-        if !batch.is_empty() {
-            result.rows.extend(self.evaluate(&batch, deadline)?);
-        }
-        Ok(result)
+        Ok(skipped)
     }
+}
 
-    /// Evaluate a snapshot in a separate JVM, returning one result per row.
-    /// The program may be reused across batches. Concurrent calls use separate
-    /// input directories and JVMs, so user static state is not shared.
-    /// The deadline covers the entire JVM batch, not each individual row.
-    pub fn evaluate(&self, rows: &[Exchange], deadline: Duration) -> Result<Vec<RowResult>, Error> {
-        if rows.len() > 10_000 {
-            return Err(Error::Limit("more than 10000 rows"));
-        }
-        // Check the raw size before serde can allocate an oversized JSON buffer.
-        let raw: usize = rows
-            .iter()
-            .map(|r| {
-                r.request
-                    .len()
-                    .saturating_add(r.response.as_ref().map_or(0, Vec::len))
-                    .saturating_add(r.host.len())
-            })
-            .try_fold(0usize, |a, b| a.checked_add(b))
-            .ok_or(Error::Limit("input size overflow"))?;
-        if raw > MAX_RAW_BATCH_BYTES {
-            return Err(Error::Limit("batch too large"));
-        }
-        let input = serde_json::to_vec(rows).map_err(|e| Error::Execution(e.to_string()))?;
-        if input.len() > MAX_INPUT {
-            return Err(Error::Limit("input exceeds 16 MiB"));
-        }
-        let scratch = Scratch::new()?;
-        let path = scratch.0.join("input.json");
-        std::fs::write(&path, input)?;
-        let mut cmd = Command::new(&self.java);
-        cmd.args(["-Xmx256m", "-Djava.awt.headless=true"]);
-        if self.kind == Kind::CustomAction {
+/// A JVM with a program loaded, which takes one row at a time.
+struct Jvm {
+    child: Child,
+    rows: ChildStdin,
+    /// What it answers, a line for a row.
+    lines: Receiver<Result<Vec<u8>, Error>>,
+    /// The JVM's own messages, once it has ended.
+    messages: Receiver<Vec<u8>>,
+}
+
+impl Jvm {
+    fn start(program: &Program) -> Result<Self, Error> {
+        let mut cmd = Command::new(&program.java);
+        // The serial collector: a fifth faster here, and a third less memory.
+        cmd.args(["-Xmx256m", "-XX:+UseSerialGC", "-Djava.awt.headless=true"]);
+        if program.kind == Kind::CustomAction {
             // The runner keeps what the action logs as its output.
             cmd.arg("-Dwebprobe.bambda.capture=true");
         }
         cmd.arg("-cp")
-            .arg(&self.classpath)
+            .arg(&program.classpath)
             .arg("BambdaRunner")
-            .arg(path)
             .arg(std::process::id().to_string());
-        let (status, out, stderr) = run(cmd, deadline, &self.cancelled)?;
-        if !status.success() {
-            return Err(Error::Execution(format!(
-                "JVM exited with {status}: {}",
-                String::from_utf8_lossy(&stderr)
-            )));
+        webprobe_support::util::own_process_group(&mut cmd);
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let rows = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        // Few at a time: a script that writes to the pipe itself waits.
+        let (line, lines) = sync_channel(4);
+        webprobe_support::util::spawn_named("bambda-output", move || {
+            let mut stdout = BufReader::new(stdout);
+            loop {
+                let mut text = Vec::new();
+                let read = (&mut stdout)
+                    .take(MAX_OUTPUT as u64 + 1)
+                    .read_until(b'\n', &mut text);
+                let (given, last) = match read {
+                    Ok(0) => return,
+                    Ok(_) if text.len() > MAX_OUTPUT => {
+                        (Err(Error::Limit("JVM output exceeds 8 MiB")), true)
+                    }
+                    Ok(_) => (Ok(text), false),
+                    Err(e) => (Err(e.into()), true),
+                };
+                if line.send(given).is_err() || last {
+                    return;
+                }
+            }
+        });
+        let (message, messages) = sync_channel(1);
+        webprobe_support::util::spawn_named("bambda-output", move || {
+            let mut stderr = stderr;
+            let mut kept = Vec::new();
+            let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut kept);
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+            let _ = message.send(kept);
+        });
+        let mut jvm = Jvm {
+            child,
+            rows,
+            lines,
+            messages,
+        };
+        match jvm.line(START, &program.cancelled)?.trim_ascii() {
+            b"ready" => Ok(jvm),
+            _ => Err(Error::Execution("the JVM did not start the runner".into())),
         }
-        let results: Vec<RowResult> = out
-            .split(|b| *b == b'\n')
-            .filter(|l| !l.is_empty())
-            .map(|line| serde_json::from_slice(line).map_err(|e| Error::Execution(e.to_string())))
-            .collect::<Result<_, _>>()?;
-        if results.len() != rows.len() || results.iter().zip(rows).any(|(a, b)| a.id != b.id) {
-            return Err(Error::Execution(
-                "JVM returned an incomplete or reordered batch".into(),
-            ));
+    }
+
+    fn ask(
+        &mut self,
+        row: &Exchange,
+        deadline: Duration,
+        cancelled: &AtomicBool,
+    ) -> Result<RowResult, Error> {
+        let bad = |e: serde_json::Error| Error::Execution(e.to_string());
+        let mut line = serde_json::to_vec(row).map_err(bad)?;
+        line.push(b'\n');
+        if self.rows.write_all(&line).is_err() {
+            return Err(self.ended());
         }
-        Ok(results)
+        drop(line);
+        let answer = self.line(deadline, cancelled)?;
+        let result: RowResult = serde_json::from_slice(&answer).map_err(bad)?;
+        if result.id != row.id {
+            return Err(Error::Execution("the JVM answered for another row".into()));
+        }
+        Ok(result)
+    }
+
+    fn line(&mut self, within: Duration, cancelled: &AtomicBool) -> Result<Vec<u8>, Error> {
+        let started = Instant::now();
+        loop {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let left = within.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(Error::Timeout);
+            }
+            match self.lines.recv_timeout(left.min(TICK)) {
+                Ok(line) => return line,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(self.ended()),
+            }
+        }
+    }
+
+    /// Why there is no answer any more.
+    fn ended(&mut self) -> Error {
+        let messages = self.messages.recv_timeout(Duration::from_secs(1));
+        let status = match self.child.try_wait() {
+            Ok(Some(status)) => Ok(status),
+            _ => self.child.kill().and_then(|()| self.child.wait()),
+        };
+        let status = status.map_or_else(|e| e.to_string(), |status| status.to_string());
+        let messages = messages.unwrap_or_default();
+        Error::Execution(format!(
+            "the JVM ended with {status} {}",
+            String::from_utf8_lossy(&messages).trim()
+        ))
+    }
+}
+
+impl Drop for Jvm {
+    fn drop(&mut self) {
+        webprobe_support::util::kill_process_tree(
+            self.child.id(),
+            None,
+            Duration::from_millis(100),
+        );
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
