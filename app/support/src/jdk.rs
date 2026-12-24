@@ -245,6 +245,22 @@ pub fn java_fetching() -> Result<PathBuf, JavaError> {
     java_fetching_with(&Lookup::process(), may_fetch, fetch)
 }
 
+/// The java of the pinned JDK, for what the Java found first is too old for:
+/// downloaded, when it is not here, under the same leave as in
+/// [`java_fetching`]. None without that leave, or when the download fails.
+pub fn pinned_fetching() -> Option<PathBuf> {
+    installed().or_else(|| {
+        (env_allows() || QUESTION.may_fetch())
+            .then(|| ensure().inspect_err(|_| QUESTION.give_up()).ok())
+            .flatten()
+    })
+}
+
+/// The Java release the pinned JDK is of, 21 for "21.0.13+1".
+pub fn pinned_release() -> Option<u32> {
+    pin()?.version.split('.').next()?.parse().ok()
+}
+
 /// [`java_fetching`] for work that must not wait for an answer: a message on
 /// its way through the proxy, the end of a scan, a worker the window waits
 /// for. Without Java it fails at once, and the question and the download go

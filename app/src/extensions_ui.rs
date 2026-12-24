@@ -117,7 +117,7 @@ pub fn show_java_ask(app: &mut App, ctx: &egui::Context) {
         .default_pos(theme::window_pos(ctx))
         .resizable(false)
         .show_dialog(ctx, &mut open, |ui| {
-            ui.label("An extension, a Bambda or a script rule needs Java, and none was found on this computer.");
+            ui.label("An extension, a Bambda or a script rule needs Java, and none that can run it was found on this computer.");
             let size = webprobe_core::jdk::pin().map_or(200, |pin| pin.size / 1_000_000);
             ui.label(format!(
                 "WebProbe can download Java 21 (Eclipse Temurin, {size} MB) from Adoptium's releases on GitHub."
