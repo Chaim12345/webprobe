@@ -40,6 +40,35 @@ fn clear_notices() {
     crate::feedback::drain(&mut t);
 }
 
+/// #1838: red while the copy counted as saved because a file was there. The
+/// older copy cannot be saved over: it is no database.
+#[test]
+fn a_failed_save_copy_is_not_reported_as_saved_when_an_older_copy_is_there() {
+    let name = format!("wp-ag-copy-{:08x}", rand::random::<u32>());
+    let dir = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join("site-copy.wpdb");
+    std::fs::write(&copy, "an older file").unwrap();
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.path = dir.join("site.wpdb").display().to_string();
+    clear_notices();
+    crate::ui::menus::save_project_copy(&mut app);
+    let status = app.proj.status.clone();
+    // Other tests raise notices too: only those about this copy count.
+    let about: Vec<_> = crate::notice::take_queued()
+        .into_iter()
+        .filter(|(_, text)| text.contains(&copy.display().to_string()))
+        .collect();
+    let left = std::fs::read_to_string(&copy).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(left, "an older file");
+    assert!(status.starts_with("save failed"), "{status}");
+    assert!(
+        (about.iter()).all(|(level, _)| *level != crate::notice::Level::Success),
+        "{about:?}"
+    );
+}
+
 /// Red without the background guard in save_project_with: the autosave
 /// writes the live session over the unreadable file.
 #[test]
