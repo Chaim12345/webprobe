@@ -143,13 +143,12 @@ impl TaskScanSettings {
     pub fn install(&self, shared: &Shared) {
         let slot = crate::scan_config::shared_config(shared);
         let mut live = slot.lock();
-        let c = &self.config;
-        live.disabled_checks = c.disabled_checks.clone();
-        live.static_js = c.static_js;
-        live.static_js_seconds = c.static_js_seconds;
-        live.disabled_insertion = c.disabled_insertion.clone();
-        live.crawl = c.crawl.clone();
-        live.issues = c.issues.clone();
+        // The whole configuration but for that one field, so a setting
+        // added later is not left behind (#1835).
+        *live = crate::scan_config::ScanConfig {
+            bchecks: std::mem::take(&mut live.bchecks),
+            ..self.config.clone()
+        };
         shared.scan_cfg.speed.store(self.speed, Ordering::SeqCst);
         shared
             .scan_cfg
@@ -1639,6 +1638,99 @@ mod tests {
             finished: None,
         });
         id
+    }
+
+    /// #1835: every setting of the configuration a task was queued with
+    /// reaches its run. The configuration is written out field by field, so
+    /// that a new one has to be given a value here.
+    #[test]
+    fn a_task_runs_with_all_of_its_configuration() {
+        use crate::scan_config::{
+            AuditErrorHandling, AuditOptimization, CrawlLimits, DynamicJs, FrequentPoints,
+            ParamMoves, ScanConfig, TimeoutOverrides, run_config, shared_config,
+        };
+        let rule = |expression: &str| webprobe_support::insertion::ParamRule {
+            enabled: true,
+            parameter: "any_parameter".into(),
+            item: "name".into(),
+            match_type: "is".into(),
+            expression: expression.into(),
+        };
+        let config = ScanConfig {
+            disabled_checks: ["off".to_string()].into(),
+            parallel_timing: true,
+            static_js: true,
+            static_js_seconds: 7,
+            disabled_insertion: ["cookie".to_string()].into(),
+            crawl: CrawlLimits {
+                max_depth: 2,
+                ..Default::default()
+            },
+            issues: Some(webprobe_support::scan_filter::IssueFilter {
+                types_on: webprobe_support::scan_filter::CAT_PASSIVE,
+                selected: None,
+                only_selected: false,
+                methods_off: Default::default(),
+            }),
+            bchecks: Vec::new(),
+            skip_all: Some(vec![rule("leave-me")]),
+            skip_server_side: Some(vec![rule("me-too")]),
+            max_points: 999,
+            all_array_elements: true,
+            audit_timeouts: TimeoutOverrides {
+                connect_secs: Some(3),
+                normal_secs: Some(4),
+            },
+            audit_errors: AuditErrorHandling {
+                follow_up_passes: 5,
+                ..Default::default()
+            },
+            frequent_points: FrequentPoints {
+                url_params: false,
+                ..Default::default()
+            },
+            audit_optimization: AuditOptimization {
+                follow_redirections: false,
+                ..Default::default()
+            },
+            dynamic_js: DynamicJs {
+                seconds: 9,
+                ..Default::default()
+            },
+            max_task_minutes: 11,
+            maintain_session: false,
+            param_moves: ParamMoves {
+                url_to_body: true,
+                ..Default::default()
+            },
+            stored_dom: true,
+            reset_mailbox: "http://mail.test/{identity}".into(),
+        };
+        let shared = Shared::in_memory();
+        let settings = TaskScanSettings {
+            config: config.clone(),
+            ..TaskScanSettings::current(&shared)
+        };
+        // Also after a project was closed and opened with the task waiting.
+        let reopened = TaskScanSettings::from_saved(&settings.to_saved());
+        for settings in [settings, reopened] {
+            // The project's own BChecks stay, whatever the task has.
+            *shared_config(&shared).lock() = ScanConfig {
+                bchecks: vec!["the project's".into()],
+                ..Default::default()
+            };
+            settings.install(&shared);
+            crate::scan_config::begin_run(&shared);
+            let runs_with = run_config(&shared).lock().clone();
+            crate::scan_config::end_run(&shared);
+            assert_eq!(
+                runs_with,
+                ScanConfig {
+                    bchecks: vec!["the project's".into()],
+                    ..config.clone()
+                }
+            );
+        }
     }
 
     /// #875: a queued task runs with the settings in force when it was
