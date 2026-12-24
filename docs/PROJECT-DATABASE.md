@@ -229,10 +229,15 @@ that no readable item names, since they may be its own. Of a row that is gone,
 its number and place are kept. In a project read whole, a message that is
 missing or damaged is empty in the session and kept in the same way; one that
 the file does not have is kept by its hash. A save to another file, JSON too,
-takes all of it along; an older build that saves to another file, or saves the
-JSON form, does not. The Project file window counts what is kept, exports it to
-a SQLite file with this one table, and removes it. A backup of in-scope items
-only is written without it.
+takes all of it along. The Project file window counts what is kept, exports it
+to a SQLite file with this one table, and removes it.
+
+Two cases lose these entries:
+
+- An older build drops them when it saves the project to another file, or saves
+  a JSON project again. When it saves a `.wpdb` in place, they stay.
+- A backup of in-scope items only leaves them out: whether something that cannot
+  be read is in scope cannot be known. The project itself keeps them.
 
 A project is read whole instead, with every message checked and copied to the
 temporary files, when:

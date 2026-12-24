@@ -3,14 +3,14 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 278,
+    "total": 281,
     "p0": 71,
-    "p1": 90,
-    "p2": 117,
+    "p1": 92,
+    "p2": 118,
     "by_status": {
       "done": 251,
       "rejected": 5,
-      "todo": 22
+      "todo": 25
     }
   },
   "tasks": [
@@ -2778,6 +2778,16 @@
       "effort": "S",
       "status": "done",
       "notes": "Whether they can skip there today is unverified. 2026-12-22, batch 1: ci-jvm-tests.py corpus rejects a skipped prerequisite and the workflow runs it. Open: one green run of that job on the pull request. 2026-12-23: the corpus step (ci-jvm-tests.py corpus, which fails on a skipped prerequisite) ran green in the core (stable) job on the integration branch after batch 1 merged."
+    },
+    {
+      "id": "CI-5",
+      "epic": "CI — CI health",
+      "priority": "P2",
+      "title": "The desktop tests on Windows block the portability job",
+      "acceptance": "continue-on-error is gone from the step \"Desktop tests\" of the workflow \"Portability (Windows, macOS)\" (.github/workflows/portability.yml), and the job is green without it.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Added with #1783, not blocking, because these tests had never run on Windows. After the first green run of that workflow remove continue-on-error; fix before that what the first run shows to fail."
     },
     {
       "id": "NX-3",
