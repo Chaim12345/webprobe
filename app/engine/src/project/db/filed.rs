@@ -212,9 +212,9 @@ pub(super) fn look_up(
     if !dict::is_known(&found.data) {
         dict::load(conn)?;
     }
-    let bytes = Inflater::new().unpack(found.codec, found.raw_len, &found.data);
-    let data = match bytes {
-        Ok(bytes) if BodyHash::of(&bytes).0 == *hash => bytes.into_owned(),
+    let len = usize::try_from(found.raw_len).unwrap_or(usize::MAX);
+    let data = match dict::unpacked(&found.data, len) {
+        Ok(bytes) if BodyHash::of(&bytes).0 == *hash => bytes,
         _ => return Ok(Some(found)),
     };
     Ok(Some(Packed {

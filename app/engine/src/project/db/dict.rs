@@ -310,20 +310,26 @@ impl Unpacker {
     }
 }
 
+/// `data` unpacked, which is `len` bytes long, for who unpacks one now and
+/// then or from any thread.
+pub(super) fn unpacked(data: &[u8], len: usize) -> Result<Vec<u8>, &'static str> {
+    // As many as were ever at work at once; each is some 100 KB.
+    static IDLE: Mutex<Vec<Unpacker>> = Mutex::new(Vec::new());
+    let len = Some(len).filter(|len| *len <= MOST).ok_or(WRONG_LENGTH)?;
+    let mut out = vec![0; len];
+    let mut unpacker = IDLE.lock().pop().unwrap_or_default();
+    let done = unpacker.unpack(data, &mut out);
+    IDLE.lock().push(unpacker);
+    done.map(|()| out)
+}
+
 /// The JSON of a stored row, packed or not.
 pub(super) fn unpack_row(row: &[u8]) -> Result<Cow<'_, [u8]>, &'static str> {
-    // As many as rows were ever unpacked at once; each is some 100 KB.
-    static IDLE: Mutex<Vec<Unpacker>> = Mutex::new(Vec::new());
     let Some((&PACKED_ROW, data)) = row.split_first() else {
         return Ok(Cow::Borrowed(row));
     };
     let frame = data.get(8..).ok_or(WRONG_LENGTH)?;
     let len = zstd_safe::get_frame_content_size(frame).map_err(|_| "it does not decompress")?;
     let len = len.and_then(|len| usize::try_from(len).ok());
-    let len = len.filter(|len| *len <= MOST).ok_or(WRONG_LENGTH)?;
-    let mut out = vec![0; len];
-    let mut unpacker = IDLE.lock().pop().unwrap_or_default();
-    let unpacked = unpacker.unpack(data, &mut out);
-    IDLE.lock().push(unpacker);
-    unpacked.map(|()| Cow::Owned(out))
+    unpacked(data, len.ok_or(WRONG_LENGTH)?).map(Cow::Owned)
 }
