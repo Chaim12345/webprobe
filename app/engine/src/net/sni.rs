@@ -28,14 +28,14 @@ pub fn effective_server_name_with(host: &str, sni: Option<&str>) -> String {
 
 /// What a TLS lab connection saw: its index, the ClientHello server name
 /// and each request's head.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub type SniLog =
     std::sync::Arc<webprobe_support::sync::Mutex<Vec<(usize, Option<String>, String)>>>;
 
 /// A loopback HTTPS lab for tests: every connection (served on its own
 /// thread, keep-alive) records the SNI it received and each request head,
 /// and answers `200 ok`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn tls_sni_lab(shared: &super::Shared) -> (u16, SniLog) {
     use std::io::Write;
     use std::net::TcpListener;

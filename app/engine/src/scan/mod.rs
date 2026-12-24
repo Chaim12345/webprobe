@@ -24,32 +24,13 @@ use webprobe_support::util;
 /// half of XML injection): pure functions over send closures.
 #[path = "../active_checks.rs"]
 pub mod active_checks;
-/// The active-scan check interface (`PointCheck`, `RequestCheck`), the check
-/// registries and the scan context `start_active_scan` drives them with.
-#[path = "../scan_checks/mod.rs"]
-pub mod checks;
-#[path = "../csp.rs"]
-pub mod csp;
 /// Insertion points: Burp's point types, builder, vetoes, payload placement
 /// and point wording (burp.Zbg8, Zuq, Zwez, Zfw9, Zsg0).
 #[path = "../insertion.rs"]
 pub mod insertion;
-/// NX-11: the script mining passive checks (WebProbe's own).
-pub mod js_mining;
 /// Content security policy issues (burp.Zxr9 / Zupz / Zifp).
-#[path = "../passive_pack.rs"]
-pub mod pack;
-/// Passive checks, one registered unit each (R-04), and the metadata
-/// catalogue derived from that registry.
-#[path = "../passive_checks.rs"]
-pub mod passive_checks;
-pub use passive_checks::check_library;
-#[path = "../retirejs.rs"]
-pub mod retirejs;
 pub mod timing;
 
-mod passive_library;
-pub use passive_library::*;
 
 /// The one metadata record every check registry exposes (AR-10 / F14).
 mod registry;
@@ -59,7 +40,7 @@ mod issue_types;
 pub use issue_types::mk_point;
 pub use issue_types::*;
 
-mod passive_merge;
+pub mod passive_merge;
 pub use passive_merge::*;
 
 mod passive_helpers;
@@ -74,9 +55,21 @@ pub mod bcheck_checks;
 mod check_context;
 mod check_interface;
 mod stored_base;
+mod check_def;
+mod registered;
+mod graphql_probe;
+mod smuggling_send;
+/// The smuggling and desync checks on one chosen request.
+pub mod smuggling_probe;
+#[cfg(test)]
+mod smuggling_probe_tests;
 pub use check_context::*;
 pub use check_interface::*;
 pub use stored_base::*;
+pub use check_def::*;
+pub use registered::*;
+pub use graphql_probe::*;
+pub use smuggling_send::*;
 mod engine;
 mod hooks;
 pub mod moved_params;
@@ -127,5 +120,3 @@ mod tests;
 
 #[cfg(test)]
 mod manual_issue_tests;
-#[cfg(test)]
-mod passive_library_tests;

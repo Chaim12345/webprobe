@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use crate::net::{HistEntry, Shared};
-use crate::scan::checks::ScanCtx;
+use crate::scan::ScanCtx;
 use crate::scan::insertion::{InsertionPoint, IpKind};
 use crate::scan::{ScanEvidence, ScanIssue};
 use std::sync::Arc;
@@ -1677,7 +1677,7 @@ mod tests {
             util::parse_http(raw.as_bytes()),
             "127.0.0.1".into(),
             port,
-            crate::scan::checks::Settings {
+            crate::scan::Settings {
                 speed: crate::scan::ScanSpeed::from_u8(0),
                 accuracy: webprobe_variations::Accuracy::from_u8(0),
             },

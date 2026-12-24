@@ -1217,48 +1217,6 @@ pub const JWK_SET_PATHS: [&str; 8] = [
     "/id/keys",
 ];
 
-/// burp.Zwws.Zp and burp.Zw8f.ZO: whether `body` is a JWK Set (a JSON
-/// object whose `keys` array holds at least one object with a string
-/// `kty`) and, if so, the private key material in it: the string members
-/// `d p q dp dq qi` and the strings of the `oth` array for RSA, `k` for
-/// oct, `d` for EC and OKP. An element of `keys` that is not an object
-/// ends the reading, as it does in Burp. `None`: not a JWK Set.
-pub fn jwk_set_private_material(body: &[u8]) -> Option<Vec<String>> {
-    let doc: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let mut keys = Vec::new();
-    for item in doc.as_object()?.get("keys")?.as_array()? {
-        let Some(key) = item.as_object() else { break };
-        if key.get("kty").is_some_and(serde_json::Value::is_string) {
-            keys.push(key);
-        }
-    }
-    if keys.is_empty() {
-        return None;
-    }
-    let mut private = Vec::new();
-    for key in keys {
-        let kty = key["kty"].as_str().unwrap_or_default();
-        let members: &[&str] = match kty {
-            "RSA" => &["d", "p", "q", "dp", "dq", "qi"],
-            "oct" => &["k"],
-            "EC" | "OKP" => &["d"],
-            _ => &[],
-        };
-        private.extend(
-            members
-                .iter()
-                .filter_map(|m| key.get(*m)?.as_str())
-                .map(str::to_string),
-        );
-        if kty == "RSA"
-            && let Some(other) = key.get("oth").and_then(serde_json::Value::as_array)
-        {
-            private.extend(other.iter().filter_map(|v| v.as_str()).map(str::to_string));
-        }
-    }
-    Some(private)
-}
-
 /// JSON Web Key Set disclosed, burp.Zh7b (per host, not at the fast audit
 /// speed): GET each of [`JWK_SET_PATHS`]; a body that is a JWK Set is
 /// reported at that path (burp.Zbfr). Factory burp.Zmir.ZJ: Certain, and
@@ -1368,16 +1326,14 @@ impl RequestCheck for HiddenHttp2 {
         let resp = {
             // Explicit context: the forced choice is the probe's own, not a
             // thread scope another send on this thread could inherit.
-            let ctx = crate::net::SendContext {
-                http2: Some(crate::net::Http2Choice {
-                    want_h2: Some(true),
-                    strip_connection: true,
-                    force_h2: true,
-                    force_h3: false,
-                    reuse: Default::default(),
-                }),
-                ..crate::net::SendContext::capture()
-            };
+            let mut ctx = crate::net::SendContext::capture();
+            ctx.http2 = Some(crate::net::Http2Choice {
+                want_h2: Some(true),
+                strip_connection: true,
+                force_h2: true,
+                force_h3: false,
+                reuse: Default::default(),
+            });
             let up = cx.exchange_with(cx.req.as_bytes(), &ctx);
             cx.progress();
             (up.protocol == crate::net::HTTP2_WITHOUT_ALPN)

@@ -35,7 +35,7 @@ pub fn passive_check_filtered(
     let extra = crate::scan_config::run_extra_checks(shared);
     let mut v = passive_check_budgeted(
         e,
-        &|id| config.check_enabled(id) && (extra || !super::js_mining::is_mining_check(id)),
+        &|id| config.check_enabled(id) && (extra || !(passive_checks_registered().is_mining_check)(id)),
         Some(&*shared.passive()),
         config.static_js_budget(),
     );
@@ -101,7 +101,7 @@ pub fn passive_check_budgeted(
     state: Option<&webprobe_scan_state::passive_state::PassiveState>,
     static_js_budget: std::time::Duration,
 ) -> Vec<ScanIssue> {
-    let mut v = passive_checks::run_passive_budgeted(e, enabled, state, static_js_budget);
+    let mut v = (passive_checks_registered().run_budgeted)(e, enabled, state, static_js_budget);
     if !v.is_empty() {
         let ev = ScanEvidence::new(&e.req_raw, e.resp_raw.as_deref());
         for i in v.iter_mut().filter(|i| i.evidence.is_empty()) {

@@ -3,6 +3,7 @@
 //! removal and backup-name generation.
 
 use super::graphql::*;
+use super::{GqlStyle, graphql_query};
 use serde_json::json;
 
 fn post(ct: &str, body: &str) -> Vec<u8> {

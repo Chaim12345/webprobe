@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use webprobe_h2::h2::H2Request;
 
-use super::time_checks::{
+use super::smuggling_send::{
     DesyncSender, FreshH1, FreshH2, cl0_issue, desync_issue, request_host, timeout_issue,
 };
 use super::*;

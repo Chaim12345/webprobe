@@ -209,10 +209,8 @@ impl RequestCheck for CollaboratorEverywhere {
             if cx.stopped() {
                 break;
             }
-            let ctx = net::SendContext {
-                sni: probe.sni.clone(),
-                ..net::SendContext::capture()
-            };
+            let mut ctx = net::SendContext::capture();
+            ctx.sni = probe.sni.clone();
             let resp = cx.exchange_with(probe.request.as_bytes(), &ctx).resp;
             for (slot, shown, label) in &probe.ids {
                 let Some((_, token, _)) = find(slot) else {
@@ -429,15 +427,6 @@ pub fn run_point_checks_counted(
         }
     };
     let workers = crate::resource_pool::run_concurrency(&cx.shared).min(points.len());
-    // A scan under an installed execution context (the budgeted lifecycle
-    // engine, test builds only) stays on its thread: the context is bound
-    // to it.
-    #[cfg(test)]
-    let workers = if crate::scan_lifecycle::captured().is_some() {
-        1
-    } else {
-        workers
-    };
     if workers <= 1 {
         audit_points();
         return item_failed.load(std::sync::atomic::Ordering::SeqCst);
@@ -688,14 +677,6 @@ pub fn run_request_checks(cx: &ScanCtx) {
         .concurrency()
         .clamp(1, 16)
         .min(units.len());
-    // As in the point phase: an installed execution context (the budgeted
-    // lifecycle engine, test builds only) is bound to this thread.
-    #[cfg(test)]
-    let workers = if crate::scan_lifecycle::captured().is_some() {
-        1
-    } else {
-        workers
-    };
     if workers <= 1 {
         work();
         return;

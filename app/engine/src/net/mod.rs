@@ -282,7 +282,7 @@ pub use out_of_scope::{
     OutOfScopeRequests, OutOfScopeScope, out_of_scope_drop, out_of_scope_requests,
     set_out_of_scope_requests,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use sni::tls_sni_lab;
 pub use sni::{effective_server_name_with, sni_name_ok};
 

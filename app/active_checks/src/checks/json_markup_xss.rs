@@ -77,7 +77,7 @@ pub(crate) fn field_with_tag(resp: &[u8], fields: &[String], tag: &str) -> Optio
 }
 
 /// The request with `/segment` appended to its path, before the query.
-pub(crate) fn with_path_segment(raw: &str, segment: &str) -> Option<String> {
+fn with_path_segment(raw: &str, segment: &str) -> Option<String> {
     let line_end = raw.find("\r\n")?;
     let line = &raw[..line_end];
     let mut parts = line.splitn(3, ' ');

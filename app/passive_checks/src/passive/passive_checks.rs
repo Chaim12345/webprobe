@@ -627,8 +627,8 @@ pub const CH_GRAPHQL_ENDPOINT_FOUND: CheckDef = CheckDef {
 };
 
 fn graphql_endpoint_found(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
-    if crate::scan::checks::graphql_query_parsed(&cx.e.req_raw, &cx.req).is_some()
-        && crate::scan::checks::graphql_response_body(&cx.resp[cx.p.head_len.min(cx.resp.len())..])
+    if crate::scan::graphql_query_parsed(&cx.e.req_raw, &cx.req).is_some()
+        && crate::scan::graphql_response_body(&cx.resp[cx.p.head_len.min(cx.resp.len())..])
             .is_some()
     {
         v.push(mk_check(
@@ -822,7 +822,7 @@ fn jwt_private_key(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     // A JWK Set in the response that publishes private key material: the
     // keys tokens are signed with.
     if cx.ok_status
-        && let Some(private) = super::checks::jwk_set_private_material(cx.body)
+        && let Some(private) = super::jwk_set_private_material(cx.body)
         && !private.is_empty()
     {
         v.push(mk_check(CH_JWT_PRIVATE_KEY, cx.e, "The response is a JSON Web Key (JWK) Set that includes private key material (such as the RSA \"d\", \"p\" and \"q\" members). Anyone who reads it can sign arbitrary JWTs that the application will trust."));

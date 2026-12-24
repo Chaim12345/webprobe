@@ -1,0 +1,40 @@
+[package]
+name = "webprobe-active-checks"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+webprobe-analysis = { path = "../analysis" }
+webprobe-codec = { path = "../codec" }
+webprobe-collab = { path = "../collab" }
+webprobe-engine = { path = "../engine" }
+webprobe-h2 = { path = "../h2" }
+webprobe-js-static = { path = "../js_static" }
+webprobe-scan-state = { path = "../scan_state" }
+webprobe-session = { path = "../session" }
+webprobe-stored = { path = "../stored" }
+webprobe-support = { path = "../support" }
+webprobe-tls-cert = { path = "../tls_cert" }
+webprobe-upstream = { path = "../upstream" }
+webprobe-url-payloads = { path = "../url_payloads" }
+webprobe-variations = { path = "../variations" }
+webprobe-xss = { path = "../xss" }
+# RustSec RUSTSEC-2023-0085: same API, fallible dynamic table updates.
+hpack = { package = "hpack-patched", version = "=0.3.0" }
+rand.workspace = true
+regex.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+time.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+webprobe-engine = { path = "../engine", features = ["test-ca", "test-support"] }
+webprobe-passive-checks = { path = "../passive_checks" }

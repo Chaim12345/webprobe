@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use crate::scan::checks::smuggling_probe::{self as sp, ProbeOptions, ProbeTarget};
+use crate::scan::smuggling_probe::{self as sp, ProbeOptions, ProbeTarget};
 
 use super::model::ToolSpec;
 use super::tools::{ToolCtx, ToolOutcome};

@@ -15,9 +15,14 @@
 // (`sqli_reported`, the stored-echo markers, the Collaborator slots used) and
 // it decides which of two duplicate issues is reported first.
 
-// The cache submodule sees the scan module the way it did as an inline
-// child of scan_checks.rs: through this glob.
-pub use super::*;
+// What the check files take with `use super::*`: the scanner base and the
+// names it uses.
+pub use crate::net::{HistEntry, Shared};
+pub(crate) use crate::net;
+pub use std::sync::Arc;
+pub use std::sync::atomic::Ordering;
+pub use webprobe_engine::scan::*;
+pub use webprobe_support::util;
 
 #[path = "cache_checks.rs"]
 pub mod cache;
@@ -46,6 +51,7 @@ mod mass_assignment;
 mod named_vuln_checks;
 mod noise;
 mod nosql_checks;
+mod oob_slots;
 mod oauth_checks;
 mod point_checks;
 mod proto_pollution_checks;
@@ -53,7 +59,6 @@ mod race_checks;
 mod request_checks;
 mod reset_flow_checks;
 mod session_checks;
-pub mod smuggling_probe;
 mod sspp_checks;
 mod ssrf_checks;
 mod stored_input;
@@ -99,14 +104,38 @@ pub use time_checks::*;
 pub use tls_protocol_checks::*;
 pub use upload_checks::*;
 
+/// The table [`webprobe_engine::scan::register_active_checks`] takes.
+static CHECKS: ActiveChecks = ActiveChecks {
+    point: POINT_CHECKS,
+    stored: STORED_CHECKS,
+    request: REQUEST_CHECKS,
+    slots_for: oob_slots::slots_for,
+    extra_slots: oob_slots::extra_slots,
+    run_stored_seeding,
+    run_point_checks,
+    run_point_checks_counted,
+    run_request_checks,
+    run_extension_checks,
+    with_beside_checks: |cx, audit| with_beside_checks(cx, audit),
+    defer_beside_checks: |shared| Box::new(defer_beside_checks(shared)),
+    sweep_retrievals,
+    run_stored_stage,
+    run_access_stage,
+    run_dom_stored_stage,
+};
+
+/// Register the active checks; call once at start-up, before the first scan.
+/// Calling it twice is harmless.
+pub fn register() {
+    register_active_checks(&CHECKS);
+}
+
 #[cfg(test)]
 mod extra_control_tests;
 #[cfg(test)]
 mod graphql_tests;
 #[cfg(test)]
 mod named_vuln_tests;
-#[cfg(test)]
-mod smuggling_probe_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

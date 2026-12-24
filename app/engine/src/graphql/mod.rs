@@ -14,7 +14,7 @@ use webprobe_support::util;
 
 use crate::api_client::{self, Body, Collection, Folder, Item, SavedRequest};
 use crate::net::{HistEntry, ScopeRules, Shared};
-use crate::scan::checks::INTROSPECTION_QUERY;
+use crate::scan::INTROSPECTION_QUERY;
 
 pub mod format;
 pub mod message;

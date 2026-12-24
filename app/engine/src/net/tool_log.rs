@@ -220,14 +220,14 @@ impl Drop for ToolScope {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SendContext {
     pub(crate) tool: Option<&'static str>,
-    pub(crate) http2: Option<Http2Choice>,
-    pub(crate) sni: Option<String>,
+    pub http2: Option<Http2Choice>,
+    pub sni: Option<String>,
     pub(crate) in_session: bool,
     /// A longest wait for response data on an HTTP/1 connection for this one
     /// send, in milliseconds (an extension's `withResponseTimeout`). It is
     /// set on an explicit context only: it is not a thread-local and
     /// [`SendContext::capture`] never carries one. HTTP/2 sends ignore it.
-    pub(crate) response_timeout_ms: Option<u64>,
+    pub response_timeout_ms: Option<u64>,
     /// An extension's own send (`Http.sendRequest`): no tool scope for
     /// session handling, the cookie jar or the Logger, but the extensions'
     /// HTTP handlers see it as the Extensions tool, as in Burp.
@@ -236,7 +236,7 @@ pub struct SendContext {
     pub(crate) task_run: Option<super::TaskRunRef>,
     /// A scan or crawl task's own connect and normal timeouts, in ms
     /// (`*_project_option_overrides`); None keeps the project's.
-    pub(crate) task_timeouts: (Option<u64>, Option<u64>),
+    pub task_timeouts: (Option<u64>, Option<u64>),
     /// The request puts back what the scan changed on its target, so it goes
     /// out also when the scan has been stopped (#1837). Set on an explicit
     /// context only; see [`SendContext::restoring`].
@@ -299,7 +299,7 @@ impl SendContext {
     /// This context for a request that puts the target back as it was: a
     /// stop does not hold it back, so its connect and its waits for data are
     /// each held to `at_most`.
-    pub(crate) fn restoring(mut self, at_most: std::time::Duration) -> Self {
+    pub fn restoring(mut self, at_most: std::time::Duration) -> Self {
         let at_most = at_most.as_millis() as u64;
         // Zero is "wait for ever" in a task's own timeouts.
         let within = |ms: Option<u64>, project: u64| match ms.unwrap_or(project) {

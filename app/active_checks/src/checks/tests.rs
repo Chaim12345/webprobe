@@ -1412,7 +1412,7 @@ fn forced_http2_send_is_not_pooled() {
         "forced send: {:?}",
         up.error
     );
-    assert!(shared.egress.h2_pool.lock().is_empty());
+    assert!(shared.egress.h2_pool_is_empty());
     assert!(shared.egress.tls_pool.lock().is_empty());
     let plain = crate::net::send_tls_raw(&shared, "127.0.0.1", port, req.as_bytes());
     assert!(plain.resp.is_some(), "ordinary send: {:?}", plain.error);

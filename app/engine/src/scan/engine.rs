@@ -68,6 +68,9 @@ pub fn start_active_scan_collecting(
         );
         return;
     }
+    if !audit_can_run(&shared) {
+        return;
+    }
     let entry = grpc_view(&shared, entry);
     let req = String::from_utf8_lossy(&entry.req_raw).into_owned();
     let parts = util::parse_http(&entry.req_raw);
@@ -160,7 +163,7 @@ pub fn start_active_scan_collecting(
         &[Field::Count("insertion_points", points.len() as u64)],
     );
 
-    let settings = checks::Settings {
+    let settings = Settings {
         speed: ScanSpeed::from_u8(crate::scan_config::run_speed(&shared)),
         accuracy: webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(&shared)),
     };
@@ -191,7 +194,7 @@ pub fn start_active_scan_collecting(
             // refused and the task runner waited forever.
             let _guard = guard;
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let cx = checks::ScanCtx::start(
+                let cx = ScanCtx::start(
                     shared.clone(),
                     entry,
                     req,
@@ -206,8 +209,8 @@ pub fn start_active_scan_collecting(
                     collect_gen,
                 );
                 let on_scanned = || records.update(audit_id, |r| r.scanned += 1);
-                checks::with_beside_checks(&cx, || {
-                    checks::run_stored_seeding(&cx, &points);
+                (active_checks_registered().with_beside_checks)(&cx, &mut || {
+                    (active_checks_registered().run_stored_seeding)(&cx, &points);
                     let failed = if crate::resource_pool::run_concurrency(&shared) > 1 {
                         // AR-05: the request-level checks do not wait for the
                         // insertion points; they run beside them.
@@ -216,13 +219,13 @@ pub fn start_active_scan_collecting(
                             scope.spawn(|| {
                                 let _worker = webprobe_support::util::enter_worker("scan-request");
                                 let _context = context.install();
-                                checks::run_request_checks(&cx);
+                                (active_checks_registered().run_request_checks)(&cx);
                             });
-                            checks::run_point_checks_counted(&cx, &points, &on_scanned)
+                            (active_checks_registered().run_point_checks_counted)(&cx, &points, &on_scanned)
                         })
                     } else {
-                        let failed = checks::run_point_checks_counted(&cx, &points, &on_scanned);
-                        checks::run_request_checks(&cx);
+                        let failed = (active_checks_registered().run_point_checks_counted)(&cx, &points, &on_scanned);
+                        (active_checks_registered().run_request_checks)(&cx);
                         failed
                     };
                     // scanner.modifying_parameter_locations.
@@ -233,15 +236,15 @@ pub fn start_active_scan_collecting(
                         .run()
                         .item_failed
                         .store(failed, Ordering::SeqCst);
-                    checks::run_extension_checks(&cx, &points);
+                    (active_checks_registered().run_extension_checks)(&cx, &points);
                     super::bcheck_checks::run_bcheck_checks(&cx, &points);
                 });
                 // A scan on its own runs stage A4 now; a batch runs it once its
                 // last item is done (`run_stored_stage_claimed`).
                 if !shared.scan.run().stored.in_batch() {
-                    checks::run_stored_stage(&shared, collect_gen);
-                    checks::run_access_stage(&shared, collect_gen);
-                    checks::run_dom_stored_stage(&shared, collect_gen);
+                    (active_checks_registered().run_stored_stage)(&shared, collect_gen);
+                    (active_checks_registered().run_access_stage)(&shared, collect_gen);
+                    (active_checks_registered().run_dom_stored_stage)(&shared, collect_gen);
                 }
             }));
             let stopped = run.is_err() || shared.scan.run().stop.load(Ordering::SeqCst);
@@ -471,13 +474,13 @@ impl ExperimentalEngine {
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let config = crate::scan_config::run_config(shared).lock().clone();
             let points = audit_points(&req, &config);
-            let settings = checks::Settings {
+            let settings = Settings {
                 speed: ScanSpeed::from_u8(crate::scan_config::run_speed(shared)),
                 accuracy: webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(
                     shared,
                 )),
             };
-            let cx = checks::ScanCtx::start(
+            let cx = ScanCtx::start(
                 shared.clone(),
                 entry,
                 req,
@@ -492,12 +495,12 @@ impl ExperimentalEngine {
                 0,
             );
             let baseline_complete = cx.baseline.resp.is_some();
-            checks::with_beside_checks(&cx, || {
-                checks::run_stored_seeding(&cx, &points);
-                checks::run_point_checks(&cx, &points);
-                checks::run_request_checks(&cx);
+            (active_checks_registered().with_beside_checks)(&cx, &mut || {
+                (active_checks_registered().run_stored_seeding)(&cx, &points);
+                (active_checks_registered().run_point_checks)(&cx, &points);
+                (active_checks_registered().run_request_checks)(&cx);
                 super::moved_params::run_moved_points(&cx, &config);
-                checks::run_extension_checks(&cx, &points);
+                (active_checks_registered().run_extension_checks)(&cx, &points);
             });
             baseline_complete
         }));
@@ -663,12 +666,12 @@ fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
         .enter();
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // Pages audited before the item that stored into them.
-        checks::sweep_retrievals(shared, collect_gen);
-        checks::run_stored_stage(shared, collect_gen);
+        (active_checks_registered().sweep_retrievals)(shared, collect_gen);
+        (active_checks_registered().run_stored_stage)(shared, collect_gen);
         // Sessions of every item are known only now.
-        checks::run_access_stage(shared, collect_gen);
+        (active_checks_registered().run_access_stage)(shared, collect_gen);
         // Stored tokens are back in place: pages that render them.
-        checks::run_dom_stored_stage(shared, collect_gen)
+        (active_checks_registered().run_dom_stored_stage)(shared, collect_gen)
     }));
     if run.is_err() {
         shared.event(
@@ -1258,6 +1261,9 @@ pub fn crawl_and_audit_collecting(
     audit_only: bool,
     collect_gen: u64,
 ) {
+    if !audit_can_run(shared) {
+        return;
+    }
     crawl_run(shared, start_urls, audit_only, false, collect_gen);
 }
 
@@ -1945,7 +1951,7 @@ fn audit_items(
     let fetched = webprobe_support::sync::Mutex::new(fetched);
     // The client-side desync pause runs on while the next items are audited;
     // this waits for it before the batch returns.
-    let _beside = checks::defer_beside_checks(shared);
+    let _beside = checks_registered().then(|| (active_checks_registered().defer_beside_checks)(shared));
     // One item's passive and active audit; false when the run was stopped
     // or is out of time.
     let audit_one = |e: HistEntry| -> bool {
@@ -2096,6 +2102,9 @@ fn audit_items(
 /// Audit requests given whole ("scan --request FILE"): each is sent once
 /// as written and that exchange is audited like a crawled item.
 pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
+    if !audit_can_run(shared) {
+        return;
+    }
     shared.scan.clear_stale_stop();
     let _stored = StoredBatch::open_with(shared, true, 0);
     let _tool = crate::net::tool_scope("Scanner");

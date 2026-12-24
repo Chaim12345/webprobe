@@ -165,24 +165,25 @@ pub const SCOPE_PASSIVE: &str = "passive, per response";
 /// active checks, then the passive ones (R-04), for the scan
 /// configuration's check list.
 pub fn check_catalogue() -> Vec<(&'static str, &'static str, &'static str)> {
+    let active = active_checks_registered();
     let mut v: Vec<(&'static str, &'static str, &'static str)> = vec![(
-        checks::STORED_INPUT_ID,
-        checks::STORED_INPUT_ISSUE,
+        STORED_INPUT_ID,
+        STORED_INPUT_ISSUE,
         SCOPE_POINT,
     )];
-    v.extend(checks::POINT_CHECKS.iter().map(|c| {
+    v.extend(active.point.iter().map(|c| {
         let m = c.meta();
         (m.id, m.issue, SCOPE_POINT)
     }));
-    v.extend(checks::STORED_CHECKS.iter().map(|c| {
+    v.extend(active.stored.iter().map(|c| {
         let m = c.meta();
         (m.id, m.issue, SCOPE_POINT)
     }));
-    v.extend(checks::REQUEST_CHECKS.iter().map(|c| {
+    v.extend(active.request.iter().map(|c| {
         let m = c.meta();
         (m.id, m.issue, SCOPE_REQUEST)
     }));
-    v.extend(passive_checks::PASSIVE_CHECKS.iter().map(|c| {
+    v.extend(check_library().iter().map(|c| {
         let m = c.meta();
         (m.id, m.issue, SCOPE_PASSIVE)
     }));
@@ -259,21 +260,9 @@ pub fn checks_for_issue_type(type_id: u32) -> Vec<&'static str> {
     v
 }
 
-/// What a check needs and lacks, for the Settings check list: the
-/// vulnerable-dependency check without a retire.js repository says so.
+/// What a check needs and lacks, for the Settings check list.
 pub fn check_note(id: &str) -> Option<String> {
-    if id != retirejs::CH_VULNERABLE_JS.id {
-        return None;
-    }
-    match retirejs::repository() {
-        Err(e) => Some(e.to_string()),
-        Ok(r) if !r.skipped.is_empty() => Some(format!(
-            "{} retire.js extractor(s) use regex features WebProbe does not support (look-around, back-references) and are skipped: {}",
-            r.skipped.len(),
-            r.skipped.join("; ")
-        )),
-        Ok(_) => None,
-    }
+    (passive_checks_registered().check_note)(id)
 }
 
 /// The multipart boundary of a `multipart/form-data` Content-Type.

@@ -115,11 +115,11 @@ fn endpoint_re() -> &'static regex::Regex {
 
 /// How much of each end of a secret of `len` is shown: up to four, and
 /// never more than two fifths of it in all.
-pub(crate) fn shown_ends(len: usize) -> usize {
+pub fn shown_ends(len: usize) -> usize {
     if len > 10 { (len / 5).min(4) } else { 0 }
 }
 
-pub(crate) fn mask(s: &str) -> String {
+pub fn mask(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let ends = shown_ends(chars.len());
     let head: String = chars[..ends].iter().collect();
@@ -131,7 +131,7 @@ pub(crate) fn mask(s: &str) -> String {
 }
 
 /// One secret a rule matched in a text, unmasked.
-pub(crate) struct SecretHit<'a> {
+pub struct SecretHit<'a> {
     pub kind: &'static str,
     pub value: &'a str,
     /// Where `value` begins in the text.
@@ -140,7 +140,7 @@ pub(crate) struct SecretHit<'a> {
 
 /// Every match of [`SECRET_RULES`] in `text` that is not an obvious
 /// placeholder, in rule order. No rule is started after `deadline`.
-pub(crate) fn secret_hits(text: &str, deadline: Option<std::time::Instant>) -> Vec<SecretHit<'_>> {
+pub fn secret_hits(text: &str, deadline: Option<std::time::Instant>) -> Vec<SecretHit<'_>> {
     let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
     let mut out = Vec::new();
     for &(kind, ref re) in secret_res() {

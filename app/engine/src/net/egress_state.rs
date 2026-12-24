@@ -37,6 +37,14 @@ pub struct EgressState {
     pub alt_svc: webprobe_support::alt_svc::AltSvcCache,
 }
 
+impl EgressState {
+    /// Whether no HTTP/2 connection is kept.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn h2_pool_is_empty(&self) -> bool {
+        self.h2_pool.lock().is_empty()
+    }
+}
+
 impl Default for EgressState {
     fn default() -> Self {
         EgressState {
@@ -236,7 +244,7 @@ impl H2Pool {
         self.entries.values().map(Vec::len).sum()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

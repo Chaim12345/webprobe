@@ -7168,6 +7168,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "webprobe-active-checks"
+version = "0.1.0"
+dependencies = [
+ "hpack-patched",
+ "rand 0.8.8",
+ "regex",
+ "rustls",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tracing",
+ "webprobe-analysis",
+ "webprobe-codec",
+ "webprobe-collab",
+ "webprobe-engine",
+ "webprobe-h2",
+ "webprobe-js-static",
+ "webprobe-passive-checks",
+ "webprobe-scan-state",
+ "webprobe-session",
+ "webprobe-stored",
+ "webprobe-support",
+ "webprobe-tls-cert",
+ "webprobe-upstream",
+ "webprobe-url-payloads",
+ "webprobe-variations",
+ "webprobe-xss",
+]
+
+[[package]]
 name = "webprobe-analysis"
 version = "0.1.0"
 dependencies = [
@@ -7363,7 +7393,6 @@ dependencies = [
  "webprobe-bcheck",
  "webprobe-codec",
  "webprobe-collab",
- "webprobe-core",
  "webprobe-crawl",
  "webprobe-h2",
  "webprobe-h3",
@@ -7468,6 +7497,25 @@ dependencies = [
  "oxc_syntax",
  "regex",
  "url",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-passive-checks"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "regex",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tracing",
+ "webprobe-analysis",
+ "webprobe-crawl",
+ "webprobe-engine",
+ "webprobe-js-static",
+ "webprobe-scan-state",
+ "webprobe-session",
  "webprobe-support",
 ]
 

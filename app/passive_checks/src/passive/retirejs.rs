@@ -310,7 +310,7 @@ pub fn repository() -> Result<Arc<Repository>, RepositoryError> {
 }
 
 /// The retire.js project's `jsrepository.json`, embedded (Apache-2.0).
-const EMBEDDED_REPOSITORY: &str = include_str!("../data/retirejs/jsrepository.json");
+const EMBEDDED_REPOSITORY: &str = include_str!("../../data/retirejs/jsrepository.json");
 
 #[cfg(test)]
 pub fn set_repository(r: Repository) {
@@ -548,6 +548,23 @@ pub fn run_with(repo: &Repository, cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
 impl Repository {
     pub fn libs_len(&self) -> usize {
         self.libs.len()
+    }
+}
+
+/// What a check needs and lacks, for the Settings check list: the
+/// vulnerable-dependency check without a retire.js repository says so.
+pub(super) fn check_note(id: &str) -> Option<String> {
+    if id != CH_VULNERABLE_JS.id {
+        return None;
+    }
+    match repository() {
+        Err(e) => Some(e.to_string()),
+        Ok(r) if !r.skipped.is_empty() => Some(format!(
+            "{} retire.js extractor(s) use regex features WebProbe does not support (look-around, back-references) and are skipped: {}",
+            r.skipped.len(),
+            r.skipped.join("; ")
+        )),
+        Ok(_) => None,
     }
 }
 
