@@ -923,12 +923,12 @@ fn ssti_check_detects_evaluation_not_echo() {
             .replace("${file.separator}", "/");
         Some(out)
     };
-    let hit = run_ssti_check("q", engine).expect("evaluation must report");
+    let hit = run_ssti_check("q", false, engine).expect("evaluation must report");
     assert!(!hit.payload.is_empty());
     // A page that echoes the payload literally is not evaluation.
-    assert!(run_ssti_check("q", |p| Some(p.to_string())).is_none());
+    assert!(run_ssti_check("q", false, |p| Some(p.to_string())).is_none());
     // A page that ignores the parameter: nothing.
-    assert!(run_ssti_check("q", |_| Some("<html>ok</html>".into())).is_none());
+    assert!(run_ssti_check("q", false, |_| Some("<html>ok</html>".into())).is_none());
 }
 
 #[test]
