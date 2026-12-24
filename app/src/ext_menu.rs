@@ -359,7 +359,7 @@ fn issue_context(shared: &Shared, id: u64, tool: &str) -> MenuContext {
 /// bytes of their messages: all of it goes to each extension before the menu
 /// can show what it adds.
 pub(crate) const SITE_ITEMS: usize = 500;
-const SITE_BYTES: usize = 32 * 1024 * 1024;
+const SITE_BYTES: usize = 4 * 1024 * 1024;
 
 /// [`submenu`] for the items of the site map that `of` names. `find` looks
 /// them up on the worker, with whether each is the crawler's.
@@ -379,7 +379,7 @@ pub(crate) fn site_submenu(
     let opened = ui.data_mut(|d| {
         let id = egui::Id::unique("ext_site_menu");
         let (seen, opened) = d.get_temp_mut_or_default::<(u64, u64)>(id);
-        if *seen + 1 < frame {
+        if frame.wrapping_sub(*seen) > 1 {
             *opened = frame;
         }
         *seen = frame;

@@ -206,8 +206,15 @@ impl Read for ResponseWriter {
             return Ok(0);
         };
         while body.at == body.part.len() {
-            let Ok(next) = body.rx.recv() else {
-                return Ok(0);
+            // As long as a read of an HTTP/1.1 client may take.
+            let limit = webprobe_support::dns::wait(webprobe_support::dns::read_timeout_ms());
+            let next = match body.rx.recv_timeout(limit) {
+                Ok(next) => next,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(0),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let why = "the client sent no more of the body";
+                    return Err(std::io::Error::new(ErrorKind::TimedOut, why));
+                }
             };
             body.part = next.bytes;
             body.at = 0;
