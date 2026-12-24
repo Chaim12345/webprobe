@@ -805,7 +805,11 @@ fn proxy_history_with_browser_launcher(
     // screen stays until the new one is there.
     // `None`: rows the view was made from are gone.
     let unread = app.shared.history.unread(&app.hist.cache_at);
-    let behind = unread.is_none_or(|n| n > crate::background_view::FRAME_ROWS);
+    // A search looks inside the messages. That may take long, so new rows never
+    // make it start over, and it is not for a frame when there is much to read.
+    let searches = app.hist.filter.reads_messages();
+    let frame_rows = crate::background_view::FRAME_ROWS;
+    let behind = unread.is_none_or(|n| n > frame_rows && !searches);
     // A project opened just now has its rows, and the titles, notes and cookies
     // follow. New rows wait for them when the table is in their order.
     let reading = webprobe_core::project::db::loading();
@@ -817,7 +821,7 @@ fn proxy_history_with_browser_launcher(
         let (shared, filter) = (app.shared.clone(), app.hist.filter.clone());
         let (scope, sort) = (scope.clone(), app.hist.table.clone());
         let make = move |stop: &crate::background_view::Stop| {
-            let filter = filter.compile(scope.as_ref());
+            let filter = filter.compile(scope.as_ref()).until(stop);
             let custom_column = |id: u64| {
                 crate::bambda_tables::cell_text(bambda_column.as_deref().and_then(|a| a.cell(id)))
             };
@@ -838,9 +842,18 @@ fn proxy_history_with_browser_launcher(
         // Rows removed since a build began make it start again.
         let build_key = format!("{key:?}|{}", app.shared.history.responses_rev());
         let hist = &mut app.hist;
+        hist.fresh_build.cancel();
+        let long = searches
+            && (hist.build.is_running()
+                || crate::message_search::is_long(&app.shared.history, &Cursor::default()));
+        let rows = if long {
+            total.max(frame_rows + 1)
+        } else {
+            total
+        };
         let built = hist
             .build
-            .get(ui.ctx(), "history-view", &build_key, total, make);
+            .get(ui.ctx(), "history-view", &build_key, rows, make);
         let loading = built.is_none();
         if let Some(built) = built {
             let old = hist.cache.put(&key, built.rows);
@@ -853,32 +866,59 @@ fn proxy_history_with_browser_launcher(
         }
         loading
     } else if unread != Some(0) && !(in_order_of_texts && reading.is_some()) {
-        let filter = app.hist.filter.compile(scope.as_ref());
-        let keep = |e: &Row| filter.matches(e) && app.bambdas.tables.history.keeps(e.id);
-        let fresh = history_new_rows(&app.shared.history, &mut app.hist.cache_at, keep);
-        if fresh.is_none() {
-            // Rows went since `unread` was asked: the next frame builds anew.
-            app.hist.cache.invalidate();
-            ui.ctx().request_repaint();
-        }
-        let old = std::mem::take(app.hist.cache.rows_mut());
-        // A row the cached view already holds is never added again, wherever
-        // the history was read to (#913).
-        let fresh = history_drop_cached(&app.hist.cache_ids, fresh.unwrap_or_default());
-        app.hist.cache_ids.extend(&fresh);
-        // Newest first: on top. A sorted table takes each new row at its
-        // place instead of being rebuilt for it (AR-07).
-        let bambda_column = app.bambdas.tables.history.column_run();
-        let custom_column = |id: u64| {
-            crate::bambda_tables::cell_text(bambda_column.as_deref().and_then(|a| a.cell(id)))
+        let hist = &mut app.hist;
+        let long = searches
+            && (hist.fresh_build.is_running()
+                || crate::message_search::is_long(&app.shared.history, &hist.cache_at));
+        let read = {
+            let mut at = hist.cache_at.clone();
+            let build_key = format!("{key:?}|{at:?}");
+            let bambda_filter = app.bambdas.tables.history.filter.applied().cloned();
+            let (shared, filter) = (app.shared.clone(), hist.filter.clone());
+            let scope = scope.clone();
+            let make = move |stop: &crate::background_view::Stop| {
+                let filter = filter.compile(scope.as_ref()).until(stop);
+                let keep = |e: &Row| {
+                    !stop.is_set()
+                        && filter.matches(e)
+                        && bambda_filter.as_ref().is_none_or(|a| a.keeps(e.id))
+                };
+                (history_new_rows(&shared.history, &mut at, keep), at)
+            };
+            let rows = if long { frame_rows + 1 } else { 0 };
+            (hist.fresh_build).get(ui.ctx(), "history-new-rows", &build_key, rows, make)
         };
-        let shot = app.shared.history.shot();
-        let rows = table::merge_sorted_rows(old, fresh, &app.hist.table, |id, col| {
-            shot.row(*id).map_or_else(String::new, |e| {
-                history_sort_key(&e, col, Some(&custom_column))
-            })
+        // Nothing new until the messages of the new rows were looked through.
+        let fresh = read.and_then(|(fresh, at)| {
+            hist.cache_at = at;
+            if fresh.is_none() {
+                // Rows went since `unread` was asked: the next frame builds
+                // anew.
+                hist.cache.invalidate();
+                ui.ctx().request_repaint();
+            }
+            fresh
         });
-        *app.hist.cache.rows_mut() = rows;
+        if let Some(fresh) = fresh {
+            let old = std::mem::take(app.hist.cache.rows_mut());
+            // A row the cached view already holds is never added again, wherever
+            // the history was read to (#913).
+            let fresh = history_drop_cached(&app.hist.cache_ids, fresh);
+            app.hist.cache_ids.extend(&fresh);
+            // Newest first: on top. A sorted table takes each new row at its
+            // place instead of being rebuilt for it (AR-07).
+            let bambda_column = app.bambdas.tables.history.column_run();
+            let custom_column = |id: u64| {
+                crate::bambda_tables::cell_text(bambda_column.as_deref().and_then(|a| a.cell(id)))
+            };
+            let shot = app.shared.history.shot();
+            let rows = table::merge_sorted_rows(old, fresh, &app.hist.table, |id, col| {
+                shot.row(*id).map_or_else(String::new, |e| {
+                    history_sort_key(&e, col, Some(&custom_column))
+                })
+            });
+            *app.hist.cache.rows_mut() = rows;
+        }
         false
     } else {
         false

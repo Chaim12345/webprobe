@@ -4044,6 +4044,8 @@ mod save_restore_tests {
         let f = &mut app.hist.filter;
         f.text = "admin".into();
         f.regex = true;
+        f.case_sensitive = true;
+        f.negative = true;
         f.method = "POST".into();
         f.status = "500".into();
         f.mime = "JSON".into();
@@ -4096,6 +4098,7 @@ mod save_restore_tests {
         let g = &fresh.hist.filter;
         assert_eq!(g.text, "admin");
         assert!(g.regex && g.in_scope_only && !g.enabled);
+        assert!(g.case_sensitive && g.negative);
         assert_eq!(
             (g.method.as_str(), g.status.as_str(), g.mime.as_str()),
             ("POST", "500", "JSON")

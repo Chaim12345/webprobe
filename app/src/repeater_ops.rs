@@ -35,6 +35,7 @@ use crate::msgpane::Transform;
 use crate::net;
 use crate::theme;
 use crate::util;
+use crate::ws_rows::{WsFilter, WsKey, WsRows, ws_direction_label};
 use webprobe_core::body_convert::BodyFormat;
 
 // ====================== E-02 Follow redirections ======================
@@ -1490,144 +1491,6 @@ pub const INTERCEPT_COLUMNS: [(&str, bool); 20] = [
     ("Notes", false),
 ];
 
-/// WebSockets history display filter (ProjectDefaults.json
-/// web_sockets_history_display_filter).
-#[derive(Clone, Debug, Default, Hash, PartialEq)]
-pub struct WsFilter {
-    pub hide_incoming: bool,
-    pub hide_outgoing: bool,
-    pub in_scope_only: bool,
-    pub term: String,
-    pub case_sensitive: bool,
-    pub negative: bool,
-    pub regex: bool,
-    pub hide_control: bool,
-}
-
-/// Burp's `proxy.web_sockets_history_display_filter` in project options
-/// (shape and defaults from a Burp 2026.7 export,
-/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`). WebProbe's
-/// own "hide control frames" switch has no Burp key and is not written.
-impl WsFilter {
-    pub fn to_burp_options(&self) -> serde_json::Value {
-        serde_json::json!({
-            "by_annotation": {
-                "show_only_commented_items": false,
-                "show_only_highlighted_items": false
-            },
-            "by_listener": { "listener_port": "" },
-            "by_request_type": {
-                "hide_incoming_messages": self.hide_incoming,
-                "hide_outgoing_messages": self.hide_outgoing,
-                "show_only_in_scope_items": self.in_scope_only
-            },
-            "by_search": {
-                "case_sensitive": self.case_sensitive,
-                "negative_search": self.negative,
-                "regex": self.regex,
-                "term": self.term
-            },
-            "filter_disabled": false,
-            "filter_mode": "SETTINGS"
-        })
-    }
-
-    /// Absent keys keep their value; settings WebProbe does not offer,
-    /// when switched on, are reported in `notes`.
-    pub fn apply_burp_options(&mut self, v: &serde_json::Value, notes: &mut Vec<String>) {
-        let flag = |path: &str| v.pointer(path).and_then(serde_json::Value::as_bool);
-        for (slot, path) in [
-            (
-                &mut self.hide_incoming,
-                "/by_request_type/hide_incoming_messages",
-            ),
-            (
-                &mut self.hide_outgoing,
-                "/by_request_type/hide_outgoing_messages",
-            ),
-            (
-                &mut self.in_scope_only,
-                "/by_request_type/show_only_in_scope_items",
-            ),
-            (&mut self.case_sensitive, "/by_search/case_sensitive"),
-            (&mut self.negative, "/by_search/negative_search"),
-            (&mut self.regex, "/by_search/regex"),
-        ] {
-            if let Some(b) = flag(path) {
-                *slot = b;
-            }
-        }
-        if let Some(t) = v
-            .pointer("/by_search/term")
-            .and_then(serde_json::Value::as_str)
-        {
-            self.term = t.to_string();
-        }
-        for path in [
-            "/by_annotation/show_only_commented_items",
-            "/by_annotation/show_only_highlighted_items",
-            "/filter_disabled",
-        ] {
-            if flag(path) == Some(true) {
-                notes.push(format!(
-                    "proxy.web_sockets_history_display_filter{} is not supported; ignored",
-                    path.replace('/', ".")
-                ));
-            }
-        }
-        if v.pointer("/by_listener/listener_port")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|p| !p.is_empty())
-        {
-            notes.push(
-                "proxy.web_sockets_history_display_filter.by_listener.listener_port is not supported; ignored"
-                    .to_string(),
-            );
-        }
-    }
-}
-
-/// Burp's direction wording in WebSockets history and the intercept table.
-pub fn ws_direction_label(direction: &str) -> &'static str {
-    match direction {
-        "client -> server" => "\u{2192} To server",
-        "server -> client" => "\u{2190} To client",
-        _ => "Handshake",
-    }
-}
-
-/// Whether one WebSockets history row passes the filter.
-pub fn ws_row_visible(f: &WsFilter, e: &net::WsEntry, in_scope: impl Fn(&str) -> bool) -> bool {
-    if f.hide_outgoing && e.direction == "client -> server" {
-        return false;
-    }
-    if f.hide_incoming && e.direction == "server -> client" {
-        return false;
-    }
-    if f.hide_control && matches!(e.opcode.as_str(), "ping" | "pong" | "close") {
-        return false;
-    }
-    if f.in_scope_only && !in_scope(&e.host) {
-        return false;
-    }
-    if f.term.is_empty() {
-        return true;
-    }
-    let hay = format!("{}\n{}", e.host, e.text());
-    let hit = if f.regex {
-        regex::RegexBuilder::new(&f.term)
-            .case_insensitive(!f.case_sensitive)
-            .build()
-            .map(|re| re.is_match(&hay))
-            .unwrap_or(false)
-    } else if f.case_sensitive {
-        hay.contains(&f.term)
-    } else {
-        hay.to_lowercase().contains(&f.term.to_lowercase())
-    };
-    hit != f.negative
-}
-
 /// Burp's "Normalize HTTP/1 line endings": every line of the request head
 /// that ends in a bare LF gets CRLF, the blank line that ends the head
 /// included. The body is left as it is, and so is an HTTP/2 request, whose
@@ -1651,16 +1514,6 @@ pub fn normalize_http1_line_endings(req: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-/// What the WebSockets history rows were built from.
-#[derive(Clone, PartialEq)]
-pub struct WsKey {
-    pub stamp: u64,
-    pub filter: WsFilter,
-    pub bambda: u64,
-    /// The sorted column and whether ascending; `None` is arrival order.
-    pub sort: Option<(usize, bool)>,
 }
 
 /// Repeater / intercept / WebSockets UI state owned by this module.
@@ -1712,15 +1565,10 @@ pub struct State {
     pub ws_filter_open: bool,
     pub ws_sel: Option<u64>,
     pub ws_hex: bool,
-    /// WebSockets history rows passing the filter, as (row number, message
-    /// id). Redone only when the history or the filter changes.
-    pub ws_rows: crate::row_cache::RowCache<WsKey, Vec<(usize, u64)>>,
-    /// The pane under that table, by (history stamp, message id, hex,
-    /// handshake).
-    ws_detail: crate::row_cache::RowCache<(u64, u64, bool, bool), String>,
-    /// The URL of each connection in the history, from its upgrade request
-    /// (rebuilt with `ws_rows`).
-    pub ws_urls: std::collections::HashMap<u64, String>,
+    /// WebSockets history rows passing the filter.
+    pub ws_rows: WsRows,
+    /// The pane under that table.
+    ws_detail: crate::row_cache::RowCache<WsDetailKey, WsDetail>,
     /// Show the selected message's upgrade request and response (#269).
     pub ws_handshake: bool,
     /// The WebSockets history table (#269): which columns show, their
@@ -1906,7 +1754,6 @@ impl Default for State {
             ws_hex: false,
             ws_rows: Default::default(),
             ws_detail: Default::default(),
-            ws_urls: std::collections::HashMap::new(),
             ws_handshake: false,
             ws_cols: crate::table::TableState::sorted(),
             actions: Default::default(),
@@ -3713,34 +3560,6 @@ fn row_a11y(
 
 // ====================== B-09 WebSockets history ======================
 
-/// The URL a WebSocket connection was opened on, from its upgrade request:
-/// Burp's URL column shows the whole URL, not only the host. `tls` is known
-/// only while the connection is live; without it an origin-form request
-/// gives `host/path` with no scheme. `None` when the request has no target.
-fn ws_url(host: &str, upgrade_request: &str, tls: Option<bool>) -> Option<String> {
-    let target = upgrade_request.lines().next()?.split_whitespace().nth(1)?;
-    if crate::util::is_absolute_url(target) {
-        return Some(target.to_string());
-    }
-    let authority = upgrade_request
-        .lines()
-        .skip(1)
-        .take_while(|l| !l.is_empty())
-        .find_map(|l| {
-            let (name, value) = l.split_once(':')?;
-            name.eq_ignore_ascii_case("host")
-                .then(|| value.trim().to_string())
-        })
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| host.to_string());
-    let scheme = match tls {
-        Some(true) => "https://",
-        Some(false) => "http://",
-        None => "",
-    };
-    Some(format!("{scheme}{authority}{target}"))
-}
-
 /// The upgrade exchange of one connection as text: the request head, then
 /// the response head. `parts` are (kind, text) with kind "request" or
 /// "response", as the proxy records them.
@@ -3758,27 +3577,6 @@ fn ws_handshake_text(parts: &[(String, String)]) -> String {
             request.unwrap_or_else(|| "(no upgrade request recorded)".into()),
             response.unwrap_or_else(|| "(no upgrade response recorded)".into())
         ),
-    }
-}
-
-/// One WebSockets history cell as a sort key: numbers sort as numbers.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum WsSortKey {
-    Number(u64),
-    Text(String),
-}
-
-/// The sort key of `e` for table column `col` (#, URL, Direction, Edited,
-/// Length, Opcode, Time).
-fn ws_sort_key(e: &net::WsEntry, col: usize, edited: bool) -> WsSortKey {
-    match col {
-        0 => WsSortKey::Number(e.id),
-        1 => WsSortKey::Text(e.host.to_ascii_lowercase()),
-        2 => WsSortKey::Text(ws_direction_label(&e.direction).to_string()),
-        3 => WsSortKey::Number(u64::from(edited)),
-        4 => WsSortKey::Number(e.payload.len() as u64),
-        5 => WsSortKey::Text(e.opcode.clone()),
-        _ => WsSortKey::Number(e.ts),
     }
 }
 
@@ -3812,10 +3610,9 @@ fn ws_table(
         ws_cols: state,
         ws_sel: selected,
         ws_rows,
-        ws_urls: urls,
         ..
     } = st;
-    let rows: &[(usize, u64)] = ws_rows;
+    let rows: &[(usize, u64)] = &ws_rows.rows;
     table::keyboard_select(ui.ctx(), rows, selected, state, 10, |r| r.1);
     state.empty_message = Some(
         if history.is_empty() {
@@ -3855,7 +3652,7 @@ fn ws_table(
             };
             let mut cells: Vec<Cell> = vec![
                 (0, e.id.to_string(), ink),
-                (1, urls.get(&e.socket).unwrap_or(&e.host).clone(), ink),
+                (1, ws_rows.url(e.socket).unwrap_or(&e.host).to_string(), ink),
                 (2, ws_direction_label(&e.direction).to_string(), direction),
                 (3, edited.to_string(), ink),
                 (4, e.payload.len().to_string(), ink),
@@ -3905,14 +3702,19 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     let shared = app.shared.clone();
     let history = &shared.ws.history;
     app.bambdas.ensure_loaded();
-    let scope = |host: &str| {
-        burp_in_scope(&shared, &format!("http://{host}/"))
-            || burp_in_scope(&shared, &format!("https://{host}/"))
-    };
     let st = &mut app.rops;
     // Filter bar, as Burp's "Filter settings: ..." strip.
     let f = st.ws_filter.clone();
     let mut summary = Vec::new();
+    let search = format!(
+        "{} \"{}\"",
+        if f.negative {
+            "not containing"
+        } else {
+            "matching"
+        },
+        f.term
+    );
     if f.hide_incoming {
         summary.push("hiding incoming");
     }
@@ -3925,9 +3727,12 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     if f.hide_control {
         summary.push("hiding control frames");
     }
+    if !f.term.is_empty() {
+        summary.push(&search);
+    }
     ui.horizontal(|ui| {
         ui.add_space(6.0);
-        let text = if summary.is_empty() && f.term.is_empty() {
+        let text = if summary.is_empty() {
             "Filter settings: Showing all items".to_string()
         } else {
             format!("Filter settings: {}", summary.join("; "))
@@ -3953,6 +3758,13 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             );
         });
     });
+    if f.is_broken() {
+        ui.label(
+            RichText::new("That is not a valid regular expression.")
+                .size(12.0)
+                .color(theme::bad()),
+        );
+    }
     if st.ws_filter_open {
         egui::Frame::NONE
             .fill(theme::chrome())
@@ -3992,62 +3804,24 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         );
     }
     ui.add_space(2.0);
-    // The rows passing the filter, redone only when history or filter changed.
-    // A new Bambda verdict is a filter change (R-16).
+    // The rows passing the filter. A new Bambda verdict is a filter change
+    // (R-16), and so is a change of the scope while the filter asks it.
     let sort = (st.ws_cols.sort_col < WS_COLUMNS.len())
         .then_some((st.ws_cols.sort_col, st.ws_cols.sort_asc));
+    let scope = (st.ws_filter.in_scope_only).then(|| shared.scope.lock().clone());
     let key = WsKey {
-        stamp: history.stamp(),
         filter: st.ws_filter.clone(),
         bambda: app.bambdas.tables.websocket.filter_version(),
+        scope: (scope.as_ref()).map_or_else(String::new, net::ScopeRules::cache_key),
         sort,
+        // A message is marked as edited after it was recorded.
+        edited: match sort {
+            Some((3, _)) => shared.ws.edited.lock().len(),
+            _ => 0,
+        },
     };
-    if !st.ws_rows.is_current(&key) {
-        let f = st.ws_filter.clone();
-        // The sort key of each kept row, taken in the same pass that
-        // filters, so sorting never copies a payload.
-        let mut keys: Vec<WsSortKey> = Vec::new();
-        // Copied first: the history lock is never held with this one.
-        let edited_ids = shared.ws.edited.lock().clone();
-        // Live and closed connections alike: a closed socket's row still
-        // names its real scheme (#998).
-        let tls_of: std::collections::HashMap<u64, bool> = shared
-            .ws
-            .known_services()
-            .into_iter()
-            .map(|(socket, (tls, _))| (socket, tls))
-            .collect();
-        let mut urls = std::collections::HashMap::new();
-        let mut ids = Vec::new();
-        history.walk(|e| {
-            if e.direction == "handshake" && e.opcode == "request" && e.socket != 0 {
-                let tls = tls_of.get(&e.socket).copied();
-                if let Some(url) = ws_url(&e.host, &e.text(), tls) {
-                    urls.insert(e.socket, url);
-                }
-            }
-            let keep = e.direction != "handshake"
-                && ws_row_visible(&f, e, scope)
-                && app.bambdas.tables.websocket.keeps(e.id);
-            if keep {
-                ids.push(e.id);
-                if let Some((col, _)) = sort {
-                    keys.push(ws_sort_key(e, col, edited_ids.contains(&e.id)));
-                }
-            }
-            std::ops::ControlFlow::Continue(())
-        });
-        if let Some((_, ascending)) = sort {
-            let mut order: Vec<usize> = (0..ids.len()).collect();
-            order.sort_by(|a, b| keys[*a].cmp(&keys[*b]));
-            if !ascending {
-                order.reverse();
-            }
-            ids = order.into_iter().map(|i| ids[i]).collect();
-        }
-        st.ws_rows.put(&key, ids.into_iter().enumerate().collect());
-        st.ws_urls = urls;
-    }
+    let bambda = app.bambdas.tables.websocket.filter.applied().cloned();
+    st.ws_rows.update(ui.ctx(), &shared, &key, scope, bambda);
     let table_h = (ui.available_height() * 0.5).max(120.0);
     let mut cols: Vec<crate::table::Column> = WS_COLUMNS
         .iter()
@@ -4098,20 +3872,33 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 }
             });
         });
-        // Made again only when the history, the message or a toggle changes:
-        // the handshake and the subscription's other messages are looked for
-        // in the whole history.
-        let key = (history.stamp(), e.id, st.ws_hex, st.ws_handshake);
-        let text = st.ws_detail.rows_for(key, || {
-            ws_detail_text(history, &e, st.ws_hex, st.ws_handshake)
-        });
+        // Made again when the message or a toggle changes, and for each new
+        // message only when the text has others in it, which are looked for in
+        // the whole history.
+        let mut key = WsDetailKey {
+            history: history.start(),
+            id: e.id,
+            hex: st.ws_hex,
+            handshake: st.ws_handshake,
+            stamp: 0,
+        };
+        if st.ws_detail.looks_around || !st.ws_detail.is_current(&key) {
+            key.stamp = history.stamp();
+        }
+        if !st.ws_detail.is_current(&key) {
+            let detail = ws_detail(history, &e, st.ws_hex, st.ws_handshake);
+            if !detail.looks_around {
+                key.stamp = 0;
+            }
+            st.ws_detail.put(&key, detail);
+        }
         egui::ScrollArea::both()
             .id_salt("ws_hist_payload")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(text.as_str())
+                        RichText::new(st.ws_detail.text.as_str())
                             .monospace()
                             .size(theme::mono_size())
                             .color(theme::editor_colours().text),
@@ -4122,16 +3909,38 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     }
 }
 
+/// What the text of the pane under the WebSockets history was made from.
+#[derive(Clone, PartialEq)]
+struct WsDetailKey {
+    /// Another one for another project's history.
+    history: webprobe_core::ws_history::WsCursor,
+    id: u64,
+    hex: bool,
+    handshake: bool,
+    /// How the history was, for a text that has other messages in it.
+    stamp: u64,
+}
+
+#[derive(Default)]
+struct WsDetail {
+    text: String,
+    /// Other messages are in it, and a new one may belong there.
+    looks_around: bool,
+}
+
 /// What the pane under the WebSockets history shows for message `e`.
-fn ws_detail_text(
+fn ws_detail(
     history: &webprobe_core::ws_history::WsHistory,
     e: &net::WsEntry,
     hex: bool,
     handshake: bool,
-) -> String {
+) -> WsDetail {
+    let mut looks_around = false;
     // Binary messages show as hex unless asked otherwise; never lossy-edited.
-    if handshake {
+    let text = if handshake {
         let rows = history.select(|r| r.socket == e.socket && r.direction == "handshake");
+        // The request and the response are all there will be.
+        looks_around = rows.len() < 2;
         ws_handshake_text(
             &rows
                 .iter()
@@ -4146,6 +3955,7 @@ fn ws_detail_text(
         // F-27 slice 2b: the other messages of this subscription, on the
         // same connection and with the same operation id.
         if let Some(op) = webprobe_core::graphql_ws::decode(&text).and_then(|m| m.id) {
+            looks_around = true;
             let rows = history.select(|r| {
                 r.socket == e.socket
                     && r.direction != "handshake"
@@ -4161,7 +3971,8 @@ fn ws_detail_text(
             }
         }
         shown
-    }
+    };
+    WsDetail { text, looks_around }
 }
 
 /// A text message as the WebSocket history pane shows it: a GraphQL
@@ -5908,30 +5719,6 @@ mod tests {
     }
 
     #[test]
-    fn ws_url_comes_from_the_upgrade_request() {
-        let origin =
-            "GET /chat?room=1 HTTP/1.1\r\nHost: shop.test:8443\r\nUpgrade: websocket\r\n\r\n";
-        assert_eq!(
-            ws_url("shop.test", origin, Some(true)).as_deref(),
-            Some("https://shop.test:8443/chat?room=1")
-        );
-        assert_eq!(
-            ws_url("shop.test", origin, None).as_deref(),
-            Some("shop.test:8443/chat?room=1")
-        );
-        let absolute = "GET http://127.0.0.1:9/ws HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n";
-        assert_eq!(
-            ws_url("127.0.0.1", absolute, None).as_deref(),
-            Some("http://127.0.0.1:9/ws")
-        );
-        assert_eq!(
-            ws_url("h", "GET /x HTTP/1.1\r\n\r\n", Some(false)).as_deref(),
-            Some("http://h/x")
-        );
-        assert_eq!(ws_url("h", "", None), None);
-    }
-
-    #[test]
     fn ws_handshake_text_shows_request_then_response_and_says_when_missing() {
         let both = vec![
             (
@@ -6065,9 +5852,7 @@ mod tests {
             .collect();
         cols.push(crate::table::Column::new("Mine", 160.0));
         let mut st = State {
-            ws_rows: crate::row_cache::RowCache::holding(
-                (0..2000).map(|k| (k as usize, k + 1)).collect(),
-            ),
+            ws_rows: WsRows::holding((0..2000).map(|k| (k as usize, k + 1)).collect()),
             ..Default::default()
         };
         let ctx = egui::Context::default();
@@ -6149,88 +5934,6 @@ mod tests {
             rows[0].contains("http://127.0.0.1:9/chat") && rows[0].contains("text"),
             "the row's label reads its visible cells: {rows:?}"
         );
-    }
-
-    #[test]
-    fn ws_sort_keys_order_numbers_as_numbers_and_text_without_case() {
-        let entry = |id: u64, host: &str, len: usize| net::WsEntry {
-            id,
-            host: host.into(),
-            payload: vec![0; len].into(),
-            ts: 0,
-            direction: "client -> server".into(),
-            opcode: "text".into(),
-            socket: 0,
-        };
-        let (a, b) = (entry(9, "b.test", 100), entry(10, "A.test", 9));
-        assert!(ws_sort_key(&a, 0, false) < ws_sort_key(&b, 0, false));
-        assert!(ws_sort_key(&b, 1, false) < ws_sort_key(&a, 1, false));
-        assert!(ws_sort_key(&b, 4, false) < ws_sort_key(&a, 4, false));
-        assert!(ws_sort_key(&a, 3, false) < ws_sort_key(&a, 3, true));
-    }
-
-    #[test]
-    fn ws_filter_by_direction_and_search() {
-        let e = |dir: &str, op: &str, p: &str| net::WsEntry {
-            id: 1,
-            ts: 0,
-            host: "h".into(),
-            direction: dir.into(),
-            opcode: op.into(),
-            payload: p.as_bytes().into(),
-            socket: 0,
-        };
-        // Burp's export round-trips, and a fresh filter writes its defaults.
-        let text = include_str!("../../qa/burp-comparison-2026-12-07/mcp/project-options.json");
-        let json: serde_json::Value = serde_json::from_str(text).unwrap();
-        let burp = json
-            .pointer("/proxy/web_sockets_history_display_filter")
-            .unwrap();
-        let mut g = WsFilter::default();
-        let mut notes = Vec::new();
-        g.apply_burp_options(burp, &mut notes);
-        assert!(notes.is_empty(), "{notes:?}");
-        assert_eq!(&g.to_burp_options(), burp);
-        assert_eq!(&WsFilter::default().to_burp_options(), burp);
-        g.apply_burp_options(
-            &serde_json::json!({"by_request_type": {"hide_outgoing_messages": true}, "by_annotation": {"show_only_highlighted_items": true}}),
-            &mut notes,
-        );
-        assert!(g.hide_outgoing && notes.len() == 1, "{notes:?}");
-        let mut f = WsFilter::default();
-        let out = e("client -> server", "text", "Hello");
-        let inc = e("server -> client", "text", "world");
-        assert!(ws_row_visible(&f, &out, |_| true));
-        f.hide_outgoing = true;
-        assert!(!ws_row_visible(&f, &out, |_| true) && ws_row_visible(&f, &inc, |_| true));
-        f = WsFilter {
-            term: "hello".into(),
-            ..Default::default()
-        };
-        assert!(ws_row_visible(&f, &out, |_| true) && !ws_row_visible(&f, &inc, |_| true));
-        f.case_sensitive = true;
-        assert!(!ws_row_visible(&f, &out, |_| true));
-        f = WsFilter {
-            term: "w.rld".into(),
-            regex: true,
-            negative: true,
-            ..Default::default()
-        };
-        assert!(ws_row_visible(&f, &out, |_| true) && !ws_row_visible(&f, &inc, |_| true));
-        f = WsFilter {
-            hide_control: true,
-            ..Default::default()
-        };
-        assert!(!ws_row_visible(
-            &f,
-            &e("server -> client", "ping", ""),
-            |_| true
-        ));
-        f = WsFilter {
-            in_scope_only: true,
-            ..Default::default()
-        };
-        assert!(!ws_row_visible(&f, &out, |_| false));
     }
 }
 

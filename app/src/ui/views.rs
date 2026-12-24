@@ -825,6 +825,70 @@ pub(crate) const LOGGER_MENU: &[(&str, &str)] = &[
     ("", ""),
 ];
 
+/// The ids of the Logger's rows that pass the filters, in the order of the
+/// table. New rows are put among those there are; all of them are gone through
+/// only when `key` differs (#1877).
+fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<Vec<u64>> {
+    let log = &mut app.log;
+    let current = log.rows_cache.is_current(key);
+    let from = if current { log.read_to } else { 0 };
+    let (mut new, read_to, oldest) = {
+        let logger = &log.store.lock().logger;
+        if current && logger.next_id == from {
+            return log.rows_cache.rows().clone();
+        }
+        let new: Vec<crate::logger::LogEntry> = logger
+            .filter_from(&key.filter, from)
+            .into_iter()
+            .rev()
+            .filter(|e| key.task.is_none_or(|t| e.task == t))
+            .filter(|e| app.bambdas.tables.logger.keeps(e.id))
+            .cloned()
+            .collect();
+        let oldest = logger.entries.front().map_or(0, |e| e.id);
+        (new, logger.next_id, oldest)
+    };
+    if current {
+        log.rules_ui.forget_gone(oldest);
+    } else {
+        log.rules_ui.forget_before(oldest);
+    }
+    new.retain(|e| log.rules_ui.keeps(&app.shared, e));
+    let rules_ui = &log.rules_ui;
+    let text = |e: &crate::logger::LogEntry, col: usize| match col {
+        0 => format!("{:020}", e.id),
+        1 => format!("{:020}", e.ts),
+        2 => e.tool.clone(),
+        3 => e.method.clone(),
+        4 => e.host.clone(),
+        5 => e.path.clone(),
+        6 => e.status.clone(),
+        7 => format!("{:020}", e.resp_len),
+        8 => logger_mime_label(&e.mime),
+        9 => e.note.clone(),
+        // A regex column; past them is the Bambda column.
+        _ => (rules_ui.verdict(e.id))
+            .and_then(|v| v.cells.get(col - 10).cloned())
+            .unwrap_or_else(|| e.note.clone()),
+    };
+    if current {
+        let mut old = std::mem::take(log.rows_cache.rows_mut());
+        old.retain(|id| *id >= oldest);
+        let new = new.iter().map(|e| e.id).collect();
+        let rows = table::merge_sorted_rows(old, new, &log.table, |id, col| {
+            let state = log.store.lock();
+            (state.logger.get(*id)).map_or_else(String::new, |e| text(e, col))
+        });
+        *log.rows_cache.rows_mut() = rows;
+    } else {
+        table::sort_rows(&mut new, &log.table, text);
+        let ids = new.iter().map(|e| e.id).collect();
+        log.rows_cache.put(key, ids);
+    }
+    log.read_to = read_to;
+    log.rows_cache.rows().clone()
+}
+
 /// Burp-style HTTP Logger view over the bounded `logger` engine. The tab name
 /// is jar-grounded: build 52685 `burp.Zi96` addTab("Logger", ...) (Zi96.java:16).
 pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
@@ -1181,61 +1245,19 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             },
         );
     }
-    // Filtered and sorted once per change of the log, the filter or the
-    // sort, not on every frame: the copy and the per-row sort keys of a full
-    // log cost several milliseconds a frame.
     let rules = store.lock().rules.clone();
     app.log.rules_ui.compiled(&rules);
     app.log.rules_ui.read_waiting(&app.shared);
-    let rows_key = {
-        let logger = &store.lock().logger;
-        crate::log_view::RowsKey {
-            rules: rules.clone(),
-            answers: app.log.rules_ui.answers,
-            revision: logger.revision,
-            len: logger.len(),
-            next_id: logger.next_id,
-            filter: app.log.filter.clone(),
-            task,
-            bambda: app.bambdas.tables.logger.filter_version(),
-            sort: (app.log.table.sort_col, app.log.table.sort_asc),
-        }
+    let rows_key = crate::log_view::RowsKey {
+        rules,
+        answers: app.log.rules_ui.answers,
+        revision: store.lock().logger.revision,
+        filter: app.log.filter.clone(),
+        task,
+        bambda: app.bambdas.tables.logger.filter_version(),
+        sort: (app.log.table.sort_col, app.log.table.sort_asc),
     };
-    let rows = app.log.rows_cache.rows_for(rows_key, || {
-        let mut rows: Vec<crate::logger::LogEntry> = store
-            .lock()
-            .logger
-            .filter(&app.log.filter)
-            .into_iter()
-            .rev()
-            .filter(|e| task.is_none_or(|t| e.task == t))
-            .filter(|e| app.bambdas.tables.logger.keeps(e.id))
-            .cloned()
-            .collect();
-        let oldest = store.lock().logger.entries.front().map_or(0, |e| e.id);
-        app.log.rules_ui.forget_before(oldest);
-        rows.retain(|e| app.log.rules_ui.keeps(&app.shared, e));
-        table::sort_rows(&mut rows, &app.log.table, |e, col| match col {
-            0 => format!("{:020}", e.id),
-            1 => format!("{:020}", e.ts),
-            2 => e.tool.clone(),
-            3 => e.method.clone(),
-            4 => e.host.clone(),
-            5 => e.path.clone(),
-            6 => e.status.clone(),
-            7 => format!("{:020}", e.resp_len),
-            8 => logger_mime_label(&e.mime),
-            9 => e.note.clone(),
-            // A regex column; past them is the Bambda column.
-            _ => app
-                .log
-                .rules_ui
-                .verdict(e.id)
-                .and_then(|v| v.cells.get(col - 10).cloned())
-                .unwrap_or_else(|| e.note.clone()),
-        });
-        rows
-    });
+    let rows = logger_rows(app, &rows_key);
     if rows.is_empty() {
         if !store.lock().logger.is_empty() {
             // Filtered out, not empty: the log still holds rows.
@@ -1288,12 +1310,12 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         .size(egui_extras::Size::remainder())
         .vertical(|mut col| {
             col.cell(|ui| {
-                table::keyboard_select(ui.ctx(), &rows[..], &mut app.log.sel, &mut app.log.table, 20, |e| e.id);
+                table::keyboard_select(ui.ctx(), &rows[..], &mut app.log.sel, &mut app.log.table, 20, |id| *id);
                 let mut st = app.log.table.clone();
                 let mut pick = None;
                 let mut menu: Option<(u64, &'static str)> = None;
                 // #270: annotations set from the row menu, applied after the
-                // table is drawn (the rows are a copy). A note is set once,
+                // table is drawn. A note is set once,
                 // when its field closes, not on every key.
                 let mut draft = app.log.note_draft.take();
                 let mut drafting = false;
@@ -1309,7 +1331,11 @@ let view = st.view();
                     &mut st,
                     19.0,
                     h,
-                    &mut |e, ui| {
+                    &mut |id, ui| {
+                        // Only the rows in view are fetched.
+                        let Some(e) = store.lock().logger.get(*id).cloned() else {
+                            return missing_row(ui, 19.0);
+                        };
                         let rr = egui::Rect::from_min_size(
                             ui.cursor().min,
                             egui::vec2(ui.available_width(), 19.0),

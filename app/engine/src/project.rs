@@ -2763,6 +2763,10 @@ pub struct ProjectHistoryFilter {
     #[serde(default)]
     pub regex: bool,
     #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub negative: bool,
+    #[serde(default)]
     pub method: String,
     #[serde(default)]
     pub status: String,
@@ -2810,6 +2814,8 @@ impl Default for ProjectHistoryFilter {
         Self {
             text: String::new(),
             regex: false,
+            case_sensitive: false,
+            negative: false,
             method: String::new(),
             status: String::new(),
             mime: String::new(),
@@ -5994,6 +6000,8 @@ mod tests {
             history_filter: ProjectHistoryFilter {
                 text: "admin".into(),
                 regex: true,
+                case_sensitive: true,
+                negative: true,
                 method: "POST".into(),
                 status: "500".into(),
                 mime: "JSON".into(),

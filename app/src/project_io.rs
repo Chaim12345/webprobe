@@ -1839,6 +1839,8 @@ fn history_filter_to_project(
     project::ProjectHistoryFilter {
         text: f.text.clone(),
         regex: f.regex,
+        case_sensitive: f.case_sensitive,
+        negative: f.negative,
         method: f.method.clone(),
         status: f.status.clone(),
         mime: f.mime.clone(),
@@ -1872,6 +1874,8 @@ fn apply_history_filter(
 ) {
     f.text = p.text.clone();
     f.regex = p.regex;
+    f.case_sensitive = p.case_sensitive;
+    f.negative = p.negative;
     f.method = p.method.clone();
     f.status = p.status.clone();
     f.mime = p.mime.clone();

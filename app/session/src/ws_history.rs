@@ -59,9 +59,20 @@ pub struct WsHistory {
     /// Bumped when the rows were replaced as a whole or cleared: what comes
     /// next is another history, and a walk of the one before ends.
     loads: AtomicU64,
+    /// How many of the oldest rows went for the bound since then.
+    evicted: AtomicU64,
     /// Payload bytes kept in memory (not in the body store), for the bound.
     inline_bytes: AtomicU64,
     follower: Followed<WsEntry>,
+}
+
+/// How far a reader has followed the history: see [`WsHistory::read_new`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WsCursor {
+    /// Which history it is.
+    loads: u64,
+    /// The messages read, those that have gone since included.
+    read: u64,
 }
 
 fn inline_len(b: &Body) -> u64 {
@@ -125,7 +136,10 @@ impl WsHistory {
         let e: WsRow = e.into();
         self.follower.tell(|| Change::Put(e.clone()));
         rows.push(e);
+        let before = rows.len();
         let released = bound_rows(&mut rows);
+        let evicted = before - rows.len();
+        self.evicted.fetch_add(evicted as u64, Ordering::SeqCst);
         drop(rows);
         self.inline_bytes.fetch_sub(released, Ordering::Relaxed);
         self.stamp.fetch_add(1, Ordering::SeqCst);
@@ -149,6 +163,7 @@ impl WsHistory {
         let mut held = self.rows.write();
         self.follower.tell(|| Change::Replaced(rows.clone()));
         *held = rows;
+        self.evicted.store(0, Ordering::SeqCst);
         self.loads.fetch_add(1, Ordering::SeqCst);
         drop(held);
         self.stamp.fetch_add(1, Ordering::SeqCst);
@@ -199,6 +214,63 @@ impl WsHistory {
     /// meanwhile are not given; another history loaded meanwhile ends it.
     pub fn walk_newest(&self, f: impl FnMut(&WsRow) -> ControlFlow<()>) {
         rows::walk_down(self, f);
+    }
+
+    /// The place before the first message.
+    pub fn start(&self) -> WsCursor {
+        WsCursor {
+            loads: self.loads.load(Ordering::SeqCst),
+            read: 0,
+        }
+    }
+
+    /// How many messages [`Self::read_new`] has yet to read from `at`; `None`
+    /// when another history was loaded.
+    pub fn unread(&self, at: &WsCursor) -> Option<usize> {
+        let rows = self.rows.read();
+        let evicted = self.evicted.load(Ordering::SeqCst);
+        let end = evicted + rows.len() as u64;
+        (at.loads == self.loads.load(Ordering::SeqCst))
+            .then(|| (end - at.read.clamp(evicted, end)) as usize)
+    }
+
+    /// The id of the oldest message there is.
+    pub fn oldest(&self) -> Option<u64> {
+        self.rows.read().first().map(|e| e.id)
+    }
+
+    /// What `pick` takes from the messages since `at`, oldest first; `at` moves
+    /// to the end. `None` when another history was loaded: `at` is at its start,
+    /// and the reader drops what it has. When that happens while it reads, it
+    /// returns what it has, and the next call says `None`.
+    pub fn read_new<T>(
+        &self,
+        at: &mut WsCursor,
+        mut pick: impl FnMut(&WsRow) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        let mut new = Vec::new();
+        let mut end = None;
+        loop {
+            let batch = {
+                let rows = self.rows.read();
+                if at.loads != self.loads.load(Ordering::SeqCst) {
+                    if end.is_some() {
+                        return Some(new);
+                    }
+                    *at = self.start();
+                    return None;
+                }
+                let evicted = self.evicted.load(Ordering::SeqCst);
+                let end = *end.get_or_insert(evicted + rows.len() as u64);
+                let from = at.read.max(evicted);
+                if from >= end {
+                    return Some(new);
+                }
+                at.read = end.min(from + BATCH as u64);
+                rows[(from - evicted) as usize..(at.read - evicted) as usize].to_vec()
+            };
+            new.extend(batch.iter().filter_map(&mut pick));
+        }
     }
 
     /// The newest `limit` messages that `keep` accepts, newest first.
@@ -324,6 +396,38 @@ mod tests {
             h.push(entry(id, vec![b'x']));
         }
         (h, n)
+    }
+
+    #[test]
+    fn a_follower_reads_each_message_once() {
+        let (h, n) = full();
+        let ids = |e: &WsRow| Some(e.id);
+        let mut at = h.start();
+        assert_eq!(h.unread(&at), Some(h.len()));
+        assert_eq!(h.read_new(&mut at, ids).unwrap().len(), h.len());
+        assert_eq!(h.unread(&at), Some(0));
+        // The next message makes the oldest go.
+        h.push(entry(n + 1, vec![b'x']));
+        assert!(h.oldest() > Some(1));
+        assert_eq!(h.unread(&at), Some(1));
+        assert_eq!(h.read_new(&mut at, ids).unwrap(), [n + 1]);
+        assert!(h.read_new(&mut at, ids).unwrap().is_empty());
+        // One that is far behind reads what there is.
+        let mut start = h.start();
+        assert_eq!(h.read_new(&mut start, ids).unwrap().len(), h.len());
+
+        h.set_all(vec![entry(1, vec![])]);
+        assert_eq!(h.unread(&at), None);
+        assert!(h.read_new(&mut at, ids).is_none());
+        assert_eq!(h.read_new(&mut at, ids).unwrap(), [1]);
+        // Another history while it reads ends it.
+        let mut at = h.start();
+        let load = |e: &WsRow| {
+            h.set_all(vec![entry(7, vec![])]);
+            Some(e.id)
+        };
+        assert_eq!(h.read_new(&mut at, load).unwrap(), [1]);
+        assert!(h.read_new(&mut at, ids).is_none());
     }
 
     #[test]

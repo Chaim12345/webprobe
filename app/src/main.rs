@@ -87,6 +87,7 @@ mod intruder_ui;
 use webprobe_core::logger;
 mod manual_issue_ui;
 mod mcp_hook;
+mod message_search;
 mod msgpane;
 mod nav;
 mod param_guess_ui;
@@ -154,6 +155,7 @@ mod ui_prefs;
 mod ui_prefs_ui;
 mod undo;
 mod widgets;
+mod ws_rows;
 use webprobe_core::upstream;
 use webprobe_core::util;
 

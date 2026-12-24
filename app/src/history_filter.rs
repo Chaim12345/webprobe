@@ -15,8 +15,13 @@ use crate::theme;
 
 #[derive(Clone)]
 pub struct HistoryFilter {
+    /// Looked for in the request and the response, and in the row's own
+    /// number, method, host, port, path and status.
     pub text: String,
     pub regex: bool,
+    pub case_sensitive: bool,
+    /// Show the items that do not have the term.
+    pub negative: bool,
     pub method: String,
     pub status: String,
     pub mime: String,
@@ -57,6 +62,8 @@ impl Default for HistoryFilter {
         Self {
             text: String::new(),
             regex: false,
+            case_sensitive: false,
+            negative: false,
             method: String::new(),
             status: String::new(),
             mime: String::new(),
@@ -155,6 +162,8 @@ fn strip_hover(shown: usize, total: usize, empty_scope: bool) -> String {
     format!("{shown} of {total} items shown.{why} Click to change the filter.")
 }
 
+const SEARCH_HOVER: &str = "Looks in the whole request and response, and in the row's number, method, host, port, path and status.";
+
 /// Appended to the filter summary when the scope admits nothing.
 const NOTHING_IN_SCOPE_NOTE: &str = ", nothing in scope (no include rule can match)";
 /// The hover text for the same case: the scope may have no enabled include,
@@ -227,7 +236,20 @@ impl HistoryFilter {
             parts.push(format!("hiding {} requests", sources.join(", ")));
         }
         if !self.text.trim().is_empty() {
-            parts.push(format!("matching \"{}\"", self.text.trim()));
+            parts.push(format!(
+                "{} \"{}\"{}",
+                if self.negative {
+                    "not containing"
+                } else {
+                    "matching"
+                },
+                self.text.trim(),
+                if self.case_sensitive {
+                    " (case-sensitive)"
+                } else {
+                    ""
+                }
+            ));
         }
         if parts.is_empty() {
             return "Showing all items".to_string();
@@ -309,9 +331,11 @@ impl HistoryFilter {
     /// A stable key over every input, for the view cache.
     pub fn key(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}",
             self.text.trim(),
             self.regex,
+            self.case_sensitive,
+            self.negative,
             self.method.trim(),
             self.status.trim(),
             self.mime.trim(),
@@ -334,6 +358,11 @@ impl HistoryFilter {
             self.show_status,
             self.show_sources,
         )
+    }
+
+    /// Whether the filter looks inside the messages.
+    pub fn reads_messages(&self) -> bool {
+        !self.text.trim().is_empty()
     }
 
     pub fn is_active(&self) -> bool {
@@ -407,8 +436,8 @@ impl HistoryFilter {
                 .build()
                 .ok()
         };
-        let text_re = (self.regex && !self.text.trim().is_empty())
-            .then(|| build(self.text.trim()))
+        let text_re = (self.reads_messages())
+            .then(|| crate::message_search::term(self.text.trim(), self.regex, self.case_sensitive))
             .flatten();
         let mime_re = (self.regex && !self.mime.trim().is_empty())
             .then(|| build(self.mime.trim()))
@@ -423,6 +452,7 @@ impl HistoryFilter {
             text_re,
             mime_re,
             scope,
+            pass: Default::default(),
         }
     }
 
@@ -460,7 +490,7 @@ impl HistoryFilter {
     ) -> bool {
         let mut broken = false;
         if self.regex && !self.text.trim().is_empty() {
-            broken = regex::Regex::new(self.text.trim()).is_err();
+            broken = crate::message_search::term(self.text.trim(), true, false).is_none();
         }
         // An empty in-scope view can look broken; say why when the
         // scope itself admits nothing (no enabled include rule, or only
@@ -545,7 +575,8 @@ impl HistoryFilter {
                         .id(search_id)
                         .desired_width(search_width)
                         .hint_text("Search"),
-                );
+                )
+                .on_hover_text(SEARCH_HOVER);
                 if !self.text.is_empty() {
                     let clear = ui
                         .add_sized(egui::vec2(24.0, 20.0), egui::Button::new("×"))
@@ -588,7 +619,8 @@ impl HistoryFilter {
                         .id(search_id)
                         .desired_width(search_width)
                         .hint_text("Search"),
-                );
+                )
+                .on_hover_text(SEARCH_HOVER);
                 if !self.text.is_empty() {
                     let clear = ui
                         .add_sized(egui::vec2(24.0, 20.0), egui::Button::new("×"))
@@ -672,8 +704,12 @@ impl HistoryFilter {
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 ui.label(RichText::new("Filter by search term").strong());
-                ui.add(egui::TextEdit::singleline(&mut self.text).desired_width(180.0));
+                ui.add(egui::TextEdit::singleline(&mut self.text).desired_width(180.0))
+                    .on_hover_text(SEARCH_HOVER);
                 ui.checkbox(&mut self.regex, "Regex");
+                ui.checkbox(&mut self.case_sensitive, "Case sensitive");
+                ui.checkbox(&mut self.negative, "Negative search")
+                    .on_hover_text("Show the items that do not have the term.");
                 ui.add_space(8.0);
                 ui.label(RichText::new("Filter by file extension").strong());
                 ui.checkbox(&mut self.hide_specific, "Hide:");
@@ -727,13 +763,20 @@ impl HistoryFilter {
 /// [`HistoryFilter`] with its patterns compiled and its scope snapshotted.
 pub struct CompiledHistoryFilter<'a> {
     filter: &'a HistoryFilter,
-    text_re: Option<regex::Regex>,
+    text_re: Option<regex::bytes::Regex>,
     mime_re: Option<regex::Regex>,
     scope: net::ScopeRules,
+    pass: crate::message_search::Pass,
 }
 
 impl CompiledHistoryFilter<'_> {
-    pub fn matches(&self, entry: &impl net::Listed) -> bool {
+    /// A search of a whole project file ends when `stop` is set.
+    pub fn until(mut self, stop: &crate::background_view::Stop) -> Self {
+        self.pass.stop = stop.clone();
+        self
+    }
+
+    pub fn matches(&self, entry: &impl crate::message_search::Exchange) -> bool {
         let f = self.filter;
         if !f.burp_rules_pass(entry) {
             return false;
@@ -765,28 +808,27 @@ impl CompiledHistoryFilter<'_> {
         {
             return false;
         }
-        let needle = f.text.trim();
-        if needle.is_empty() {
+        if !f.reads_messages() {
             return true;
         }
-        let haystack = format!(
-            "{} {} {} {} {} {}",
-            entry.id(),
+        // An invalid expression matches nothing, and the bar says so.
+        let Some(term) = &self.text_re else {
+            return false;
+        };
+        let mut fields = format!(
+            "{} {} {} {} {}",
             entry.method(),
             entry.host(),
             entry.port(),
             entry.path(),
             entry.status()
         );
-        if f.regex {
-            // A half-typed expression must not empty the table: an invalid
-            // pattern matches nothing and says so instead.
-            self.text_re
-                .as_ref()
-                .is_some_and(|re| re.is_match(&haystack))
-        } else {
-            haystack.to_lowercase().contains(&needle.to_lowercase())
+        // The row's number is WebProbe's own: an item is not hidden for it.
+        if !f.negative {
+            fields = format!("{} {fields}", entry.id());
         }
+        let found = term.is_match(fields.as_bytes()) || self.pass.finds(term, entry);
+        found != f.negative
     }
 }
 
@@ -935,6 +977,52 @@ mod tests {
         assert!(f.matches(&e, &shared));
         f.text = "(".into();
         assert!(!f.matches(&e, &shared));
+    }
+
+    /// #1877: a search that says "not there" without having looked misleads.
+    #[test]
+    fn the_search_looks_inside_the_messages() {
+        let shared = shared();
+        let mut e = entry("POST", "api.example.com", "/login", "200", None);
+        e.req_raw = b"POST /login HTTP/1.1\r\nX-Trace: abc\r\n\r\nuser=Alice"
+            .to_vec()
+            .into();
+        e.resp_raw = Some(
+            b"HTTP/1.1 200 OK\r\nServer: Acme\r\n\r\nwelcome \xff back"
+                .to_vec()
+                .into(),
+        );
+        let mut f = HistoryFilter::default();
+        let mut shown = |text: &str, regex, case_sensitive, negative| {
+            f.text = text.into();
+            (f.regex, f.case_sensitive, f.negative) = (regex, case_sensitive, negative);
+            f.matches(&e, &shared)
+        };
+        for text in ["alice", "x-trace", "acme", "BACK", "/login", "1 POST"] {
+            assert!(shown(text, false, false, false), "{text}");
+        }
+        assert!(!shown("alice", false, true, false) && shown("Alice", false, true, false));
+        assert!(shown("user=[a-z]+", true, false, false));
+        assert!(!shown("bob", false, false, false));
+        // Negative: the items without the term, whatever their number is.
+        assert!(!shown("alice", false, false, true) && shown("bob", false, false, true));
+        assert!(shown("1 POST", false, false, true));
+        // An invalid expression matches nothing either way.
+        assert!(!shown("(", true, false, false) && !shown("(", true, false, true));
+    }
+
+    #[test]
+    fn the_summary_and_the_key_tell_the_kinds_of_search_apart() {
+        let plain = HistoryFilter {
+            text: "admin".into(),
+            ..Default::default()
+        };
+        let mut other = plain.clone();
+        (other.negative, other.case_sensitive) = (true, true);
+        assert_ne!(plain.key(), other.key());
+        assert!(plain.summary().ends_with("matching \"admin\""));
+        let summary = other.summary();
+        assert!(summary.ends_with("not containing \"admin\" (case-sensitive)"));
     }
 
     #[test]
@@ -1636,6 +1724,8 @@ mod tests {
         let mut filter = HistoryFilter {
             text: "admin".into(),
             regex: true,
+            case_sensitive: true,
+            negative: true,
             method: "POST".into(),
             status: "500".into(),
             mime: "json".into(),
@@ -1668,6 +1758,7 @@ mod tests {
         );
         assert!(filter.method.is_empty() && filter.status.is_empty() && filter.mime.is_empty());
         assert!(!filter.regex && !filter.in_scope_only);
+        assert!(!filter.case_sensitive && !filter.negative);
         assert!(!filter.hide_without_response && !filter.only_parameterized);
         assert!(filter.show_html && filter.show_script && filter.show_xml);
         assert!(filter.show_css && filter.show_other_text && filter.show_images);
@@ -1747,8 +1838,8 @@ impl HistoryFilter {
                 "show_only_parameterized_requests": self.only_parameterized
             },
             "by_search": {
-                "case_sensitive": false,
-                "negative_search": false,
+                "case_sensitive": self.case_sensitive,
+                "negative_search": self.negative,
                 "regex": self.regex,
                 "term": self.text
             },
@@ -1817,6 +1908,8 @@ impl HistoryFilter {
             "/by_request_type/show_only_parameterized_requests",
         );
         set(&mut self.regex, "/by_search/regex");
+        set(&mut self.case_sensitive, "/by_search/case_sensitive");
+        set(&mut self.negative, "/by_search/negative_search");
         if let Some(t) = v
             .pointer("/by_search/term")
             .and_then(serde_json::Value::as_str)
@@ -1827,8 +1920,6 @@ impl HistoryFilter {
             "/by_annotation/show_only_commented_items",
             "/by_annotation/show_only_highlighted_items",
             "/by_file_extension/show_only_specific",
-            "/by_search/case_sensitive",
-            "/by_search/negative_search",
         ];
         for path in unsupported {
             if flag(path) == Some(true) {
@@ -1889,11 +1980,12 @@ mod burp_options_tests {
         let mut notes = Vec::new();
         f.apply_burp_options(&v, &mut notes);
         assert!(!f.enabled && !f.show_status[2] && f.in_scope_only && f.regex);
+        assert!(f.negative && !f.case_sensitive);
         assert_eq!(
             (f.hide_items.as_str(), f.text.as_str()),
             ("map,txt", "admin")
         );
         assert!(f.show_status[0], "absent keys keep their value");
-        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(notes.len(), 1, "{notes:?}");
     }
 }

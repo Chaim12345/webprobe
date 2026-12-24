@@ -15,8 +15,10 @@ pub struct LogView {
     pub resp_pane: msgpane::PaneState,
     /// The note being typed in a row's menu, set when its field closes.
     pub note_draft: Option<(u64, String)>,
-    /// The rows the table shows, keyed by what they were built from.
-    pub rows_cache: RowCache<RowsKey, Vec<logger::LogEntry>>,
+    /// The ids of the rows the table shows, keyed by what they were built from.
+    pub rows_cache: RowCache<RowsKey, Vec<u64>>,
+    /// The Logger's `next_id` when they were: rows from there on are new.
+    pub(crate) read_to: u64,
     /// The filter expression, highlight rules and regex columns (NX-14).
     pub(crate) rules_ui: crate::logger_rules_ui::RulesUi,
 }
@@ -25,8 +27,6 @@ pub struct LogView {
 #[derive(Clone, PartialEq)]
 pub struct RowsKey {
     pub revision: u64,
-    pub len: usize,
-    pub next_id: u64,
     pub filter: logger::LogQuery,
     pub task: Option<u64>,
     pub bambda: u64,
@@ -57,6 +57,7 @@ impl LogView {
             resp_pane: msgpane::PaneState::default(),
             note_draft: None,
             rows_cache: Default::default(),
+            read_to: 0,
             rules_ui: Default::default(),
         }
     }
