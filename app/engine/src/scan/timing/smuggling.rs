@@ -280,7 +280,7 @@ pub fn h2_cl_requests(req: &str) -> Option<H2ClRequests> {
         &control(req, Technique::NoModification),
         Technique::NoModification,
     )?;
-    let headers: Vec<(String, String)> = base
+    let headers: Vec<(String, Vec<u8>)> = base
         .headers
         .into_iter()
         // Nothing but the length may be wrong with the request.
