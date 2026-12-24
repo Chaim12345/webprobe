@@ -137,6 +137,16 @@ fn normalize_request_replaces_framing_without_losing_binary_payload() {
     assert_eq!(&normalized[parts.head_len..], b"a\0b");
 }
 
+/// #1818: the stored copy is read as HTTP, by extensions among others.
+#[test]
+fn a_normalized_request_separates_headers_with_crlf() {
+    let raw = b"POST /up HTTP/1.1\r\nHost: h.test\r\nTransfer-Encoding: chunked\r\nX-A: 1\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+    assert_eq!(
+        normalize_request(raw),
+        b"POST /up HTTP/1.1\r\nHost: h.test\r\nX-A: 1\r\nContent-Length: 3\r\n\r\nabc"
+    );
+}
+
 #[test]
 fn normalize_request_leaves_incomplete_and_nonchunked_messages_unchanged() {
     for raw in [

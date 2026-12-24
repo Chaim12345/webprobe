@@ -824,7 +824,7 @@ pub fn normalize_request(raw: &[u8]) -> Vec<u8> {
     };
     let mut out = String::with_capacity(parts.head_len + decoded.len() + 32);
     out.push_str(parts.first.trim_end());
-    out.push('\n');
+    out.push_str("\r\n");
     for (k, v) in &parts.headers {
         let lower = k.to_ascii_lowercase();
         if lower == "transfer-encoding" || lower == "content-length" {
@@ -833,7 +833,7 @@ pub fn normalize_request(raw: &[u8]) -> Vec<u8> {
         out.push_str(k);
         out.push_str(": ");
         out.push_str(v);
-        out.push('\n');
+        out.push_str("\r\n");
     }
     out.push_str(&format!("Content-Length: {}\r\n\r\n", decoded.len()));
     let mut bytes = out.into_bytes();
