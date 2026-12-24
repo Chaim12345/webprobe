@@ -332,14 +332,51 @@ pub fn redirect_targets(resp: &[u8]) -> Vec<String> {
         let tl = &low[m..end];
         if tl.contains("http-equiv")
             && tl.contains("refresh")
-            && let Some(ci) = tl.find("content")
-            && let Some(u) = after_url(&tag[ci..])
+            && let Some(u) = attribute(tag, "content").and_then(|c| after_url(&c))
         {
-            out.push(u.trim_end_matches(['"', '\'', '/', ' ']).to_string());
+            out.push(u);
         }
         i = end.max(m + 5);
     }
     out
+}
+
+/// The attribute value at the start of `rest`, its character references
+/// decoded (`?a=1&amp;b=2` names `?a=1&b=2`).
+fn attribute_value(rest: &str) -> String {
+    let written = match rest.chars().next() {
+        Some(q @ ('"' | '\'')) => rest[1..].split(q).next(),
+        _ => rest.split([' ', '>', '\t', '\n']).next(),
+    };
+    webprobe_support::util::html_decode(written.unwrap_or(""))
+}
+
+/// The value of attribute `name` in an HTML start tag.
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let low = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = low[from..].find(name).map(|i| i + from) {
+        from = at + name.len();
+        let named = low[..at].ends_with(|c: char| c.is_whitespace() || "\"'/".contains(c));
+        if named && let Some(value) = tag[from..].trim_start().strip_prefix('=') {
+            return Some(attribute_value(value.trim_start()));
+        }
+    }
+    None
+}
+
+/// The document's `<base href>`.
+fn base_href(resp: &[u8]) -> Option<String> {
+    let p = webprobe_support::util::parse_http(resp);
+    let body = String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]);
+    let low = body.to_ascii_lowercase();
+    let tag = low
+        .match_indices("<base")
+        .map(|(i, m)| (i, i + m.len()))
+        .find(|(_, end)| low[*end..].starts_with(|c: char| c.is_whitespace() || c == '/'))?
+        .0;
+    let end = low[tag..].find('>').map_or(low.len(), |i| i + tag);
+    attribute(&body[tag..end], "href")
 }
 
 /// Link-attribute targets in a response: href/src/action/formaction values
@@ -354,16 +391,7 @@ pub fn link_targets(resp: &[u8]) -> Vec<String> {
         let mut i = 0;
         while let Some(a) = low[i..].find(attr).map(|x| x + i) {
             let vs = a + attr.len();
-            let rest = &body[vs.min(body.len())..];
-            let val = if rest.starts_with('"') || rest.starts_with('\'') {
-                let q = rest.as_bytes()[0] as char;
-                rest[1..].split(q).next().unwrap_or("").to_string()
-            } else {
-                rest.split([' ', '>', '\t', '\n'])
-                    .next()
-                    .unwrap_or("")
-                    .to_string()
-            };
+            let val = attribute_value(&body[vs.min(body.len())..]);
             if !val.is_empty() {
                 out.push(val);
             }
@@ -374,7 +402,8 @@ pub fn link_targets(resp: &[u8]) -> Vec<String> {
 }
 
 /// Live passive crawl: same-origin link paths found in a response, resolved
-/// against the request path (query kept, fragment dropped).
+/// against the request path or the page's `<base href>` (query kept, fragment
+/// dropped).
 pub fn crawl_links(origin: &str, req_path: &str, resp: &[u8]) -> Vec<String> {
     // Links come from HTML documents (and redirects), as a browser sees them:
     // href/src strings inside script bundles are not navigations.
@@ -384,96 +413,159 @@ pub fn crawl_links(origin: &str, req_path: &str, resp: &[u8]) -> Vec<String> {
     )
     .unwrap_or_default()
     .to_ascii_lowercase();
-    let targets = if ct.contains("html") {
-        link_targets(resp)
-    } else {
-        redirect_targets(resp)
+    if !ct.contains("html") {
+        return resolve_links(origin, req_path, redirect_targets(resp));
+    }
+    let base = page_url(origin, req_path);
+    let base = match base_href(resp) {
+        Some(href) => base.and_then(|b| b.join(&href).ok().or(Some(b))),
+        None => base,
     };
-    resolve_links(origin, req_path, targets)
+    // The page's own address says what is on the origin, not its base.
+    resolve(origin, page_url(origin, req_path), base, link_targets(resp))
 }
 
-/// `targets` (link values as written) that are on `origin`, as paths
-/// resolved against `req_path` (query kept, fragment dropped, `.` and `..`
-/// collapsed), each once.
+/// The URL of the page at `req_path` (a path or an absolute URL) of `origin`.
+/// An origin the URL standard has no form for (an IPv6 zone) gets a stand-in
+/// host: only paths are read from it.
+fn page_url(origin: &str, req_path: &str) -> Option<url::Url> {
+    let path = match req_path.split_once("://") {
+        Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
+        None => req_path,
+    };
+    let slash = if path.starts_with('/') { "" } else { "/" };
+    let on = |origin: &str| url::Url::parse(&format!("{origin}{slash}{path}")).ok();
+    on(origin.trim_end_matches('/')).or_else(|| on("http://origin.invalid"))
+}
+
+/// `targets` (link values, character references decoded) that are on
+/// `origin`, as paths resolved against `req_path` as a browser does (query
+/// kept, fragment dropped, `.` and `..` collapsed), each once.
 pub fn resolve_links(
     origin: &str,
     req_path: &str,
     targets: impl IntoIterator<Item = String>,
 ) -> Vec<String> {
-    let base = req_path.split('?').next().unwrap_or("/");
-    let base = match base.split_once("://") {
-        Some((_, r)) => r
-            .find('/')
-            .map(|i| r[i..].to_string())
-            .unwrap_or_else(|| "/".into()),
-        None => base.to_string(),
+    let page = page_url(origin, req_path);
+    resolve(origin, page.clone(), page, targets)
+}
+
+fn resolve(
+    origin: &str,
+    page: Option<url::Url>,
+    base: Option<url::Url>,
+    targets: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let (Some(page), Some(base)) = (page, base) else {
+        return Vec::new();
     };
-    let dir = &base[..=base.rfind('/').unwrap_or(0)];
     let mut out = Vec::new();
     for l in targets {
-        let l = l.split('#').next().unwrap_or("").trim().to_string();
+        let l = l.split('#').next().unwrap_or("").trim();
+        // Script source and templates are read for links too: what holds one
+        // of these characters is code.
         if l.is_empty()
-            || l.starts_with("javascript:")
-            || l.starts_with("mailto:")
-            || l.starts_with("data:")
-        {
-            continue;
-        }
-        if l.chars()
-            .any(|c| c.is_whitespace() || "`{}()<>;$\"'\\".contains(c))
+            || l.chars()
+                .any(|c| c.is_whitespace() || "`{}()<>;$\"'\\".contains(c))
         {
             continue;
         }
         // An absolute link on the origin in any case or port spelling
         // (#876 review): the part after its authority.
-        let on_origin = l.find("://").filter(|_| same_origin(&l, origin)).map(|i| {
+        let on_origin = l.find("://").filter(|_| same_origin(l, origin)).map(|i| {
             let rest = &l[i + 3..];
-            &rest[rest.find(['/', '?', '#']).unwrap_or(rest.len())..]
+            &rest[rest.find(['/', '?']).unwrap_or(rest.len())..]
         });
-        let path = if let Some(rest) = on_origin {
-            if rest.is_empty() {
-                "/".to_string()
-            } else if rest.starts_with('/') {
-                rest.to_string()
-            } else {
-                continue;
-            }
-        } else if l.contains("://") || l.starts_with("//") {
+        let resolved = match on_origin {
+            Some(rest) => page.join("/").and_then(|root| root.join(rest)),
+            None => base.join(l),
+        };
+        // `tel:`, `mailto:`, `javascript:` and `about:` have no such origin.
+        let Some(url) = resolved.ok().filter(|u| u.origin() == page.origin()) else {
             continue;
-        } else if l.starts_with('/') {
-            l
-        } else {
-            format!("{dir}{l}")
         };
-        // Collapse ./ and ../ segments.
-        let (p, q) = match path.split_once('?') {
-            Some((p, q)) => (p.to_string(), Some(q.to_string())),
-            None => (path.clone(), None),
+        let path = match url.query() {
+            Some(q) => format!("{}?{q}", url.path()),
+            None => url.path().to_string(),
         };
-        let mut segs: Vec<&str> = Vec::new();
-        let ends_dir = p.ends_with('/') || p.ends_with("/.") || p.ends_with("/..");
-        for seg in p.split('/') {
-            match seg {
-                "." => {}
-                ".." => {
-                    segs.pop();
-                }
-                s => segs.push(s),
-            }
-        }
-        let mut joined = segs.join("/");
-        if ends_dir && !joined.ends_with('/') {
-            joined.push('/');
-        }
-        if !joined.starts_with('/') {
-            joined.insert(0, '/');
-        }
-        if let Some(q) = q {
-            joined = format!("{joined}?{q}");
-        }
-        if !out.contains(&joined) {
-            out.push(joined);
+        if !out.contains(&path) {
+            out.push(path);
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn links(path: &str, html: &str) -> Vec<String> {
+        let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{html}");
+        crawl_links("http://h.test:8080", path, resp.as_bytes())
+    }
+
+    /// #1817: each link leads where a browser goes, and what is no page of
+    /// the site is not one.
+    #[test]
+    fn links_resolve_as_in_a_browser() {
+        for (link, want) in [
+            ("/amp?a=1&amp;b=2", Some("/amp?a=1&b=2")),
+            ("/amp?a=1&#38;b=2", Some("/amp?a=1&b=2")),
+            ("?page=2", Some("/dir/list?page=2")),
+            ("next", Some("/dir/next")),
+            ("../up/./x", Some("/up/x")),
+            ("//h.test:8080/same", Some("/same")),
+            ("HTTP://H.test:8080?q=1", Some("/?q=1")),
+            ("http://h.test:8080", Some("/")),
+            ("//other.test/x", None),
+            ("http://h.test/port-80", None),
+            ("tel:+15550100", None),
+            ("sms:+15550100", None),
+            ("mailto:a@h.test", None),
+            ("JavaScript:go()", None),
+            ("javascript:void", None),
+            ("about:blank", None),
+            ("blob:http://h.test:8080/1", None),
+            ("#top", None),
+        ] {
+            let html = format!("<a href=\"{link}\">x</a>");
+            let got = links("/dir/list?page=1", &html);
+            assert_eq!(got, Vec::from_iter(want.map(str::to_string)), "{link}");
+        }
+    }
+
+    #[test]
+    fn a_base_href_moves_the_relative_links() {
+        assert_eq!(
+            links(
+                "/dir/list",
+                "<basefont><base target=_top href='/app/'><a href=x>x</a><a href='/y'>y</a>"
+            ),
+            ["/app/", "/app/x", "/y"]
+        );
+        // A base on another host takes the relative links with it.
+        assert_eq!(
+            links(
+                "/dir/list",
+                "<base href='http://cdn.test/'><a href=x>x</a><a href='http://h.test:8080/y'>y</a>"
+            ),
+            ["/y"]
+        );
+    }
+
+    #[test]
+    fn a_meta_refresh_target_is_kept_whole() {
+        let page = "HTTP/1.1 200 OK\r\n\r\n<META content=\"0; URL='/a/?x=1&amp;y=2/'\" http-equiv=refresh />";
+        assert_eq!(redirect_targets(page.as_bytes()), ["/a/?x=1&y=2/"]);
+    }
+
+    /// An address of the local network with its interface is no URL of the
+    /// standard; its pages are crawled all the same.
+    #[test]
+    fn links_on_an_ipv6_zone_origin_resolve() {
+        let of = |l: &str| resolve_links("http://[fe80::1%eth0]:81", "/a/b", [l.to_string()]);
+        assert_eq!(of("c"), ["/a/c"]);
+        assert_eq!(of("http://[FE80::1%eth0]:81/d"), ["/d"]);
+        assert_eq!(of("http://[fe80::1%eth1]:81/d"), Vec::<String>::new());
+    }
 }

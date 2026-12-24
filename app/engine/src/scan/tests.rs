@@ -506,7 +506,7 @@ fn open_redirect_follows_burp_zuag() {
     let meta = b"HTTP/1.1 200 OK\r\n\r\n<meta http-equiv=\"refresh\" content=\"0; url=http://evil.test/\">".to_vec();
     assert_eq!(
         crate::crawl::redirect_targets(&meta),
-        vec!["http://evil.test".to_string()]
+        vec!["http://evil.test/".to_string()]
     );
     assert!(js_redirect_at("<script>window.location.href = 'X", 32));
     assert!(!js_redirect_at("<script>var a = 'X", 17));
