@@ -217,6 +217,19 @@ fn annotations_join_notes_and_set_highlight() {
         Some("x"),
         "an empty note is replaced, not joined"
     );
+    annotate(
+        &mut e,
+        &Annotations {
+            notes: "y".into(),
+            unanswered: vec!["Late one".into()],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        e.note.as_deref(),
+        Some("x; y; Went on without the extension Late one, which did not answer in time"),
+        "after what is there already"
+    );
 }
 
 #[test]

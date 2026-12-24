@@ -61,6 +61,13 @@ Proxy handlers match Burp 2026.7.1 on a corpus sent through the proxy listener i
 
 HTTP handlers match Burp 2026.7.1 on extension sends and proxy traffic (`qa/burp-captures-2026-12-09/montoya-http-handlers/`). The response handler gets the request handler's `messageId()` and annotations and the edited initiating request; unset notes read null to an HTTP handler ("" to a proxy handler). `Http.sendRequest` answers with the request the handlers sent and the annotations they left. On the proxy the HTTP handlers are a stage of their own after the proxy handlers, as in Burp: Proxy history keeps the request as the proxy stage left it (no edited flag for HTTP handler edits) and the response after the HTTP handlers (their edits are part of the original response too). Nothing calls a handler after `deregister()`.
 
+An extension's handlers of one kind run one at a time, and messages wait for them in turn. A handler has
+15 seconds for a message, from when it gets it and without the time it waits for WebProbe (its own
+`sendRequest`, say). After that the message goes on unchanged, and its history entry and the event log say
+so. A slow extension is not stopped for that; one whose handler has not returned after 45 seconds is.
+A request that a handler sends is not given to the handlers of its own kind in the same extension: they
+wait for it.
+
 Session handling: extension actions are available as the rule action "invoke extension"; they receive
 an empty macro list.
 

@@ -4758,6 +4758,7 @@ fn main() {
     // #1191: Script-mode match and replace rules run through the sidecar.
     webprobe_core::mr_script::install();
     webprobe_core::diagnostics::init_stderr();
+    webprobe_core::notice::set_console(|line| eprintln!("webprobe-headless: {line}"));
     webprobe_core::register_runtime();
     #[cfg(feature = "agent")]
     webprobe_report::agent_tools::register();

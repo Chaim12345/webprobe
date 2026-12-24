@@ -55,7 +55,7 @@ impl Rig {
         let msg = json!({"sid": id + 100, "args": {"socket": id, "host": "127.0.0.1",
             "port": port, "secure": false, "handshake": handshake}});
         self.sockets
-            .create(&msg, Some(self.link.clone()), self.back.clone());
+            .create(&msg, Some(self.link.clone()), self.back.clone(), ());
     }
 
     /// Accept the connection and upgrade it, with `extra` header lines.
@@ -322,6 +322,6 @@ fn a_socket_that_does_not_open_says_how_and_is_forgotten() {
     rig.send(1, b"late");
     // No host link: a failure, not a wait.
     let msg = json!({"sid": 5, "args": {"socket": 2, "host": "127.0.0.1", "port": 1}});
-    rig.sockets.create(&msg, None, rig.back.clone());
+    rig.sockets.create(&msg, None, rig.back.clone(), ());
     assert_eq!(rig.line()["result"]["status"], "FAILED");
 }

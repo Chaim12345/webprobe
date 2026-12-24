@@ -614,6 +614,11 @@ pub struct Annotations {
     /// and its response (Montoya `messageId()`: a response handler gets the
     /// request handler's id). 0 until a handler first sees the message.
     pub message_id: u32,
+    /// Output, not an annotation: the extensions that did not answer in time
+    /// for this message, which went on without them. Kept apart from the
+    /// notes, which every later handler sees and may replace; the history
+    /// entry's note names them after all others.
+    pub unanswered: Vec<String>,
     /// Input: the caller runs the HTTP handlers as a stage of their own (the
     /// proxy listener, as Burp does), so the proxy hooks must not run them.
     pub split_stages: bool,

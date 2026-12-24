@@ -113,7 +113,8 @@ fn engine_calls_never_wait_for_each_other_and_reuse_their_threads() {
     let (back, lines) = BridgeLink::to_channel();
     let call = |sid: u64, op: &str| {
         let msg = serde_json::json!({"sid": sid, "op": op, "args": {"n": sid}});
-        serve_call(&calls, msg, Some(link.clone()), back.clone(), "ext".into());
+        let back = (back.clone(), None);
+        serve_call(&calls, msg, Some(link.clone()), back, "ext".into());
     };
     let answer = || {
         let line = lines

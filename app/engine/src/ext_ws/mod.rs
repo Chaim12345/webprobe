@@ -115,8 +115,15 @@ pub struct ExtSockets(Arc<Mutex<HashMap<u64, Handle>>>);
 impl ExtSockets {
     /// Answer `ws.create`. The socket is known when this returns, so frames
     /// for it that follow on the bridge find it; the connection is made on
-    /// the socket's own thread.
-    pub fn create(&self, msg: &Value, link: Option<Arc<dyn Host>>, back: BridgeLink) {
+    /// the socket's own thread. `until_answered` is kept until the call has
+    /// its answer.
+    pub fn create(
+        &self,
+        msg: &Value,
+        link: Option<Arc<dyn Host>>,
+        back: BridgeLink,
+        until_answered: impl Send + 'static,
+    ) {
         let sid = msg["sid"].as_u64().unwrap_or(0);
         let args = &msg["args"];
         let id = args["socket"].as_u64().unwrap_or(0);
@@ -166,6 +173,7 @@ impl ExtSockets {
             }
             let result = json!({"status": status, "response": response.as_deref().map(b64_encode)});
             let _ = back.send(json!({"type": "sent", "sid": sid, "result": result}).to_string());
+            drop(until_answered);
             let Some(wire) = open else { return };
             let deflate = response
                 .as_deref()

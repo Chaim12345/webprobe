@@ -137,6 +137,16 @@ final class Wire {
         return sendRequest(raw, host, port, secure, error, null, null, null, null);
     }
 
+    /** The message whose handler this thread runs. WebProbe is told with each
+     *  call, and does not count the time of the call as the handler's. */
+    static final ThreadLocal<Integer> HANDLED = new ThreadLocal<>();
+
+    /** The field that says so; empty on a thread without a message. */
+    private static String handled() {
+        Integer id = HANDLED.get();
+        return id == null ? "" : ",\"for\":" + id;
+    }
+
     static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error,
                               String httpMode, String sni, Long timeoutMs, String redirectMode) {
         return sendRequest(raw, host, port, secure, error, httpMode, sni, timeoutMs, redirectMode, null);
@@ -151,7 +161,7 @@ final class Wire {
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
         if (gone) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
-        String extra = "";
+        String extra = handled();
         if (httpMode != null) extra += ",\"httpMode\":" + Json.esc(httpMode);
         if (sni != null) extra += ",\"sni\":" + Json.esc(sni);
         if (timeoutMs != null) extra += ",\"responseTimeoutMs\":" + timeoutMs;
@@ -197,7 +207,7 @@ final class Wire {
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
         if (gone) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
-        send("{\"type\":\"call\",\"sid\":" + sid + (scan >= 0 ? ",\"scan\":" + scan : "") + ",\"op\":" + Json.esc(op)
+        send("{\"type\":\"call\",\"sid\":" + sid + (scan >= 0 ? ",\"scan\":" + scan : "") + handled() + ",\"op\":" + Json.esc(op)
                 + ",\"args\":" + (args == null ? "{}" : args) + "}");
         Map<String, Object> r;
         try {

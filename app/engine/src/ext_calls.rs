@@ -1132,7 +1132,11 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {
-                shared.log(&format!("Extension event ({level}): {msg}"));
+                if level == crate::ext_host::OWN_EVENT {
+                    shared.log(msg);
+                } else {
+                    shared.log(&format!("Extension event ({level}): {msg}"));
+                }
             }
         }),
         call: Box::new(move |ext, op, args| {

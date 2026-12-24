@@ -29,6 +29,7 @@ pub mod ext_ai;
 pub mod ext_calls;
 mod ext_engine;
 pub mod ext_host;
+mod ext_lane;
 mod ext_pipe;
 mod ext_send_pool;
 mod ext_ws;
