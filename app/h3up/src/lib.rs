@@ -489,9 +489,10 @@ async fn request(
                         Some(Err(_)) | None => break,
                     }
                 }
-                if !complete {
-                    stream.stop_sending(h3::error::Code::H3_REQUEST_CANCELLED);
-                }
+                // A body left before its end: dropping the stream tells the
+                // server to stop. `stop_sending` would panic here when a read
+                // is still pending (h3-quinn 0.0.10).
+                drop(stream);
                 sink.end(complete);
                 return Ok(timed(bare));
             }
