@@ -10,7 +10,7 @@ use webprobe_core::sync::Mutex;
 
 use eframe::egui;
 use webprobe_core::ext_host::{MenuContext, MenuItem, MenuMessage, MenuOutcome, ProxyHooks};
-use webprobe_core::net::{HistEntry, Shared};
+use webprobe_core::net::{HistEntry, HistRow, Shared};
 
 /// The items of one opened menu: asked for on a worker thread (a call into
 /// the extension's JVM), `None` until they arrive.
@@ -355,6 +355,68 @@ fn issue_context(shared: &Shared, id: u64, tool: &str) -> MenuContext {
     }
 }
 
+/// Most items of the site map that extensions are given for one menu, and most
+/// bytes of their messages: all of it goes to each extension before the menu
+/// can show what it adds.
+pub(crate) const SITE_ITEMS: usize = 500;
+const SITE_BYTES: usize = 32 * 1024 * 1024;
+
+/// [`submenu`] for the items of the site map that `of` names. `find` looks
+/// them up on the worker, with whether each is the crawler's.
+pub(crate) fn site_submenu(
+    ui: &mut egui::Ui,
+    shared: &Arc<Shared>,
+    invocation: &'static str,
+    of: impl std::hash::Hash,
+    find: impl FnOnce(&Shared) -> Vec<(bool, HistRow)> + Send + 'static,
+) {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    of.hash(&mut h);
+    // A menu opened again is another menu: there may be new items, and other
+    // notes on the ones it had.
+    let frame = ui.ctx().cumulative_frame_nr();
+    let opened = ui.data_mut(|d| {
+        let id = egui::Id::unique("ext_site_menu");
+        let (seen, opened) = d.get_temp_mut_or_default::<(u64, u64)>(id);
+        if *seen + 1 < frame {
+            *opened = frame;
+        }
+        *seen = frame;
+        *opened
+    });
+    let key = format!("Target|{invocation}|{opened}|{}", h.finish());
+    let found = items(ui, shared, key, || {
+        let shared = Arc::clone(shared);
+        move || site_context(&shared, invocation, &find(&shared))
+    });
+    show_items(ui, shared, found, None);
+}
+
+fn site_context(shared: &Shared, invocation: &str, found: &[(bool, HistRow)]) -> MenuContext {
+    let mut messages: Vec<MenuMessage> = Vec::new();
+    let mut bytes = 0;
+    for (crawled, e) in found.iter().take(SITE_ITEMS) {
+        bytes += e.req_raw.len() + e.resp_raw.as_ref().map_or(0, |r| r.len());
+        if bytes > SITE_BYTES && !messages.is_empty() {
+            break;
+        }
+        messages.push(message_of(shared, e, *crawled));
+    }
+    if messages.len() < found.len() {
+        shared.log(&format!(
+            "Extensions menu: extensions were given the first {} of the site map items it is for",
+            messages.len()
+        ));
+    }
+    MenuContext {
+        tool: "Target".into(),
+        invocation: invocation.into(),
+        messages,
+        ..Default::default()
+    }
+}
+
 fn show_items(ui: &mut egui::Ui, shared: &Arc<Shared>, found: Option<Found>, target: Option<&str>) {
     let Some(found) = found else {
         ui.separator();
@@ -578,6 +640,52 @@ mod tests {
         assert_eq!(ctx.issues[0]["baseUrl"], "https://a.test/x");
         // Deleted while the menu was opening.
         assert!(issue_context(&shared, 6, "Target").issues.is_empty());
+    }
+
+    /// #1864: extensions get the messages of every site map item a menu is
+    /// for, each with the row it is, up to a limit that is told.
+    #[test]
+    fn a_site_map_menu_carries_its_items() {
+        let shared = Shared::in_memory();
+        let row = |id: u64| HistEntry {
+            id,
+            host: "h.test".into(),
+            port: 80,
+            path: format!("/{id}"),
+            req_raw: format!("GET /{id} HTTP/1.1\r\n\r\n").into_bytes().into(),
+            ..Default::default()
+        };
+        for id in 1..=SITE_ITEMS as u64 + 1 {
+            shared.history.push(row(id));
+        }
+        shared.crawl.items.push(row(1));
+        let entry = |id| (false, shared.history.entry(id).unwrap());
+        let crawled = (true, shared.crawl.items.entry(1).unwrap());
+        let ctx = site_context(&shared, "SITE_MAP_TABLE", &[entry(2), crawled]);
+        assert_eq!(
+            (ctx.tool.as_str(), ctx.invocation.as_str()),
+            ("Target", "SITE_MAP_TABLE")
+        );
+        let requests: Vec<&[u8]> = ctx.messages.iter().map(|m| &m.request[..]).collect();
+        assert_eq!(
+            requests,
+            [
+                &b"GET /2 HTTP/1.1\r\n\r\n"[..],
+                &b"GET /1 HTTP/1.1\r\n\r\n"[..]
+            ]
+        );
+        assert_ne!(ctx.messages[0].row, ctx.messages[1].row);
+        let told = |shared: &Shared| {
+            let events = shared.events.lock();
+            events
+                .iter()
+                .any(|l| l.contains("were given the first 500"))
+        };
+        assert!(!told(&shared));
+        let all: Vec<_> = (1..=SITE_ITEMS as u64 + 1).map(entry).collect();
+        let ctx = site_context(&shared, "SITE_MAP_TREE", &all);
+        assert_eq!(ctx.messages.len(), SITE_ITEMS);
+        assert!(told(&shared));
     }
 
     /// #1864: an item's menu message names its row, and a note given since is

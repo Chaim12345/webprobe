@@ -2560,6 +2560,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             let clicks = site_contents_table(
                                 ui,
                                 "site_contents",
+                                &app.shared,
                                 &items,
                                 &rows.rows,
                                 &rows.keys,
@@ -3010,6 +3011,7 @@ struct TableClicks {
 fn site_contents_table(
     ui: &mut Ui,
     id: &str,
+    shared: &std::sync::Arc<net::Shared>,
     items: &Items,
     rows: &[crate::site_rows::SiteRow],
     order: &[u64],
@@ -3094,7 +3096,8 @@ fn site_contents_table(
         }
         row.context_menu(|ui| {
             ui.set_min_width(240.0);
-            let n = multi.targets(order, key).len();
+            let targets = multi.targets(order, key);
+            let n = targets.len();
             let head = if n > 1 {
                 format!("{n} items selected")
             } else {
@@ -3191,6 +3194,17 @@ fn site_contents_table(
                     }
                 }
             }
+            let of = targets.clone();
+            crate::ext_menu::site_submenu(ui, shared, "SITE_MAP_TABLE", &of, |shared| {
+                let items = Items::of(shared);
+                let entry = |key: u64| {
+                    let crawled = key & SITE_KEY_CRAWL != 0;
+                    Some((crawled, items.entry((crawled, key & !SITE_KEY_CRAWL))?))
+                };
+                (targets.into_iter().filter_map(entry))
+                    .take(crate::ext_menu::SITE_ITEMS + 1)
+                    .collect()
+            });
             ui.separator();
             crate::table::copy_menu(ui);
             if let Some(command) = command {
@@ -3622,6 +3636,7 @@ fn site_window_contents(
                     clicks = site_contents_table(
                         ui,
                         "site_window_contents",
+                        &app.shared,
                         &items,
                         rows,
                         order,
