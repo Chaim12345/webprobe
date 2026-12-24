@@ -132,6 +132,8 @@ pub fn register() {
 #[cfg(test)]
 mod extra_control_tests;
 #[cfg(test)]
+mod from_engine;
+#[cfg(test)]
 mod graphql_tests;
 #[cfg(test)]
 mod insertion_tests;

@@ -2,6 +2,8 @@
 
 #[test]
 fn register_runtime_registers_every_seam_and_is_idempotent() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     webprobe_core::register_runtime();
     webprobe_core::register_runtime();
 

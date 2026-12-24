@@ -61,7 +61,7 @@ pub struct AuditPlan {
 }
 
 crate::net::tool_slot!(
-    pub(crate) AuditPlans(Mutex<HashMap<u64, AuditPlan>>)
+    pub AuditPlans(Mutex<HashMap<u64, AuditPlan>>)
 );
 
 /// Queue a task with `queue` and record its plan under the task's id. The

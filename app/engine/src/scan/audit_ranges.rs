@@ -766,22 +766,6 @@ mod tests {
     }
 
     #[test]
-    fn an_active_audit_without_ranges_is_unchanged() {
-        crate::scan::register_task_ops();
-        crate::scan::register_scan_hooks();
-        let shared = Shared::new();
-        let (port, hits) = origin();
-        let e = entry(port, "/a?x=1", true);
-        let expected = crate::scan::insertion_points(&String::from_utf8_lossy(&e.req_raw)).len();
-        let id = enqueue(&shared, "active".into(), e, Mode::Active, None);
-        finished(&shared, id);
-        assert!(hits.load(Ordering::SeqCst) > 0, "an active audit attacks");
-        let (points, note) = totals(&shared, &[id]);
-        assert_eq!(points, expected, "every point of the scan's own builder");
-        assert!(note.is_empty(), "{note}");
-    }
-
-    #[test]
     fn ranges_that_match_nothing_attack_nothing_and_say_so() {
         crate::scan::register_task_ops();
         crate::scan::register_scan_hooks();

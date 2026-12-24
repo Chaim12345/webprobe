@@ -586,6 +586,7 @@ fn pct_decode(s: &str) -> Vec<u8> {
 /// passwdX control is clean), and the scan must report it.
 #[test]
 fn active_scan_reports_traversal_against_a_vulnerable_server() {
+    crate::test_checks();
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -673,6 +674,7 @@ fn active_scan_reports_traversal_against_a_vulnerable_server() {
 /// cookie alone that a check has its payload in.
 #[test]
 fn a_payload_in_a_cookie_of_the_jar_is_sent() {
+    crate::test_checks();
     use std::io::{Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -1996,6 +1998,7 @@ fn has(v: &[ScanIssue], c: CheckDef) -> bool {
 
 #[test]
 fn check_library_is_derived_from_the_registry() {
+    crate::test_checks();
     let lib = check_library();
     // AR-10: the catalogue is the registry, not a second hand-kept list.
     assert_eq!(
@@ -2031,6 +2034,7 @@ fn check_library_is_derived_from_the_registry() {
 
 #[test]
 fn clean_https_response_produces_no_issues() {
+    crate::test_checks();
     let v = passive_check(&entry("/", true, &clean()));
     assert!(
         v.is_empty(),
@@ -2041,6 +2045,7 @@ fn clean_https_response_produces_no_issues() {
 
 #[test]
 fn unencrypted_communications_only_over_http() {
+    crate::test_checks();
     // plain HTTP: reported
     assert!(has(
         &passive_check(&entry("/", false, &clean())),
@@ -2055,6 +2060,7 @@ fn unencrypted_communications_only_over_http() {
 
 #[test]
 fn hsts_is_only_reported_over_https() {
+    crate::test_checks();
     let no_hsts: Vec<_> = CLEAN_HEADERS
         .iter()
         .copied()
@@ -2077,6 +2083,7 @@ fn hsts_is_only_reported_over_https() {
 
 #[test]
 fn every_missing_security_header_is_a_separate_issue() {
+    crate::test_checks();
     let bare = resp(
         "200 OK",
         &[("Content-Type", "text/html")],
@@ -2124,6 +2131,7 @@ fn every_missing_security_header_is_a_separate_issue() {
 /// SAMEORIGIN do.
 #[test]
 fn frameable_follows_burp_zm7y() {
+    crate::test_checks();
     let h: Vec<_> = CLEAN_HEADERS
         .iter()
         .copied()
@@ -2165,6 +2173,7 @@ fn frameable_follows_burp_zm7y() {
 
 #[test]
 fn cookie_flags_are_checked_individually() {
+    crate::test_checks();
     let body = "<html></html>";
     let mut h = CLEAN_HEADERS.to_vec();
     h.push((
@@ -2188,6 +2197,7 @@ fn cookie_flags_are_checked_individually() {
 
 #[test]
 fn secure_flag_is_only_required_on_https() {
+    crate::test_checks();
     let mut h = CLEAN_HEADERS.to_vec();
     h.push(("Set-Cookie", "sid=abc; HttpOnly; SameSite=Strict"));
     let v = passive_check(&entry("/", false, &resp("200 OK", &h, "<html></html>")));
@@ -2196,6 +2206,7 @@ fn secure_flag_is_only_required_on_https() {
 
 #[test]
 fn samesite_none_without_secure_is_reported() {
+    crate::test_checks();
     let mut h = CLEAN_HEADERS.to_vec();
     h.push(("Set-Cookie", "sid=abc; HttpOnly; SameSite=None"));
     let v = passive_check(&entry("/", true, &resp("200 OK", &h, "<html></html>")));
@@ -2204,6 +2215,7 @@ fn samesite_none_without_secure_is_reported() {
 
 #[test]
 fn cors_wildcard_null_and_reflection_with_credentials() {
+    crate::test_checks();
     let json = resp(
         "200 OK",
         &[
@@ -2288,6 +2300,7 @@ fn cors_wildcard_null_and_reflection_with_credentials() {
 
 #[test]
 fn reflected_origin_without_credentials_is_low() {
+    crate::test_checks();
     let e = entry_origin(
         "/api",
         true,
@@ -2306,6 +2319,7 @@ fn reflected_origin_without_credentials_is_low() {
 
 #[test]
 fn technology_headers_are_reported() {
+    crate::test_checks();
     let mut h = CLEAN_HEADERS.to_vec();
     h.push(("Server", "nginx/1.18.0"));
     h.push(("X-Powered-By", "PHP/8.1.2"));
@@ -2321,6 +2335,7 @@ fn technology_headers_are_reported() {
 
 #[test]
 fn stack_traces_are_disclosed() {
+    crate::test_checks();
     let body = "<html><pre>Traceback (most recent call last):\n  File \"app.py\"</pre></html>";
     let v = passive_check(&entry("/", true, &resp("200 OK", CLEAN_HEADERS, body)));
     assert!(
@@ -2336,6 +2351,7 @@ fn stack_traces_are_disclosed() {
 
 #[test]
 fn directory_listing_is_detected() {
+    crate::test_checks();
     let body = "<html><head><title>Index of /backup</title></head></html>";
     assert!(has(
         &passive_check(&entry(
@@ -2353,6 +2369,7 @@ fn directory_listing_is_detected() {
 
 #[test]
 fn git_and_env_files_served_from_the_web_root() {
+    crate::test_checks();
     let git = resp(
         "200 OK",
         CLEAN_HEADERS,
@@ -2378,6 +2395,7 @@ fn git_and_env_files_served_from_the_web_root() {
 
 #[test]
 fn login_form_over_http_and_mixed_content() {
+    crate::test_checks();
     let body = "<html><form action=\"http://example.com/login\"><input type=\"password\" name=\"p\" autocomplete=\"off\"></form></html>";
     let v = passive_check(&entry(
         "/login",
@@ -2407,6 +2425,7 @@ fn login_form_over_http_and_mixed_content() {
 
 #[test]
 fn password_field_without_autocomplete_off() {
+    crate::test_checks();
     let body = "<html><form action=\"https://example.com/login\"><input type=\"password\" name=\"p\"></form></html>";
     assert!(has(
         &passive_check(&entry("/login", true, &resp("200 OK", CLEAN_HEADERS, body))),
@@ -2421,6 +2440,7 @@ fn password_field_without_autocomplete_off() {
 
 #[test]
 fn cacheable_https_response_follows_burps_rule() {
+    crate::test_checks();
     let no_cc: Vec<_> = CLEAN_HEADERS
         .iter()
         .copied()
@@ -2481,6 +2501,7 @@ fn cacheable_https_response_follows_burps_rule() {
 
 #[test]
 fn cross_host_redirect_carrying_a_session_cookie() {
+    crate::test_checks();
     let mut h = CLEAN_HEADERS.to_vec();
     h.push(("Location", "https://other.example/next"));
     h.push((
@@ -2505,6 +2526,7 @@ fn cross_host_redirect_carrying_a_session_cookie() {
 
 #[test]
 fn email_private_ip_and_card_numbers_are_disclosed() {
+    crate::test_checks();
     let body = "<html>Contact admin@example.com from 10.1.2.3, card 4111 1111 1111 1111.</html>";
     let v = passive_check(&entry("/", true, &resp("200 OK", CLEAN_HEADERS, body)));
     assert!(has(&v, CH_EMAIL));
@@ -2518,6 +2540,7 @@ fn email_private_ip_and_card_numbers_are_disclosed() {
 
 #[test]
 fn robots_txt_is_reported() {
+    crate::test_checks();
     assert!(has(
         &passive_check(&entry(
             "/robots.txt",
@@ -2531,6 +2554,7 @@ fn robots_txt_is_reported() {
 
 #[test]
 fn binary_bodies_are_ignored_entirely() {
+    crate::test_checks();
     let mut body = Vec::from(&b"SQL syntax error admin@example.com 10.1.2.3"[..]);
     body.push(0);
     let mut raw = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nStrict-Transport-Security: max-age=31536000\r\n\r\n".to_vec();
@@ -2542,6 +2566,7 @@ fn binary_bodies_are_ignored_entirely() {
 
 #[test]
 fn huge_bodies_are_capped_at_256kb() {
+    crate::test_checks();
     assert_eq!(MAX_BODY_SCAN, 256 * 1024);
     let mut near = String::from("<html>");
     near.push_str(&"a".repeat(1000));
@@ -2566,6 +2591,7 @@ fn huge_bodies_are_capped_at_256kb() {
 
 #[test]
 fn passive_issues_are_deduplicated_per_host_and_path() {
+    crate::test_checks();
     let shared = net::Shared::new();
     // X-Powered-By is a WebProbe extra check (no Burp KB entry).
     shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
@@ -2668,6 +2694,7 @@ fn url_path_insertion_points_follow_burp() {
 /// burp.Zwwb.Zv).
 #[test]
 fn active_scan_finds_stored_xss_and_cookie_xss_on_a_local_server() {
+    crate::test_checks();
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -3001,6 +3028,7 @@ fn characterisation_server() -> u16 {
 /// this list identical.
 #[test]
 fn scan_configuration_switches_checks_and_insertion_types_off() {
+    crate::test_checks();
     let port = characterisation_server();
     let host = format!("127.0.0.1:{port}");
     let scan = |config: crate::scan_config::ScanConfig| -> Vec<String> {
@@ -3177,6 +3205,7 @@ fn characterisation_issues(concurrency: usize) -> (Arc<net::Shared>, u16, Vec<Is
 /// points run in order), so the distinct issues are compared.
 #[test]
 fn concurrent_active_scan_reports_the_same_issues() {
+    crate::test_checks();
     let (_, _, mut got) = characterisation_issues(10);
     got.dedup();
     let mut want: Vec<(String, String, String, String)> = CHARACTERISATION_ISSUES
@@ -3191,6 +3220,7 @@ fn concurrent_active_scan_reports_the_same_issues() {
 /// its repeats are part of what is pinned.
 #[test]
 fn characterisation_active_scan_issue_list() {
+    crate::test_checks();
     let (shared, port, got) = characterisation_issues(1);
     let host = format!("127.0.0.1:{port}");
     let want: Vec<(String, String, String, String)> = CHARACTERISATION_ISSUES
@@ -3565,6 +3595,7 @@ const CHARACTERISATION_ISSUES: &[(&str, &str, &str, &str)] = &[
 /// the local server.
 #[test]
 fn collaborator_pending_issues_carry_their_probe() {
+    crate::test_checks();
     let port = characterisation_server();
     let shared = net::Shared::new();
     let req = format!("GET /search?q=hello HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
@@ -3656,6 +3687,7 @@ fn collaborator_pending_issues_carry_their_probe() {
 /// evidence and falls back to the history entry only without it.
 #[test]
 fn passive_issues_carry_their_exchange_as_evidence() {
+    crate::test_checks();
     let e = entry("/page", false, &clean());
     let v = passive_check(&e);
     assert!(!v.is_empty());
@@ -3883,6 +3915,7 @@ fn url_path_folder_and_filename_insertion_points() {
 
 #[test]
 fn pooled_oob_hands_out_one_payload_per_slot_until_the_pool_is_dry() {
+    crate::test_checks();
     let shared = Shared::new();
     let req = b"GET /a?x=1&y=2 HTTP/1.1\r\nHost: h\r\n\r\n";
     let slots = slots_for(req, ScanSpeed::Normal, &Default::default());
@@ -3909,6 +3942,7 @@ fn pooled_oob_hands_out_one_payload_per_slot_until_the_pool_is_dry() {
 
 #[test]
 fn oob_slots_cover_every_point_and_xml_oob_where_it_applies() {
+    crate::test_checks();
     let req = b"GET /p?q=1 HTTP/1.1\r\nHost: h\r\n\r\n";
     // q (query), the URL parameter name (no out-of-band check runs on
     // it: Zibp.ZU, Zx8l, Zp7s), Referer (header), filename "p" (path).
@@ -4082,6 +4116,7 @@ fn xml_injection_follows_zp7s() {
 /// Cases probed against burp.Zh63.Zi (build 52685) with a 66-byte head.
 #[test]
 fn burp_sniffer_binary_gate() {
+    crate::test_checks();
     let head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n\r\n".to_vec();
     assert_eq!(head.len(), 66);
     let msg = |body: Vec<u8>| [head.clone(), body].concat();
@@ -4210,6 +4245,7 @@ fn card_scanner_follows_burp_zu0p() {
 
 #[test]
 fn non_burp_passive_issues_are_off_by_default() {
+    crate::test_checks();
     let shared = net::Shared::new();
     let mut h = CLEAN_HEADERS.to_vec();
     h.push(("X-Powered-By", "Express"));
@@ -4507,6 +4543,7 @@ fn issues_named(shared: &Shared, name: &str) -> Vec<ScanIssue> {
 /// the stored XSS by replaying GET /list after each payload.
 #[test]
 fn stored_input_pairs_across_items_and_stage_a4_finds_stored_xss() {
+    crate::test_checks();
     let (port, _) = guestbook(false);
     let shared = Shared::new();
     run_task(
@@ -4567,6 +4604,7 @@ fn stored_input_pairs_across_items_and_stage_a4_finds_stored_xss() {
 /// A4 runs on it, as when the items come in the other order.
 #[test]
 fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
+    crate::test_checks();
     let (port, _) = guestbook(false);
     let shared = Shared::new();
     run_task(
@@ -4616,6 +4654,7 @@ fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
 /// pair forms and stage A4 finds the stored XSS.
 #[test]
 fn stored_input_pairs_through_a_page_that_shows_only_the_newest_entries() {
+    crate::test_checks();
     let (port, _) = guestbook(false);
     let shared = Shared::in_memory();
     run_task(
@@ -4656,6 +4695,7 @@ fn stored_input_pairs_through_a_page_that_shows_only_the_newest_entries() {
 /// its own, so the pair forms.
 #[test]
 fn stored_input_pairs_through_a_single_slot_store() {
+    crate::test_checks();
     let (port, _) = guestbook(false);
     let shared = Shared::in_memory();
     run_task(
@@ -4685,6 +4725,7 @@ fn stored_input_pairs_through_a_single_slot_store() {
 /// extra checks no pair forms.
 #[test]
 fn an_unechoed_stored_value_is_linked_by_influence() {
+    crate::test_checks();
     for extras in [false, true] {
         let (port, _) = guestbook(false);
         let shared = Shared::in_memory();
@@ -5054,6 +5095,7 @@ fn stored_g11_skips_unsafe_retrieval_and_stops_after_first_family_hit() {
 /// (burp.Zpqv.Z_). Its own `q` reflection is not stored input.
 #[test]
 fn a_post_can_be_the_retrieval_request_and_own_reflection_is_not_stored() {
+    crate::test_checks();
     let (port, _) = guestbook(true);
     let shared = Shared::new();
     run_task(
@@ -5095,6 +5137,7 @@ fn a_post_can_be_the_retrieval_request_and_own_reflection_is_not_stored() {
 /// from an empty store.
 #[test]
 fn nothing_is_recorded_without_a_returned_token_and_scans_do_not_share_the_store() {
+    crate::test_checks();
     let (port, _) = guestbook(false);
     let shared = Shared::new();
     // GET /list?x=1 stores nothing and echoes nothing.
@@ -5127,6 +5170,7 @@ fn nothing_is_recorded_without_a_returned_token_and_scans_do_not_share_the_store
 /// Stop during stage A4: the stage ends at the next send.
 #[test]
 fn stop_ends_the_stored_stage() {
+    crate::test_checks();
     let (port, hits) = guestbook(false);
     let shared = Shared::new();
     run_task(
@@ -5989,6 +6033,7 @@ fn url_encoded_echo_of_a_boolean_payload_is_not_xpath_injection() {
 /// when an earlier cancelled scan left the stop flag set.
 #[test]
 fn crawl_and_audit_runs_after_a_cancelled_scan_left_the_stop_flag_set() {
+    crate::test_checks();
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -6033,6 +6078,7 @@ fn crawl_and_audit_runs_after_a_cancelled_scan_left_the_stop_flag_set() {
 /// insertion points, and both phases end Done.
 #[test]
 fn an_audit_records_its_phases_and_insertion_points() {
+    crate::test_checks();
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -6294,6 +6340,7 @@ fn a_scan_with_login_credentials_reaches_a_page_behind_the_login() {
 /// with the new session. With the setting off it logs in once only.
 #[test]
 fn a_session_lost_during_the_audit_is_restored() {
+    crate::test_checks();
     use std::io::{Read, Write};
     use std::sync::atomic::AtomicUsize;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -6433,6 +6480,7 @@ fn a_session_lost_during_the_audit_is_restored() {
 /// first, not none.
 #[test]
 fn a_second_scan_of_the_same_items_audits_them_again() {
+    crate::test_checks();
     let (port, hits) = guestbook(false);
     let shared = Shared::in_memory();
     let items = || {
@@ -6456,6 +6504,7 @@ fn a_second_scan_of_the_same_items_audits_them_again() {
 /// in the same project crawls and audits again.
 #[test]
 fn a_second_crawl_and_audit_of_the_same_start_url_audits_again() {
+    crate::test_checks();
     let (port, hits) = guestbook(false);
     let shared = Shared::in_memory();
     let start = vec![format!("http://127.0.0.1:{port}/list")];
@@ -6475,6 +6524,7 @@ fn a_second_crawl_and_audit_of_the_same_start_url_audits_again() {
 /// send context, and the default run is left alone.
 #[test]
 fn a_scan_started_in_a_task_run_counts_on_that_run() {
+    crate::test_checks();
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -6594,6 +6644,7 @@ fn unrendered_media_type_needs_nosniff_and_a_non_markup_type() {
 /// the BurpSy upload preview at Information/Certain).
 #[test]
 fn reflected_xss_on_a_nosniff_plain_text_response_is_information() {
+    crate::test_checks();
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -6685,6 +6736,7 @@ fn reflected_xss_on_a_nosniff_plain_text_response_is_information() {
 /// listener, and matching the interactions raises SMTP header injection.
 #[test]
 fn smtp_header_injection_end_to_end_on_the_local_smtp_listener() {
+    crate::test_checks();
     use std::io::{Read, Write};
     let mut collab = webprobe_collab::collaborator::CollaboratorState::new();
     let smtp_port = collab.start_smtp_on(0).expect("SMTP listener");
@@ -6791,6 +6843,7 @@ fn smtp_header_injection_end_to_end_on_the_local_smtp_listener() {
 /// the kind.
 #[test]
 fn a_real_mail_to_a_scan_payload_is_an_smtp_interaction() {
+    crate::test_checks();
     use std::io::{Read, Write};
     let run = |sends_mail: bool| {
         let mut collab = webprobe_collab::collaborator::CollaboratorState::new();
@@ -6924,6 +6977,7 @@ fn a_real_mail_to_a_scan_payload_is_an_smtp_interaction() {
 /// and reports no issue type the selection excludes.
 #[test]
 fn a_passive_only_library_config_runs_no_active_checks() {
+    crate::test_checks();
     let items = |port| {
         vec![
             guestbook_entry(port, "POST", "/comment", "c=hi"),
@@ -6976,6 +7030,7 @@ fn a_passive_only_library_config_runs_no_active_checks() {
 /// audited, so far fewer probes are sent than with the limits off.
 #[test]
 fn a_target_that_stops_answering_fails_the_audit_item() {
+    crate::test_checks();
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -7085,6 +7140,7 @@ fn a_target_that_stops_answering_fails_the_audit_item() {
 /// getting its full audit, and with the setting off nothing is shortened.
 #[test]
 fn a_frequent_cookie_the_server_ignores_gets_the_lightweight_audit() {
+    crate::test_checks();
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicU64, Ordering};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -7195,6 +7251,7 @@ fn a_frequent_cookie_the_server_ignores_gets_the_lightweight_audit() {
 /// 4 to 6 would get only the lightweight audit and no issue.
 #[test]
 fn a_frequent_cookie_that_raises_an_issue_keeps_its_full_audit() {
+    crate::test_checks();
     use std::io::{Read, Write};
     use std::sync::atomic::Ordering;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -7301,6 +7358,7 @@ fn a_frequent_cookie_that_raises_an_issue_keeps_its_full_audit() {
 /// would get only the lightweight audit.
 #[test]
 fn a_frequent_cookie_raising_an_mk_built_issue_keeps_its_full_audit() {
+    crate::test_checks();
     use std::io::{Read, Write};
     use std::sync::atomic::Ordering;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -7401,6 +7459,7 @@ fn a_frequent_cookie_raising_an_mk_built_issue_keeps_its_full_audit() {
 /// mismatch" 401; that difference alone once raised both issues.
 #[test]
 fn a_jwt_rejected_with_a_different_message_is_not_accepted() {
+    crate::test_checks();
     use std::io::{Read, Write};
     use std::sync::atomic::Ordering;
     const HS256: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
@@ -7503,6 +7562,7 @@ fn a_jwt_rejected_with_a_different_message_is_not_accepted() {
 /// and is when the setting is off.
 #[test]
 fn traversal_is_skipped_on_a_value_unlike_a_file_name() {
+    crate::test_checks();
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -7574,6 +7634,7 @@ fn traversal_is_skipped_on_a_value_unlike_a_file_name() {
 /// moved there, and is not when the move is off.
 #[test]
 fn a_url_parameter_moved_to_the_body_is_audited_there() {
+    crate::test_checks();
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -7652,6 +7713,7 @@ fn a_url_parameter_moved_to_the_body_is_audited_there() {
 /// runs it.
 #[test]
 fn code_injection_languages_have_the_time_based_check() {
+    crate::test_checks();
     for name in [
         "Perl code injection",
         "Ruby code injection",

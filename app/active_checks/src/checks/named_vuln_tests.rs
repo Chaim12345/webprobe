@@ -84,6 +84,7 @@ fn product(text: &str, before: &str) -> Option<u64> {
 
 #[test]
 fn shellshock_is_reported_when_the_shell_does_the_arithmetic() {
+    crate::test_checks();
     let (port, _) = lab(|raw| {
         let ua = header(raw, "User-Agent").unwrap_or_default();
         match product(ua, "wpss$((") {
@@ -100,6 +101,7 @@ fn shellshock_is_reported_when_the_shell_does_the_arithmetic() {
 
 #[test]
 fn shellshock_is_reported_when_only_the_delay_shows() {
+    crate::test_checks();
     let (port, _) = lab(|raw| {
         let ua = header(raw, "User-Agent").unwrap_or_default();
         if let Some((_, n)) = ua.split_once("/bin/sleep ")
@@ -118,6 +120,7 @@ fn shellshock_is_reported_when_only_the_delay_shows() {
 
 #[test]
 fn a_server_that_only_echoes_the_headers_has_no_shellshock() {
+    crate::test_checks();
     let (port, seen) = lab(|raw| response("", raw));
     let shared = scan(port, "active.shellshock", "/cgi-bin/status", &Vec::new());
     assert!(issues(&shared).is_empty(), "{:?}", issues(&shared));
@@ -126,6 +129,7 @@ fn a_server_that_only_echoes_the_headers_has_no_shellshock() {
 
 #[test]
 fn struts_is_reported_when_the_expression_sets_a_response_header() {
+    crate::test_checks();
     let (port, _) = lab(|raw| {
         let ct = header(raw, "Content-Type").unwrap_or_default();
         match product(ct, "\"\"+(") {
@@ -149,6 +153,7 @@ fn struts_is_reported_when_the_expression_sets_a_response_header() {
 
 #[test]
 fn a_server_that_ignores_the_content_type_has_no_struts_issue() {
+    crate::test_checks();
     let (port, seen) = lab(|raw| response("", raw));
     let shared = scan(
         port,
@@ -186,6 +191,7 @@ fn lookup(token: &str) -> webprobe_collab::collaborator::Interaction {
 
 #[test]
 fn log4shell_is_reported_when_the_server_looks_the_name_up() {
+    crate::test_checks();
     let (port, seen) = lab(|_| response("", "ok"));
     let shared = scan(port, LOG4SHELL_ID, "/s?q=1", &collaborator("oast.test"));
     assert!(issues(&shared).is_empty(), "nothing before the lookup");
@@ -204,6 +210,7 @@ fn log4shell_is_reported_when_the_server_looks_the_name_up() {
 
 #[test]
 fn log4shell_stays_quiet_when_no_name_is_looked_up() {
+    crate::test_checks();
     let (port, _) = lab(|_| response("", "ok"));
     let shared = scan(port, LOG4SHELL_ID, "/s?q=1", &collaborator("oast.test"));
     assert!(shared.oob.match_interactions(&[lookup("other")]).is_empty());
@@ -212,6 +219,7 @@ fn log4shell_stays_quiet_when_no_name_is_looked_up() {
 
 #[test]
 fn log4shell_is_skipped_and_says_so_without_a_collaborator_server() {
+    crate::test_checks();
     for oob in [Vec::new(), collaborator("local")] {
         let (port, seen) = lab(|_| response("", "ok"));
         let shared = scan(port, LOG4SHELL_ID, "/s?q=1", &oob);
@@ -229,6 +237,7 @@ fn log4shell_is_skipped_and_says_so_without_a_collaborator_server() {
 
 #[test]
 fn the_named_probes_send_nothing_without_the_webprobe_extra_checks() {
+    crate::test_checks();
     for check in [
         "active.shellshock",
         "active.struts-content-type",

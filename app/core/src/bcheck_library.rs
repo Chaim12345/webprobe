@@ -337,6 +337,8 @@ mod tests {
     /// the enabled one; both remain after a restart.
     #[test]
     fn a_scan_runs_only_the_enabled_library_checks() {
+        webprobe_active_checks::register();
+        webprobe_passive_checks::register();
         let (src_dir, lib) = (temp_dir("src"), temp_dir("lib"));
         let second = LEAK
             .replace("Response-level (passive) check", "Token in response")

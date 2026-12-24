@@ -3,6 +3,7 @@
 /// hash is not. Skipped when no Chromium is available.
 #[test]
 fn dom_xss_hash_slice_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -50,6 +51,7 @@ fn dom_xss_hash_slice_against_a_live_lab() {
 /// available.
 #[test]
 fn a_page_that_uses_regexp_statics_is_analysed_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -92,6 +94,7 @@ fn a_page_that_uses_regexp_statics_is_analysed_against_a_live_lab() {
 /// real browser. Skipped when no Chromium is available.
 #[test]
 fn dom_families_batch1_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -169,6 +172,7 @@ fn dom_families_batch1_against_a_live_lab() {
 /// real browser. Skipped when no Chromium is available.
 #[test]
 fn dom_families_batch2_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -754,6 +758,7 @@ fn a_check_follows_redirects_as_a_browser_does() {
 /// page, not to the upload form.
 #[test]
 fn the_php_check_follows_a_chain_of_relative_redirects() {
+    crate::test_checks();
     let (port, seen) = redirecting_lab(|path| match path {
         "/form/upload" => Some("/files/list"),
         "/files/list" => Some("?new=1"),
@@ -871,6 +876,7 @@ fn recorder_picks_probe_and_control() {
 /// trace.axd with the tracecontent span, DEBUG with the 500 marker.
 #[test]
 fn r10_host_checks_against_a_live_lab() {
+    crate::test_checks();
     use std::io::{Read, Write};
     use std::sync::Arc;
     use webprobe_support::sync::Mutex;
@@ -1035,6 +1041,7 @@ fn jwk_set_private_material_follows_burp() {
 /// paths and a set with a private key at another; other paths answer 404.
 #[test]
 fn jwk_set_disclosed_against_a_live_lab() {
+    crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, path, _raw| {
         let body = match path {
@@ -1285,6 +1292,7 @@ const HIDDEN_H2_DETAIL: &str = "The server did not list <b>h2</b> in the ALPN fi
 /// Certain, at the base request.
 #[test]
 fn hidden_http2_is_reported_when_h2_answers_without_alpn() {
+    crate::test_checks();
     let (port, log) = hidden_h2_lab(vec![], true);
     assert_eq!(
         hidden_h2_scan(port, true),
@@ -1303,6 +1311,7 @@ fn hidden_http2_is_reported_when_h2_answers_without_alpn() {
 /// goes out, but no forced HTTP/2 probe is sent (S-05).
 #[test]
 fn hidden_http2_is_skipped_when_the_project_http2_setting_is_off() {
+    crate::test_checks();
     let (port, log) = hidden_h2_lab(vec![], true);
     assert_eq!(hidden_h2_scan_with_http2(port, true, false), []);
     assert_eq!(*log.lock(), [(false, "http/1.1")], "no forced probe");
@@ -1312,6 +1321,7 @@ fn hidden_http2_is_skipped_when_the_project_http2_setting_is_off() {
 /// skips the host it already knows speaks h2, burp.Zhx5.ZS): not reported.
 #[test]
 fn hidden_http2_is_not_reported_when_alpn_advertises_h2() {
+    crate::test_checks();
     let (port, log) = hidden_h2_lab(vec![b"h2".to_vec(), b"http/1.1".to_vec()], true);
     assert_eq!(hidden_h2_scan(port, true), []);
     let log = log.lock();
@@ -1325,6 +1335,7 @@ fn hidden_http2_is_not_reported_when_alpn_advertises_h2() {
 /// agrees on HTTP/1.1. Neither is reported.
 #[test]
 fn hidden_http2_is_not_reported_for_http1_only_servers() {
+    crate::test_checks();
     let (port, log) = hidden_h2_lab(vec![], false);
     assert_eq!(hidden_h2_scan(port, true), []);
     assert_eq!(*log.lock(), [(false, "http/1.1"), (false, "refused h2")]);
@@ -1341,6 +1352,7 @@ fn hidden_http2_is_not_reported_for_http1_only_servers() {
 /// as a response (the forced send returns it) but is not reported.
 #[test]
 fn hidden_http2_is_not_reported_for_status_zero() {
+    crate::test_checks();
     let zero: &[u8] = b"HTTP/1.1 000 Zero\r\nContent-Length: 0\r\n\r\n";
     let (port, _) = hidden_h2_lab_answering(vec![], true, zero);
     let shared = crate::net::Shared::new();
@@ -1368,6 +1380,7 @@ fn hidden_http2_is_not_reported_for_status_zero() {
 /// HTTP target gets the baseline only.
 #[test]
 fn hidden_http2_skips_plain_http() {
+    crate::test_checks();
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = hits.clone();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1531,6 +1544,7 @@ fn lab_scan_with(
 /// browser. Skipped when no Chromium is available.
 #[test]
 fn dom_families_batch3_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -1618,6 +1632,7 @@ fn dom_families_batch3_against_a_live_lab() {
 /// available.
 #[test]
 fn dom_families_batch4_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -1738,6 +1753,7 @@ fn dom_families_batch4_against_a_live_lab() {
 /// available.
 #[test]
 fn dom_jquery_sinks_are_tentative_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -1782,6 +1798,7 @@ setTimeout(function () { jQuery('<p>x</p>').html(location.hash.slice(1)); }, 50)
 /// calls fail (no directory behind them), which is after the sink is seen.
 #[test]
 fn dom_local_file_path_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -1832,6 +1849,7 @@ try {
 /// called in the same task, is still seen (no wait for the next poll).
 #[test]
 fn dom_jquery_method_attached_late_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -1876,6 +1894,7 @@ jQuery().html(decodeURIComponent(location.hash.slice(1)));
 /// way jQuery does: `new jQuery.fn.init(selector)`.
 #[test]
 fn dom_jquery_constructor_markup_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -1925,6 +1944,7 @@ setTimeout(function () {
 /// Skipped when no Chromium is available.
 #[test]
 fn dom_web_message_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -1992,6 +2012,7 @@ fn dom_web_message_against_a_live_lab() {
 /// available.
 #[test]
 fn dom_ajax_header_name_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -2030,6 +2051,7 @@ fn dom_ajax_header_name_against_a_live_lab() {
 /// Skipped when no Chromium is available.
 #[test]
 fn dom_setattribute_variants_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -2097,6 +2119,7 @@ fn dom_setattribute_variants_against_a_live_lab() {
 /// is available.
 #[test]
 fn dom_jquery_attr_and_helpers_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -2174,6 +2197,7 @@ jQuery.globalEval = function (v) {};
 /// Skipped when no Chromium is available.
 #[test]
 fn dom_jquery_parsejson_parsexml_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -2358,6 +2382,7 @@ window.jQuery = j; jQuery.parseXML(location.hash.slice(1)); }}, 100);</script></
 /// available.
 #[test]
 fn dom_search_source_reaches_selected_families_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -2419,6 +2444,7 @@ try { document.evaluate(s, document, null, 0, null); } catch (e) {}
 /// the same page written safely. Skipped when no Chromium is available.
 #[test]
 fn dom_named_query_parameter_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -2563,6 +2589,7 @@ fn dom_named_query_parameter_against_a_live_lab() {
 /// browser launch and request traffic are not.
 #[test]
 fn dom_families_skip_non_get_and_non_html() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -2613,6 +2640,7 @@ fn dom_families_skip_non_get_and_non_html() {
 /// camelCase IDL property). Skipped when no Chromium is available.
 #[test]
 fn dom_property_assignment_fixtures_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -2686,6 +2714,7 @@ var a = document.createElement('a'); a.href = location.hash.slice(1);
 /// every carrying style (JSON body, GET parameter, form body).
 #[test]
 fn r10_graphql_checks_against_a_live_lab() {
+    crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, _path, raw| {
         let (body, ct) = if raw.contains("__schema") {
@@ -2746,6 +2775,7 @@ fn r10_graphql_checks_against_a_live_lab() {
 /// hardened one (introspection off, no field suggestions, JSON only).
 #[test]
 fn f02_graphql_pack_all_five_and_nothing_on_a_hardened_server() {
+    crate::test_checks();
     fn reply(ct: &str, status: &str, body: &str) -> String {
         format!(
             "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -2855,6 +2885,7 @@ fn f02_graphql_pack_all_five_and_nothing_on_a_hardened_server() {
 /// Burp's common paths from a request to another page.
 #[test]
 fn graphql_endpoint_discovered_against_a_live_lab() {
+    crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, path, raw| {
         let gql = path.split('?').next() == Some("/graphql") && raw.contains("__typename");
@@ -2893,6 +2924,7 @@ fn graphql_endpoint_discovered_against_a_live_lab() {
 /// and answers 415 to anything but a JSON POST.
 #[test]
 fn graphql_checks_stay_quiet_on_a_hardened_server() {
+    crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |method, _path, raw| {
         let json_post = method == "POST"
@@ -2958,6 +2990,7 @@ fn graphql_checks_stay_quiet_on_a_hardened_server() {
 /// under /files/ is a 404, so the random-name controls stay flat.
 #[test]
 fn r10_spoofable_ip_and_backup_file_against_a_live_lab() {
+    crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, path, raw| {
         let xff = raw.lines().find_map(|l| {
@@ -3004,6 +3037,7 @@ fn r10_spoofable_ip_and_backup_file_against_a_live_lab() {
 /// it on /guarded (enforced). The check must report /open only.
 #[test]
 fn r10_broken_access_control_against_a_live_lab() {
+    crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, target, raw| {
         let authed = raw.to_ascii_lowercase().contains("\r\ncookie:");
@@ -3068,6 +3102,7 @@ fn r10_broken_access_control_against_a_live_lab() {
 
 #[test]
 fn bac_non_get_sends_no_requests_beyond_the_scanner_baseline() {
+    crate::test_checks();
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -3096,6 +3131,7 @@ fn bac_non_get_sends_no_requests_beyond_the_scanner_baseline() {
 
 #[test]
 fn host_probe_checks_use_expected_requests_and_reject_soft_errors() {
+    crate::test_checks();
     use std::sync::Arc;
     use webprobe_support::sync::Mutex;
     for positive in [true, false] {
@@ -3161,6 +3197,7 @@ fn host_probe_checks_use_expected_requests_and_reject_soft_errors() {
 
 #[test]
 fn react2shell_does_not_post_without_a_fingerprint() {
+    crate::test_checks();
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -3189,6 +3226,7 @@ fn react2shell_does_not_post_without_a_fingerprint() {
 /// both probes again and report both issues.
 #[test]
 fn host_probe_claim_is_released_when_the_probe_transport_fails() {
+    crate::test_checks();
     use std::io::{Read, Write};
     use std::sync::Arc;
     use webprobe_support::sync::Mutex;
@@ -3374,6 +3412,7 @@ fn cache_lab(cache: bool) -> u16 {
 
 #[test]
 fn r10_cache_poisoning_needs_a_clean_retrieval() {
+    crate::test_checks();
     let keep = ["active.web-cache-poisoning"];
     let port = cache_lab(true);
     let req = format!("GET /home HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
@@ -3399,6 +3438,7 @@ fn r10_cache_poisoning_needs_a_clean_retrieval() {
 /// error message.
 #[test]
 fn r10_el_and_xpath_against_a_live_lab() {
+    crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, target, _raw| {
         let q = target
@@ -3458,6 +3498,7 @@ fn r10_el_and_xpath_against_a_live_lab() {
 /// never errors raises neither issue.
 #[test]
 fn el_and_xpath_are_not_reported_on_a_page_that_only_echoes() {
+    crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, target, _raw| {
         let v = target
@@ -3584,6 +3625,7 @@ fn collaborator_everywhere_sni_probe_for_https_targets() {
 /// the target's own name.
 #[test]
 fn collaborator_everywhere_sends_the_sni_probe_to_a_tls_lab() {
+    crate::test_checks();
     let shared = crate::net::Shared::new();
     let (port, log) = crate::net::tls_sni_lab(&shared);
     let mut cfg = crate::scan_config::ScanConfig::default();
@@ -3755,6 +3797,7 @@ fn hardening_evidence_filter_preserves_order_and_empty_responses() {
 
 #[test]
 fn dom_families_share_one_probe_and_refresh_on_the_next_run() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -3850,6 +3893,7 @@ fn dom_families_share_one_probe_and_refresh_on_the_next_run() {
 /// no browser is available.
 #[test]
 fn dom_source_provenance_matrix_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -3964,6 +4008,7 @@ fn dom_source_provenance_matrix_against_a_live_lab() {
 /// location.hash only). Skipped when no Chromium is available.
 #[test]
 fn dom_xss_reflected_variant_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -4030,6 +4075,7 @@ fn dom_xss_reflected_variant_against_a_live_lab() {
 /// requested with a stored token.
 #[test]
 fn dom_xss_stored_variant_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -4096,6 +4142,7 @@ fn dom_xss_stored_variant_against_a_live_lab() {
 /// from the two-request admitted DOM operation.
 #[test]
 fn dom_session_headers_and_mixed_same_sink_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -4158,6 +4205,7 @@ fn dom_session_headers_and_mixed_same_sink_against_a_live_lab() {
 /// per-URL cache prevents every other family from trying again.
 #[test]
 fn dom_unknown_submission_outcome_is_not_replayed_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -4231,6 +4279,7 @@ fn dom_unknown_submission_outcome_is_not_replayed_against_a_live_lab() {
 /// when a hypothetical subsequent query fetch would contain script text.
 #[test]
 fn dom_reflection_uses_only_fulfilled_navigation_response_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -4281,6 +4330,7 @@ fn dom_reflection_uses_only_fulfilled_navigation_response_against_a_live_lab() {
 /// same 64-request operation cap. Baseline is outside that operation.
 #[test]
 fn dom_outer_submission_and_resources_share_request_cap_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -4324,6 +4374,7 @@ fn dom_outer_submission_and_resources_share_request_cap_against_a_live_lab() {
 
 #[test]
 fn dom_form_action_real_properties_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -4370,6 +4421,7 @@ fn dom_form_action_real_properties_against_a_live_lab() {
 /// Skipped when no Chromium is available.
 #[test]
 fn dom_prototype_pollution_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -4437,6 +4489,7 @@ function parseqs(s, filter) { var cfg = {}; s.replace(/^[?#]/, '').split('&').fo
 /// inert tokens. Skipped when no Chromium is available.
 #[test]
 fn dom_prototype_pollution_multi_family_isolation_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -4566,6 +4619,7 @@ function parseqs(s) { var cfg = {}; s.replace(/^[?#]/, '').split('&').forEach(fu
 /// The stored half needs the opt-in stored submission (`stored_dom`).
 #[test]
 fn dom_pollution_stored_exclusion_and_combined_budget_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -4827,6 +4881,7 @@ fn file_param_lab(
 
 #[test]
 fn r10_file_path_manip_pulls_a_known_file() {
+    crate::test_checks();
     let seen = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
     let port = file_param_lab(true, seen.clone());
     let host = format!("127.0.0.1:{port}");
@@ -4911,6 +4966,7 @@ fn r10_file_path_manip_pulls_a_known_file() {
 /// Silverlight policy 404s (silent).
 #[test]
 fn r10_crossdomain_policy_against_a_live_lab() {
+    crate::test_checks();
     let paths = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
     let paths2 = paths.clone();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -5005,6 +5061,7 @@ fn r10_crossdomain_policy_against_a_live_lab() {
 /// iPhone User-Agent; a header-independent lab stays silent.
 #[test]
 fn r10_header_dependent_response_against_a_live_lab() {
+    crate::test_checks();
     let dependent = |_method: &str, _path: &str, raw: &str| {
         let referer = raw
             .lines()
@@ -5103,6 +5160,7 @@ fn r10_header_dependent_response_against_a_live_lab() {
 /// a plain lab that never expands must stay silent.
 #[test]
 fn r10_xml_entity_expansion_against_a_live_lab() {
+    crate::test_checks();
     let expander = |_method: &str, _path: &str, raw: &str| {
         let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");
         let expanded = (|| {
@@ -5215,6 +5273,7 @@ fn xml_body_request_framing_is_always_valid() {
 
 #[test]
 fn host_probe_incomplete_wire_attempts_wait_for_a_new_explicit_scan() {
+    crate::test_checks();
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -5299,6 +5358,7 @@ fn host_probe_incomplete_wire_attempts_wait_for_a_new_explicit_scan() {
 
 #[test]
 fn host_probe_unknown_routed_batch_has_zero_direct_egress() {
+    crate::test_checks();
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -5366,6 +5426,7 @@ fn host_probe_unknown_routed_batch_has_zero_direct_egress() {
 /// raise nothing (Burp sends `%41` as `%2541`).
 #[test]
 fn suspicious_input_transformation_against_a_live_lab() {
+    crate::test_checks();
     fn decode(s: &str) -> Vec<u8> {
         let b = s.as_bytes();
         let mut out = Vec::new();
@@ -5439,6 +5500,7 @@ fn suspicious_input_transformation_against_a_live_lab() {
 /// backup files: the answers differ only by the echoed name.
 #[test]
 fn a_server_that_echoes_the_path_has_no_backup_file() {
+    crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, path, _raw| {
         let body = format!("<html><body>hello {path}</body></html>");
@@ -5467,6 +5529,7 @@ fn a_server_that_echoes_the_path_has_no_backup_file() {
 /// backup copy.
 #[test]
 fn a_home_page_fallback_or_a_decoded_echo_is_no_backup_file() {
+    crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, path, _raw| {
         let home =
@@ -5506,6 +5569,7 @@ fn a_home_page_fallback_or_a_decoded_echo_is_no_backup_file() {
 /// page is still found once the per-name controls are skipped (RV-20).
 #[test]
 fn a_backup_copy_on_a_catch_all_server_is_found() {
+    crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, path, _raw| {
         let body = if path == "/files/index.php.bak" {
@@ -5541,6 +5605,7 @@ fn a_backup_copy_on_a_catch_all_server_is_found() {
 /// another query string sends nothing more.
 #[test]
 fn backup_file_requests_per_path_are_pinned() {
+    crate::test_checks();
     use std::sync::{Arc, Mutex};
     let count = |ok: bool| {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -5887,6 +5952,7 @@ fn h2_te_smuggling_is_found_on_a_downgrading_front_end() {
 /// smuggling, medium and tentative, with HTTP/2 evidence.
 #[test]
 fn request_smuggling_check_reports_h2_te_over_https() {
+    crate::test_checks();
     let port = h2_downgrade_lab(Downgrade::PassTe);
     let shared = crate::net::Shared::in_memory();
     let mut cfg = crate::scan_config::ScanConfig::default();
@@ -5997,6 +6063,7 @@ fn closes_on_a_bad_chunk(closed: std::sync::Arc<std::sync::atomic::AtomicUsize>)
 /// on it: no smuggling issue (#1833).
 #[test]
 fn request_smuggling_check_does_not_take_a_closed_connection_for_a_hang() {
+    crate::test_checks();
     let closed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let port = closes_on_a_bad_chunk(closed.clone());
     let shared = crate::net::Shared::in_memory();
@@ -6186,6 +6253,7 @@ fn grpc_sql_lab_with(drop_confirms: Option<std::sync::Arc<std::sync::atomic::Ato
 /// on; with them off, no gRPC probe is sent and nothing is reported.
 #[test]
 fn a_grpc_request_is_scanned_end_to_end_against_a_grpc_server() {
+    crate::test_checks();
     let port = grpc_sql_lab();
     let scan = |extra: bool| {
         let shared = crate::net::Shared::in_memory();
@@ -6254,6 +6322,7 @@ fn a_grpc_request_is_scanned_end_to_end_against_a_grpc_server() {
 /// reaches the server as gRPC. With extra checks off, nothing is reported.
 #[test]
 fn a_point_check_finds_sql_injection_in_a_grpc_field_through_the_json_view() {
+    crate::test_checks();
     let port = grpc_sql_lab();
     let scan = |extra: bool| {
         let shared = crate::net::Shared::in_memory();
@@ -6319,6 +6388,7 @@ fn a_point_check_finds_sql_injection_in_a_grpc_field_through_the_json_view() {
 /// so a dropped connection does not lower the finding to Tentative.
 #[test]
 fn a_grpc_confirm_without_an_answer_is_sent_again() {
+    crate::test_checks();
     let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let port = grpc_sql_lab_with(Some(seen.clone()));
     let shared = crate::net::Shared::in_memory();
@@ -6378,6 +6448,7 @@ fn a_grpc_confirm_without_an_answer_is_sent_again() {
 /// plain variant. Skipped when no Chromium is available.
 #[test]
 fn reflected_dom_variants_of_other_families_against_a_live_lab() {
+    crate::test_checks();
     if crate::crawl::chromium_binary().is_none() {
         return;
     }
@@ -6447,6 +6518,7 @@ fn reflected_dom_variants_of_other_families_against_a_live_lab() {
 /// reported on that field, and the safe `days` field gets nothing.
 #[test]
 fn a_wsdl_alone_drives_an_audit_that_finds_sql_injection() {
+    crate::test_checks();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, _path, raw| {
         let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");

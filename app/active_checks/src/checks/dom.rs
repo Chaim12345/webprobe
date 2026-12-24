@@ -1200,6 +1200,7 @@ fn dom_probe_tokens_are_distinct_and_substituted() {
 
 #[test]
 fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress() {
+    crate::test_checks();
     use std::sync::atomic::Ordering;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -1342,6 +1343,7 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
 
 #[test]
 fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress() {
+    crate::test_checks();
     use std::sync::atomic::Ordering;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();

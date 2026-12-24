@@ -692,6 +692,8 @@ fn passive_weak_secret_dedupe_skips_a_token_already_tried() {
 
 #[test]
 fn passive_checks_are_registered_and_switchable() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     use webprobe_passive_checks::passive_checks::{PASSIVE_CHECKS, run_passive};
     for id in [
         "passive.jwt-weak-hmac-secret",
@@ -1036,6 +1038,8 @@ fn responder_self_check() {
 
 #[test]
 fn active_jwt_app_that_verifies_signatures_reports_nothing() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     let issues = cookie_scan(App::Proper, &[]);
     assert!(
         jwt_issue_names(&issues).is_empty(),
@@ -1046,6 +1050,8 @@ fn active_jwt_app_that_verifies_signatures_reports_nothing() {
 
 #[test]
 fn active_jwt_app_that_does_not_use_the_token_reports_nothing() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     // The control token cannot be told from the original: no verdict possible.
     let issues = cookie_scan(App::Unused, &[]);
     assert!(
@@ -1057,6 +1063,8 @@ fn active_jwt_app_that_does_not_use_the_token_reports_nothing() {
 
 #[test]
 fn active_jwt_signature_not_verified_is_reported_with_burps_name() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     let issues = cookie_scan(App::IgnoresSignature, &[]);
     let names = jwt_issue_names(&issues);
     assert!(
@@ -1094,6 +1102,8 @@ fn active_jwt_signature_not_verified_is_reported_with_burps_name() {
 
 #[test]
 fn active_jwt_issue_is_switchable_by_its_id() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     let issues = cookie_scan(
         App::IgnoresSignature,
         &["active.jwt.jwt-signature-not-verified"],
@@ -1113,6 +1123,8 @@ fn active_jwt_issue_is_switchable_by_its_id() {
 
 #[test]
 fn active_jwt_none_algorithm_is_reported_and_only_that() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     let issues = cookie_scan(App::AcceptsNone, &[]);
     let names = jwt_issue_names(&issues);
     assert!(
@@ -1138,6 +1150,8 @@ fn active_jwt_none_algorithm_is_reported_and_only_that() {
 
 #[test]
 fn active_jwt_attacks_a_bearer_token_in_a_query_parameter() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     // applies_to / run strip a "Bearer " prefix from the value.
     let (port, seen) = responder(App::IgnoresSignature);
     let t = app_token();
@@ -1157,6 +1171,8 @@ fn active_jwt_attacks_a_bearer_token_in_a_query_parameter() {
 
 #[test]
 fn active_jwt_attacks_a_bearer_token_in_an_x_header() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     // Header insertion points are the X-* headers, User-Agent and Referer.
     let (port, seen) = responder(App::IgnoresSignature);
     let (_, issues) = scan(
@@ -1228,6 +1244,8 @@ fn jwt_point_index(req: &str, name: &str) -> usize {
 
 #[test]
 fn active_jwt_jku_and_x5u_send_a_collaborator_url_and_register_the_id() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     let (port, seen) = responder(App::Proper);
     let req = format!(
         "GET /me HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tok={}\r\n\r\n",
@@ -1327,6 +1345,8 @@ fn http_interaction(token: &str) -> crate::collaborator::Interaction {
 
 #[test]
 fn active_jwt_jku_interaction_raises_the_jwt_issue() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     let (port, _) = responder(App::Proper);
     let req = format!(
         "GET /me HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tok={}\r\n\r\n",
@@ -1357,6 +1377,8 @@ fn active_jwt_jku_interaction_raises_the_jwt_issue() {
 
 #[test]
 fn active_jwt_scan_requests_jku_and_x5u_collaborator_slots() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     let t = app_token();
     let req = format!("GET /me HTTP/1.1\r\nHost: h\r\nCookie: tok={t}\r\n\r\n");
     let k = jwt_point_index(&req, "tok");

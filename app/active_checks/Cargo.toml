@@ -9,6 +9,10 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# F-22: forwards the engine's agent support to the moved agent tests.
+agent = ["webprobe-engine/agent"]
+
 [dependencies]
 webprobe-analysis = { path = "../analysis" }
 webprobe-codec = { path = "../codec" }

@@ -162,6 +162,8 @@ fn h2_frames(rng: &mut Rng) -> Vec<u8> {
 /// (deterministic seed). How fast they run is `fuzzing_stays_fast`.
 #[test]
 fn parsers_survive_random_and_mutated_input() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     assert_eq!(fuzz_rounds(3000), 3000);
 }
 
