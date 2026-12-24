@@ -208,6 +208,21 @@ pub fn startup(app: &mut crate::App) -> bool {
     }
 }
 
+/// The session goes on with the project at `path`: its marker goes there. Left
+/// at the first project it would report a crash of one that was saved and left,
+/// and none of the one that was open.
+pub fn switched(app: &mut crate::App, path: &Path) {
+    let Some(old) = app.eng.marker.take() else {
+        return;
+    };
+    let (new, pid) = (marker_path(path), std::process::id());
+    if new != old {
+        remove_marker(&old, pid);
+        begin(path, pid, crate::util::now_secs(), pid_alive);
+    }
+    app.eng.marker = Some(new);
+}
+
 /// Exit hook (main.rs `on_exit`, after the final save).
 pub fn shutdown(app: &mut crate::App) {
     if let Some(m) = app.eng.marker.take() {
@@ -237,6 +252,7 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) -> bool {
                 crate::timefmt::history_time(p.previous.started)
             ));
             ui.monospace(&p.project);
+            ui.label("The proxy starts when you have chosen.");
             ui.label(format!(
                 "Until you choose, autosave writes to {}.",
                 temporary_project_path(&std::env::temp_dir(), std::process::id(), 0).display()
@@ -366,6 +382,28 @@ mod tests {
         // Next start after a clean exit is normal again.
         std::fs::write(&proj, "{}").unwrap();
         assert_eq!(begin(&proj, 101, 6, |_| false), Startup::Normal);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// #1882: the project that is open has the marker, not the first one.
+    #[test]
+    fn the_marker_follows_the_open_project() {
+        let d = std::env::temp_dir().join(format!("wp-marker-follows-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (first, second) = (d.join("a.wpdb"), d.join("b.wpdb"));
+        let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+        // Without a marker (no autosave) none is made.
+        switched(&mut app, &second);
+        assert!(app.eng.marker.is_none() && !marker_path(&second).exists());
+
+        let pid = std::process::id();
+        begin(&first, pid, 1, |_| false);
+        app.eng.marker = Some(marker_path(&first));
+        switched(&mut app, &second);
+        assert!(!marker_path(&first).exists());
+        assert_eq!(read_marker(&marker_path(&second)).unwrap().pid, pid);
+        shutdown(&mut app);
+        assert!(!marker_path(&second).exists());
         std::fs::remove_dir_all(&d).ok();
     }
 

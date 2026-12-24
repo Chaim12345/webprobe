@@ -255,57 +255,71 @@ fn tick_minute_autosave(app: &mut App) {
     }
 }
 
-fn autosave_signature(app: &App) -> (usize, usize, usize, u64) {
-    (
-        app.shared.history.len(),
-        app.shared.issues.lock().len(),
-        app.shared
-            .repeaters
-            .lock()
-            .iter()
-            .map(|r| r.history.len() + r.request.len())
-            .sum(),
-        settings_signature(app),
-    )
+/// What the minute autosave compares: history items, issues, Repeater messages,
+/// and one value over all else that a save would write (#1882). A change that
+/// keeps the numbers (a note, a severity, an edit of the same length, a tool's
+/// tab, a setting) is in the last one.
+fn autosave_signature(app: &mut App) -> (usize, usize, usize, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut h = HashingWriter::default();
+    let mut data = project_io::project_tools(app);
+    // Not worth a save: when it was made, and which tab is open.
+    data.saved_at = 0;
+    data.layout = Default::default();
+    if serde_json::to_writer(&mut h, &data).is_err() {
+        // The save says why.
+        std::time::Instant::now().hash(&mut h.0);
+    }
+    drop(data);
+    let h = &mut h.0;
+    let shared = &app.shared;
+    for items in [&shared.history, &shared.crawl.items] {
+        (items.stamp(), items.shown_edits()).hash(h);
+    }
+    shared.ws.history.stamp().hash(h);
+    shared.issues.rev().hash(h);
+    shared.organizer().lock().rev().hash(h);
+    let mut messages = 0;
+    for tab in shared.repeaters.lock().iter() {
+        messages += tab.history.len() + tab.request.len();
+        (tab.history.len(), &tab.response).hash(h);
+    }
+    let parked = app.intr.parked_views().map(|(_, view)| &view.x.run);
+    let saved = (app.dash.attacks.entries.iter()).filter(|e| e.saved);
+    for run in std::iter::once(&app.intr.x.run)
+        .chain(parked)
+        .flatten()
+        .chain(saved.map(|e| &e.run))
+    {
+        let done = run.done.load(std::sync::atomic::Ordering::SeqCst);
+        (std::sync::Arc::as_ptr(run).addr(), done).hash(h);
+    }
+    let (items, issues) = (shared.history.len(), shared.issues.lock().len());
+    (items, issues, messages, h.finish())
 }
 
-/// The project settings that can change without any traffic: the target
-/// scope, the streaming-response settings and the HTTP options. A change
-/// to one of them (in Settings, or by an extension's project options
-/// import, #704 item 7 and #705 item 5) is a change the minute autosave
-/// must see, not only the save on exit.
-fn settings_signature(app: &App) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    app.shared.scope.lock().cache_key().hash(&mut h);
-    // The API tools change the project's collections without any traffic.
-    webprobe_core::api_client::revision(&app.shared).hash(&mut h);
-    webprobe_core::jwt_keys::revision(&app.shared).hash(&mut h);
-    webprobe_core::authz::revision(&app.shared).hash(&mut h);
-    format!("{:?}", *app.shared.streaming().lock()).hash(&mut h);
-    format!(
-        "{:?}",
-        webprobe_core::scan_config::http_options(&app.shared)
-    )
-    .hash(&mut h);
-    // #941: WebSocket match and replace rules and their scope flag are
-    // edited on Proxy > Match and replace, outside the Settings dialog, so
-    // nothing else checkpoints them.
-    format!("{:?}", app.shared.ws.rules.lock().rules()).hash(&mut h);
-    // The HTTP rules and their scope flag sit on the same tab (#939).
-    format!("{:?}", app.shared.mr.request.lock().rules()).hash(&mut h);
-    format!("{:?}", app.shared.mr.response.lock().rules()).hash(&mut h);
-    webprobe_core::net::mr_in_scope_only(&app.shared).hash(&mut h);
-    {
-        let oos = webprobe_core::net::out_of_scope_requests(&app.shared);
-        (oos.drop_all, oos.scope.key(), oos.custom.cache_key()).hash(&mut h);
+/// Hashes what is written to it.
+#[derive(Default)]
+struct HashingWriter(std::collections::hash_map::DefaultHasher);
+
+impl std::io::Write for HashingWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        std::hash::Hasher::write(&mut self.0, bytes);
+        Ok(bytes.len())
     }
-    app.shared
-        .ws
-        .rules_in_scope_only
-        .load(std::sync::atomic::Ordering::SeqCst)
-        .hash(&mut h);
-    h.finish()
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl App {
+    /// No traffic is taken while the project is still to come: `restoring` it,
+    /// or the question of the recovery prompt. The project would replace what
+    /// was recorded, and its scope and rules were not in force yet (#1882).
+    fn hold_listeners(&self, restoring: bool) {
+        let held = restoring || self.eng.recovery.is_some();
+        self.shared.listen.held.store(held, Ordering::SeqCst);
+    }
 }
 
 impl eframe::App for App {
@@ -365,7 +379,9 @@ impl eframe::App for App {
         // #1694: the restore at start reads the project behind the window.
         // Until it is in, the window shows only that; the tools, the
         // autosave and everything else below wait for the project.
-        if self.proj.restoring_at_start() && project_start::poll_opening(self) {
+        let restoring = self.proj.restoring_at_start() && project_start::poll_opening(self);
+        self.hold_listeners(restoring);
+        if restoring {
             project_start::restoring_view(self, ui);
             // A driver on the egui-mcp socket still gets its answers.
             self.diag.mcp.frame(ctx);
@@ -1350,6 +1366,8 @@ fn main() {
     // supplier. Mark it before the window exists so a scan at startup waits
     // for the pool instead of skipping out-of-band probes.
     shared.oob.set_supplier(true);
+    // The listeners wait for the project (`App::hold_listeners`).
+    shared.listen.held.store(true, Ordering::SeqCst);
     net::start_proxy(shared.clone());
     // UG-2: live active audits, those restored with a project included.
     webprobe_core::live_active::ensure_feeder(&shared);
@@ -1656,6 +1674,7 @@ fn main() {
         });
     }
 
+    app.hold_listeners(app.proj.restoring_at_start());
     let marker = app.eng.marker.clone();
     if let Err(e) = eframe::run_native(
         "WebProbe",
@@ -1778,8 +1797,8 @@ mod tests {
     /// exit save on the signature never wrote it.
     #[test]
     fn a_settings_only_project_is_saved_on_exit() {
-        let app = App::new(net::Shared::in_memory());
-        let (history, issues, repeater, _settings) = autosave_signature(&app);
+        let mut app = App::new(net::Shared::in_memory());
+        let (history, issues, repeater, _settings) = autosave_signature(&mut app);
         assert_eq!((history, issues, repeater), (0, 0, 0), "no traffic yet");
         assert!(should_save_on_exit(true, &app), "a project is in use");
         assert!(

@@ -55,6 +55,10 @@ pub fn start_proxy(shared: Arc<Shared>) {
     webprobe_support::util::spawn_contained("net", move || {
         loop {
             shared.listen.restart.store(false, Ordering::SeqCst);
+            if shared.listen.held.load(Ordering::SeqCst) {
+                std::thread::park_timeout(Duration::from_millis(50));
+                continue;
+            }
             if shared.listen.off.load(Ordering::SeqCst) {
                 std::thread::park_timeout(Duration::from_millis(250));
                 continue;
@@ -350,7 +354,7 @@ pub fn start_extra_listeners(shared: Arc<Shared>) {
         let mut spawned_gen = u64::MAX;
         loop {
             let r#gen = shared.listen.generation.load(Ordering::SeqCst);
-            if r#gen != spawned_gen {
+            if r#gen != spawned_gen && !shared.listen.held.load(Ordering::SeqCst) {
                 spawned_gen = r#gen;
                 let specs: Vec<Arc<ListenerState>> = shared.listen.all.lock().clone();
                 for st in specs.into_iter().filter(|st| st.spec.enabled) {
