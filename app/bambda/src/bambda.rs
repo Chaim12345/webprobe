@@ -563,7 +563,11 @@ impl Program {
     }
 }
 
-fn run(
+/// Run `cmd` to its end with no input and return its status, stdout and
+/// stderr. Both outputs are read while it runs, so a chatty child never
+/// blocks on a full pipe. Past `deadline`, when cancelled, or past 8 MiB of
+/// output the child and everything it started are killed.
+pub fn run(
     mut cmd: Command,
     deadline: Duration,
     cancelled: &AtomicBool,

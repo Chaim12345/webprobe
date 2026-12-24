@@ -12,11 +12,13 @@
 //! What it raises is reported as Burp's type "Bambda generated issue"
 //! (0x09008000), like a passive check's findings.
 
-use crate::bambda_library::{Function, Script, Store, fingerprint};
+use crate::bambda_library::{Function, Script, Store};
 use crate::ext_host::{JavaSidecar, LoadedExtension, SidecarOptions};
 use crate::net::Shared;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// The extension name of a loaded active check: this prefix, then the
 /// script's name. Issues from an extension so named are filed as Bambda
@@ -36,12 +38,22 @@ pub enum ActiveError {
     /// The Java compiler's messages.
     #[error("{0}")]
     Compile(String),
+    /// The Java compiler ran past its time limit and was killed.
+    #[error("the Java compiler did not finish within {} s and was stopped", .0.as_secs())]
+    CompileTimeout(Duration),
     /// The compiled check did not start in the extension sidecar.
     #[error("{0}")]
     Start(crate::ext_host::SidecarError),
 }
 
 const CLASS: &str = "WebProbeActiveBambda";
+
+/// The file that makes a directory a loadable extension, inside it.
+const SERVICE: &str = "META-INF/services/burp.api.montoya.BurpExtension";
+
+/// How long the Java compiler may take for one check, as for the other
+/// Bambdas.
+const COMPILE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The script's own name for an issue reported by `extension`, when that
 /// extension is a loaded active Bambda check.
@@ -135,6 +147,16 @@ public final class {CLASS} implements BurpExtension {{
 /// Compile `script` into `out` as a loadable extension directory. Returns
 /// javac's messages when it does not compile.
 pub fn build(java: &Path, api: &Path, script: &Script, out: &Path) -> Result<(), ActiveError> {
+    build_within(java, api, script, out, COMPILE_DEADLINE)
+}
+
+fn build_within(
+    java: &Path,
+    api: &Path,
+    script: &Script,
+    out: &Path,
+    deadline: Duration,
+) -> Result<(), ActiveError> {
     if script.source.len() > crate::bambda::MAX_SOURCE {
         return Err(ActiveError::TooLarge);
     }
@@ -142,7 +164,8 @@ pub fn build(java: &Path, api: &Path, script: &Script, out: &Path) -> Result<(),
     std::fs::create_dir_all(out.join("META-INF/services")).map_err(io)?;
     let source = out.join(format!("{CLASS}.java"));
     std::fs::write(&source, extension_source(script)).map_err(io)?;
-    let done = std::process::Command::new(java)
+    let mut javac = std::process::Command::new(java);
+    javac
         .args([
             "-Xmx256m",
             "-m",
@@ -156,45 +179,89 @@ pub fn build(java: &Path, api: &Path, script: &Script, out: &Path) -> Result<(),
         .arg(api)
         .arg("-d")
         .arg(out)
-        .arg(&source)
-        .output()
-        .map_err(|e| ActiveError::Io(format!("could not start the Java compiler: {e}")))?;
-    if !done.status.success() {
+        .arg(&source);
+    let (status, _, stderr) =
+        crate::bambda::run(javac, deadline, &Default::default()).map_err(|e| match e {
+            crate::bambda::Error::Timeout => ActiveError::CompileTimeout(deadline),
+            crate::bambda::Error::Io(e) => {
+                ActiveError::Io(format!("could not run the Java compiler: {e}"))
+            }
+            e => ActiveError::Compile(e.to_string()),
+        })?;
+    if !status.success() {
         return Err(ActiveError::Compile(
-            String::from_utf8_lossy(&done.stderr).trim().to_string(),
+            String::from_utf8_lossy(&stderr).trim().to_string(),
         ));
     }
     // Written last: a directory with this file is a complete build.
-    std::fs::write(
-        out.join("META-INF/services/burp.api.montoya.BurpExtension"),
-        format!("{CLASS}\n"),
-    )
-    .map_err(io)
+    std::fs::write(out.join(SERVICE), format!("{CLASS}\n")).map_err(io)
 }
 
-/// Where the build of `script` as written now is kept, so it is compiled
-/// once and not at every start.
-fn build_dir(script: &Script) -> PathBuf {
-    let fp = fingerprint(&script.source);
-    crate::paths::Lookup::process()
-        .data_dir()
-        .join("bambda-active")
-        .join(format!("{}-{}", script.id, &fp[..fp.len().min(16)]))
+/// The directory name of the build of `script` against `api`. Everything
+/// the build is made from is in it (the generated source holds the script's
+/// name, function and source), so a change to any of them is a new build.
+fn build_name(api: &Path, script: &Script) -> Result<String, ActiveError> {
+    use sha2::Digest;
+    let jar = std::fs::read(api).map_err(|e| ActiveError::Io(format!("{}: {e}", api.display())))?;
+    let mut hash = sha2::Sha256::new();
+    hash.update(sha2::Sha256::digest(jar));
+    hash.update(extension_source(script));
+    let hash = crate::util::hex_encode(&hash.finalize());
+    Ok(format!("{}-{}", script.id, &hash[..16]))
+}
+
+fn is_complete(dir: &Path) -> bool {
+    dir.join(SERVICE).is_file()
+}
+
+/// The build of `script` as written now under `root`, compiled when there
+/// is none, so a check is compiled once and not at every start. It is made
+/// in a directory of its own and moved into place whole: another process
+/// building the same check, or a build cut short, never leaves a mixture.
+fn cached_build(
+    java: &Path,
+    api: &Path,
+    script: &Script,
+    root: &Path,
+) -> Result<PathBuf, ActiveError> {
+    struct Staging(PathBuf);
+    impl Drop for Staging {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = root.join(build_name(api, script)?);
+    if is_complete(&dir) {
+        return Ok(dir);
+    }
+    let staging = Staging(root.join(format!(
+        ".building-{}-{}",
+        std::process::id(),
+        crate::util::rnd_id(8)
+    )));
+    build(java, api, script, &staging.0)?;
+    if std::fs::rename(&staging.0, &dir).is_err() && !is_complete(&dir) {
+        // What is in the way is not a build that can be used.
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = std::fs::rename(&staging.0, &dir)
+            && !is_complete(&dir)
+        {
+            return Err(ActiveError::Io(format!("{}: {e}", dir.display())));
+        }
+    }
+    Ok(dir)
 }
 
 /// The loaded extension for `script`, compiling it when there is no build
-/// of this source yet.
+/// of it yet.
 pub fn start(shared: &Arc<Shared>, script: &Script) -> Result<LoadedExtension, ActiveError> {
     let java = crate::jdk::java_fetching().map_err(|e| ActiveError::Tools(e.to_string()))?;
     let api =
         crate::maven::montoya_jar_fetching().map_err(|e| ActiveError::Tools(e.to_string()))?;
-    let dir = build_dir(script);
-    if !dir
-        .join("META-INF/services/burp.api.montoya.BurpExtension")
-        .is_file()
-    {
-        build(&java, &api, script, &dir)?;
-    }
+    let root = crate::paths::Lookup::process()
+        .data_dir()
+        .join("bambda-active");
+    let dir = cached_build(&java, &api, script, &root)?;
     let sidecar = JavaSidecar::spawn_opts(
         &dir.to_string_lossy(),
         Some(crate::ext_calls::host_link(shared)),
@@ -204,17 +271,68 @@ pub fn start(shared: &Arc<Shared>, script: &Script) -> Result<LoadedExtension, A
     Ok(LoadedExtension::new(sidecar))
 }
 
+/// The reloads of the active checks asked for, and the last one done.
+#[derive(Default)]
+struct Reloads {
+    /// How many were asked for: a request's number is the count with it.
+    asked: AtomicU64,
+    /// Held for as long as a reload runs, so there is one at a time.
+    last: crate::sync::Mutex<Reload>,
+}
+
+/// A finished reload.
+#[derive(Clone, Copy, Default)]
+struct Reload {
+    /// The newest request made before it read the saved checks: it answers
+    /// this one and every earlier one.
+    answers: u64,
+    loaded: usize,
+}
+
+crate::net::tool_slot!(ReloadSlot(Reloads));
+
 /// Load every enabled saved active check into the extension host,
 /// replacing the ones loaded before (so it can be called again after a
 /// check is enabled, disabled or edited). Returns how many are loaded. A
 /// check that does not compile or start is reported in the event log.
+///
+/// One reload runs at a time. A call made during one waits, and then one
+/// more reload answers every call that waited, so the last saved state is
+/// the one loaded.
 pub fn load_enabled(shared: &Arc<Shared>) -> usize {
-    crate::ext_host::with_host(shared, |host| {
+    reload(
+        shared,
+        || Store::default_store().enabled_active_checks(),
+        start,
+    )
+}
+
+/// [`load_enabled`] with the saved checks read by `saved` and each one
+/// started by `start`.
+fn reload(
+    shared: &Arc<Shared>,
+    saved: impl Fn() -> Vec<Script>,
+    start: impl Fn(&Arc<Shared>, &Script) -> Result<LoadedExtension, ActiveError>,
+) -> usize {
+    let reloads: ReloadSlot = shared.tool_state.get_or_insert();
+    let request = reloads.asked.fetch_add(1, Ordering::SeqCst) + 1;
+    // A reload that panicked leaves `last` as it was, so the next call here
+    // does the work.
+    let mut last = reloads.last.lock();
+    if last.answers >= request {
+        return last.loaded;
+    }
+    let answers = reloads.asked.load(Ordering::SeqCst);
+    let old: Vec<LoadedExtension> = crate::ext_host::with_host(shared, |host| {
         host.extensions
-            .retain(|e| !is_check_extension(e.hooks.extension_name()));
+            .extract_if(.., |e| is_check_extension(e.hooks.extension_name()))
+            .collect()
     });
+    // Unloading a JVM takes up to seconds: not under the host lock, which
+    // the window and the proxy take.
+    drop(old);
     let mut loaded = 0;
-    for script in Store::default_store().enabled_active_checks() {
+    for script in saved() {
         match start(shared, &script) {
             Ok(extension) => {
                 crate::ext_host::with_host(shared, |host| host.extensions.push(extension));
@@ -226,7 +344,21 @@ pub fn load_enabled(shared: &Arc<Shared>) -> usize {
             )),
         }
     }
+    *last = Reload { answers, loaded };
     loaded
+}
+
+/// No active check is loaded and none is being loaded. While a reload runs
+/// the answer is no: it may be starting a check that was just disabled.
+fn none_loaded(shared: &Shared) -> bool {
+    let reloads: ReloadSlot = shared.tool_state.get_or_insert();
+    let idle = reloads.last.try_lock().is_some();
+    idle && crate::ext_host::with_host(shared, |host| {
+        !host
+            .extensions
+            .iter()
+            .any(|e| is_check_extension(e.hooks.extension_name()))
+    })
 }
 
 /// What a test run of an active check did.
@@ -345,13 +477,7 @@ pub fn test_run(
 /// [`load_enabled`] off the calling thread (starting a JVM takes a while);
 /// the outcome goes to the event log.
 pub fn load_enabled_in_background(shared: &Arc<Shared>) {
-    if Store::default_store().enabled_active_checks().is_empty()
-        && !crate::ext_host::with_host(shared, |host| {
-            host.extensions
-                .iter()
-                .any(|e| is_check_extension(e.hooks.extension_name()))
-        })
-    {
+    if Store::default_store().enabled_active_checks().is_empty() && none_loaded(shared) {
         return;
     }
     let shared = Arc::clone(shared);
@@ -625,6 +751,391 @@ return AuditResult.auditResult(AuditIssue.auditIssue("Reflected probe",
             shared.issues.lock().is_empty(),
             "nor does it report by itself"
         );
+    }
+
+    /// Stands in for a loaded extension. When it is unloaded it records
+    /// whether the extension host's lock was free.
+    struct FakeExtension {
+        name: String,
+        shared: std::sync::Weak<Shared>,
+        unloaded: Unloaded,
+    }
+    impl webprobe_support::ext::ProxyHooks for FakeExtension {
+        fn extension_name(&self) -> &str {
+            &self.name
+        }
+    }
+    impl Drop for FakeExtension {
+        fn drop(&mut self) {
+            if let Some(shared) = self.shared.upgrade() {
+                let free = shared.ext_hooks.try_lock().is_some();
+                self.unloaded.lock().push((self.name.clone(), free));
+            }
+        }
+    }
+
+    type Unloaded = Arc<crate::sync::Mutex<Vec<(String, bool)>>>;
+
+    fn fake(shared: &Arc<Shared>, name: &str, unloaded: &Unloaded) -> LoadedExtension {
+        LoadedExtension::new(FakeExtension {
+            name: name.into(),
+            shared: Arc::downgrade(shared),
+            unloaded: Arc::clone(unloaded),
+        })
+    }
+
+    fn check(name: &str) -> Script {
+        Script::new(
+            name.into(),
+            Function::ScanCheckActive,
+            "return null;".into(),
+        )
+    }
+
+    fn start_fake(shared: &Arc<Shared>, script: &Script) -> Result<LoadedExtension, ActiveError> {
+        let name = format!("{EXTENSION_PREFIX}{}", script.name);
+        Ok(fake(shared, &name, &Default::default()))
+    }
+
+    fn loaded_names(shared: &Shared) -> Vec<String> {
+        crate::ext_host::with_host(shared, |host| {
+            host.extensions
+                .iter()
+                .map(|e| e.hooks.extension_name().to_string())
+                .collect()
+        })
+    }
+
+    /// Wait until `n` reloads of `shared`'s checks were asked for.
+    fn wait_for_requests(shared: &Shared, n: u64) {
+        let reloads: ReloadSlot = shared.tool_state.get_or_insert();
+        let started = std::time::Instant::now();
+        while reloads.asked.load(Ordering::SeqCst) < n {
+            assert!(started.elapsed() < Duration::from_secs(30), "no request");
+            std::thread::yield_now();
+        }
+    }
+
+    /// #1797: unloading a JVM takes seconds and the window waits for the
+    /// host's lock, so the old checks are unloaded with it free.
+    #[test]
+    fn old_checks_are_unloaded_with_the_host_unlocked() {
+        let shared = Shared::in_memory();
+        let unloaded = Unloaded::default();
+        crate::ext_host::with_host(&shared, |host| {
+            for name in ["Logger++", "Bambda scan check: old", "Other"] {
+                host.extensions.push(fake(&shared, name, &unloaded));
+            }
+        });
+        assert_eq!(reload(&shared, || vec![check("new")], start_fake), 1);
+        assert_eq!(
+            *unloaded.lock(),
+            [("Bambda scan check: old".to_string(), true)]
+        );
+        assert_eq!(
+            loaded_names(&shared),
+            ["Logger++", "Other", "Bambda scan check: new"]
+        );
+    }
+
+    /// #1797: a second reload during a first one must not add the checks a
+    /// second time (each would send its requests twice).
+    #[test]
+    fn overlapping_reloads_load_each_check_once() {
+        let shared = Shared::in_memory();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = crate::sync::Mutex::new(wait);
+        std::thread::scope(|threads| {
+            let run = || {
+                reload(
+                    &shared,
+                    || vec![check("probe")],
+                    |shared, script| {
+                        entered_tx.send(()).unwrap();
+                        wait.lock().recv_timeout(Duration::from_secs(30)).unwrap();
+                        start_fake(shared, script)
+                    },
+                )
+            };
+            let first = threads.spawn(run);
+            entered.recv().unwrap();
+            let second = threads.spawn(run);
+            let overlapped = entered.recv_timeout(Duration::from_millis(300)).is_ok();
+            go.send(()).unwrap();
+            go.send(()).unwrap();
+            assert_eq!((first.join().unwrap(), second.join().unwrap()), (1, 1));
+            assert_eq!(loaded_names(&shared), ["Bambda scan check: probe"]);
+            assert!(!overlapped, "two reloads ran at once");
+        });
+    }
+
+    /// #1797: what was saved during a reload is what ends up loaded, and
+    /// one more reload answers everyone who asked meanwhile.
+    #[test]
+    fn requests_during_a_reload_share_one_more_that_loads_the_last_saved_state() {
+        let shared = Shared::in_memory();
+        let saved = crate::sync::Mutex::new(vec![check("before")]);
+        let reads = AtomicU64::new(0);
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = crate::sync::Mutex::new(wait);
+        std::thread::scope(|threads| {
+            let run = || {
+                reload(
+                    &shared,
+                    || {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        saved.lock().clone()
+                    },
+                    |shared, script| {
+                        if script.name == "before" {
+                            entered_tx.send(()).unwrap();
+                            wait.lock().recv_timeout(Duration::from_secs(30)).unwrap();
+                        }
+                        start_fake(shared, script)
+                    },
+                )
+            };
+            let first = threads.spawn(run);
+            entered.recv().unwrap();
+            // The check being started is disabled: that needs a reload,
+            // though none is loaded yet.
+            assert!(!none_loaded(&shared));
+            let mut later = vec![threads.spawn(run)];
+            wait_for_requests(&shared, 2);
+            *saved.lock() = vec![check("after"), check("another")];
+            later.push(threads.spawn(run));
+            wait_for_requests(&shared, 3);
+            go.send(()).unwrap();
+            assert_eq!(first.join().unwrap(), 1);
+            for thread in later {
+                assert_eq!(thread.join().unwrap(), 2);
+            }
+        });
+        assert_eq!(
+            loaded_names(&shared),
+            ["Bambda scan check: after", "Bambda scan check: another"]
+        );
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "the first and one more");
+
+        assert_eq!(reload(&shared, Vec::new, start_fake), 0);
+        assert!(none_loaded(&shared));
+    }
+
+    /// A reload that panics neither blocks nor answers the ones that wait.
+    #[test]
+    fn a_reload_that_panics_does_not_stop_the_next_one() {
+        let shared = Shared::in_memory();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        std::thread::scope(|threads| {
+            let first = threads.spawn(|| {
+                reload(
+                    &shared,
+                    || vec![check("probe")],
+                    |shared, _| {
+                        entered_tx.send(()).unwrap();
+                        wait_for_requests(shared, 2);
+                        panic!("fixture: the start fails badly")
+                    },
+                )
+            });
+            entered.recv().unwrap();
+            let waiting = threads.spawn(|| reload(&shared, || vec![check("probe")], start_fake));
+            assert!(first.join().is_err());
+            assert_eq!(waiting.join().unwrap(), 1);
+        });
+        assert_eq!(reload(&shared, || vec![check("probe")], start_fake), 1);
+        assert_eq!(loaded_names(&shared), ["Bambda scan check: probe"]);
+    }
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "wp-bambda-build-{}-{}",
+                std::process::id(),
+                crate::util::rnd_id(8)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// #1797: the name and the function are compiled into the build, so
+    /// changing either must not run the old one.
+    #[test]
+    fn a_build_is_kept_for_its_name_function_source_and_api() {
+        let tmp = TempDir::new();
+        let (api, newer) = (tmp.0.join("api.jar"), tmp.0.join("newer.jar"));
+        std::fs::write(&api, "api").unwrap();
+        std::fs::write(&newer, "newer api").unwrap();
+        let script = check("probe");
+        let name = build_name(&api, &script).unwrap();
+        assert_eq!(build_name(&api, &script.clone()).unwrap(), name);
+        let mut changed = vec![build_name(&newer, &script).unwrap()];
+        for change in [
+            (|s| s.name = "renamed".into()) as fn(&mut Script),
+            |s| s.function = Function::ScanCheckActivePerRequest,
+            |s| s.source = "return AuditResult.auditResult();".into(),
+        ] {
+            let mut script = script.clone();
+            change(&mut script);
+            changed.push(build_name(&api, &script).unwrap());
+        }
+        changed.push(name);
+        let all = changed.len();
+        changed.sort();
+        changed.dedup();
+        assert_eq!(changed.len(), all, "{changed:#?}");
+        assert!(changed.iter().all(|n| n.starts_with(&script.id)));
+    }
+
+    /// A shell script in place of `java`; `$out` is javac's `-d` directory.
+    /// A shell writes the file: one this process had open for writing could
+    /// be refused as busy while another test's child holds a copy.
+    #[cfg(unix)]
+    fn fake_java(dir: &Path, body: &str) -> PathBuf {
+        let java = dir.join("java");
+        let text = format!(
+            "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -d ] && out=$2; shift; done\n{body}\n"
+        );
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"printf %s "$2" > "$1" && chmod 700 "$1""#, "sh"])
+            .arg(&java)
+            .arg(text)
+            .status()
+            .unwrap();
+        assert!(written.success());
+        java
+    }
+
+    /// #1797: a compiler that hangs is stopped, with what it started.
+    #[cfg(unix)]
+    #[test]
+    fn a_compiler_that_hangs_is_killed_at_the_deadline() {
+        let tmp = TempDir::new();
+        let java = fake_java(
+            &tmp.0,
+            "sleep 20 & echo $! > \"$out/child\"; echo $$ > \"$out/java\"; wait",
+        );
+        let out = tmp.0.join("out");
+        let deadline = Duration::from_secs(2);
+        let started = std::time::Instant::now();
+        let error = build_within(&java, &tmp.0, &check("slow"), &out, deadline).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(15));
+        assert_eq!(error, ActiveError::CompileTimeout(deadline));
+        assert_eq!(
+            error.to_string(),
+            "the Java compiler did not finish within 2 s and was stopped"
+        );
+        assert!(!is_complete(&out));
+        for process in ["java", "child"] {
+            let pid = std::fs::read_to_string(out.join(process)).unwrap();
+            // Killed: gone, or a zombie nobody has collected yet.
+            let state = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", pid.trim()])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&state.stdout).trim().to_string();
+            assert!(
+                state.is_empty() || state.starts_with('Z'),
+                "{process}: {state}"
+            );
+        }
+    }
+
+    /// More than a pipe holds on both outputs: neither blocks the compiler.
+    #[cfg(unix)]
+    #[test]
+    fn a_chatty_compiler_finishes_and_its_errors_are_kept() {
+        let tmp = TempDir::new();
+        let java = fake_java(
+            &tmp.0,
+            "head -c 300000 /dev/zero | tr '\\0' o\nhead -c 300000 /dev/zero | tr '\\0' e >&2\necho 'the last error' >&2\nexit 1",
+        );
+        let error = build(&java, &tmp.0, &check("chatty"), &tmp.0.join("out")).unwrap_err();
+        assert!(
+            matches!(&error, ActiveError::Compile(m) if m.len() > 300_000 && m.ends_with("the last error")),
+            "{:?}",
+            error.to_string().len()
+        );
+    }
+
+    /// #1797: a build appears under its name whole or not at all, replaces
+    /// an unfinished one, and is compiled once.
+    #[cfg(unix)]
+    #[test]
+    fn a_cached_build_is_whole_and_made_once() {
+        let tmp = TempDir::new();
+        let api = tmp.0.join("api.jar");
+        std::fs::write(&api, "api").unwrap();
+        let root = tmp.0.join("cache");
+        let script = check("probe");
+        let dir = root.join(build_name(&api, &script).unwrap());
+        let entries = || {
+            std::fs::read_dir(&root)
+                .map(|d| d.flatten().map(|e| e.path()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+
+        let failing = fake_java(&tmp.0, "echo partial > \"$out/A.class\"; exit 1");
+        assert!(cached_build(&failing, &api, &script, &root).is_err());
+        assert_eq!(entries(), Vec::<PathBuf>::new(), "nothing is left behind");
+
+        // Left by a build that was cut short.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Stale.class"), "old").unwrap();
+        let log = tmp.0.join("runs");
+        let working = fake_java(
+            &tmp.0,
+            &format!(
+                "echo run >> '{}'; echo class > \"$out/A.class\"",
+                log.display()
+            ),
+        );
+        for _ in 0..2 {
+            assert_eq!(cached_build(&working, &api, &script, &root).unwrap(), dir);
+        }
+        assert!(is_complete(&dir) && dir.join("A.class").is_file());
+        assert!(!dir.join("Stale.class").exists(), "not a mixture");
+        assert_eq!(entries(), [dir]);
+        assert_eq!(std::fs::read_to_string(log).unwrap(), "run\n");
+    }
+
+    /// Two builds of one check at once (two WebProbes): both get the same
+    /// whole build.
+    #[cfg(unix)]
+    #[test]
+    fn two_builds_at_once_share_one_whole_build() {
+        let tmp = TempDir::new();
+        let api = tmp.0.join("api.jar");
+        std::fs::write(&api, "api").unwrap();
+        let root = tmp.0.join("cache");
+        let script = check("probe");
+        // Each compiler waits for the other, then writes its id twice.
+        let java = fake_java(
+            &tmp.0,
+            &format!(
+                "echo x >> '{0}'\nwhile [ $(wc -l < '{0}') -lt 2 ]; do sleep 0.05; done\necho $$ > \"$out/A.class\"; sleep 0.1; echo $$ > \"$out/B.class\"",
+                tmp.0.join("runs").display()
+            ),
+        );
+        let build = || cached_build(&java, &api, &script, &root).unwrap();
+        let (a, b) = std::thread::scope(|threads| {
+            let other = threads.spawn(build);
+            (build(), other.join().unwrap())
+        });
+        assert_eq!(a, b);
+        assert!(is_complete(&a));
+        let class = |name| std::fs::read_to_string(a.join(name)).unwrap();
+        assert_eq!(class("A.class"), class("B.class"));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
     }
 
     #[test]
