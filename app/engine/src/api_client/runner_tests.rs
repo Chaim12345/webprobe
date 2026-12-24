@@ -235,6 +235,91 @@ fn what_a_script_sets_reaches_the_next_request() {
     );
 }
 
+/// No report of `report` may show one of `secrets`.
+fn assert_hidden(report: &RunReport, secrets: &[&str]) {
+    let rows: Vec<String> = report
+        .rows
+        .iter()
+        .map(|r| report.masked(&format!("{} {:?}", r.url, r.console)))
+        .collect();
+    for text in [
+        report.to_junit(),
+        report.to_json().to_string(),
+        rows.join("\n"),
+    ] {
+        for secret in secrets {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        assert!(text.contains("********"), "{text}");
+    }
+}
+
+#[test]
+fn a_secret_that_a_script_renews_is_hidden_in_every_report() {
+    const OLD: &str = "fixture-value-old";
+    const NEW: &str = "fixture-value-new";
+    const LAST: &str = "fixture-value-new-and-longer";
+    let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
+    let set = |value: &str| format!("pm.environment.set('grant', '{value}');");
+    let mut c = collection(vec![
+        item("before", "GET", &format!("{origin}/a?g={{{{grant}}}}"), &[]),
+        item(
+            "renews",
+            "GET",
+            &format!("{origin}/b?g={{{{grant}}}}"),
+            &[&set(LAST), "console.log(pm.environment.get('grant'));"],
+        ),
+        item("after", "GET", &format!("{origin}/c?g={{{{grant}}}}"), &[]),
+    ]);
+    // Used by one request only, and gone when the run ends.
+    if let Item::Request(r) = &mut c.items[1] {
+        r.pre_request_script = set(NEW);
+    }
+    let mut environment = env(&[("grant", OLD)]);
+    environment.variables[0].secret = true;
+    let report = run(
+        &Shared::in_memory(),
+        &Job {
+            collection: c,
+            environment: Some(environment),
+            ..Job::default()
+        },
+    );
+    assert_eq!(
+        lines(&seen),
+        [OLD, NEW, LAST]
+            .iter()
+            .zip(["a", "b", "c"])
+            .map(|(value, path)| format!("GET /{path}?g={value} HTTP/1.1"))
+            .collect::<Vec<_>>()
+    );
+    assert_hidden(&report, &[OLD, NEW, "-and-longer"]);
+}
+
+#[test]
+fn a_token_a_script_takes_from_a_response_is_hidden_without_being_marked() {
+    const GIVEN: &str = "fixture-value-given";
+    let (origin, _) = serve(|_| ("200 OK", format!(r#"{{"access_token":"{GIVEN}"}}"#)));
+    let c = collection(vec![
+        item(
+            "login",
+            "GET",
+            &format!("{origin}/login"),
+            &["pm.variables.set('t', pm.response.json().access_token);"],
+        ),
+        item("me", "GET", &format!("{origin}/me?t={{{{t}}}}"), &[]),
+    ]);
+    let report = run(
+        &Shared::in_memory(),
+        &Job {
+            collection: c,
+            ..Job::default()
+        },
+    );
+    assert!(report.rows[1].url.ends_with(GIVEN), "the script set it");
+    assert_hidden(&report, &[GIVEN]);
+}
+
 #[test]
 fn a_request_outside_the_project_scope_is_not_sent() {
     let (origin, seen) = serve(|_| ("200 OK", "{}".into()));

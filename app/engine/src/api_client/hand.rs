@@ -25,7 +25,7 @@ const MASK: &str = "********";
 /// The largest response body searched for values that are secrets.
 const SEARCHED: usize = 1 << 20;
 /// A shorter value is not taken for the secret a response carried.
-const MIN_SECRET: usize = 6;
+pub(super) const MIN_SECRET: usize = 6;
 /// Words in a name that say its value is a secret.
 const SECRET_WORDS: [&str; 11] = [
     "token",
@@ -99,7 +99,7 @@ fn not_sent(why: &str) -> HandReport {
     }
 }
 
-fn secret_name(name: &str) -> bool {
+pub(super) fn secret_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     SECRET_WORDS.iter().any(|w| name.contains(w))
 }
@@ -119,7 +119,7 @@ fn secret_fields(v: &Value, under_one: bool, out: &mut Vec<String>) {
 /// What a response carries that must stay a secret if a script keeps it:
 /// its `Authorization` and `Set-Cookie` headers and the secret fields of a
 /// JSON body.
-fn secrets_of_response(response: &[u8], out: &mut Vec<String>) {
+pub(super) fn secrets_of_response(response: &[u8], out: &mut Vec<String>) {
     let parts = util::parse_http(response);
     out.extend(
         parts
@@ -138,7 +138,7 @@ fn secrets_of_response(response: &[u8], out: &mut Vec<String>) {
     }
 }
 
-fn came_as_secret(value: &str, seen: &[String]) -> bool {
+pub(super) fn came_as_secret(value: &str, seen: &[String]) -> bool {
     value.len() >= MIN_SECRET && seen.iter().any(|s| s.contains(value))
 }
 
