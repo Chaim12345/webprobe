@@ -1672,8 +1672,12 @@ fn discovered_content_items(
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
-        let found =
-            crate::recon::quick_discover(shared.clone(), &origin, DISCOVER_CONTENT_MAX_REQUESTS);
+        let found = crate::recon::quick_discover(
+            shared.clone(),
+            &origin,
+            DISCOVER_CONTENT_MAX_REQUESTS,
+            &shared.scan.run().stop.flag(),
+        );
         shared.event(
             Level::Info,
             "crawl.discover.finished",

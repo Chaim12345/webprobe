@@ -836,6 +836,12 @@ impl ScopeRules {
         !self.narrows() || self.in_scope(url)
     }
 
+    /// Whether a tool that finds its own targets may send to `url`: not to
+    /// what an exclude rule names, and inside the scope where it narrows.
+    pub fn admits_found(&self, url: &str) -> bool {
+        !self.excludes(url) && self.in_scope_or_unscoped(url)
+    }
+
     /// The simple scope list, for the API/MCP/CLI surfaces.
     pub fn entries(&self) -> &[ScopeRule] {
         &self.rules

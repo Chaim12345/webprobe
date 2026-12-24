@@ -1200,29 +1200,13 @@ fn enumerate_subdomains(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         probe: args.get("probe").and_then(Value::as_bool).unwrap_or(true),
         ..Default::default()
     };
-    match sd::run_on(ctx.shared.clone(), domain, &cfg, ctx.cancel) {
-        Ok(done) => {
-            // Probes only report names whose site is in scope.
-            let found: Vec<_> = done
-                .found
-                .into_iter()
-                .map(|mut s| {
-                    if s.url
-                        .as_deref()
-                        .is_some_and(|u| !ctx.scope.in_scope_or_unscoped(u))
-                    {
-                        s.url = None;
-                        s.status = None;
-                        s.title = None;
-                    }
-                    s
-                })
-                .collect();
-            ToolOutcome::ok(
-                json!({"domain": done.domain, "subdomains": found, "sources": done.sources})
-                    .to_string(),
-            )
-        }
+    let (scope, shared) = (&ctx.scope, ctx.shared);
+    let in_scope = |u: &str| scope.admits_found(u) && !shared.scope.lock().excludes(u);
+    match sd::run_on(shared.clone(), domain, &cfg, &in_scope, ctx.cancel) {
+        Ok(done) => ToolOutcome::ok(
+            json!({"domain": done.domain, "subdomains": done.found, "sources": done.sources})
+                .to_string(),
+        ),
         Err(e) => ToolOutcome::err(e.0),
     }
 }
@@ -1263,22 +1247,10 @@ fn recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         discover_max_requests: num("discover_max_requests", d.discover_max_requests),
         ..d
     };
-    let scope = &ctx.scope;
-    let in_scope = |u: &str| scope.in_scope_or_unscoped(u);
-    match rc::run_on(ctx.shared.clone(), target, &cfg, &in_scope, ctx.cancel) {
-        Ok(mut r) => {
-            for s in &mut r.subdomains {
-                if s.url
-                    .as_deref()
-                    .is_some_and(|u| !scope.in_scope_or_unscoped(u))
-                {
-                    s.url = None;
-                    s.status = None;
-                    s.title = None;
-                }
-            }
-            ToolOutcome::ok(serde_json::to_string(&r).unwrap_or_default())
-        }
+    let (scope, shared) = (&ctx.scope, ctx.shared);
+    let in_scope = |u: &str| scope.admits_found(u) && !shared.scope.lock().excludes(u);
+    match rc::run_on(shared.clone(), target, &cfg, &in_scope, ctx.cancel) {
+        Ok(r) => ToolOutcome::ok(serde_json::to_string(&r).unwrap_or_default()),
         Err(e) => ToolOutcome::err(e.0),
     }
 }
