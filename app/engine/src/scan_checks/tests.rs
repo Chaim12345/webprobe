@@ -5673,6 +5673,108 @@ fn request_smuggling_check_reports_h2_te_over_https() {
     );
 }
 
+/// One stand-alone server that reads chunked bodies by the book and closes
+/// the connection on a chunk size that is none. `closed` counts those.
+fn closes_on_a_bad_chunk(closed: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> u16 {
+    use std::io::{BufRead, BufReader, Read, Write};
+    /// None: the body breaks the rules, or the client went away.
+    fn read_body(r: &mut impl BufRead, chunked: bool, length: usize) -> Option<()> {
+        if !chunked {
+            return r.read_exact(&mut vec![0; length]).ok();
+        }
+        loop {
+            let mut line = String::new();
+            r.read_line(&mut line).ok()?;
+            let size = usize::from_str_radix(line.trim_end(), 16).ok()?;
+            // The chunk (or the empty trailer) and its line end.
+            r.read_exact(&mut vec![0; size + 2]).ok()?;
+            if size == 0 {
+                return Some(());
+            }
+        }
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let closed = closed.clone();
+            std::thread::spawn(move || {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(20)));
+                let mut r = BufReader::new(s);
+                let (mut chunked, mut length) = (false, 0);
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).is_err() || line.is_empty() {
+                        return;
+                    }
+                    let line = line.trim_end().to_ascii_lowercase();
+                    if line.is_empty() {
+                        break;
+                    }
+                    chunked |= line == "transfer-encoding: chunked";
+                    if let Some(n) = line.strip_prefix("content-length: ") {
+                        length = n.parse().unwrap_or(0);
+                    }
+                }
+                if read_body(&mut r, chunked, length).is_none() {
+                    closed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+                let _ = r.get_mut().write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            });
+        }
+    });
+    port
+}
+
+/// A server that refuses the attack by closing the connection did not hang
+/// on it: no smuggling issue (#1833).
+#[test]
+fn request_smuggling_check_does_not_take_a_closed_connection_for_a_hang() {
+    let closed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let port = closes_on_a_bad_chunk(closed.clone());
+    let shared = crate::net::Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    for (id, ..) in crate::scan::check_catalogue() {
+        if id != "active.request-smuggling-timeout" {
+            cfg.disabled_checks.insert(id.into());
+        }
+    }
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    let mut e = crate::net::HistEntry {
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port,
+        path: "/item?id=1".into(),
+        ..Default::default()
+    };
+    e.req_raw = format!("GET /item?id=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+        .into_bytes()
+        .into();
+    crate::scan::start_active_scan(shared.clone(), e, &[], &[]);
+    let t0 = std::time::Instant::now();
+    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(180) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!shared.scan.is_busy(), "scan did not finish");
+    assert!(
+        closed.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "the attack was sent and refused"
+    );
+    let names: Vec<String> = shared
+        .issues
+        .lock()
+        .iter()
+        .map(|i| i.name.clone())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n == "HTTP request smuggling"),
+        "{names:?}"
+    );
+}
+
 /// A gRPC lab over TLS + HTTP/2 (one stream per connection), like
 /// `qa/grpc-scan-2026-12-11/grpclab.go`: `POST /shop.Orders/Find` takes a
 /// message whose field 1 goes into a query (an odd number of quotes is

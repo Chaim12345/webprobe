@@ -371,8 +371,19 @@ impl PointCheck for ServerSideJsInjection {
 /// everything after ten seconds, leaves every attack unanswered and answers
 /// every control, which is the pattern of a vulnerable one.
 pub(super) struct FreshH1<'a> {
-    pub(super) cx: &'a ScanCtx,
-    pub(super) control_wait: Duration,
+    cx: &'a ScanCtx,
+    control_wait: Duration,
+    refused: bool,
+}
+
+impl<'a> FreshH1<'a> {
+    pub(super) fn new(cx: &'a ScanCtx, control_wait: Duration) -> Self {
+        FreshH1 {
+            cx,
+            control_wait,
+            refused: false,
+        }
+    }
 }
 
 impl RawSend for FreshH1<'_> {
@@ -381,6 +392,7 @@ impl RawSend for FreshH1<'_> {
         if self.cx.stopped() {
             return None;
         }
+        let wait = timeout.unwrap_or(self.control_wait);
         let ctx = crate::net::SendContext {
             http2: Some(crate::net::Http2Choice {
                 want_h2: Some(false),
@@ -393,13 +405,20 @@ impl RawSend for FreshH1<'_> {
                     client_header: false,
                 },
             }),
-            response_timeout_ms: Some(timeout.unwrap_or(self.control_wait).as_millis() as u64),
+            response_timeout_ms: Some(wait.as_millis() as u64),
             ..crate::net::SendContext::capture()
         };
+        let started = std::time::Instant::now();
         let up = self.cx.exchange_with(req.as_bytes(), &ctx);
         let resp = up.resp.unwrap_or_default();
+        // A closed connection and a hang both come back as no response; the
+        // clock tells them apart, as in `ScanCtx::exchange_timed`.
+        self.refused = resp.is_empty() && started.elapsed() < wait.mul_f64(0.9);
         let ev = ScanEvidence::new(req.as_bytes(), (!resp.is_empty()).then_some(&resp[..]));
         Some((resp, ev))
+    }
+    fn refused(&self) -> bool {
+        self.refused
     }
 }
 
@@ -563,7 +582,7 @@ impl RequestCheck for RequestSmugglingTimeout {
         }
         let control_wait = ATTACK_TIMEOUT;
         let mut outcome =
-            run_smuggling_timeout(&mut FreshH1 { cx, control_wait }, &cx.req, ATTACK_TIMEOUT);
+            run_smuggling_timeout(&mut FreshH1::new(cx, control_wait), &cx.req, ATTACK_TIMEOUT);
         // H2_TE (#1300): only over TLS, to a host that negotiates HTTP/2.
         if matches!(outcome, SmuggleOutcome::Miss) && cx.entry.https {
             let mut sender = FreshH2 { cx, control_wait };

@@ -361,10 +361,7 @@ impl RawSend for Recorder<'_> {
             return None;
         }
         let started = Instant::now();
-        let mut sender = FreshH1 {
-            cx: self.cx,
-            control_wait: self.waits.attack,
-        };
+        let mut sender = FreshH1::new(self.cx, self.waits.attack);
         let (resp, ev) = sender.send(req, timeout)?;
         self.keep(role_of(timeout), started, answered(&resp), &ev);
         Some((resp, ev))
