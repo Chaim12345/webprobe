@@ -19,7 +19,9 @@ pub struct ComparerState {
     pub window: Option<(usize, usize, bool)>,
     /// The token-level comparison shown in the compare window, and the file
     /// its Export button writes.
-    pub result: Option<compare::Comparison>,
+    pub result: Option<crate::compare_view::Made>,
+    /// Its two sides as the window draws them.
+    pub drawn: crate::compare_view::Drawn,
     /// Comparer result window: Hex view, Sync views, shared scroll offset.
     pub hex: bool,
     pub sync: bool,
@@ -74,7 +76,7 @@ impl ComparerState {
         let bytes = made.label == "Bytes";
         self.unit_label = made.label;
         self.diff_cursor = [None; 2];
-        self.result = Some(made.result);
+        self.result = Some(made.result.into());
         self.window = Some((made.items.0, made.items.1, bytes));
         // "Sync views in new Comparer results windows".
         self.sync = crate::ui_prefs::with(|p| p.tools.comparer_sync_views);
@@ -224,6 +226,7 @@ impl Default for ComparerState {
                 .to_string(),
             unit_label: "Words",
             comparing: Default::default(),
+            drawn: Default::default(),
         }
     }
 }
@@ -259,6 +262,8 @@ pub struct SequencerState {
     pub table: table::TableState,
     pub loc: usize,
     pub field: String,
+    /// The token locations the selected response has.
+    pub names: crate::sequencer_ui::Names,
     pub custom: String,
     pub load_path: String,
     pub live_buf: Option<Arc<Mutex<Vec<Vec<u8>>>>>,
@@ -311,6 +316,7 @@ impl Default for SequencerState {
             table: table::TableState::sorted(),
             loc: 0,
             field: String::new(),
+            names: Default::default(),
             custom: String::new(),
             load_path: String::new(),
             live_buf: None,

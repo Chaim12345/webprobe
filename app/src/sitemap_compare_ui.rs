@@ -16,7 +16,12 @@ use webprobe_core::sitemap_compare::{
     self as smc, MatchOptions, ParamMatch, ResponseOptions, Row, Status,
 };
 
+use crate::background_view::{Build, Stop};
+use crate::compare_view::{Drawn, Look, Made};
+use crate::row_cache::RowCache;
+use crate::table::{self, Column, TableState};
 use crate::theme;
+use webprobe_core::compare::{self, Comparison};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
@@ -74,6 +79,20 @@ pub struct CompareUi {
     results: Option<Vec<Row>>,
     sel: Option<usize>,
     hide_unmodified: bool,
+    shown: Shown,
+}
+
+/// What the results window draws of `results`.
+#[derive(Default)]
+struct Shown {
+    /// The rows of the table, as (number, place in the results), for "Hide
+    /// unmodified items" on or off.
+    rows: RowCache<bool, Vec<(usize, usize)>>,
+    table: TableState,
+    /// The two responses of a row, compared.
+    compared: Option<(usize, Made)>,
+    comparing: Build<Comparison>,
+    drawn: Drawn,
 }
 
 impl Default for CompareUi {
@@ -106,6 +125,7 @@ impl Default for CompareUi {
             results: None,
             sel: None,
             hide_unmodified: false,
+            shown: Shown::default(),
         }
     }
 }
@@ -317,6 +337,7 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
                 Ok(rows) => {
                     st.results = Some(rows);
                     st.sel = None;
+                    st.shown = Shown::default();
                 }
                 Err(e) => {
                     // Back to the last wizard page, settings as they were.
@@ -473,67 +494,9 @@ fn results(ui: &mut egui::Ui, st: &mut CompareUi) {
             st.step = 0;
         }
     });
-    let shown: Vec<usize> = smc::visible_rows(rows, st.hide_unmodified);
-    let font = egui::FontId::proportional(12.5);
-    egui::ScrollArea::vertical()
-        .id_salt("smc_rows")
-        .max_height(ui.available_height() * 0.45)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            egui::Grid::new("smc_grid")
-                .striped(crate::ui_prefs::striped())
-                .num_columns(9)
-                .spacing([14.0, 3.0])
-                .show(ui, |ui| {
-                    for h in [
-                        "#", "Host", "Method", "URL", "Status 1", "Length 1", "Status 2",
-                        "Length 2", "Result",
-                    ] {
-                        ui.label(RichText::new(h).strong().size(12.5));
-                    }
-                    ui.end_row();
-                    for (n, &i) in shown.iter().enumerate() {
-                        let r = &rows[i];
-                        let e = r.any();
-                        // Body length, as the site map's Length column shows it.
-                        let side = |x: &Option<HistEntry>| {
-                            x.as_ref()
-                                .map(|e| (e.status.clone(), e.resp_len.to_string()))
-                                .unwrap_or_default()
-                        };
-                        let (s1, l1) = side(&r.left);
-                        let (s2, l2) = side(&r.right);
-                        let sel = st.sel == Some(i);
-                        let resp = ui.selectable_label(
-                            sel,
-                            RichText::new((n + 1).to_string()).font(font.clone()),
-                        );
-                        for t in [
-                            crate::site_index::origin_of(e),
-                            e.method.clone(),
-                            e.path.clone(),
-                            s1,
-                            l1,
-                            s2,
-                            l2,
-                        ] {
-                            ui.label(RichText::new(t).font(font.clone()));
-                        }
-                        ui.label(
-                            RichText::new(r.status.label())
-                                .font(font.clone())
-                                .color(egui::Color32::BLACK)
-                                .background_color(status_colour(&r.status)),
-                        );
-                        if resp.clicked() {
-                            st.sel = Some(i);
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
+    rows_table(ui, rows, &mut st.shown, &mut st.sel, st.hide_unmodified);
     ui.separator();
-    let Some(r) = st.sel.and_then(|i| rows.get(i)) else {
+    let Some((i, row)) = st.sel.and_then(|i| Some((i, rows.get(i)?))) else {
         ui.label(
             RichText::new("Select an item to see both responses.")
                 .size(12.5)
@@ -541,17 +504,125 @@ fn results(ui: &mut egui::Ui, st: &mut CompareUi) {
         );
         return;
     };
-    let a = r
-        .left
-        .as_ref()
-        .and_then(|e| e.resp_raw.clone())
-        .unwrap_or_default();
-    let b = r
-        .right
-        .as_ref()
-        .and_then(|e| e.resp_raw.clone())
-        .unwrap_or_default();
-    let cmp = webprobe_core::compare::compare(&a, &b, webprobe_core::compare::Unit::Words);
+    responses(ui, i, row, &mut st.shown);
+}
+
+const ROW_HEIGHT: f32 = 19.0;
+const RESULT: usize = 8;
+
+fn rows_table(
+    ui: &mut egui::Ui,
+    rows: &[Row],
+    shown: &mut Shown,
+    sel: &mut Option<usize>,
+    hide_unmodified: bool,
+) {
+    let order = shown.rows.rows_for(hide_unmodified, || {
+        let visible = smc::visible_rows(rows, hide_unmodified);
+        (1..).zip(visible).collect()
+    });
+    let columns = [
+        Column::right("#", 44.0),
+        Column::new("Host", 180.0),
+        Column::new("Method", 64.0),
+        Column::new("URL", 280.0),
+        Column::new("Status 1", 64.0),
+        Column::right("Length 1", 70.0),
+        Column::new("Status 2", 64.0),
+        Column::right("Length 2", 70.0),
+        Column::new("Result", 170.0),
+    ];
+    let height = ui.available_height() * 0.45;
+    let view = shown.table.view();
+    let mut draw = |&(number, i): &(usize, usize), ui: &mut egui::Ui| {
+        let r = &rows[i];
+        let e = r.any();
+        // Body length, as the site map's Length column shows it.
+        let side = |x: &Option<HistEntry>| {
+            x.as_ref()
+                .map(|e| (e.status.clone(), e.resp_len.to_string()))
+                .unwrap_or_default()
+        };
+        let (s1, l1) = side(&r.left);
+        let (s2, l2) = side(&r.right);
+        let at = ui.cursor().min;
+        if *sel == Some(i) {
+            let size = egui::vec2(ui.available_width(), ROW_HEIGHT);
+            let rect = egui::Rect::from_min_size(at, size);
+            ui.painter().rect_filled(rect, 0.0, theme::selection_bg());
+        }
+        let colour = status_colour(&r.status);
+        let coloured = colour != egui::Color32::TRANSPARENT;
+        if coloured && view.is_visible(RESULT) {
+            let left: f32 = (0..RESULT)
+                .filter(|&n| view.is_visible(n))
+                .map(|n| view.width_of(&columns, n) + table::DIVIDER)
+                .sum();
+            let size = egui::vec2(view.width_of(&columns, RESULT), ROW_HEIGHT);
+            let rect = egui::Rect::from_min_size(at + egui::vec2(left, 0.0), size);
+            ui.painter().rect_filled(rect, 0.0, colour);
+        }
+        let cells = [
+            (0, number.to_string(), None),
+            (1, crate::site_index::origin_of(e), None),
+            (2, e.method.clone(), None),
+            (3, e.path.clone(), None),
+            (4, s1, None),
+            (5, l1, None),
+            (6, s2, None),
+            (7, l2, None),
+            (
+                RESULT,
+                r.status.label(),
+                coloured.then_some(egui::Color32::BLACK),
+            ),
+        ];
+        if table::select_row(ui, &columns, &view, ROW_HEIGHT, false, &cells) {
+            *sel = Some(i);
+        }
+    };
+    table::table_body(
+        ui,
+        "smc_rows",
+        &columns,
+        &order[..],
+        &mut shown.table,
+        ROW_HEIGHT,
+        height,
+        &mut draw,
+    );
+}
+
+/// The two responses of row `i`, compared by words.
+fn responses(ui: &mut egui::Ui, i: usize, row: &Row, shown: &mut Shown) {
+    if shown.compared.as_ref().is_none_or(|(of, _)| *of != i) {
+        let response = |e: &Option<HistEntry>| {
+            let e = e.as_ref()?;
+            Some((e.resp_raw.clone()?, e.resp_len))
+        };
+        let (a, a_len) = response(&row.left).unwrap_or_default();
+        let (b, b_len) = response(&row.right).unwrap_or_default();
+        // A comparison may take seconds; one of up to 64 KB is done at once.
+        let size = (a_len + b_len) / 32;
+        let compare = move |_: &Stop| compare::compare(&a, &b, compare::Unit::Words);
+        let key = i.to_string();
+        shown.compared = (shown.comparing)
+            .get(ui.ctx(), "compare-responses", &key, size, compare)
+            .map(|made| (i, made.into()));
+    }
+    let Some((_, made)) = &shown.compared else {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Comparing the responses...");
+        });
+        return;
+    };
+    let look = Look {
+        hex: false,
+        dots: false,
+        font_size: 12.0,
+    };
+    let drawn = &mut shown.drawn;
     ui.columns(2, |cols| {
         for (side, col) in cols.iter_mut().enumerate() {
             col.label(
@@ -563,38 +634,12 @@ fn results(ui: &mut egui::Ui, st: &mut CompareUi) {
                 .strong()
                 .size(12.5),
             );
-            let spans = if side == 0 { &cmp.left } else { &cmp.right };
             egui::ScrollArea::both()
                 .id_salt(("smc_resp", side))
                 .auto_shrink([false, false])
                 .show(col, |ui| {
-                    let mono = egui::FontId::monospace(12.0);
-                    let mut job = egui::text::LayoutJob::default();
-                    for sp in spans {
-                        let bg = match sp.kind {
-                            webprobe_core::compare::Kind::Same => egui::Color32::TRANSPARENT,
-                            webprobe_core::compare::Kind::Modified => c(0x9FBBD4),
-                            webprobe_core::compare::Kind::Deleted => c(0xEE95A1),
-                            webprobe_core::compare::Kind::Added => c(0x9BCF88),
-                        };
-                        let fg = if bg == egui::Color32::TRANSPARENT {
-                            theme::editor_colours().text
-                        } else {
-                            egui::Color32::BLACK
-                        };
-                        job.append(
-                            &sp.text,
-                            0.0,
-                            egui::TextFormat {
-                                font_id: mono.clone(),
-                                color: fg,
-                                background: bg,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    job.wrap.max_width = ui.available_width();
-                    ui.label(job);
+                    let text = drawn.side(side, made, look);
+                    ui.label(text.laid_out(ui, ui.available_width(), None));
                 });
         }
     });

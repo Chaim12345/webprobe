@@ -774,6 +774,58 @@ impl RepHistoryEntry {
     }
 }
 
+/// The response a tab shows. A pane asks for it on every frame, so handles
+/// share the bytes; a streamed one grows where it is while nobody else has it.
+#[derive(Clone, Default)]
+pub struct TabResponse {
+    bytes: Arc<Vec<u8>>,
+    /// Its own among all responses of this process, and another one after
+    /// every change.
+    version: usize,
+}
+
+impl TabResponse {
+    fn next_version() -> usize {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Add what came in to the end.
+    pub fn append(&mut self, more: &[u8]) {
+        Arc::make_mut(&mut self.bytes).extend_from_slice(more);
+        self.version = Self::next_version();
+    }
+
+    /// The version and the length: the same ones are the same bytes, for as
+    /// long as the process runs. Known without reading them.
+    pub fn identity(&self) -> (usize, usize) {
+        (self.version, self.bytes.len())
+    }
+}
+
+impl std::ops::Deref for TabResponse {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl From<Vec<u8>> for TabResponse {
+    fn from(bytes: Vec<u8>) -> Self {
+        TabResponse {
+            bytes: Arc::new(bytes),
+            version: Self::next_version(),
+        }
+    }
+}
+
+/// By the bytes: the version only says where they came from.
+impl std::hash::Hash for TabResponse {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.bytes.hash(h);
+    }
+}
+
 pub struct RepTab {
     /// Stable identity: sends route by it, never by the (display) name.
     pub id: u64,
@@ -782,7 +834,7 @@ pub struct RepTab {
     pub port: u16,
     pub https: bool,
     pub request: String,
-    pub response: Option<Vec<u8>>,
+    pub response: Option<TabResponse>,
     pub result_line: String,
     /// Burp's per-tab history: every sent request, response and status
     /// line, stepped through with the < > buttons.
@@ -809,6 +861,41 @@ mod tests {
         assert!(kept.is_stored());
         assert_eq!(kept, response);
         assert!(RepHistoryEntry::kept(None).is_none());
+    }
+
+    /// #1876: a streamed response is not copied for every part that comes
+    /// in, and a pane that shows it keeps what it has.
+    #[test]
+    fn a_tabs_response_grows_in_place_and_says_when_it_changed() {
+        let mut response = TabResponse::default();
+        response.append(b"HTTP/1.1 200 OK\r\n\r\n");
+        response.bytes = Arc::new({
+            let mut roomy = Vec::with_capacity(1_000);
+            roomy.extend_from_slice(&response);
+            roomy
+        });
+        let at = response.as_ptr();
+        let first = response.identity();
+        response.append(b"one");
+        assert_eq!(response.as_ptr(), at, "nobody else has it");
+        assert_ne!(response.identity(), first);
+
+        let shown = response.clone();
+        assert_eq!(shown.identity(), response.identity());
+        assert_eq!(shown.as_ptr(), response.as_ptr(), "a handle, not a copy");
+        response.append(b"two");
+        assert!(shown.ends_with(b"one") && response.ends_with(b"onetwo"));
+        assert_ne!(shown.identity(), response.identity());
+
+        // The same bytes from somewhere else are another response, and an
+        // autosave sees no change in them.
+        let again = TabResponse::from(response.to_vec());
+        assert_ne!(again.identity(), response.identity());
+        let hash = |r: &TabResponse| {
+            use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+            BuildHasherDefault::<DefaultHasher>::default().hash_one(r)
+        };
+        assert_eq!(hash(&again), hash(&response));
     }
 
     /// A project file from before the table could be edited has a switch for
@@ -1090,28 +1177,44 @@ mod resolve_ip_tests {
         );
     }
 
-    /// A result parked in the mailbox lands in the cache and the mailbox is
-    /// empty afterwards (issue #568).
+    /// Run a case on the mailbox until it holds, a few times at most (#1956).
+    /// The process has one mailbox, and a test of another module that looks up
+    /// an address collects what this case parked there. A drain that loses
+    /// answers fails every time.
+    fn undisturbed(case: impl Fn() -> Result<(), String>) {
+        let _serial = serial();
+        let mut failed = String::new();
+        for _ in 0..10 {
+            match case() {
+                Ok(()) => return,
+                Err(e) => failed = e,
+            }
+        }
+        panic!("{failed}");
+    }
+
+    fn cached(shared: &crate::net::Shared, host: &str) -> Option<String> {
+        super::ip_cache(shared).lock().get(host).cloned()
+    }
+
+    /// A result parked in the mailbox lands in the cache and leaves the
+    /// mailbox (issue #568).
     #[test]
     fn drain_dns_delivers_parked_results() {
-        let _serial = serial();
-        super::dns_results().lock().clear();
-        let shared = crate::net::Shared::in_memory();
-        super::dns_results()
-            .lock()
-            .insert("parked.example".to_string(), "203.0.113.9".to_string());
-        super::drain_dns(&shared);
-        assert_eq!(
-            super::ip_cache(&shared)
+        undisturbed(|| {
+            let shared = crate::net::Shared::in_memory();
+            super::dns_results()
                 .lock()
-                .get("parked.example")
-                .cloned(),
-            Some("203.0.113.9".to_string())
-        );
-        assert!(
-            super::dns_results().lock().is_empty(),
-            "mailbox not empty after drain"
-        );
+                .insert("parked.example".to_string(), "203.0.113.9".to_string());
+            super::drain_dns(&shared);
+            if cached(&shared, "parked.example").as_deref() != Some("203.0.113.9") {
+                return Err("the parked answer was not delivered".into());
+            }
+            if super::dns_results().lock().contains_key("parked.example") {
+                return Err("the answer is still in the mailbox after the drain".into());
+            }
+            Ok(())
+        });
     }
 
     /// Regression for #568: deliveries landing while a drain runs must not be
@@ -1128,50 +1231,45 @@ mod resolve_ip_tests {
     /// #621; this stays as high-contention stress coverage.
     #[test]
     fn drain_dns_loses_nothing_while_delivering() {
-        let _serial = serial();
+        for round in 0..3 {
+            undisturbed(|| deliver_during_drains(round));
+        }
+    }
+
+    fn deliver_during_drains(round: usize) -> Result<(), String> {
         const PRODUCERS: usize = 4;
         const PER_PRODUCER: usize = 1000;
-        for round in 0..3 {
-            super::dns_results().lock().clear();
-            let shared = crate::net::Shared::in_memory();
-            let remaining = Arc::new(AtomicUsize::new(PRODUCERS));
-            let mut producers = Vec::new();
-            for p in 0..PRODUCERS {
-                let remaining = Arc::clone(&remaining);
-                producers.push(std::thread::spawn(move || {
-                    for i in 0..PER_PRODUCER {
-                        super::dns_results().lock().insert(
-                            format!("drain-race-{round}-{p}-{i}.example"),
-                            "203.0.113.7".to_string(),
-                        );
-                    }
-                    remaining.fetch_sub(1, Ordering::SeqCst);
-                }));
-            }
-            while remaining.load(Ordering::SeqCst) > 0 {
-                super::drain_dns(&shared);
-            }
-            for producer in producers {
-                producer.join().expect("producer panicked");
-            }
-            super::drain_dns(&shared);
-            let slot = super::ip_cache(&shared);
-            let cache = slot.lock();
-            for p in 0..PRODUCERS {
+        let shared = crate::net::Shared::in_memory();
+        let remaining = Arc::new(AtomicUsize::new(PRODUCERS));
+        let mut producers = Vec::new();
+        for p in 0..PRODUCERS {
+            let remaining = Arc::clone(&remaining);
+            producers.push(std::thread::spawn(move || {
                 for i in 0..PER_PRODUCER {
-                    let host = format!("drain-race-{round}-{p}-{i}.example");
-                    assert_eq!(
-                        cache.get(&host).cloned(),
-                        Some("203.0.113.7".to_string()),
-                        "lost delivery for {host}"
+                    super::dns_results().lock().insert(
+                        format!("drain-race-{round}-{p}-{i}.example"),
+                        "203.0.113.7".to_string(),
                     );
                 }
-            }
-            assert!(
-                super::dns_results().lock().is_empty(),
-                "mailbox not empty after final drain"
-            );
+                remaining.fetch_sub(1, Ordering::SeqCst);
+            }));
         }
+        while remaining.load(Ordering::SeqCst) > 0 {
+            super::drain_dns(&shared);
+        }
+        for producer in producers {
+            producer.join().expect("producer panicked");
+        }
+        super::drain_dns(&shared);
+        for p in 0..PRODUCERS {
+            for i in 0..PER_PRODUCER {
+                let host = format!("drain-race-{round}-{p}-{i}.example");
+                if cached(&shared, &host).as_deref() != Some("203.0.113.7") {
+                    return Err(format!("lost delivery for {host}"));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// An answer parked after the mailbox is taken and before the drain
@@ -1182,11 +1280,11 @@ mod resolve_ip_tests {
     /// wiped the parked answer (issue #568).
     #[test]
     fn drain_dns_delivers_answers_inserted_during_the_drain() {
-        let _serial = serial();
-        let shared = crate::net::Shared::new();
-        // Clean slate: answers parked by earlier tests must not leak into
-        // the assertions below.
-        super::drain_dns(&shared);
+        undisturbed(deliver_during_one_drain);
+    }
+
+    fn deliver_during_one_drain() -> Result<(), String> {
+        let shared = crate::net::Shared::in_memory();
         super::dns_results()
             .lock()
             .insert("a.example".to_string(), "192.0.2.1".to_string());
@@ -1208,18 +1306,13 @@ mod resolve_ip_tests {
         super::drain_dns(&shared);
         inserter.join().unwrap();
         super::DRAIN_HOOK.with(|slot| *slot.borrow_mut() = None);
-        assert!(
-            super::ip_cache(&shared).lock().get("a.example").is_some(),
-            "the drained answer was not delivered"
-        );
+        if cached(&shared, "a.example").is_none() {
+            return Err("the drained answer was not delivered".into());
+        }
         super::drain_dns(&shared);
-        assert_eq!(
-            super::ip_cache(&shared)
-                .lock()
-                .get("b.example")
-                .map(String::as_str),
-            Some("192.0.2.2"),
-            "an answer inserted while the drain was in progress was dropped"
-        );
+        if cached(&shared, "b.example").as_deref() != Some("192.0.2.2") {
+            return Err("an answer inserted while the drain was in progress was dropped".into());
+        }
+        Ok(())
     }
 }

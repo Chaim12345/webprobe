@@ -1580,10 +1580,17 @@ pub struct State {
     pub send_mode: SendMode,
     /// #1205: the Custom actions panel's run state and last output.
     pub actions: crate::custom_actions::Panel,
+    /// Where the response shown last leads to, under which rules
+    /// ([`can_follow`]).
+    leads_to: Option<LeadsTo>,
     /// The API tab (`crate::api_client`): the other place requests are
     /// written and sent by hand.
     pub api: crate::api_client::ApiView,
 }
+
+/// A response's [`net::TabResponse::identity`] and the project's rules, and
+/// where they lead to.
+type LeadsTo = (((usize, usize), net::Redirections), Option<String>);
 
 /// What the Repeater Send button sends (#971, Burp's caret menu).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1757,6 +1764,7 @@ impl Default for State {
             ws_handshake: false,
             ws_cols: crate::table::TableState::sorted(),
             actions: Default::default(),
+            leads_to: None,
             api: Default::default(),
         }
     }
@@ -2752,7 +2760,7 @@ pub fn settings_menu(ui: &mut Ui, app: &mut crate::App) {
 }
 
 /// The selected tab's request, target service and response.
-pub fn current_tab(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>)> {
+pub fn current_tab(app: &crate::App) -> Option<(String, Service, Option<net::TabResponse>)> {
     let reps = app.shared.repeaters.lock();
     let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
     let service = Service::of_tab(&r.host, r.port, r.https)?;
@@ -2766,7 +2774,7 @@ fn selected_tab_id(app: &crate::App) -> Option<u64> {
 
 /// The response belongs to the terminal wire hop, not necessarily the
 /// request still shown in the editor. History navigation uses the same index.
-fn redirect_source(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>)> {
+fn redirect_source(app: &crate::App) -> Option<(String, Service, Option<net::TabResponse>)> {
     let reps = app.shared.repeaters.lock();
     let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
     let (req, service) = if let Some(Some(source)) = r.response_sources.get(r.hist_pos) {
@@ -2789,10 +2797,33 @@ fn redirect_source(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>
 
 /// Whether the shown response can be followed (Burp shows the "Follow
 /// redirection" button only then).
-pub fn can_follow(app: &crate::App) -> bool {
-    redirect_source(app).is_some_and(|(req, svc, resp)| {
-        resp.is_some_and(|r| {
-            next_redirect_with(&net::redirections(&app.shared), &req, &svc, &r, false).is_some()
+///
+/// Asked on every frame: the response is read once, and the request only
+/// copied for one that leads somewhere.
+pub fn can_follow(app: &mut crate::App) -> bool {
+    let rules = net::redirections(&app.shared);
+    let sel = app.repeater.sel;
+    let of_tab = |tabs: &[net::RepTab]| {
+        let tab = tabs.get(sel.min(tabs.len().saturating_sub(1)))?;
+        tab.response.clone()
+    };
+    let Some(shown) = of_tab(&app.shared.repeaters.lock()) else {
+        return false;
+    };
+    let key = (shown.identity(), rules);
+    let leads_to = match &app.rops.leads_to {
+        Some((of, to)) if *of == key => to.clone(),
+        _ => {
+            let to = rules.target(&shown).map(|(_, to)| to);
+            app.rops.leads_to = Some((key, to.clone()));
+            to
+        }
+    };
+    leads_to.is_some_and(|to| {
+        redirect_source(app).is_some_and(|(req, svc, _)| {
+            let from = req.split('\n').next().unwrap_or_default();
+            let from = from.split_whitespace().nth(1).unwrap_or("/");
+            resolve_location(&svc, from, &to).is_some()
         })
     })
 }
@@ -2860,10 +2891,39 @@ pub fn tab_entry(app: &crate::App) -> Option<net::HistEntry> {
         status,
         resp_len: resp.as_ref().map(|r| r.len()).unwrap_or(0),
         req_raw: req.into(),
-        resp_raw: resp.map(Into::into),
+        resp_raw: resp.as_deref().map(Into::into),
         ts: util::now_secs(),
         ..Default::default()
     })
+}
+
+/// Whether the selected tab has a message for a custom action.
+pub(crate) fn has_message(app: &crate::App) -> bool {
+    let reps = app.shared.repeaters.lock();
+    selected(app.repeater.sel, reps.len()).is_some_and(|i| {
+        let tab = &reps[i];
+        !tab.request.trim().is_empty() || Service::of_tab(&tab.host, tab.port, tab.https).is_some()
+    })
+}
+
+/// The selected tab's message for a custom action. One without a target
+/// runs too: its service is taken from the Host header.
+pub(crate) fn tab_exchange(app: &crate::App) -> Option<webprobe_core::bambda::Exchange> {
+    if let Some(e) = tab_entry(app) {
+        return Some(webprobe_core::bambda::Exchange {
+            id: 1,
+            host: e.host,
+            port: e.port,
+            secure: e.https,
+            request: e.req_raw.to_vec(),
+            response: e.resp_raw.as_ref().map(|b| b.to_vec()),
+            item: None,
+        });
+    }
+    let reps = app.shared.repeaters.lock();
+    let tab = &reps[selected(app.repeater.sel, reps.len())?];
+    let response = tab.response.as_deref();
+    crate::custom_actions::exchange_from_text(&tab.request, response, tab.https)
 }
 
 /// The bytes behind the selected tab's request text `req`: its own binary
@@ -3799,6 +3859,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 webprobe_core::bambda_rows::websocket_snapshot(
                     history,
                     webprobe_core::bambda::MAX_TABLE_ROWS,
+                    |socket| shared.ws.service_of(socket),
                 )
             },
         );
@@ -4127,7 +4188,8 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
             ui.add_space(6.0);
             if ui
                 .add_enabled(
-                    session.attached.is_none() && state == WsRepState::Connected,
+                    session.attached.is_none()
+                        && matches!(state, WsRepState::Connected | WsRepState::Connecting),
                     egui::Button::new("Close"),
                 )
                 .clicked()
@@ -4252,13 +4314,19 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
             }
         }
         let ui = &mut cols[1];
-        ui.label(RichText::new("History").strong().size(13.0));
-        let msgs = session.messages();
+        let (count, dropped) = session.message_count();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("History").strong().size(13.0));
+            if dropped > 0 {
+                let note = format!("{dropped} older messages are no longer kept");
+                ui.label(RichText::new(note).size(12.0).color(theme::ink_dim()));
+            }
+        });
         egui::ScrollArea::vertical()
             .id_salt(("ws_rep_hist", session_id))
             .auto_shrink([false, false])
-            .show_rows(ui, 18.0, msgs.len(), |ui, range| {
-                for m in &msgs[range] {
+            .show_rows(ui, 18.0, count, |ui, range| {
+                session.each_message(range, |m| {
                     let arrow = if m.to_server {
                         "\u{2192} server"
                     } else if m.sent {
@@ -4281,7 +4349,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
                             theme::ink()
                         }),
                     );
-                }
+                });
             });
     });
     ui.data_mut(|d| d.insert_temp(ui_state_id, (to_server, binary)));
@@ -5605,7 +5673,7 @@ mod tests {
     #[test]
     fn tab_duplicate_move_rename() {
         let mut v = tabs(3);
-        v[0].response = Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec());
+        v[0].response = Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec().into());
         assert_eq!(duplicate_tab(&mut v, 0, 7), Some(1));
         assert_eq!(ids(&v), vec![1, 7, 2, 3]);
         assert_eq!(v[1].request, v[0].request);

@@ -207,7 +207,7 @@ fn repeater_send_shows_a_request_with_its_own_answer() {
         json!({"host": "127.0.0.1", "port": port, "request": request("/first")}),
     );
     let at = shared.repeaters.lock().len() - 1;
-    shared.repeaters.lock()[at].response = Some(b"HTTP/1.1 200 OK\r\n\r\nold".to_vec());
+    shared.repeaters.lock()[at].response = Some(b"HTTP/1.1 200 OK\r\n\r\nold".to_vec().into());
     let args = json!({"id": made["id"], "request": request("/second")});
     let refused = call(
         &shared,

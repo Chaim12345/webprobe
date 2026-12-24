@@ -649,6 +649,135 @@ fn guard_screens() {
     guard_api_scripts();
 }
 
+/// #1876: so are the views that are not a tab's list. Each is made once, and
+/// again only when what it shows changed.
+#[test]
+fn the_smaller_views_are_made_once_and_after_a_change() {
+    type Do = fn(&mut App);
+    type Made = fn(&App) -> u64;
+    let views: [(&str, Do, Made, Do); 4] = [
+        (
+            "grouped issues",
+            |a| {
+                a.tab = Tab::Dashboard;
+                a.dash.sub = 2;
+                a.detail.issue_filter.grouping = crate::issue_view::Grouping::IssueType;
+            },
+            |a| a.dash.scan_groups.rebuilds(),
+            |a| a.shared.issues.lock()[0].name = "Renamed".into(),
+        ),
+        (
+            "issue definitions",
+            |a| {
+                a.tab = Tab::Target;
+                a.target.sub = 2;
+            },
+            |a| a.target.defs_rows.rebuilds(),
+            |a| a.target.defs_filter = "injection".into(),
+        ),
+        (
+            "token locations",
+            |a| {
+                a.tab = Tab::Sequencer;
+                a.sequencer.requests = vec![with_cookie("first")];
+                a.sequencer.req_sel = Some(0);
+            },
+            |a| a.sequencer.names.rebuilds(),
+            |a| a.sequencer.requests[0] = with_cookie("second"),
+        ),
+        (
+            "shared collection",
+            |a| {
+                a.tab = Tab::Organizer;
+                let id = a.shared.organizer().lock().add_collection("to share");
+                a.org.share_modal = Some(id);
+            },
+            |a| a.org.shared.rebuilds(),
+            |a| {
+                a.shared.organizer().lock().add_collection("another");
+            },
+        ),
+    ];
+    let mut app = full_app(50);
+    let ctx = egui::Context::default();
+    for (view, open, made, change) in views {
+        open(&mut app);
+        settle(&mut app, &ctx);
+        let first = made(&app);
+        assert!(first > 0, "{view}: not drawn");
+        for _ in 0..5 {
+            frame(&mut app, &ctx);
+        }
+        assert_eq!(made(&app), first, "{view}: made again");
+        change(&mut app);
+        frame(&mut app, &ctx);
+        frame(&mut app, &ctx);
+        assert_eq!(made(&app), first + 1, "{view}: after a change");
+    }
+    assert_eq!(app.sequencer.names.0, ["second"]);
+}
+
+fn with_cookie(name: &str) -> net::HistEntry {
+    let response = format!("HTTP/1.1 200 OK\r\nSet-Cookie: {name}=1\r\n\r\n");
+    net::HistEntry {
+        method: "GET".into(),
+        host: "a.test".into(),
+        path: "/".into(),
+        status: "200".into(),
+        req_raw: "GET / HTTP/1.1\r\nHost: a.test\r\n\r\n".into(),
+        resp_raw: Some(response.into()),
+        ..Default::default()
+    }
+}
+
+/// #1876: a Repeater tab left alone reads its request once a frame, to see
+/// that it did not change, and its response not at all.
+#[test]
+fn a_repeater_tab_left_alone_does_not_go_through_its_messages() {
+    let mut app = full_app(1);
+    let request = format!(
+        "POST / HTTP/1.1\r\nHost: a.test\r\n\r\n{}",
+        "a=b&".repeat(500)
+    );
+    let mut tab = crate::repeater_ops::new_tab(77, "a.test", 80, false, request.clone());
+    let response = format!("HTTP/1.1 200 OK\r\n\r\n{}", "word ".repeat(5_000));
+    tab.response = Some(response.into_bytes().into());
+    {
+        let mut tabs = app.shared.repeaters.lock();
+        tabs.push(tab);
+        app.repeater.sel = tabs.len() - 1;
+    }
+    app.tab = Tab::Repeater;
+    app.repeater.req_pane.view = 1;
+    app.repeater.resp_pane.view = 1;
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    frame(&mut app, &ctx);
+    let work = |app: &App| {
+        let (req, resp) = (&app.repeater.req_pane.work, &app.repeater.resp_pane.work);
+        (req.hashed, req.per_message(), resp.per_message())
+    };
+    let read = request.len();
+    assert_eq!(work(&app), (read, read, 0));
+    // What a streamed response gets is shown in the next frame.
+    let more = b"the end";
+    let shown = |app: &App| {
+        let tabs = app.shared.repeaters.lock();
+        tabs[app.repeater.sel].response.clone().expect("a response")
+    };
+    let before = shown(&app);
+    {
+        let mut tabs = app.shared.repeaters.lock();
+        let tab = &mut tabs[app.repeater.sel];
+        tab.response.as_mut().expect("a response").append(more);
+    }
+    frame(&mut app, &ctx);
+    assert!(app.repeater.resp_pane.work.built > 0, "drawn anew");
+    assert_eq!(shown(&app).len(), before.len() + more.len());
+    frame(&mut app, &ctx);
+    assert_eq!(work(&app), (read, read, 0));
+}
+
 /// The same for the API tab with the scripts and their results showing
 /// (AC-7): 2,000 requests and test lines cost a frame no parse, no rebuild
 /// of the tree, no write and no more shapes than a few dozen do.
@@ -834,7 +963,7 @@ fn guard_render_screens(app: &mut App, ctx: &egui::Context, page: u64) {
                     port: e.port,
                     https: e.https,
                     request: request.clone(),
-                    response: response.clone(),
+                    response: response.clone().map(Into::into),
                     result_line: String::new(),
                     history: vec![std::sync::Arc::new(net::RepHistoryEntry {
                         request,

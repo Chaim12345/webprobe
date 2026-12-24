@@ -78,6 +78,9 @@ webpki-roots.workspace = true
 # #690: OS keychain behind the optional `keychain` feature (licences
 # approved for #690; the default build does not compile it).
 keyring = { version = "4", optional = true }
+# Packs and unpacks the messages of a project file: raw deflate as before, two
+# to three times faster than zlib.
+libdeflater = "1.27"
 
 [dev-dependencies]
 webprobe-h3 = { path = "../h3up", features = ["test-origin"] }

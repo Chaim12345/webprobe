@@ -23,6 +23,9 @@ pub struct OrgView {
     pub rename_modal: Option<u64>,
     pub delete_modal: Option<u64>,
     pub share_modal: Option<u64>,
+    /// The JSON its dialog shows, for the collection and the Organizer's
+    /// revision.
+    pub shared: RowCache<(u64, u64), Option<String>>,
     /// Parsed Contents columns per item, kept between frames (#931).
     pub columns: crate::organizer::ColumnCache,
     /// The Contents table's rows, filtered and sorted.
@@ -62,6 +65,7 @@ impl Default for OrgView {
             rename_modal: None,
             delete_modal: None,
             share_modal: None,
+            shared: Default::default(),
             columns: Default::default(),
             rows: Default::default(),
         }

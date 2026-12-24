@@ -90,17 +90,41 @@ pub fn library_dir() -> Option<PathBuf> {
     crate::tls::default_ca_dir().map(|d| d.join("bchecks"))
 }
 
+/// The switches as they are on disk. The error is that of a file that is there
+/// and cannot be read.
+fn read_index(dir: &Path) -> Result<Index, std::io::Error> {
+    match std::fs::read(dir.join("index.json")) {
+        Ok(text) => Ok(serde_json::from_slice(&text)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Index::default()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The library's files, by name.
+fn files_of(dir: &Path) -> Vec<String> {
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.ends_with(".bcheck"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// The switches in force. When the index is damaged nobody knows which checks
+/// were off, so all of them are, until they are switched on again.
 fn index_of(dir: &Path) -> Index {
-    std::fs::read_to_string(dir.join("index.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+    read_index(dir).unwrap_or_else(|_| Index {
+        enabled: files_of(dir).into_iter().map(|f| (f, false)).collect(),
+    })
 }
 
 fn save_index(dir: &Path, index: &Index) -> Result<(), LibraryError> {
     std::fs::create_dir_all(dir)?;
     let text = serde_json::to_string_pretty(index).map_err(std::io::Error::other)?;
-    std::fs::write(dir.join("index.json"), text)?;
+    crate::files::write_atomic(&dir.join("index.json"), text.as_bytes())?;
     Ok(())
 }
 
@@ -118,16 +142,7 @@ fn parse_errors(src: &str) -> Result<crate::bcheck::Definition, LibraryError> {
 /// The library's checks, by file name.
 pub fn list(dir: &Path) -> Vec<LibraryEntry> {
     let index = index_of(dir);
-    let Ok(read) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut files: Vec<String> = read
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".bcheck"))
-        .collect();
-    files.sort();
-    files
+    files_of(dir)
         .into_iter()
         .map(|file| {
             let enabled = index.enabled.get(&file).copied().unwrap_or(true);
@@ -207,8 +222,8 @@ pub fn import(dir: &Path, path: &Path) -> Result<String, LibraryError> {
 pub fn write_new(dir: &Path, name: &str, src: &str) -> Result<String, LibraryError> {
     std::fs::create_dir_all(dir)?;
     let file = free_name(dir, name);
-    std::fs::write(dir.join(&file), src)?;
     let mut index = index_of(dir);
+    crate::files::write_atomic(&dir.join(&file), src.as_bytes())?;
     index.enabled.insert(file.clone(), true);
     save_index(dir, &index)?;
     Ok(file)
@@ -223,7 +238,7 @@ pub fn source(dir: &Path, file: &str) -> Result<String, LibraryError> {
 /// not parse.
 pub fn save(dir: &Path, file: &str, src: &str) -> Result<(), LibraryError> {
     parse_errors(src)?;
-    std::fs::write(entry_path(dir, file)?, src)?;
+    crate::files::write_atomic(&entry_path(dir, file)?, src.as_bytes())?;
     Ok(())
 }
 
@@ -265,6 +280,11 @@ pub fn enabled_sources(dir: &Path) -> Vec<String> {
 /// Put the library's enabled checks in force for every audit (desktop
 /// start, headless start, and after each library change).
 pub fn install(shared: &crate::net::Shared, dir: Option<&Path>) {
+    if let Some(e) = dir.and_then(|dir| read_index(dir).err()) {
+        shared.log(&format!(
+            "BChecks: the list of which checks are on cannot be read ({e}). They are all off until you switch them on again"
+        ));
+    }
     let sources = dir.map(enabled_sources).unwrap_or_default();
     crate::scan_config::set_library_bchecks(shared, sources);
 }
@@ -354,6 +374,29 @@ mod tests {
             std::fs::remove_dir_all(src_dir),
             std::fs::remove_dir_all(lib),
         );
+    }
+
+    /// A damaged index switches no check on that was off (#1801).
+    #[test]
+    fn a_damaged_index_keeps_every_check_off() {
+        let lib = temp_dir("damaged");
+        let on = write_new(&lib, "One", TEMPLATE).unwrap();
+        let off = write_new(&lib, "Two", TEMPLATE).unwrap();
+        set_enabled(&lib, &off, false).unwrap();
+        std::fs::write(lib.join("index.json"), "{\"enabled\": {").unwrap();
+        assert!(list(&lib).iter().all(|e| !e.enabled));
+        assert!(enabled_sources(&lib).is_empty());
+        let shared = crate::net::Shared::in_memory();
+        install(&shared, Some(&lib));
+        assert!((shared.events.lock().iter()).any(|e| format!("{e:?}").contains("cannot be read")));
+        // The first change writes a good one, and the rest stays off.
+        set_enabled(&lib, &on, true).unwrap();
+        let state: Vec<_> = list(&lib)
+            .into_iter()
+            .map(|e| (e.file, e.enabled))
+            .collect();
+        assert_eq!(state, [(on, true), (off, false)]);
+        std::fs::remove_dir_all(lib).unwrap();
     }
 
     #[test]

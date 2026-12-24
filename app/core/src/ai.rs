@@ -40,6 +40,15 @@ impl Default for AiChat {
     }
 }
 
+/// Ready for the next message, also when the worker ends in a panic.
+struct Ready(Arc<AtomicBool>);
+
+impl Drop for Ready {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 impl AiChat {
     pub fn configured(&self) -> bool {
         self.endpoint.starts_with("http://") || self.endpoint.starts_with("https://")
@@ -62,7 +71,9 @@ impl AiChat {
         );
         let (msgs, busy) = (Arc::clone(&self.messages), Arc::clone(&self.busy));
         busy.store(true, Ordering::SeqCst);
+        let ready = Ready(busy);
         crate::util::spawn_contained("ai", move || {
+            let _ready = ready;
             let reply = complete(&shared, &endpoint, &model, &key, &history);
             let text = match reply {
                 Ok(t) => t,
@@ -72,7 +83,6 @@ impl AiChat {
                 role: "assistant".into(),
                 text,
             });
-            busy.store(false, Ordering::SeqCst);
         });
     }
 }

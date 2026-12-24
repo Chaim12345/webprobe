@@ -86,6 +86,21 @@ impl OpRequest {
         }
     }
 
+    /// Whether `other` asks for the same change, whatever the op ids are.
+    pub fn same_change(&self, other: &OpRequest) -> bool {
+        let of = |op: &OpRequest| match op {
+            OpRequest::AddComment { body, .. } => (None, Some(body.clone())),
+            OpRequest::EditComment {
+                comment_uuid, body, ..
+            } => (Some(comment_uuid.clone()), Some(body.clone())),
+            OpRequest::DeleteComment { comment_uuid, .. } => (Some(comment_uuid.clone()), None),
+            OpRequest::SetHighlight { highlight, .. } => (None, highlight.clone()),
+        };
+        self.name() == other.name()
+            && self.item_uuid() == other.item_uuid()
+            && of(self) == of(other)
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             OpRequest::AddComment { .. } => "add_comment",

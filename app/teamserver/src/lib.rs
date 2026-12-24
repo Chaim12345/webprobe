@@ -27,13 +27,17 @@ pub mod store;
 pub struct ServerState {
     pub data_dir: std::path::PathBuf,
     pub accounts: accounts::AccountStore,
-    /// Serializes each project's meta read-modify-write (the audit record
-    /// sequence) and holds the per-project runtime state (op-log tail,
-    /// annotations, idempotency index), loaded lazily. Project snapshots
-    /// themselves need no lock: imports create unique directories and
-    /// exports only read.
+    /// The per-project runtime state (op-log tail, annotations, idempotency
+    /// index), loaded on first use. Every project's ops and feeds need this
+    /// lock, so nothing reads or writes a whole project while it holds it.
     pub projects:
         webprobe_support::sync::Mutex<std::collections::BTreeMap<String, ops::ProjectRuntime>>,
+    /// Held while a project's state is read from disk: one load at a time, and
+    /// no append to a log that is being read (see `routes::loaded`).
+    pub loading: webprobe_support::sync::Mutex<()>,
+    /// Held while a whole project is imported or exported: one at a time, as
+    /// each holds the document in memory.
+    pub transfers: webprobe_support::sync::Mutex<()>,
     /// Live feeds open now, capped at `http::MAX_FEEDS` (#1376 item 3).
     pub feeds: std::sync::atomic::AtomicUsize,
     /// Audit retention (`serve --audit-max-records N`): past this many
@@ -48,6 +52,8 @@ impl ServerState {
             accounts: accounts::AccountStore::new(data_dir.join(accounts::ACCOUNTS_FILE_NAME)),
             data_dir,
             projects: webprobe_support::sync::Mutex::new(std::collections::BTreeMap::new()),
+            loading: webprobe_support::sync::Mutex::new(()),
+            transfers: webprobe_support::sync::Mutex::new(()),
             feeds: std::sync::atomic::AtomicUsize::new(0),
             audit_max_records: None,
         }

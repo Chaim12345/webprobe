@@ -1319,10 +1319,23 @@ mod tests {
         while t0.elapsed() < Duration::from_secs(60) && per_task.lock().contains(&0) {
             std::thread::sleep(Duration::from_millis(5));
         }
+        // On a busy machine the shares of a few seconds differ by chance
+        // (#1964). They level out over more requests; those of a pool that
+        // keeps a task waiting do not.
+        let fair = |counts: &[usize; 8]| {
+            let share = counts.iter().sum::<usize>() / 8;
+            share >= 10 && counts.iter().all(|c| *c * 2 >= share)
+        };
         let before = *per_task.lock();
-        std::thread::sleep(Duration::from_secs(4));
-        let after = *per_task.lock();
-        let counts: [usize; 8] = std::array::from_fn(|i| after[i] - before[i]);
+        let mut counts = [0; 8];
+        for second in 1..=30 {
+            std::thread::sleep(Duration::from_secs(1));
+            let now = *per_task.lock();
+            counts = std::array::from_fn(|i| now[i] - before[i]);
+            if second >= 4 && fair(&counts) {
+                break;
+            }
+        }
         // Read before the cancel: a cancel cuts every scanner send short at
         // once, so the server's threads still count sockets the client has
         // already closed and given back to the pool.
@@ -1335,10 +1348,8 @@ mod tests {
         }
         assert!(most <= 10, "at most 10 on the wire, saw {most}");
         assert!(most >= 8, "the pool was used, not run one by one: {most}");
-        let total: usize = counts.iter().sum();
-        let fair = total / 8;
         assert!(
-            counts.iter().all(|c| *c * 2 >= fair),
+            fair(&counts),
             "each task got at least half an equal share: {counts:?}"
         );
     }

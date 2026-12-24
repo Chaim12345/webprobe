@@ -26,6 +26,7 @@ minutes; what cargo reported before the limit still counts.
 Run from anywhere; it works on the workspace it lives in (app/).
 """
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -185,6 +186,27 @@ def sessions(target):
             yield os.path.join(inc, s), s.rsplit("-", 1)[0], profile
 
 
+def builds_locked_out(target):
+    """Take cargo's own locks of every profile, so that no build runs while
+    directories go: one it has just made has no file yet that shows its age.
+    None when a build holds one of them. The files are to be kept open."""
+    held = []
+    for profile in sorted(os.listdir(target)):
+        for name in (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"):
+            path = os.path.join(target, profile, name)
+            if not os.path.isfile(path):
+                continue
+            lock = open(path, "r+")
+            held.append(lock)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                for lock in held:
+                    lock.close()
+                return None
+    return held
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--apply", action="store_true", help="delete (default: report)")
@@ -275,6 +297,10 @@ def main():
               % (len(live), args.grace_hours, len(dead) - old_sessions, old_sessions, dead_bytes / gb, kept_recent))
     if not args.apply:
         print("report only; --apply deletes")
+        return
+    locks = builds_locked_out(target)
+    if locks is None:
+        print("a build is running: nothing is deleted this time")
         return
     for d in dead:
         shutil.rmtree(d, ignore_errors=True)
