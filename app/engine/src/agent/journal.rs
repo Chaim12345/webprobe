@@ -9,7 +9,6 @@
 
 use std::io;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -195,6 +194,7 @@ impl From<&webprobe_support::tasks::AgentSpec> for TaskSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn spec() -> TaskSpec {
         TaskSpec {

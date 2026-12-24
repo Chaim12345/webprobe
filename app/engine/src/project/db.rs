@@ -1517,7 +1517,7 @@ pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     let _ = roll_back(from);
     webprobe_support::files::replace(from, to)?;
     let journal = journal_of(from);
-    match webprobe_support::files::replace(&journal, journal_of(to)) {
+    match webprobe_support::files::replace(&journal, &journal_of(to)) {
         Err(e) if journal.exists() => {
             let _ = webprobe_support::files::replace(to, from);
             Err(e)

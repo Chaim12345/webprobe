@@ -50,9 +50,11 @@ pub fn write_backup(path: &Path, data: SaveData, done: SaveDone) {
                 }
                 // Another WebProbe may have the last backup open as a project.
                 project::hold::check_save(&target)?;
-                webprobe_core::files::replace(&written, &target).map_err(|source| ProjectError::Replace {
-                    path: target.clone(),
-                    source,
+                webprobe_core::files::replace(&written, &target).map_err(|source| {
+                    ProjectError::Replace {
+                        path: target.clone(),
+                        source,
+                    }
                 })
             });
             if result.is_err() {
