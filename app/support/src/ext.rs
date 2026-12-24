@@ -233,11 +233,19 @@ pub trait ProxyHooks: Send + Sync {
     /// A scope replaced by an extension's project options import is reported
     /// here too, to every enabled extension including the importer (#772).
     fn scope_changed(&self) {}
-    /// Hand a message to the extension's own editors (shown in its window).
-    fn open_in_editors(&self, _msg: &MenuMessage, _tool: &str) -> Vec<EditorTab> {
+    /// Hand a message to the extension's own editors (tabs of its window).
+    /// `show` brings the window up, with the tab of that title; any, when it
+    /// is empty.
+    fn open_in_editors(
+        &self,
+        _msg: &MenuMessage,
+        _tool: &str,
+        _show: Option<&str>,
+    ) -> Vec<EditorTab> {
         Vec::new()
     }
-    /// A request an extension editor changed, if any.
+    /// The request as an extension editor changed it since the last call, if
+    /// one did. Only editors that handle the message handed over last count.
     fn edited_request(&self) -> Option<Vec<u8>> {
         None
     }
@@ -506,6 +514,8 @@ pub struct MenuOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorTab {
     pub caption: String,
+    /// The title of its tab in the extension's window.
+    pub title: String,
     pub enabled: bool,
     pub request: bool,
 }

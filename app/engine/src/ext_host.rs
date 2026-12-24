@@ -2250,7 +2250,7 @@ impl ProxyHooks for JavaSidecar {
         }
     }
 
-    fn open_in_editors(&self, msg: &MenuMessage, tool: &str) -> Vec<EditorTab> {
+    fn open_in_editors(&self, msg: &MenuMessage, tool: &str, show: Option<&str>) -> Vec<EditorTab> {
         let ui = self.ui.lock().clone();
         let ws = tool.starts_with("WEBSOCKET_HISTORY");
         let n = if ws {
@@ -2264,6 +2264,9 @@ impl ProxyHooks for JavaSidecar {
         let mut line = message_json(msg);
         line["type"] = "editors".into();
         line["tool"] = tool.into();
+        if let Some(title) = show {
+            line["show"] = title.into();
+        }
         let Some(reply) = self.ask(line) else {
             return Vec::new();
         };
@@ -2273,6 +2276,7 @@ impl ProxyHooks for JavaSidecar {
                 a.iter()
                     .map(|e| EditorTab {
                         caption: e["caption"].as_str().unwrap_or("").to_string(),
+                        title: e["title"].as_str().unwrap_or("").to_string(),
                         enabled: e["enabled"].as_bool().unwrap_or(false),
                         request: e["request"].as_bool().unwrap_or(false),
                     })
@@ -6365,7 +6369,7 @@ mod tests {
             ..Default::default()
         };
         let captions: Vec<String> = sc
-            .open_in_editors(&http, "Repeater")
+            .open_in_editors(&http, "Repeater", Some(""))
             .into_iter()
             .map(|t| t.caption)
             .collect();
@@ -6376,7 +6380,11 @@ mod tests {
             service: HttpService::new("qa.test", 80, false),
             ..Default::default()
         };
-        assert_eq!(sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client").len(), 1);
+        assert_eq!(
+            sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client", Some(""))
+                .len(),
+            1
+        );
         eventually(|| sc.ui().filter(|u| u.made_editors == 3));
         let ctx = MenuContext {
             tool: "Repeater".into(),
@@ -6402,8 +6410,77 @@ mod tests {
             "{:?}",
             u.tabs
         );
-        assert!(sc.open_in_editors(&http, "Repeater").is_empty());
+        assert!(sc.open_in_editors(&http, "Repeater", Some("")).is_empty());
         sc.unload();
+    }
+
+    /// #1769: a message goes to the editors without their window coming up.
+    /// An edit is told once, reaches the other editors, and is not taken from
+    /// an editor that does not handle the message shown now. A request and a
+    /// response editor of the same name each have a tab.
+    #[test]
+    fn editors_follow_the_message_and_tell_an_edit_once() {
+        let Some(dir) = stage_extension("EditorFollowExtension") else {
+            skip_without_java();
+            return;
+        };
+        let opts = SidecarOptions {
+            headless: true,
+            startup: false,
+            data: None,
+            prefs_dir: Some(std::env::temp_dir().join("wp-prefs-editor-follow")),
+            tap: None,
+            library_jars: Vec::new(),
+            python: Default::default(),
+        };
+        let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
+        eventually(|| {
+            sc.ui()
+                .filter(|u| (u.request_editors, u.response_editors) == (2, 1))
+        });
+        let message = |path: &str, response: Option<&str>| MenuMessage {
+            request: format!("GET {path} HTTP/1.1\r\nHost: qa.test\r\n\r\n").into_bytes(),
+            response: response.map(|r| r.as_bytes().to_vec()),
+            service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
+        };
+        let enabled = |message: &MenuMessage| -> Vec<String> {
+            let tabs = sc.open_in_editors(message, "Repeater", None);
+            let on = tabs.into_iter().filter(|t| t.enabled);
+            on.map(|t| t.title).collect()
+        };
+        let first = message("/a/edit", Some("HTTP/1.1 200 OK\r\n\r\nok"));
+        let titles = ["Editor: Same", "Editor: Other", "Editor: Same (response)"];
+        assert_eq!(enabled(&first), titles);
+        let u = eventually(|| {
+            sc.ui()
+                .filter(|u| titles.iter().all(|t| u.tabs.iter().any(|x| x == t)))
+        });
+        assert!(!u.visible);
+        let edit = sc.edited_request().expect("one editor changed it");
+        assert!(edit.starts_with(b"GET /a/done HTTP/1.1\r\n"), "{edit:?}");
+        assert_eq!(sc.edited_request(), None, "told once");
+        // The editor that changed it has nothing to do with the next message.
+        assert_eq!(enabled(&message("/b", None)), ["Editor: Other"]);
+        assert_eq!(sc.edited_request(), None);
+        eventually(|| {
+            sc.ui()
+                .filter(|u| !u.tabs.iter().any(|t| t.starts_with("Editor: Same")))
+        });
+        sc.unload();
+        let log = sc.errors();
+        let got: Vec<&str> = (log.iter().map(String::as_str))
+            .filter(|l| l.starts_with("[out] other"))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "[out] other /a/edit",
+                "[out] other /a/done",
+                "[out] other /b"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// #994 review: a provider registered twice, or as both an HTTP and a
@@ -6436,14 +6513,18 @@ mod tests {
             service: HttpService::new("qa.test", 80, false),
             ..Default::default()
         };
-        assert!(!sc.open_in_editors(&http, "Repeater").is_empty());
+        assert!(!sc.open_in_editors(&http, "Repeater", Some("")).is_empty());
         let ws = MenuMessage {
             request: b"GET /chat HTTP/1.1\r\nHost: qa.test\r\nUpgrade: websocket\r\n\r\n".to_vec(),
             response: Some(b"hello".to_vec()),
             service: HttpService::new("qa.test", 80, false),
             ..Default::default()
         };
-        assert_eq!(sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client").len(), 1);
+        assert_eq!(
+            sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client", Some(""))
+                .len(),
+            1
+        );
         let u = eventually(|| sc.ui().filter(|u| u.made_editors == 2));
         assert!(
             u.tabs.iter().any(|t| t == "Editor: Shared http"),
@@ -6554,11 +6635,12 @@ mod tests {
         assert!(edited.contains("\r\nX-Stage3: /x REQUEST\r\n"), "{edited}");
         let out = sc.invoke_menu_item(&items[0].id);
         assert_eq!((out.ok, out.request), (true, None));
-        let tabs = sc.open_in_editors(&msg, "Repeater");
+        let tabs = sc.open_in_editors(&msg, "Repeater", Some(""));
         assert_eq!(
             tabs,
             vec![EditorTab {
                 caption: "Stage3 editor".into(),
+                title: "Editor: Stage3 editor".into(),
                 enabled: true,
                 request: true
             }]
@@ -6574,16 +6656,17 @@ mod tests {
         };
         assert_eq!(sc.ui().unwrap().ws_editors, 1);
         assert_eq!(
-            sc.open_in_editors(&ws_msg, "WEBSOCKET_HISTORY:client"),
+            sc.open_in_editors(&ws_msg, "WEBSOCKET_HISTORY:client", Some("")),
             vec![EditorTab {
                 caption: "Stage3 ws editor".into(),
+                title: "Editor: Stage3 ws editor".into(),
                 enabled: true,
                 request: false
             }]
         );
         let mut plain = msg.clone();
         plain.request = b"GET / HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
-        assert!(!sc.open_in_editors(&plain, "Repeater")[0].enabled);
+        assert!(!sc.open_in_editors(&plain, "Repeater", Some(""))[0].enabled);
         sc.unload();
         let log = sc.errors();
         for want in [
