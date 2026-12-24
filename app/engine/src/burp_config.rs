@@ -5942,30 +5942,37 @@ mod intercept_rule_tests {
             ),
             None
         );
-        // A narrower rule cannot be expressed: the tools stay as they were.
-        notes.clear();
+        // A narrower rule is a session handling rule of its own (#1770), so
+        // no tool uses the jar everywhere.
+        let narrow = tree(json!([rule("suite", json!(["Scanner"]))]));
         assert_eq!(
-            cookie_jar_users_from_options(
-                &tree(json!([rule("suite", json!(["Scanner"]))])),
-                &mut notes
-            ),
-            None
+            cookie_jar_users_from_options(&narrow, &mut notes),
+            Some(vec![])
         );
+        // One that cannot be read: the tools stay as they were.
+        let unreadable = tree(json!([rule("moon", json!(["Scanner"]))]));
+        notes.clear();
+        assert_eq!(cookie_jar_users_from_options(&unreadable, &mut notes), None);
         assert!(
             notes.iter().any(|n| n.contains("left as they were")),
             "{notes:?}"
         );
         // Through the config-file pass.
         let shared = crate::net::Shared::in_memory();
-        apply_proxy_message_options(
-            &tree(json!([rule("suite", json!(["Scanner"]))])),
-            &shared,
-            &mut notes,
-        );
+        apply_proxy_message_options(&unreadable, &shared, &mut notes);
         assert_eq!(
             shared.session.cookie_jar.lock().apply_to,
             vec!["Scanner".to_string()]
         );
+        // The Scanner still gets the jar's cookies, by the rule.
+        apply_proxy_message_options(&narrow, &shared, &mut notes);
+        assert!(shared.session.cookie_jar.lock().apply_to.is_empty());
+        {
+            let rules = shared.session.rules.lock();
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules[0].action, "use cookie jar");
+            assert_eq!(rules[0].tools, ["Scanner"]);
+        }
         apply_proxy_message_options(
             &tree(json!([rule("all", json!(["Intruder"]))])),
             &shared,
