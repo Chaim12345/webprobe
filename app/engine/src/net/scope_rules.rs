@@ -240,6 +240,33 @@ impl UrlParts {
             file,
         })
     }
+
+    /// A recorded exchange's.
+    fn recorded(https: bool, host: &str, port: u16, path: &str) -> Self {
+        Self {
+            secure: https,
+            host: bare_host(host, port).to_string(),
+            port,
+            file: if path.is_empty() { "/" } else { path }.to_string(),
+        }
+    }
+
+    /// `scheme://host/file`, with its port or without.
+    fn text(&self, with_port: bool) -> String {
+        let scheme = if self.secure { "https" } else { "http" };
+        let host = &self.host;
+        let (open, close) = if host.contains(':') {
+            ("[", "]")
+        } else {
+            ("", "")
+        };
+        let port = if with_port {
+            format!(":{}", self.port)
+        } else {
+            String::new()
+        };
+        format!("{scheme}://{open}{host}{close}{port}{}", self.file)
+    }
 }
 
 /// `host` without a trailing `:port` (a recorded host may carry one).
@@ -568,10 +595,51 @@ enum PatternMatcher {
     /// when none is given) must be equal, and the path and query must start
     /// with the prefix's, ignoring case.
     UrlPrefix(UrlParts),
+    /// `scheme://host` and nothing more: every port of that host. "Add to
+    /// scope" wrote this for a site on any port (#1825), so saved projects
+    /// hold it for sites on 3000 or 8080.
+    Origin(UrlParts),
+    /// An exclude rule with a path and no port: that path on every port of
+    /// the host. A rule that keeps requests back errs on that side.
+    PathOnAnyPort(UrlParts),
+}
+
+/// A URL as the simple rules see it. A pattern that is no whole URL looks
+/// at the text, with its port and without: a rule can be written either way.
+struct UrlText<'a> {
+    parts: Option<UrlParts>,
+    text: std::borrow::Cow<'a, str>,
+    without_port: Option<String>,
+}
+
+impl<'a> UrlText<'a> {
+    fn new(url: &'a str) -> Self {
+        let parts = UrlParts::parse(url);
+        let without_port = parts.as_ref().map(|p| p.text(false)).filter(|t| t != url);
+        Self {
+            parts,
+            text: url.into(),
+            without_port,
+        }
+    }
+
+    fn of(parts: UrlParts) -> Self {
+        let default = if parts.secure { 443 } else { 80 };
+        let without_port = (parts.port != default).then(|| parts.text(false));
+        Self {
+            text: parts.text(parts.port != default).into(),
+            without_port,
+            parts: Some(parts),
+        }
+    }
+
+    fn any(&self, matches: impl Fn(&str) -> bool) -> bool {
+        matches(&self.text) || self.without_port.as_deref().is_some_and(matches)
+    }
 }
 
 impl PatternMatcher {
-    fn new(pattern: &str, is_regex: bool) -> Option<Self> {
+    fn new(pattern: &str, is_regex: bool, include: bool) -> Option<Self> {
         if is_regex {
             Some(regex::Regex::new(pattern).map_or(Self::Never, Self::Regex))
         } else if pattern.contains("://")
@@ -579,25 +647,50 @@ impl PatternMatcher {
         {
             p.host = p.host.to_ascii_lowercase();
             p.file = p.file.to_ascii_lowercase();
-            Some(Self::UrlPrefix(p))
+            Some(if is_bare_origin(pattern) {
+                Self::Origin(p)
+            } else if !include && !names_port(pattern) {
+                Self::PathOnAnyPort(p)
+            } else {
+                Self::UrlPrefix(p)
+            })
         } else {
             Some(Self::Literal(pattern.to_string()))
         }
     }
 
-    fn is_match(&self, text: &str) -> bool {
+    fn is_match(&self, url: &UrlText) -> bool {
+        let same_host = |u: &UrlParts, p: &UrlParts| {
+            u.secure == p.secure && u.host.eq_ignore_ascii_case(&p.host)
+        };
+        let under = |u: &UrlParts, p: &UrlParts| {
+            same_host(u, p) && u.file.to_ascii_lowercase().starts_with(&p.file)
+        };
+        let parts = url.parts.as_ref();
         match self {
-            Self::Literal(needle) => text.contains(needle.as_str()),
-            Self::Regex(re) => re.is_match(text),
-            Self::UrlPrefix(p) => UrlParts::parse(text).is_some_and(|u| {
-                u.secure == p.secure
-                    && u.port == p.port
-                    && u.host.eq_ignore_ascii_case(&p.host)
-                    && u.file.to_ascii_lowercase().starts_with(&p.file)
-            }),
+            Self::Literal(needle) => url.any(|text| text.contains(needle.as_str())),
+            Self::Regex(re) => url.any(|text| re.is_match(text)),
+            Self::UrlPrefix(p) => parts.is_some_and(|u| u.port == p.port && under(u, p)),
+            Self::PathOnAnyPort(p) => parts.is_some_and(|u| under(u, p)),
+            Self::Origin(p) => parts.is_some_and(|u| same_host(u, p)),
             Self::Never => false,
         }
     }
+}
+
+/// `scheme://host` with no port, path or query.
+fn is_bare_origin(pattern: &str) -> bool {
+    let rest = pattern.trim().split_once("://").map_or("", |x| x.1);
+    !rest.contains(['/', '?', '#']) && !names_port(pattern)
+}
+
+/// The URL `pattern` gives a port, be it the default one.
+fn names_port(pattern: &str) -> bool {
+    let rest = pattern.trim().split_once("://").map_or("", |x| x.1);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // An IPv6 address has colons of its own.
+    let after_host = authority.rfind(']').map_or(authority, |i| &authority[i..]);
+    after_host.contains(':')
 }
 
 impl ScopeRules {
@@ -607,9 +700,11 @@ impl ScopeRules {
             .iter()
             .filter(|r| r.enabled && !r.pattern.trim().is_empty())
             .filter_map(|r| {
-                PatternMatcher::new(&r.pattern, r.is_regex).map(|matcher| CompiledScopeRule {
-                    include: r.include,
-                    matcher,
+                PatternMatcher::new(&r.pattern, r.is_regex, r.include).map(|matcher| {
+                    CompiledScopeRule {
+                        include: r.include,
+                        matcher,
+                    }
                 })
             })
             .collect();
@@ -705,7 +800,15 @@ impl ScopeRules {
             }
             return true;
         }
-        let mut rule = ScopeRule::include(url, false);
+        // As in Burp (golden montoya-scope), a URL with no port is the
+        // default port's; a pattern without a path would be every port's.
+        let whole = url.contains("://") && UrlParts::parse(url).is_some();
+        let path = if whole && is_bare_origin(url) {
+            "/"
+        } else {
+            ""
+        };
+        let mut rule = ScopeRule::include(format!("{}{path}", url.trim_end()), false);
         rule.include = include;
         self.push(rule);
         true
@@ -750,8 +853,7 @@ impl ScopeRules {
     }
 
     /// An enabled exclude rule matches `url`. Unlike "not in scope", false
-    /// for a URL no rule mentions. A simple rule sees the URL with and
-    /// without its port, as recorded traffic is matched without one.
+    /// for a URL no rule mentions.
     pub fn excludes(&self, url: &str) -> bool {
         if self.advanced_mode {
             let parts = UrlParts::parse(url);
@@ -761,15 +863,8 @@ impl ScopeRules {
                     .any(|r| !r.include && r.is_match(&p))
             });
         }
-        let bare = UrlParts::parse(url).map(|p| {
-            let scheme = if p.secure { "https" } else { "http" };
-            format!("{scheme}://{}{}", p.host, p.file)
-        });
-        self.compiled.iter().any(|r| {
-            !r.include
-                && (r.matcher.is_match(url)
-                    || bare.as_deref().is_some_and(|b| r.matcher.is_match(b)))
-        })
+        let url = UrlText::new(url);
+        (self.compiled.iter()).any(|r| !r.include && r.matcher.is_match(&url))
     }
 
     /// Nothing can be in scope: advanced mode with no enabled include, or a
@@ -830,7 +925,7 @@ impl ScopeRules {
     pub fn push(&mut self, rule: ScopeRule) {
         if rule.enabled
             && !rule.pattern.trim().is_empty()
-            && let Some(matcher) = PatternMatcher::new(&rule.pattern, rule.is_regex)
+            && let Some(matcher) = PatternMatcher::new(&rule.pattern, rule.is_regex, rule.include)
         {
             self.compiled.push(CompiledScopeRule {
                 include: rule.include,
@@ -861,32 +956,35 @@ impl ScopeRules {
         self.advanced_compiled.iter().filter(|r| r.include).any(hit)
     }
 
-    /// [`in_scope`](Self::in_scope) for a recorded exchange. The advanced
-    /// rules see its real protocol, host, port and file; the simple rules
-    /// see `scheme://host` and the path, as they always have (a port in the
-    /// URL would stop a literal `https://host/` rule from matching).
+    /// [`in_scope`](Self::in_scope) for a recorded exchange: its real
+    /// protocol, host, port and file, in both modes (#1825).
     pub fn in_scope_exchange(&self, https: bool, host: &str, port: u16, path: &str) -> bool {
-        if !self.advanced_mode {
-            let scheme = if https { "https" } else { "http" };
-            return self.in_scope(&format!("{scheme}://{host}{path}"));
+        let parts = UrlParts::recorded(https, host, port, path);
+        if self.advanced_mode {
+            self.advanced_decides(Some(&parts))
+        } else {
+            self.simple_decides(&UrlText::of(parts))
         }
-        self.advanced_decides(Some(&UrlParts {
-            secure: https,
-            host: bare_host(host, port).to_string(),
-            port,
-            file: if path.is_empty() {
-                "/".into()
-            } else {
-                path.to_string()
-            },
-        }))
+    }
+
+    /// [`in_scope`](Self::in_scope) for an item that does not say which
+    /// port it was on: the two default ports and those the rules name.
+    pub fn in_scope_on_some_port(&self, host: &str, path: &str) -> bool {
+        let named = self.compiled.iter().filter_map(|r| match &r.matcher {
+            PatternMatcher::UrlPrefix(p) => Some(p.port),
+            _ => None,
+        });
+        [443, 80].into_iter().chain(named).any(|port| {
+            self.in_scope_exchange(true, host, port, path)
+                || self.in_scope_exchange(false, host, port, path)
+        })
     }
 
     /// The one-shot transport's port checkpoint (F-22, the CEO ruling on
     /// the #1345 review's finding 1): on a non-default port only an
     /// advanced include rule that explicitly names the port satisfies the
-    /// scope - a rule with no port expression matches nothing here, and a
-    /// simple-mode rule carries no port at all. Default ports (80/443 as
+    /// scope - a rule with no port expression matches nothing here, and no
+    /// simple-mode rule counts. Default ports (80/443 as
     /// the scheme implies) are covered by the exchange check alone. Scope
     /// is a safety boundary and fails closed.
     pub fn include_names_port(&self, https: bool, host: &str, port: u16, path: &str) -> bool {
@@ -896,16 +994,7 @@ impl ScopeRules {
         if !self.advanced_mode {
             return false;
         }
-        let parts = UrlParts {
-            secure: https,
-            host: bare_host(host, port).to_string(),
-            port,
-            file: if path.is_empty() {
-                "/".into()
-            } else {
-                path.to_string()
-            },
-        };
+        let parts = UrlParts::recorded(https, host, port, path);
         self.advanced
             .iter()
             .filter(|r| r.enabled)
@@ -921,8 +1010,9 @@ impl ScopeRules {
     }
 
     /// "Add to scope" for a recorded exchange's host: the advanced rule for
-    /// that protocol, host and port in advanced mode, else the simple
-    /// `scheme://host` rule. A rule that is already there is not added again.
+    /// that protocol, host and port in advanced mode, else the simple rule
+    /// `scheme://host:port/`, without the port when it is the default one.
+    /// A rule that is already there is not added again.
     pub fn add_origin(&mut self, https: bool, host: &str, port: u16) {
         let scheme = if https { "https" } else { "http" };
         if self.advanced_mode {
@@ -935,7 +1025,13 @@ impl ScopeRules {
             self.add_url(&format!("{scheme}://{host}:{port}/"), true);
             return;
         }
-        let rule = format!("{scheme}://{host}");
+        let rule = match port {
+            // Not known: whatever port it was.
+            0 => format!("{scheme}://{host}"),
+            _ => UrlText::of(UrlParts::recorded(https, host, port, ""))
+                .text
+                .into_owned(),
+        };
         if !self.rules.iter().any(|r| r.include && r.pattern == rule) {
             self.push(ScopeRule::include(rule, false));
         }
@@ -983,18 +1079,16 @@ impl ScopeRules {
             // match: no rule selects it.
             return self.advanced_decides(UrlParts::parse(url).as_ref());
         }
-        if self
-            .compiled
-            .iter()
-            .any(|r| !r.include && r.matcher.is_match(url))
-        {
-            return false;
-        }
+        self.simple_decides(&UrlText::new(url))
+    }
+
+    fn simple_decides(&self, url: &UrlText) -> bool {
         // A blank rule is not compiled: it is the one the editor adds before
         // a pattern is typed, and selects nothing (#246).
-        self.compiled
-            .iter()
-            .any(|r| r.include && r.matcher.is_match(url))
+        let hit = |include| {
+            (self.compiled.iter()).any(|r| r.include == include && r.matcher.is_match(url))
+        };
+        !hit(false) && hit(true)
     }
 }
 
@@ -1384,9 +1478,73 @@ mod tests {
         assert!(scope.advanced_mode() && scope.advanced_rules().len() == 1);
     }
 
-    /// A recorded exchange is tested on its real port in advanced mode and
-    /// on scheme://host/path in simple mode; adding its host to the scope
-    /// puts the rule in the list that decides.
+    /// #1825: every way of asking gives one answer, for a site on a port of
+    /// its own too.
+    #[test]
+    fn a_simple_rule_names_one_port_or_all_of_them() {
+        let asked = |scope: &ScopeRules, port: u16| {
+            let url = scope.in_scope(&format!("http://localhost:{port}/x?y"));
+            let exchange = scope.in_scope_exchange(false, "localhost", port, "/x?y");
+            assert_eq!(url, exchange, "port {port}");
+            url
+        };
+        let mut added = ScopeRules::default();
+        added.add_origin(false, "localhost", 3000);
+        added.add_origin(false, "localhost:3000", 3000);
+        assert_eq!(added.rules().len(), 1);
+        assert_eq!(added.rules()[0].pattern, "http://localhost:3000/");
+        let simple =
+            |pattern: &str, regex| ScopeRules::new(vec![ScopeRule::include(pattern, regex)]);
+        for scope in [
+            added,
+            simple("http://localhost:3000/", false),
+            simple("http://LOCALHOST:3000/X", false),
+            simple(r"^http://localhost:3000/", true),
+        ] {
+            assert!(asked(&scope, 3000));
+            assert!(!asked(&scope, 3001) && !asked(&scope, 80));
+        }
+        // What older versions saved for a site on any port, and rules that
+        // are no whole URL.
+        for scope in [
+            simple("http://localhost", false),
+            simple("localhost/x", false),
+            simple(r"^http://localhost/x", true),
+        ] {
+            assert!(asked(&scope, 3000) && asked(&scope, 80));
+            assert!(!scope.in_scope("https://example.test:3000/x"));
+        }
+        let mut default_port = ScopeRules::default();
+        default_port.add_origin(false, "localhost", 80);
+        assert_eq!(default_port.rules()[0].pattern, "http://localhost/");
+        assert!(asked(&default_port, 80) && !asked(&default_port, 3000));
+        let mut from_url = ScopeRules::default();
+        from_url.add_url("http://localhost", true);
+        assert!(asked(&from_url, 80) && !asked(&from_url, 3000), "as Burp");
+
+        // An exclude without a port holds on every port.
+        let but = |pattern: &str| {
+            ScopeRules::new(vec![
+                ScopeRule::include("http://localhost", false),
+                ScopeRule {
+                    include: false,
+                    ..ScopeRule::include(pattern, false)
+                },
+            ])
+        };
+        assert!(!asked(&but("http://localhost/x"), 80) && !asked(&but("http://localhost/x"), 3000));
+        assert!(asked(&but("http://localhost/y"), 3000));
+        let one_port = but("http://localhost:3000/x");
+        assert!(!asked(&one_port, 3000) && asked(&one_port, 3001) && asked(&one_port, 80));
+
+        let mut v6 = ScopeRules::default();
+        v6.add_origin(false, "::1", 3000);
+        assert!(v6.in_scope("http://[::1]:3000/") && !v6.in_scope("http://[::1]/"));
+        assert!(simple("http://[::1]", false).in_scope_exchange(false, "[::1]", 3000, "/"));
+    }
+
+    /// A recorded exchange is tested on its real port; adding its host to
+    /// the scope puts the rule in the list that decides.
     #[test]
     fn recorded_exchanges_use_their_real_port() {
         let mut adv = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
