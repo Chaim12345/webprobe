@@ -3969,6 +3969,7 @@ mod tests {
             data.history.remove(1);
             data.history.push(entry(9, "new"));
             data.history[0].note = Some("changed".into());
+            data.history[0].derived = None;
             // What an earlier backup left there is written over.
             std::fs::write(&copy, "cut short").unwrap();
 
