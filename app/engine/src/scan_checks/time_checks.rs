@@ -390,9 +390,18 @@ impl RawSend for FreshH1<'_> {
             response_timeout_ms: timeout.map(|t| t.as_millis() as u64),
             ..crate::net::SendContext::capture()
         };
+        let started = std::time::Instant::now();
         let up = self.cx.exchange_with(req.as_bytes(), &ctx);
         let resp = up.resp.unwrap_or_default();
         let ev = ScanEvidence::new(req.as_bytes(), (!resp.is_empty()).then_some(&resp[..]));
+        // An empty response to an attack reads as a hang. One that came
+        // before the wait was over is a connection the server closed, as a
+        // correct one may on a bad chunk size (#1833): an answer of a kind.
+        let closed =
+            resp.is_empty() && timeout.is_some_and(|wait| started.elapsed() < wait.mul_f64(0.9));
+        if closed {
+            return Some((b"(connection closed)".to_vec(), ev));
+        }
         Some((resp, ev))
     }
 }
@@ -745,5 +754,96 @@ mod crawler_metadata_tests {
         assert!(crawler_metadata("/.well-known/security.txt"));
         assert!(!crawler_metadata("/desync/clte"));
         assert!(!crawler_metadata("/docs/robots.txt"));
+    }
+}
+
+/// #1833: a connection that is closed is not one that hangs.
+#[cfg(test)]
+mod smuggling_close_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+
+    /// How far a chunked body has come.
+    #[derive(PartialEq)]
+    enum Body {
+        Whole,
+        Unfinished,
+        BadSize,
+    }
+
+    fn chunked(mut body: &str) -> Body {
+        loop {
+            let Some((size, rest)) = body.split_once("\r\n") else {
+                return Body::Unfinished;
+            };
+            let Ok(size) = usize::from_str_radix(size, 16) else {
+                return Body::BadSize;
+            };
+            let Some(after) = rest.get(size + 2..) else {
+                return Body::Unfinished;
+            };
+            if size == 0 {
+                return Body::Whole;
+            }
+            body = after;
+        }
+    }
+
+    /// One server with nothing behind it. It reads a chunked body, or one
+    /// with a Content-Length only, and answers it; on a bad chunk size it
+    /// closes the connection, or `waits` for more.
+    fn server(waits: bool) -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n @ 1..) = s.read(&mut buf) {
+                        raw.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&raw);
+                        let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                            continue;
+                        };
+                        let state = if head.contains("\r\nTransfer-Encoding: chunked\r\n") {
+                            chunked(body)
+                        } else {
+                            Body::Whole
+                        };
+                        if state == Body::Whole {
+                            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                        }
+                        if state == Body::Whole || state == Body::BadSize && !waits {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// The issues the check reports on `port`. The request has a body, so
+    /// CL.0 is not tried.
+    fn issues(port: u16) -> Vec<String> {
+        let shared = Arc::new(crate::net::Shared::in_memory());
+        let mut cx = super::super::timing_gate_tests::ctx(&shared, port);
+        cx.req =
+            format!("POST / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 3\r\n\r\na=1");
+        RequestSmugglingTimeout.run(&cx);
+        let issues = shared.issues.lock();
+        issues.iter().map(|i| i.name.clone()).collect()
+    }
+
+    #[test]
+    fn a_server_that_closes_on_a_bad_chunk_size_is_not_reported() {
+        assert!(issues(server(false)).is_empty());
+    }
+
+    #[test]
+    fn a_server_that_waits_after_a_bad_chunk_size_is_reported() {
+        assert_eq!(issues(server(true)), ["HTTP request smuggling"]);
     }
 }

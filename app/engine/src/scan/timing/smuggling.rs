@@ -260,7 +260,8 @@ pub enum H2Sent<E> {
 }
 
 /// Sends one probe on a fresh HTTP/1 connection. `None` means the scan
-/// was stopped. The response is empty when none came back.
+/// was stopped. The response is empty when none came back in the whole wait;
+/// for an attack whose connection the server closed sooner it must not be.
 pub trait RawSend {
     type Evidence;
     fn send(&mut self, req: &str, timeout: Option<Duration>) -> Option<(Vec<u8>, Self::Evidence)>;
