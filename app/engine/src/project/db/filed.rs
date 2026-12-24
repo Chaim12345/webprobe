@@ -10,7 +10,10 @@
 //! item that is put back by Undo. The save hands it over first
 //! ([`hand_over`]).
 
-use super::{BodyHash, Inflater, PARTS, ProjectError, db_error, open_to_read, par_map_large};
+use super::{
+    BodyHash, CODEC_DICTIONARY, CODEC_STORED, Inflater, PARTS, ProjectError, db_error, dict,
+    open_to_read, par_map_large,
+};
 use crate::project::hold::Hold;
 use rusqlite::types::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -190,14 +193,35 @@ fn packed_of(row: &rusqlite::Row<'_>, from: usize) -> Result<Packed, rusqlite::E
     })
 }
 
+/// The message `hash` of the file, for whatever is done with it. One that is
+/// packed with the file's dictionary is unpacked, unless it is damaged: it may
+/// go into another file, which does not have that.
 pub(super) fn look_up(
     conn: &rusqlite::Connection,
     hash: &Hash,
 ) -> Result<Option<Packed>, rusqlite::Error> {
     use rusqlite::OptionalExtension as _;
-    conn.prepare_cached("SELECT codec, raw_len, data FROM body WHERE hash = ?1")?
+    let found = conn
+        .prepare_cached("SELECT codec, raw_len, data FROM body WHERE hash = ?1")?
         .query_row([hash], |row| packed_of(row, 0))
-        .optional()
+        .optional()?;
+    let found = match found {
+        Some(found) if found.codec == CODEC_DICTIONARY => found,
+        found => return Ok(found),
+    };
+    if !dict::is_known(&found.data) {
+        dict::load(conn)?;
+    }
+    let len = usize::try_from(found.raw_len).unwrap_or(usize::MAX);
+    let data = match dict::unpacked(&found.data, len) {
+        Ok(bytes) if BodyHash::of(&bytes).0 == *hash => bytes,
+        _ => return Ok(Some(found)),
+    };
+    Ok(Some(Packed {
+        codec: CODEC_STORED,
+        raw_len: found.raw_len,
+        data,
+    }))
 }
 
 /// A pass over messages of the file in the order they are stored, which is that

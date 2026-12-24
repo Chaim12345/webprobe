@@ -14,8 +14,10 @@
 //! use the database form only:
 //!
 //! - `-- N DIR build` writes the project, 50,000 items a save, in the newest
-//!   format. `-- N DIR build 3` writes it in format 3, which its saves keep, so
-//!   that `open` measures the same steps in both.
+//!   format. `-- N DIR build 3` (or 4) writes it in that format, which its saves
+//!   keep, so that `open` measures the same steps in each.
+//! - `-- N DIR from FILE` writes the project FILE there instead, and `from FILE 4`
+//!   in that format. It checks that each item reads the same.
 //! - `-- N DIR open` opens it as the app does, searches the response bodies
 //!   and saves it again, with the time and the resident memory of each step.
 //!   Run it in a process of its own, with the cache dropped before it for a
@@ -432,20 +434,65 @@ fn step<T>(what: &str, run: impl FnOnce() -> T) -> T {
     out
 }
 
-/// The `build` mode: see the top of the file.
-fn build_bench(n: u64, path: &Path, format_3: bool) {
+/// Begin the file `path`: an empty one of an older format stays one, and the
+/// newest is what a save makes.
+fn begin(path: &Path, format: Option<u32>) {
     let _ = std::fs::remove_file(path);
-    if format_3 {
-        // An empty file of that format stays one.
-        let conn = rusqlite::Connection::open(path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE meta(key TEXT PRIMARY KEY, value BLOB NOT NULL);
-             INSERT INTO meta VALUES ('format', CAST('webprobe-project-db 3' AS BLOB));
-             CREATE TABLE body(hash BLOB PRIMARY KEY, codec INTEGER NOT NULL,
-                 raw_len INTEGER NOT NULL, data BLOB NOT NULL) WITHOUT ROWID;",
-        )
+    let body = match format {
+        Some(3) => {
+            "CREATE TABLE body(hash BLOB PRIMARY KEY, codec INTEGER NOT NULL,
+                 raw_len INTEGER NOT NULL, data BLOB NOT NULL) WITHOUT ROWID;"
+        }
+        Some(4) => {
+            "CREATE TABLE body(id INTEGER PRIMARY KEY, hash BLOB NOT NULL UNIQUE,
+                 codec INTEGER NOT NULL, raw_len INTEGER NOT NULL, data BLOB NOT NULL);"
+        }
+        _ => return,
+    };
+    let format = format!("webprobe-project-db {}", format.unwrap_or_default());
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.execute_batch(body).unwrap();
+    conn.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY, value BLOB NOT NULL)")
         .unwrap();
+    let format = rusqlite::params![format.as_bytes()];
+    conn.execute("INSERT INTO meta VALUES ('format', ?1)", format)
+        .unwrap();
+}
+
+/// The older format that is asked for.
+fn older(words: &[String]) -> Option<u32> {
+    words.iter().filter_map(|w| w.parse().ok()).next()
+}
+
+/// The `from` mode: see the top of the file.
+fn from_bench(path: &Path, words: &[String]) {
+    let from = Path::new(words.get(1).expect("the project to write again"));
+    begin(path, older(&words[2..]));
+    let data = project::load(from).unwrap();
+    let start = Instant::now();
+    project::save(path, &data).unwrap();
+    let took = start.elapsed();
+    let start = Instant::now();
+    let back = project::load(path).unwrap();
+    let loaded = start.elapsed();
+    assert_eq!(data.history.len(), back.history.len());
+    for (a, b) in data.history.iter().zip(back.history.iter()) {
+        let [a, b] = [a, b].map(|item| serde_json::to_vec(item).unwrap());
+        assert!(a == b, "an item does not read the same");
     }
+    let size = |path: &Path| std::fs::metadata(path).unwrap().len() as f64 / 1e6;
+    println!(
+        "format {}: {} items, first_save={took:?} load={loaded:?} file={:.1}MB, from {:.1}MB, all the same",
+        older(&words[2..]).map_or("newest".into(), |f| f.to_string()),
+        back.history.len(),
+        size(path),
+        size(from)
+    );
+}
+
+/// The `build` mode: see the top of the file.
+fn build_bench(n: u64, path: &Path, format: Option<u32>) {
+    begin(path, format);
     let start = Instant::now();
     let mut data = ProjectData::default();
     let mut at = 0;
@@ -457,7 +504,7 @@ fn build_bench(n: u64, path: &Path, format_3: bool) {
     }
     println!(
         "n={n} format {} built in {:?}, file={:.1}MB{}",
-        if format_3 { 3 } else { 4 },
+        format.map_or("newest".into(), |f| f.to_string()),
         start.elapsed(),
         std::fs::metadata(path).unwrap().len() as f64 / 1e6,
         // Its own memory, and what it has mapped of the temporary files.
@@ -639,9 +686,10 @@ fn main() {
         COUNTING.store(words.iter().any(|w| w == "heap"), Ordering::Relaxed);
         let path = Path::new(&dir).join("bench-large.wpdb");
         return match mode.as_str() {
-            "build" => build_bench(n, &path, words.iter().any(|w| w == "3")),
+            "build" => build_bench(n, &path, older(&words)),
+            "from" => from_bench(&path, &words),
             "open" => open_bench(n, &path, &words),
-            _ => panic!("the modes are build and open, not {mode}"),
+            _ => panic!("the modes are build, from and open, not {mode}"),
         };
     }
     let data = ProjectData {

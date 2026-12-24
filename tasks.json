@@ -2610,6 +2610,16 @@
       "notes": "Left by DL-6, whose frame guard covers drawing. Send to, Copy, Save items, Record an issue and the GraphQL branch window read the messages of the items they act on where the click is handled: one item should not be noticed, a selection of thousands will be (not measured). An item that is shown is at hand already. 2026-12-24: such a command reads its messages on a worker and runs when they are there; it is dropped when another project is opened first. A test runs one on 300 items and checks that the UI thread reads none."
     },
     {
+      "id": "DL-15",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P1",
+      "title": "Format 5: short messages and history rows are packed with dictionaries made from the project",
+      "acceptance": "The project file of the demo scan (66,752 items, 50 MB in format 3) is at most 60 % of its size when saved to a new file. Every message and row reads the same. Nothing packed with a dictionary, nor the dictionary, is written to another project. Files of format 3 and 4 stay what they are when they are saved in place. No save, open or search is slower by more than a tenth.",
+      "effort": "L",
+      "status": "todo",
+      "notes": "Asked for on 2026-12-24 (compress item records, zstd for messages). Written on feat/project-format-5; to be measured against the acceptance."
+    },
+    {
       "id": "AC-1",
       "epic": "AC — API client (docs/specs/API-CLIENT-plan.md)",
       "priority": "P1",

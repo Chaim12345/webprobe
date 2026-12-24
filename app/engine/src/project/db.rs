@@ -48,6 +48,7 @@ use webprobe_support::body::{Body, Packed};
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::Mutex;
 
+mod dict;
 mod filed;
 mod unindexed;
 
@@ -65,13 +66,16 @@ const FORMAT_3: &str = "webprobe-project-db 3";
 /// Format 4 keeps the messages in an ordinary table, with their hashes in an
 /// index beside it. In format 3 the hash is the table's key, so that looking
 /// one message up goes through whole other messages: SQLite reads a key that
-/// is in a long row with the row.
-const FORMAT: &str = "webprobe-project-db 4";
+/// is in a long row with the row. It too is saved in place as it is.
+const FORMAT_4: &str = "webprobe-project-db 4";
+/// Format 5 packs short messages and the history rows with dictionaries made
+/// from the project ([`dict`]).
+const FORMAT: &str = "webprobe-project-db 5";
 const FORMAT_NAME: &str = "webprobe-project-db ";
 /// The newest format this build knows.
-const NEWEST_FORMAT: u32 = 4;
+const NEWEST_FORMAT: u32 = 5;
 
-/// The `body` table of format 4 and of format 3. The statements that use it
+/// The `body` table since format 4 and of format 3. The statements that use it
 /// are the same for both, but for a pass over all of it ([`filed::Pass`]).
 const BODY_TABLE: &str = "CREATE TABLE IF NOT EXISTS body(id INTEGER PRIMARY KEY,
      hash BLOB NOT NULL UNIQUE, codec INTEGER NOT NULL, raw_len INTEGER NOT NULL,
@@ -96,10 +100,12 @@ fn refuse_newer(path: &Path, format: Option<&[u8]>) -> Result<(), ProjectError> 
 
 /// A body stored as it is.
 const CODEC_STORED: i64 = 0;
-/// A body stored as raw deflate. Codec numbers above this one are free (a
-/// later zstd).
+/// A body stored as raw deflate.
 const CODEC_DEFLATE: i64 = 1;
-/// Shorter bodies are not worth compressing.
+/// A body packed with a dictionary of the file: its name, and a zstd frame.
+/// Codec numbers above this one are free.
+const CODEC_DICTIONARY: i64 = 2;
+/// Shorter bodies are not worth compressing without a dictionary.
 const MIN_COMPRESS: usize = 256;
 /// How much body data one step of a save or a load holds while it is
 /// compressed or checked, so a project of any size costs a bounded amount of
@@ -297,19 +303,32 @@ fn hash_of(body: &Body) -> BodyHash {
     }
 }
 
-fn packer() -> libdeflater::Compressor {
-    libdeflater::Compressor::new(libdeflater::CompressionLvl::default())
+/// Packs bodies one after the other.
+struct Packer {
+    deflate: libdeflater::Compressor,
+    dictionary: Option<dict::Packer>,
 }
 
-/// The bytes a body row holds, and how: deflated only when that saves at
+fn packer(with: Option<&Arc<dict::Dictionary>>) -> Packer {
+    Packer {
+        deflate: libdeflater::Compressor::new(libdeflater::CompressionLvl::default()),
+        dictionary: dict::Packer::new(with),
+    }
+}
+
+/// The bytes a body row holds, and how: compressed only when that saves at
 /// least a tenth, so images and compressed downloads are not made slower to
 /// load for nothing.
-fn encode_body<'a>(packer: &mut libdeflater::Compressor, bytes: &'a [u8]) -> (i64, Cow<'a, [u8]>) {
+fn encode_body<'a>(packer: &mut Packer, bytes: &'a [u8]) -> (i64, Cow<'a, [u8]>) {
+    let packed = packer.dictionary.as_mut().and_then(|p| p.message(bytes));
+    if let Some(packed) = packed {
+        return (CODEC_DICTIONARY, Cow::Owned(packed));
+    }
     if bytes.len() >= MIN_COMPRESS {
         // Room for nine tenths and no more: a body that needs more is
         // stored as it is, and the compressor stops as soon as that shows.
         let mut packed = vec![0; bytes.len() - bytes.len().div_ceil(10)];
-        if let Ok(len) = packer.deflate_compress(bytes, &mut packed) {
+        if let Ok(len) = packer.deflate.deflate_compress(bytes, &mut packed) {
             packed.truncate(len);
             packed.shrink_to_fit();
             return (CODEC_DEFLATE, Cow::Owned(packed));
@@ -351,11 +370,16 @@ struct BodyWriter<'c> {
     /// The file held no body when this save began (a first save): nothing
     /// needs looking up before it is written.
     starts_empty: bool,
+    dictionary: Option<Arc<dict::Dictionary>>,
 }
 
 impl<'c> BodyWriter<'c> {
-    fn new(conn: &'c rusqlite::Connection) -> Result<Self, rusqlite::Error> {
+    fn new(
+        conn: &'c rusqlite::Connection,
+        dictionary: Option<Arc<dict::Dictionary>>,
+    ) -> Result<Self, rusqlite::Error> {
         Ok(Self {
+            dictionary,
             has: conn.prepare("SELECT 1 FROM body WHERE hash = ?1")?,
             put: conn.prepare(
                 "INSERT OR IGNORE INTO body(hash, codec, raw_len, data) VALUES (?1, ?2, ?3, ?4)",
@@ -366,7 +390,9 @@ impl<'c> BodyWriter<'c> {
 
     /// Write the rows of the bodies the file does not hold yet, compressed on
     /// all cores, [`BATCH_BYTES`] at a time.
-    /// One that is still in another project file is copied as it is there.
+    /// One that is still in another project file is copied as it is there, but
+    /// for a short one: that may have been unpacked for this
+    /// ([`filed::look_up`]), or be shorter with this file's dictionary.
     fn add_all(
         &mut self,
         path: &Path,
@@ -415,9 +441,21 @@ impl<'c> BodyWriter<'c> {
             if batch.is_empty() {
                 return Ok(());
             }
-            let packed = par_map(batch, packer, |packer, (hash, body)| {
+            let dictionary = self.dictionary.as_ref();
+            let state = || (packer(dictionary), Inflater::new());
+            let packed = par_map(batch, state, |(packer, inflater), (hash, body)| {
                 let body = match body {
-                    Found::Packed(packed) => return (hash, packed),
+                    Found::Packed(packed) => {
+                        let again = (packed.codec == CODEC_STORED || dictionary.is_some())
+                            && packed.raw_len <= dict::MOST as i64;
+                        // A damaged one stays as it is, for who asks for it.
+                        match again
+                            .then(|| inflater.unpack(packed.codec, packed.raw_len, &packed.data))
+                        {
+                            Some(Ok(bytes)) => Body::from(bytes.into_owned()),
+                            _ => return (hash, packed),
+                        }
+                    }
                     Found::Here(body) => body,
                 };
                 let (codec, data) = encode_body(packer, &body);
@@ -452,8 +490,14 @@ struct NamedBodies {
 /// The hashes of an item's messages, in the order of [`StoredRow::hashes`].
 type Names = [Option<BodyHash>; 4];
 
+/// What a stored history row says, packed or not.
+fn from_row<T: serde::de::DeserializeOwned>(row: &[u8]) -> Result<T, serde_json::Error> {
+    let row = dict::unpack_row(row).map_err(serde::de::Error::custom)?;
+    serde_json::from_slice(&row)
+}
+
 fn names_in(row: &[u8]) -> Result<Names, serde_json::Error> {
-    let named: NamedBodies = serde_json::from_slice(row)?;
+    let named: NamedBodies = from_row(row)?;
     Ok([
         Some(named.request),
         named.response,
@@ -699,6 +743,7 @@ const ROOM: usize = 4 << 20;
 /// than the few kilobytes of most messages, so whoever unpacks many keeps one.
 struct Inflater {
     inflate: libdeflater::Decompressor,
+    dictionary: dict::Unpacker,
     /// What [`Self::view`] unpacks into, message after message.
     room: Vec<u8>,
 }
@@ -707,6 +752,7 @@ impl Inflater {
     fn new() -> Self {
         Inflater {
             inflate: libdeflater::Decompressor::new(),
+            dictionary: dict::Unpacker::default(),
             room: Vec::new(),
         }
     }
@@ -723,9 +769,9 @@ impl Inflater {
         match codec {
             CODEC_STORED if data.len() == raw_len => Ok(Cow::Borrowed(data)),
             CODEC_STORED => Err(WRONG_LENGTH),
-            CODEC_DEFLATE => {
+            CODEC_DEFLATE | CODEC_DICTIONARY => {
                 let mut out = Vec::new();
-                self.inflate_into(raw_len, data, &mut out)?;
+                self.unpack_into(codec, raw_len, data, &mut out)?;
                 Ok(Cow::Owned(out))
             }
             _ => Err("it is compressed in a way this build does not know"),
@@ -741,9 +787,9 @@ impl Inflater {
         data: &'a [u8],
     ) -> Result<&'a [u8], &'static str> {
         match usize::try_from(raw_len) {
-            Ok(len) if codec == CODEC_DEFLATE => {
+            Ok(len) if codec == CODEC_DEFLATE || codec == CODEC_DICTIONARY => {
                 let mut room = std::mem::take(&mut self.room);
-                let done = self.inflate_into(len, data, &mut room);
+                let done = self.unpack_into(codec, len, data, &mut room);
                 self.room = room;
                 done?;
                 Ok(&self.room)
@@ -758,17 +804,24 @@ impl Inflater {
         }
     }
 
-    /// Unpack a deflated body of `raw_len` bytes into `out`, whose old content
+    /// Unpack a compressed body of `raw_len` bytes into `out`, whose old content
     /// is written over.
-    fn inflate_into(
+    fn unpack_into(
         &mut self,
+        codec: i64,
         raw_len: usize,
         data: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<(), &'static str> {
         // The stated length is not trusted with the allocation: deflate makes
-        // no more than 1,032 bytes of one.
-        if raw_len > data.len().saturating_mul(1032) {
+        // no more than 1,032 bytes of one, and what is packed with a dictionary
+        // is short.
+        let most = if codec == CODEC_DICTIONARY {
+            dict::MOST
+        } else {
+            data.len().saturating_mul(1032)
+        };
+        if raw_len > most {
             return Err(WRONG_LENGTH);
         }
         if out.capacity() > ROOM && raw_len <= ROOM {
@@ -780,6 +833,9 @@ impl Inflater {
             out.resize(raw_len, 0);
         }
         out.truncate(raw_len);
+        if codec == CODEC_DICTIONARY {
+            return self.dictionary.unpack(data, out);
+        }
         match self.inflate.deflate_decompress(data, out) {
             Ok(len) if len == raw_len => Ok(()),
             Ok(_) | Err(libdeflater::DecompressionError::InsufficientSpace) => Err(WRONG_LENGTH),
@@ -961,11 +1017,11 @@ struct Written {
     blocks: Vec<IndexBlock>,
     /// Each section's row hashes, in order.
     sections: HashMap<&'static str, Vec<RowHash>>,
-    /// The file is of format 3.
+    /// The file is of format 3 or 4.
     older_layout: bool,
 }
 
-/// Whether the project at `path`, which this process opened or saved, is in the
+/// Whether the project at `path`, which this process opened or saved, is in a
 /// layout before this build's: it is kept as it is, and Save as writes the
 /// newer one. The file is not read for it.
 pub fn has_older_layout(path: &Path) -> bool {
@@ -1233,7 +1289,7 @@ fn listed_in(conn: &rusqlite::Connection) -> Result<Option<Listed>, rusqlite::Er
     use rusqlite::OptionalExtension as _;
     let meta = |key: &str| meta_value(conn, key).ok().flatten();
     let format = meta("format");
-    let known_form = [FORMAT, FORMAT_3].map(|f| Some(f.as_bytes()));
+    let known_form = [FORMAT, FORMAT_4, FORMAT_3].map(|f| Some(f.as_bytes()));
     let known_form = known_form.contains(&format.as_deref());
     let Some(blocks) = index_blocks(meta).filter(|_| known_form) else {
         return Ok(None);
@@ -1300,6 +1356,8 @@ fn open_to_read(path: &Path) -> Result<rusqlite::Connection, ProjectError> {
     .map_err(&err)?;
     conn.busy_timeout(std::time::Duration::from_secs(10))
         .map_err(&err)?;
+    // A file that cannot be read says so to who reads what they came for.
+    let _ = dict::load(&conn);
     Ok(conn)
 }
 
@@ -1806,12 +1864,12 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     let tx = conn.transaction().map_err(&err)?;
     let format = meta_value(&tx, "format").map_err(&err)?;
     refuse_newer(path, format.as_deref())?;
-    let older_layout = format.as_deref() == Some(FORMAT_3.as_bytes());
-    let (format, body_table) = if older_layout {
-        (FORMAT_3, BODY_TABLE_3)
-    } else {
-        (FORMAT, BODY_TABLE)
+    let (format, body_table) = match format.as_deref() {
+        Some(format) if format == FORMAT_3.as_bytes() => (FORMAT_3, BODY_TABLE_3),
+        Some(format) if format == FORMAT_4.as_bytes() => (FORMAT_4, BODY_TABLE),
+        _ => (FORMAT, BODY_TABLE),
     };
+    let older_layout = format != FORMAT;
     tx.execute_batch(body_table).map_err(&err)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value BLOB NOT NULL);
@@ -1850,6 +1908,17 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     // little, this is most of the work.
     let signatures = by_id.then(|| source.signatures());
     let blocks: Vec<IndexBlock>;
+    let dictionaries = if older_layout {
+        dict::Dictionaries::default()
+    } else {
+        dict::for_save(&tx, keys.len(), |at| {
+            let item = source.items(at..at + 1).pop()?;
+            let row = serde_json::to_vec(&StoredRow::of(&item)).ok()?;
+            let bodies = parts_of(&item).into_iter().flatten().cloned().collect();
+            Some((row, bodies))
+        })
+        .map_err(&err)?
+    };
     {
         let known = previous
             .as_mut()
@@ -1887,7 +1956,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         let mut stored_row = tx
             .prepare("SELECT row FROM history WHERE key = ?1")
             .map_err(&err)?;
-        let mut bodies = BodyWriter::new(&tx).map_err(&err)?;
+        let mut bodies = BodyWriter::new(&tx, dictionaries.messages.clone()).map_err(&err)?;
         // What the file's row under a key names: nothing for a new one, or
         // for a damaged one, whose bodies then stay.
         let mut named_before = |key: i64| -> Result<Vec<BodyHash>, ProjectError> {
@@ -1912,11 +1981,15 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         for some in to_write.chunks(WRITTEN_ROWS) {
             let made = par_map(
                 some.to_vec(),
-                || (),
-                |(), at| {
+                || dict::Packer::new(dictionaries.rows.as_ref()),
+                |packer, at| {
                     let item = source.items(at..at + 1).pop()?;
                     let stored = StoredRow::of(&item);
-                    Some((at, stored.hashes(), serde_json::to_vec(&stored)))
+                    let row = serde_json::to_vec(&stored).map(|row| {
+                        let packed = packer.as_mut().and_then(|packer| packer.row(&row));
+                        packed.unwrap_or(row)
+                    });
+                    Some((at, stored.hashes(), row))
                 },
             );
             for (at, hashes, row) in made.into_iter().flatten() {
@@ -2201,11 +2274,18 @@ fn parse_row<T: serde::de::DeserializeOwned>(
     key: i64,
     bytes: Option<&[u8]>,
 ) -> Result<T, Box<Kept>> {
-    let read = match bytes {
-        Some(row) => serde_json::from_slice(row).map_err(|e| e.to_string()),
-        None => Err("its row is gone".into()),
+    // What is kept is not packed, when that can be undone: it may go into
+    // another file.
+    let unpacked = bytes.map(dict::unpack_row);
+    let (row, read) = match &unpacked {
+        Some(Ok(row)) => (
+            Some(&**row),
+            serde_json::from_slice(row).map_err(|e| e.to_string()),
+        ),
+        Some(Err(reason)) => (bytes, Err((*reason).into())),
+        None => (None, Err("its row is gone".into())),
     };
-    read.map_err(|reason| Box::new(Kept::row(key, None, bytes, reason)))
+    read.map_err(|reason| Box::new(Kept::row(key, None, row, reason)))
 }
 
 /// The messages no history row names that can be read. They may belong to a
@@ -2336,10 +2416,11 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
     let meta = |key: &str| meta_value(&conn, key).ok().flatten();
     let format = needed("format")?;
     refuse_newer(path, format.as_deref())?;
-    let older_layout = format.as_deref() == Some(FORMAT_3.as_bytes());
-    let with_bodies = older_layout || format.as_deref() == Some(FORMAT.as_bytes());
-    let with_sections = with_bodies || format.as_deref() == Some(FORMAT_2.as_bytes());
-    if !with_sections && format.as_deref() != Some(FORMAT_1.as_bytes()) {
+    let is = |one: &str| format.as_deref() == Some(one.as_bytes());
+    let older_layout = is(FORMAT_3) || is(FORMAT_4);
+    let with_bodies = older_layout || is(FORMAT);
+    let with_sections = with_bodies || is(FORMAT_2);
+    if !with_sections && !is(FORMAT_1) {
         return Err(ProjectError::NotADatabase {
             path: path.to_path_buf(),
         });
@@ -2397,7 +2478,7 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
         let Some(bytes) = bytes else { continue };
         order.push(key);
         if with_bodies {
-            stored.push(serde_json::from_slice(&bytes).map_err(parse)?);
+            stored.push(from_row(&bytes).map_err(parse)?);
         } else {
             whole.push(serde_json::from_slice(&bytes).map_err(parse)?);
         }
@@ -2476,7 +2557,7 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
 }
 
 /// The formats a test can begin its file in: the tests of what an opened project
-/// does run in both that are saved.
+/// does run in all that are saved.
 #[cfg(test)]
 pub(crate) mod formats {
     use super::*;
@@ -2498,13 +2579,27 @@ pub(crate) mod formats {
             .unwrap();
     }
 
-    /// Run each test, a function of [`Begin`], in both.
+    /// An empty one of format 4, which stays one.
+    pub(crate) fn format_4(path: &Path) {
+        format_3(path);
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch("DROP TABLE body").unwrap();
+        conn.execute_batch(BODY_TABLE).unwrap();
+        let format = rusqlite::params![FORMAT_4.as_bytes()];
+        conn.execute("UPDATE meta SET value = ?1", format).unwrap();
+    }
+
+    /// Run each test, a function of [`Begin`], in all.
     macro_rules! in_both_formats {
         ($($name:ident)*) => {$(
             mod $name {
                 #[test]
                 fn in_the_newest_format() {
                     super::$name($crate::project::db::formats::newest);
+                }
+                #[test]
+                fn in_format_4() {
+                    super::$name($crate::project::db::formats::format_4);
                 }
                 #[test]
                 fn in_format_3() {
@@ -2639,11 +2734,12 @@ mod tests {
             ..Default::default()
         };
         save(&path, &data, false).unwrap();
+        let later = NEWEST_FORMAT + 1;
         rusqlite::Connection::open(&path)
             .unwrap()
             .execute(
                 "UPDATE meta SET value = ?1 WHERE key = 'format'",
-                [b"webprobe-project-db 5".as_slice()],
+                [format!("{FORMAT_NAME}{later}").into_bytes()],
             )
             .unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -2655,7 +2751,8 @@ mod tests {
         for error in refused {
             let error = error.expect("refused").to_string();
             assert!(
-                error.contains("format 5") && error.contains("up to 4"),
+                error.contains(&format!("format {later}"))
+                    && error.contains(&format!("up to {NEWEST_FORMAT}")),
                 "{error}"
             );
         }
@@ -3150,7 +3247,7 @@ mod tests {
             let viewed = inflater.view(CODEC_DEFLATE, len, &theirs).unwrap();
             assert!(viewed == &bytes[..]);
 
-            let (codec, ours) = encode_body(&mut packer(), bytes);
+            let (codec, ours) = encode_body(&mut packer(None), bytes);
             assert_eq!(codec, CODEC_DEFLATE);
             let mut read = Vec::new();
             std::io::Read::read_to_end(
@@ -3168,7 +3265,7 @@ mod tests {
     fn a_look_at_a_message_leaves_nothing_for_the_next() {
         let (long, short) = (page().repeat(3), page());
         let mut inflater = Inflater::new();
-        let pack = |bytes: &[u8]| encode_body(&mut packer(), bytes).1.into_owned();
+        let pack = |bytes: &[u8]| encode_body(&mut packer(None), bytes).1.into_owned();
         let (long_packed, short_packed) = (pack(&long), pack(&short));
         let mut look = |raw: &[u8], data: &[u8]| {
             (inflater.view(CODEC_DEFLATE, raw.len() as i64, data)).map(|bytes| bytes == raw)
@@ -3393,6 +3490,159 @@ mod tests {
         };
         save(path, &data, false).unwrap();
         assert!(data.history.items.get().is_none(), "no list was made");
+    }
+
+    /// Items as a scan leaves them: short messages that are much alike, one long
+    /// one, and `mark` in each of those whose number `marked` accepts.
+    fn alike(n: u64, mark: &str, marked: impl Fn(u64) -> bool) -> Vec<ProjectHistory> {
+        let item = |i: u64| {
+            let mut e = entry(i, "");
+            let mark = if marked(i) { mark } else { "" };
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nServer: demo/1.0\r\nContent-Type: application/json\r\n\r\n{{\"id\":{i},\"name\":\"{mark}\"}}"
+            );
+            e.response = Some(answer.into_bytes().into());
+            if i == 5 {
+                e.original_response = Some(page().repeat(40).into());
+            }
+            e
+        };
+        (1..=n).map(item).collect()
+    }
+
+    fn of(items: Vec<ProjectHistory>) -> ProjectData {
+        ProjectData {
+            history: items.into(),
+            ..Default::default()
+        }
+    }
+
+    #[track_caller]
+    fn assert_same(a: &HistoryItems, b: &HistoryItems) {
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(b.iter()) {
+            assert_eq!((a.id, &a.path), (b.id, &b.path));
+            assert!(parts_of(a) == parts_of(b), "messages of item {}", a.id);
+        }
+    }
+
+    const WITH_DICTIONARY: &str = "SELECT count(*) FROM body WHERE codec = 2";
+    const PACKED_ROWS: &str = "SELECT count(*) FROM history WHERE substr(row, 1, 1) = x'01'";
+
+    fn dictionaries(path: &Path) -> Vec<Vec<u8>> {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let mut all = conn
+            .prepare("SELECT data FROM dictionary ORDER BY kind, copy")
+            .unwrap();
+        let all = all.query_map([], |r| r.get(0)).unwrap();
+        all.collect::<Result<_, _>>().unwrap()
+    }
+
+    #[test]
+    fn a_project_that_grows_gets_its_dictionaries_once_and_reads_the_same() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let few = of(alike(500, "", |_| false));
+        save(&path, &few, false).unwrap();
+        assert!(dictionaries(&path).is_empty());
+        assert_eq!(count(&path, PACKED_ROWS), 0);
+
+        let more = of(alike(1_500, "", |_| false));
+        save(&path, &more, false).unwrap();
+        let made = dictionaries(&path);
+        assert_eq!(made.len(), 4, "two copies of each");
+        assert_eq!(count(&path, PACKED_ROWS), 1_000, "the new rows");
+        assert!(count(&path, WITH_DICTIONARY) >= 1_000);
+        let long = page().repeat(40);
+        assert!(long.len() > dict::MOST);
+        assert_eq!(stored_as(&path, &long).0, CODEC_DEFLATE);
+        assert_same(&load(&path).unwrap().history, &more.history);
+
+        let most = of(alike(3_200, "", |_| false));
+        save(&path, &most, false).unwrap();
+        assert!(dictionaries(&path) == made, "never made anew");
+        dict::forget(&path);
+        assert_same(&load(&path).unwrap().history, &most.history);
+        dict::forget(&path);
+        let session = opened(&path);
+        assert_same(&HistoryItems::of_session(session.shot()), &most.history);
+    }
+
+    /// What is packed with a dictionary is of no use without it.
+    #[test]
+    fn a_copy_of_a_project_with_dictionaries_needs_nothing_of_it() {
+        for begin in [
+            formats::newest as Begin,
+            formats::format_4,
+            formats::format_3,
+        ] {
+            let dir = TestDir::new();
+            let (path, copy) = (dir.0.join("p.wpdb"), dir.0.join("copy.wpdb"));
+            let data = of(alike(1_200, "", |_| false));
+            save(&path, &data, false).unwrap();
+            begin(&copy);
+            let session = opened(&path);
+            save_rows(&copy, &session);
+            drop(session);
+            if format_of(&copy) != FORMAT {
+                assert_eq!(count(&copy, WITH_DICTIONARY), 0);
+                assert_eq!(count(&copy, PACKED_ROWS), 0);
+            }
+            dict::forget(&path);
+            std::fs::remove_file(&path).unwrap();
+            assert_same(&load(&copy).unwrap().history, &data.history);
+        }
+    }
+
+    /// A dictionary holds pieces of what it was made from.
+    #[test]
+    fn a_copy_without_some_items_has_no_piece_of_them_in_its_dictionaries() {
+        const MARK: &str = "left-out-of-the-copy";
+        let has = |path: &Path| {
+            let all = dictionaries(path);
+            assert_eq!(all.len(), 4);
+            (all.iter()).any(|d| d.windows(MARK.len()).any(|part| part == MARK.as_bytes()))
+        };
+        let dir = TestDir::new();
+        let (path, copy) = (dir.0.join("p.wpdb"), dir.0.join("copy.wpdb"));
+        let mut items = alike(2_400, MARK, |i| i.is_multiple_of(2));
+        save(&path, &of(items.clone()), false).unwrap();
+        assert!(has(&path));
+        items.retain(|item| !item.id.is_multiple_of(2));
+        save_over_copy(None, &copy, &of(items)).unwrap();
+        assert!(!has(&copy));
+    }
+
+    #[test]
+    fn a_damaged_copy_of_a_dictionary_loses_nothing_and_two_say_so() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let data = of(alike(1_200, "", |_| false));
+        save(&path, &data, false).unwrap();
+        let damage = |copy: i64| {
+            dict::forget(&path);
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            let sql = "UPDATE dictionary SET data = zeroblob(100) WHERE copy = ?1";
+            conn.execute(sql, [copy]).unwrap();
+        };
+        damage(0);
+        assert_same(&load(&path).unwrap().history, &data.history);
+        damage(1);
+        let e = load(&path).err().unwrap().to_string();
+        assert!(e.contains("dictionary"), "{e}");
+    }
+
+    #[test]
+    fn a_deleted_item_takes_its_packed_messages_with_it() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let mut items = alike(1_200, "", |_| false);
+        save(&path, &of(items.clone()), false).unwrap();
+        let before = body_rows(&path);
+        items.remove(700);
+        save(&path, &of(items.clone()), false).unwrap();
+        assert_eq!(body_rows(&path), before - 2);
+        assert_same(&load(&path).unwrap().history, &of(items).history);
     }
 
     /// Items with messages of every kind.
