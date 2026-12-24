@@ -1966,7 +1966,14 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
 /// (DL-12): `from` is copied as it is, and what has changed since it was saved
 /// is saved to the copy. No message is packed again, and `from` is only read.
 /// When it is not as this process knows it, `to` is written from the start.
-pub fn save_over_copy(from: &Path, to: &Path, data: &ProjectData) -> Result<(), ProjectError> {
+///
+/// So it is without a `from`, for a backup that leaves something out: what is
+/// deleted from a copy can still be read in the pages it was in.
+pub fn save_over_copy(
+    from: Option<&Path>,
+    to: &Path,
+    data: &ProjectData,
+) -> Result<(), ProjectError> {
     // What an earlier one left when it was cut short.
     match webprobe_support::files::remove(to) {
         Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
@@ -1977,8 +1984,8 @@ pub fn save_over_copy(from: &Path, to: &Path, data: &ProjectData) -> Result<(), 
         }
         _ => {}
     }
-    let known = written().lock().get(from).cloned();
-    if let Some(known) = known {
+    let known = from.and_then(|from| Some((from, written().lock().get(from).cloned()?)));
+    if let Some((from, known)) = known {
         match copy(from, to, &known.generation) {
             Ok(true) => {
                 written().lock().insert(to.to_path_buf(), known);
@@ -3963,7 +3970,7 @@ mod tests {
             // What an earlier backup left there is written over.
             std::fs::write(&copy, "cut short").unwrap();
 
-            save_over_copy(&path, &copy, &data).unwrap();
+            save_over_copy(Some(&path), &copy, &data).unwrap();
 
             assert!(std::fs::read(&path).unwrap() == before, "only read");
             let conn = rusqlite::Connection::open(&copy).unwrap();

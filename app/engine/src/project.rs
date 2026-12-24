@@ -3994,10 +3994,10 @@ pub fn save(path: &Path, data: &ProjectData) -> Result<(), ProjectError> {
     save_impl(path, data, false)
 }
 
-/// [`save`] to the new file `path` for a backup of the project at `from`: of a
-/// database, most is copied from there.
-fn save_over_copy(from: &Path, path: &Path, data: &ProjectData) -> Result<(), ProjectError> {
-    if !db::is_db_path(from) || !db::is_db_path(path) {
+/// [`save`] to the new file `path` for a backup, of the project at `from` when
+/// all of it is in `data`: of a database, most is copied from there.
+fn save_backup(from: Option<&Path>, path: &Path, data: &ProjectData) -> Result<(), ProjectError> {
+    if !db::is_db_path(path) {
         return save(path, data);
     }
     hold::check_save(path)?;
@@ -4005,7 +4005,7 @@ fn save_over_copy(from: &Path, path: &Path, data: &ProjectData) -> Result<(), Pr
         rows.read_in()
             .map_err(|e| ProjectError::Unreadable { reason: e.0 })?;
     }
-    db::save_over_copy(from, path, data)
+    db::save_over_copy(from.filter(|from| db::is_db_path(from)), path, data)
 }
 
 /// Atomically install a new project without replacing an existing path. This
@@ -4152,10 +4152,15 @@ struct Saver {
 
 struct SaveJob {
     path: std::path::PathBuf,
-    /// The project this is a backup of ([`backup_in_background`]).
-    of: Option<std::path::PathBuf>,
+    kind: SaveKind,
     data: SaveData,
     done: SaveDone,
+}
+
+enum SaveKind {
+    Project,
+    /// Of the project in this file ([`backup_in_background`]).
+    Backup(Option<std::path::PathBuf>),
 }
 
 fn saver() -> &'static (webprobe_support::sync::Mutex<Saver>, std::sync::Condvar) {
@@ -4177,13 +4182,13 @@ fn saver() -> &'static (webprobe_support::sync::Mutex<Saver>, std::sync::Condvar
 fn run_save(job: SaveJob) {
     let SaveJob {
         path,
-        of,
+        kind,
         data,
         done,
     } = job;
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &of {
-        Some(project) => save_over_copy(project, &path, &data()),
-        None => save(&path, &data()),
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &kind {
+        SaveKind::Project => save(&path, &data()),
+        SaveKind::Backup(project) => save_backup(project.as_deref(), &path, &data()),
     }))
     .unwrap_or_else(|_| Err(ProjectError::SavePanicked { path: path.clone() }));
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| done(result)));
@@ -4201,23 +4206,24 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
 pub fn save_made_in_background(path: std::path::PathBuf, data: SaveData, done: SaveDone) {
     queue_save(SaveJob {
         path,
-        of: None,
+        kind: SaveKind::Project,
         data,
         done,
     });
 }
 
-/// [`save_made_in_background`] to the new file `path` of what `data` makes of
-/// the project at `project`, which is saved there or was: a backup.
+/// [`save_made_in_background`] of a backup to the new file `path`. `project` is
+/// the file of the project when `data` makes all of it: that is copied then.
+/// None when `data` leaves something out, which must not be in the backup.
 pub fn backup_in_background(
-    project: std::path::PathBuf,
+    project: Option<std::path::PathBuf>,
     path: std::path::PathBuf,
     data: SaveData,
     done: SaveDone,
 ) {
     queue_save(SaveJob {
         path,
-        of: Some(project),
+        kind: SaveKind::Backup(project),
         data,
         done,
     });

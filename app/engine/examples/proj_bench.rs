@@ -618,7 +618,7 @@ fn open_bench(n: u64, path: &Path, words: &[String]) {
         let part = path.with_file_name("bench-part.wpdb");
         let make = Box::new(move || data);
         let done = Box::new(|result: Result<(), _>| result.expect("backup"));
-        project::backup_in_background(path.to_path_buf(), part, make, done);
+        project::backup_in_background(Some(path.to_path_buf()), part, make, done);
         project::wait_for_saves();
     });
     let _ = std::fs::remove_file(&copy);
