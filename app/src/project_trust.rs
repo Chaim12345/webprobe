@@ -10,6 +10,7 @@ use webprobe_core::project::ProjectData;
 use webprobe_core::project_files::trust;
 
 use crate::App;
+use crate::dialog::WindowExt as _;
 use crate::feedback::{self, Level};
 
 /// The user's answer about one file.
