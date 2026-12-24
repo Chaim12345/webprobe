@@ -110,11 +110,12 @@ fn cookie_update_preserves_binary_body_and_other_headers() {
 }
 
 #[test]
-fn cookie_update_ignores_nameless_and_non_pair_fragments() {
+fn cookie_update_keeps_nameless_and_non_pair_fragments() {
+    // They may be part of a payload with a semicolon in it (#1806).
     let raw = b"GET / HTTP/1.1\r\nCookie: junk; =bad;  theme = dark ; sid=old\r\n\r\n";
     assert_eq!(
         cookie(&set_request_cookie(raw, "sid", "new")),
-        "theme=dark; sid=new"
+        "junk; =bad;  theme = dark ; sid=new"
     );
 }
 

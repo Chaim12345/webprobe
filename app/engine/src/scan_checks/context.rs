@@ -255,6 +255,9 @@ impl ScanCtx {
         // #1467: a gRPC request audited through its JSON view leaves as gRPC.
         let grpc = webprobe_support::grpc_view::unview_request(raw);
         let raw = grpc.as_deref().unwrap_or(raw);
+        let variant =
+            crate::net::Variant::of(&self.shared, ctx, || self.req.as_bytes().to_vec(), raw);
+        let ctx = &ctx.clone().with_variant(variant);
         let up = crate::scan_send::exchange_one_gated_with(
             &self.shared,
             ctx,

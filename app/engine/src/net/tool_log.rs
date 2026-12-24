@@ -145,7 +145,11 @@ pub fn jar_request<'a>(
     if !jar.applies_to(tool) || jar.cookies.is_empty() {
         return request.into();
     }
-    jar.apply(request, host, https, util::now_secs()).into()
+    let variant = ctx.variant.as_deref();
+    jar.apply_some(request, host, https, util::now_secs(), |name| {
+        variant.is_none_or(|v| !v.changes_cookie(name))
+    })
+    .into()
 }
 
 /// The session rules scoped to the tool working on this thread, applied to
@@ -250,6 +254,10 @@ pub struct SendContext {
     /// The request had its conversion tags expanded: the Logger row says
     /// so. Set on an explicit context only.
     pub(crate) expanded_tags: bool,
+    /// The request was made from another one, which says what of it the
+    /// session handling leaves alone (#1806). Set on an explicit context
+    /// only, for its one send.
+    pub(crate) variant: Option<Arc<super::Variant>>,
 }
 
 impl SendContext {
@@ -270,6 +278,7 @@ impl SendContext {
             history_source: None,
             as_written: false,
             expanded_tags: false,
+            variant: None,
         }
     }
 
@@ -304,6 +313,13 @@ impl SendContext {
         self
     }
 
+    /// This context for sending a request made from another one (see
+    /// [`SendContext::variant`]).
+    pub fn with_variant(mut self, variant: Option<Arc<super::Variant>>) -> Self {
+        self.variant = variant;
+        self
+    }
+
     /// This context with `choice` as the HTTP/2 choice of its sends (a
     /// Repeater tab's protocol, a check that forces HTTP/2).
     pub fn with_http2(mut self, choice: Option<Http2Choice>) -> Self {
@@ -324,6 +340,7 @@ impl SendContext {
     /// HTTP/2 choice does not apply to it.
     pub fn for_session(mut self) -> Self {
         self.in_session = true;
+        self.variant = None;
         self
     }
 

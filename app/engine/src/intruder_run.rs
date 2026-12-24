@@ -1618,6 +1618,15 @@ fn execute_probe(
             &state.settings.retry,
             || {
                 let ctx = net::SendContext::capture().with_expanded_tags(expanded);
+                // The payloads are the attack's own: a cookie or parameter
+                // that holds one is not refreshed (#1806).
+                let base = || {
+                    state
+                        .template
+                        .render_bytes(&vec![None; state.template.positions()])
+                };
+                let variant = net::Variant::of(shared, &ctx, base, &request);
+                let ctx = ctx.with_variant(variant);
                 let up = if https {
                     net::send_tls_raw_with(shared, &ctx, &host, port, &bytes, None)
                 } else {

@@ -116,29 +116,77 @@ impl BrowserRecovery {
 
 /// Set one cookie of a request to `value`, replacing it if present.
 pub fn set_request_cookie(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
-    let p = util::parse_http(raw);
-    let existing = util::get_header(&p.headers, "Cookie").unwrap_or_default();
-    let mut pairs: Vec<(String, String)> = existing
-        .split(';')
-        .filter_map(|c| {
-            c.split_once('=')
-                .map(|(n, v)| (n.trim().to_string(), v.trim().to_string()))
+    webprobe_session::cookie_jar::set_cookies(raw, [(name, value)])
+}
+
+/// A request that a check or an attack made from another one. What it
+/// changed is the test: the cookie jar and the session handling rules leave
+/// that alone, or the payload would never be sent (#1806), and keep the rest
+/// of the request up to date.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Variant {
+    base: Vec<u8>,
+    sent: Vec<u8>,
+}
+
+impl Variant {
+    /// `sent`, made from `base`, for a send under `ctx`. None when neither
+    /// the jar nor a rule would change it, so nothing needs to be kept.
+    pub fn of(
+        shared: &Shared,
+        ctx: &SendContext,
+        base: impl FnOnce() -> Vec<u8>,
+        sent: &[u8],
+    ) -> Option<Arc<Self>> {
+        let tool = ctx.tool?;
+        let from_jar = {
+            let jar = shared.session.cookie_jar.lock();
+            jar.applies_to(tool) && !jar.cookies.is_empty()
+        };
+        (from_jar || !shared.session.rules.lock().is_empty()).then(|| {
+            Arc::new(Self {
+                base: base(),
+                sent: sent.to_vec(),
+            })
         })
-        .filter(|(n, _)| !n.is_empty())
-        .collect();
-    match pairs.iter_mut().find(|(n, _)| n == name) {
-        Some(pair) => pair.1 = value.to_string(),
-        None => pairs.push((name.to_string(), value.to_string())),
     }
-    webprobe_support::util::replace_or_add_header(
-        raw,
-        "Cookie",
-        &pairs
-            .iter()
-            .map(|(n, v)| format!("{n}={v}"))
-            .collect::<Vec<_>>()
-            .join("; "),
-    )
+
+    /// The test is about cookie `name`: it has another value, was added or
+    /// was left out, or the request goes without any cookie on purpose.
+    pub fn changes_cookie(&self, name: &str) -> bool {
+        fn header(request: &[u8]) -> Option<String> {
+            util::get_header(&util::parse_http(request).headers, "Cookie")
+        }
+        let values = |held: &Option<String>| -> Vec<String> {
+            held.iter()
+                .flat_map(|h| h.split(';'))
+                .filter_map(|p| p.split_once('='))
+                .filter(|(n, _)| n.trim() == name)
+                .map(|(_, v)| v.trim().to_string())
+                .collect()
+        };
+        let (base, sent) = (header(&self.base), header(&self.sent));
+        (base.is_some() && sent.is_none()) || values(&base) != values(&sent)
+    }
+
+    /// The test is about parameter `name`.
+    pub fn changes_param(&self, name: &str) -> bool {
+        crate::macros::param_values(&self.base, name)
+            != crate::macros::param_values(&self.sent, name)
+    }
+
+    /// The test is about header `name`.
+    pub fn changes_header(&self, name: &str) -> bool {
+        let values = |request: &[u8]| -> Vec<String> {
+            util::parse_http(request)
+                .headers
+                .into_iter()
+                .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v)
+                .collect()
+        };
+        values(&self.base) != values(&self.sent)
+    }
 }
 
 /// What one macro step did.
@@ -373,10 +421,15 @@ pub fn apply_session_rules_for(
     let parts = util::parse_http(req);
     let (host, port) = host_of(&parts, default_port);
     let mut out = req.to_vec();
+    // What the request is there to test is not a rule's to set.
+    let variant = ctx.variant.as_deref();
+    let own_cookie = |name: &str| variant.is_some_and(|v| v.changes_cookie(name));
+    let own_param = |name: &str| variant.is_some_and(|v| v.changes_param(name));
+    let own_header = |name: &str| variant.is_some_and(|v| v.changes_header(name));
     let from_jar = |rule: &SessionRule, out: &[u8]| {
         let jar = shared.session.cookie_jar.lock();
         jar.apply_some(out, &host, https, util::now_secs(), |name| {
-            rule.cookies.admits(name)
+            rule.cookies.admits(name) && !own_cookie(name)
         })
     };
     // Run the rule's macro and update the request from what it left.
@@ -388,6 +441,7 @@ pub fn apply_session_rules_for(
         if let Some(last) = &last {
             for name in crate::macros::param_names(&out) {
                 if rule.params.admits(&name)
+                    && !own_param(&name)
                     && let Some(value) = last.value(&name)
                 {
                     out = crate::macros::substitute_param(&out, &name, &value);
@@ -403,7 +457,9 @@ pub fn apply_session_rules_for(
         match rule.action.as_str() {
             "set header" => {
                 let filled = expand_placeholders(shared, &rule.value);
-                if let Some((name, value)) = filled.split_once(':') {
+                if let Some((name, value)) = filled.split_once(':')
+                    && !own_header(name.trim())
+                {
                     out = webprobe_support::util::replace_or_add_header(
                         &out,
                         name.trim(),
@@ -418,7 +474,9 @@ pub fn apply_session_rules_for(
             }
             "set cookie" => {
                 let filled = expand_placeholders(shared, &rule.value);
-                if let Some((name, value)) = filled.split_once('=') {
+                if let Some((name, value)) = filled.split_once('=')
+                    && !own_cookie(name.trim())
+                {
                     out = set_request_cookie(&out, name.trim(), value.trim());
                     shared.log(&format!(
                         "Session rule '{}' set cookie {}",
@@ -429,7 +487,9 @@ pub fn apply_session_rules_for(
             }
             "set parameter" => {
                 let filled = expand_placeholders(shared, &rule.value);
-                if let Some((name, value)) = filled.split_once('=') {
+                if let Some((name, value)) = filled.split_once('=')
+                    && !own_param(name.trim())
+                {
                     out = crate::macros::substitute_param(&out, name.trim(), value.trim());
                     shared.log(&format!(
                         "Session rule '{}' set parameter {}",
@@ -439,7 +499,9 @@ pub fn apply_session_rules_for(
                 }
             }
             "use cookie" => {
-                if let Some(value) = latest_cookie(shared, rule.value.trim()) {
+                if !own_cookie(rule.value.trim())
+                    && let Some(value) = latest_cookie(shared, rule.value.trim())
+                {
                     out = append_cookie(&out, rule.value.trim(), &value);
                     shared.log(&format!(
                         "Session rule '{}' reused cookie {}",

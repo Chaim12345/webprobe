@@ -318,34 +318,10 @@ impl CookieJar {
         now: u64,
         wanted: impl Fn(&str) -> bool,
     ) -> Vec<u8> {
-        let parts = webprobe_support::util::parse_http(request);
-        let mut jar = self.cookies_for(host, &parts.path, https, now);
+        let path = webprobe_support::util::parse_http(request).path;
+        let mut jar = self.cookies_for(host, &path, https, now);
         jar.retain(|c| wanted(&c.name));
-        if jar.is_empty() {
-            return request.to_vec();
-        }
-        let existing =
-            webprobe_support::util::get_header(&parts.headers, "Cookie").unwrap_or_default();
-        let mut pairs: Vec<(String, String)> = existing
-            .split(';')
-            .filter_map(|p| {
-                p.split_once('=')
-                    .map(|(n, v)| (n.trim().to_string(), v.trim().to_string()))
-            })
-            .filter(|(n, _)| !n.is_empty())
-            .collect();
-        for c in jar {
-            match pairs.iter_mut().find(|(n, _)| *n == c.name) {
-                Some(p) => p.1 = c.value.clone(),
-                None => pairs.push((c.name.clone(), c.value.clone())),
-            }
-        }
-        let value = pairs
-            .iter()
-            .map(|(n, v)| format!("{n}={v}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        webprobe_support::util::replace_or_add_header(request, "Cookie", &value)
+        set_cookies(request, jar.iter().map(|c| (&*c.name, &*c.value)))
     }
 
     /// Drop cookies whose time has passed.
@@ -360,6 +336,90 @@ impl CookieJar {
     pub fn applies_to(&self, tool: &str) -> bool {
         self.apply_to.iter().any(|t| t == tool)
     }
+}
+
+/// The request with each of `cookies` (name, value) in its Cookie header: one
+/// it carries takes the new value, the others are appended. The rest of the
+/// request keeps its bytes, a piece of the header that is no `name=value`
+/// included: a scan or an attack may have put it there. Unchanged when every
+/// cookie already has its value.
+pub fn set_cookies<'a>(
+    request: &[u8],
+    cookies: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<u8> {
+    let headers = webprobe_support::util::parse_http(request).headers;
+    let held = webprobe_support::util::get_header(&headers, "Cookie").unwrap_or_default();
+    let mut pieces: Vec<String> = held.split(';').map(str::to_string).collect();
+    let mut changed = false;
+    for (name, value) in cookies {
+        let place = pieces.iter().position(|p| cookie_name(p) == Some(name));
+        let piece = match place {
+            Some(at) => {
+                let (n, v) = pieces[at].split_once('=').unwrap_or_default();
+                if v.trim() == value {
+                    continue;
+                }
+                format!("{n}={value}")
+            }
+            None => format!(" {name}={value}"),
+        };
+        changed = true;
+        match place {
+            Some(at) => pieces[at] = piece,
+            None => {
+                while pieces.last().is_some_and(|p| p.trim().is_empty()) {
+                    pieces.pop();
+                }
+                pieces.push(piece);
+            }
+        }
+    }
+    if !changed {
+        return request.to_vec();
+    }
+    with_cookie_header(request, pieces.join(";").trim())
+}
+
+/// The name of one `name=value` piece of a Cookie header.
+fn cookie_name(piece: &str) -> Option<&str> {
+    piece.split_once('=').map(|(n, _)| n.trim())
+}
+
+/// `request` with `value` as its Cookie header. No other byte is touched, so
+/// a head a check wrote in an odd way stays odd; only a request with several
+/// Cookie headers, or without the end of its head, is written out again.
+fn with_cookie_header(request: &[u8], value: &str) -> Vec<u8> {
+    let rewritten = || webprobe_support::util::replace_or_add_header(request, "Cookie", value);
+    let Some(head) = webprobe_support::util::find_head_end(request) else {
+        return rewritten();
+    };
+    let mut at = 0;
+    let mut found = None;
+    for line in request[..head].split_inclusive(|b| *b == b'\n') {
+        let start = at;
+        at += line.len();
+        let Some(colon) = line.iter().position(|b| *b == b':') else {
+            continue;
+        };
+        if !line[..colon].eq_ignore_ascii_case(b"cookie") {
+            continue;
+        }
+        if found.is_some() {
+            return rewritten();
+        }
+        let end = line.trim_ascii_end().len();
+        found = Some((start + colon + 1, start + end));
+    }
+    let crlf = request[..head].ends_with(b"\r\n");
+    let (from, to, text) = match found {
+        Some((from, to)) => (from, to, format!(" {value}")),
+        None => {
+            let end = head - if crlf { 2 } else { 1 };
+            let eol = if crlf { "\r\n" } else { "\n" };
+            (end, end, format!("Cookie: {value}{eol}"))
+        }
+    };
+    [&request[..from], text.as_bytes(), &request[to..]].concat()
 }
 
 #[cfg(test)]
@@ -555,6 +615,23 @@ mod tests {
         // Another host gets nothing and the bytes are untouched.
         let other = b"GET / HTTP/1.1\r\nHost: other.test\r\nCookie: a=1\r\n\r\n";
         assert_eq!(jar.apply(other, "other.test", false, NOW), other.to_vec());
+    }
+
+    /// #1806: only the cookies that take a new value are written, and what a
+    /// check put in the request stays as it wrote it.
+    #[test]
+    fn a_request_keeps_its_bytes_around_the_cookies_that_are_set() {
+        let req = b"GET / HTTP/1.1\r\nHost : odd\r\ncookie:a=1;x' or 1;b=2 ;\r\nX:  y\r\n\r\nbody";
+        assert_eq!(set_cookies(req, [("a", "1"), ("b", "2")]), req.to_vec());
+        assert_eq!(
+            String::from_utf8(set_cookies(req, [("b", "3"), ("c", "4")])).unwrap(),
+            "GET / HTTP/1.1\r\nHost : odd\r\ncookie: a=1;x' or 1;b=3; c=4\r\nX:  y\r\n\r\nbody"
+        );
+        let bare = b"GET / HTTP/1.1\nHost : odd\n\n";
+        assert_eq!(
+            String::from_utf8(set_cookies(bare, [("a", "1"), ("b", "2")])).unwrap(),
+            "GET / HTTP/1.1\nHost : odd\nCookie: a=1; b=2\n\n"
+        );
     }
 
     #[test]

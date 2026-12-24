@@ -6767,6 +6767,71 @@ fn a_target_that_stops_answering_fails_the_audit_item() {
     );
 }
 
+/// #1806: a cookie the jar holds, because the site was browsed first, is
+/// still tested. The session cookie beside it is refreshed from the jar.
+#[test]
+fn a_cookie_in_the_jar_is_audited_with_its_payloads() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stale = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen_stale = stale.clone();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let cookies = head.lines().find_map(|l| l.strip_prefix("Cookie: "));
+            let cookies = cookies.unwrap_or("");
+            if cookies.starts_with("sid=old; track=") {
+                seen_stale.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let track = cookies.split_once("track=").map_or("", |(_, v)| v);
+            let body = format!("<html><body>last seen {track}</body></html>");
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let shared = net::Shared::in_memory();
+    for cookie in ["sid=fresh; Path=/", "track=site; Path=/"] {
+        let now = webprobe_support::util::now_secs();
+        let mut jar = shared.session.cookie_jar.lock();
+        assert!(jar.set_cookie("127.0.0.1", "/", cookie, now));
+    }
+    let mut e = entry("/", false, "");
+    e.host = "127.0.0.1".into();
+    e.port = port;
+    e.req_raw =
+        format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: sid=old; track=1\r\n\r\n")
+            .into_bytes()
+            .into();
+    start_active_scan(shared.clone(), e, &[], &[]);
+    let t0 = std::time::Instant::now();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let names: Vec<String> = shared
+        .issues
+        .lock()
+        .iter()
+        .map(|i| i.name.clone())
+        .collect();
+    assert!(
+        names
+            .iter()
+            .any(|n| n == "Cross-site scripting (reflected)"),
+        "{names:?}"
+    );
+    assert_eq!(stale.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
 /// `scanner.frequently_occurring_insertion_points`: the same cookie on
 /// every item, ignored by the server, gets its full audit only until it is
 /// frequent, then the lightweight one. A cookie the server reflects keeps

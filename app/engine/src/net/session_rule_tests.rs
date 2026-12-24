@@ -106,6 +106,95 @@ fn browser_recovery_waits_for_the_login_and_uses_the_new_cookie() {
     assert!(shared.session.browser_recovery.pending().is_none());
 }
 
+/// #1806: the jar and the rules keep the rest of a request up to date and
+/// leave alone what a check changed in it, a cookie it took out included.
+#[test]
+fn session_handling_leaves_a_payload_where_the_check_put_it() {
+    let shared = Shared::in_memory();
+    for cookie in ["sid=fresh; Path=/", "track=jar; Path=/"] {
+        shared
+            .session
+            .cookie_jar
+            .lock()
+            .set_cookie("h.test", "/", cookie, util::now_secs());
+    }
+    for (action, value) in [
+        ("set parameter", "csrf=new"),
+        ("set header", "Authorization: Bearer new"),
+        ("set cookie", "lang=rule"),
+    ] {
+        let rule = rule(action, value, &["Scanner"]);
+        shared.session.rules.lock().push(rule);
+    }
+    let request = |query: &str, cookie: &str, token: &str| {
+        format!(
+            "GET /?{query} HTTP/1.1\r\nHost: h.test\r\n{cookie}Authorization: Bearer {token}\r\n\r\n"
+        )
+    };
+    let base = request(
+        "csrf=old&q=1",
+        "Cookie: sid=old; track=1; lang=en\r\n",
+        "old",
+    );
+    let _tool = tool_scope("Scanner");
+    let sent = |variant: &str| {
+        let ctx = SendContext::capture();
+        let ctx = ctx.clone().with_variant(Variant::of(
+            &shared,
+            &ctx,
+            || base.clone().into_bytes(),
+            variant.as_bytes(),
+        ));
+        let out = jar_request(&shared, &ctx, "h.test", false, variant.as_bytes());
+        let out = session_request(&shared, &ctx, 80, false, out).unwrap();
+        String::from_utf8(out.into_owned()).unwrap()
+    };
+    let fresh = "Cookie: sid=fresh; track=jar; lang=rule\r\n";
+    assert_eq!(sent(&base), request("csrf=new&q=1", fresh, "new"));
+    // One change at a time, and only it stays.
+    assert_eq!(
+        sent(&request(
+            "csrf=old&q=1",
+            "Cookie: sid=old; track=1' or 1;x; lang=en\r\n",
+            "old"
+        )),
+        request(
+            "csrf=new&q=1",
+            "Cookie: sid=fresh; track=1' or 1;x; lang=rule\r\n",
+            "new"
+        )
+    );
+    assert_eq!(
+        sent(&request(
+            "csrf=old'&q=1",
+            "Cookie: sid=old; track=1; lang=en\r\n",
+            "old"
+        )),
+        request("csrf=old'&q=1", fresh, "new")
+    );
+    assert_eq!(
+        sent(&request(
+            "csrf=old&q=1",
+            "Cookie: sid=old; track=1; lang=en\r\n",
+            "forged"
+        )),
+        request("csrf=new&q=1", fresh, "forged")
+    );
+    // Without its session cookie, and without any.
+    assert_eq!(
+        sent(&request(
+            "csrf=old&q=1",
+            "Cookie: track=1; lang=en\r\n",
+            "old"
+        )),
+        request("csrf=new&q=1", "Cookie: track=jar; lang=rule\r\n", "new")
+    );
+    assert_eq!(
+        sent(&request("csrf=old&q=1", "", "old")),
+        request("csrf=new&q=1", "", "new")
+    );
+}
+
 #[test]
 fn check_session_logs_in_once_and_only_for_tools_in_scope() {
     let shared = Shared::new();

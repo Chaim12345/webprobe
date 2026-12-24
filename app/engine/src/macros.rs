@@ -469,6 +469,62 @@ fn replace_pair(pairs: &str, name: &str, value: &str) -> Option<String> {
     hit.then(|| out.join("&"))
 }
 
+/// The media type a request names, without its parameters, in lower case.
+fn media_type(parts: &webprobe_support::util::HttpParts) -> String {
+    webprobe_support::util::get_header(&parts.headers, "Content-Type")
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn is_json_type(media_type: &str) -> bool {
+    media_type == "application/json"
+        || media_type
+            .strip_prefix("application/")
+            .and_then(|subtype| subtype.strip_suffix("+json"))
+            .is_some_and(|prefix| !prefix.is_empty())
+}
+
+/// A JSON member `name` with a string, number, true, false or null: group 1
+/// is what stands before the value, group 2 the value.
+fn json_member(name: &str) -> Option<regex::Regex> {
+    let n = regex::escape(name);
+    regex::Regex::new(&format!(
+        r#"("{n}"\s*:\s*)("(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*|true|false|null)"#
+    ))
+    .ok()
+}
+
+/// The values parameter `name` has in `request`, as they are written, in the
+/// places [`substitute_param`] would set it.
+pub fn param_values(request: &[u8], name: &str) -> Vec<String> {
+    fn named(text: &str, name: &str) -> Vec<String> {
+        text.split('&')
+            .filter_map(|p| p.split_once('='))
+            .filter(|(n, _)| *n == name)
+            .map(|(_, v)| v.to_string())
+            .collect()
+    }
+    let parts = webprobe_support::util::parse_http(request);
+    let mut out = parts
+        .path
+        .split_once('?')
+        .map_or_else(Vec::new, |(_, query)| named(query, name));
+    let body = String::from_utf8_lossy(&request[parts.head_len.min(request.len())..]);
+    let media = media_type(&parts);
+    if media == "application/x-www-form-urlencoded" {
+        out.extend(named(&body, name));
+    } else if is_json_type(&media)
+        && let Some(c) = json_member(name).and_then(|re| re.captures(&body))
+    {
+        out.push(c[2].to_string());
+    }
+    out
+}
+
 /// The request with parameter `name` set to `value`: in the query string, a
 /// form-encoded body or a JSON body, wherever it occurs. Body substitution
 /// requires application/x-www-form-urlencoded, application/json or an
@@ -500,29 +556,13 @@ pub fn substitute_param(request: &[u8], name: &str, value: &str) -> Vec<u8> {
             head_out = format!("{method} {path}?{q} {version}{}", &head[line_end..]);
         }
     }
-    let ct = webprobe_support::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
-    let media_type = ct
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
+    let media_type = media_type(&parts);
     let is_form = media_type == "application/x-www-form-urlencoded";
-    let is_json = media_type == "application/json"
-        || media_type
-            .strip_prefix("application/")
-            .is_some_and(|subtype| {
-                subtype
-                    .strip_suffix("+json")
-                    .is_some_and(|prefix| !prefix.is_empty())
-            });
+    let is_json = is_json_type(&media_type);
     if is_form || is_json {
         if let Ok(body_text) = std::str::from_utf8(original_body) {
             if is_json {
-                let n = regex::escape(name);
-                if let Ok(re) = regex::Regex::new(&format!(
-                    r#"("{n}"\s*:\s*)("(?:[^"\\]|\\.)*"|-?[0-9][0-9.eE+-]*|true|false|null)"#
-                )) {
+                if let Some(re) = json_member(name) {
                     let quoted =
                         serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""));
                     if let std::borrow::Cow::Owned(replaced) = re
