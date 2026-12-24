@@ -468,10 +468,8 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
     let needle = d.filter.trim().to_lowercase();
     // The search box matches Burp's visible columns (the exact match rule
     // is unconfirmed; a case-insensitive substring over Name/Host/Path).
-    let issues: Vec<scan::ScanIssue> = app
-        .shared
-        .issues
-        .lock()
+    let all = app.shared.issues.snapshot();
+    let issues: Vec<&scan::ScanIssue> = all
         .iter()
         .filter(|i| scan::is_manual_issue(i))
         .filter(|i| {
@@ -480,7 +478,6 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
                 || i.host.to_lowercase().contains(&needle)
                 || i.path.to_lowercase().contains(&needle)
         })
-        .cloned()
         .collect();
     let unfiltered = needle.is_empty();
     // A selection the search box now hides is dropped, so "Add to issue"
@@ -564,7 +561,11 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
                 .min_scrolled_height(table_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for i in &issues {
+                    let height = ui.spacing().interact_size.y.max(20.0);
+                    for &i in &issues {
+                        if crate::table::skip_hidden_row(ui, height) {
+                            continue;
+                        }
                         let top = ui.cursor().min;
                         if d.selected == Some(i.id) {
                             ui.painter().rect_filled(

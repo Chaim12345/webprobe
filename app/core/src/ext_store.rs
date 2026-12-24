@@ -217,7 +217,7 @@ pub fn save_to(f: &std::path::Path, list: &InstalledList) -> Result<(), StoreErr
     let json = list
         .to_json()
         .map_err(|e| StoreError::Encode(e.to_string()))?;
-    crate::files::write_atomic(f, json.as_bytes())
+    crate::files::write_atomic(f, &json)
         .map_err(|e| StoreError::Io(format!("{}: {e}", f.display())))
 }
 

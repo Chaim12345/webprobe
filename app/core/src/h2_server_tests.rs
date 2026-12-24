@@ -352,6 +352,11 @@ fn extension_drop_is_framed_as_h2_html_and_keeps_other_streams_usable() {
         std::io::ErrorKind::WouldBlock
     );
     // As in Burp, each dropped request stays in history without a response.
+    // The answer may reach the client before the last row is written.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while shared.history.len() < 3 && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let entries = shared.history.snapshot();
     assert_eq!(entries.len(), 3);
     assert!(entries.iter().all(|e| e.resp_raw.is_none()));

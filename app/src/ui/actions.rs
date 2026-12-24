@@ -332,7 +332,9 @@ pub(crate) fn current_repeater(app: &App) -> Option<(String, bool, String, u16)>
 fn current_repeater_exchange(app: &App) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     let reps = app.shared.repeaters.lock();
     let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
-    let response = r.response.clone().filter(|r| !r.is_empty());
+    let response = (r.response.as_ref())
+        .filter(|r| !r.is_empty())
+        .map(|r| r.to_vec());
     Some((app.repeater.wire(r.id, &r.request), response))
 }
 

@@ -722,8 +722,8 @@ impl ProjectFile {
                     read += data.len();
                     // Not hashed: a damaged message is reported by who reads
                     // it, and by the check.
-                    let bytes = inflater.unpack(codec, raw_len, data);
-                    if bytes.is_ok_and(|bytes| test(&bytes)) {
+                    let bytes = inflater.view(codec, raw_len, data);
+                    if bytes.is_ok_and(test) {
                         found.push(hash);
                     }
                     if read < SEARCH_BYTES {

@@ -25,6 +25,8 @@ use eframe::egui;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::table::{self, Column, TableState};
+
 pub use webprobe_core::discovery::*;
 // ---------------------------------------------------------------------------
 // UI
@@ -54,6 +56,7 @@ pub struct DiscoveryUi {
     pub added: usize,
     pub sel: Option<usize>,
     pub status: String,
+    table: TableState,
 }
 
 impl Default for DiscoveryUi {
@@ -82,6 +85,7 @@ impl Default for DiscoveryUi {
             added: 0,
             sel: None,
             status: String::new(),
+            table: TableState::default(),
         }
     }
 }
@@ -339,23 +343,29 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
             // Held while the rows are drawn: the messages are not copied.
             let found = run.as_ref().map(|r| r.found.lock());
             let found = found.as_deref().map_or(&[][..], |found| found);
-            egui::ScrollArea::vertical().id_salt("discover_rows").max_height(200.0).show(ui, |ui| {
-                egui::Grid::new("discover_grid").striped(crate::ui_prefs::striped()).num_columns(4).show(ui, |ui| {
-                    for h in ["URL", "Type", "Status", "Length"] {
-                        ui.strong(h);
-                    }
-                    ui.end_row();
-                    for (n, f) in found.iter().enumerate() {
-                        if ui.selectable_label(d.sel == Some(n), format!("{}{}", d.origin, f.path)).clicked() {
-                            d.sel = Some(n);
-                        }
-                        ui.label(if f.is_dir { "Directory" } else { "File" });
-                        ui.label(f.status.to_string());
-                        ui.label(f.length.to_string());
-                        ui.end_row();
-                    }
-                });
-            });
+            let columns = [
+                Column::new("URL", 420.0),
+                Column::new("Type", 90.0),
+                Column::new("Status", 70.0),
+                Column::right("Length", 90.0),
+            ];
+            let view = d.table.view();
+            let (sel, origin) = (&mut d.sel, &d.origin);
+            let order: Vec<usize> = (0..found.len()).collect();
+            let mut draw = |&n: &usize, ui: &mut egui::Ui| {
+                let f = &found[n];
+                let cells = [
+                    (0, format!("{origin}{}", f.path), None),
+                    (1, if f.is_dir { "Directory" } else { "File" }.to_string(), None),
+                    (2, f.status.to_string(), None),
+                    (3, f.length.to_string(), None),
+                ];
+                if table::select_row(ui, &columns, &view, 19.0, *sel == Some(n), &cells) {
+                    *sel = Some(n);
+                }
+            };
+            let id = "discover_rows";
+            table::table_body(ui, id, &columns, &order, &mut d.table, 19.0, 200.0, &mut draw);
             if let Some(f) = d.sel.and_then(|n| found.get(n)) {
                 let mut t = String::from_utf8_lossy(&f.response[..f.response.len().min(8192)]).into_owned();
                 egui::ScrollArea::vertical().id_salt("discover_resp").show(ui, |ui| {

@@ -533,10 +533,18 @@ impl Serialize for ProjectHistory {
     }
 }
 
-impl<'de> Deserialize<'de> for ProjectHistory {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let h = HistoryIn::deserialize(d)?;
-        Ok(ProjectHistory {
+impl ProjectHistory {
+    /// The item of a file, its messages put away by `keep`.
+    fn of_file(h: HistoryIn, keep: impl Fn(Vec<u8>) -> webprobe_support::body::Body) -> Self {
+        let message = |text: &str, b64: &Option<String>| keep(decode_message(text, b64.as_deref()));
+        let optional = |text: &Option<String>, b64: &Option<String>| {
+            text.as_deref().map(|text| message(text, b64))
+        };
+        ProjectHistory {
+            request: message(&h.request, &h.request_b64),
+            response: optional(&h.response, &h.response_b64),
+            original_request: optional(&h.original_request, &h.original_request_b64),
+            original_response: optional(&h.original_response, &h.original_response_b64),
             id: h.id,
             timestamp: h.timestamp,
             method: h.method,
@@ -545,30 +553,12 @@ impl<'de> Deserialize<'de> for ProjectHistory {
             https: h.https,
             path: h.path,
             status: h.status,
-            // Into the body store as each item is parsed (a no-op for small
-            // bodies), so loading a large project does not hold every body.
-            request: webprobe_support::body::spill(
-                &decode_message(&h.request, h.request_b64.as_deref()).into(),
-            ),
-            response: h.response.as_deref().map(|r| {
-                webprobe_support::body::spill(&decode_message(r, h.response_b64.as_deref()).into())
-            }),
             note: h.note,
             highlight: h.highlight,
             item_uuid: h.item_uuid,
             edited: h.edited,
             ip: h.ip,
             listener_port: h.listener_port,
-            original_request: h.original_request.as_deref().map(|r| {
-                webprobe_support::body::spill(
-                    &decode_message(r, h.original_request_b64.as_deref()).into(),
-                )
-            }),
-            original_response: h.original_response.as_deref().map(|r| {
-                webprobe_support::body::spill(
-                    &decode_message(r, h.original_response_b64.as_deref()).into(),
-                )
-            }),
             timing: h
                 .time_sent_ms
                 .map(|sent_ms| webprobe_support::hist::Timing {
@@ -578,7 +568,42 @@ impl<'de> Deserialize<'de> for ProjectHistory {
                 }),
             source: webprobe_support::hist::HistSource::from_saved(h.source.as_deref()),
             derived: None,
-        })
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectHistory {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // Into the body store as each item is parsed (a no-op for small
+        // bodies), so loading a large project does not hold every body.
+        let keep = |bytes: Vec<u8>| webprobe_support::body::spill(&bytes.into());
+        Ok(Self::of_file(HistoryIn::deserialize(d)?, keep))
+    }
+}
+
+/// The history of a file that holds its items with their messages, read one
+/// after another. Each becomes a row at once, which is what writes its messages
+/// to the store: read into the store first, they were written twice (DL-13).
+#[derive(Default)]
+struct HistoryRead(webprobe_session::history::Prepared);
+
+impl HistoryRead {
+    fn push(&mut self, ItemRead(item): ItemRead) {
+        self.0.push(item.to_entry());
+    }
+
+    fn items(self) -> HistoryItems {
+        HistoryItems::of_session(self.0.shot())
+    }
+}
+
+/// An item whose messages are in memory only, for [`HistoryRead`].
+struct ItemRead(ProjectHistory);
+
+impl<'de> Deserialize<'de> for ItemRead {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let item = ProjectHistory::of_file(HistoryIn::deserialize(d)?, Into::into);
+        Ok(ItemRead(item))
     }
 }
 
@@ -3065,8 +3090,8 @@ impl Default for ProjectComparerView {
 /// side changes them. A save copies the project to take it apart, and a copy
 /// of every item cost more than the rest of a save that adds a few (#1763).
 ///
-/// Of a running session they are its rows ([`HistoryItems::of_session`]), and
-/// the `Vec` is made only when someone asks for the items: a save to a
+/// Of a running session, and of most files that were read, they are rows
+/// ([`HistoryItems::of_session`]), and the `Vec` is made only when someone asks for the items: a save to a
 /// database reads the ones it writes, and no other (DL-6).
 #[derive(Clone, Default)]
 pub struct HistoryItems {
@@ -3197,7 +3222,24 @@ impl Serialize for HistoryItems {
 
 impl<'de> Deserialize<'de> for HistoryItems {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Vec::deserialize(d).map(Into::into)
+        struct Items;
+        impl<'de> serde::de::Visitor<'de> for Items {
+            type Value = HistoryRead;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a list of history items")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut list: A,
+            ) -> Result<HistoryRead, A::Error> {
+                let mut read = HistoryRead::default();
+                while let Some(item) = list.next_element()? {
+                    read.push(item);
+                }
+                Ok(read)
+            }
+        }
+        d.deserialize_seq(Items).map(HistoryRead::items)
     }
 }
 
@@ -3206,8 +3248,8 @@ impl<'de> Deserialize<'de> for HistoryItems {
 /// session. A save to the file it came from then knows which rows the file
 /// has.
 pub fn prepare_history(data: &ProjectData) -> webprobe_session::history::Prepared {
-    // Opened from its index: these are rows already.
-    if let (Some(rows), Some(_)) = (&data.history.session, &data.history.file) {
+    // Rows already: opened from an index, or made so as they were read.
+    if let Some(rows) = &data.history.session {
         return webprobe_session::history::Prepared::of_shot(rows.clone());
     }
     let entries = data.history.iter().map(|item| item.to_entry());
@@ -4018,6 +4060,20 @@ pub fn save(path: &Path, data: &ProjectData) -> Result<(), ProjectError> {
     save_impl(path, data, false)
 }
 
+/// [`save`] to the new file `path` for a backup, of the project at `from` when
+/// all of it is in `data`: of a database, most is copied from there.
+fn save_backup(from: Option<&Path>, path: &Path, data: &ProjectData) -> Result<(), ProjectError> {
+    if !db::is_db_path(path) {
+        return save(path, data);
+    }
+    hold::check_save(path)?;
+    if let Some(rows) = &data.history.session {
+        rows.read_in()
+            .map_err(|e| ProjectError::Unreadable { reason: e.0 })?;
+    }
+    db::save_over_copy(from.filter(|from| db::is_db_path(from)), path, data)
+}
+
 /// Atomically install a new project without replacing an existing path. This
 /// is suitable for headless output, which does not restore the other project
 /// sections. Even a file created after an initial existence check is safe.
@@ -4156,8 +4212,21 @@ pub type SaveDone = Box<dyn FnOnce(Result<(), ProjectError>) + Send>;
 pub type SaveData = Box<dyn FnOnce() -> ProjectData + Send>;
 
 struct Saver {
-    pending: std::collections::VecDeque<(std::path::PathBuf, SaveData, SaveDone)>,
+    pending: std::collections::VecDeque<SaveJob>,
     busy: bool,
+}
+
+struct SaveJob {
+    path: std::path::PathBuf,
+    kind: SaveKind,
+    data: SaveData,
+    done: SaveDone,
+}
+
+enum SaveKind {
+    Project,
+    /// Of the project in this file ([`backup_in_background`]).
+    Backup(Option<std::path::PathBuf>),
 }
 
 fn saver() -> &'static (webprobe_support::sync::Mutex<Saver>, std::sync::Condvar) {
@@ -4176,13 +4245,18 @@ fn saver() -> &'static (webprobe_support::sync::Mutex<Saver>, std::sync::Condvar
 
 /// One queued save, isolated: a panic in serialization or in `done` is
 /// reported as an error and never takes the worker down.
-fn run_save(path: &std::path::Path, data: SaveData, done: SaveDone) {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save(path, &data())))
-        .unwrap_or_else(|_| {
-            Err(ProjectError::SavePanicked {
-                path: path.to_path_buf(),
-            })
-        });
+fn run_save(job: SaveJob) {
+    let SaveJob {
+        path,
+        kind,
+        data,
+        done,
+    } = job;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &kind {
+        SaveKind::Project => save(&path, &data()),
+        SaveKind::Backup(project) => save_backup(project.as_deref(), &path, &data()),
+    }))
+    .unwrap_or_else(|_| Err(ProjectError::SavePanicked { path: path.clone() }));
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| done(result)));
 }
 
@@ -4196,12 +4270,42 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
 /// [`save_in_background`] of data still to be put together, which for a
 /// long history takes longer than a frame.
 pub fn save_made_in_background(path: std::path::PathBuf, data: SaveData, done: SaveDone) {
+    queue_save(SaveJob {
+        path,
+        kind: SaveKind::Project,
+        data,
+        done,
+    });
+}
+
+/// [`save_made_in_background`] of a backup to the new file `path`. `project` is
+/// the file of the project when `data` makes all of it: that is copied then.
+/// None when `data` leaves something out, which must not be in the backup.
+pub fn backup_in_background(
+    project: Option<std::path::PathBuf>,
+    path: std::path::PathBuf,
+    data: SaveData,
+    done: SaveDone,
+) {
+    queue_save(SaveJob {
+        path,
+        kind: SaveKind::Backup(project),
+        data,
+        done,
+    });
+}
+
+fn queue_save(job: SaveJob) {
     let (lock, cv) = saver();
     let mut s = lock.lock();
-    if let Some(slot) = s.pending.iter_mut().find(|(p, _, _)| *p == path) {
-        *slot = (path, data, done);
+    if let Some(slot) = s
+        .pending
+        .iter_mut()
+        .find(|waiting| waiting.path == job.path)
+    {
+        *slot = job;
     } else {
-        s.pending.push_back((path, data, done));
+        s.pending.push_back(job);
     }
     if s.busy {
         return;
@@ -4236,8 +4340,7 @@ pub fn save_made_in_background(path: std::path::PathBuf, data: SaveData, done: S
                     }
                 }
             };
-            let (path, data, done) = job;
-            run_save(&path, data, done);
+            run_save(job);
         }
     };
     if let Err(_e) = webprobe_support::util::try_spawn_named("project-save", worker) {
@@ -4246,7 +4349,7 @@ pub fn save_made_in_background(path: std::path::PathBuf, data: SaveData, done: S
         loop {
             let job = lock.lock().pending.pop_front();
             match job {
-                Some((path, data, done)) => run_save(&path, data, done),
+                Some(job) => run_save(job),
                 None => break,
             }
         }
@@ -4340,7 +4443,7 @@ fn load_file(path: &Path) -> Result<ProjectData, ProjectError> {
     }
     // Mapped, not read: the file's pages are page cache the kernel can drop,
     // and history bodies go straight to the body store while parsing
-    // (ProjectHistory's Deserialize), so a large project is not held twice.
+    // (HistoryRead), so a large project is not held twice.
     // SAFETY: saves replace the file by rename, so this inode is not
     // modified while it is mapped.
     let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|source| ProjectError::Read {
@@ -7670,6 +7773,43 @@ mod tests {
         assert!(std::ptr::eq(&data.history[0], &copy.history[0]));
         data.history[0].note = Some("changed".into());
         assert_ne!(copy.history[0].note, data.history[0].note);
+    }
+
+    #[test]
+    fn a_project_is_opened_with_one_copy_of_its_messages() {
+        let path = temporary_project("one-copy");
+        let mut data = sample();
+        let body = "x".repeat(5000);
+        data.history = (1..=3)
+            .map(|id| ProjectHistory {
+                id,
+                request: format!("GET /{id} HTTP/1.1\r\n\r\n{body}").into(),
+                response: Some(format!("HTTP/1.1 200 OK\r\n\r\n{id}{body}").into()),
+                original_request: Some(format!("GET /was/{id} HTTP/1.1\r\n\r\n{body}").into()),
+                ..data.history[0].clone()
+            })
+            .collect();
+        save(&path, &data).unwrap();
+        let loaded = load(&path).unwrap();
+        let session = crate::net::Shared::in_memory();
+        session.history.replace_with(prepare_history(&loaded));
+
+        assert_eq!(loaded.history.ids(), [1, 2, 3]);
+        for (read, saved) in loaded.history.iter().zip(&data.history) {
+            assert_eq!(read.request, saved.request);
+            assert_eq!(read.response, saved.response);
+            assert_eq!(read.original_request, saved.original_request);
+            assert_eq!(read.note, saved.note);
+            // Written to the store as one record, not each message for itself,
+            // and the session has that record.
+            let place = |body: &webprobe_support::body::Body| body.stored_key().expect("stored");
+            let (segment, at, len) = place(&read.request);
+            let next = place(read.response.as_ref().unwrap());
+            assert_eq!((next.0, next.1), (segment, at + len as u32));
+            let entry = session.history.get(read.id).unwrap();
+            assert!(entry.req_raw.same_place(&read.request));
+        }
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

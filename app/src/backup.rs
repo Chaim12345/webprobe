@@ -2,7 +2,8 @@
 //! is written to `<project file name>.backup` beside it. The copy is made
 //! from the same snapshot a save takes, written under a part name and renamed
 //! into place only when complete, so a backup that fails leaves the previous
-//! one as it was.
+//! one as it was. Of a database the file is copied first, and only what is not
+//! saved yet is written to the copy.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -31,14 +32,22 @@ fn part_path(project: &Path) -> PathBuf {
 }
 
 /// Queue a backup of what `data` makes, on the save worker, for the project
-/// at `path`.
-pub fn write_backup(path: &Path, data: SaveData, done: SaveDone) {
+/// at `path`. With a `scope`, of what is in it only.
+pub fn write_backup(path: &Path, scope: Option<ScopeRules>, data: SaveData, done: SaveDone) {
     let part = part_path(path);
     let target = backup_path(path);
     let written = part.clone();
-    project::save_made_in_background(
+    project::backup_in_background(
+        // What the scope leaves out must not be copied.
+        scope.is_none().then(|| path.to_path_buf()),
         part,
-        data,
+        Box::new(move || {
+            let mut data = data();
+            if let Some(scope) = scope {
+                keep_in_scope(&mut data, &scope);
+            }
+            data
+        }),
         Box::new(move |result| {
             let result = result.and_then(|()| {
                 // Traffic, cookies and findings: private like the project.
@@ -117,13 +126,8 @@ pub fn tick(app: &mut App, temporary: bool) {
     let scope = in_scope_only.then(|| app.shared.scope.lock().clone());
     write_backup(
         Path::new(&app.proj.path),
-        Box::new(move || {
-            let mut data = recorded.put_into(data);
-            if let Some(scope) = scope {
-                keep_in_scope(&mut data, &scope);
-            }
-            data
-        }),
+        scope,
+        Box::new(move || recorded.put_into(data)),
         Box::new(|result| {
             if let Err(e) = result {
                 crate::feedback::toast(
@@ -171,6 +175,7 @@ mod tests {
             let first = data.clone();
             write_backup(
                 &path,
+                None,
                 Box::new(move || first),
                 Box::new(|r| r.expect("backup")),
             );
@@ -189,6 +194,7 @@ mod tests {
             };
             write_backup(
                 &path,
+                None,
                 Box::new(move || second),
                 Box::new(move |r| seen.store(r.is_err(), std::sync::atomic::Ordering::SeqCst)),
             );
@@ -222,6 +228,7 @@ mod tests {
             let data = with(id);
             write_backup(
                 &path,
+                None,
                 Box::new(move || data),
                 Box::new(|r| r.expect("backup")),
             );
@@ -265,5 +272,56 @@ mod tests {
         keep_in_scope(&mut data, &scope);
         let hosts: Vec<&str> = data.history.iter().map(|h| h.host.as_str()).collect();
         assert_eq!(hosts, ["api.test"]);
+    }
+
+    /// A backup of everything is a copy of the project's file. One of in-scope
+    /// items only is not: what is deleted from a copy stays readable in it.
+    #[test]
+    fn nothing_outside_the_scope_is_in_the_bytes_of_a_backup() {
+        let dir = std::env::temp_dir().join(format!("wp-backup-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.wpdb");
+        let item = |id: u64, host: &str| {
+            project::ProjectHistory::from_entry(&webprobe_core::net::HistEntry {
+                id,
+                host: host.into(),
+                port: 443,
+                https: true,
+                path: "/".into(),
+                req_raw: format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").into(),
+                ..Default::default()
+            })
+        };
+        let data = ProjectData {
+            history: vec![item(1, "api.test"), item(2, "outside.test")].into(),
+            ..Default::default()
+        };
+        project::save(&path, &data).unwrap();
+        let has = |file: &Path, host: &str| {
+            let host = format!("Host: {host}");
+            let bytes = std::fs::read(file).unwrap();
+            bytes.windows(host.len()).any(|w| w == host.as_bytes())
+        };
+        let scope = ScopeRules::new(vec![ScopeRule::include("api.test", false)]);
+        for scope in [None, Some(scope)] {
+            let whole = scope.is_none();
+            // Left by a backup of everything that was cut short.
+            std::fs::copy(&path, part_path(&path)).unwrap();
+            let all = data.clone();
+            write_backup(
+                &path,
+                scope,
+                Box::new(move || all),
+                Box::new(|r| r.expect("backup")),
+            );
+            project::wait_for_saves();
+            let backup = backup_path(&path);
+            assert!(has(&backup, "api.test"));
+            assert_eq!(has(&backup, "outside.test"), whole);
+            let ids: &[u64] = if whole { &[1, 2] } else { &[1] };
+            assert_eq!(project::load(&backup).unwrap().history.ids(), ids);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

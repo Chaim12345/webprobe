@@ -199,87 +199,10 @@ impl SiteFilter {
     }
 }
 
-/// Whether a request path belongs under the site map node `node` (its
-/// path from the root): a folder holds everything below it; a file holds
-/// itself with any query, but not a longer name (`/app` is not `/apple`).
-pub fn node_holds(path: &str, node: &str) -> bool {
-    if node.is_empty() || node.ends_with('/') {
-        return path.starts_with(node);
-    }
-    path.strip_prefix(node)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['?', '#']))
-}
+pub use crate::site_nodes::{MapNode, node_holds, path_segments};
 
 /// An issue as the site map marks it: (host, path, severity rank; 0 = High).
 pub type IssueMark = (String, String, usize);
-
-/// One node of the site map tree.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct MapNode {
-    pub children: BTreeMap<String, MapNode>,
-    /// It or something below it was requested.
-    pub requested: bool,
-    /// The most severe issue at or under it.
-    pub worst: Option<usize>,
-    /// Whether a host node is in scope (as of the last marking).
-    pub in_scope: bool,
-}
-
-impl MapNode {
-    fn insert(&mut self, path: &str, requested: bool) {
-        self.requested |= requested;
-        let mut node = self;
-        for seg in path_segments(path) {
-            node = node.children.entry(seg).or_default();
-            node.requested |= requested;
-        }
-    }
-
-    fn clear_marks(&mut self) {
-        self.worst = None;
-        self.children.values_mut().for_each(MapNode::clear_marks);
-    }
-
-    /// Mark the nodes an issue at `path` is at or under, this host node
-    /// first.
-    fn mark(&mut self, path: &str, rank: usize) {
-        let mut node = self;
-        let mut full = String::from("/");
-        let mut segs = path_segments(path).into_iter();
-        while node_holds(path, &full) {
-            node.worst = Some(node.worst.map_or(rank, |w| w.min(rank)));
-            let Some(seg) = segs.next() else { break };
-            let Some(child) = node.children.get_mut(&seg) else {
-                break;
-            };
-            full.push_str(&seg);
-            node = child;
-        }
-    }
-}
-
-/// The most levels the tree has under a host. The tree is walked and drawn
-/// one call per level, so its depth is not the server's to choose.
-const MAX_LEVELS: usize = 32;
-
-/// The site map tree nodes for a path: its folders (with their trailing
-/// slash) and the file. The query is left out, so every query variant of
-/// a path sits under one node and shows as a Contents row (#951, as Burp).
-/// What is deeper than [`MAX_LEVELS`] is one node, named by the rest of the
-/// path.
-pub fn path_segments(path: &str) -> Vec<String> {
-    let p = path.split(['?', '#']).next().unwrap_or(path);
-    let mut segments: Vec<String> = Vec::new();
-    // Folders keep their trailing slash, as Burp's tree shows them.
-    for segment in p.split_inclusive('/').filter(|s| *s != "/") {
-        let full = segments.len() == MAX_LEVELS;
-        match segments.last_mut() {
-            Some(rest) if full => rest.push_str(segment),
-            _ => segments.push(segment.to_string()),
-        }
-    }
-    segments
-}
 
 /// An item of the site map: whether it is the crawler's, and its id. Proxy
 /// history and crawler items number independently.
@@ -496,7 +419,7 @@ impl SiteContents {
             node.clear_marks();
             node.in_scope = in_scope(origin);
             for (_, path, rank) in by_host.get(origin_host(origin)).into_iter().flatten() {
-                node.mark(path, *rank);
+                node.mark(path, (*rank).min(3) as u8);
             }
         }
     }
@@ -569,6 +492,7 @@ pub fn folder_of(path: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::net::HistEntry;
+    use crate::site_nodes::MAX_LEVELS;
 
     /// Burp 2026.11.3's default `target.filter`, read into a fresh filter
     /// and written again, gives the same object.
@@ -844,7 +768,7 @@ mod tests {
             .retain(|(_, p)| !p.starts_with("/link1/"));
         c.follow(&shared, &filter, &keeps);
         assert_same(&c, &anew(&shared, &filter, &keeps), "removed links");
-        assert!(!c.tree["http://a.test"].children.contains_key("link1/"));
+        assert!(c.tree["http://a.test"].children.get("link1/").is_none());
         for key in c.items() {
             assert_eq!(c.find(&shared, key).unwrap().id, key.1);
         }
@@ -896,7 +820,8 @@ mod tests {
         });
         let mut c = anew(&shared, &SiteFilter::default(), &|_| true);
         fn check(node: &MapNode, issues: &[IssueMark], host: &str, full: &str) -> usize {
-            assert_eq!(node.worst, worst_issue(issues, host, full), "{host} {full}");
+            let worst = node.worst.map(usize::from);
+            assert_eq!(worst, worst_issue(issues, host, full), "{host} {full}");
             let below = |(name, n)| check(n, issues, host, &format!("{full}{name}"));
             1 + node.children.iter().map(below).sum::<usize>()
         }

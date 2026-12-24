@@ -571,6 +571,9 @@ pub(crate) fn scanner_of(
     }
     let grouping = app.detail.issue_filter.grouping;
     if grouping != crate::issue_view::Grouping::None {
+        let key = (crate::row_cache::Same(rows.clone()), grouping);
+        let groups = (app.dash.scan_groups)
+            .rows_for(key, || crate::issue_view::group_issues(&rows, grouping));
         egui::ScrollArea::vertical()
             .id_salt("scan_issues_grouped")
             .max_height(table_h.max(140.0))
@@ -578,7 +581,7 @@ pub(crate) fn scanner_of(
                 ui.set_width(ui.available_width());
                 issue_action = crate::issue_view::grouped_list(
                     ui,
-                    &rows,
+                    &groups,
                     grouping,
                     &mut selected,
                     |i| {

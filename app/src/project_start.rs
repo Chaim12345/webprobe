@@ -61,22 +61,9 @@ impl Chooser {
     }
 }
 
-/// The recent projects, each with whether its file is there. The disk is asked
-/// when the list comes into view and every few seconds while it stays there,
-/// not at every frame: a file may be on a network folder (#1883).
+/// The recent projects, each with whether its file is there.
 pub fn recent_projects(ctx: &egui::Context) -> std::sync::Arc<Vec<(String, bool)>> {
-    #[derive(Clone)]
-    struct Seen {
-        read: std::time::Instant,
-        pass: u64,
-        list: std::sync::Arc<Vec<(String, bool)>>,
-    }
-    let id = egui::Id::unique("recent-projects");
-    let pass = ctx.cumulative_pass_nr();
-    let kept = ctx
-        .data(|d| d.get_temp::<Seen>(id))
-        .filter(|s| s.pass + 2 >= pass && s.read.elapsed() < std::time::Duration::from_secs(5));
-    let mut seen = kept.unwrap_or_else(|| {
+    crate::disk_view::look(ctx, egui::Id::unique("recent-projects"), || {
         let list = project_files::recent_file()
             .map(|f| project_files::load_recent(&f))
             .unwrap_or_default();
@@ -84,16 +71,8 @@ pub fn recent_projects(ctx: &egui::Context) -> std::sync::Arc<Vec<(String, bool)
             let exists = std::path::Path::new(&p).is_file();
             (p, exists)
         };
-        Seen {
-            read: std::time::Instant::now(),
-            pass,
-            list: std::sync::Arc::new(list.into_iter().map(there).collect()),
-        }
-    });
-    seen.pass = pass;
-    let list = seen.list.clone();
-    ctx.data_mut(|d| d.insert_temp(id, seen));
-    list
+        list.into_iter().map(there).collect()
+    })
 }
 
 /// Burp's file name for a new project called `name` (burp.Zb4p / Ziqt):

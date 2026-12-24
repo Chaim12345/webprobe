@@ -1773,7 +1773,7 @@ fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
         if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
             (tab.https, tab.host, tab.port) = (https, host, port);
             tab.request = request;
-            tab.response = entry.and_then(|e| e.resp_raw.as_ref().map(|r| r.to_vec()));
+            tab.response = entry.and_then(|e| e.resp_raw.as_ref().map(|r| r.to_vec().into()));
             tab.result_line = format!("history #{sent}");
         }
     }

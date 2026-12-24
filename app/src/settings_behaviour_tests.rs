@@ -353,7 +353,7 @@ fn a_repeater_tab_names_the_interim_responses_of_the_request_shown() {
         let mut tabs = app.shared.repeaters.lock();
         let tab = &mut tabs[0];
         tab.host = "a.example".into();
-        tab.response = Some(FINAL.to_vec());
+        tab.response = Some(FINAL.to_vec().into());
         for _ in 0..2 {
             let sent = net::RepHistoryEntry {
                 request: tab.request.clone(),

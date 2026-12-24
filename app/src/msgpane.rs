@@ -81,8 +81,37 @@ pub struct PaneState {
     pub(crate) page_from: Option<crate::render_tab::Source>,
     /// The Render tab shows a page's text, not its picture.
     pub(crate) render_as_text: bool,
-    /// What the last frame of a read-only pane cost (#1693).
+    /// What the last frame of a pane cost (#1693, #1876).
     pub(crate) work: FrameWork,
+    /// What an editable pane worked out for the text it holds.
+    pub(crate) edit: EditCache,
+}
+
+/// What an editable pane keeps until its text, the search or the colours
+/// change (#1876): a frame that changes nothing only reads the text to see
+/// that.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EditCache {
+    /// The hash of the text the tabs, `lines` and `highlights` are of.
+    text: Option<u64>,
+    lines: usize,
+    /// The search matches: how many, and of which search.
+    highlights: Option<(String, bool, usize)>,
+    /// The coloured text, ready to be laid out.
+    laid: Option<(EditKey, LayoutJob)>,
+}
+
+/// What the coloured text of an editable pane depends on.
+#[derive(Clone, Debug, PartialEq)]
+struct EditKey {
+    text: u64,
+    search: String,
+    case_sensitive: bool,
+    size: f32,
+    colours: theme::EditorColours,
+    palette: theme::Palette,
+    /// `ui_prefs::editor_generation`.
+    generation: u64,
 }
 
 impl Default for PaneState {
@@ -109,6 +138,7 @@ impl Default for PaneState {
             page_from: None,
             render_as_text: false,
             work: FrameWork::default(),
+            edit: EditCache::default(),
         }
     }
 }
@@ -2407,6 +2437,17 @@ pub fn editable_pane_ex(
     let mut changed = false;
     // Set again below when the text view is showing and has the keyboard.
     st.focused = false;
+    st.work = FrameWork {
+        hashed: text.len(),
+        ..Default::default()
+    };
+    let hash = Some(egui::util::hash(text.as_str()));
+    let new_text = st.edit.text != hash;
+    if new_text {
+        st.edit.text = hash;
+        st.edit.lines = text.split('\n').count();
+        st.edit.highlights = None;
+    }
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
         egui::Layout::top_down(egui::Align::Min),
@@ -2423,13 +2464,23 @@ pub fn editable_pane_ex(
                     ui.label(RichText::new(title).strong().size(14.0).color(theme::ink()));
                 });
                 // NX-17: a request that carries GraphQL gets a fourth tab.
-                let labels: &[&str] =
-                    if crate::gql_tab::Slot::update(&mut st.gql, text, pretty_body) {
-                        &["Pretty", "Raw", "Hex", "GraphQL"]
-                    } else {
-                        &["Pretty", "Raw", "Hex"]
-                    };
-                let has_jwt = st.jwt.scan(&jwt_message(text));
+                let gql = if new_text {
+                    crate::gql_tab::Slot::update(&mut st.gql, text, pretty_body)
+                } else {
+                    crate::gql_tab::Slot::offered(st.gql.as_deref())
+                };
+                let labels: &[&str] = if gql {
+                    &["Pretty", "Raw", "Hex", "GraphQL"]
+                } else {
+                    &["Pretty", "Raw", "Hex"]
+                };
+                // The view writes into the bytes behind the text, which two
+                // tabs with the same text need not share (AR-09).
+                let has_jwt = if new_text || st.view == crate::jwt_tab::VIEW {
+                    st.jwt.scan(&jwt_message(text))
+                } else {
+                    st.jwt.has_tokens()
+                };
                 let tabs_rect = ui
                     .horizontal(|ui| view_tabs(ui, labels, has_jwt, &mut st.view, 1))
                     .response
@@ -2448,7 +2499,15 @@ pub fn editable_pane_ex(
             let body_h = (ui.available_height() - search_h - ui.spacing().scroll.allocated_width())
                 .max(40.0);
             let font = FontId::monospace(theme::mono_size());
-            let highlights = match_ranges_cs(text, &st.search, st.case_sensitive).len();
+            let highlights = match &st.edit.highlights {
+                Some((search, cs, n)) if *search == st.search && *cs == st.case_sensitive => *n,
+                _ => {
+                    st.work.searched += text.len();
+                    let n = match_ranges_cs(text, &st.search, st.case_sensitive).len();
+                    st.edit.highlights = Some((st.search.clone(), st.case_sensitive, n));
+                    n
+                }
+            };
             egui::ScrollArea::both()
                 .id_salt((id, "edit"))
                 .max_height(body_h)
@@ -2480,7 +2539,7 @@ pub fn editable_pane_ex(
                         return;
                     }
                     let ec = theme::editor_colours();
-                    let gutter = crate::widgets::gutter_width(text.split('\n').count());
+                    let gutter = crate::widgets::gutter_width(st.edit.lines);
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         let (g, _) = ui.allocate_exact_size(
@@ -2490,9 +2549,28 @@ pub fn editable_pane_ex(
                         let search = st.search.clone();
                         let cs = st.case_sensitive;
                         let font2 = font.clone();
+                        let palette = theme::appearance().0;
+                        let mut laid = st.edit.laid.take();
+                        let mut built = 0;
+                        let (laid_now, built_now) = (&mut laid, &mut built);
                         let mut layouter =
                             move |ui: &egui::Ui, s: &dyn egui::TextBuffer, _wrap: f32| {
                                 let s = s.as_str();
+                                let key = EditKey {
+                                    text: egui::util::hash(s),
+                                    search: search.clone(),
+                                    case_sensitive: cs,
+                                    size: font2.size,
+                                    colours: ec,
+                                    palette,
+                                    generation: crate::ui_prefs::editor_generation(),
+                                };
+                                if let Some((of, job)) = laid_now
+                                    && *of == key
+                                {
+                                    return ui.painter().layout_job(job.clone());
+                                }
+                                *built_now += s.len();
                                 let mut job = LayoutJob::default();
                                 let colour = highlighted(s);
                                 let tokens = colour
@@ -2531,6 +2609,7 @@ pub fn editable_pane_ex(
                                     }));
                                     job.text.push_str(&lj.text);
                                 }
+                                *laid_now = Some((key, job.clone()));
                                 ui.painter().layout_job(job)
                             };
                         // Same id `.id_salt((id, "text"))` gave, so focus and
@@ -2620,6 +2699,8 @@ pub fn editable_pane_ex(
                             .desired_rows(fits.max(4))
                             .layouter(&mut layouter)
                             .show(ui);
+                        st.edit.laid = laid;
+                        st.work.built += built;
                         // Accessible name, so UI automation (egui MCP, screen
                         // readers) can find the editor: "Request", "Payload positions".
                         let name = if title.is_empty() {
@@ -2666,11 +2747,12 @@ pub fn editable_pane_ex(
                             st.sel = prev_sel;
                         }
                         if let Some(menu) = menu.as_mut() {
-                            let sel = st.sel.and_then(|(a, b)| {
-                                (a < b)
-                                    .then(|| text.chars().skip(a).take(b - a).collect::<String>())
+                            let picked = st.sel.filter(|(a, b)| a < b);
+                            out.response.context_menu(|ui| {
+                                let sel =
+                                    picked.map(|(a, b)| text.chars().skip(a).take(b - a).collect());
+                                menu(ui, sel);
                             });
-                            out.response.context_menu(|ui| menu(ui, sel));
                         }
                         // `focused` is the memory's view of the keyboard focus;
                         // `Response::has_focus` also needs the OS window to
@@ -3546,6 +3628,58 @@ mod tests {
         // A second paste goes where the cursor now is (the end), not twice.
         frame(vec![egui::Event::Paste("body".into())], &mut text, &mut st);
         assert_eq!(text, "GET /a HTTP/1.1\r\nHost: x\r\n\r\nbody");
+    }
+
+    /// #1876: a frame in which nothing changed does not search or colour the
+    /// text again, and one in which something did shows it.
+    #[test]
+    fn a_steady_frame_of_an_editor_only_reads_its_text() {
+        let ctx = egui::Context::default();
+        let mut text = format!(
+            "POST /a HTTP/1.1\r\nHost: x\r\n\r\n{}",
+            "key=value&".repeat(50)
+        );
+        let mut st = PaneState {
+            view: 1,
+            search: "key".into(),
+            ..Default::default()
+        };
+        let frame = |text: &mut String, st: &mut PaneState| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    editable_pane(ui, "i1876", "Request", text, st, 560.0);
+                });
+            })
+            .drop_without_applying_deltas();
+            (st.work.built > 0, st.work.searched > 0)
+        };
+        let matches = |st: &PaneState| st.edit.highlights.as_ref().map(|h| h.2);
+        assert_eq!(frame(&mut text, &mut st), (true, true));
+        assert_eq!(matches(&st), Some(50));
+        assert_eq!(frame(&mut text, &mut st), (false, false), "nothing changed");
+        st.search = "value".into();
+        assert_eq!(frame(&mut text, &mut st), (true, true), "another search");
+        assert_eq!(frame(&mut text, &mut st), (false, false));
+        text.push_str("value\n");
+        assert_eq!(frame(&mut text, &mut st), (true, true), "another text");
+        assert_eq!((matches(&st), st.edit.lines), (Some(51), 5));
+        assert!(!st.jwt.has_tokens());
+        // The tabs follow the text too.
+        text = format!(
+            "GET / HTTP/1.1\r\nAuthorization: Bearer {}\r\n\r\n",
+            ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2ln"].join(".")
+        );
+        frame(&mut text, &mut st);
+        assert!(st.jwt.has_tokens());
+        assert_eq!(frame(&mut text, &mut st), (false, false));
+        assert!(st.jwt.has_tokens());
     }
 
     /// E-06 headless: with "URL-encode as you type" on, a typed '&' lands

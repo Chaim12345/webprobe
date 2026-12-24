@@ -137,6 +137,20 @@ fn set_cookie_names(resp: &[u8]) -> Vec<String> {
     v
 }
 
+/// The response the names were read from. Another handle to the same bytes is
+/// the same one, which is known without reading them.
+#[derive(Clone)]
+pub struct OneBody(webprobe_core::body::Body);
+
+impl PartialEq for OneBody {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_place(&other.0)
+    }
+}
+
+/// The cookies a response sets, and the fields of its forms.
+pub type Names = crate::row_cache::RowCache<OneBody, (Vec<String>, Vec<String>)>;
+
 /// Hidden/form input names in an HTML response (Sequencer's "Form field:").
 fn form_field_names(resp: &[u8]) -> Vec<String> {
     let mut v: Vec<String> = input_fields(resp).into_iter().map(|(n, _)| n).collect();
@@ -423,8 +437,10 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                 .filter(|e| crate::detail_view::at_hand(&app.shared, e))
                 .and_then(|e| e.resp_raw.clone())
                 .unwrap_or_default();
-            let cookies = set_cookie_names(&resp);
-            let fields = form_field_names(&resp);
+            let names = (app.sequencer.names).rows_for(OneBody(resp.clone()), || {
+                (set_cookie_names(&resp), form_field_names(&resp))
+            });
+            let (cookies, fields) = (&names.0, &names.1);
             // Like Burp, pick a token the selected response actually carries
             // instead of keeping a name it does not set.
             if !cookies.is_empty() && !cookies.contains(&app.sequencer.selector) {
@@ -438,7 +454,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
             // location its response cannot supply is not left selected.
             let has_req = app.sequencer.req_sel.is_some();
             if has_req {
-                app.sequencer.loc = default_location(app.sequencer.loc, &cookies, &fields);
+                app.sequencer.loc = default_location(app.sequencer.loc, cookies, fields);
             }
             let current = has_req.then_some(app.sequencer.loc);
             let shown = |n: usize| current == Some(n);
@@ -461,7 +477,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                                 String::new()
                             })
                             .show_ui(ui, |ui| {
-                                for n in &cookies {
+                                for n in cookies {
                                     if ui
                                         .selectable_label(*n == app.sequencer.selector, n)
                                         .clicked()
@@ -487,7 +503,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                                 String::new()
                             })
                             .show_ui(ui, |ui| {
-                                for n in &fields {
+                                for n in fields {
                                     if ui.selectable_label(*n == app.sequencer.field, n).clicked() {
                                         app.sequencer.loc = 1;
                                         app.sequencer.field = n.clone();

@@ -2664,7 +2664,7 @@ mod save_restore_tests {
             port: 80,
             https: false,
             request: "GET / HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
-            response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+            response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec().into()),
             result_line: "200 OK".into(),
             history: vec![
                 net::RepHistoryEntry {
@@ -4163,11 +4163,9 @@ mod save_restore_tests {
         let mut app = crate::App::new(net::Shared::in_memory());
         app.comparer.window = Some((0, 1, false));
         app.comparer.diff_cursor = [None; 2];
-        app.comparer.result = Some(crate::compare::compare(
-            b"one two",
-            b"one three",
-            crate::compare::Unit::Words,
-        ));
+        app.comparer.result = Some(
+            crate::compare::compare(b"one two", b"one three", crate::compare::Unit::Words).into(),
+        );
         app.comparer.scroll = egui::Vec2::new(12.0, 34.0);
 
         apply_project(&mut app, &data, true);

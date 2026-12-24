@@ -774,6 +774,58 @@ impl RepHistoryEntry {
     }
 }
 
+/// The response a tab shows. A pane asks for it on every frame, so handles
+/// share the bytes; a streamed one grows where it is while nobody else has it.
+#[derive(Clone, Default)]
+pub struct TabResponse {
+    bytes: Arc<Vec<u8>>,
+    /// Its own among all responses of this process, and another one after
+    /// every change.
+    version: usize,
+}
+
+impl TabResponse {
+    fn next_version() -> usize {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Add what came in to the end.
+    pub fn append(&mut self, more: &[u8]) {
+        Arc::make_mut(&mut self.bytes).extend_from_slice(more);
+        self.version = Self::next_version();
+    }
+
+    /// The version and the length: the same ones are the same bytes, for as
+    /// long as the process runs. Known without reading them.
+    pub fn identity(&self) -> (usize, usize) {
+        (self.version, self.bytes.len())
+    }
+}
+
+impl std::ops::Deref for TabResponse {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl From<Vec<u8>> for TabResponse {
+    fn from(bytes: Vec<u8>) -> Self {
+        TabResponse {
+            bytes: Arc::new(bytes),
+            version: Self::next_version(),
+        }
+    }
+}
+
+/// By the bytes: the version only says where they came from.
+impl std::hash::Hash for TabResponse {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.bytes.hash(h);
+    }
+}
+
 pub struct RepTab {
     /// Stable identity: sends route by it, never by the (display) name.
     pub id: u64,
@@ -782,7 +834,7 @@ pub struct RepTab {
     pub port: u16,
     pub https: bool,
     pub request: String,
-    pub response: Option<Vec<u8>>,
+    pub response: Option<TabResponse>,
     pub result_line: String,
     /// Burp's per-tab history: every sent request, response and status
     /// line, stepped through with the < > buttons.
@@ -809,6 +861,41 @@ mod tests {
         assert!(kept.is_stored());
         assert_eq!(kept, response);
         assert!(RepHistoryEntry::kept(None).is_none());
+    }
+
+    /// #1876: a streamed response is not copied for every part that comes
+    /// in, and a pane that shows it keeps what it has.
+    #[test]
+    fn a_tabs_response_grows_in_place_and_says_when_it_changed() {
+        let mut response = TabResponse::default();
+        response.append(b"HTTP/1.1 200 OK\r\n\r\n");
+        response.bytes = Arc::new({
+            let mut roomy = Vec::with_capacity(1_000);
+            roomy.extend_from_slice(&response);
+            roomy
+        });
+        let at = response.as_ptr();
+        let first = response.identity();
+        response.append(b"one");
+        assert_eq!(response.as_ptr(), at, "nobody else has it");
+        assert_ne!(response.identity(), first);
+
+        let shown = response.clone();
+        assert_eq!(shown.identity(), response.identity());
+        assert_eq!(shown.as_ptr(), response.as_ptr(), "a handle, not a copy");
+        response.append(b"two");
+        assert!(shown.ends_with(b"one") && response.ends_with(b"onetwo"));
+        assert_ne!(shown.identity(), response.identity());
+
+        // The same bytes from somewhere else are another response, and an
+        // autosave sees no change in them.
+        let again = TabResponse::from(response.to_vec());
+        assert_ne!(again.identity(), response.identity());
+        let hash = |r: &TabResponse| {
+            use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+            BuildHasherDefault::<DefaultHasher>::default().hash_one(r)
+        };
+        assert_eq!(hash(&again), hash(&response));
     }
 
     /// A project file from before the table could be edited has a switch for

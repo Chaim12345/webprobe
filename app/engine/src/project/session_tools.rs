@@ -125,7 +125,7 @@ fn session_tab(shared: &Shared, tab: &ProjectRepeater) -> Option<RepTab> {
         port: tab.port,
         https: tab.https,
         request: tab.request.clone(),
-        response: tab.response_bytes(),
+        response: tab.response_bytes().map(Into::into),
         result_line: tab.result_line.clone(),
         history: tab
             .history

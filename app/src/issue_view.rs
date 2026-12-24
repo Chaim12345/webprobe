@@ -5,8 +5,9 @@
 // response tab per piece of evidence. The evidence is the exchange the
 // scanner stored on the issue when it confirmed it (scan::ScanEvidence).
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+use eframe::egui::cache::{ComputerMut, FrameCache};
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
@@ -194,14 +195,15 @@ pub fn apply_issue_action(
 /// coloured by the group's worst severity. Clicking a row selects the issue.
 pub fn grouped_list(
     ui: &mut Ui,
-    issues: &[ScanIssue],
+    groups: &[(String, Vec<ScanIssue>)],
     grouping: Grouping,
     selected: &mut Option<u64>,
     sev_label: impl Fn(&ScanIssue) -> String,
     sev_colour: impl Fn(&ScanIssue) -> egui::Color32,
 ) -> Option<(u64, IssueAction)> {
     let mut action = None;
-    for (key, members) in group_issues(issues, grouping) {
+    let row_height = ui.spacing().interact_size.y.max(19.0);
+    for (key, members) in groups {
         let Some(first) = members.first() else {
             continue;
         };
@@ -209,10 +211,13 @@ pub fn grouped_list(
             .size(13.0)
             .color(sev_colour(first));
         egui::CollapsingHeader::new(header)
-            .id_salt(("issue-group", &key))
+            .id_salt(("issue-group", key))
             .default_open(members.len() <= 5)
             .show(ui, |ui| {
-                for issue in &members {
+                for issue in members {
+                    if crate::table::skip_hidden_row(ui, row_height) {
+                        continue;
+                    }
                     let row = ui
                         .horizontal(|ui| {
                             let rr = egui::Rect::from_min_size(
@@ -467,7 +472,9 @@ pub fn issue_definitions(app: &mut App, ui: &mut Ui) {
         );
     });
     ui.add_space(4.0);
-    let rows = definition_rows(kb, &app.target.defs_filter);
+    let filter = app.target.defs_filter.clone();
+    let rows =
+        (app.target.defs_rows).rows_for(filter, || definition_rows(kb, &app.target.defs_filter));
     let list_h = (ui.available_height() * 0.45).max(120.0);
     egui::ScrollArea::vertical()
         .id_salt("issue_definitions_list")
@@ -483,7 +490,7 @@ pub fn issue_definitions(app: &mut App, ui: &mut Ui) {
                         ui.label(RichText::new(h).strong().size(12.5).color(theme::ink()));
                     }
                     ui.end_row();
-                    for r in &rows {
+                    for r in rows.iter() {
                         let sel = app.target.defs_sel == Some(r.type_index);
                         if ui.selectable_label(sel, &r.name).clicked() {
                             app.target.defs_sel = Some(r.type_index);
@@ -522,15 +529,11 @@ pub fn issue_definitions(app: &mut App, ui: &mut Ui) {
                     .color(theme::ink()),
             );
             let _ = open_in_browser(ui, entry);
-            let text = |v: &Option<String>| v.as_deref().map(advisory_text).unwrap_or_default();
-            section(ui, "Description", &text(&entry.background));
-            section(ui, "Remediation", &text(&entry.remediation));
-            section(ui, "References", &text(&entry.references));
-            section(
-                ui,
-                "Vulnerability classifications",
-                &text(&entry.classifications),
-            );
+            html_section(ui, "Description", entry.background.as_deref());
+            html_section(ui, "Remediation", entry.remediation.as_deref());
+            html_section(ui, "References", entry.references.as_deref());
+            let classifications = entry.classifications.as_deref();
+            html_section(ui, "Vulnerability classifications", classifications);
         });
 }
 
@@ -563,6 +566,36 @@ fn open_in_browser(ui: &mut Ui, entry: &crate::report::KbEntry) -> egui::Respons
             button
         }
         None => button.on_disabled_hover_text("This definition has no reference link."),
+    }
+}
+
+/// The text of an HTML fragment, worked out when it is first shown; egui
+/// keeps it for as long as a view shows it.
+#[derive(Default)]
+struct Shown;
+
+impl ComputerMut<(&str, bool), Arc<str>> for Shown {
+    fn compute(&mut self, (html, detail): (&str, bool)) -> Arc<str> {
+        if detail {
+            detail_text(html).into()
+        } else {
+            advisory_text(html).into()
+        }
+    }
+}
+
+/// [`detail_text`] of an issue's detail, or [`advisory_text`] of a part of a
+/// definition.
+fn shown(ui: &Ui, html: &str, detail: bool) -> Arc<str> {
+    type Cache = FrameCache<Arc<str>, Shown>;
+    ui.memory_mut(|m| m.caches.cache::<Cache>().get((html, detail)).clone())
+}
+
+/// A section of a definition: a fragment of HTML it may have.
+fn html_section(ui: &mut Ui, title: &str, html: Option<&str>) {
+    if let Some(html) = html {
+        let text = shown(ui, html, false);
+        section(ui, title, &text);
     }
 }
 
@@ -649,7 +682,8 @@ pub fn issue_detail(
                                 .color(theme::ink_dim()),
                         );
                     }
-                    section(ui, "Issue detail", &detail_text(&issue.detail));
+                    let detail = shown(ui, &issue.detail, true);
+                    section(ui, "Issue detail", &detail);
                     // A manual issue carries the user's name: its background is
                     // that of its type (Burp's issue definition for
                     // MANUALLY_GENERATED).
@@ -659,38 +693,11 @@ pub fn issue_detail(
                         knowledge_base().lookup(&issue.name)
                     };
                     if let Some(kb) = kb {
-                        section(
-                            ui,
-                            "Issue background",
-                            &kb.background
-                                .as_deref()
-                                .map(advisory_text)
-                                .unwrap_or_default(),
-                        );
-                        section(
-                            ui,
-                            "Issue remediation",
-                            &kb.remediation
-                                .as_deref()
-                                .map(advisory_text)
-                                .unwrap_or_default(),
-                        );
-                        section(
-                            ui,
-                            "References",
-                            &kb.references
-                                .as_deref()
-                                .map(advisory_text)
-                                .unwrap_or_default(),
-                        );
-                        section(
-                            ui,
-                            "Vulnerability classifications",
-                            &kb.classifications
-                                .as_deref()
-                                .map(advisory_text)
-                                .unwrap_or_default(),
-                        );
+                        html_section(ui, "Issue background", kb.background.as_deref());
+                        html_section(ui, "Issue remediation", kb.remediation.as_deref());
+                        html_section(ui, "References", kb.references.as_deref());
+                        let classifications = kb.classifications.as_deref();
+                        html_section(ui, "Vulnerability classifications", classifications);
                     }
                     ui.add_space(8.0);
                     // Burp's False positive classification (build 52685, burp.Ze1r line 12).

@@ -110,14 +110,22 @@ ends are given.
 Of the index, the rows are 11.7 MB and the titles, cookies, notes and hashes
 153 MB. The cold figures are of one or two runs each.
 
-**What this costs: searching bodies.** While every message was copied to the
-temporary files at opening, a warm search of all bodies took 1.2 to 3 s. It now
-reads and unpacks them from the project file and takes 4 to 6 s. The full-text
-index (task DL-7) is what is meant to win that back.
+**Searching bodies, and a save after a deletion.** The messages are read and
+unpacked from the project file for a search. A save after a deletion has to learn
+which messages no other item uses. Both were made faster later that day: messages
+are unpacked with libdeflate (the bytes in the file are the same raw deflate), and
+such a save looks messages up in the index and no longer in every history row.
+Old and new build in turn on one file of a million items (2,198 MB), three times,
+in memory, with other programs running (load average 5 to 11):
 
-A save after a deletion goes through every history row to learn which messages
-no other item uses. That is 1.8 to 2.3 s of it, and grows with the number of
-items in the project, not with what was deleted (task DL-11).
+| | Before | After |
+|---|---:|---:|
+| Search of every response body | 4.4 to 7.8 s | 2.5 to 3.4 s |
+| The same, cold (one run) | 9.8 s | 7.1 s |
+| Save after deleting 100 items | 2.7 to 4.3 s | 0.9 to 1.5 s |
+
+While every message was copied to the temporary files at opening, a warm search
+took 1.2 to 3 s (measured in another session, so only roughly comparable).
 
 ### Why a save after opening could take ten seconds
 
@@ -320,8 +328,23 @@ file. A save after another process wrote the file, or over a database this
 process did not open, rewrites its history rows; bodies the file already
 holds are not written again. For this WebProbe remembers 16 bytes for each
 history item. Which bodies a deleted item leaves behind is read from the
-file, so a save after a delete, or after a message was replaced, goes through
-all history rows once (without their messages).
+index in the file, which names the messages of every item. A block of the index
+that is missing or damaged is not trusted: the save then goes through all history
+rows once (without their messages), as it did before.
+
+## Backups
+
+An automatic backup of a database project is a copy of its file, made with
+SQLite's backup call, with what is not saved yet written to the copy. The
+project's file is only read, and the backup has the format of that file. When
+the file is not as this session last saved or opened it, the backup is written
+from the start.
+
+A backup of in-scope items only is always written from the start: what is
+deleted from an SQLite file can still be read in the pages it was in, so a copy
+would hold the traffic that was to be left out. For the same reason the project
+file itself, and a backup of everything, can still hold the bytes of items that
+were deleted from the project. "Save as" to a new file leaves them behind.
 
 ## The recovery log
 

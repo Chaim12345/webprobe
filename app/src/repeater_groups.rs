@@ -617,10 +617,11 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
         let _tool = net::tool_scope("Repeater");
         let sh_report = sh.clone();
         let report = move |n: usize, r: send_group::GroupResult| {
+            let shown: Option<net::TabResponse> = r.response.clone().map(Into::into);
             {
                 let mut reps = sh_report.repeaters.lock();
                 if let Some(t) = reps.iter_mut().find(|t| Some(t.id) == tabs.get(n).copied()) {
-                    t.response = r.response.clone();
+                    t.response = shown;
                     t.result_line = match &r.error {
                         Some(e) => format!("error: {e}"),
                         None => {
@@ -818,7 +819,7 @@ pub struct ClosedTab {
     pub port: u16,
     pub https: bool,
     pub request: String,
-    pub response: Option<Vec<u8>>,
+    pub response: Option<net::TabResponse>,
     pub result_line: String,
     pub history: Vec<std::sync::Arc<net::RepHistoryEntry>>,
     pub response_sources: Vec<Option<net::RepResponseSource>>,

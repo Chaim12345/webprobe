@@ -297,22 +297,21 @@ fn hash_of(body: &Body) -> BodyHash {
     }
 }
 
-fn packer() -> flate2::Compress {
-    flate2::Compress::new(flate2::Compression::new(6), false)
+fn packer() -> libdeflater::Compressor {
+    libdeflater::Compressor::new(libdeflater::CompressionLvl::default())
 }
 
 /// The bytes a body row holds, and how: deflated only when that saves at
 /// least a tenth, so images and compressed downloads are not made slower to
 /// load for nothing.
-fn encode_body<'a>(packer: &mut flate2::Compress, bytes: &'a [u8]) -> (i64, Cow<'a, [u8]>) {
+fn encode_body<'a>(packer: &mut libdeflater::Compressor, bytes: &'a [u8]) -> (i64, Cow<'a, [u8]>) {
     if bytes.len() >= MIN_COMPRESS {
-        packer.reset();
         // Room for nine tenths and no more: a body that needs more is
         // stored as it is, and the compressor stops as soon as that shows.
-        let mut packed = Vec::with_capacity(bytes.len() - bytes.len().div_ceil(10));
-        if let Ok(flate2::Status::StreamEnd) =
-            packer.compress_vec(bytes, &mut packed, flate2::FlushCompress::Finish)
-        {
+        let mut packed = vec![0; bytes.len() - bytes.len().div_ceil(10)];
+        if let Ok(len) = packer.deflate_compress(bytes, &mut packed) {
+            packed.truncate(len);
+            packed.shrink_to_fit();
             return (CODEC_DEFLATE, Cow::Owned(packed));
         }
     }
@@ -541,13 +540,58 @@ fn sweep_bodies(
     .map_err(&err)
 }
 
-/// Remove those of the bodies `dropped` that no history row names any more.
-/// The rows are gone through only when there are any, so a save that adds
-/// items or notes does not pay for it.
+/// Take out of `dropped` the bodies that items of the index name. `blocks` are
+/// all of it, as this save left them. False when a block is missing, damaged or
+/// lists another number of items: it then says nothing about what is unused.
+fn keep_indexed(
+    conn: &rusqlite::Connection,
+    blocks: &[IndexBlock],
+    dropped: &mut HashSet<BodyHash>,
+) -> Result<bool, rusqlite::Error> {
+    use rusqlite::OptionalExtension as _;
+    let mut read = conn.prepare("SELECT crc, data FROM history_texts WHERE key = ?1")?;
+    for some in blocks.chunks(INDEX_BLOCKS) {
+        let mut stored: Vec<(usize, u32, Vec<u8>)> = Vec::with_capacity(some.len());
+        for block in some {
+            let row = read
+                .query_row([block.0], |r| Ok((block.1, r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let Some(row) = row else { return Ok(false) };
+            stored.push(row);
+        }
+        let looking_for = &*dropped;
+        let used = par_map_all(stored, |(items, sum, records)| {
+            let whole =
+                crc(&records) == sum && webprobe_session::history::are_records(&records, items);
+            whole.then(|| {
+                let named = webprobe_session::history::messages_in(&records).into_iter();
+                (named.map(|named| BodyHash(named.hash)))
+                    .filter(|hash| looking_for.contains(hash))
+                    .collect::<Vec<_>>()
+            })
+        });
+        for used in used {
+            let Some(used) = used else { return Ok(false) };
+            for hash in used {
+                dropped.remove(&hash);
+            }
+        }
+        if dropped.is_empty() {
+            break;
+        }
+    }
+    Ok(true)
+}
+
+/// Remove those of the bodies `dropped` that no history item names any more.
+/// The items are gone through only when there are any, so a save that adds
+/// items or notes does not pay for it. `blocks` are the index of all items when
+/// this save has one: it has the names in a tenth of the bytes of the rows.
 fn drop_bodies(
     conn: &rusqlite::Connection,
     path: &Path,
     mut dropped: HashSet<BodyHash>,
+    blocks: Option<&[IndexBlock]>,
     readers: &[Arc<filed::ProjectFile>],
 ) -> Result<(), ProjectError> {
     // An empty body has no row.
@@ -555,23 +599,29 @@ fn drop_bodies(
     if dropped.is_empty() {
         return Ok(());
     }
-    let looked = for_bodies_named(conn, path, |named| {
-        for hash in named {
-            dropped.remove(&hash);
-        }
-        Ok(if dropped.is_empty() {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        })
-    });
-    match looked {
-        // A damaged row may name any of them. They stay: a body too many is
-        // better than a save that fails.
-        Err(ProjectError::Parse { .. }) => return Ok(()),
-        looked => looked?,
-    }
     let err = db_error(path);
+    let indexed = match blocks {
+        Some(blocks) => keep_indexed(conn, blocks, &mut dropped).map_err(&err)?,
+        None => false,
+    };
+    if !indexed {
+        let looked = for_bodies_named(conn, path, |named| {
+            for hash in named {
+                dropped.remove(&hash);
+            }
+            Ok(if dropped.is_empty() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        });
+        match looked {
+            // A damaged row may name any of them. They stay: a body too many is
+            // better than a save that fails.
+            Err(ProjectError::Parse { .. }) => return Ok(()),
+            looked => looked?,
+        }
+    }
     let mut delete = conn
         .prepare("DELETE FROM body WHERE hash = ?1")
         .map_err(&err)?;
@@ -582,13 +632,24 @@ fn drop_bodies(
     Ok(())
 }
 
+const WRONG_LENGTH: &str = "its length does not match";
+/// The room [`Inflater::view`] keeps between messages; more is given back.
+const ROOM: usize = 4 << 20;
+
 /// Unpacks bodies one after the other. Setting a decompressor up costs more
 /// than the few kilobytes of most messages, so whoever unpacks many keeps one.
-struct Inflater(flate2::Decompress);
+struct Inflater {
+    inflate: libdeflater::Decompressor,
+    /// What [`Self::view`] unpacks into, message after message.
+    room: Vec<u8>,
+}
 
 impl Inflater {
     fn new() -> Self {
-        Inflater(flate2::Decompress::new(false))
+        Inflater {
+            inflate: libdeflater::Decompressor::new(),
+            room: Vec::new(),
+        }
     }
 
     /// The bytes of a body row, checked against the length the row states; the
@@ -599,34 +660,71 @@ impl Inflater {
         raw_len: i64,
         data: &'a [u8],
     ) -> Result<Cow<'a, [u8]>, &'static str> {
-        const WRONG_LENGTH: &str = "its length does not match";
         let raw_len = usize::try_from(raw_len).map_err(|_| "its length is negative")?;
         match codec {
             CODEC_STORED if data.len() == raw_len => Ok(Cow::Borrowed(data)),
             CODEC_STORED => Err(WRONG_LENGTH),
             CODEC_DEFLATE => {
-                // The stated length is not trusted with the allocation: deflate
-                // makes no more than 1,032 bytes of one. A byte past it is
-                // enough to see that the row is wrong.
-                let most = data.len().saturating_mul(1032);
                 let mut out = Vec::new();
-                out.try_reserve_exact(raw_len.min(most).saturating_add(1))
-                    .map_err(|_| WRONG_LENGTH)?;
-                self.0.reset(false);
-                let end = flate2::FlushDecompress::Finish;
-                let done = self.0.decompress_vec(data, &mut out, end);
-                if out.len() > raw_len {
-                    return Err(WRONG_LENGTH);
-                }
-                if !matches!(done, Ok(flate2::Status::StreamEnd)) {
-                    return Err("it does not decompress");
-                }
-                if out.len() != raw_len {
-                    return Err(WRONG_LENGTH);
-                }
+                self.inflate_into(raw_len, data, &mut out)?;
                 Ok(Cow::Owned(out))
             }
             _ => Err("it is compressed in a way this build does not know"),
+        }
+    }
+
+    /// [`Self::unpack`] for a look at many messages, one after the other: the
+    /// bytes are there until the next one.
+    fn view<'a>(
+        &'a mut self,
+        codec: i64,
+        raw_len: i64,
+        data: &'a [u8],
+    ) -> Result<&'a [u8], &'static str> {
+        match usize::try_from(raw_len) {
+            Ok(len) if codec == CODEC_DEFLATE => {
+                let mut room = std::mem::take(&mut self.room);
+                let done = self.inflate_into(len, data, &mut room);
+                self.room = room;
+                done?;
+                Ok(&self.room)
+            }
+            _ => match self.unpack(codec, raw_len, data)? {
+                Cow::Borrowed(bytes) => Ok(bytes),
+                Cow::Owned(bytes) => {
+                    self.room = bytes;
+                    Ok(&self.room)
+                }
+            },
+        }
+    }
+
+    /// Unpack a deflated body of `raw_len` bytes into `out`, whose old content
+    /// is written over.
+    fn inflate_into(
+        &mut self,
+        raw_len: usize,
+        data: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), &'static str> {
+        // The stated length is not trusted with the allocation: deflate makes
+        // no more than 1,032 bytes of one.
+        if raw_len > data.len().saturating_mul(1032) {
+            return Err(WRONG_LENGTH);
+        }
+        if out.capacity() > ROOM && raw_len <= ROOM {
+            *out = Vec::new();
+        }
+        if out.len() < raw_len {
+            out.try_reserve_exact(raw_len - out.len())
+                .map_err(|_| WRONG_LENGTH)?;
+            out.resize(raw_len, 0);
+        }
+        out.truncate(raw_len);
+        match self.inflate.deflate_decompress(data, out) {
+            Ok(len) if len == raw_len => Ok(()),
+            Ok(_) | Err(libdeflater::DecompressionError::InsufficientSpace) => Err(WRONG_LENGTH),
+            Err(libdeflater::DecompressionError::BadData) => Err("it does not decompress"),
         }
     }
 
@@ -790,6 +888,7 @@ fn items_with_bodies(
 /// generation then, and 16 bytes for each history row. It is held as long as
 /// the process runs, so what a row's bodies are is not in it (DL-6: that was
 /// 136 bytes more a row); a save that needs to know asks the file.
+#[derive(Clone)]
 struct Written {
     generation: String,
     /// Each history row's [`signature`], in `order`. None when the history
@@ -1772,7 +1871,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         // (every row was just written again) is always swept, unless it had
         // none.
         if !fresh {
-            drop_bodies(&tx, path, dropped, &readers)?;
+            drop_bodies(&tx, path, dropped, by_id.then_some(&blocks[..]), &readers)?;
         } else if !bodies.starts_empty {
             sweep_bodies(&tx, path, &readers)?;
         }
@@ -1861,6 +1960,84 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         },
     );
     Ok(())
+}
+
+/// Save `data` to the new file `to`, for a backup of the project at `from`
+/// (DL-12): `from` is copied as it is, and what has changed since it was saved
+/// is saved to the copy. No message is packed again, and `from` is only read.
+/// When it is not as this process knows it, `to` is written from the start.
+///
+/// So it is without a `from`, for a backup that leaves something out: what is
+/// deleted from a copy can still be read in the pages it was in.
+pub fn save_over_copy(
+    from: Option<&Path>,
+    to: &Path,
+    data: &ProjectData,
+) -> Result<(), ProjectError> {
+    // What an earlier one left when it was cut short.
+    match webprobe_support::files::remove(to) {
+        Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
+            return Err(ProjectError::Replace {
+                path: to.to_path_buf(),
+                source,
+            });
+        }
+        _ => {}
+    }
+    let known = from.and_then(|from| Some((from, written().lock().get(from).cloned()?)));
+    if let Some((from, known)) = known {
+        match copy(from, to, &known.generation) {
+            Ok(true) => {
+                written().lock().insert(to.to_path_buf(), known);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::debug!(target: "webprobe", event_code = "project.copy.failed", %error, "The project could not be copied, its backup is written from the start");
+                let _ = webprobe_support::files::remove(to);
+            }
+        }
+    }
+    let saved = save(to, data, false);
+    // The file is given another name now.
+    written().lock().remove(to);
+    saved
+}
+
+/// Copy the database `from` to the new file `to`: one state of it, with SQLite's
+/// own means. (Closing any other handle on `from` would take the locks of this
+/// process off it.) False, and no copy, when `from` is not of `generation`.
+fn copy(from: &Path, to: &Path, generation: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut source = open_to_read(from)?;
+    // The state that is looked at is the one that is copied.
+    let source = source.transaction()?;
+    if meta_value(&source, "generation")?.as_deref() != Some(generation.as_bytes()) {
+        return Ok(false);
+    }
+    // Traffic, cookies and findings: private before there is any of it.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    drop(options.open(to)?);
+    let mut target = rusqlite::Connection::open(to)?;
+    // There is nothing to go back to: a copy that is cut short is thrown away.
+    // With a journal, and a wait for the disk each time the cache is full, it
+    // took longer than writing the project from the start. It waits once.
+    target.pragma_update(None, "journal_mode", "OFF")?;
+    target.pragma_update(None, "synchronous", "OFF")?;
+    target.pragma_update(None, "cache_size", -65_536)?;
+    let copying = rusqlite::backup::Backup::new(&source, &mut target)?;
+    match copying.step(-1)? {
+        rusqlite::backup::StepResult::Done => {}
+        other => return Err(format!("SQLite says {other:?}").into()),
+    }
+    drop(copying);
+    target.close().map_err(|(_, error)| error)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(to)?
+        .sync_all()?;
+    Ok(true)
 }
 
 /// Read the database at `path`, every message of it.
@@ -2078,6 +2255,7 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
     // Format 3 rows are small (no messages), so they are all read before
     // their bodies are; older rows hold their messages and go one by one.
     let mut stored: Vec<StoredRow> = Vec::new();
+    let mut whole = super::HistoryRead::default();
     let mut order: Vec<i64> = Vec::new();
     // The order's places count up from 0, as a save that adds to it expects.
     let mut in_place = true;
@@ -2091,7 +2269,7 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
             let read = if with_bodies {
                 parse_row(key, bytes.as_deref()).map(|row| stored.push(row))
             } else {
-                parse_row(key, bytes.as_deref()).map(|item| data.history.push(item))
+                parse_row(key, bytes.as_deref()).map(|item| whole.push(item))
             };
             match read {
                 Ok(()) => order.push(key),
@@ -2104,8 +2282,7 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
         if with_bodies {
             stored.push(serde_json::from_slice(&bytes).map_err(parse)?);
         } else {
-            data.history
-                .push(serde_json::from_slice(&bytes).map_err(parse)?);
+            whole.push(serde_json::from_slice(&bytes).map_err(parse)?);
         }
     }
     let mut blocks = None;
@@ -2118,6 +2295,8 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
     } else if with_bodies {
         let lost = for_session.then_some(&mut lost);
         data.history = items_with_bodies(&conn, path, stored, lost)?.into();
+    } else {
+        data.history = whole.items();
     }
     let mut sections: HashMap<&'static str, Vec<RowHash>> = HashMap::new();
     if with_sections {
@@ -2834,6 +3013,56 @@ mod tests {
         let second = back[1].response.as_ref().unwrap();
         assert_eq!(&first[..], &page()[..]);
         assert_eq!(first.as_ptr(), second.as_ptr(), "one body in memory too");
+    }
+
+    /// Earlier builds packed and unpacked with zlib. Both ways round: what they
+    /// wrote is read here, and what is written here they can read.
+    #[test]
+    fn messages_are_packed_as_earlier_builds_do() {
+        let words = page();
+        let long = page().repeat(400);
+        for bytes in [&words, &long] {
+            let mut zlib = flate2::Compress::new(flate2::Compression::new(6), false);
+            let mut theirs = Vec::with_capacity(bytes.len());
+            zlib.compress_vec(bytes, &mut theirs, flate2::FlushCompress::Finish)
+                .unwrap();
+            let len = bytes.len() as i64;
+            let mut inflater = Inflater::new();
+            let unpacked = inflater.unpack(CODEC_DEFLATE, len, &theirs).unwrap();
+            assert!(unpacked[..] == bytes[..]);
+            let viewed = inflater.view(CODEC_DEFLATE, len, &theirs).unwrap();
+            assert!(viewed == &bytes[..]);
+
+            let (codec, ours) = encode_body(&mut packer(), bytes);
+            assert_eq!(codec, CODEC_DEFLATE);
+            let mut read = Vec::new();
+            std::io::Read::read_to_end(
+                &mut flate2::read::DeflateDecoder::new(&ours[..]),
+                &mut read,
+            )
+            .unwrap();
+            assert!(read == bytes[..]);
+        }
+    }
+
+    /// One look after the other in the same room: a short message after a long
+    /// one has nothing of it, and a damaged one is an error and harms no other.
+    #[test]
+    fn a_look_at_a_message_leaves_nothing_for_the_next() {
+        let (long, short) = (page().repeat(3), page());
+        let mut inflater = Inflater::new();
+        let pack = |bytes: &[u8]| encode_body(&mut packer(), bytes).1.into_owned();
+        let (long_packed, short_packed) = (pack(&long), pack(&short));
+        let mut look = |raw: &[u8], data: &[u8]| {
+            (inflater.view(CODEC_DEFLATE, raw.len() as i64, data)).map(|bytes| bytes == raw)
+        };
+        assert_eq!(look(&long, &long_packed), Ok(true));
+        assert_eq!(look(&short, &short_packed), Ok(true));
+        assert!(look(&short, &long_packed).is_err());
+        assert!(look(&long, &short_packed).is_err());
+        assert!(look(&long, &[0xff; 40]).is_err());
+        assert_eq!(look(&long, &long_packed), Ok(true));
+        assert_eq!(inflater.view(CODEC_STORED, 3, b"abc"), Ok(&b"abc"[..]));
     }
 
     #[test]
@@ -3562,8 +3791,8 @@ mod tests {
     }
 
     /// Which bodies a deleted item leaves behind is read from the file; a
-    /// row there that cannot be read does not make the save fail, and no
-    /// body it may name goes.
+    /// row there that cannot be read does not make the save fail, and the
+    /// bodies it names, which the index still knows, stay.
     #[test]
     fn a_damaged_row_does_not_stop_a_save_that_deletes_another() {
         let dir = TestDir::new();
@@ -3580,7 +3809,19 @@ mod tests {
         data.history.remove(0);
         save(&path, &data, false).unwrap();
         assert_eq!(row_count(&path), 2);
-        assert_eq!(body_rows(&path), 6);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        for e in &data.history {
+            for body in [Some(&e.request), e.response.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                let there = "SELECT count(*) FROM body WHERE hash = ?1";
+                let hash = BodyHash::of(body);
+                let count: i64 = conn.query_row(there, [hash.0], |r| r.get(0)).unwrap();
+                assert_eq!(count, 1, "a message of item {}", e.id);
+            }
+        }
+        assert_eq!(body_rows(&path), 4, "those of the deleted item went");
     }
 
     /// The ids the stored index lists, and whether each of its lines says
@@ -3714,6 +3955,98 @@ mod tests {
         save(&path, &data, false).unwrap();
         assert_eq!(indexed(&path), None);
         assert!(block_keys(&path).is_empty());
+    }
+
+    /// A backup is a copy of the project file with what is not saved yet
+    /// written to it, and the project's file is only read (DL-12). The table
+    /// that is no business of ours shows which way it was made.
+    #[test]
+    fn a_backup_is_a_copy_with_the_changes_since() {
+        for known in [true, false] {
+            let dir = TestDir::new();
+            let (path, copy) = (dir.0.join("p.wpdb"), dir.0.join("part.wpdb"));
+            let data = ProjectData {
+                history: (1..=5).map(|n| entry(n, "")).collect::<Vec<_>>().into(),
+                ..Default::default()
+            };
+            save(&path, &data, false).unwrap();
+            // As the session has it: the messages are read from the file.
+            let mut data = open(&path).unwrap();
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE mark(x)").unwrap();
+            drop(conn);
+            if !known {
+                written().lock().remove(&path);
+            }
+            let before = std::fs::read(&path).unwrap();
+            data.history.remove(1);
+            data.history.push(entry(9, "new"));
+            data.history[0].note = Some("changed".into());
+            data.history[0].derived = None;
+            // What an earlier backup left there is written over.
+            std::fs::write(&copy, "cut short").unwrap();
+
+            save_over_copy(Some(&path), &copy, &data).unwrap();
+
+            assert!(std::fs::read(&path).unwrap() == before, "only read");
+            let conn = rusqlite::Connection::open(&copy).unwrap();
+            let marks = "SELECT count(*) FROM sqlite_schema WHERE name = 'mark'";
+            let copied: bool = conn.query_row(marks, [], |r| r.get(0)).unwrap();
+            assert_eq!(copied, known);
+            let back = load(&copy).unwrap().history;
+            let ids: Vec<u64> = back.iter().map(|e| e.id).collect();
+            assert_eq!(ids, [1, 3, 4, 5, 9]);
+            assert_eq!(back[0].note.as_deref(), Some("changed"));
+            assert_eq!(body_rows(&copy), 10, "none of the deleted item");
+            for e in back.iter() {
+                let request = format!("GET /p/{} HTTP/1.1\r\n", e.id);
+                assert!(e.request.starts_with(request.as_bytes()));
+            }
+            assert!(written().lock().get(&copy).is_none());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+        }
+    }
+
+    /// A deletion asks the index which messages others use (DL-11). An item of
+    /// another block has one of them, and that block is whole, damaged or gone:
+    /// the message stays each time, and one that nobody uses
+    /// goes.
+    #[test]
+    fn a_deletion_asks_the_index_and_trusts_only_a_whole_one() {
+        let last = index::ROWS as u64 + 5;
+        let harm = [
+            None,
+            Some("UPDATE history_texts SET data = zeroblob(64) WHERE key = 2"),
+            Some("DELETE FROM history_texts WHERE key = 2"),
+        ];
+        for harm in harm {
+            let dir = TestDir::new();
+            let path = dir.0.join("p.wpdb");
+            let mut data = ProjectData {
+                history: (1..=last).map(|n| entry(n, "")).collect::<Vec<_>>().into(),
+                ..Default::default()
+            };
+            for at in [0, last as usize - 1] {
+                data.history[at].response = Some(page().into());
+            }
+            save(&path, &data, false).unwrap();
+            let before = body_rows(&path);
+            if let Some(harm) = harm {
+                let conn = rusqlite::Connection::open(&path).unwrap();
+                assert_eq!(conn.execute(harm, []).unwrap(), 1, "{harm}");
+            }
+            data.history.remove(0);
+            save(&path, &data, false).unwrap();
+            assert_eq!(body_rows(&path), before - 1, "{harm:?}: its request alone");
+            let back = load(&path).unwrap().history;
+            let kept = back[last as usize - 2].response.as_ref().unwrap();
+            assert_eq!(&kept[..], &page()[..], "{harm:?}");
+        }
     }
 
     fn a_shared_body_is_kept_until_the_last_row_that_names_it_goes(begin: Begin) {

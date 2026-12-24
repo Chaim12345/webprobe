@@ -2527,7 +2527,7 @@
       "acceptance": "A search over 100,000 messages answers in under 300 ms without the history lock.",
       "effort": "M",
       "status": "todo",
-      "notes": "After DL-4. The figure to beat, measured 2026-12-23 over a million rows (3.6 GB file): a search of every response body takes 27 to 37 s when the file is not in memory (3.6 to 3.9 GB read) and 1.2 to 3 s when it is. That was with every message copied to the temporary files at opening. Since DL-6 they are read from the project file, on all cores: 4.2 to 6.3 s warm and 10.7 to 13.2 s cold, measured 2026-12-24. This task is where that is won back."
+      "notes": "After DL-4. The figure to beat, measured 2026-12-23 over a million rows (3.6 GB file): a search of every response body takes 27 to 37 s when the file is not in memory (3.6 to 3.9 GB read) and 1.2 to 3 s when it is. That was with every message copied to the temporary files at opening. Since DL-6 they are read from the project file, on all cores: 4.2 to 6.3 s warm and 10.7 to 13.2 s cold, measured 2026-12-24. This task is where that is won back. 2026-12-24: messages are unpacked with libdeflate: every response body of a million items in 2.5 to 3.4 s (before 4.4 to 7.8 s, same file and load). In proportion that is 0.25 to 0.34 s for 100,000, not measured at that size. Open: measure it there, on a quiet machine; an index only if that is over 300 ms."
     },
     {
       "id": "DL-8",
@@ -2556,8 +2556,8 @@
       "title": "Site map tree memory: a million distinct URLs under a stated budget",
       "acceptance": "The heap of the site map tree for a million distinct URLs is measured, a budget is stated, and a test holds it.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Left out of DL-6's 250 MB. The tree (MapNode in app/src/site_map.rs) takes about 120 bytes for each distinct URL, by calculation from the struct sizes and not measured: a million distinct URLs would be about 120 MB on top of the history."
+      "status": "done",
+      "notes": "Left out of DL-6's 250 MB. The tree (MapNode in app/src/site_map.rs) takes about 120 bytes for each distinct URL, by calculation from the struct sizes and not measured: a million distinct URLs would be about 120 MB on top of the history. 2026-12-24: measured with a counting allocator, a million URLs: /api/users/ID/profile 931 MB, four folders for each URL 2,545 MB, all in one folder 115 to 132 MB. A folder of up to 32 entries is a sorted list now (app/src/site_nodes.rs): 136 MB, 230 MB and 80 to 92 MB. Budget: 150 bytes for each URL, 250 when each has four folders of its own; held by app/tests/site_tree_memory.rs."
     },
     {
       "id": "DL-11",
@@ -2567,7 +2567,7 @@
       "acceptance": "At a million rows a save after deleting 100 items takes under half a second and reads no more than those items' records.",
       "effort": "M",
       "status": "todo",
-      "notes": "Today such a save goes through every history row to learn which messages are still used: 5 to 8 s at a million rows, 3.6 to 4.1 s of it that pass. Measured again 2026-12-24: 2.5 to 3.2 s, 1.8 to 2.3 s of it the pass. It reads the stored row of every item (not the messages) and stops only when each message in question was found in use, which one that is not used never is: so it grows with the number of items in the project. Design: a small table that lists only the messages used by more than one item, with a count. A deleted item's message goes when it is not in the table; otherwise its count drops by one. The table belongs to one save's generation, like the index, and is made again when that does not match, since an older build would not update it. Risk: a wrong count deletes a message that is still in use, so it needs its own tests."
+      "notes": "Today such a save goes through every history row to learn which messages are still used: 5 to 8 s at a million rows, 3.6 to 4.1 s of it that pass. Measured again 2026-12-24: 2.5 to 3.2 s, 1.8 to 2.3 s of it the pass. It reads the stored row of every item (not the messages) and stops only when each message in question was found in use, which one that is not used never is: so it grows with the number of items in the project. Design: a small table that lists only the messages used by more than one item, with a count. A deleted item's message goes when it is not in the table; otherwise its count drops by one. The table belongs to one save's generation, like the index, and is made again when that does not match, since an older build would not update it. Risk: a wrong count deletes a message that is still in use, so it needs its own tests. 2026-12-24: such a save now looks the messages up in the index blocks (history_texts), with the pass over all rows only when a block is missing or damaged; no table of counts was needed. 0.9 to 1.5 s at a million rows (before 2.7 to 4.3 s, same file and load). Open: still over half a second."
     },
     {
       "id": "DL-12",
@@ -2577,7 +2577,7 @@
       "acceptance": "A backup of a million-row database project with every item in it does not pack its messages again: it takes the time of copying the file, and opens as the project it was made from.",
       "effort": "M",
       "status": "todo",
-      "notes": "Measured 2026-12-23 at a million rows: writing everything to a new file took 70 to 74 s and wrote 3.5 GB, at every backup. Since commit 10 of DL-6 the messages of an opened project are copied as they are stored, without unpacking (measured 2026-12-24: 28 to 35 s from a format 4 file and 36 to 49 s from a format 3 one); those recorded in the session are packed again. Save first, then copy the file with SQLite's backup API, which sees one state of it. A backup that leaves out-of-scope items out still has to write a file of its own."
+      "notes": "Measured 2026-12-23 at a million rows: writing everything to a new file took 70 to 74 s and wrote 3.5 GB, at every backup. Since commit 10 of DL-6 the messages of an opened project are copied as they are stored, without unpacking (measured 2026-12-24: 28 to 35 s from a format 4 file and 36 to 49 s from a format 3 one); those recorded in the session are packed again. Save first, then copy the file with SQLite's backup API, which sees one state of it. A backup that leaves out-of-scope items out still has to write a file of its own. 2026-12-24: a backup of everything copies the file with SQLite's backup call and saves the changes to the copy; one of in-scope items only is written from the start, since deleted rows stay readable in a copy. With SQLite's default settings the copy took longer than writing everything (23 to 49 s for 2.2 GB); without a journal 9 to 13 s. Open: time a whole backup with that change."
     },
     {
       "id": "DL-13",
@@ -2586,8 +2586,8 @@
       "title": "A project without an index is opened with one copy of its messages, not two",
       "acceptance": "Opening a JSON project, or a database an older build saved, writes each message to the temporary files at most once.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Left by DL-6. Such a project is read whole: its messages go into the store as they are read, and again into the records of the session's rows. A JSON project does it at every open. A format 3 database without an index no longer does: its index is worked out from the file and the messages stay there."
+      "status": "done",
+      "notes": "Left by DL-6. Such a project is read whole: its messages go into the store as they are read, and again into the records of the session's rows. A JSON project does it at every open. A format 3 database without an index no longer does: its index is worked out from the file and the messages stay there. 2026-12-24: the rows are made while the file is read, for JSON projects and databases of format 1 and 2, so each message is written once. A database in which two items have the same number is still read the old way."
     },
     {
       "id": "DL-14",

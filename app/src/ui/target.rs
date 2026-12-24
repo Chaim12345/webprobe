@@ -2868,7 +2868,8 @@ fn draw_site_node(
     }
     let dot = |ui: &mut Ui| {
         if let Some(rank) = node.worst {
-            let sev = ["high", "medium", "low", "info"][rank.min(3)];
+            let rank = usize::from(rank).min(3);
+            let sev = ["high", "medium", "low", "info"][rank];
             ui.label(
                 RichText::new("\u{25cf}")
                     .size(10.0)
@@ -2876,7 +2877,7 @@ fn draw_site_node(
             )
             .on_hover_text(webprobe_core::util::plurals(format!(
                 "{} issue(s) here",
-                crate::report::SEVERITIES[rank.min(3)]
+                crate::report::SEVERITIES[rank]
             )));
         }
     };
@@ -2908,7 +2909,7 @@ fn draw_site_node(
                 });
             })
             .body(|ui| {
-                for (child, n) in &node.children {
+                for (child, n) in node.children.iter() {
                     draw_site_node(
                         ui,
                         app,
@@ -3443,10 +3444,7 @@ pub(crate) fn site_tree_matching(
                 break;
             };
             from = next;
-            into = into
-                .children
-                .entry(segment)
-                .or_insert_with(|| childless(next));
+            into = (into.children).get_or_insert_with(&segment, || childless(next));
         }
     }
     out

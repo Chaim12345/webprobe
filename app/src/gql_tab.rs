@@ -199,7 +199,12 @@ impl Slot {
                 editor: Editor::new(text, pretty_json),
             }));
         }
-        slot.as_ref().is_some_and(|s| s.editor.is_some())
+        Self::offered(slot.as_deref())
+    }
+
+    /// Whether the message looked at last carries GraphQL.
+    pub(crate) fn offered(slot: Option<&Slot>) -> bool {
+        slot.is_some_and(|s| s.editor.is_some())
     }
 
     /// Draw the tab; true when `text` was changed.
