@@ -263,6 +263,41 @@ fn a_data_file_is_csv_or_a_json_array() {
     }
 }
 
+/// A run whose requests are all held back, so that a long one is quick.
+fn run_unsent(job: &Job) -> Result<Arc<RunReport>, RunError> {
+    let held = |_: &Prepared| Some("held back".to_string());
+    run_collection(&Shared::in_memory(), job, &held, &|| false)
+}
+
+#[test]
+fn every_data_row_is_run_and_too_many_iterations_are_refused() {
+    let mut csv = String::from("user\n");
+    for n in 1..=1500 {
+        csv.push_str(&format!("u{n}\n"));
+    }
+    let mut job = Job {
+        collection: collection(vec![item("a", "GET", "http://127.0.0.1/a?u={{user}}", &[])]),
+        options: RunOptions {
+            data: parse_data(&csv).unwrap(),
+            ..RunOptions::default()
+        },
+        ..Job::default()
+    };
+    let report = run_unsent(&job).unwrap();
+    assert_eq!(report.rows.len(), 1500);
+    let last = &report.rows[1499].url;
+    assert!(last.ends_with("/a?u=u1500"), "{last}");
+    assert_eq!(report.stopped, None);
+
+    job.options.iterations = 10_001;
+    let why = run_unsent(&job).unwrap_err().to_string();
+    assert!(why.contains("10000") && why.contains("10001"), "{why}");
+
+    let too_long = format!("user\n{}", "u\n".repeat(10_001));
+    let why = parse_data(&too_long).unwrap_err().to_string();
+    assert!(why.contains("10000") && why.contains("10001"), "{why}");
+}
+
 #[test]
 fn a_folder_is_chosen_by_path_or_name() {
     let c = collection(vec![json!({"name": "users", "item": [

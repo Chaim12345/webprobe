@@ -118,11 +118,12 @@
 //!         Run a saved collection, or a Postman or OpenAPI FILE, in order,
 //!         with its scripts. --env names a project environment or a Postman
 //!         environment file; --data is CSV (a header line names the
-//!         variables) or a JSON array of objects. Each script may run for 5
-//!         seconds unless --script-timeout says otherwise. What a script
-//!         sends (pm.sendRequest) goes to the project's scope, or without
-//!         one to the collection's own hosts and each --script-host; the
-//!         rest is refused and reported. Exits 5 when a test
+//!         variables) or a JSON array of objects, of 10000 rows at most: a
+//!         longer file, or more --iterations, is refused. Each script may
+//!         run for 5 seconds unless --script-timeout says otherwise. What a
+//!         script sends (pm.sendRequest) goes to the project's scope, or
+//!         without one to the collection's own hosts and each --script-host;
+//!         the rest is refused and reported. Exits 5 when a test
 //!         failed or a request got no response, 1 on an error.
 //!
 //!     webprobe-headless fast (-u URL [-X METHOD] [-H 'Name: value']... [-d DATA] | --request FILE [--https])

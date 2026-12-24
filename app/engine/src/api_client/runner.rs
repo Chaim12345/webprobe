@@ -31,12 +31,13 @@ use crate::api_workbench::scripts::{
 use crate::api_workbench::{TestOutcome, Vars};
 use crate::net::{Shared, tool_slot};
 
-/// Iterations of one run at most.
-pub const MAX_ITERATIONS: usize = 1000;
-/// Result rows of one run at most: the run stops there.
-pub const MAX_ROWS: usize = 5000;
 /// Data rows read from a data file at most.
 pub const MAX_DATA_ROWS: usize = 10_000;
+/// Iterations of one run at most, so that every row of a data file that is
+/// read is run. A run that asks for more is refused.
+pub const MAX_ITERATIONS: usize = MAX_DATA_ROWS;
+/// Result rows of one run at most: the run stops there and says so.
+pub const MAX_ROWS: usize = 10_000;
 /// Bytes of one response kept with its row.
 const MAX_KEPT_RESPONSE: usize = 256 * 1024;
 /// What stands in for a secret value in an export.
@@ -55,6 +56,8 @@ pub enum RunError {
     Empty,
     #[error("the data file cannot be read: {0}")]
     Data(String),
+    #[error("a run has at most {max} iterations, and this one asks for {0}", max = MAX_ITERATIONS)]
+    TooManyIterations(usize),
     #[error("a collection run is already going")]
     Busy,
 }
@@ -263,7 +266,10 @@ pub fn parse_data(text: &str) -> Result<Vec<DataRow>, RunError> {
         return Err(bad("it has no rows"));
     }
     if rows.len() > MAX_DATA_ROWS {
-        return Err(bad("it has more than 10000 rows"));
+        return Err(RunError::Data(format!(
+            "it has {} rows, and a run takes at most {MAX_DATA_ROWS}",
+            rows.len()
+        )));
     }
     Ok(rows)
 }
@@ -627,11 +633,10 @@ pub struct RunOptions {
 
 impl RunOptions {
     pub fn iteration_count(&self) -> usize {
-        let n = match self.iterations {
+        match self.iterations {
             0 => self.data.len().max(1),
             n => n,
-        };
-        n.min(MAX_ITERATIONS)
+        }
     }
 }
 
@@ -919,6 +924,10 @@ pub fn run_collection(
     if selected.is_empty() {
         return Err(RunError::Empty);
     }
+    let iterations = job.options.iteration_count();
+    if iterations > MAX_ITERATIONS {
+        return Err(RunError::TooManyIterations(iterations));
+    }
     let state = slot(shared);
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(RunError::Busy);
@@ -931,7 +940,7 @@ pub fn run_collection(
         *report = Arc::new(RunReport {
             collection: c.name.clone(),
             environment: env.map(|e| e.name.clone()).unwrap_or_default(),
-            iterations: job.options.iteration_count(),
+            iterations,
             secrets: env
                 .into_iter()
                 .flat_map(|e| &e.variables)
@@ -954,7 +963,7 @@ pub fn run_collection(
     let mut scripting = Scripting {
         rules: ScriptRules {
             about: About {
-                iterations: job.options.iteration_count(),
+                iterations,
                 ..About::default()
             },
             time: job.options.script_time.unwrap_or(DEFAULT_TIME),
@@ -967,7 +976,7 @@ pub fn run_collection(
     let mut sent: BTreeSet<String> = BTreeSet::new();
     let mut stopped = None;
     let mut count = 0;
-    'run: for iteration in 0..job.options.iteration_count() {
+    'run: for iteration in 0..iterations {
         // A data row's values last for its iteration only.
         let row_data = job
             .options
