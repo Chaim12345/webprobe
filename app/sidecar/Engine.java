@@ -1335,12 +1335,17 @@ final class Engine {
                 .as(AuditInsertionPoint.class);
     }
 
-    /** All or nothing: an issue that cannot be serialized leaves the reply
-     *  as it was, so a legacy check's issues are either all in the reply
-     *  (and remembered) or none are (#1100 review). */
     /** Issues each Montoya check has reported, by origin, URL path and name,
      *  for consolidation (bounded per check). */
     static final Map<Object, Map<String, List<AuditIssue>>> REPORTED = new java.util.IdentityHashMap<>();
+
+    /** Another project is open (#1854): its issue list has none of the issues
+     *  the checks reported so far, and no audit has reached a host in it. */
+    static void projectOpened() {
+        synchronized (REPORTED) { REPORTED.clear(); }
+        HOSTS_AUDITED.clear();
+        Legacy.MEMORIES.forEach(Legacy.Memory::clear);
+    }
 
     /** A Montoya check's issues, consolidated as Burp does (burp.Zwf_ over
      *  ExtensionPassiveScanCheckAdapter / ExtensionActiveScanCheckAdapter):
@@ -1375,17 +1380,14 @@ final class Engine {
     }
 
     static String consolidationKey(AuditIssue i) {
-        String url = i.baseUrl() == null ? "" : i.baseUrl();
-        int cut = url.length();
-        for (char c : new char[] {'?', '#'}) { int at = url.indexOf(c); if (at >= 0 && at < cut) cut = at; }
-        return url.substring(0, cut) + "\n" + i.name();
+        return Legacy.urlPath(i.baseUrl()) + "\n" + i.name();
     }
 
+    /** All or nothing (#1100 review): an issue that cannot be serialized leaves
+     *  the reply, and what a legacy check remembers, as they were. */
     private static void collect(AuditResult r, List<String> out) {
         if (r == null || r.auditIssues() == null) return;
-        List<String> json = new ArrayList<>();
-        for (AuditIssue i : r.auditIssues()) json.add(issueJson(i));
-        out.addAll(json);
+        out.addAll(r.auditIssues().stream().map(Engine::issueJson).toList());
     }
 
     /** WebProbe's active scan reached the extension checks for one request. */

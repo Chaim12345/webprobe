@@ -138,9 +138,19 @@ impl ExtensionHost {
         out
     }
 
+    /// The session's history and issues are now another project's: scan
+    /// checks compare with none of the old issues, and start anew on each
+    /// host (#1854).
+    pub fn project_opened(&self) {
+        for e in &self.extensions {
+            e.hooks.project_opened();
+        }
+    }
+
     /// A project was loaded: keep its data and give each running extension
     /// its own (an empty object when the project has none for it).
     pub fn restore_data(&mut self, data: std::collections::BTreeMap<String, serde_json::Value>) {
+        self.project_opened();
         for e in &self.extensions {
             if e.hooks.extension_data().is_some() || data.contains_key(&extension_key(e)) {
                 e.hooks.restore_data(
@@ -1859,6 +1869,10 @@ impl ProxyHooks for JavaSidecar {
         self.tell(serde_json::json!({"type": "ws-close", "socket": socket}).to_string());
     }
 
+    fn project_opened(&self) {
+        self.tell(serde_json::json!({"type": "project-opened"}).to_string());
+    }
+
     fn restore_data(&self, data: &serde_json::Value) {
         *self.data.lock() = Some(data.clone());
         self.tell(serde_json::json!({"type": "restore", "data": data}).to_string());
@@ -2748,6 +2762,10 @@ mod tests {
             0,
             "a received issue is consolidated"
         );
+        // #1854: another project's list does not have it.
+        sc.project_opened();
+        assert_eq!(passive(sc.scan_passive(&msg("/kept"))), 1);
+        assert_eq!(passive(sc.scan_passive(&msg("/kept"))), 0);
         // Dropped: the reply is read here but WebProbe says it never had it,
         // as it does for a reply that came after the timeout.
         let id = sc.next_id.fetch_add(1, Ordering::Relaxed);
@@ -7236,6 +7254,68 @@ mod tests {
         let _ = std::fs::remove_file(file);
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(prefs);
+    }
+
+    /// #1854: what an extension's checks reported, and the hosts they ran
+    /// for, are the open project's. Opening another one with any extension
+    /// loaded, one with no saved data included, starts them anew.
+    #[test]
+    fn montoya_scan_checks_report_again_in_another_project() {
+        let Some(dir) = stage_extension("RescanExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = Arc::new(JavaSidecar::spawn(dir.to_str().unwrap()).expect("loads"));
+        eventually(|| sc.ui().filter(|u| u.passive_checks == 2));
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        let scan = |path: &str| {
+            let issues = sc.scan_passive(&ScanMessage {
+                request: format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n").into_bytes(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec()),
+                service: HttpService::new("h", 80, false),
+                points: Vec::new(),
+            });
+            let mut names: Vec<String> = issues.into_iter().map(|i| i.name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(scan("/a"), ["per host", "per request"]);
+        assert_eq!(scan("/a?x=1"), Vec::<String>::new(), "known at this path");
+        assert_eq!(scan("/b"), ["per request"]);
+
+        // The desktop app's switch, then the tool's.
+        assert!(sc.extension_data().is_none());
+        with_host(&shared, |h| h.restore_data(Default::default()));
+        assert_eq!(scan("/a"), ["per host", "per request"]);
+        #[cfg(feature = "agent")]
+        {
+            let path = std::env::temp_dir().join(format!("wp-rescan-{}.json", std::process::id()));
+            crate::project::save(&path, &crate::project::ProjectData::new_project()).unwrap();
+            let args = serde_json::json!({"path": path.to_string_lossy()});
+            let opened = crate::agent::artex::catalog::call(
+                &shared,
+                1,
+                "test",
+                "goal",
+                &[],
+                "project_open",
+                args,
+            );
+            assert_eq!(opened["ok"], true, "{opened}");
+            assert_eq!(scan("/a"), ["per host", "per request"]);
+            let _ = std::fs::remove_file(path);
+        }
+        assert_eq!(scan("/a"), Vec::<String>::new());
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A loopback responder that echoes each request's first line (URL

@@ -1455,6 +1455,7 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 ctx.shared
                     .log("Project switch: a scan was still stopping when the project was replaced");
             }
+            crate::ext_host::with_host(ctx.shared.as_ref(), |h| h.project_opened());
             // The desktop app's session stays the project its log is for.
             if crate::project::recovery_log::project(ctx.shared.as_ref()).is_none() {
                 crate::ext_calls::open_project_identity(
