@@ -29,6 +29,8 @@ final class Wire {
     /** Marker queued when stdin closes. */
     static final Map<String, Object> EOF = Map.of("type", "shutdown");
 
+    private static volatile boolean gone;
+
     static void start() {
         out = new PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true, StandardCharsets.UTF_8);
         // Extensions printing with System.out must not reach the protocol;
@@ -40,22 +42,54 @@ final class Wire {
                 String line;
                 while ((line = in.readLine()) != null) {
                     if (line.isBlank()) continue;
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> msg = (Map<String, Object>) Json.parse(line);
-                    if ("sent".equals(msg.get("type"))) {
-                        CompletableFuture<Map<String, Object>> f = PENDING.remove((int) num(msg.get("sid")));
-                        if (f != null) f.complete(msg);
-                    } else {
-                        INBOX.add(msg);
+                    // One line that cannot be handled costs that line only.
+                    try {
+                        take(line);
+                    } catch (Throwable e) {
+                        skipped(line, e);
                     }
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 Logs.error("[bridge] stdin reader: " + e);
             }
+            // Nothing will be answered any more: whoever waits hears it now.
+            gone = true;
+            for (CompletableFuture<Map<String, Object>> f : PENDING.values()) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
             INBOX.add(EOF);
         }, "bridge-stdin");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** One line from WebProbe. */
+    private static void take(String line) {
+        @SuppressWarnings("unchecked")
+        Map<String, Object> msg = (Map<String, Object>) Json.parse(line);
+        if ("sent".equals(msg.get("type"))) {
+            CompletableFuture<Map<String, Object>> f = PENDING.remove((int) num(msg.get("sid")));
+            if (f != null) f.complete(msg);
+        } else {
+            INBOX.add(msg);
+        }
+    }
+
+    /** The number of a reply; inside a string its quotes would be escaped. */
+    private static final java.util.regex.Pattern SID = java.util.regex.Pattern.compile("\"sid\":(\\d{1,9})\\b");
+
+    /** Says that a line was left out, and why. When it was a reply (too
+     *  large for the memory, say), its call hears that now. */
+    private static void skipped(String line, Throwable why) {
+        Logs.error("[bridge] a message of " + line.length() + " characters from WebProbe was skipped: " + why);
+        if (!line.contains("\"type\":\"sent\"")) return;
+        java.util.regex.Matcher m = SID.matcher(line);
+        CompletableFuture<Map<String, Object>> f = m.find() ? PENDING.remove(Integer.parseInt(m.group(1))) : null;
+        if (f != null) f.completeExceptionally(new java.io.IOException("its answer could not be read: " + why));
+    }
+
+    /** How long a send may take: the usual wait, and on top of it the time
+     *  the extension gives the server to answer (at most a day). */
+    static long waitMs(Long timeoutMs) {
+        return 120_000 + (timeoutMs == null ? 0 : Math.max(0, Math.min(timeoutMs, 86_400_000L)));
     }
 
     static synchronized void send(String line) {
@@ -81,6 +115,7 @@ final class Wire {
         int sid = NEXT_SID.getAndIncrement();
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
+        if (gone) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
         String extra = "";
         if (httpMode != null) extra += ",\"httpMode\":" + Json.esc(httpMode);
         if (sni != null) extra += ",\"sni\":" + Json.esc(sni);
@@ -89,7 +124,7 @@ final class Wire {
         send("{\"type\":\"send\",\"sid\":" + sid + ",\"raw\":" + Json.esc(b64(raw)) + ",\"host\":" + Json.esc(host)
                 + ",\"port\":" + port + ",\"secure\":" + secure + extra + "}");
         try {
-            Map<String, Object> r = f.get(120, TimeUnit.SECONDS);
+            Map<String, Object> r = f.get(waitMs(timeoutMs), TimeUnit.MILLISECONDS);
             Object resp = r.get("raw");
             if (timing != null) {
                 timing[0] = r.get("timing");
@@ -126,6 +161,7 @@ final class Wire {
         int sid = NEXT_SID.getAndIncrement();
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
+        if (gone) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
         send("{\"type\":\"call\",\"sid\":" + sid + (scan >= 0 ? ",\"scan\":" + scan : "") + ",\"op\":" + Json.esc(op)
                 + ",\"args\":" + (args == null ? "{}" : args) + "}");
         Map<String, Object> r;

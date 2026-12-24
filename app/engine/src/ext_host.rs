@@ -2588,6 +2588,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A line the bridge cannot read costs that line only, and no call waits
+    /// for an answer that cannot come (#1861). Needs a JDK, not Burp's API.
+    #[test]
+    fn the_bridge_reader_outlives_a_bad_line_and_leaves_no_call_waiting() {
+        use std::io::{BufRead, Write};
+        let Ok(java) = webprobe_support::paths::java() else {
+            skip_without_java();
+            return;
+        };
+        let javac = std::fs::canonicalize(&java)
+            .unwrap_or_default()
+            .with_file_name(format!("javac{}", std::env::consts::EXE_SUFFIX));
+        if !javac.is_file() {
+            skip("no javac next to java (a JDK is needed, not a JRE)");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wp-wire-reader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sidecar = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar");
+        assert!(
+            Command::new(javac)
+                .args(["-nowarn", "-encoding", "UTF-8", "-d"])
+                .arg(&dir)
+                .arg(sidecar.join("Wire.java"))
+                .arg(sidecar.join("stage-tests/WireReader.java"))
+                .status()
+                .is_ok_and(|s| s.success())
+        );
+        let mut child = Command::new(&java)
+            .arg("-cp")
+            .arg(&dir)
+            .arg("WireReader")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take();
+        let mut ends = std::collections::HashMap::new();
+        for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+            let msg: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if msg["type"] == "event" {
+                let text = |k: &str| msg[k].as_str().unwrap_or("").to_string();
+                ends.insert(text("level"), text("message"));
+                continue;
+            }
+            let sid = &msg["sid"];
+            // Nested deeper than the parser's stack: an Error, no Exception.
+            let deep = "[".repeat(1_000_000);
+            let answer = match msg["op"].as_str() {
+                Some("unreadable") => format!(
+                    "{{not json\n[1]\n{deep}\n{{\"type\":\"ping\"}}\n{{\"result\":\"\\\"sid\\\":2\",\"sid\":{sid},\"type\":\"sent\",\"more\":{deep}\n"
+                ),
+                Some("answered") => {
+                    format!("{{\"result\":\"yes\",\"sid\":{sid},\"type\":\"sent\"}}\n")
+                }
+                _ => {
+                    stdin = None;
+                    continue;
+                }
+            };
+            let _ = stdin.as_mut().unwrap().write_all(answer.as_bytes());
+        }
+        assert!(child.wait().unwrap().success(), "{ends:#?}");
+        let _ = std::fs::remove_dir_all(dir);
+        let end = |step: &str| ends.get(step).map_or("", String::as_str);
+        assert!(end("unreadable").contains("could not be read"), "{ends:#?}");
+        assert_eq!(end("answered"), "result yes");
+        for step in ["closed", "late", "late send"] {
+            assert!(end(step).contains("WebProbe is gone"), "{ends:#?}");
+        }
+        assert_eq!(end("wait"), "120000 420000 120000 86520000");
+        assert_eq!(end("queued"), "[ping, shutdown]");
+    }
+
     /// Jar-free: the shim finds a stand-in entry interface (neutral shape, no
     /// Burp API) and runs it before `initialize`, once, on one instance.
     #[test]
