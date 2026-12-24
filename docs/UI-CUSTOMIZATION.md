@@ -23,7 +23,7 @@ per-style sizes below scale on top of it.
 | Background, Text, Borders, Selection, Table headers | Override the palette's colours. Each has a check box; unticked keeps the palette's. Buttons, fields and check boxes take shades of the chosen background so they stay readable. |
 | Links, Selected text, Row under the pointer, Alternate rows, Editor and field background | More colour overrides, each with its own check box. |
 | Issue severity colours | High, Medium, Low and Information colours, used in the issue lists, dashboards and counters. |
-| Message syntax colours | Request/status line, header names, header values, parameter names, parameter values and quoted strings in the message editors. |
+| Message syntax colours | Request/status line, header names, header values, parameter names, parameter values, quoted strings, tags and selectors, keywords, and comments in the message editors. Bodies are coloured by their type: JSON, XML, HTML, JavaScript, CSS, forms, multipart, server-sent events and GraphQL. |
 | Square corners | Draws widgets and windows without rounded corners. |
 | Corner radius | Rounding of widgets in pixels (0 to 16); windows and menus get twice as much. |
 | Border width | Multiplies every border and outline width (0 to 4x). |

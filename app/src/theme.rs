@@ -391,6 +391,9 @@ pub struct EditorColours {
     pub param_value: Color32,
     pub tag_name: Color32,
     pub literal_string: Color32,
+    /// Words of a body's language, `true` and `null` among them.
+    pub keyword: Color32,
+    pub comment: Color32,
     pub search_highlight: Color32,
 }
 
@@ -409,6 +412,9 @@ pub fn editor_colours() -> EditorColours {
         set(&mut e.param_name, s.param_name);
         set(&mut e.param_value, s.param_value);
         set(&mut e.literal_string, s.literal_string);
+        set(&mut e.tag_name, s.tag_name);
+        set(&mut e.keyword, s.keyword);
+        set(&mut e.comment, s.comment);
         set(&mut e.line_numbers, p.colors.line_numbers);
         set(&mut e.gutter_border, p.colors.gutter_border);
         set(&mut e.search_highlight, p.colors.search_highlight);
@@ -421,7 +427,11 @@ pub fn editor_colours() -> EditorColours {
 
 /// The palette's own editor colours, before the user's overrides.
 pub fn palette_editor_colours() -> EditorColours {
-    if is_light() {
+    palette_colours(is_light())
+}
+
+fn palette_colours(light: bool) -> EditorColours {
+    if light {
         EditorColours {
             first_line: c(0x141414),
             header_name: c(0x000075),
@@ -434,6 +444,8 @@ pub fn palette_editor_colours() -> EditorColours {
             param_value: c(0xA01010),
             tag_name: c(0xB000C0),
             literal_string: c(0x008000),
+            keyword: c(0x7A3E00),
+            comment: c(0x6A6A6A),
             search_highlight: c(0xFFFF00),
         }
     } else {
@@ -449,6 +461,8 @@ pub fn palette_editor_colours() -> EditorColours {
             param_value: c(0xA5C35B),
             tag_name: c(0xE9C063),
             literal_string: c(0x93C763),
+            keyword: c(0xF0A070),
+            comment: c(0xA0A0A0),
             search_highlight: c(0x7A6A00),
         }
     }
@@ -1290,6 +1304,43 @@ mod tests {
             let t = Tokens::for_palette(palette);
             assert_ne!(t.row_hover_bg, t.zebra, "{palette:?}");
             assert_ne!(t.row_hover_bg, t.selection_bg, "{palette:?}");
+        }
+    }
+
+    /// Every colour of a message's text can be read on the editor's
+    /// background: WCAG AA, and AAA in high contrast.
+    #[test]
+    fn message_colours_can_be_read_in_every_palette() {
+        fn brightness(c: Color32) -> f32 {
+            let part = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+        }
+        for (palette, least) in [
+            (Palette::Light, 4.5),
+            (Palette::Dark, 4.5),
+            (Palette::HighContrast, 7.0),
+        ] {
+            let ec = palette_colours(palette == Palette::Light);
+            let bg = brightness(palette.editor_bg());
+            for (name, colour) in [
+                ("param_name", ec.param_name),
+                ("param_value", ec.param_value),
+                ("literal_string", ec.literal_string),
+                ("tag_name", ec.tag_name),
+                ("keyword", ec.keyword),
+                ("comment", ec.comment),
+            ] {
+                let fg = brightness(colour);
+                let ratio = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+                assert!(ratio >= least, "{name} in {palette:?}: {ratio}");
+            }
         }
     }
 
