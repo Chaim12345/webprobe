@@ -263,12 +263,14 @@ impl Run {
         }
         if s.source_done && s.pending.is_empty() && s.in_flight == 0 {
             s.ended = Some(Instant::now());
+            // Forgotten before its end is told: a call that follows the end
+            // finds no run.
+            (self.over)();
             self.tell(json!({
                 "type": "engine.done", "run": self.plan.id,
                 "cancelled": s.cancelled, "stats": self.numbers(s),
             }));
             self.changed.notify_all();
-            (self.over)();
         }
     }
 
