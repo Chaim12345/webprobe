@@ -24,6 +24,7 @@ use crate::site_map::MapNode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use webprobe_core::history::{ProxyHistory, Row, Which};
+use webprobe_core::steady::aside;
 
 /// Everything this area keeps between frames. One field on `App` (`eng`).
 #[derive(Default)]
@@ -75,6 +76,12 @@ pub struct ToolJob {
     pub column: &'static str,
     pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub out: std::sync::Arc<crate::sync::Mutex<Option<Rows>>>,
+}
+
+/// The first row of a run that the server or a cap ended, so that a short
+/// list is not taken for the whole of it.
+fn stopped_early(url: &str, why: Option<&str>) -> Option<(String, String)> {
+    why.map(|why| (url.to_string(), format!("Stopped early: {why}")))
 }
 
 impl ToolJob {
@@ -151,12 +158,15 @@ impl ToolJob {
                 match pd::run_on(shared, &origin, &base, &cfg, stop) {
                     Ok(run) if run.hits.is_empty() => vec![(
                         u,
-                        format!("No hidden parameters found ({} requests).", run.sent),
+                        format!(
+                            "No hidden parameters found ({} requests){}.",
+                            run.sent,
+                            aside(run.stopped.as_deref(), run.failed)
+                        ),
                     )],
-                    Ok(run) => run
-                        .hits
-                        .iter()
-                        .map(|h| {
+                    Ok(run) => stopped_early(&u, run.stopped.as_deref())
+                        .into_iter()
+                        .chain(run.hits.iter().map(|h| {
                             let sep = if u.contains('?') { '&' } else { '?' };
                             (
                                 format!("{u}{sep}{}=", h.name),
@@ -167,7 +177,7 @@ impl ToolJob {
                                     String::from_utf8_lossy(&h.response)
                                 ),
                             )
-                        })
+                        }))
                         .collect(),
                     Err(e) => vec![(u, e.to_string())],
                 }
@@ -195,12 +205,15 @@ impl ToolJob {
                 match vd::run_on(shared, &u, cfg, stop) {
                     Ok(run) if run.found.is_empty() => vec![(
                         u.clone(),
-                        format!("No other virtual hosts found ({} requests).", run.sent),
+                        format!(
+                            "No other virtual hosts found ({} requests){}.",
+                            run.sent,
+                            aside(run.stopped.as_deref(), run.failed)
+                        ),
                     )],
-                    Ok(run) => run
-                        .found
-                        .iter()
-                        .map(|v| {
+                    Ok(run) => stopped_early(&u, run.stopped.as_deref())
+                        .into_iter()
+                        .chain(run.found.iter().map(|v| {
                             (
                                 v.host.clone(),
                                 format!(
@@ -214,7 +227,7 @@ impl ToolJob {
                                     String::from_utf8_lossy(&v.response)
                                 ),
                             )
-                        })
+                        }))
                         .collect(),
                     Err(e) => vec![(u.clone(), e.to_string())],
                 }
@@ -230,7 +243,7 @@ impl ToolJob {
             format!("Trying 403 bypasses on {url}"),
             format!("403 bypasses | {url}"),
             "Answer",
-            move |stop| match fb::run_on(shared, &u, &[], stop) {
+            move |stop| match fb::run_on(shared, &u, &[], false, stop) {
                 Ok(run) if run.found.is_empty() => vec![(
                     u.clone(),
                     format!(
@@ -800,6 +813,22 @@ pub fn find_in_branch(
     rows
 }
 
+/// Whether `text` has `url` as a whole, or something below it: `/admin` is
+/// not named by `/admin2` or `/admin.css`, but it is by `/admin/x` and at
+/// the end of a sentence.
+fn names_url(text: &str, url: &str) -> bool {
+    text.match_indices(url).any(|(at, _)| {
+        let mut after = text[at + url.len()..].chars();
+        let goes_on = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '~' | '%');
+        url.ends_with('/')
+            || match after.next() {
+                Some('.') => !after.next().is_some_and(goes_on),
+                Some(c) => !goes_on(c),
+                None => true,
+            }
+    })
+}
+
 /// Find references: items anywhere in the site map whose responses refer to
 /// the selected URL: its absolute form, or (for responses from the same
 /// origin) its path in a quoted attribute or string. Returns (referring URL,
@@ -830,11 +859,11 @@ pub fn find_references(
         let resolved = if origin_of(e) == origin {
             crate::crawl::crawl_links(origin, &e.path, resp)
                 .into_iter()
-                .find(|l| l.split('?').next().unwrap_or(l).starts_with(bare))
+                .find(|l| webprobe_core::sitemap_compare::path_in_branch(l, bare))
         } else {
             None
         };
-        let hit = if body.contains(&target_abs) {
+        let hit = if names_url(&body, &target_abs) {
             Some(target_abs.clone())
         } else if let Some(l) = resolved {
             Some(l)
@@ -842,7 +871,7 @@ pub fn find_references(
             ['"', '\'']
                 .iter()
                 .map(|q| format!("{q}{bare}"))
-                .find(|needle| body.contains(needle.as_str()))
+                .find(|needle| names_url(&body, needle))
                 .map(|n| n[1..].to_string())
         } else {
             None
@@ -858,12 +887,117 @@ pub fn find_references(
 /// `origin` is the host node (`scheme://host`), `branch` the node path.
 pub use crate::site_map::origin_host;
 
+/// The paths the site map has of one host, apart by whether the origin of a
+/// branch has them or another port or protocol of that host. An issue keeps
+/// only its host, so this tells on which of them it was found.
+#[derive(Default)]
+pub struct SeenPaths {
+    here: BTreeSet<String>,
+    elsewhere: BTreeSet<String>,
+}
+
+impl SeenPaths {
+    /// The paths of the host of `origin` in the history and the crawl.
+    pub fn of(shared: &Shared, origin: &str) -> Self {
+        let mut seen = Self::default();
+        for list in [&shared.history, &shared.crawl.items] {
+            list.ids(Which::All, |e| {
+                seen.note(e, origin);
+                false
+            });
+        }
+        seen
+    }
+
+    fn note(&mut self, e: &impl crate::net::Listed, origin: &str) {
+        if e.host() == origin_host(origin) {
+            let paths = if crate::net::history_host_is(e, origin) {
+                &mut self.here
+            } else {
+                &mut self.elsewhere
+            };
+            let path = bare_path(e.path());
+            if !paths.contains(path) {
+                paths.insert(path.to_string());
+            }
+        }
+    }
+}
+
+fn bare_path(path: &str) -> &str {
+    path.split(['?', '#']).next().unwrap_or(path)
+}
+
+/// Whether a URL or an origin is https, and its port.
+fn service_of(url: &str) -> Option<(bool, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let https = scheme.eq_ignore_ascii_case("https");
+    if !https && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let port = match authority[origin_host(authority).len()..].strip_prefix(':') {
+        Some(port) => port.parse().ok()?,
+        None if https => 443,
+        None => 80,
+    };
+    Some((https, port))
+}
+
+/// The port the Host header of `request` names for `host`.
+fn named_port(request: &[u8], host: &str) -> Option<u16> {
+    let head = String::from_utf8_lossy(&request[..request.len().min(16 * 1024)]);
+    let authority = head
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("host"))?
+        .1
+        .trim();
+    let name = origin_host(authority);
+    if !name.eq_ignore_ascii_case(host) {
+        return None;
+    }
+    authority[name.len()..].strip_prefix(':')?.parse().ok()
+}
+
+/// Whether `issue` was found on `origin`, not on another port or protocol of
+/// its host: by the URL an extension gave, else by the port its request
+/// names, else by where the site map has its path. An issue none of them
+/// places belongs to every origin of its host.
+fn found_on(issue: &crate::scan::ScanIssue, origin: &str, seen: &SeenPaths) -> bool {
+    if issue.host != origin_host(origin) {
+        return false;
+    }
+    let here = service_of(origin);
+    if let Some(given) = issue.base_url.as_deref().and_then(service_of) {
+        return Some(given) == here;
+    }
+    let named = issue
+        .evidence
+        .iter()
+        .find_map(|e| named_port(&e.request, &issue.host));
+    if let (Some(named), Some((_, port))) = (named, here)
+        && named != port
+    {
+        return false;
+    }
+    let path = bare_path(&issue.path);
+    seen.here.contains(path) || !seen.elsewhere.contains(path)
+}
+
 /// Ids of the issues located in a branch of the site map.
-pub fn issues_in_branch(issues: &[crate::scan::ScanIssue], origin: &str, prefix: &str) -> Vec<u64> {
-    let host = origin_host(origin);
+pub fn issues_in_branch(
+    issues: &[crate::scan::ScanIssue],
+    origin: &str,
+    prefix: &str,
+    seen: &SeenPaths,
+) -> Vec<u64> {
     issues
         .iter()
-        .filter(|i| i.host == host && i.path.starts_with(prefix))
+        .filter(|i| webprobe_core::sitemap_compare::path_in_branch(&i.path, prefix))
+        .filter(|i| found_on(i, origin, seen))
         .map(|i| i.id)
         .collect()
 }
@@ -1276,7 +1410,8 @@ pub fn site_map_menu(
     }
     ui.menu_button("Issues", |ui| {
         if ui.button("Report issues").clicked() {
-            let ids = issues_in_branch(&app.shared.issues.lock(), origin, branch);
+            let seen = SeenPaths::of(&app.shared, origin);
+            let ids = issues_in_branch(&app.shared.issues.lock(), origin, branch, &seen);
             if ids.is_empty() {
                 crate::feedback::toast(
                     crate::feedback::Level::Info,
@@ -1288,8 +1423,9 @@ pub fn site_map_menu(
             ui.close();
         }
         if ui.button("Delete issues").clicked() {
+            let seen = SeenPaths::of(&app.shared, origin);
             let mut issues = app.shared.issues.lock();
-            let ids = issues_in_branch(&issues, origin, branch);
+            let ids = issues_in_branch(&issues, origin, branch, &seen);
             let gone: Vec<_> = issues
                 .iter()
                 .filter(|i| ids.contains(&i.id))
@@ -1317,11 +1453,9 @@ pub fn site_map_menu(
                 .crawl
                 .items
                 .retain(|e| !is_in_branch(e, origin, branch));
-        app.shared
-            .crawl
-            .links
-            .lock()
-            .retain(|(o, p)| !(o == origin && p.starts_with(branch)));
+        app.shared.crawl.links.lock().retain(|(o, p)| {
+            !(o == origin && webprobe_core::sitemap_compare::path_in_branch(p, branch))
+        });
         app.hist.cache.invalidate();
         app.target.site_cache.invalidate();
         crate::feedback::toast(
@@ -1581,14 +1715,16 @@ mod tests {
             issue(4, "app.local", "/admin"),
         ];
         assert_eq!(
-            issues_in_branch(&issues, "http://app.local", "/admin"),
+            issues_in_branch(&issues, "http://app.local", "/admin", &SeenPaths::default()),
             vec![1, 4]
         );
         assert_eq!(
-            issues_in_branch(&issues, "http://app.local:80", "/"),
+            issues_in_branch(&issues, "http://app.local:80", "/", &SeenPaths::default()),
             vec![1, 2, 4]
         );
-        assert!(issues_in_branch(&issues, "http://none.local", "/").is_empty());
+        assert!(
+            issues_in_branch(&issues, "http://none.local", "/", &SeenPaths::default()).is_empty()
+        );
 
         let items = webprobe_core::history::ProxyHistory::default();
         items.extend([
@@ -1607,6 +1743,91 @@ mod tests {
             0
         );
         assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn a_branch_leaves_the_issues_of_siblings_and_of_other_ports_alone() {
+        let issue = |id: u64, path: &str| crate::scan::ScanIssue {
+            id,
+            host: "app.local".into(),
+            path: path.into(),
+            ..Default::default()
+        };
+        let asked = |id: u64, host: &str| crate::scan::ScanIssue {
+            evidence: vec![crate::scan::ScanEvidence::new(
+                format!("GET /admin HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+                None,
+            )],
+            ..issue(id, "/admin")
+        };
+        let given = |id: u64, url: &str| crate::scan::ScanIssue {
+            base_url: Some(url.into()),
+            ..issue(id, "/admin")
+        };
+        let issues = [
+            issue(1, "/admin?x=1"),
+            issue(2, "/admin2"),
+            issue(3, "/admin/only-8080"),
+            issue(4, "/admin/both"),
+            issue(5, "/admin/nowhere"),
+            asked(6, "app.local:8080"),
+            asked(7, "app.local"),
+            given(8, "http://app.local:8080/admin"),
+            given(9, "http://app.local/admin"),
+            given(10, "https://app.local/admin"),
+        ];
+        let find = |origin: &str| {
+            let mut seen = SeenPaths::default();
+            for (port, path) in [
+                (80, "/admin"),
+                (80, "/admin/both"),
+                (8080, "/admin"),
+                (8080, "/admin/both?y"),
+                (8080, "/admin/only-8080"),
+            ] {
+                seen.note(
+                    &HistEntry {
+                        port,
+                        ..entry(1, path, "")
+                    },
+                    origin,
+                );
+            }
+            issues_in_branch(&issues, origin, "/admin", &seen)
+        };
+        assert_eq!(find("http://app.local"), [1, 4, 5, 7, 9]);
+        assert_eq!(find("http://app.local:8080"), [1, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn references_to_a_longer_name_are_not_references() {
+        let page = |id: u64, body: &str| {
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n";
+            entry(id, &format!("/{id}"), &format!("{head}{body}"))
+        };
+        let e = vec![
+            page(1, "<a href=\"/admin2\">x</a>"),
+            page(
+                2,
+                "see http://app.local/admin-old and http://app.local/admin.css",
+            ),
+            page(3, "<script>go('/admin_x')</script>"),
+            page(4, "see http://app.local/admin."),
+            page(5, "<a href=\"/admin/users\">x</a>"),
+            page(6, "<script>go('/admin?tab=1')</script>"),
+        ];
+        let found: Vec<String> = find_references(&e, "http://app.local", "/admin", &GO)
+            .into_iter()
+            .map(|(url, _)| url)
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "http://app.local/4",
+                "http://app.local/5",
+                "http://app.local/6"
+            ]
+        );
     }
 
     fn entry(id: u64, path: &str, resp: &str) -> HistEntry {

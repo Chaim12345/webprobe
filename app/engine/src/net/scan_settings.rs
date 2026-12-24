@@ -1,4 +1,4 @@
-//! Scanner switches and settings that are not part of the scan configuration: live audit, speed, accuracy, extra checks and the passive location cap.
+//! Scanner switches and settings that are not part of the scan configuration: live audit, speed, accuracy and extra checks.
 //! Owned as one value of `Shared` (the pattern of `ProxyHistory` and
 //! `ScanRun`).
 
@@ -15,8 +15,6 @@ pub struct ScanSettings {
     pub accuracy: AtomicU8,
     /// Report WebProbe-only passive checks (names Burp's KB does not have).
     pub extra_checks: AtomicBool,
-    /// unique locations already passively audited (CrawlDefaults.json max 1500)
-    pub locations: Mutex<std::collections::BTreeSet<String>>,
     /// How many insertion points an active audit works on at once (Burp's
     /// resource pool "Maximum concurrent requests", default 10). 1 audits
     /// them strictly one after another.
@@ -44,7 +42,6 @@ impl Default for ScanSettings {
             speed: AtomicU8::new(1),
             accuracy: AtomicU8::new(1),
             extra_checks: AtomicBool::new(false),
-            locations: Mutex::new(std::collections::BTreeSet::new()),
             concurrency: AtomicUsize::new(DEFAULT_SCAN_CONCURRENCY),
         }
     }

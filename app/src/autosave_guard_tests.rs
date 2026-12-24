@@ -161,7 +161,7 @@ fn autosave_resumes_after_a_successful_restore() {
     assert!(!app.proj.load_failed, "the repair loads");
     // restore_project applies the file over the session: the edit made
     // during the failed load is gone, replaced by the file's content.
-    let (history, issues, repeater, _settings) = autosave_signature(&app);
+    let (history, issues, repeater, _settings) = autosave_signature(&mut app);
     assert_eq!((history, issues, repeater), (0, 0, 0));
 
     // The timer was never consumed, so the next tick writes the new edit.
@@ -181,13 +181,13 @@ fn autosave_resumes_after_a_successful_restore() {
 /// autosave has to see them.
 #[test]
 fn websocket_rules_change_the_autosave_signature() {
-    let app = App::new(net::Shared::in_memory());
-    let fresh = autosave_signature(&app);
+    let mut app = App::new(net::Shared::in_memory());
+    let fresh = autosave_signature(&mut app);
     app.shared
         .ws
         .rules_in_scope_only
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let scoped = autosave_signature(&app);
+    let scoped = autosave_signature(&mut app);
     assert_ne!(scoped, fresh, "scope flag");
     *app.shared.ws.rules.lock() =
         webprobe_core::ws_rules::CompiledWsRules::new(vec![webprobe_core::ws_rules::WsRule {
@@ -198,16 +198,16 @@ fn websocket_rules_change_the_autosave_signature() {
             is_simple_match: true,
             comment: String::new(),
         }]);
-    let ws_rules = autosave_signature(&app);
+    let ws_rules = autosave_signature(&mut app);
     assert_ne!(ws_rules, scoped, "rules");
     webprobe_core::net::set_mr_in_scope_only(&app.shared, true);
-    let http_scoped = autosave_signature(&app);
+    let http_scoped = autosave_signature(&mut app);
     assert_ne!(http_scoped, ws_rules, "HTTP rules' scope flag");
     let mut rule = webprobe_core::rules::MrRule::new(webprobe_core::rules::MrScope::RequestHeader);
     rule.match_ = "a".into();
     *app.shared.mr.request.lock() =
         std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(vec![rule]));
-    assert_ne!(autosave_signature(&app), http_scoped, "HTTP rules");
+    assert_ne!(autosave_signature(&mut app), http_scoped, "HTTP rules");
 }
 
 /// #704 item 7, #705 item 5: a settings change with no new traffic is a
@@ -215,29 +215,29 @@ fn websocket_rules_change_the_autosave_signature() {
 /// options), and the same settings give the same signature.
 #[test]
 fn a_settings_change_alone_changes_the_autosave_signature() {
-    let app = App::new(net::Shared::in_memory());
-    let fresh = autosave_signature(&app);
+    let mut app = App::new(net::Shared::in_memory());
+    let fresh = autosave_signature(&mut app);
     assert_eq!(
-        autosave_signature(&app),
+        autosave_signature(&mut app),
         fresh,
         "stable while nothing changes"
     );
 
     app.shared.streaming().lock().store = false;
-    let streaming = autosave_signature(&app);
+    let streaming = autosave_signature(&mut app);
     assert_ne!(streaming, fresh, "streaming settings");
 
     app.shared.scope.lock().add_origin(true, "scope.test", 443);
-    let scoped = autosave_signature(&app);
+    let scoped = autosave_signature(&mut app);
     assert_ne!(scoped, streaming, "target scope");
 
     let mut http = webprobe_core::scan_config::http_options(&app.shared);
     http.http2_enabled = !http.http2_enabled;
     webprobe_core::scan_config::apply_http_options(&app.shared, &http);
-    assert_ne!(autosave_signature(&app), scoped, "HTTP options");
+    assert_ne!(autosave_signature(&mut app), scoped, "HTTP options");
 
     // Only the settings part moved.
-    let (h, i, r, _) = autosave_signature(&app);
+    let (h, i, r, _) = autosave_signature(&mut app);
     assert_eq!((h, i, r), (fresh.0, fresh.1, fresh.2));
 }
 

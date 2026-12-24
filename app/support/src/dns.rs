@@ -11,11 +11,10 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 
 /// Burp's defaults (ProjectDefaults.json `connections.timeouts`), in ms.
 pub const CONNECT_TIMEOUT_MS: u64 = 120000;
@@ -375,20 +374,93 @@ pub fn lookup_wait_ms() -> u64 {
     LOOKUP_WAIT_MS
 }
 
+/// A lookup under way. Whoever asks for the same name meanwhile waits for
+/// its answer instead of starting another one.
+#[derive(Default)]
+struct Running {
+    answer: Mutex<Option<Lookup>>,
+    there: Condvar,
+}
+
+/// The lookups under way, by (host, port).
+type AllRunning = Option<HashMap<(String, u16), Arc<Running>>>;
+static RUNNING: Mutex<AllRunning> = Mutex::new(None);
+
+fn running_lock() -> std::sync::MutexGuard<'static, AllRunning> {
+    RUNNING.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Hands a lookup's answer to those who wait when it is dropped: also when
+/// its thread could not be started or ended early.
+struct Ending {
+    key: (String, u16),
+    run: Arc<Running>,
+    answer: Lookup,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        if let Some(all) = running_lock().as_mut() {
+            all.remove(&self.key);
+        }
+        let answer = std::mem::replace(&mut self.answer, Err(String::new()));
+        *self.run.answer.lock().unwrap_or_else(|p| p.into_inner()) = Some(answer);
+        self.run.there.notify_all();
+    }
+}
+
 fn lookup(host: &str, port: u16, timeout_ms: u64) -> Lookup {
-    use std::net::ToSocketAddrs;
-    let display = host.to_string();
-    let (tx, rx) = mpsc::sync_channel::<Lookup>(1);
-    let host = host.to_string();
-    crate::util::spawn_contained("net", move || {
-        let r = match (host.as_str(), port).to_socket_addrs() {
-            Ok(it) => Ok(it.collect::<Vec<std::net::SocketAddr>>()),
+    lookup_by(host, port, timeout_ms, |host, port| {
+        use std::net::ToSocketAddrs;
+        match (host, port).to_socket_addrs() {
+            Ok(it) => Ok(it.collect()),
             Err(e) => Err(format!("dns {host}: {e}")),
+        }
+    })
+}
+
+/// [`lookup`], asking with `ask` when no lookup of this name is under way.
+fn lookup_by(
+    host: &str,
+    port: u16,
+    timeout_ms: u64,
+    ask: impl FnOnce(&str, u16) -> Lookup + Send + 'static,
+) -> Lookup {
+    let key = (host.to_ascii_lowercase(), port);
+    let (run, first) = {
+        let mut all = running_lock();
+        let all = all.get_or_insert_with(HashMap::new);
+        match all.get(&key) {
+            Some(run) => (run.clone(), false),
+            None => {
+                let run = Arc::new(Running::default());
+                all.insert(key.clone(), run.clone());
+                (run, true)
+            }
+        }
+    };
+    if first {
+        let asked = host.to_string();
+        let ending = Ending {
+            key,
+            run: run.clone(),
+            // Worded as a passing error (`transient`), so it is not cached.
+            answer: Err(format!("dns {host}: the lookup did not run, try again")),
         };
-        let _ = tx.send(r);
-    });
-    rx.recv_timeout(wait(timeout_ms))
-        .map_err(|_| format!("dns {display}: timed out after {timeout_ms} ms"))?
+        // Without a thread the closure is dropped, and `ending` with it.
+        let _ = crate::util::try_spawn_named("net", move || {
+            let mut ending = ending;
+            ending.answer = ask(&asked, port);
+        });
+    }
+    let answer = run.answer.lock().unwrap_or_else(|p| p.into_inner());
+    let (answer, _) = run
+        .there
+        .wait_timeout_while(answer, wait(timeout_ms), |a| a.is_none())
+        .unwrap_or_else(|p| p.into_inner());
+    answer
+        .clone()
+        .unwrap_or_else(|| Err(format!("dns {host}: timed out after {timeout_ms} ms")))
 }
 
 #[cfg(test)]
@@ -482,6 +554,51 @@ mod tests {
         assert_eq!(resolve("cleared.invalid", 80, 1000), Ok(vec![old]));
         assert!(clear_cache() >= 1);
         assert_ne!(resolve("cleared.invalid", 80, 1000), Ok(vec![old]));
+    }
+
+    /// #1793: one lookup answers everybody who asks for the name meanwhile.
+    #[test]
+    fn lookups_of_one_name_run_once() {
+        let address: std::net::SocketAddr = "192.0.2.5:80".parse().unwrap();
+        let (answer, wait_for_it) = std::sync::mpsc::channel::<()>();
+        // The first asker gives up at once; its lookup goes on.
+        let first = lookup_by("once.invalid", 80, 1, move |_, _| {
+            let _ = wait_for_it.recv();
+            Ok(vec![address])
+        });
+        assert!(first.unwrap_err().contains("timed out"));
+        let second = std::thread::spawn(|| {
+            lookup_by("Once.Invalid", 80, 60_000, |_, _| {
+                Err("asked again".to_string())
+            })
+        });
+        // Another port is another lookup.
+        let other = lookup_by("once.invalid", 81, 60_000, |_, _| Ok(Vec::new()));
+        assert_eq!(other, Ok(Vec::new()));
+        // Asked while the first one runs, so this waits for its answer.
+        let third = lookup_by("once.invalid", 80, 1, |_, _| Err("asked again".into()));
+        assert!(third.unwrap_err().contains("timed out"));
+        while Arc::strong_count(
+            running_lock()
+                .as_ref()
+                .and_then(|all| all.get(&("once.invalid".to_string(), 80)))
+                .expect("the first lookup runs"),
+        ) < 3
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        answer.send(()).unwrap();
+        assert_eq!(second.join().unwrap(), Ok(vec![address]));
+    }
+
+    /// A lookup that ends without an answer says so, and does not hold the
+    /// name.
+    #[test]
+    fn a_lookup_that_did_not_run_is_a_passing_error() {
+        let lost = lookup_by("lost.invalid", 80, 60_000, |_, _| panic!("a test panic"));
+        assert!(transient(&lost.unwrap_err()));
+        let again = lookup_by("lost.invalid", 80, 60_000, |_, _| Ok(Vec::new()));
+        assert_eq!(again, Ok(Vec::new()));
     }
 
     #[test]

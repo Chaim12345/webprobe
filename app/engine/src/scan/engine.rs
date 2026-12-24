@@ -8,9 +8,6 @@ use webprobe_support::diagnostics::{Field, Level};
 /// AuditDefaults.json misc_insertion_point_options.max_insertion_points_per_base_request
 pub const MAX_INSERTION_POINTS: usize = crate::scan_config::DEFAULT_MAX_POINTS;
 
-/// CrawlDefaults.json crawl_limits.maximum_unique_locations
-pub const CRAWL_MAX_UNIQUE_LOCATIONS: usize = 1500;
-
 /// Active scan of a stored request. Builds the insertion points under the
 /// scan configuration (Burp's builder, vetoes and cap, see [`audit_points`]),
 /// then on a
@@ -1241,20 +1238,6 @@ fn missing_scripts(
     out
 }
 
-/// Collaborator payloads are wanted while this lives.
-struct OobWanted<'a>(&'a Shared);
-impl<'a> OobWanted<'a> {
-    fn new(shared: &'a Shared) -> Self {
-        shared.oob.want(true);
-        Self(shared)
-    }
-}
-impl Drop for OobWanted<'_> {
-    fn drop(&mut self) {
-        self.0.oob.want(false);
-    }
-}
-
 pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool) {
     crawl_and_audit_collecting(shared, start_urls, audit_only, 0);
 }
@@ -1348,7 +1331,7 @@ fn crawl_run(
         .enter();
     // Ask the UI thread for Collaborator payloads for the whole run, so the
     // out-of-band checks work here as they do for a scan started on one item.
-    let _wanted = OobWanted::new(shared);
+    let _wanted = shared.oob.want();
     // scanner.audit_optimization.maximum_crawl_and_audit_time: the run's
     // deadline, which the crawl's limits and the audit loop read; cleared
     // when the run ends, so it never outlives it.
@@ -2113,7 +2096,7 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
         .lock()
         .audit_timeouts
         .enter();
-    let _wanted = OobWanted::new(shared);
+    let _wanted = shared.oob.want();
     audit_items(shared, items, 0, false);
 }
 

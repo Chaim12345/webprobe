@@ -181,7 +181,7 @@ mod tests {
             },
         );
         let _pump = SharedCollaborator::start(Arc::clone(&shared));
-        shared.oob.want(true);
+        let _wanted = shared.oob.want();
         assert!(shared.oob.take(1, Duration::from_millis(500)).is_empty());
     }
 
@@ -192,7 +192,7 @@ mod tests {
         let shared = Shared::in_memory();
         let app = crate::App::new(Arc::clone(&shared));
 
-        shared.oob.want(true);
+        let _wanted = shared.oob.want();
         let started = Instant::now();
         let got = shared.oob.take(1, Duration::from_secs(2));
         assert_eq!(got.len(), 1, "the pump refilled the pool with no UI frame");
@@ -244,6 +244,5 @@ mod tests {
                 .any(|name| name == "External service interaction (HTTP)"),
             "interaction was not matched without App::ui; issues: {names:?}"
         );
-        shared.oob.want(false);
     }
 }

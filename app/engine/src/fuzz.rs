@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::discovery::Sender;
+use crate::steady::{Budget, Control, Sender, Steady, status_of};
 
 pub const KEYWORD: &str = "FUZZ";
 
@@ -68,6 +68,8 @@ pub struct FuzzHit {
 pub struct FuzzRun {
     pub hits: Vec<FuzzHit>,
     pub sent: usize,
+    /// Requests that got no answer.
+    pub failed: usize,
     pub stopped: Option<String>,
     /// What auto-calibration decided to drop, if it ran.
     pub calibrated: Option<String>,
@@ -91,16 +93,10 @@ struct Measure {
 }
 
 fn measure(resp: &[u8]) -> Measure {
-    let line = resp.split(|b| *b == b'\n').next().unwrap_or(&[]);
-    let status = String::from_utf8_lossy(line)
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
     let head = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
     let body = String::from_utf8_lossy(&resp[head..]);
     Measure {
-        status,
+        status: status_of(resp),
         size: resp.len() - head,
         words: body.split_whitespace().count(),
         lines: body.lines().count(),
@@ -242,25 +238,45 @@ pub fn run(
     }
     let mut filters = Compiled::new(&cfg.filters)?;
     let sent = AtomicUsize::new(0);
+    let on = Budget {
+        stop,
+        sent: &sent,
+        max: cfg.max_requests,
+    };
+    let steady = Steady::new(send.clone(), &cfg.filters.match_status);
+    let ask = |word: &str| {
+        let taken = on.take();
+        taken.then(|| steady.ask(&render(template, word), on))?
+    };
+    let salt = webprobe_support::util::now_secs() % 1_000_000;
+    // What a word that means nothing gets: hits with another status are
+    // checked against it.
+    let nonsense = format!("wpcal{salt}");
+    let nonsense_answer = ask(&nonsense);
+    let usual = nonsense_answer.as_ref().map(|a| status_of(&a.resp));
+    if let Some(status) = usual {
+        let known = render(template, &nonsense);
+        steady.set_control(Control {
+            request: Box::new(move || known.clone()),
+            status,
+            same: Box::new(move |resp| status_of(resp) == status),
+        });
+    }
     let mut calibrated = None;
     if cfg.auto_calibrate {
         // ffuf's calibration words: random strings of a few shapes.
-        let salt = webprobe_support::util::now_secs() % 1_000_000;
         let probes = [
-            format!("wpcal{salt}"),
             format!("wpcal{salt}x9q7z3k1v5"),
             format!(".wpcal{salt}"),
             format!("wpcal{salt}/wpcal"),
         ];
         let mut sizes = Vec::new();
         let mut words = Vec::new();
-        for p in &probes {
-            sent.fetch_add(1, Ordering::SeqCst);
-            if let Ok(r) = send(&render(template, p)) {
-                let m = measure(&r);
-                sizes.push(m.size);
-                words.push(m.words);
-            }
+        let answers = probes.iter().filter_map(|p| ask(p));
+        for answer in nonsense_answer.into_iter().chain(answers) {
+            let m = measure(&answer.resp);
+            sizes.push(m.size);
+            words.push(m.words);
         }
         // A size the nonsense words share is a soft "not found"; when sizes
         // move with the word, the word count usually does not.
@@ -306,7 +322,7 @@ pub fn run(
             s.spawn(|| {
                 let _tool = crate::net::tool_scope("Intruder");
                 loop {
-                    if stop.load(Ordering::Relaxed) {
+                    if stop.load(Ordering::Relaxed) || steady.halted() {
                         break;
                     }
                     let i = next.fetch_add(1, Ordering::SeqCst);
@@ -330,10 +346,14 @@ pub fn run(
                             std::thread::park_timeout(slot - std::time::Instant::now());
                         }
                     }
-                    let t0 = std::time::Instant::now();
-                    let Ok(resp) = send(&render(template, word)) else {
+                    let counts = |resp: &[u8]| {
+                        let m = measure(resp);
+                        Some(m.status) != usual && filters.keep(m, resp)
+                    };
+                    let Some(answer) = steady.sure(&render(template, word), on, &counts) else {
                         continue;
                     };
+                    let (resp, took) = (answer.resp, answer.took);
                     let m = measure(&resp);
                     if filters.keep(m, &resp) {
                         hits.lock().push(FuzzHit {
@@ -342,7 +362,7 @@ pub fn run(
                             size: m.size,
                             words: m.words,
                             lines: m.lines,
-                            millis: t0.elapsed().as_millis() as u64,
+                            millis: took.as_millis() as u64,
                             response: resp,
                         });
                     }
@@ -350,10 +370,15 @@ pub fn run(
             });
         }
     });
+    if let Some(why) = steady.unanswered() {
+        return Err(FuzzError(why));
+    }
     let mut hits = hits.into_inner();
     hits.sort_by(|a, b| a.word.cmp(&b.word));
     let stopped = if capped.load(Ordering::SeqCst) {
         Some(format!("Request cap of {} reached", cfg.max_requests))
+    } else if let Some(why) = steady.why() {
+        Some(why)
     } else if stop.load(Ordering::SeqCst) {
         Some("Stopped".into())
     } else {
@@ -362,6 +387,7 @@ pub fn run(
     Ok(FuzzRun {
         hits,
         sent: sent.load(Ordering::SeqCst),
+        failed: steady.failed(),
         stopped,
         calibrated,
     })
@@ -458,7 +484,34 @@ mod tests {
         };
         let got = run(&t, &cfg, &app(), &AtomicBool::new(false)).unwrap();
         assert_eq!(got.hits.len(), 1);
-        assert_eq!(got.sent, 102);
+        // The words, and one that means nothing before them.
+        assert_eq!(got.sent, 103);
+    }
+
+    #[test]
+    fn a_refusing_and_a_dead_server_give_a_reason_and_no_hits() {
+        let (_, t) = template_from("http://h/FUZZ", "GET", &[], None).unwrap();
+        let cfg = FuzzConfig {
+            words: words(),
+            ..Default::default()
+        };
+        let count = AtomicUsize::new(0);
+        let limited: Sender = Arc::new(move |_: &[u8]| {
+            let head = if count.fetch_add(1, Ordering::SeqCst) < 20 {
+                "404 Not Found"
+            } else {
+                "429 Too Many Requests\r\nRetry-After: 0"
+            };
+            Ok(format!("HTTP/1.1 {head}\r\n\r\n").into_bytes())
+        });
+        let got = run(&t, &cfg, &limited, &AtomicBool::new(false)).unwrap();
+        assert!(got.hits.is_empty(), "{} hits", got.hits.len());
+        assert!(got.stopped.unwrap().contains("429"));
+
+        let dead: Sender =
+            Arc::new(|_: &[u8]| Err(crate::steady::SendFailed("connection refused".into())));
+        let why = run(&t, &cfg, &dead, &AtomicBool::new(false)).unwrap_err();
+        assert!(why.0.contains("connection refused"), "{why}");
     }
 
     #[test]

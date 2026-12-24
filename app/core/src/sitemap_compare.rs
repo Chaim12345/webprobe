@@ -203,10 +203,13 @@ fn origin_form(path: &str) -> &str {
     path
 }
 
-/// The key two requests must share to be matched.
+/// The key two requests must share to be matched. Services on one host are
+/// told apart by scheme and port (#1798).
 pub fn match_key(e: &HistEntry, o: &MatchOptions) -> String {
     let (file, query) = split_query(origin_form(&e.path));
-    let mut key = format!("{}|{}", e.host.to_ascii_lowercase(), file);
+    let scheme = if e.https { "https" } else { "http" };
+    let host = e.host.to_ascii_lowercase();
+    let mut key = format!("{host}:{} {scheme}|{file}", e.port);
     if o.method {
         key = format!("{} {key}", e.method.to_ascii_uppercase());
     }
@@ -265,40 +268,46 @@ fn is_text(resp: &[u8]) -> bool {
     .any(|t| ct.contains(t))
 }
 
-/// Blank the values of ignored form fields (`name="csrf" value="..."`) so
-/// per-request tokens do not count as differences.
-fn mask_fields(body: &str, o: &ResponseOptions) -> String {
-    if !o.form_values {
-        // Drop every value="..." in input tags.
-        let re = regex::Regex::new(r#"(?i)(<input\b[^>]*\bvalue\s*=\s*)("[^"]*"|'[^']*')"#)
-            .expect("static regex");
-        return re.replace_all(body, "${1}\"\"").into_owned();
+/// The patterns that blank the values of ignored form fields
+/// (`name="csrf" value="..."`), so per-request tokens do not count as
+/// differences. Compiled once for a comparison, not for each response (#1798).
+struct FieldMasks(Vec<regex::Regex>);
+
+impl FieldMasks {
+    fn new(o: &ResponseOptions) -> Self {
+        let value = r#"("[^"]*"|'[^']*')"#;
+        let patterns = if !o.form_values {
+            // Every value="..." in input tags.
+            vec![format!(r"(?i)(<input\b[^>]*\bvalue\s*=\s*){value}")]
+        } else if o.ignore_fields.is_empty() {
+            Vec::new()
+        } else {
+            let names: Vec<String> = o.ignore_fields.iter().map(|f| regex::escape(f)).collect();
+            let named = format!(r#"\bname\s*=\s*["'](?:{})["']"#, names.join("|"));
+            vec![
+                format!(r"(?i)(<input\b[^>]*{named}[^>]*\bvalue\s*=\s*){value}"),
+                format!(r"(?i)(<input\b[^>]*\bvalue\s*=\s*){value}([^>]*{named})"),
+                format!(r"(?i)(<meta\b[^>]*{named}[^>]*\bcontent\s*=\s*){value}"),
+            ]
+        };
+        FieldMasks(
+            patterns
+                .iter()
+                .filter_map(|p| regex::Regex::new(p).ok())
+                .collect(),
+        )
     }
-    let mut out = body.to_string();
-    for f in &o.ignore_fields {
-        let name = regex::escape(f);
-        for pat in [
-            format!(
-                r#"(?i)(<input\b[^>]*\bname\s*=\s*["']{name}["'][^>]*\bvalue\s*=\s*)("[^"]*"|'[^']*')"#
-            ),
-            format!(
-                r#"(?i)(<input\b[^>]*\bvalue\s*=\s*)("[^"]*"|'[^']*')([^>]*\bname\s*=\s*["']{name}["'])"#
-            ),
-            format!(
-                r#"(?i)(<meta\b[^>]*\bname\s*=\s*["']{name}["'][^>]*\bcontent\s*=\s*)("[^"]*"|'[^']*')"#
-            ),
-        ] {
-            if let Ok(re) = regex::Regex::new(&pat) {
-                out = re.replace_all(&out, "${1}\"\"${3}").into_owned();
-            }
-        }
+
+    fn apply(&self, body: String) -> String {
+        self.0.iter().fold(body, |body, re| {
+            re.replace_all(&body, "${1}\"\"${3}").into_owned()
+        })
     }
-    out
 }
 
 /// The text of a response as compared: status line, kept headers (sorted)
 /// and the normalised body.
-pub fn normalise(resp: &[u8], o: &ResponseOptions) -> String {
+fn normalise(resp: &[u8], o: &ResponseOptions, masks: &FieldMasks) -> String {
     let p = util::parse_http(resp);
     let mut out = p.first.trim().to_string();
     out.push('\n');
@@ -322,7 +331,7 @@ pub fn normalise(resp: &[u8], o: &ResponseOptions) -> String {
     }
     out.push('\n');
     let body = String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]).into_owned();
-    let body = mask_fields(&body, o);
+    let body = masks.apply(body);
     if o.ignore_whitespace {
         out.push_str(&body.split_whitespace().collect::<Vec<_>>().join(" "));
     } else {
@@ -333,14 +342,19 @@ pub fn normalise(resp: &[u8], o: &ResponseOptions) -> String {
 
 /// Compare two responses; `None` when they are not compared (missing or
 /// non-text with `text_only`).
-pub fn compare_responses(a: Option<&[u8]>, b: Option<&[u8]>, o: &ResponseOptions) -> Status {
+fn compare_responses(
+    a: Option<&[u8]>,
+    b: Option<&[u8]>,
+    o: &ResponseOptions,
+    masks: &FieldMasks,
+) -> Status {
     let (Some(a), Some(b)) = (a, b) else {
         return Status::NotCompared;
     };
     if o.text_only && !(is_text(a) && is_text(b)) {
         return Status::NotCompared;
     }
-    let (na, nb) = (normalise(a, o), normalise(b, o));
+    let (na, nb) = (normalise(a, o, masks), normalise(b, o, masks));
     // Whitespace-only variation (indentation, line breaks between tags) is
     // not a difference; the collapsed text is still what gets counted.
     let squeeze = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
@@ -369,6 +383,7 @@ pub fn compare(
     for e in right {
         groups.entry(match_key(e, m)).or_default().1.push(e);
     }
+    let masks = FieldMasks::new(r);
     let mut rows = Vec::new();
     for (key, (l, rr)) in groups {
         for i in 0..l.len().max(rr.len()) {
@@ -377,7 +392,7 @@ pub fn compare(
                 (Some(_), None) => Status::Deleted,
                 (None, Some(_)) => Status::Added,
                 (Some(a), Some(b)) => {
-                    compare_responses(a.resp_raw.as_deref(), b.resp_raw.as_deref(), r)
+                    compare_responses(a.resp_raw.as_deref(), b.resp_raw.as_deref(), r, &masks)
                 }
                 (None, None) => continue,
             };
@@ -540,8 +555,59 @@ mod tests {
         );
     }
 
+    /// #1798: one host's services are different sites.
+    #[test]
+    fn services_on_different_ports_are_not_matched() {
+        let plain = e("GET", "/a", "", OK);
+        let mut other = plain.clone();
+        other.port = 8080;
+        let mut secure = plain.clone();
+        secure.https = true;
+        let statuses = |right: &HistEntry| -> Vec<Status> {
+            compare(
+                std::slice::from_ref(&plain),
+                std::slice::from_ref(right),
+                &MatchOptions::default(),
+                &ResponseOptions::default(),
+            )
+            .into_iter()
+            .map(|row| row.status)
+            .collect()
+        };
+        assert_eq!(statuses(&plain), [Status::Unmodified]);
+        for right in [&other, &secure] {
+            let mut got = statuses(right);
+            got.sort_by_key(Status::label);
+            assert_eq!(got, [Status::Added, Status::Deleted]);
+        }
+    }
+
+    #[test]
+    fn values_of_ignored_fields_are_blank() {
+        let page = r#"<input name="csrf" value="a"><input value='b' name='_TOKEN'>
+            <meta name="nonce" content="c"><input name="q" value="d">"#;
+        let mask = |o: &ResponseOptions| FieldMasks::new(o).apply(page.to_string());
+        let mut o = ResponseOptions::default();
+        assert_eq!(
+            mask(&o),
+            r#"<input name="csrf" value=""><input value="" name='_TOKEN'>
+            <meta name="nonce" content=""><input name="q" value="d">"#
+        );
+        o.ignore_fields.clear();
+        assert_eq!(mask(&o), page);
+        o.form_values = false;
+        assert_eq!(
+            mask(&o),
+            r#"<input name="csrf" value=""><input value="" name='_TOKEN'>
+            <meta name="nonce" content="c"><input name="q" value="">"#
+        );
+    }
+
     #[test]
     fn responses_ignore_ephemeral_headers_tokens_and_whitespace() {
+        let compare_responses = |a: Option<&[u8]>, b: Option<&[u8]>, o: &ResponseOptions| {
+            super::compare_responses(a, b, o, &FieldMasks::new(o))
+        };
         let r = ResponseOptions::default();
         let a = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nDate: Mon\r\n\r\n<input name=\"csrf\" value=\"aaa\"><p>Hi</p>";
         let b = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nDate: Tue\r\n\r\n<input name=\"csrf\" value=\"bbb\">\n  <p>Hi</p>";

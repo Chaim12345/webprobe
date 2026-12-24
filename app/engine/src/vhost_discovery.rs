@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use crate::discovery::Sender;
+use crate::steady::{Budget, Control, Sender, Steady, status_of};
 
 #[derive(Clone, Debug)]
 pub struct VhostConfig {
@@ -50,6 +50,8 @@ pub struct Vhost {
 pub struct VhostRun {
     pub found: Vec<Vhost>,
     pub sent: usize,
+    /// Requests that got no answer.
+    pub failed: usize,
     pub stopped: Option<String>,
 }
 
@@ -98,15 +100,6 @@ struct Shape {
     words: usize,
     /// The body with the requested name removed.
     text: String,
-}
-
-fn status_of(resp: &[u8]) -> u16 {
-    let line = resp.split(|b| *b == b'\n').next().unwrap_or(&[]);
-    String::from_utf8_lossy(line)
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
 }
 
 /// The body with every mention of `host` removed, since pages often print
@@ -179,7 +172,24 @@ pub fn run(
     let (ha, hb) = (made_up(1), made_up(2));
     let a = shape(&probe(&ha)?, &ha);
     let b = shape(&probe(&hb)?, &hb);
+    if a.status == 429 {
+        return Err(VhostError(
+            "the server refuses requests with status 429 from the start".into(),
+        ));
+    }
+    let steady = Steady::new(send.clone(), &[]);
+    let (first, second, known) = (a.clone(), b.clone(), request(path, &ha));
+    steady.set_control(Control {
+        request: Box::new(move || known.clone()),
+        status: a.status,
+        same: Box::new(move |resp| like_unknown(&shape(resp, &ha), &first, &second)),
+    });
     let sent = AtomicUsize::new(2);
+    let on = Budget {
+        stop,
+        sent: &sent,
+        max: cfg.max_requests,
+    };
     let capped = AtomicBool::new(false);
     let mut seen = std::collections::BTreeSet::new();
     let names: Vec<String> = cfg
@@ -201,7 +211,7 @@ pub fn run(
             s.spawn(|| {
                 let _tool = crate::net::tool_scope("Target");
                 loop {
-                    if stop.load(Ordering::Relaxed) {
+                    if stop.load(Ordering::Relaxed) || steady.halted() {
                         break;
                     }
                     let i = next.fetch_add(1, Ordering::SeqCst);
@@ -213,14 +223,18 @@ pub fn run(
                         stop.store(true, Ordering::SeqCst);
                         break;
                     }
-                    let Ok(resp) = send(&request(path, host)) else {
+                    let known = |sh: &Shape| {
+                        sh.status == 0
+                            || cfg.hide_status.contains(&sh.status)
+                            || like_unknown(sh, &a, &b)
+                    };
+                    let counts = |resp: &[u8]| !known(&shape(resp, host));
+                    let Some(answer) = steady.sure(&request(path, host), on, &counts) else {
                         continue;
                     };
+                    let resp = answer.resp;
                     let sh = shape(&resp, host);
-                    if sh.status == 0
-                        || cfg.hide_status.contains(&sh.status)
-                        || like_unknown(&sh, &a, &b)
-                    {
+                    if known(&sh) {
                         continue;
                     }
                     found.lock().push(Vhost {
@@ -238,6 +252,8 @@ pub fn run(
     found.sort_by(|x, y| x.host.cmp(&y.host));
     let stopped = if capped.load(Ordering::SeqCst) {
         Some(format!("Request cap of {} reached", cfg.max_requests))
+    } else if let Some(why) = steady.why() {
+        Some(why)
     } else if stop.load(Ordering::SeqCst) {
         Some("Stopped".into())
     } else {
@@ -246,6 +262,7 @@ pub fn run(
     Ok(VhostRun {
         found,
         sent: sent.load(Ordering::SeqCst),
+        failed: steady.failed(),
         stopped,
     })
 }
@@ -332,7 +349,30 @@ mod tests {
             got.found[1].location.as_deref(),
             Some("https://sso.example.test/")
         );
-        assert_eq!(got.sent, 2 + 303);
+        // The two hits are checked, together or one by one.
+        assert!((306..=307).contains(&got.sent), "{}", got.sent);
+    }
+
+    /// A firewall that answers every name with 403 after 50 requests.
+    #[test]
+    fn a_server_that_starts_to_block_hosts_no_names() {
+        let (inner, count) = (server(), AtomicUsize::new(0));
+        let send: Sender = Arc::new(move |req: &[u8]| {
+            if count.fetch_add(1, Ordering::SeqCst) < 50 {
+                inner(req)
+            } else {
+                Ok(b"HTTP/1.1 403 Forbidden\r\n\r\nblocked".to_vec())
+            }
+        });
+        let cfg = VhostConfig {
+            domain: "example.test".into(),
+            words: (0..300).map(|i| format!("w{i}")).collect(),
+            ..Default::default()
+        };
+        let got = run("/", &cfg, &send, &AtomicBool::new(false)).unwrap();
+        assert!(got.found.is_empty(), "{} names", got.found.len());
+        assert!(got.stopped.unwrap().contains("status 403 now"));
+        assert!(got.sent < 300, "{}", got.sent);
     }
 
     #[test]

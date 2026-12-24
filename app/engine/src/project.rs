@@ -4254,8 +4254,11 @@ fn with_recovery(
 ) -> Result<ProjectData, ProjectError> {
     match read {
         Ok(data) => Ok(recovery_log::recover(path, data).0),
-        // Killed before the first save.
-        Err(e) if recovery_log::exists(path) && !path.exists() => {
+        // Killed before the first save, or while it ran: the file is empty then.
+        Err(e)
+            if recovery_log::exists(path)
+                && std::fs::metadata(path).map_or(true, |file| file.len() == 0) =>
+        {
             let blank = ProjectData {
                 project_id: String::new(),
                 ..ProjectData::new_project()

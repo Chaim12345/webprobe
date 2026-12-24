@@ -608,7 +608,11 @@ crate::net::tool_slot!(
 );
 
 fn running(shared: &crate::net::Shared) -> Option<RunSettings> {
-    let id = shared.scan.current_task();
+    settings_of_run(shared, shared.scan.current_task())
+}
+
+/// What task `id` runs with, while it runs.
+pub(crate) fn settings_of_run(shared: &crate::net::Shared, id: u64) -> Option<RunSettings> {
     if id == 0 {
         return None;
     }
@@ -1818,6 +1822,16 @@ pub fn apply_http_options(shared: &crate::net::Shared, http: &crate::burp_config
         .http2
         .store(http.http2_enabled, std::sync::atomic::Ordering::SeqCst);
     set_keep_alive(shared, http.keep_alive);
+}
+
+/// Put only the HTTP options that options files name in force (#1869).
+pub fn apply_named_http_options(
+    shared: &crate::net::Shared,
+    named: &crate::burp_config::NamedHttpOptions,
+) {
+    let mut http = http_options(shared);
+    named.set(&mut http);
+    apply_http_options(shared, &http);
 }
 
 /// `http.http1.enable_keep_alive` in force on `shared`: whether a send

@@ -109,23 +109,27 @@ fn utf8_len(b: u8) -> usize {
     }
 }
 
-fn push(spans: &mut Vec<Span>, text: &[u8], kind: Kind) {
-    if text.is_empty() {
+/// Add bytes to the last run, or start one. The run's text is not set yet:
+/// [`decode`] does that once all its bytes are there.
+fn push(spans: &mut Vec<Span>, bytes: &[u8], kind: Kind) {
+    if bytes.is_empty() {
         return;
     }
-    let s = String::from_utf8_lossy(text);
     match spans.last_mut() {
-        Some(last) if last.kind == kind => {
-            last.raw.extend_from_slice(text);
-            // Decoded again from all the bytes: a character split across
-            // two tokens is one character, not two replacement marks.
-            last.text = String::from_utf8_lossy(&last.raw).into_owned();
-        }
+        Some(last) if last.kind == kind => last.raw.extend_from_slice(bytes),
         _ => spans.push(Span {
-            text: s.into_owned(),
-            raw: text.to_vec(),
+            text: String::new(),
+            raw: bytes.to_vec(),
             kind,
         }),
+    }
+}
+
+/// Set each run's text from all of its bytes: a character split across two
+/// tokens is one character, not two replacement marks.
+fn decode(spans: &mut [Span]) {
+    for span in spans {
+        span.text = String::from_utf8_lossy(&span.raw).into_owned();
     }
 }
 
@@ -284,6 +288,8 @@ pub fn compare(left: &[u8], right: &[u8], unit: Unit) -> Comparison {
         }
     }
     flush(&mut out, &mut dels, &mut ins);
+    decode(&mut out.left);
+    decode(&mut out.right);
     out
 }
 
@@ -399,6 +405,22 @@ mod tests {
         assert!(t.contains("\n00000010  78"), "{t}");
     }
     use super::*;
+
+    /// #1789: a run was decoded again for each of its bytes, which took
+    /// minutes for two messages of this size.
+    #[test]
+    fn a_megabyte_of_equal_bytes_is_one_run() {
+        let left = "aé".repeat(350_000).into_bytes();
+        let mut right = left.clone();
+        right.push(b'!');
+        let c = compare(&left, &right, Unit::Bytes);
+        assert_eq!(c.differences, 1);
+        assert_eq!(c.left.len(), 1);
+        assert_eq!(c.left[0].raw, left);
+        assert_eq!(c.left[0].text.as_bytes(), left);
+        assert_eq!(c.right.len(), 2);
+        assert_eq!(c.right[1].text, "!");
+    }
 
     /// #989: Byte compare counts differences as Burp Suite Professional
     /// 2026.7.3 does. Each row is (item 1, item 2, Burp's "(N differences)")

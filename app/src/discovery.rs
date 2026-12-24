@@ -803,6 +803,36 @@ mod tests {
     }
 
     #[test]
+    fn a_blocking_and_a_dead_server_end_the_run_with_a_reason() {
+        // The site answers 404 until a firewall answers everything with 403.
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let blocks: Sender = std::sync::Arc::new(move |_: &[u8]| {
+            let head = if count.fetch_add(1, Ordering::SeqCst) < 20 {
+                "404 Not Found"
+            } else {
+                "403 Forbidden"
+            };
+            Ok(format!("HTTP/1.1 {head}\r\n\r\n").into_bytes())
+        });
+        let names: Vec<String> = (0..200).map(|i| format!("n{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let p = start(cfg(&names, &[]), "h.test".into(), blocks);
+        wait(&p);
+        assert!(p.found.lock().is_empty(), "{:?}", p.found.lock().len());
+        let why = p.error.lock().clone().unwrap_or_default();
+        assert!(why.contains("status 403 now"), "{why}");
+
+        let dead: Sender =
+            std::sync::Arc::new(|_: &[u8]| Err(SendFailed("connection refused".into())));
+        let p = start(cfg(&names, &[]), "h.test".into(), dead);
+        wait(&p);
+        assert!(p.unanswered.load(Ordering::SeqCst));
+        assert!(p.sent.load(Ordering::SeqCst) < 100);
+        let why = p.error.lock().clone().unwrap_or_default();
+        assert!(why.contains("connection refused"), "{why}");
+    }
+
+    #[test]
     fn catch_all_server_reports_nothing() {
         // Every path answers 200 with the same page (Juice Shop style SPA).
         let port = serve(|_| (200, "<html>app shell</html>".into()));

@@ -93,7 +93,10 @@ impl State {
         let inside: Vec<&HistEntry> = rows
             .iter()
             .map(|e| &**e)
-            .filter(|e| crate::site_index::origin_of(e) == origin && e.path.starts_with(branch))
+            .filter(|e| {
+                crate::site_index::origin_of(e) == origin
+                    && webprobe_core::sitemap_compare::path_in_branch(&e.path, branch)
+            })
             .collect();
         let entry = inside
             .iter()

@@ -2151,7 +2151,7 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "collab.payload" => {
-            shared.oob.want(true);
+            let _wanted = shared.oob.want();
             let got = shared.oob.take(1, std::time::Duration::from_secs(5));
             let Some((id, payload)) = got.into_iter().next() else {
                 return Err(CallError::NoCollaboratorPayload);

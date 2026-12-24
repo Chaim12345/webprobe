@@ -116,6 +116,7 @@ fn after_switch(app: &mut App, path: &str, what: &str) {
     // Switching projects drops any team attach (F-26): the new project is
     // a different document than the one the server holds.
     app.proj.team = None;
+    crate::recovery::switched(app, std::path::Path::new(path));
     // The session now belongs to a project that loaded.
     app.proj.load_failed = false;
     app.proj.status = what.to_string();
@@ -183,8 +184,8 @@ impl Opening {
 /// no `--config-file` named it, which leaves the project's value alone.
 #[derive(Clone, Default)]
 pub struct StartupOverrides {
-    /// Set only when a config file named `http.http2.enable_http2`.
-    pub http: Option<webprobe_core::burp_config::HttpOptions>,
+    /// The HTTP options a config file named, each on its own.
+    pub http: webprobe_core::burp_config::NamedHttpOptions,
     pub scope: Option<webprobe_core::net::ScopeRules>,
     pub out_of_scope: Option<webprobe_core::net::OutOfScopeRequests>,
     pub timeouts: Option<webprobe_core::dns::Timeouts>,
@@ -207,9 +208,7 @@ impl StartupOverrides {
     /// (the headless commands do the same). Nothing after it was applied.
     pub fn apply(&self, app: &mut App) -> Result<(), String> {
         use webprobe_core::net;
-        if let Some(http) = &self.http {
-            webprobe_core::scan_config::apply_http_options(&app.shared, http);
-        }
+        webprobe_core::scan_config::apply_named_http_options(&app.shared, &self.http);
         if let Some(scope) = self.scope.clone() {
             *app.shared.scope.lock() = scope;
         }
@@ -1293,10 +1292,16 @@ mod tests {
         assert_eq!(behind.proj.status, before.proj.status);
         assert_eq!(behind.proj.load_failed, before.proj.load_failed);
         assert_eq!(behind.proj.path, before.proj.path);
-        assert_eq!(behind.proj.autosave_sig, before.proj.autosave_sig);
+        // Each session has a CA of its own.
+        let counts = |app: &App| {
+            let (history, issues, messages, _) = app.proj.autosave_sig;
+            (history, issues, messages)
+        };
+        assert_eq!(counts(&behind), counts(&before));
+        let latched = behind.proj.autosave_sig;
         assert_eq!(
-            behind.proj.autosave_sig,
-            crate::autosave_signature(&behind),
+            latched,
+            crate::autosave_signature(&mut behind),
             "the restore itself is not a change to save"
         );
         assert_eq!(behind.proj.chooser.open, before.proj.chooser.open);
@@ -1549,11 +1554,6 @@ mod tests {
         app.log.store.lock().seen = 77;
         app.decoder.input = "previous secret".into();
         app.hist.sel = Some(77);
-        app.shared
-            .scan_cfg
-            .locations
-            .lock()
-            .insert("previous-project.test:80/".into());
         // Tools the project file does not hold.
         app.sequencer.requests.push(net::HistEntry {
             id: 77,
@@ -1567,6 +1567,50 @@ mod tests {
             text: "previous conversation".into(),
         });
         (app, dir)
+    }
+
+    /// #1882: what a save would write differently is a change, also when the
+    /// numbers of items stay as they are.
+    #[test]
+    fn the_autosave_sees_changes_that_keep_the_numbers() {
+        type Change = fn(&mut App);
+        let changes: [(&str, Change); 8] = [
+            ("note", |app| {
+                (app.shared.history).update(77, |e| e.note = Some("n".into()));
+            }),
+            ("false positive", |app| {
+                app.shared.issues.lock()[0].false_positive = true;
+            }),
+            ("Repeater edit of the same length", |app| {
+                let mut tabs = app.shared.repeaters.lock();
+                tabs[0].request = tabs[0].request.replace("GET", "PUT");
+            }),
+            ("Repeater name", |app| {
+                app.shared.repeaters.lock()[0].name = "login".into();
+            }),
+            ("Decoder", |app| app.decoder.input = "another text".into()),
+            ("Sequencer", |app| app.sequencer.requests.clear()),
+            ("macro", |app| {
+                app.shell.macro_ed.request = "GET /m HTTP/1.1\r\n\r\n".into();
+            }),
+            ("Intruder", |app| {
+                app.intr.target = "https://other.test".into()
+            }),
+        ];
+        let (mut app, dir) = session_with_traffic("autosave-changes");
+        let mut last = crate::autosave_signature(&mut app);
+        for (what, change) in changes {
+            change(&mut app);
+            let now = crate::autosave_signature(&mut app);
+            assert_ne!(now, last, "{what}");
+            assert_eq!((now.0, now.1, now.2), (last.0, last.1, last.2), "{what}");
+            assert_eq!(now, crate::autosave_signature(&mut app), "{what}: stable");
+            last = now;
+        }
+        // Another tab is not worth a save.
+        app.tab = crate::nav::Tab::Decoder;
+        assert_eq!(crate::autosave_signature(&mut app), last);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn assert_empty_session(app: &App) {
@@ -1600,10 +1644,6 @@ mod tests {
             "project inherited the assistant's conversation"
         );
         assert!(app.search.results.is_empty());
-        assert!(
-            app.shared.scan_cfg.locations.lock().is_empty(),
-            "project inherited the passive audit's location count"
-        );
     }
 
     #[test]

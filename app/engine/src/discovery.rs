@@ -28,6 +28,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use webprobe_support::sync::Mutex;
 
+use crate::steady::{Budget, Checked, Control, Steady, status_of};
+
 /// Most requests one run sends at once.
 pub const MAX_THREADS: usize = 512;
 
@@ -331,6 +333,10 @@ pub struct Found {
 #[derive(Default)]
 pub struct Progress {
     pub sent: AtomicUsize,
+    /// Requests that got no answer.
+    pub failed: AtomicUsize,
+    /// Set when requests were sent and none was answered.
+    pub unanswered: AtomicBool,
     pub queued_dirs: AtomicUsize,
     pub done: AtomicBool,
     pub stop: AtomicBool,
@@ -339,18 +345,7 @@ pub struct Progress {
     pub error: Mutex<Option<String>>,
 }
 
-/// Sends a raw request, returns the raw response.
-pub type Sender = Arc<dyn Fn(&[u8]) -> Result<Vec<u8>, SendFailed> + Send + Sync>;
-
-/// Why a probe got no answer (connection refused, TLS failure, timeout).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SendFailed(pub String);
-
-impl std::fmt::Display for SendFailed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+pub use crate::steady::{SendFailed, Sender};
 
 /// `run_to_end` was given something that is not `scheme://host[:port]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -369,15 +364,6 @@ pub struct Sig {
     pub length: usize,
 }
 
-fn status_of(resp: &[u8]) -> u16 {
-    let line = resp.split(|b| *b == b'\n').next().unwrap_or(&[]);
-    String::from_utf8_lossy(line)
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
-}
-
 /// A HEAD answer's Content-Length, standing in for the body it left out.
 fn declared_len(resp: &[u8]) -> usize {
     let head = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
@@ -390,6 +376,17 @@ fn declared_len(resp: &[u8]) -> usize {
                 .then(|| v.trim().parse().ok())?
         })
         .unwrap_or(0)
+}
+
+fn sig_of(resp: &[u8], head: bool) -> Sig {
+    Sig {
+        status: status_of(resp),
+        length: if head {
+            declared_len(resp)
+        } else {
+            body_len(resp)
+        },
+    }
 }
 
 /// Whether HEAD gave no usable answer, so GET has to be sent instead.
@@ -517,12 +514,15 @@ pub fn build_request_with(host_header: &str, path: &str, method: &str) -> Vec<u8
 /// (path, checked, signature, request, response) of one probe hit.
 type ProbeHit = (String, bool, Sig, Vec<u8>, Vec<u8>);
 
+/// Soft-404 baselines per directory: (file, directory).
+type Baselines = std::collections::HashMap<String, (Sig, Sig)>;
+
 struct Run {
     cfg: DiscoveryConfig,
     host_header: String,
-    send: Sender,
     prog: Arc<Progress>,
     pace: Pacer,
+    steady: Steady,
 }
 
 /// Spreads requests evenly for a rate limit and ends the run at its time
@@ -603,47 +603,91 @@ impl Run {
                 Some(format!("Request cap of {} reached", self.cfg.max_requests));
             return None;
         }
+        let hit = self.answer(path);
+        if self.halted() { None } else { Some(hit) }
+    }
+
+    fn budget(&self) -> Budget<'_> {
+        Budget {
+            stop: &self.prog.stop,
+            sent: &self.prog.sent,
+            max: self.cfg.max_requests,
+        }
+    }
+
+    /// Whether the server ended the run; the reason is shown.
+    fn halted(&self) -> bool {
+        let Some(why) = self.steady.why() else {
+            return false;
+        };
+        if !self.prog.stop.swap(true, Ordering::SeqCst) {
+            *self.prog.error.lock() = Some(why);
+        }
+        true
+    }
+
+    fn answer(&self, path: &str) -> (Sig, Vec<u8>, Vec<u8>) {
         if self.cfg.head_first {
             let hit = self.send_one(path, "HEAD");
             if !head_refused(hit.0.status) {
-                return Some(hit);
+                return hit;
             }
             // The GET fallback is a second request, counted like the first.
             if self.capped(self.prog.sent.fetch_add(1, Ordering::SeqCst)) {
                 self.prog.sent.fetch_sub(1, Ordering::SeqCst);
-                return Some(hit);
+                return hit;
             }
         }
-        Some(self.send_one(path, "GET"))
+        self.send_one(path, "GET")
     }
 
     fn send_one(&self, path: &str, method: &str) -> (Sig, Vec<u8>, Vec<u8>) {
         let req = build_request_with(&self.host_header, path, method);
-        match (self.send)(&req) {
-            Ok(resp) => {
-                let length = if method == "HEAD" {
-                    declared_len(&resp)
-                } else {
-                    body_len(&resp)
-                };
+        match self.steady.ask(&req, self.budget()) {
+            Some(answer) => (sig_of(&answer.resp, method == "HEAD"), req, answer.resp),
+            None => {
+                let failed = self.steady.failed();
+                self.prog.failed.store(failed, Ordering::SeqCst);
                 (
                     Sig {
-                        status: status_of(&resp),
-                        length,
+                        status: 0,
+                        length: 0,
                     },
                     req,
-                    resp,
+                    Vec::new(),
                 )
             }
-            Err(_) => (
-                Sig {
-                    status: 0,
-                    length: 0,
-                },
-                req,
-                Vec::new(),
-            ),
         }
+    }
+
+    /// One request, and for an answer that `known` does not explain, a check
+    /// that the server still answers as at the start. None when the run is
+    /// over; `Some(None)` when the answer cannot be trusted.
+    fn probe_sure(
+        &self,
+        path: &str,
+        is_dir: bool,
+        known: Option<&Baselines>,
+    ) -> Option<Option<(Sig, Vec<u8>, Vec<u8>)>> {
+        let base = known
+            .and_then(|known| known.get(&parent_dir(path, is_dir)))
+            .map(|(file, dir)| if is_dir { *dir } else { *file });
+        for _ in 0..3 {
+            let hit = self.probe(path)?;
+            let since = std::time::Instant::now();
+            if base.is_none() || is_like_baseline(hit.0, base) {
+                return Some(Some(hit));
+            }
+            match self.steady.check(since, self.budget()) {
+                Checked::Same => return Some(Some(hit)),
+                Checked::Recovered => {}
+                Checked::Changed => {
+                    self.halted();
+                    return None;
+                }
+            }
+        }
+        Some(None)
     }
 
     /// The evidence to keep for a hit: a HEAD answer has no body, so the
@@ -664,8 +708,9 @@ impl Run {
         }
     }
 
-    /// Probe `paths` with the configured thread count.
-    fn probe_all(&self, paths: &[(String, bool)]) -> Vec<ProbeHit> {
+    /// Probe `paths` with the configured thread count. Answers unlike the
+    /// baselines in `known` are checked.
+    fn probe_all(&self, paths: &[(String, bool)], known: Option<&Baselines>) -> Vec<ProbeHit> {
         let next = AtomicUsize::new(0);
         let out = Mutex::new(Vec::new());
         std::thread::scope(|s| {
@@ -675,8 +720,11 @@ impl Run {
                         let _tool = crate::net::tool_scope("Target");
                         let i = next.fetch_add(1, Ordering::SeqCst);
                         let Some((p, d)) = paths.get(i) else { break };
-                        let Some((sig, req, resp)) = self.probe(p) else {
+                        let Some(hit) = self.probe_sure(p, *d, known) else {
                             break;
+                        };
+                        let Some((sig, req, resp)) = hit else {
+                            continue;
                         };
                         out.lock().push((p.clone(), *d, sig, req, resp));
                     }
@@ -720,9 +768,7 @@ impl Run {
         let base_depth = start.matches('/').count();
         let mut queue: Vec<String> = vec![start.clone()];
         let mut visited = BTreeSet::new();
-        // Soft-404 baselines per directory: (file, directory).
-        let mut baselines: std::collections::HashMap<String, (Sig, Sig)> =
-            std::collections::HashMap::new();
+        let mut baselines = Baselines::new();
         // Linked entries (path, is_dir) waiting for their parent's baseline.
         let mut linked: BTreeSet<(String, bool)> = BTreeSet::new();
         // Case: Insensitive dedupes lower case from the start; AutoDetect
@@ -754,11 +800,19 @@ impl Run {
                     ]
                 })
                 .collect();
-            let base_hits = self.probe_all(&base_paths);
+            let base_hits = self.probe_all(&base_paths, None);
             if base_hits.len() < base_paths.len() {
                 break;
             }
-            for (path, is_dir, sig, _, _) in base_hits {
+            for (path, is_dir, sig, req, _) in base_hits {
+                if !is_dir && sig.status != 0 && !self.steady.has_control() {
+                    let head = req.starts_with(b"HEAD ");
+                    self.steady.set_control(Control {
+                        request: Box::new(move || req.clone()),
+                        status: sig.status,
+                        same: Box::new(move |resp| is_like_baseline(sig_of(resp, head), Some(sig))),
+                    });
+                }
                 let dir = parent_dir(&path, is_dir);
                 let e = baselines.entry(dir).or_insert((sig, sig));
                 if is_dir {
@@ -785,7 +839,7 @@ impl Run {
             todo.retain(|(p, _)| seen_todo.insert(p.clone()));
             let mut found_files = Vec::new();
             let mut links = Vec::new();
-            for (path, is_dir, sig, req, resp) in self.probe_all(&todo) {
+            for (path, is_dir, sig, req, resp) in self.probe_all(&todo, Some(&baselines)) {
                 let Some(&(file_base, dir_base)) = baselines.get(&parent_dir(&path, is_dir)) else {
                     continue;
                 };
@@ -868,7 +922,7 @@ impl Run {
                 .flat_map(|f| variants(f, &self.cfg))
                 .map(|p| (p, false))
                 .collect();
-            for (path, is_dir, sig, req, resp) in self.probe_all(&vars) {
+            for (path, is_dir, sig, req, resp) in self.probe_all(&vars, Some(&baselines)) {
                 let file_base = baselines.get(&parent_dir(&path, false)).map(|b| b.0);
                 if !is_like_baseline(sig, file_base) && passes_filters(sig, &self.cfg) {
                     self.record(&path, is_dir, sig, req, resp);
@@ -885,6 +939,10 @@ impl Run {
             }
         }
         self.prog.queued_dirs.store(0, Ordering::SeqCst);
+        if let Some(why) = self.steady.unanswered() {
+            self.prog.unanswered.store(true, Ordering::SeqCst);
+            self.prog.error.lock().get_or_insert(why);
+        }
     }
 }
 
@@ -1079,9 +1137,9 @@ pub fn start(cfg: DiscoveryConfig, host_header: String, send: Sender) -> Arc<Pro
         let _tool = crate::net::tool_scope("Target");
         let run = Run {
             pace: Pacer::new(cfg.rate_limit, cfg.time_limit_secs),
+            steady: Steady::new(send, &cfg.match_status),
             cfg,
             host_header,
-            send,
             prog: p.clone(),
         };
         run.run();
@@ -1153,7 +1211,12 @@ pub struct Finished {
     pub found: Vec<Found>,
     /// Requests sent, HEAD fallbacks and evidence refetches included.
     pub sent: usize,
-    /// Why the run stopped early (the request cap), if it did.
+    /// Requests that got no answer.
+    pub failed: usize,
+    /// Whether no request got an answer at all.
+    pub unanswered: bool,
+    /// Why the run stopped early (the request cap, a server that refuses),
+    /// if it did.
     pub stopped: Option<String>,
 }
 
@@ -1190,6 +1253,8 @@ pub fn run_to_end(
     Ok(Finished {
         found,
         sent: prog.sent.load(Ordering::SeqCst),
+        failed: prog.failed.load(Ordering::SeqCst),
+        unanswered: prog.unanswered.load(Ordering::SeqCst),
         stopped,
     })
 }
