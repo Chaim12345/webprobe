@@ -377,7 +377,7 @@ with a process that stays (`api`, `mcp` or the desktop app).
 
 ## 401/403 bypass testing
 
-`webprobe-headless bypass URL [-H 'Name: value']...`, the `bypass_forbidden`
+`webprobe-headless bypass URL [-H 'Name: value'] [--write-methods]`, the `bypass_forbidden`
 agent tool and the desktop's site-map item **Engagement tools > Try 403
 bypasses** work like Burp's 403 Bypasser extension and byp4xx. A forbidden
 URL is asked for again in about 40 variants:
@@ -385,10 +385,15 @@ URL is asked for again in about 40 variants:
   `.json`, `/*`, `%2f` and upper case
 - override headers: `X-Original-URL`, `X-Rewrite-URL`, client-IP headers
   set to 127.0.0.1, `X-Forwarded-Host: localhost`, `Referer`
-- other methods, and `X-HTTP-Method-Override` on POST
+- other methods, and `X-HTTP-Method-Override` on POST. `PUT` and `PATCH`
+  carry an empty body, which can empty the resource, so they are sent only
+  with `--write-methods` (`write_methods` for the agent tool)
 
 A variant counts as a bypass when its answer is a 2xx (not HEAD or OPTIONS)
 that differs from the original answer and from the answer to a made-up path.
+`X-Original-URL` and `X-Rewrite-URL` are sent with a request for `/`, so
+their answer must also differ from the home page. A `TRACE` that sends the
+request back does not count.
 
 ## Request smuggling probe
 

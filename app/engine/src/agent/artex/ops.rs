@@ -197,6 +197,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({
                     "url": str_prop("the forbidden URL"),
                     "headers": arr_prop("headers every request carries, as 'Name: value' (a session cookie, say)", "string"),
+                    "write_methods": bool_prop("also try PUT and PATCH with an empty body, which can empty the resource (default false)"),
                 }),
                 &["url"],
             ),
@@ -1173,7 +1174,11 @@ fn bypass_forbidden(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
         })
         .collect();
-    match fb::run_on(ctx.shared.clone(), url, &extra, ctx.cancel) {
+    let write_methods = args
+        .get("write_methods")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    match fb::run_on(ctx.shared.clone(), url, &extra, write_methods, ctx.cancel) {
         Ok(done) => ToolOutcome::ok(
             json!({
                 "baseline_status": done.baseline_status,
