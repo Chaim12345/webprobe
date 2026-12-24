@@ -240,9 +240,10 @@ where
 pub const CSTI_EXPR: &str = "{{a=(7*7.0)}}";
 
 /// burp.Zcle.ZA: reflection contexts (xss::classify ids) the check accepts:
-/// HTML text (19-22) and every attribute value context (4-15).
+/// HTML text (19-22, and a textarea's 27) and every attribute value context
+/// (4-15).
 fn csti_context_ok(ctx: u8) -> bool {
-    matches!(ctx, 4..=15 | 19..=22)
+    matches!(ctx, 4..=15 | 19..=22 | 27)
 }
 
 const VOID_ELEMENTS: [&str; 14] = [

@@ -15,6 +15,9 @@
 //! * text, by the innermost open raw element (Zueq.ZH): script -> the JS
 //!   scanner Zueq.Zu (`"` string 16, `'` string 17, `//` comment 24,
 //!   `/* */` comment 25, code 18), xmp 20, noscript 21, title 22, else 19.
+//!
+//! WebProbe adds three: text of a script's template literal 26, textarea 27
+//! and style 28 (#1816). A tag in the last two is text until they are closed.
 
 /// Event-handler attribute names (burp.Zueq.ZK, decoded at runtime).
 const EVENT_HANDLERS: &str = include_str!("xss_event_handlers.txt");
@@ -37,8 +40,11 @@ fn is_script_url_attr(tag: &str, attr: &str) -> bool {
 /// burp.Zueq.Zu: the JS lexical state at `pos` of a script body.
 fn js_context(script: &str, pos: usize) -> u8 {
     let b = script.as_bytes();
-    // 0 = in "..", 1 = in '..', 2 = code, 3 = // comment, 4 = /* comment
+    // 0 = in "..", 1 = in '..', 2 = code, 3 = // comment, 4 = /* comment,
+    // 5 = in a template literal
     let mut state = 2u8;
+    // The braces open in each `${` the code is inside of.
+    let mut holes: Vec<usize> = Vec::new();
     let mut i = 0;
     while i < pos.min(b.len()) {
         let c = b[i];
@@ -46,6 +52,20 @@ fn js_context(script: &str, pos: usize) -> u8 {
             2 => match c {
                 b'"' => state = 0,
                 b'\'' => state = 1,
+                b'`' => state = 5,
+                b'{' => {
+                    if let Some(open) = holes.last_mut() {
+                        *open += 1;
+                    }
+                }
+                b'}' => match holes.last_mut() {
+                    Some(0) => {
+                        holes.pop();
+                        state = 5;
+                    }
+                    Some(open) => *open -= 1,
+                    None => {}
+                },
                 b'/' if b.get(i + 1) == Some(&b'/') => {
                     state = 3;
                     i += 1;
@@ -68,6 +88,16 @@ fn js_context(script: &str, pos: usize) -> u8 {
                     state = 2;
                 }
             }
+            5 => match c {
+                b'\\' => i += 1,
+                b'`' => state = 2,
+                b'$' if b.get(i + 1) == Some(&b'{') => {
+                    holes.push(0);
+                    state = 2;
+                    i += 1;
+                }
+                _ => {}
+            },
             _ => {
                 if c == b'*' && b.get(i + 1) == Some(&b'/') {
                     state = 2;
@@ -82,6 +112,7 @@ fn js_context(script: &str, pos: usize) -> u8 {
         1 => 17,
         3 => 24,
         4 => 25,
+        5 => 26,
         _ => 18,
     }
 }
@@ -137,6 +168,7 @@ pub fn classify(body: &str, pos: usize) -> u8 {
                 || tag == "title"
                 || tag == "noscript"
                 || tag == "style"
+                || tag == "textarea"
             {
                 // raw text up to the matching close tag
                 let close = format!("</{tag}");
@@ -168,6 +200,10 @@ fn text_context(open: &[String], body: &str, start: usize, pos: usize) -> u8 {
         21
     } else if has("title") {
         22
+    } else if has("textarea") {
+        27
+    } else if has("style") {
+        28
     } else {
         19
     }
@@ -306,6 +342,9 @@ pub fn xss_templates(context: u8) -> Vec<XssTemplate> {
         23 => vec![xt("{M}--><script>{P}</script>{M2}", "-->")],
         24 => vec![xt("{M}\n{P}//{M2}", "\n")],
         25 => vec![xt("{M}*/{P}/*{M2}", "*/")],
+        26 => vec![xt("{M}${{P}}{M2}", "${"), xt("{M}`-{P}-`{M2}", "`-")],
+        27 => vec![xt("{M}</textarea><script>{P}</script>{M2}", "</textarea>")],
+        28 => vec![xt("{M}</style><script>{P}</script>{M2}", "</style>")],
         _ => vec![],
     }
 }
@@ -355,11 +394,6 @@ fn xss_variants(payload: &str) -> Vec<String> {
     ]
 }
 
-/// burp.Zi6p reflected XSS: classify where a marker reflects, then try that
-/// context's breakout templates. A template succeeds when the whole expanded
-/// payload survives unencoded in the response body (an approximation of
-/// Burp's HTML re-parse, burp.Zi_x/Zw8c). Appended first, then replaced
-/// (burp.Zguu APPEND then REPLACE).
 /// Whether a browser would parse this response as markup, so that markup
 /// echoed in it can run. A response declared as JSON, script or a style
 /// sheet is used as that: a `<script>` inside a JSON string is data. No
@@ -390,6 +424,31 @@ pub fn renders_as_markup(response: &[u8]) -> bool {
         || kind == "application/x-javascript")
 }
 
+/// How many reflections of one value are looked at.
+const MAX_REFLECTIONS: usize = 64;
+
+/// The contexts a value is reflected in, in page order and once each.
+fn reflection_contexts(body: &str, marker: &str) -> Vec<u8> {
+    let mut contexts = Vec::new();
+    for (pos, _) in body.match_indices(marker).take(MAX_REFLECTIONS) {
+        let context = classify(body, pos);
+        if !contexts.contains(&context) {
+            contexts.push(context);
+        }
+    }
+    contexts
+}
+
+/// burp.Zi6p reflected XSS: classify where a marker reflects, then try those
+/// contexts' breakout templates. A template succeeds when the whole expanded
+/// payload survives unencoded in the response body (an approximation of
+/// Burp's HTML re-parse, burp.Zi_x/Zw8c). Appended first, then replaced
+/// (burp.Zguu APPEND then REPLACE).
+///
+/// A page often shows a value more than once, encoded in its title and as it
+/// is in a script, so every place is tried (#1816). A payload for one place
+/// proves nothing in another (`";alert(1)//` is harmless as text): with
+/// several, it has to come back in a place it was made for.
 pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
     value: &str,
     mut send: F,
@@ -414,14 +473,20 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
         };
         let Some(resp) = send(&probe) else { continue };
         let body = body_of(&resp);
-        let Some(pos) = body.find(&marker) else {
-            continue;
-        };
-        let context = classify(&body, pos);
-        for t in xss_templates(context) {
+        let contexts = reflection_contexts(&body, &marker);
+        // Contexts that share a template share its requests.
+        let mut attempts: Vec<(&'static str, Vec<u8>)> = Vec::new();
+        for &context in &contexts {
+            for t in xss_templates(context) {
+                match attempts.iter_mut().find(|(sent, _)| *sent == t.template) {
+                    Some((_, places)) => places.push(context),
+                    None => attempts.push((t.template, vec![context])),
+                }
+            }
+        }
+        for (template, places) in attempts {
             let (m, m2) = (rnd(), rnd());
-            let expanded = t
-                .template
+            let expanded = template
                 .replace("{P}", XSS_POCS[0])
                 .replace("{M2}", &m2)
                 .replace("{M}", &m);
@@ -432,7 +497,19 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
                     variant.clone()
                 };
                 let Some(r) = send(&v) else { continue };
-                if renders_as_markup(&r) && body_of(&r).contains(&expanded) {
+                if !renders_as_markup(&r) {
+                    continue;
+                }
+                let body = body_of(&r);
+                let hit = body
+                    .match_indices(&expanded)
+                    .take(MAX_REFLECTIONS)
+                    .map(|(at, _)| match contexts.as_slice() {
+                        [only] => *only,
+                        _ => classify(&body, at),
+                    })
+                    .find(|at| places.contains(at));
+                if let Some(context) = hit {
                     return Some(XssHit {
                         payload: v,
                         context,
@@ -452,7 +529,9 @@ mod tests {
     fn xss_templates_cover_the_main_contexts() {
         // every context the classifier can emit has at least one template,
         // except the pure code context 18 which already executes.
-        for c in [19u8, 4, 5, 6, 7, 8, 12, 16, 17, 20, 22, 23, 24, 25] {
+        for c in [
+            19u8, 4, 5, 6, 7, 8, 12, 16, 17, 20, 22, 23, 24, 25, 26, 27, 28,
+        ] {
             assert!(!xss_templates(c).is_empty(), "context {c} has no template");
         }
         // text breakout uses Burp's real <script>/<ScRiPt>/onerror payloads.
@@ -621,6 +700,75 @@ mod tests {
             17,
             "escaped quote stays in the string"
         );
+        assert_eq!(at("<textarea>X</textarea>"), 27);
+        assert_eq!(at("<style>a{color:X}</style>"), 28);
+        assert_eq!(at("<textarea>a</textarea>X"), 19);
+        assert_eq!(at("<script>var a = `b ${c({d:1})} X`;</script>"), 26);
+        assert_eq!(at("<script>var a = `b ${c({d:X})}`;</script>"), 18);
+        assert_eq!(at("<script>var a = `\\``; X</script>"), 18);
+        assert_eq!(at("<script>var a = `${'X'}`;</script>"), 17);
+    }
+
+    /// #1816: every place a value is shown in is tried, not only the first.
+    #[test]
+    fn each_place_a_value_is_reflected_in_is_tried() {
+        let angle = |v: &str| v.replace('<', "&lt;").replace('>', "&gt;");
+        let page = |body: String| {
+            Some(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{body}").into_bytes())
+        };
+        let script = |v: &str| format!("<script>var s=\"{}\";</script>", angle(v));
+        let hit = run_xss_check("q", |v| {
+            page(format!("<title>{}</title>{}", html_escape(v), script(v)))
+        })
+        .expect("the script after the title");
+        assert_eq!(hit.context, 16);
+        // An attribute first, then a heading.
+        let hit = run_xss_check("q", |v| {
+            page(format!("<input value=\"{}\"><h1>{v}</h1>", html_escape(v)))
+        })
+        .expect("the heading after the search box");
+        assert_eq!(hit.context, 19);
+        for (open, close, context) in [
+            ("<textarea>", "</textarea>", 27),
+            ("<style>", "</style>", 28),
+        ] {
+            let hit = run_xss_check("q", |v| page(format!("{open}{v}{close}"))).unwrap();
+            assert_eq!(hit.context, context);
+            assert!(hit.payload.contains(close), "{}", hit.payload);
+        }
+        let literal = |v: &str| page(format!("<script>f(`{}`)</script>", angle(v)));
+        let hit = run_xss_check("q", literal).expect("a template literal");
+        assert!(hit.payload.contains("${alert(1)}"), "{}", hit.payload);
+    }
+
+    /// A payload for a script that comes back as it is in plain text, while
+    /// the script has it escaped, is no hole.
+    #[test]
+    fn a_payload_counts_only_in_a_place_it_was_made_for() {
+        let safe = |v: &str| {
+            let text = v.replace('<', "&lt;").replace('>', "&gt;");
+            let script = text.replace('\\', "\\\\").replace('"', "\\\"");
+            Some(
+                format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>{text}</p><script>var s=\"{script}\";</script>")
+                    .into_bytes(),
+            )
+        };
+        assert!(run_xss_check("q", safe).is_none());
+    }
+
+    /// Two places with the same templates cost no more requests than one.
+    #[test]
+    fn places_of_one_kind_share_their_requests() {
+        let count = |places: usize| {
+            let mut sent = 0;
+            let _ = run_xss_check("q", |v| {
+                sent += 1;
+                let text = format!("<p>{}</p>", html_escape(v)).repeat(places);
+                Some(format!("HTTP/1.1 200 OK\r\n\r\n{text}").into_bytes())
+            });
+            sent
+        };
+        assert_eq!(count(5), count(1));
     }
 
     /// A payload echoed inside a JSON response is data, not script: no
