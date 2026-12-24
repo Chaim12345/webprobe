@@ -357,7 +357,8 @@ like subfinder plus httpx:
    crt.sh. Names from `--wordlist` are added.
 2. Each name is resolved.
 3. Resolving names are asked for `/` over HTTPS, then HTTP, for status and
-   page title.
+   page title. A name outside the Target scope is not asked: it is listed
+   as "not probed: out of scope" (`out_of_scope` in the JSON).
 
 **The domain is sent to Cert Spotter and crt.sh.** Nothing else goes to a
 third party; the probes go to the subdomains themselves. Options:
@@ -366,8 +367,10 @@ third party; the probes go to the subdomains themselves. Options:
 - `--threads N` (default 32)
 - `--json`
 
-The agent tool refuses an out-of-scope domain and drops probe results for
-sites outside scope.
+The scope is the project's in the desktop and the last `--config-file`'s
+`target.scope` on the command line. The agent tool goes by the call's
+`origins` and the project's exclude rules, and refuses an out-of-scope
+domain.
 
 ## Recon pipeline
 
@@ -388,9 +391,9 @@ feroxbuster pipeline does:
    2000; 0 means no cap). The desktop item always runs this pass.
 
 **A domain is sent to Cert Spotter and crt.sh**, as in `subdomains`; a URL
-sends nothing to a third party. The agent tool refuses an out-of-scope
-target and looks only at live sites in scope. `--json` prints the whole
-report.
+sends nothing to a third party. The scope is asked
+as in `subdomains`, before every request to a site or a script. Stop also
+ends the content pass. `--json` prints the whole report.
 
 ## Content discovery inside a scan
 

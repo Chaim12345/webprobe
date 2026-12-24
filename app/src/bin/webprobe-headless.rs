@@ -429,6 +429,23 @@ fn apply_config_message_options(shared: &net::Shared, flags: &BurpFlags) {
     }
 }
 
+/// The scope of the last `--config-file` that has one, for the commands
+/// that find their own targets (`subdomains`, `recon`).
+fn apply_config_scope(shared: &net::Shared, flags: &BurpFlags) {
+    for f in &flags.config_files {
+        let json = (std::fs::read_to_string(f).ok())
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let mut notes = Vec::new();
+        let scope = json.and_then(|json| burp_config::scope_from_options(&json, &mut notes));
+        for n in notes {
+            eprintln!("{f}: {n}");
+        }
+        if let Some(scope) = scope {
+            *shared.scope.lock() = scope;
+        }
+    }
+}
+
 /// Overlay the loaded scan configurations on the shared scan settings
 /// (Burp applies --config-file before the run starts) and note the keys
 /// WebProbe does not apply.
@@ -2636,11 +2653,14 @@ fn subdomains_cmd(mut args: Vec<String>) {
     }
     let shared = net::Shared::new();
     apply_config_message_options(&shared, &flags);
+    apply_config_scope(&shared, &flags);
+    let scope = shared.scope.lock().clone();
     let start = Instant::now();
     match sd::run_on(
         shared,
         &args[0],
         &cfg,
+        &|url| scope.admits_found(url),
         &std::sync::atomic::AtomicBool::new(false),
     ) {
         Ok(done) => {
@@ -2660,10 +2680,13 @@ fn subdomains_cmd(mut args: Vec<String>) {
                             .as_ref()
                             .map(|u| format!("{u} [{}]", s.status.unwrap_or(0)))
                             .unwrap_or_default(),
-                        s.title
-                            .as_ref()
-                            .map(|t| format!(" {t}"))
-                            .unwrap_or_default()
+                        if s.out_of_scope {
+                            "not probed: out of scope".to_string()
+                        } else {
+                            (s.title.as_ref())
+                                .map(|t| format!(" {t}"))
+                                .unwrap_or_default()
+                        }
                     );
                 }
             }
@@ -2720,12 +2743,14 @@ fn recon_cmd(mut args: Vec<String>) {
     let shared = net::Shared::new();
     apply_config_message_options(&shared, &flags);
     add_client_certs(&shared, certs);
+    apply_config_scope(&shared, &flags);
+    let scope = shared.scope.lock().clone();
     let start = Instant::now();
     let r = rc::run_on(
         shared,
         &args[0],
         &cfg,
-        &|_| true,
+        &|url| scope.admits_found(url),
         &std::sync::atomic::AtomicBool::new(false),
     )
     .unwrap_or_else(|e| {
@@ -2764,14 +2789,25 @@ fn recon_cmd(mut args: Vec<String>) {
             for c in &h.content {
                 println!("   content  {c}");
             }
+            if h.scripts_out_of_scope > 0 {
+                println!(
+                    "   scripts not read, out of scope: {}",
+                    h.scripts_out_of_scope
+                );
+            }
         }
     }
     eprintln!(
         "{}",
         webprobe_core::util::plurals(format!(
-            "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}, in {:.1}s",
+            "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}{}, in {:.1}s",
             r.subdomains.len(),
             r.hosts.len(),
+            if r.out_of_scope > 0 {
+                format!(" ({} not probed: out of scope)", r.out_of_scope)
+            } else {
+                String::new()
+            },
             if r.over_limit > 0 {
                 format!(" ({} more over --max-hosts)", r.over_limit)
             } else {
@@ -3628,7 +3664,8 @@ fn discover_cmd(mut args: Vec<String>) {
         export_ca(&shared, &dir);
     }
     let start = Instant::now();
-    let result = webprobe_core::discovery::run_to_end(shared.clone(), &origin, cfg, |f| {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let result = webprobe_core::discovery::run_to_end(shared.clone(), &origin, cfg, &never, |f| {
         let url = format!("{origin}{}", f.path);
         if json {
             println!(

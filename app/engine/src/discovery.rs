@@ -1165,6 +1165,7 @@ pub fn run_to_end(
     shared: Arc<crate::net::Shared>,
     origin: &str,
     cfg: DiscoveryConfig,
+    stop: &AtomicBool,
     mut on_found: impl FnMut(&Found),
 ) -> Result<Finished, NotAnOrigin> {
     let (https, host, port, authority) =
@@ -1182,6 +1183,9 @@ pub fn run_to_end(
         }
         if done {
             break;
+        }
+        if stop.load(Ordering::SeqCst) {
+            prog.stop.store(true, Ordering::SeqCst);
         }
         std::thread::park_timeout(std::time::Duration::from_millis(100));
     }
