@@ -470,6 +470,10 @@ pub fn pooled_exchange(
     )
 }
 
+/// How long a request that puts a target back as it was may wait: for its
+/// place in the pool, to connect, and for each piece of its answer.
+pub(crate) const RESTORE_WAIT: Duration = Duration::from_secs(10);
+
 pub(crate) fn pooled_with(
     shared: &crate::net::Shared,
     ctx: &crate::net::SendContext,
@@ -478,15 +482,17 @@ pub(crate) fn pooled_with(
     port: u16,
     raw: &[u8],
 ) -> crate::net::Upstream {
-    let _permit = scan_permits(shared).acquire(shared);
+    let give_up = ctx.restores.then(|| Instant::now() + RESTORE_WAIT);
+    let _permit = scan_permits(shared).acquire_until(shared, give_up);
     // A stopped scan is let past a full pool so its stop never hangs; it
     // must not then send, or a cancel would put requests on the wire over
     // the pool's limit.
-    if shared
-        .scan
-        .run()
-        .stop
-        .load(std::sync::atomic::Ordering::SeqCst)
+    if !ctx.restores
+        && shared
+            .scan
+            .run()
+            .stop
+            .load(std::sync::atomic::Ordering::SeqCst)
     {
         return crate::net::Upstream::default();
     }
@@ -540,6 +546,14 @@ impl ScanPermitsSlot {
     /// wait (its send is about to be refused or cut short anyway), so a
     /// stop never hangs behind a full pool.
     pub fn acquire(&self, shared: &crate::net::Shared) -> ScanPermit {
+        self.acquire_until(shared, None)
+    }
+
+    /// [`ScanPermitsSlot::acquire`]; with `give_up`, for a request that is
+    /// sent after a stop too, a stop does not end the wait and that time
+    /// does. The request then goes over the limit: leaving a target changed
+    /// is worse than one request too many.
+    fn acquire_until(&self, shared: &crate::net::Shared, give_up: Option<Instant>) -> ScanPermit {
         let stopped = || {
             shared
                 .scan
@@ -559,13 +573,7 @@ impl ScanPermitsSlot {
             } else {
                 crate::net::MAX_SCAN_CONCURRENCY
             };
-            if *n < limit
-                || shared
-                    .scan
-                    .run()
-                    .stop
-                    .load(std::sync::atomic::Ordering::SeqCst)
-            {
+            if *n < limit || give_up.map_or_else(stopped, |at| Instant::now() >= at) {
                 *n += 1;
                 break;
             }
