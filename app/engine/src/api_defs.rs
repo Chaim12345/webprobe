@@ -11,9 +11,14 @@
 //! are resolved here, from the collection's and the caller's variables,
 //! since the host must be known.
 //!
-//! Not handled: OpenAPI `allOf`/`oneOf` composition beyond taking the first branch, and WSDL 2.0.
+//! Not handled: WSDL 2.0, and of an OpenAPI `oneOf` or `anyOf` only one branch is used.
 
 use serde_json::{Map, Value, json};
+
+mod media;
+#[cfg(test)]
+mod request_tests;
+pub(crate) use media::{example, first_example, is_binary, is_json, media_type, properties};
 
 /// One operation of a definition as a request.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -45,8 +50,10 @@ pub enum ApiDefError {
     Unknown(String),
     #[error("the definition names no server URL; give a base URL")]
     NoServer,
-    #[error("the base URL {0:?} is not an http:// or https:// URL")]
+    #[error("{0:?} is not an http:// or https:// URL with a host name")]
     BadBase(String),
+    #[error("the server URL {0:?} has a variable with no default; give a base URL")]
+    ServerVariable(String),
     #[error("the WSDL could not be read: {0}")]
     Xml(String),
     #[error("the definition has no operations")]
@@ -154,7 +161,8 @@ pub fn requests_with(
     Ok(out)
 }
 
-/// scheme, authority ("host" or "host:port") and path prefix of a URL.
+/// scheme, authority ("host" or "host:port") and target (path and query, as
+/// written) of a URL.
 fn split_url(url: &str) -> Result<(bool, String, String), ApiDefError> {
     let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
@@ -163,18 +171,19 @@ fn split_url(url: &str) -> Result<(bool, String, String), ApiDefError> {
     } else {
         return Err(ApiDefError::BadBase(url.to_string()));
     };
-    let (auth, path) = match rest.find('/') {
+    let rest = rest.split('#').next().unwrap_or_default();
+    let (auth, target) = match rest.find(['/', '?']) {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, ""),
     };
-    if auth.is_empty() {
+    if !plausible_authority(auth) {
         return Err(ApiDefError::BadBase(url.to_string()));
     }
-    Ok((
-        https,
-        auth.to_string(),
-        path.trim_end_matches('/').to_string(),
-    ))
+    let target = match target {
+        t if t.starts_with('/') => t.to_string(),
+        t => format!("/{t}"),
+    };
+    Ok((https, auth.to_string(), target))
 }
 
 fn build(
@@ -300,63 +309,6 @@ pub(crate) fn deref<'a>(doc: &'a Value, v: &'a Value) -> &'a Value {
     cur
 }
 
-/// An example value for a schema: its example or default, else one by type.
-pub(crate) fn example(doc: &Value, schema: &Value, depth: usize) -> Value {
-    let s = deref(doc, schema);
-    if let Some(e) = s.get("example").or_else(|| s.get("default")) {
-        return e.clone();
-    }
-    if let Some(first) = s
-        .get("enum")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-    {
-        return first.clone();
-    }
-    if depth > 6 {
-        return Value::Null;
-    }
-    for key in ["allOf", "oneOf", "anyOf"] {
-        if let Some(first) = s.get(key).and_then(Value::as_array).and_then(|a| a.first()) {
-            return example(doc, first, depth + 1);
-        }
-    }
-    let ty = s.get("type").and_then(Value::as_str).unwrap_or_else(|| {
-        if s.get("properties").is_some() {
-            "object"
-        } else {
-            "string"
-        }
-    });
-    match ty {
-        "object" => {
-            let mut m = Map::new();
-            if let Some(props) = s.get("properties").and_then(Value::as_object) {
-                for (k, p) in props {
-                    m.insert(k.clone(), example(doc, p, depth + 1));
-                }
-            }
-            Value::Object(m)
-        }
-        "array" => {
-            let item = s
-                .get("items")
-                .map_or(json!("string"), |i| example(doc, i, depth + 1));
-            json!([item])
-        }
-        "integer" => json!(1),
-        "number" => json!(1.5),
-        "boolean" => json!(true),
-        _ => match s.get("format").and_then(Value::as_str) {
-            Some("date") => json!("2026-01-01"),
-            Some("date-time") => json!("2026-01-01T00:00:00Z"),
-            Some("email") => json!("user@example.com"),
-            Some("uuid") => json!("00000000-0000-4000-8000-000000000000"),
-            _ => json!("string"),
-        },
-    }
-}
-
 pub(crate) fn scalar(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -367,129 +319,111 @@ pub(crate) fn scalar(v: &Value) -> String {
 
 fn openapi(doc: &Value, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefError> {
     let swagger2 = doc.get("swagger").is_some();
-    let server = match base {
-        Some(b) => b.to_string(),
-        None if swagger2 => {
-            let host = doc
-                .get("host")
-                .and_then(Value::as_str)
-                .ok_or(ApiDefError::NoServer)?;
-            let scheme = doc
-                .get("schemes")
-                .and_then(Value::as_array)
-                .and_then(|a| {
-                    a.iter()
-                        .find(|s| s.as_str() == Some("https"))
-                        .or_else(|| a.first())
-                })
-                .and_then(Value::as_str)
-                .unwrap_or("https");
-            let bp = doc.get("basePath").and_then(Value::as_str).unwrap_or("");
-            format!("{scheme}://{host}{bp}")
-        }
-        None => doc
-            .pointer("/servers/0/url")
+    let swagger_server = || {
+        let host = doc.get("host").and_then(Value::as_str)?;
+        let scheme = doc
+            .get("schemes")
+            .and_then(Value::as_array)
+            .and_then(|a| {
+                a.iter()
+                    .find(|s| s.as_str() == Some("https"))
+                    .or_else(|| a.first())
+            })
             .and_then(Value::as_str)
-            .filter(|u| u.starts_with("http"))
-            .ok_or(ApiDefError::NoServer)?
-            .to_string(),
+            .unwrap_or("https");
+        let bp = doc.get("basePath").and_then(Value::as_str).unwrap_or("");
+        Some(format!("{scheme}://{host}{bp}"))
     };
-    let (https, authority, prefix) = split_url(&server)?;
+    let server = match base {
+        Some(b) => Some(b.to_string()),
+        None if swagger2 => swagger_server(),
+        None => server_url(doc)?,
+    };
     let mut out = Vec::new();
     let Some(paths) = doc.get("paths").and_then(Value::as_object) else {
         return Ok(out);
     };
     for (path, item) in paths {
         let item = deref(doc, item);
-        let shared: Vec<Value> = item
-            .get("parameters")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
         for method in ["get", "put", "post", "delete", "options", "head", "patch"] {
             let Some(op) = item.get(method) else { continue };
-            let mut params = shared.clone();
-            params.extend(
-                op.get("parameters")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default(),
-            );
+            // The nearest `servers` counts, unless the caller gave a base URL.
+            let own = match base {
+                Some(_) => None,
+                None => server_url(op)?.map_or_else(|| server_url(item), |u| Ok(Some(u)))?,
+            };
+            let server = own.as_ref().or(server.as_ref());
+            let (https, authority, prefix) = split_url(server.ok_or(ApiDefError::NoServer)?)?;
+            let prefix = prefix.trim_end_matches('/');
+            // The operation's parameter wins over the path's of that name.
+            let mut params: Vec<&Value> = Vec::new();
+            for param in [item, op]
+                .iter()
+                .filter_map(|holder| holder.get("parameters")?.as_array())
+                .flatten()
+            {
+                let param = deref(doc, param);
+                let same = |key: &str, other: &Value| other.get(key) == param.get(key);
+                params.retain(|other| !(same("name", other) && same("in", other)));
+                params.push(param);
+            }
+            let mut notes = Vec::new();
             let mut p = path.clone();
             let mut query = Vec::new();
             let mut headers = Vec::new();
             let mut cookies = Vec::new();
             let mut form = Vec::new();
-            let mut body: Option<(&str, String)> = None;
-            for param in &params {
-                let param = deref(doc, param);
+            let mut body: Option<(String, String)> = None;
+            for param in params {
                 let name = param.get("name").and_then(Value::as_str).unwrap_or("");
                 let schema = param.get("schema").unwrap_or(param);
-                let value = param
+                let given = param
                     .get("example")
                     .cloned()
-                    .unwrap_or_else(|| example(doc, schema, 0));
+                    .or_else(|| first_example(doc, param));
+                let value = given.unwrap_or_else(|| example(doc, schema));
+                if param.get("in").and_then(Value::as_str) == Some("formData") {
+                    form.push((name, value, is_binary(doc, param)));
+                    continue;
+                }
                 let value = scalar(&value);
                 match param.get("in").and_then(Value::as_str) {
                     Some("path") => p = p.replace(&format!("{{{name}}}"), &enc(&value)),
                     Some("query") => query.push(format!("{}={}", enc(name), enc(&value))),
                     Some("header") => headers.push((name.to_string(), value)),
                     Some("cookie") => cookies.push(format!("{name}={value}")),
-                    Some("formData") => form.push(format!("{}={}", enc(name), enc(&value))),
                     Some("body") => {
-                        let b = example(doc, param.get("schema").unwrap_or(&Value::Null), 0);
-                        body = Some(("application/json", b.to_string()));
+                        let schema = param.get("schema").unwrap_or(&Value::Null);
+                        let ct = consumes(doc, op)
+                            .into_iter()
+                            .reduce(|a, b| if !is_json(a) && is_json(b) { b } else { a })
+                            .unwrap_or("application/json");
+                        body = Some(media::typed_body(doc, ct, schema, None, &mut notes));
                     }
                     _ => {}
                 }
             }
             if !form.is_empty() && body.is_none() {
-                body = Some(("application/x-www-form-urlencoded", form.join("&")));
+                let types = consumes(doc, op);
+                let urlencoded =
+                    types.is_empty() || types.iter().any(|ct| media_type(ct) == media::URLENCODED);
+                let file = form.iter().any(|(_, _, file)| *file);
+                body = Some(if file || !urlencoded {
+                    media::multipart(form.into_iter())
+                } else {
+                    let pairs: Vec<String> = form
+                        .iter()
+                        .map(|(k, v, _)| format!("{}={}", enc(k), enc(&scalar(v))))
+                        .collect();
+                    (media::URLENCODED.to_string(), pairs.join("&"))
+                });
             }
-            if let Some(rb) = op.get("requestBody").map(|r| deref(doc, r)) {
-                let content = rb.get("content").and_then(Value::as_object);
-                if let Some(content) = content {
-                    let pick = [
-                        "application/json",
-                        "application/x-www-form-urlencoded",
-                        "application/xml",
-                        "text/plain",
-                    ]
-                    .iter()
-                    .find_map(|ct| content.get(*ct).map(|m| (*ct, m)))
-                    .or_else(|| content.iter().next().map(|(k, m)| (k.as_str(), m)));
-                    if let Some((ct, media)) = pick {
-                        let value = media.get("example").cloned().unwrap_or_else(|| {
-                            example(doc, media.get("schema").unwrap_or(&Value::Null), 0)
-                        });
-                        let text = if ct == "application/x-www-form-urlencoded" {
-                            value
-                                .as_object()
-                                .map(|m| {
-                                    m.iter()
-                                        .map(|(k, v)| format!("{}={}", enc(k), enc(&scalar(v))))
-                                        .collect::<Vec<_>>()
-                                        .join("&")
-                                })
-                                .unwrap_or_default()
-                        } else if ct.contains("json") {
-                            value.to_string()
-                        } else {
-                            scalar(&value)
-                        };
-                        // The content type stays as the definition names it.
-                        let ct: &str = if ct == "application/json"
-                            || ct == "application/x-www-form-urlencoded"
-                            || ct == "application/xml"
-                            || ct == "text/plain"
-                        {
-                            ct
-                        } else {
-                            "application/json"
-                        };
-                        body = Some((ct, text));
-                    }
-                }
+            if let Some(content) = op
+                .get("requestBody")
+                .and_then(|r| deref(doc, r).get("content"))
+                .and_then(Value::as_object)
+            {
+                body = media::body(doc, content, &mut notes).or(body);
             }
             if !cookies.is_empty() {
                 headers.push(("Cookie".into(), cookies.join("; ")));
@@ -500,21 +434,96 @@ fn openapi(doc: &Value, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefErr
                 target.push_str(&query.join("&"));
             }
             let m = method.to_ascii_uppercase();
-            out.push(build(
+            let mut request = build(
                 format!("{m} {prefix}{path}"),
                 https,
                 &authority,
                 &m,
                 &target,
                 &headers,
-                body,
-            ));
+                body.as_ref().map(|(ct, text)| (ct.as_str(), text.clone())),
+            );
+            request.notes = notes;
+            out.push(request);
         }
     }
     Ok(out)
 }
 
+/// The first absolute URL of a holder's `servers`, its variables filled
+/// with their defaults.
+fn server_url(holder: &Value) -> Result<Option<String>, ApiDefError> {
+    let servers = holder.get("servers").and_then(Value::as_array);
+    let mut unfilled = None;
+    for server in servers.into_iter().flatten() {
+        let Some(url) = server.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut filled = url.to_string();
+        let variables = server.get("variables").and_then(Value::as_object);
+        for (name, variable) in variables.into_iter().flatten() {
+            let value = variable
+                .get("default")
+                .or_else(|| variable.get("enum").and_then(|e| e.get(0)));
+            if let Some(value) = value {
+                filled = filled.replace(&format!("{{{name}}}"), &scalar(value));
+            }
+        }
+        if filled.contains('{') {
+            unfilled.get_or_insert_with(|| url.to_string());
+        } else if filled.starts_with("http://") || filled.starts_with("https://") {
+            return Ok(Some(filled));
+        }
+    }
+    unfilled.map_or(Ok(None), |url| Err(ApiDefError::ServerVariable(url)))
+}
+
+/// The content types a Swagger 2.0 operation takes.
+fn consumes<'a>(doc: &'a Value, op: &'a Value) -> Vec<&'a str> {
+    let types = op.get("consumes").or_else(|| doc.get("consumes"));
+    let types = types.and_then(Value::as_array).into_iter().flatten();
+    types.filter_map(Value::as_str).collect()
+}
+
 // ---------------------------------------------------------------- Postman
+
+/// Fill the `:name` segments of a request target with the values the URL's
+/// `variable` list gives them. One without a value stays.
+fn fill_path_variables(target: &str, url: Option<&Value>) -> String {
+    let given = url.and_then(|u| u.get("variable")?.as_array());
+    let value = |name: &str| {
+        let all = given.into_iter().flatten();
+        let mut found = all.filter(|v| v.get("key").and_then(Value::as_str) == Some(name));
+        let value = scalar(found.next()?.get("value")?);
+        (!value.is_empty()).then(|| enc_keep_vars(&value))
+    };
+    let (path, query) = target.split_at(target.find('?').unwrap_or(target.len()));
+    let segments: Vec<String> = path
+        .split('/')
+        .map(|s| {
+            let filled = s.strip_prefix(':').and_then(value);
+            filled.unwrap_or_else(|| s.to_string())
+        })
+        .collect();
+    segments.join("/") + query
+}
+
+/// A Postman GraphQL body as the JSON that is sent. The variables are JSON
+/// text already, perhaps with `{{names}}` in it, and go in as written.
+fn graphql_body(graphql: &Value) -> String {
+    let text = |key: &str| graphql.get(key).map(scalar).unwrap_or_default();
+    let mut out = format!("{{\"query\":{}", json!(text("query")));
+    if !text("operationName").trim().is_empty() {
+        out.push_str(&format!(
+            ",\"operationName\":{}",
+            json!(text("operationName"))
+        ));
+    }
+    if !text("variables").trim().is_empty() {
+        out.push_str(&format!(",\"variables\":{}", text("variables").trim()));
+    }
+    out + "}"
+}
 
 /// Replace `{{name}}` with the collection's variables (unknown ones stay).
 fn subst(s: &str, vars: &[(String, String)]) -> String {
@@ -559,6 +568,9 @@ fn postman(
                 .collect()
         })
         .unwrap_or_default();
+    // Requests that are left out, for the notes of the one after them.
+    let mut left_out: Vec<String> = Vec::new();
+    let mut first_problem = None;
     while let Some((item, pre, post, auth)) = stack.pop() {
         let pre = join_script(&pre, &item_script(item, "prerequest"));
         let post = join_script(&post, &item_script(item, "test"));
@@ -609,12 +621,15 @@ fn postman(
             },
             None => url,
         };
-        let (https, authority, path) = split_url(&url)?;
-        let path = if path.is_empty() {
-            "/".to_string()
-        } else {
-            path
+        let (https, authority, target) = match split_url(&url) {
+            Ok(parts) => parts,
+            Err(e) => {
+                left_out.push(format!("the request {name:?} is left out: {e}"));
+                first_problem.get_or_insert(e);
+                continue;
+            }
         };
+        let target = fill_path_variables(&target, req.get("url"));
         let headers: Vec<(String, String)> = req
             .get("header")
             .and_then(Value::as_array)
@@ -672,13 +687,7 @@ fn postman(
                 // Multipart is sent url-encoded: the same parameters, which
                 // the scanner attacks the same way.
                 "formdata" => Some(("application/x-www-form-urlencoded", pairs("formdata")?)),
-                "graphql" => {
-                    let q = b
-                        .pointer("/graphql/query")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    Some(("application/json", json!({"query": q}).to_string()))
-                }
+                "graphql" => Some(("application/json", graphql_body(b.get("graphql")?))),
                 _ => None,
             }
         });
@@ -687,14 +696,20 @@ fn postman(
             https,
             &authority,
             &method,
-            &path,
+            &target,
             &headers,
             body,
         );
+        r.notes = std::mem::take(&mut left_out);
         r.pre_request_script = pre;
         r.post_response_script = post;
         r.auth = own_auth(req).or(auth).cloned();
         out.push(r);
+    }
+    match (out.last_mut(), first_problem) {
+        (Some(last), _) => last.notes.append(&mut left_out),
+        (None, Some(problem)) => return Err(problem),
+        (None, None) => {}
     }
     Ok(out)
 }
@@ -708,6 +723,85 @@ fn starts_with_curl(t: &str) -> bool {
         .map(str::trim)
         .find(|l| !l.is_empty() && !l.starts_with('#'))
         .is_some_and(|l| l == "curl" || l.starts_with("curl "))
+}
+
+/// The text of a `$'...'` quote that opens before `at`, and where the next
+/// character is; `None` when it is not closed. Browsers write "Copy as cURL"
+/// this way: `!` is `\u0021`, and an emoji is two `\uXXXX` halves.
+fn ansi_c_quoted(c: &[char], at: usize) -> Option<(String, usize)> {
+    let digits = |from: usize, radix: u32, most: usize| {
+        let n = c[from.min(c.len())..]
+            .iter()
+            .take(most)
+            .take_while(|d| d.is_digit(radix))
+            .count();
+        let text: String = c[from.min(c.len())..][..n].iter().collect();
+        (u32::from_str_radix(&text, radix).ok(), from + n)
+    };
+    // Bytes, since `\xNN` names one and a character may take several.
+    let mut out: Vec<u8> = Vec::new();
+    let put = |out: &mut Vec<u8>, ch: char| {
+        out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+    };
+    let mut i = at;
+    loop {
+        let ch = *c.get(i)?;
+        if ch == '\'' {
+            return Some((String::from_utf8_lossy(&out).into_owned(), i + 1));
+        }
+        if ch != '\\' {
+            put(&mut out, ch);
+            i += 1;
+            continue;
+        }
+        let e = *c.get(i + 1)?;
+        let (value, end) = match e {
+            'x' => digits(i + 2, 16, 2),
+            'u' => digits(i + 2, 16, 4),
+            'U' => digits(i + 2, 16, 8),
+            '0'..='7' => digits(i + 1, 8, 3),
+            _ => (None, i + 2),
+        };
+        match (e, value) {
+            ('x' | '0'..='7', Some(byte)) => out.push(byte as u8),
+            ('u' | 'U', Some(high @ 0xD800..=0xDBFF)) if c[end..].starts_with(&['\\', 'u']) => {
+                let (low, after) = digits(end + 2, 16, 4);
+                let pair = low.filter(|low| (0xDC00..=0xDFFF).contains(low));
+                if let Some(low) = pair {
+                    let code = 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00);
+                    put(&mut out, char::from_u32(code).unwrap_or('\u{fffd}'));
+                    i = after;
+                    continue;
+                }
+                put(&mut out, '\u{fffd}');
+            }
+            ('u' | 'U', Some(code)) => {
+                put(&mut out, char::from_u32(code).unwrap_or('\u{fffd}'));
+            }
+            _ => {
+                let plain = match e {
+                    'a' => '\u{7}',
+                    'b' => '\u{8}',
+                    'e' | 'E' => '\u{1b}',
+                    'f' => '\u{c}',
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    'v' => '\u{b}',
+                    '\\' | '\'' | '"' | '?' => e,
+                    // The shell keeps the backslash of one it does not know.
+                    other => {
+                        out.push(b'\\');
+                        other
+                    }
+                };
+                put(&mut out, plain);
+                i += 2;
+                continue;
+            }
+        }
+        i = end;
+    }
 }
 
 /// Shell words, as `sh` splits them: single quotes, double quotes with
@@ -744,27 +838,10 @@ fn shell_commands(text: &str) -> Result<Vec<Vec<String>>, ApiDefError> {
                 i += 1;
             }
             '$' if c.get(i + 1) == Some(&'\'') => {
-                i += 2;
-                while i < c.len() && c[i] != '\'' {
-                    if c[i] == '\\' {
-                        i += 1;
-                        let e = c.get(i).copied().unwrap_or('\\');
-                        cur.push(match e {
-                            'n' => '\n',
-                            'r' => '\r',
-                            't' => '\t',
-                            other => other,
-                        });
-                    } else {
-                        cur.push(c[i]);
-                    }
-                    i += 1;
-                }
-                if i >= c.len() {
-                    return Err(unclosed());
-                }
+                let (text, end) = ansi_c_quoted(&c, i + 2).ok_or_else(unclosed)?;
+                cur.push_str(&text);
                 in_word = true;
-                i += 1;
+                i = end;
             }
             '"' => {
                 i += 1;
@@ -1309,9 +1386,6 @@ fn curl_commands(text: &str, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiD
             None => url,
         };
         let (https, authority, mut path) = split_url(&url)?;
-        if path.is_empty() {
-            path = "/".into();
-        }
         if get {
             query.append(&mut data);
         }
@@ -1541,11 +1615,6 @@ fn wsdl(text: &str, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefError> 
                 None => location.to_string(),
             };
             let (https, authority, path) = split_url(&url)?;
-            let path = if path.is_empty() {
-                "/".to_string()
-            } else {
-                path
-            };
             let port_type = binding.attr("type").and_then(|t| {
                 port_types
                     .iter()

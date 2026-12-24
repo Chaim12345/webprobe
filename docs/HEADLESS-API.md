@@ -614,6 +614,14 @@ sent for its baseline and audited. The desktop app has the same scan:
 Dashboard > New scan > API-only scan. Agents have it as the `api_scan_start`
 tool, and `api_operations` lists the operations without sending anything.
 
+A request is what the definition says: paths keep a trailing slash, server
+variables take their defaults, a `servers` list on a path or an operation
+counts there, and a body has the content type the definition names (JSON,
+form, multipart, XML or text). Any other type is sent with an empty body when
+the definition has no example of it, and a note says so. A Postman request
+whose URL can't be read is left out with a note. When none of the operations
+gets an answer, the command ends with exit code 1.
+
 Around the definition, a workspace sets up what a tester would set up in
 Postman:
 

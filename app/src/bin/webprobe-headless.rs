@@ -2278,6 +2278,14 @@ fn scan_urls(mut args: Vec<String>) {
         webprobe_core::api_workbench::session::install(&shared, ops, ws, &run, &mut |line| {
             eprintln!("{file}: {line}")
         });
+        if run.entries.iter().all(|e| e.resp_raw.is_none())
+            && webprobe_core::api_workbench::enabled(ops, ws)
+                .next()
+                .is_some()
+        {
+            eprintln!("{file}: no answer to any of its operations, so the scan ends here");
+            std::process::exit(1);
+        }
         api_tests_failed += run.failed();
         api_test_cases.extend(run.tests.iter().map(|t| {
             use webprobe_core::api_workbench::TestOutcome;
