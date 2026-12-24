@@ -116,8 +116,12 @@ final class Utils {
             boolean hex = body.length() > 1 && (body.charAt(1) == 'x' || body.charAt(1) == 'X');
             String digits = body.substring(hex ? 2 : 1);
             int radix = hex ? 16 : 10;
-            for (int i = 0; i < digits.length(); i++) if (Character.digit(digits.charAt(i), radix) < 0 || digits.charAt(i) > 0x7f) return null;
-            return digits.isEmpty() ? (char) 0 : (char) (new BigInteger(digits, radix).intValue() & 0xff);
+            int low = 0;
+            for (char c : digits.toCharArray()) {
+                if (c > 0x7f || Character.digit(c, radix) < 0) return null;
+                low = low * radix + Character.digit(c, radix) & 0xff;
+            }
+            return (char) low;
         }
         return HTML_ENTITIES.get(body.toLowerCase(java.util.Locale.ROOT));
     }
@@ -151,7 +155,7 @@ final class Utils {
                     for (int i = 0; i < in.length; i++) {
                         if (in[i] == '&') {
                             int end = -1;
-                            for (int j = i + 1; j < in.length; j++) if (in[j] == ';') { end = j; break; }
+                            for (int j = i + 1; j < in.length && in[j] != '&' && end < 0; j++) if (in[j] == ';') end = j;
                             Character c = end < 0 ? null : htmlEntity(new String(in, i + 1, end - i - 1, L1));
                             if (c != null) {
                                 out.write((byte) c.charValue());

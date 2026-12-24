@@ -332,6 +332,10 @@ fn in_ranges(pos: usize, ranges: &[(usize, usize)]) -> bool {
     ranges.iter().any(|(s, e)| pos >= *s && pos <= *e)
 }
 
+/// Reflections of one marker looked at in a response: each is placed by
+/// reading the page up to it.
+const MAX_REFLECTIONS: usize = 100;
+
 /// burp.Zcle.Zq: offsets of `marker` reflections that sit in an accepted
 /// context inside an ng-app scope and outside any ng-non-bindable element.
 fn scoped_reflections(body: &str, marker: &str) -> Vec<usize> {
@@ -341,6 +345,7 @@ fn scoped_reflections(body: &str, marker: &str) -> Vec<usize> {
     }
     body.match_indices(marker)
         .map(|(p, _)| p)
+        .take(MAX_REFLECTIONS)
         .filter(|&p| {
             in_ranges(p, &scopes)
                 && !in_ranges(p, &nonbind)
