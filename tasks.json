@@ -2786,8 +2786,8 @@
       "title": "The desktop tests on Windows block the portability job",
       "acceptance": "continue-on-error is gone from the step \"Desktop tests\" of the workflow \"Portability (Windows, macOS)\" (.github/workflows/portability.yml), and the job is green without it.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Added with #1783, not blocking, because these tests had never run on Windows. After the first green run of that workflow remove continue-on-error; fix before that what the first run shows to fail. 2026-12-24: continue-on-error is gone (#1982). The two failing tests waited 10 s for five refused connections, which Windows reports slowly. Open: the first green run."
+      "status": "done",
+      "notes": "Added with #1783, not blocking, because these tests had never run on Windows. After the first green run of that workflow remove continue-on-error; fix before that what the first run shows to fail. 2026-12-24: continue-on-error is gone (#1982). The two failing tests waited 10 s for five refused connections, which Windows reports slowly. The first run where they block is green, desktop tests included (run 51647091518, of #1982)."
     },
     {
       "id": "NX-3",
