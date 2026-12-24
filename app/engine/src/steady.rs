@@ -60,10 +60,17 @@ impl Budget<'_> {
             self.sent.fetch_add(1, Ordering::SeqCst);
             return true;
         }
-        let one_more = |n: usize| (n < self.max).then_some(n + 1);
-        self.sent
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, one_more)
-            .is_ok()
+        let mut n = self.sent.load(Ordering::SeqCst);
+        while n < self.max {
+            let counted =
+                self.sent
+                    .compare_exchange_weak(n, n + 1, Ordering::SeqCst, Ordering::SeqCst);
+            match counted {
+                Ok(_) => return true,
+                Err(now) => n = now,
+            }
+        }
+        false
     }
 }
 
