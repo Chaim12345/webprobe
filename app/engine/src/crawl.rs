@@ -3718,10 +3718,12 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
         // page cannot grow a run's stored hits without limit.
         var sv = src === "window.name" ? NTOKEN : src === "document.referrer" ? String(document.referrer) : src === "location.hash" ? String(location.hash) : src === "location.search" ? String(location.search) : src === "stored" ? s : String(location.search) + " " + String(location.hash);
         // A stored value can sit deep in a long sink value (a list built up
-        // with +=): keep the text around its newest occurrence.
+        // with +=): keep the text around its newest occurrence. So can a
+        // query value written into a template.
         var at = src === "stored" ? s.lastIndexOf(STOKEN) : 0;
         var from = at > 100 ? at - 100 : 0;
-        window.__wpDomHits.push({ source: src, sink: sink, sourceValue: sv.slice(from, from + 300), sinkValue: s.slice(from, from + 300), pageUrl: String(location.href).slice(0, 500) });
+        if (src === "location.search" && s.indexOf(QTOKEN) > 250) { from = s.indexOf(QTOKEN) - 100; }
+        window.__wpDomHits.push({ source: src, sink: sink, sourceValue: src === "stored" ? sv.slice(from, from + 300) : sv.slice(0, 300), sinkValue: s.slice(from, from + 300), pageUrl: String(location.href).slice(0, 500) });
       }
     } catch (e) {}
   }
@@ -4191,6 +4193,13 @@ fn bracket_token(s: &str) -> Option<&str> {
     (j > i).then(|| &s[i..j])
 }
 
+/// The query payload's token in a probe URL. The payload is appended last,
+/// so a bracket in the page's own query (`?filter[x]=1`) is not read as it.
+fn query_token(url: &str) -> Option<&str> {
+    let (_, query) = url.split_once('?')?;
+    bracket_token(&query[query.rfind("__proto__[")?..])
+}
+
 /// The instrumentation with both probe tokens substituted. TOKEN (from
 /// `canary`) marks the fragment payload; QTOKEN marks the query payload
 /// and is read back out of the probe URL's query string. A probe whose
@@ -4198,11 +4207,7 @@ fn bracket_token(s: &str) -> Option<&str> {
 /// attribution then reports "unknown" rather than guessing a source.
 pub fn dom_instrument_js(url: &str, canary: &str, stored: &str) -> String {
     let fragment_token = bracket_token(canary).unwrap_or(canary).to_string();
-    let query_token = url
-        .split_once('?')
-        .and_then(|(_, q)| bracket_token(q))
-        .unwrap_or(&fragment_token)
-        .to_string();
+    let query_token = query_token(url).unwrap_or(&fragment_token).to_string();
     DOM_INSTRUMENT_JS
         .replace("%CANARY%", canary)
         .replace("%CANARY2%", &query_token)
@@ -4533,10 +4538,7 @@ fn dom_probe_with_binary(
             match eval_json::<Vec<DomHit>>(&mut cdp, "JSON.stringify(window.__wpDomHits || [])") {
                 Some(snapshot) => {
                     let hash = bracket_token(canary).unwrap_or(canary);
-                    let query = url
-                        .split_once('?')
-                        .and_then(|(_, q)| bracket_token(q))
-                        .unwrap_or(hash);
+                    let query = query_token(url).unwrap_or(hash);
                     dom_merge_confirmed_hits(
                         &mut hits,
                         snapshot,

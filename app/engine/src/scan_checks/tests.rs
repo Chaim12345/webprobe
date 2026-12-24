@@ -2373,6 +2373,149 @@ try { document.evaluate(s, document, null, 0, null); } catch (e) {}
     }
 }
 
+/// A script that reads one named query parameter (issue #1832), against
+/// the same page written safely. Skipped when no Chromium is available.
+#[test]
+fn dom_named_query_parameter_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let requests = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, move |_method, path, raw| {
+        if raw.is_empty() {
+            return String::new();
+        }
+        seen.lock().push(path.to_string());
+        let (page, query) = path.split_once('?').unwrap_or((path, ""));
+        let param = |name: &str| {
+            query
+                .split('&')
+                .find_map(|p| p.strip_prefix(&format!("{name}=")))
+                .map(util::url_decode)
+                .unwrap_or_default()
+        };
+        const Q: &str = "var p = new URLSearchParams(location.search), q = p.get('q');\
+             var o = document.getElementById('o');";
+        const ESC: &str =
+            "function esc(s) { return s.replace(/&/g, '&amp;').replace(/</g, '&lt;'); }";
+        let body = match page {
+            // The four pages of the issue.
+            "/d1" => "o.innerHTML = new URLSearchParams(location.search).get('q');".to_string(),
+            "/d2" => "var v = {}; location.search.slice(1).split('&').forEach(function (kv) {\
+                      var i = kv.indexOf('='); v[kv.slice(0, i)] = decodeURIComponent(kv.slice(i + 1)); });\
+                      o.innerHTML = v.q;"
+                .into(),
+            "/d3" => format!("{Q} o['inner' + 'HTML'] = q;"),
+            "/d4" => "o.innerHTML = location.hash;".into(),
+            // Deep in a template, and a parameter with a bracket in its name.
+            "/deep" => format!("{Q} o.innerHTML = '<p>' + 'x'.repeat(600) + q + '</p>';"),
+            "/bracket" => format!("{Q} o.innerHTML = p.get('f[x]');"),
+            // The script hangs on another parameter's value.
+            "/mode" => format!("{Q} if (p.get('mode') === 'view') {{ o.innerHTML = q; }}"),
+            // The server does: any other id is not found.
+            "/id" => format!("{Q} o.innerHTML = q;"),
+            "/idhash" => "o.innerHTML = location.hash;".into(),
+            // The safe twins.
+            "/s1" => format!("{Q} o.textContent = q;"),
+            "/s2" => format!("{ESC} {Q} o.innerHTML = '<b>' + esc(q) + '</b>';"),
+            "/s3" => format!("{Q} o.innerHTML = '<i>' + encodeURIComponent(q) + '</i>';"),
+            "/s4" => format!("{Q} o.title = q; o['text' + 'Content'] = q;"),
+            // Only the server reflects it, encoded; the script moves the markup.
+            "/s5" => "document.getElementById('c').innerHTML = document.getElementById('r').innerHTML;".into(),
+            // Reflected as it is, which the reflected check is for.
+            "/s6" => "o.innerHTML = '<p>static</p>';".into(),
+            // Links and requests that pass the value on as an argument.
+            "/s7" => format!(
+                "{Q} var a = document.createElement('a'); a.href = '/find?q=' + encodeURIComponent(q);\
+                 history.replaceState(null, '', '?q=' + encodeURIComponent(q));"
+            ),
+            _ => String::new(),
+        };
+        let reflected = match page {
+            "/s5" => util::html_encode(&param("q")),
+            "/s6" => param("q"),
+            _ => String::new(),
+        };
+        let found = !page.starts_with("/id") || param("id") == "5";
+        let body = if found {
+            format!(
+                "<html><body><div id=o></div><p id=r>{reflected}</p><p id=c></p><script>{body}</script></body></html>"
+            )
+        } else {
+            "<html><body>not found</body></html>".into()
+        };
+        format!(
+            "HTTP/1.1 {}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            if found { "200 OK" } else { "404 Not Found" },
+            body.len()
+        )
+    });
+    let host = format!("127.0.0.1:{port}");
+    let dom: Vec<&str> = crate::scan::check_catalogue()
+        .into_iter()
+        .map(|(id, ..)| id)
+        .filter(|id| id.starts_with("active.dom-"))
+        .collect();
+    let scan = |path: &str| {
+        let got = lab_scan(
+            port,
+            &dom,
+            "GET",
+            path,
+            format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        );
+        let page = |p: &str| p.split('?').next().unwrap_or(p).to_string();
+        let requests = requests.lock();
+        let sent = requests.iter().filter(|p| page(p) == page(path));
+        (got, sent.count())
+    };
+    let xss = |confidence: &str| {
+        vec![(
+            "Cross-site scripting (DOM-based)".to_string(),
+            "high".to_string(),
+            confidence.to_string(),
+        )]
+    };
+    // (page, its findings, requests: the baseline, then the loads and, for
+    // a page that refused the changed values, one per value).
+    let cases = [
+        ("/d1?q=hello", xss("Tentative"), 2),
+        ("/d2?q=hello", xss("Tentative"), 2),
+        ("/d3?q=hello", xss("Tentative"), 2),
+        ("/d4?q=hello", xss("Firm"), 2),
+        ("/deep?q=", xss("Tentative"), 2),
+        ("/bracket?f[x]=hello", xss("Tentative"), 2),
+        ("/mode?mode=view&q=hello", xss("Tentative"), 3),
+        ("/id?id=5&q=hello", xss("Tentative"), 5),
+        ("/idhash?id=5", xss("Firm"), 3),
+        ("/s1?q=hello", vec![], 2),
+        ("/s2?q=hello", vec![], 2),
+        ("/s3?q=hello", vec![], 2),
+        ("/s4?q=hello", vec![], 2),
+        ("/s5?q=hello", vec![], 2),
+        ("/s6?q=hello", vec![], 2),
+        ("/s7?q=hello", vec![], 2),
+    ];
+    let mut wrong: Vec<String> = Vec::new();
+    for group in cases.chunks(3) {
+        std::thread::scope(|threads| {
+            let running: Vec<_> = group
+                .iter()
+                .map(|(path, ..)| threads.spawn(|| scan(path)))
+                .collect();
+            for ((path, findings, sent), scan) in group.iter().zip(running) {
+                let got = scan.join().unwrap();
+                if (&got.0, got.1) != (findings, *sent) {
+                    wrong.push(format!("{path}: {got:?}"));
+                }
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// DOM family scope: a POST history entry and a non-HTML baseline each
 /// produce empty findings. Only the findings are asserted here;
 /// browser launch and request traffic are not.
