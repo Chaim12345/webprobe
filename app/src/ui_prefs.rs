@@ -126,6 +126,11 @@ pub struct SyntaxColors {
     pub param_value: Option<Rgb>,
     /// Quoted strings in bodies.
     pub literal_string: Option<Rgb>,
+    /// Tags in XML and HTML, selectors in styles.
+    pub tag_name: Option<Rgb>,
+    /// Words of a body's language.
+    pub keyword: Option<Rgb>,
+    pub comment: Option<Rgb>,
 }
 
 /// Shape, spacing and motion.

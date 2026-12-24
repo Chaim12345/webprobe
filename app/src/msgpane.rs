@@ -335,12 +335,7 @@ pub fn underline_tabs(ui: &mut Ui, labels: &[&str], current: usize, size: f32) -
     resp.clicked().then_some(sel)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LineKind {
-    First,
-    Header,
-    Body,
-}
+pub use crate::syntax::LineKind;
 
 /// Pretty view body, laid out for what it looks like (see `crate::pretty`);
 /// anything else as it is.
@@ -387,7 +382,7 @@ enum MsgKey {
 }
 
 /// The work one frame of a read-only pane did (#1693), in message bytes
-/// and layout jobs. The first four grow with the message and are spent
+/// and layout jobs. The first five grow with the message and are spent
 /// only when the message, the view, the width or the search changes; the
 /// jobs are built for the rows in view on every frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -400,6 +395,8 @@ pub(crate) struct FrameWork {
     pub measured: usize,
     /// Bytes scanned for search matches or highlight ranges.
     pub searched: usize,
+    /// Line bytes read for their colours.
+    pub coloured: usize,
     /// Layout jobs built.
     pub jobs: usize,
     /// Text bytes in those jobs.
@@ -410,7 +407,7 @@ impl FrameWork {
     /// The bytes walked this frame that grow with the size of the message.
     #[cfg(test)]
     pub(crate) fn per_message(&self) -> usize {
-        self.hashed + self.built + self.measured + self.searched
+        self.hashed + self.built + self.measured + self.searched + self.coloured
     }
 }
 
@@ -634,6 +631,10 @@ pub(crate) struct ViewCache {
     text_response: Option<egui::Response>,
     /// The request's GraphQL, once looked for (`Some(None)`: there is none).
     graphql: Option<Option<std::sync::Arc<crate::gql_tab::View>>>,
+    /// The format of the body, read before a header is hidden.
+    kind: crate::body_kind::BodyKind,
+    /// What to colour in `lines`.
+    tokens: Option<std::sync::Arc<crate::syntax::Tokens>>,
 }
 
 /// A place in a read-only text view: a line and a byte offset into it.
@@ -752,6 +753,8 @@ impl ViewCache {
             render_image: None,
             jwt: None,
             graphql: None,
+            kind: crate::body_kind::BodyKind::Text,
+            tokens: None,
         }
     }
 
@@ -797,6 +800,7 @@ impl ViewCache {
         }
         work.built += bytes.len();
         let mut lines = message_lines(bytes, pretty);
+        self.kind = crate::syntax::message_kind(lines.iter().map(|(kind, l)| (*kind, l.as_str())));
         self.hidden = 0;
         if pretty {
             let response = lines.first().is_some_and(|(_, l)| l.starts_with("HTTP/"));
@@ -810,7 +814,23 @@ impl ViewCache {
         self.rows = None;
         self.hits = None;
         self.marks = None;
+        self.tokens = None;
         lines
+    }
+
+    /// The colours of `lines`, worked out once.
+    fn tokens(
+        &mut self,
+        lines: &Lines,
+        work: &mut FrameWork,
+    ) -> std::sync::Arc<crate::syntax::Tokens> {
+        self.tokens
+            .get_or_insert_with(|| {
+                work.coloured += lines.iter().map(|(_, l)| l.len()).sum::<usize>();
+                let lines = lines.iter().map(|(kind, l)| (*kind, l.as_str()));
+                std::sync::Arc::new(crate::syntax::Tokens::of(self.kind, lines))
+            })
+            .clone()
     }
 
     /// Where the rows fall, built once per `params`.
@@ -1320,49 +1340,36 @@ fn mark_bg() -> Color32 {
     }
 }
 
-fn line_job(
-    kind: LineKind,
-    line: &str,
-    font: &FontId,
-    search: &str,
-    wrap_w: Option<f32>,
-    cs: bool,
-) -> LayoutJob {
-    line_job_marked(kind, line, font, search, wrap_w, cs, &[])
+/// The colours of a line without its tokens, as (start, end, colour).
+fn line_spans(kind: LineKind, line: &str) -> Vec<(usize, usize, Color32)> {
+    let ec = theme::editor_colours();
+    let end = line.len();
+    match kind {
+        LineKind::First => vec![(0, end, ec.first_line)],
+        LineKind::Header => match line.find(':') {
+            Some(i) => vec![(0, i, ec.header_name), (i, end, ec.header_value)],
+            None => vec![(0, end, ec.header_value)],
+        },
+        LineKind::Body => vec![(0, end, ec.text)],
+    }
 }
 
-/// `line_job` with highlight ranges (byte ranges into `line`, #1398)
-/// painted under the text; a search hit wins where both fall.
-fn line_job_marked(
-    kind: LineKind,
+/// A line of an editor in the colours of `spans`, with search hits and
+/// highlight ranges (byte ranges into `line`, #1398) painted under the text;
+/// a search hit wins where both fall.
+fn line_job(
     line: &str,
     font: &FontId,
+    spans: &[(usize, usize, Color32)],
     search: &str,
-    wrap_w: Option<f32>,
     cs: bool,
     marks: &[(usize, usize)],
 ) -> LayoutJob {
-    let ec = theme::editor_colours();
-    // Colour spans as (start, end, colour).
-    let mut spans: Vec<(usize, usize, Color32)> = Vec::new();
-    match kind {
-        LineKind::First => spans.push((0, line.len(), ec.first_line)),
-        LineKind::Header => match line.find(':') {
-            Some(i) => {
-                spans.push((0, i, ec.header_name));
-                spans.push((i, line.len(), ec.header_value));
-            }
-            None => spans.push((0, line.len(), ec.header_value)),
-        },
-        LineKind::Body => spans.push((0, line.len(), ec.text)),
-    }
     let hits = match_ranges_cs(line, search, cs);
-    let mut job = spans_job(line, font, &spans, &hits, marks);
-    if let Some(w) = wrap_w {
-        job.wrap.max_width = w;
-    }
+    let mut job = spans_job(line, font, spans, &hits, marks);
     if line.is_empty() {
-        job.append(" ", 0.0, TextFormat::simple(font.clone(), ec.text));
+        let text = theme::editor_colours().text;
+        job.append(" ", 0.0, TextFormat::simple(font.clone(), text));
     }
     job
 }
@@ -1428,6 +1435,7 @@ fn text_view(
         );
     }
     let colour = lines.first().is_none_or(|(_, l)| highlighted(l));
+    let tokens = colour.then(|| cache.tokens(&lines, &mut st.work));
     let gutter = crate::widgets::gutter_width(lines.len());
     let text_w = (ui.available_width() - gutter - 8.0).max(80.0);
     let row_h = row_height(ui, font);
@@ -1708,13 +1716,18 @@ fn text_view(
                 .and_then(|m| m.get(line))
                 .map(|m| clip_ranges(m, a, b))
                 .unwrap_or_default();
-            let seg_spans: Vec<(usize, usize, Color32)> = spans
-                .iter()
-                .filter_map(|&(s, e, colour)| {
-                    let (s, e) = (s.max(a), e.min(b));
-                    (s < e).then(|| (s - a, e - a, colour))
-                })
-                .collect();
+            let seg_spans: Vec<(usize, usize, Color32)> = match &tokens {
+                Some(tokens) if *kind != LineKind::Header => {
+                    tokens.spans(line, (a, b), &ec, spans[0].2)
+                }
+                _ => spans
+                    .iter()
+                    .filter_map(|&(s, e, colour)| {
+                        let (s, e) = (s.max(a), e.min(b));
+                        (s < e).then(|| (s - a, e - a, colour))
+                    })
+                    .collect(),
+            };
             let job = spans_job(&seg_text, font, &seg_spans, &seg_hits, &seg_marks);
             st.work.jobs += 1;
             st.work.job_bytes += seg_text.len();
@@ -1826,7 +1839,7 @@ fn hex_view(
 fn spans_job(
     text: &str,
     font: &FontId,
-    spans: &[(usize, usize, Color32)],
+    mut spans: &[(usize, usize, Color32)],
     hits: &[(usize, usize)],
     marks: &[(usize, usize)],
 ) -> LayoutJob {
@@ -1848,11 +1861,13 @@ fn spans_job(
         if a >= b || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
             continue;
         }
+        while spans.first().is_some_and(|(_, e, _)| *e <= a) {
+            spans = &spans[1..];
+        }
         let colour = spans
-            .iter()
-            .find(|(s, e, _)| a >= *s && a < *e)
-            .map(|x| x.2)
-            .unwrap_or(ec.text);
+            .first()
+            .filter(|(s, _, _)| *s <= a)
+            .map_or(ec.text, |x| x.2);
         let hit = hits.iter().any(|(s, e)| a >= *s && a < *e);
         let marked = marks.iter().any(|(s, e)| a >= *s && a < *e);
         let mut fmt = TextFormat::simple(font.clone(), colour);
@@ -1872,13 +1887,7 @@ fn spans_job(
 
 /// A line holding Intruder payload markers: the markers and the text between
 /// each pair are painted with Burp's payload-position highlight.
-fn marker_line_job(kind: LineKind, line: &str, font: &FontId) -> LayoutJob {
-    let ec = theme::editor_colours();
-    let base = match kind {
-        LineKind::First => ec.first_line,
-        LineKind::Header => ec.header_value,
-        LineKind::Body => ec.text,
-    };
+fn marker_line_job(line: &str, font: &FontId, mut spans: &[(usize, usize, Color32)]) -> LayoutJob {
     let hl = if theme::appearance().0 == theme::Palette::Light {
         c(0xFFD9C7)
     } else {
@@ -1886,32 +1895,34 @@ fn marker_line_job(kind: LineKind, line: &str, font: &FontId) -> LayoutJob {
     };
     let mut job = LayoutJob::default();
     let mut inside = false;
-    let mut buf = String::new();
-    let flush = |job: &mut LayoutJob, buf: &mut String, inside: bool| {
-        if buf.is_empty() {
-            return;
+    let mut at = 0;
+    while at < line.len() {
+        while spans.first().is_some_and(|(_, e, _)| *e <= at) {
+            spans = &spans[1..];
         }
-        let mut f = TextFormat::simple(font.clone(), if inside { theme::ink() } else { base });
-        if inside {
-            f.background = hl;
-        }
-        job.append(buf, 0.0, f);
-        buf.clear();
-    };
-    for ch in line.chars() {
-        if ch == '\u{00A7}' {
-            flush(&mut job, &mut buf, inside);
-            let mut f = TextFormat::simple(font.clone(), c(theme::ORANGE_1));
-            f.background = hl;
-            job.append("\u{00A7}", 0.0, f);
-            inside = !inside;
+        let colour = spans.first().map_or(theme::ink(), |s| s.2);
+        let marker = line[at..].starts_with('\u{00A7}');
+        let end = if marker {
+            at + '\u{00A7}'.len_utf8()
         } else {
-            buf.push(ch);
+            let piece = match spans.first() {
+                Some((_, e, _)) if !inside => (*e).min(line.len()),
+                _ => line.len(),
+            };
+            line[at..piece].find('\u{00A7}').map_or(piece, |i| at + i)
+        };
+        let colour = match (marker, inside) {
+            (true, _) => c(theme::ORANGE_1),
+            (false, true) => theme::ink(),
+            (false, false) => colour,
+        };
+        let mut f = TextFormat::simple(font.clone(), colour);
+        if marker || inside {
+            f.background = hl;
         }
-    }
-    flush(&mut job, &mut buf, inside);
-    if line.is_empty() {
-        job.append(" ", 0.0, TextFormat::simple(font.clone(), base));
+        job.append(&line[at..end], 0.0, f);
+        inside ^= marker;
+        at = end;
     }
     job
 }
@@ -2407,26 +2418,27 @@ pub fn editable_pane_ex(
                             move |ui: &egui::Ui, s: &dyn egui::TextBuffer, _wrap: f32| {
                                 let s = s.as_str();
                                 let mut job = LayoutJob::default();
-                                let mut in_body = false;
                                 let colour = highlighted(s);
-                                for (i, line) in s.split('\n').enumerate() {
-                                    let l = line.trim_end_matches('\r');
-                                    let kind = if i == 0 {
-                                        LineKind::First
-                                    } else if in_body {
-                                        LineKind::Body
-                                    } else if l.is_empty() {
-                                        in_body = true;
-                                        LineKind::Body
-                                    } else {
-                                        LineKind::Header
+                                let tokens = colour
+                                    .then(|| crate::syntax::EditorTokens::get(ui.ctx(), s))
+                                    .flatten();
+                                for (i, (kind, line)) in crate::syntax::editor_lines(s).enumerate()
+                                {
+                                    // The body's colour is the plain one.
+                                    let kind = if colour { kind } else { LineKind::Body };
+                                    let spans = match &tokens {
+                                        Some(tokens) if kind != LineKind::Header => tokens.spans(
+                                            i,
+                                            (0, line.len()),
+                                            &ec,
+                                            line_spans(kind, line)[0].2,
+                                        ),
+                                        _ => line_spans(kind, line),
                                     };
                                     let mut lj = if line.contains('\u{00A7}') {
-                                        marker_line_job(kind, line, &font2)
+                                        marker_line_job(line, &font2, &spans)
                                     } else {
-                                        // The body's colour is the plain one.
-                                        let kind = if colour { kind } else { LineKind::Body };
-                                        line_job(kind, line, &font2, &search, None, cs)
+                                        line_job(line, &font2, &spans, &search, cs, &[])
                                     };
                                     if i > 0 {
                                         job.append(
@@ -3082,20 +3094,60 @@ mod tests {
         }
     }
 
+    /// A hidden Content-Type still says what the body is.
+    #[test]
+    fn the_body_kind_is_read_before_headers_are_hidden() {
+        let mut cache = ViewCache::new(MsgKey::Content(0, 0));
+        let msg = b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n\r\na{b:c}";
+        cache.lines(msg, true, &mut FrameWork::default());
+        assert_eq!(cache.kind, crate::body_kind::BodyKind::Css);
+    }
+
+    /// Payload markers keep their colours, and the text around them the
+    /// colours of its tokens.
+    #[test]
+    fn payload_markers_in_a_coloured_line() {
+        let (red, blue) = (Color32::RED, Color32::BLUE);
+        let line = "ab=c\u{a7}d\u{a7}e";
+        let job = marker_line_job(
+            line,
+            &FontId::monospace(12.0),
+            &[(0, 2, red), (2, 10, blue)],
+        );
+        assert_eq!(job.text, line);
+        let pieces: Vec<_> = job
+            .sections
+            .iter()
+            .map(|s| {
+                (
+                    &job.text[s.byte_range.start.0..s.byte_range.end.0],
+                    s.format.color,
+                    s.format.background != Color32::TRANSPARENT,
+                )
+            })
+            .collect();
+        let marker = c(theme::ORANGE_1);
+        assert_eq!(
+            pieces,
+            [
+                ("ab", red, false),
+                ("=c", blue, false),
+                ("\u{a7}", marker, true),
+                ("d", theme::ink(), true),
+                ("\u{a7}", marker, true),
+                ("e", blue, false),
+            ]
+        );
+    }
+
     /// #1398: a highlighted range gets the highlight background in the
     /// line's layout; the rest of the line does not.
     #[test]
     fn a_highlighted_range_is_painted_in_the_line_layout() {
         let font = FontId::monospace(12.0);
-        let job = line_job_marked(
-            LineKind::Body,
-            "user=bob&pass=x",
-            &font,
-            "",
-            None,
-            false,
-            &[(0, 8)],
-        );
+        let line = "user=bob&pass=x";
+        let spans = line_spans(LineKind::Body, line);
+        let job = line_job(line, &font, &spans, "", false, &[(0, 8)]);
         let painted: Vec<(&str, bool)> = job
             .sections
             .iter()

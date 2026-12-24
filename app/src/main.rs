@@ -128,6 +128,7 @@ mod site_rows;
 mod sitemap_compare_ui;
 use webprobe_core::sync;
 use webprobe_core::tasks;
+mod syntax;
 mod tab_order;
 mod table;
 mod target_analysis_ui;
