@@ -426,7 +426,7 @@ pub fn issue_type_id(name: &str) -> u64 {
 
 #[cfg(test)]
 mod untrusted_detail_tests {
-    use super::untrusted_detail;
+    use super::{detail_and_remediation, untrusted_detail};
 
     #[test]
     fn keeps_plain_formatting_and_encodes_the_rest() {
