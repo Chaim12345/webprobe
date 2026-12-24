@@ -207,34 +207,14 @@ fn unique_name(stem: &str, kind: &str) -> String {
 }
 
 fn curl_fetch(pin: &Pin, part: &Path) -> Result<(), JdkError> {
-    let failed = |detail: String| JdkError::Download {
-        url: pin.url.to_string(),
-        detail,
+    let limit = crate::curl::Limit {
+        bytes: pin.size,
+        seconds: 1800,
     };
-    let out = Command::new("curl")
-        // --disable first: the user's ~/.curlrc (insecure, proxy) must not
-        // apply to downloads that become code.
-        .args([
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--location",
-        ])
-        .args(["--proto", "=https", "--max-time", "1800"])
-        .args(["--max-filesize", &pin.size.to_string()])
-        .arg("--output")
-        .arg(part)
-        .arg("--")
-        .arg(pin.url)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| failed(format!("could not run curl: {e}")))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(failed(err.trim().trim_start_matches("curl: ").to_string()));
-    }
-    Ok(())
+    crate::curl::save(pin.url, part, limit).map_err(|e| JdkError::Download {
+        url: pin.url.to_string(),
+        detail: e.to_string(),
+    })
 }
 
 /// Refuse `archive` unless it has this size and SHA-256.

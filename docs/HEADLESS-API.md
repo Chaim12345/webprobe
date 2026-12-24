@@ -1146,7 +1146,7 @@ optional `delay_ms` between them).
 | `exchange_read` | Read one proxy exchange by id (bounded, redacted). |
 | `extension_list` | The loaded extensions: name, kind, source, whether enabled, and their last error lines. |
 | `extension_load` | Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load. |
-| `extension_unload` | Unload a loaded extension by name; its unloading handlers run first. |
+| `extension_unload` | Unload a loaded extension by name, for this run; its unloading handlers run first. It stays installed: its files are kept and the desktop app loads it again at the next start. |
 | `fast_send_cancel` | Cancel the high-rate attack, or hold it and let it go on with `pause`. |
 | `fast_send_results` | The high-rate attack's rows, or one row's request and response, credentials hidden. |
 | `fast_send_start` | Send one request with many payloads over reused connections, pipelined, through a gate or from a sandboxed script. In scope only; at most 500 requests a second and 50,000 in all. |
