@@ -66,9 +66,10 @@ memchr = "2"
 
 # poll(2): wait for a socket without spinning (every Unix), and with
 # POLLRDHUP (Linux) see a peer's FIN behind unread bytes (a TLS
-# close_notify) without consuming them.
+# close_notify) without consuming them. "process": is a pid still there, and
+# (Linux) a browser that ends with the thread that drives it.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["event", "net"] }
+rustix = { version = "1", features = ["event", "net", "process"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4"

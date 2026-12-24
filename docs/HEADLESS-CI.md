@@ -93,3 +93,8 @@ jobs:
 
 The step fails with exit code 4 when the scan finds an issue at or above
 `fail-on`; the SARIF and JUnit artifacts are uploaded first.
+
+A scan that gets Ctrl+C or SIGTERM (`docker stop`, a job's time limit) stops,
+closes its browser, writes what it found so far to `--project` and the
+reports, and exits with 128 plus the signal's number (130 or 143). A second
+signal ends it at once.
