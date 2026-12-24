@@ -2341,9 +2341,11 @@ pub struct ProjectTaskCounts {
 }
 
 /// Tasks the project keeps: every one but an agent task (the agent journal
-/// is its record, F-22 D1).
+/// is its record, F-22 D1) and one that has not sent its requests yet, which
+/// has nothing to start again from.
 fn kept_task(t: &crate::tasks::ScanTask) -> bool {
-    !matches!(t.kind, crate::tasks::TaskKind::Agent(_))
+    use crate::tasks::TaskKind;
+    !matches!(t.kind, TaskKind::Agent(_) | TaskKind::Send(_))
 }
 
 impl ProjectScanTask {
@@ -2445,8 +2447,8 @@ impl ProjectScanTask {
                         counts: None,
                     },
                     // Filtered above; the match still wants the arm.
-                    crate::tasks::TaskKind::Agent(_) => {
-                        unreachable!("agent tasks are filtered before save")
+                    crate::tasks::TaskKind::Agent(_) | crate::tasks::TaskKind::Send(_) => {
+                        unreachable!("filtered before save")
                     }
                 };
                 ProjectScanTask {

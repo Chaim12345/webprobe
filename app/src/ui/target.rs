@@ -1940,7 +1940,10 @@ fn task_rows(tasks: &[crate::tasks::ScanTask], card: crate::dash_view::DashCard)
         ) => TaskRows::Urls(urls.clone()),
         // F-22 D1 stub: an agent task's exchanges live in the proxy
         // history, not in scan audit items; the D2 card owns this view.
-        Some(crate::tasks::TaskKind::Agent(_)) => TaskRows::Ids(Default::default()),
+        // One that still sends its requests has no items to show.
+        Some(crate::tasks::TaskKind::Agent(_) | crate::tasks::TaskKind::Send(_)) => {
+            TaskRows::Ids(Default::default())
+        }
     }
 }
 
@@ -2081,8 +2084,8 @@ fn seed_matches(key: &str, seed: &str) -> bool {
 }
 
 /// R-16, Burp's API-only scan: each operation of the definition becomes a
-/// request; the definition is read and their baselines are fetched off the UI
-/// thread, and the whole set is queued as one audit task. False (with a toast)
+/// request; the definition is read off the UI thread and queued as one task,
+/// which sends them and audits what came back (#2006). False (with a toast)
 /// when the file is not there; one that cannot be read is said later, and the
 /// pool `added` for this scan goes again.
 pub(crate) fn start_api_scan(
@@ -2126,37 +2129,53 @@ pub(crate) fn start_api_scan(
                 return;
             }
         };
-        let run = webprobe_core::api_workbench::run_operations(&shared, &ops, &ws, &mut |line| {
-            shared.log(&format!("API scan of {file}: {line}"));
+        let count = webprobe_core::api_workbench::enabled(&ops, &ws).count();
+        let name = format!("API scan of {file}");
+        // The task is kept in `shared`.
+        let session = std::sync::Arc::downgrade(&shared);
+        let send = move |go_on: &dyn Fn() -> bool| {
+            let shared = session.upgrade();
+            shared.map_or_else(Vec::new, |s| send_operations(&s, &file, &ops, &ws, go_on))
+        };
+        let kind = crate::tasks::TaskKind::Send(crate::tasks::SendFirst {
+            count,
+            send: std::sync::Arc::new(send),
         });
-        if !run.tests.is_empty() {
-            let failed = run.failed();
-            toast(
-                if failed > 0 { Level::Warn } else { Level::Info },
-                format!(
-                    "API scan of {file}: tests {} passed, {failed} failed (details in the event log)",
-                    run.passed()
-                ),
-            );
-        }
-        webprobe_core::api_workbench::session::install(&shared, &ops, &ws, &run, &mut |line| {
-            shared.log(&format!("API scan of {file}: {line}"));
-        });
-        let entries = run.entries;
-        let n = entries.len();
-        let id = crate::tasks::enqueue_with(
-            &shared,
-            format!("API scan of {file}"),
-            crate::tasks::TaskKind::Audit(entries),
-            settings,
-        );
+        let id = crate::tasks::enqueue_with(&shared, name.clone(), kind, settings);
         crate::tasks::set_config_name(&shared, id, Some(label));
         toast(
             Level::Success,
-            webprobe_core::util::plurals(format!("API scan of {file}: {n} operation(s) queued")),
+            webprobe_core::util::plurals(format!("{name}: {count} operation(s) queued")),
         );
     });
     true
+}
+
+/// Send the operations of the definition `file` as long as `go_on` says so,
+/// and say what their tests came to.
+fn send_operations(
+    shared: &std::sync::Arc<net::Shared>,
+    file: &str,
+    ops: &[webprobe_core::api_workbench::Operation],
+    ws: &webprobe_core::api_workbench::ApiWorkspace,
+    go_on: &dyn Fn() -> bool,
+) -> Vec<net::HistEntry> {
+    use crate::feedback::{Level, toast};
+    use webprobe_core::api_workbench::{run_operations, session};
+    let mut log = |line: String| shared.log(&format!("API scan of {file}: {line}"));
+    let run = run_operations(shared, ops, ws, go_on, &mut log);
+    if !run.tests.is_empty() {
+        let failed = run.failed();
+        toast(
+            if failed > 0 { Level::Warn } else { Level::Info },
+            format!(
+                "API scan of {file}: tests {} passed, {failed} failed (details in the event log)",
+                run.passed()
+            ),
+        );
+    }
+    session::install(shared, ops, ws, &run, &mut log);
+    run.entries
 }
 
 /// `config` is the library configurations applied for this scan (empty: the
