@@ -273,6 +273,7 @@ pub use id_counters::IdCounters;
 pub use match_replace_state::MatchReplaceState;
 pub use wake_state::WakeState;
 mod session_state;
+pub mod session_trace;
 pub use egress_state::EgressState;
 pub use session_state::SessionState;
 mod intercept_state;

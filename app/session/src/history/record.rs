@@ -344,6 +344,10 @@ impl Record {
         parts.optional()
     }
 
+    pub(super) fn timing(&self) -> Option<Timing> {
+        self.rest().timing
+    }
+
     /// The whole entry, with what `line` says of it.
     pub(super) fn entry(&self, line: Line<'_>) -> HistEntry {
         let messages = [
