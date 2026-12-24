@@ -804,7 +804,10 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
         },
         tool_settings: webprobe_core::tool_settings::get(&app.shared),
         ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
-        api_client: (*webprobe_core::api_client::current(&app.shared)).clone(),
+        api_client: webprobe_core::api_client::ProjectApiClient {
+            drafts: app.rops.api.drafts(),
+            ..(*webprobe_core::api_client::current(&app.shared)).clone()
+        },
         burp_origin: webprobe_core::burp_project::origin(&app.shared),
         kept: project::kept::of(&app.shared).to_vec(),
         jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
@@ -1189,6 +1192,7 @@ pub(crate) fn apply_project_with(
             .map(project::ProjectIssue::to_issue)
             .collect();
         webprobe_core::api_client::replace(&app.shared, data.api_client.clone());
+        app.rops.api.restore(&app.shared);
         webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
         project::kept::replace(&app.shared, data.kept.clone());
         webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());

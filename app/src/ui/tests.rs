@@ -5048,6 +5048,36 @@ mod api_tab_tests {
         assert!(sent.starts_with(line.as_bytes()), "{line}");
     }
 
+    /// #1881: an edit that was not saved to its request is saved with the
+    /// project, and the request itself stays as it was.
+    #[test]
+    fn unsaved_edits_are_kept_with_the_project() {
+        let (mut app, collection, request) = shop("https://api.test/login");
+        app.rops.api.open(&app.shared, &collection, &request);
+        assert!(app.rops.api.drafts().is_empty(), "nothing edited");
+        app.rops.api.tabs[0].draft.method = "PATCH".into();
+        app.rops.api.tabs[0].edited();
+        let saved = crate::project_io::project_snapshot(&mut app);
+
+        let mut app = App::new(net::Shared::in_memory());
+        crate::project_io::apply_project(&mut app, &saved, true);
+        let [tab] = &app.rops.api.tabs[..] else {
+            panic!("one open request")
+        };
+        assert!(tab.dirty);
+        assert_eq!(
+            (tab.id.as_str(), tab.draft.method.as_str()),
+            (request.as_str(), "PATCH")
+        );
+        let section = engine::current(&app.shared);
+        let stored = engine::find_request(&section.collections[0].items, &request, &mut Vec::new());
+        assert_eq!(stored.unwrap().method, "GET");
+
+        // Another project opens without them.
+        crate::project_io::apply_project(&mut app, &Default::default(), true);
+        assert!(app.rops.api.tabs.is_empty());
+    }
+
     #[test]
     fn raw_edits_round_trip() {
         let (mut app, collection, request) = shop("{{base}}/login?q=1");

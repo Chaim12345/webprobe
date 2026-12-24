@@ -197,8 +197,7 @@ pub fn token_row(tab: &mut RequestTab, shared: &Arc<net::Shared>, ui: &mut Ui) {
 }
 
 fn get_token(tab: &mut RequestTab, shared: &Arc<net::Shared>, ctx: &egui::Context) {
-    // Only the token is wanted: no file of the body is read.
-    let prepared = match tab.prepare(&Default::default()) {
+    let prepared = match tab.prepare_for_token() {
         Ok(p) => p,
         Err(e) => {
             tab.token.said = Some((false, e.to_string()));

@@ -308,6 +308,14 @@ fn the_model_survives_serialization() {
             },
         ))
         .collect(),
+        drafts: vec![Draft {
+            collection: "c".into(),
+            request: SavedRequest {
+                id: "r".into(),
+                url: "https://api.test/unsaved".into(),
+                ..SavedRequest::default()
+            },
+        }],
     };
     let text = serde_json::to_string(&section).unwrap();
     let back: ProjectApiClient = serde_json::from_str(&text).unwrap();

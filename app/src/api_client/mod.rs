@@ -110,6 +110,25 @@ impl ApiView {
         self.tree.stale = true;
     }
 
+    /// The unsaved changes of the open requests, to save with the project.
+    pub fn drafts(&self) -> Vec<engine::Draft> {
+        self.tabs.iter().filter_map(RequestTab::unsaved).collect()
+    }
+
+    /// Another project was opened: its unsaved changes are open again, and
+    /// the tabs of the one before are gone (their changes were saved there).
+    pub fn restore(&mut self, shared: &net::Shared) {
+        let section = engine::current(shared);
+        let tab = |d: &engine::Draft| {
+            let session = engine::session_variables(shared, &d.collection);
+            RequestTab::with_draft(&section, &session, d)
+        };
+        self.tabs = section.drafts.iter().filter_map(tab).collect();
+        self.current = 0;
+        self.closing = None;
+        self.seen = None;
+    }
+
     /// Show the saved request `id` in its tab, opening one if it has none.
     pub fn open(&mut self, shared: &net::Shared, collection: &str, id: &str) {
         if let Some(i) = self.tab_of(collection, id) {
