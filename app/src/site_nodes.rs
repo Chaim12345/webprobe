@@ -39,8 +39,11 @@ pub struct Children(Held);
 enum Held {
     Few(Vec<(Box<str>, MapNode)>),
     /// Boxed, or every node would have the size of a map and a tag.
-    Many(Box<BTreeMap<Box<str>, MapNode>>),
+    Many(Box<Long>),
 }
+
+#[derive(Clone, Debug, PartialEq)]
+struct Long(BTreeMap<Box<str>, MapNode>);
 
 /// The most in a list.
 const FEW: usize = 32;
@@ -63,7 +66,7 @@ impl Children {
             Held::Many(map) => (&[][..], Some(map)),
         };
         let few = few.iter().map(|(name, node)| (&**name, node));
-        let many = many.into_iter().flat_map(|map| map.iter());
+        let many = many.into_iter().flat_map(|map| map.0.iter());
         few.chain(many.map(|(name, node)| (&**name, node)))
     }
 
@@ -74,21 +77,21 @@ impl Children {
     fn each_mut(&mut self, change: impl FnMut(&mut MapNode)) {
         match &mut self.0 {
             Held::Few(list) => list.iter_mut().map(|(_, node)| node).for_each(change),
-            Held::Many(map) => map.values_mut().for_each(change),
+            Held::Many(map) => map.0.values_mut().for_each(change),
         }
     }
 
     pub fn get(&self, name: &str) -> Option<&MapNode> {
         match &self.0 {
             Held::Few(list) => place(list, name).ok().map(|at| &list[at].1),
-            Held::Many(map) => map.get(name),
+            Held::Many(map) => map.0.get(name),
         }
     }
 
     fn get_mut(&mut self, name: &str) -> Option<&mut MapNode> {
         match &mut self.0 {
             Held::Few(list) => place(list, name).ok().map(|at| &mut list[at].1),
-            Held::Many(map) => map.get_mut(name),
+            Held::Many(map) => map.0.get_mut(name),
         }
     }
 
@@ -103,7 +106,7 @@ impl Children {
             && place(list, name).is_err()
         {
             let map = std::mem::take(list).into_iter().collect();
-            self.0 = Held::Many(Box::new(map));
+            self.0 = Held::Many(Box::new(Long(map)));
         }
         match &mut self.0 {
             Held::Few(list) => {
@@ -119,6 +122,7 @@ impl Children {
                 &mut list[at].1
             }
             Held::Many(map) => {
+                let map = &mut map.0;
                 // Asked first: a name is only copied for a new node.
                 if !map.contains_key(name) {
                     map.insert(name.into(), make());
@@ -169,7 +173,7 @@ impl MapNode {
 
 /// The most levels the tree has under a host. The tree is walked and drawn
 /// one call per level, so its depth is not the server's to choose.
-const MAX_LEVELS: usize = 32;
+pub const MAX_LEVELS: usize = 32;
 
 /// The site map tree nodes for a path: its folders (with their trailing
 /// slash) and the file. The query is left out, so every query variant of

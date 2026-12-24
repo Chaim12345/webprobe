@@ -492,6 +492,7 @@ pub fn folder_of(path: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::net::HistEntry;
+    use crate::site_nodes::MAX_LEVELS;
 
     /// Burp 2026.11.3's default `target.filter`, read into a fresh filter
     /// and written again, gives the same object.
