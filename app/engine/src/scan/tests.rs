@@ -5451,6 +5451,14 @@ fn transformation_payloads_reach_the_server_as_burp_encodes_them() {
     let body = InsertionPoint::new(IpKind::Body, "a", "v");
     let b = checks::transformation_request(post, &body, "%41", true).unwrap();
     assert!(b.ends_with("\r\n\r\na=v%2541"), "{b}");
+    // The value it is appended to stays as the request wrote it (#1837).
+    let post = post.replace("a=v", "a=x+y%2B%E6%97%A5");
+    let body = insertion_points(&post)
+        .into_iter()
+        .find(|p| p.kind == IpKind::Body)
+        .unwrap();
+    let b = checks::transformation_request(&post, &body, "%41", true).unwrap();
+    assert!(b.ends_with("\r\n\r\na=x+y%2B%E6%97%A5%2541"), "{b}");
     let json = "POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{\"a\":\"v\"}";
     let jp = InsertionPoint::new(IpKind::Json(vec!["a".into()]), "a", "v");
     assert_eq!(

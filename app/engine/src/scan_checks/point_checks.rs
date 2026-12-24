@@ -1591,15 +1591,9 @@ pub fn transformation_request(
             if append { format!("{base}{p}") } else { p }
         };
         match &ip.kind {
-            // A query or cookie value is kept as sent, already encoded.
-            IpKind::Query | IpKind::Cookie => return Some(inject(req, ip, &url(&ip.value, true))),
-            // A form body value is kept decoded.
-            IpKind::Body => {
-                return Some(inject(
-                    req,
-                    ip,
-                    &url(&burp_url_encode(&ip.value, true), true),
-                ));
+            // The value goes as the request wrote it, already encoded.
+            IpKind::Query | IpKind::Cookie | IpKind::Body => {
+                return Some(inject(req, ip, &url(ip.raw_value(), true)));
             }
             IpKind::ParamName(NameSite::Url | NameSite::Body | NameSite::PhpPathInfo) => {
                 return Some(inject(req, ip, &url("", true)));

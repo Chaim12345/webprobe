@@ -879,7 +879,9 @@ fn nested_children(node: &InsertionPoint, array_limit: usize) -> Vec<InsertionPo
         Sniff::None if looks_url_encoded(&content) => url_pairs(&content)
             .into_iter()
             .map(|(k, v, n)| {
-                InsertionPoint::nested(node, IpKind::Query, k, util::url_decode(v)).at_occurrence(n)
+                InsertionPoint::nested(node, IpKind::Query, k, util::url_decode(v))
+                    .sent_as(v)
+                    .at_occurrence(n)
             })
             .collect(),
         Sniff::None => Vec::new(),
@@ -1057,7 +1059,9 @@ fn build_points(req: &str, parts: &util::HttpParts, sink: &mut Sink) {
         BodyKind::Xml => xml_points_each(body, None, &mut |p| sink.offer_base(p)),
         BodyKind::Form => url_pairs(body).into_iter().all(|(k, v, n)| {
             sink.offer_base(
-                InsertionPoint::new(IpKind::Body, k, util::url_decode(v)).at_occurrence(n),
+                InsertionPoint::new(IpKind::Body, k, util::url_decode(v))
+                    .sent_as(v)
+                    .at_occurrence(n),
             )
         }),
         BodyKind::None => true,
@@ -1381,6 +1385,58 @@ fn compose_into_parent(req: &str, parent: &InsertionPoint, content: &str) -> Str
     }
 }
 
+/// Where `payload` holds the point's base value, at its start or its end,
+/// and that value as the request wrote it. None for a value that every URL
+/// encoder here writes with the same meaning: only `+`, `%`, `=`, `;` and
+/// characters outside ASCII are at stake. A match that would cut one of the
+/// payload's own `%xx` escapes in two is the payload's text, not the value.
+fn kept_value<'a>(
+    ip: &'a InsertionPoint,
+    payload: &[u8],
+) -> Option<(std::ops::Range<usize>, &'a str)> {
+    if !matches!(ip.kind, IpKind::Query | IpKind::Body | IpKind::Cookie) {
+        return None;
+    }
+    let raw = ip.raw_value();
+    let inside_escape = |at: usize| {
+        (1..=2).any(|back| {
+            at.checked_sub(back).is_some_and(|i| {
+                payload[i] == b'%'
+                    && payload
+                        .get(i + 1..i + 3)
+                        .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit))
+            })
+        })
+    };
+    for value in [ip.value.clone(), ip.decoded_value()] {
+        if value.is_ascii() && !value.contains(['+', '%', '=', ';']) {
+            continue;
+        }
+        let v = value.as_bytes();
+        if payload.starts_with(v) && !inside_escape(v.len()) {
+            return Some((0..v.len(), raw));
+        }
+        if payload.ends_with(v) && !inside_escape(payload.len() - v.len()) {
+            return Some((payload.len() - v.len()..payload.len(), raw));
+        }
+    }
+    None
+}
+
+/// `payload` through `encode`, except the base value it holds, which goes
+/// as the request wrote it: a decoded `a+b` encoded again is `a b` or `a%2Bb`
+/// to the server, whichever it was before (#1837).
+fn encode_keeping_value(ip: &InsertionPoint, payload: &str, encode: fn(&str) -> String) -> String {
+    match kept_value(ip, payload.as_bytes()) {
+        Some((at, raw)) => format!(
+            "{}{raw}{}",
+            encode(&payload[..at.start]),
+            encode(&payload[at.end..])
+        ),
+        None => encode(payload),
+    }
+}
+
 /// The request with `payload` placed at the insertion point, encoded for
 /// that kind of point: URL-encoded in the query, form body, cookie and
 /// header values; as written inside a JSON string, a multipart part and a
@@ -1394,7 +1450,7 @@ fn compose_into_parent(req: &str, parent: &InsertionPoint, content: &str) -> Str
 pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
     if ip.parent.is_some() {
         let encoded = match &ip.kind {
-            IpKind::Query => encode_url_param(payload),
+            IpKind::Query => encode_keeping_value(ip, payload, encode_url_param),
             IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => xml_text_escape(payload),
             IpKind::XmlAttr { .. } => xml_attr_escape(payload),
             IpKind::Json(_) => json_escape(payload),
@@ -1417,9 +1473,12 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
         IpKind::Multipart { .. } | IpKind::PathFolder(_) | IpKind::PathFilename(_) => {
             inject(req, ip, payload)
         }
-        IpKind::Query | IpKind::Body | IpKind::Cookie | IpKind::Header => {
-            inject(req, ip, &encode_query_payload(payload))
-        }
+        IpKind::Query | IpKind::Body | IpKind::Cookie => inject(
+            req,
+            ip,
+            &encode_keeping_value(ip, payload, encode_query_payload),
+        ),
+        IpKind::Header => inject(req, ip, &encode_query_payload(payload)),
         IpKind::EntireBody | IpKind::Base64 { .. } => inject(req, ip, payload),
         IpKind::GraphqlArg { .. } => inject(req, ip, &graphql_string_escape(payload)),
         IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => {
@@ -1473,7 +1532,21 @@ pub fn inject_payload_bytes(req: &str, ip: &InsertionPoint, payload: &[u8]) -> V
     let (Some(before), Some(after), None) = (parts.next(), parts.next(), parts.next()) else {
         return lossy();
     };
-    let encoded = encode_payload_bytes(&ip.kind, payload);
+    let encoded = match kept_value(ip, payload) {
+        Some((at, raw)) => {
+            let raw = match ip.kind {
+                IpKind::Cookie => cookie_value(raw),
+                _ => raw.to_string(),
+            };
+            [
+                encode_payload_bytes(&ip.kind, &payload[..at.start]),
+                raw.into_bytes(),
+                encode_payload_bytes(&ip.kind, &payload[at.end..]),
+            ]
+            .concat()
+        }
+        None => encode_payload_bytes(&ip.kind, payload),
+    };
     // The text path set Content-Length for the marker; a point in the body
     // moves it by the difference between the payload and the marker.
     let before = match before.find("\r\n\r\n") {
@@ -1762,6 +1835,105 @@ mod tests {
             let sent = String::from_utf8(sent).unwrap();
             let v: serde_json::Value = serde_json::from_str(body_of(&sent)).unwrap();
             assert_eq!(v["n"], "caf\u{e9} \u{65e5}\u{1f600}'");
+        }
+    }
+
+    /// #1837: a payload that holds the base value sends that part as the
+    /// request wrote it, so the server reads the value it read before.
+    #[test]
+    fn a_form_value_inside_a_payload_is_sent_as_it_was_written() {
+        for (raw, decoded) in [
+            ("a%2Bb", "a+b"),
+            ("a+b", "a+b"),
+            ("100%25", "100%"),
+            ("a%2541", "a%41"),
+            ("x%3Dy%26z", "x=y&z"),
+            ("a%3Bb", "a;b"),
+            ("caf%C3%A9", "caf\u{e9}"),
+            ("%E6%97%A5", "\u{65e5}"),
+            ("caf%E9", "caf\u{fffd}"),
+        ] {
+            let req = form_request(&format!("z=0&n={raw}"));
+            let p = insertion_points(&req)
+                .into_iter()
+                .find(|p| p.name == "n" && p.parent.is_none())
+                .unwrap();
+            assert_eq!(p.value, decoded);
+            let both = |payload: &str| {
+                let text = inject_payload(&req, &p, payload);
+                let bytes = inject_payload_bytes(&req, &p, payload.as_bytes());
+                assert_eq!(text.as_bytes(), bytes, "{raw}: {payload:?}");
+                body_of(&text).to_string()
+            };
+            assert_eq!(both(&format!("{decoded}'x")), format!("z=0&n={raw}'x"));
+            assert_eq!(
+                both(&format!("../x\0{decoded}")),
+                format!("z=0&n=../x%00{raw}")
+            );
+        }
+    }
+
+    /// #1837: an extension is given a URL parameter's decoded value; its
+    /// payload keeps the value the request had.
+    #[test]
+    fn a_decoded_url_or_cookie_value_inside_a_payload_is_sent_as_it_was_written() {
+        let req = "GET /s?q=a%2Bb%25 HTTP/1.1\r\nHost: h\r\nCookie: c=x%2By; d=1&2\r\n\r\n";
+        let pts = insertion_points(req);
+        let sent = |name: &str| {
+            let p = pts
+                .iter()
+                .find(|p| p.name == name && p.parent.is_none())
+                .unwrap();
+            let payload = format!("{}'", p.decoded_value());
+            let out = inject_payload_bytes(req, p, payload.as_bytes());
+            assert_eq!(out, inject_payload(req, p, &payload).into_bytes());
+            String::from_utf8(out).unwrap()
+        };
+        assert!(
+            sent("q").starts_with("GET /s?q=a%2Bb%25' "),
+            "{}",
+            sent("q")
+        );
+        assert!(sent("c").contains("Cookie: c=x%2By'; d"), "{}", sent("c"));
+    }
+
+    /// A value inside another value (a form body in a JSON string) is
+    /// treated the same way.
+    #[test]
+    fn a_nested_url_value_inside_a_payload_is_sent_as_it_was_written() {
+        let req = "POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"q\":\"a=x+y&b=1\"}";
+        let p = insertion_points(req)
+            .into_iter()
+            .find(|p| p.name == "a" && p.parent.is_some())
+            .unwrap();
+        let r = inject_payload(req, &p, &format!("{}'&", p.value));
+        assert_eq!(body_of(&r), "{\"q\":\"a=x+y'%26&b=1\"}");
+    }
+
+    /// The percent escapes a payload brings go out as they are, also when
+    /// they begin or end like the base value does.
+    #[test]
+    fn a_payload_keeps_its_own_percent_escapes() {
+        for (raw, payload, wire) in [
+            ("a%2Bb", "%2e%2e%2f", "%2e%2e%2f"),
+            ("%25", "%2e%2e%2f", "%2e%2e%2f"),
+            ("100%25", "100%25%26x", "100%25%26x"),
+            ("e%2B", "x%2e+", "x%2e+"),
+            ("a%2Bb", "a+b%00%0d%0aX: y", "a%2Bb%00%0d%0aX:%20y"),
+            ("a%2Bb", "a+b%253cscript%253e", "a%2Bb%253cscript%253e"),
+            ("1", "\u{c0}\u{ae}\u{c0}\u{af}", "%C0%AE%C0%AF"),
+            ("1", "1\u{560D}\u{560A}", "1%E5%98%8D%E5%98%8A"),
+        ] {
+            let req = form_request(&format!("n={raw}"));
+            let p = insertion_points(&req)
+                .into_iter()
+                .find(|p| p.name == "n")
+                .unwrap();
+            assert_eq!(
+                body_of(&inject_payload(&req, &p, payload)),
+                format!("n={wire}"),
+                "{raw} {payload:?}"
+            );
         }
     }
 

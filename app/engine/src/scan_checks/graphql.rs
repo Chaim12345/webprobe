@@ -1093,7 +1093,7 @@ impl PointCheck for LightProbes {
         let dom_canary = format!("wb{idx:03}dom");
         st.stored_markers
             .push((ip.name.clone(), dom_canary.clone()));
-        let new_req = inject(&cx.req, ip, &format!("{}{dom_canary}", ip.value));
+        let new_req = inject_payload(&cx.req, ip, &format!("{}{dom_canary}", ip.value));
         if let Some(resp) = cx.send(new_req.as_bytes()) {
             let rp = util::parse_http(&resp);
             let body = String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]);

@@ -82,7 +82,7 @@ pub fn quick_scan_shows_processing(cx: &ScanCtx, idx: usize, ip: &InsertionPoint
         return true;
     };
     let marker = format!("wbfq{idx:03}z");
-    let req = inject(&cx.req, ip, &format!("{}{marker}'\"<", ip.value));
+    let req = inject(&cx.req, ip, &format!("{}{marker}'\"<", ip.raw_value()));
     let Some(resp) = cx.send(req.as_bytes()) else {
         return false;
     };

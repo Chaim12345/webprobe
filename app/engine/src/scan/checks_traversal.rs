@@ -263,12 +263,17 @@ pub fn traversal_control(payload: &str) -> String {
 /// Encode a payload for a URL query insertion point: chars outside
 /// printable ASCII are Burp's ISO-8859-1 bytes, sent percent-encoded, as are
 /// the delimiters that would otherwise split the request line or the query.
+/// A character that has no such byte (above U+00FF) goes as its UTF-8 bytes.
 pub fn encode_query_payload(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         let b = c as u32;
-        if b <= 0x20 || b >= 0x7f || matches!(c, '&' | '#') {
-            out.push_str(&format!("%{:02X}", b & 0xff));
+        if b > 0xff {
+            for b in c.encode_utf8(&mut [0; 4]).bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        } else if b <= 0x20 || b >= 0x7f || matches!(c, '&' | '#') {
+            out.push_str(&format!("%{b:02X}"));
         } else {
             out.push(c);
         }
