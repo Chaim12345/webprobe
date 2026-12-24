@@ -66,6 +66,8 @@ pub struct TableState {
     pub has_keys: bool,
     /// Rows that fit in the body as last drawn: what Page Up/Down moves.
     pub page_rows: usize,
+    /// Where the body was scrolled to when last drawn (see `settle_on_row`).
+    pub scrolled_to: f32,
 }
 
 impl Default for TableState {
@@ -83,6 +85,7 @@ impl Default for TableState {
             reveal_row: None,
             has_keys: false,
             page_rows: 0,
+            scrolled_to: 0.0,
         }
     }
 }
@@ -384,6 +387,10 @@ where
     // Every widget id inside the table is scoped by the table id, so two
     // tables in one parent (Comparer's item lists) never collide.
     ui.push_id(("table_scope", id), |ui| {
+        // egui fades the edges of a scrolled area. On rows this low that greys
+        // out a whole one, which reads as disabled; the scroll bars already
+        // say there is more.
+        ui.spacing_mut().scroll.fade.strength = 0.0;
         let mut scroll_area = egui::ScrollArea::horizontal()
             .id_salt(("hscroll", id))
             .max_height(outer_h)
@@ -580,6 +587,7 @@ where
             ui.spacing_mut().item_spacing.y = 0.0;
             let stride = row_height;
             ui.set_min_height(stride * rows.len() as f32);
+            settle_on_row(ui, viewport, stride, state);
             if rows.is_empty() {
                 ui.add_space(8.0);
                 // The owner may explain *why* the table is empty and offer
@@ -681,6 +689,32 @@ where
             }
         });
     empty_action_clicked
+}
+
+/// Bring the body to rest on a whole row (#1704): the wheel and the scroll bar
+/// stop anywhere, which left part of a row at both edges. Moves to the nearest
+/// row once the scrolling is over, never during it, nor during the scroll
+/// `reveal_row` starts (the position is still changing then).
+/// A pane that is not whole rows high (lower than one row) has no such place at
+/// its end, so it is left alone.
+fn settle_on_row(ui: &Ui, viewport: egui::Rect, stride: f32, state: &mut TableState) {
+    let past_row = |y: f32| y - (y / stride).round() * stride;
+    let top = viewport.top();
+    let moving = (top - state.scrolled_to).abs() > 0.01;
+    state.scrolled_to = top;
+    let off = past_row(top);
+    if off.abs() < 0.25 || past_row(viewport.height()).abs() > 0.5 {
+        return;
+    }
+    if moving {
+        // Look again: the next frame tells whether this was the last step.
+        ui.ctx().request_repaint();
+    } else if ui.input(|i| !i.is_scrolling() && !i.pointer.any_down()) {
+        ui.scroll_with_delta(egui::vec2(0.0, off));
+        // `viewport` is a frame behind the scroll this starts. The next frame
+        // must not take that for standing still and aim again from there.
+        state.scrolled_to = f32::INFINITY;
+    }
 }
 
 /// Hover wash for a table row (#699): a deeper step of the selection
@@ -1692,6 +1726,85 @@ mod tests {
                 assert!(whole >= 14, "{height} {path_width}: {whole} rows");
             }
         }
+    }
+
+    /// The wheel stops anywhere; the body then settles on a whole row (#1704),
+    /// and a selection revealed by the keyboard still gets where it was going.
+    #[test]
+    fn a_scrolled_table_comes_to_rest_on_a_whole_row() {
+        const ROW: f32 = 19.0;
+        let rows: Vec<usize> = (0..200).collect();
+        let columns = [Column::new("Host", 100.0)];
+        let ctx = egui::Context::default();
+        crate::theme::apply_current(&ctx);
+        let mut state = TableState::default();
+        let mut time = 0.0;
+        let mut frame = |state: &mut TableState, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let shown = std::cell::RefCell::new(Vec::new());
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(500.0, 340.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                table_body(
+                    ui,
+                    "settle",
+                    &columns,
+                    &rows,
+                    state,
+                    ROW,
+                    300.0,
+                    &mut |r, ui| {
+                        let row = ui.max_rect();
+                        let seen = ui.clip_rect().intersect(row).height();
+                        if seen > 0.5 {
+                            shown.borrow_mut().push((*r, seen));
+                        }
+                    },
+                );
+            })
+            .drop_without_applying_deltas();
+            shown.into_inner()
+        };
+        let whole = |shown: &[(usize, f32)]| shown.iter().all(|(_, seen)| *seen > ROW - 0.5);
+        frame(
+            &mut state,
+            vec![egui::Event::PointerMoved(egui::pos2(100.0, 150.0))],
+        );
+        let mut cut_on_the_way = false;
+        for notch in [-31.0, -47.0, 25.0] {
+            let mut shown = frame(
+                &mut state,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, notch),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::default(),
+                }],
+            );
+            for _ in 0..120 {
+                cut_on_the_way |= !whole(&shown);
+                shown = frame(&mut state, Vec::new());
+            }
+            assert!(whole(&shown), "after {notch}: {shown:?}");
+            assert!(shown[0].0 > 0, "after {notch}: the table scrolled");
+        }
+        assert!(cut_on_the_way, "the wheel was not smoothed or did nothing");
+
+        state.reveal_row = Some(150);
+        let mut shown = Vec::new();
+        for _ in 0..180 {
+            shown = frame(&mut state, Vec::new());
+        }
+        assert!(shown.iter().any(|(r, _)| *r == 150), "{shown:?}");
+        assert!(whole(&shown), "{shown:?}");
     }
 
     #[test]

@@ -1548,7 +1548,9 @@ fn mono_metrics(ui: &Ui, font: &FontId) -> (f32, f32) {
 
 /// The height of one row of the text and hex views.
 fn row_height(ui: &Ui, font: &FontId) -> f32 {
-    ui.ctx().fonts_mut(|f| f.row_height(font)).max(14.0) + 1.0
+    // Whole points, so the rows are evenly spaced. The font's own height
+    // already holds the leading between them.
+    ui.ctx().fonts_mut(|f| f.row_height(font)).round().max(15.0)
 }
 
 /// The rows `first..last` of `total` rows of height `row_h` under `top`
@@ -1775,6 +1777,7 @@ fn text_view(
     let (first, last) = rows_in_view(ui, rect.top(), row_h, total_rows);
     let painter = ui.painter().clone();
     let num_font = FontId::monospace(theme::mono_size() - 1.0);
+    let num_drop = crate::widgets::baseline_drop(ui, font, &num_font);
     let mut line = if st.wrap {
         rows.line_of_seg(first)
     } else {
@@ -1813,7 +1816,7 @@ fn text_view(
             let num =
                 painter.layout_no_wrap((line + 1).to_string(), num_font.clone(), ec.line_numbers);
             painter.galley(
-                egui::pos2(rect.left() + gutter - num.size().x - 4.0, top + 1.0),
+                egui::pos2(rect.left() + gutter - num.size().x - 4.0, top + num_drop),
                 num,
                 ec.line_numbers,
             );
@@ -2675,13 +2678,17 @@ pub fn editable_pane_ex(
                             });
                         let before = typing.then(|| text.clone());
                         let prev_sel = st.sel;
+                        // As many rows as the pane holds: one more would show a
+                        // scroll bar beside a short request.
+                        let row_h = ui.ctx().fonts_mut(|f| f.row_height(&font));
+                        let fits = ((body_h - 4.0) / row_h).floor() as usize;
                         let out = egui::TextEdit::multiline(text)
                             .id(edit_id)
                             .font(font.clone())
                             .code_editor()
                             .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))
                             .desired_width(f32::INFINITY.min(4000.0))
-                            .desired_rows(((body_h / 16.0) as usize).max(4))
+                            .desired_rows(fits.max(4))
                             .layouter(&mut layouter)
                             .show(ui);
                         // Accessible name, so UI automation (egui MCP, screen

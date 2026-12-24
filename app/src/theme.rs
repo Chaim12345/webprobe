@@ -509,12 +509,36 @@ impl egui::theme::StyleProvider<egui::widget_style::TextEditStyle> for TextEditM
     }
 }
 
-/// egui's proportional faces lack some arrows and symbols the UI prints, and a
-/// missing glyph draws as a box. Hack (the bundled monospace face) has them, so
-/// it joins the proportional family as a last-resort fallback. Call once at
+/// The interface faces, unmodified, SIL Open Font License (`assets/fonts/`).
+const ROBOTO: &[u8] = include_bytes!("../assets/fonts/Roboto.ttf");
+const SOURCE_CODE_PRO: &[u8] = include_bytes!("../assets/fonts/SourceCodePro-Regular.ttf");
+
+/// Roboto for interface text, Source Code Pro for messages and code, each ahead
+/// of egui's own faces, which stay as fallbacks: a character drawn before is
+/// still drawn. egui's proportional faces lack some arrows and symbols the UI
+/// prints, and a missing glyph draws as a box. Hack (egui's monospace face) has
+/// them, so it joins the proportional family as a last resort. Call once at
 /// start-up: replacing the fonts rebuilds the glyph atlas.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
+    for (family, name, bytes) in [
+        (egui::FontFamily::Proportional, "Roboto", ROBOTO),
+        (
+            egui::FontFamily::Monospace,
+            "Source Code Pro",
+            SOURCE_CODE_PRO,
+        ),
+    ] {
+        fonts.font_data.insert(
+            name.to_owned(),
+            std::sync::Arc::new(egui::FontData::from_static(bytes)),
+        );
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, name.to_owned());
+    }
     // Phosphor icon font (egui-phosphor): Burp's toolbar glyphs (globe,
     // terminal, search, gear, funnel, check) without drawing them by hand.
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
@@ -1243,6 +1267,51 @@ mod tests {
         install_fonts(&ctx);
         let missing = missing(&ctx);
         assert!(missing.is_empty(), "these would draw as boxes: {missing:?}");
+    }
+
+    /// Table numbers line up and their columns fit a known count of digits;
+    /// the message views place characters on a fixed grid.
+    #[test]
+    fn digits_share_a_width_and_code_is_monospaced() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        ctx.fonts_mut(|f| {
+            for (font, chars) in [
+                (egui::FontId::proportional(13.0), '0'..='9'),
+                (egui::FontId::monospace(13.0), ' '..='~'),
+            ] {
+                let first = f.glyph_width(&font, *chars.start());
+                assert!(first > 0.0);
+                for ch in chars {
+                    let w = f.glyph_width(&font, ch);
+                    assert!((w - first).abs() < 0.01, "{font:?} {ch:?}: {w} vs {first}");
+                }
+            }
+        });
+    }
+
+    /// Text drawn before the bundled faces is still drawn.
+    #[test]
+    fn the_bundled_faces_drop_no_character_of_the_stock_fonts() {
+        let stock = egui::Context::default();
+        let ours = egui::Context::default();
+        install_fonts(&ours);
+        for ctx in [&stock, &ours] {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        for font in [
+            egui::FontId::proportional(13.0),
+            egui::FontId::monospace(13.0),
+        ] {
+            let drawn = |ctx: &egui::Context, c| ctx.fonts_mut(|f| f.has_glyph(&font, c));
+            let lost: Vec<char> = ('\u{21}'..='\u{ffff}')
+                .filter(|&c| drawn(&stock, c) && !drawn(&ours, c))
+                .collect();
+            assert!(lost.is_empty(), "{font:?}: {lost:?}");
+        }
     }
 
     /// Dark must stay pixel-identical to the constants the UI was built on.
