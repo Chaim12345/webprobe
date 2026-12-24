@@ -96,6 +96,20 @@ pub trait ProxyHooks: Send + Sync {
     ) -> ProxyAction {
         self.handle_request_received(svc, method, path, req)
     }
+    /// Montoya's `handleRequestReceived` stage on a proxied request, before
+    /// interception: it may edit or drop the request, decide on interception
+    /// (`ann.intercept`) and send it elsewhere (`ann.service`). The rest of
+    /// the extension's proxy handlers follow in [`ProxyHooks::handle_request`]
+    /// with `ann.received` set. An extension without the two stages does
+    /// everything there.
+    fn request_received(
+        &self,
+        _svc: &HttpService,
+        _req: &mut Vec<u8>,
+        _ann: &mut Annotations,
+    ) -> ProxyAction {
+        ProxyAction::Continue
+    }
     /// The response hook with the request that was sent and the exchange's
     /// annotations. Defaults to [`ProxyHooks::handle_response_received`].
     fn handle_response(
@@ -651,6 +665,18 @@ pub struct Annotations {
     /// Input: the caller runs the HTTP handlers as a stage of their own (the
     /// proxy listener, as Burp does), so the proxy hooks must not run them.
     pub split_stages: bool,
+    /// Input: the "received" handlers had this request before interception
+    /// ([`ProxyHooks::request_received`]), so only the "to be sent" ones are
+    /// left for the proxy hooks.
+    pub received: bool,
+    /// Output, not an annotation: a "received" handler's word on
+    /// interception. Hold the message, let it pass, or (None) follow the
+    /// user's rules. The last handler's counts, as in Burp.
+    pub intercept: Option<bool>,
+    /// Output, not an annotation: the service a proxy handler gave the
+    /// request (Montoya `request.withService`), where it goes instead. Later
+    /// handlers see it as the message's own.
+    pub service: Option<HttpService>,
 }
 
 /// The next message id for [`Annotations::message_id`]: one counter for
@@ -954,6 +980,30 @@ pub fn run_request_hooks_annotated(
                 true
             }
         }
+    })
+}
+
+/// The "received" proxy handlers of `exts` on a request, before
+/// interception. False when one dropped it.
+pub fn run_received_hooks(
+    exts: &[Arc<dyn ProxyHooks>],
+    svc: &HttpService,
+    req: &mut Vec<u8>,
+    ann: &mut Annotations,
+) -> bool {
+    exts.iter().all(|e| {
+        let run = std::panic::AssertUnwindSafe(|| e.request_received(svc, req, ann));
+        std::panic::catch_unwind(run).map_or_else(
+            |_| {
+                let name = e.extension_name();
+                crate::notice::toast(
+                    crate::notice::Level::Warn,
+                    format!("request hook of extension '{name}' panicked; the hook was skipped"),
+                );
+                true
+            },
+            |action| !matches!(action, ProxyAction::Drop),
+        )
     })
 }
 

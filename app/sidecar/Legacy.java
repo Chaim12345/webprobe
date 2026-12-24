@@ -415,14 +415,9 @@ final class Legacy {
 
     /** A legacy IProxyListener as Montoya proxy request and response
      *  handlers (#658): it runs for each message the proxy receives, may edit
-     *  it through the IHttpRequestResponse it is given, and may set the
-     *  intercept action. Drop is honoured. Intercept and do-not-intercept are
-     *  mapped to the Montoya actions, but the sidecar reply to the engine
-     *  carries only drop or continue (true for every Montoya extension, not
-     *  just legacy ones), so they run as continue; the "and rehook" variants
-     *  (0x10 to 0x12) act as their plain form. A changed service without
-     *  changed bytes is applied to the message but is not carried back to the
-     *  engine either. */
+     *  it or its service through the IHttpRequestResponse it is given, and may
+     *  set the intercept action; the "and rehook" variants (0x10 to 0x12) act
+     *  as their plain form. */
     private static void registerProxyListener(Object listener) {
         Method process;
         try {

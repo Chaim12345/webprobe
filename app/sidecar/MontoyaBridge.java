@@ -463,8 +463,8 @@ public class MontoyaBridge {
         // The message's own id, the same for its request and its response
         // (messageId()); the exchange id only routes this call.
         int messageId = msg.get("message") == null ? id : (int) Wire.num(msg.get("message"));
-        // "proxy": only the proxy handlers; "http": only the HTTP handlers
-        // (the engine runs them as their own stage, as Burp does).
+        // "proxy": the proxy handlers ("received", "send": one of their passes,
+        // interception lies between); "http": the HTTP handlers; "": both.
         String stage = Wire.str(msg, "stage", "");
         Messages.Svc svc = new Messages.Svc(Wire.str(msg, "host", ""), (int) Wire.num(msg.get("port")), Boolean.TRUE.equals(msg.get("secure")));
         String tool = Wire.str(msg, "tool", "Proxy");
@@ -486,12 +486,15 @@ public class MontoyaBridge {
         byte[] raw = original;
         boolean drop = false;
         byte[] spoof = null;
+        Boolean hold = null;
+        Messages.Svc target = svc;
+        boolean proxy = tool.equalsIgnoreCase("proxy") && !stage.equals("http");
+        List<HttpHandler> http = stage.isEmpty() || stage.equals("http") ? Bridge.HTTP_HANDLERS : List.of();
         try {
             if (isRequest) {
-                boolean proxy = tool.equalsIgnoreCase("proxy") && !stage.equals("http");
-                for (int pass = 0; proxy && pass < 2 && !drop; pass++) {
+                for (int pass = stage.equals("send") ? 1 : 0; proxy && pass < (stage.equals("received") ? 1 : 2) && !drop; pass++) {
                     for (ProxyRequestHandler h : Bridge.PROXY_REQUEST) {
-                        InterceptedRequest ir = (InterceptedRequest) Messages.request(raw, svc, extras(messageId, ann, tool, null, listener, net), InterceptedRequest.class);
+                        InterceptedRequest ir = (InterceptedRequest) Messages.request(raw, target, extras(messageId, ann, tool, null, listener, net), InterceptedRequest.class);
                         Object act = pass == 0 ? h.handleRequestReceived(ir) : h.handleRequestToBeSent(ir);
                         Verdict v = verdict(act, ann);
                         // Burp acts only on the received stage's drop: the
@@ -499,11 +502,13 @@ public class MontoyaBridge {
                         // (burp.Zhsq.Zq, ProxyHandlerStageRunner), so its
                         // edits and annotations apply and a drop does not.
                         if (v.drop && pass == 0) { drop = true; break; }
+                        if (pass == 0) hold = v.hold;
                         if (v.raw != null) raw = v.raw;
+                        if (v.svc != null) target = v.svc;
                     }
                 }
-                for (HttpHandler h : drop || stage.equals("proxy") ? List.<HttpHandler>of() : Bridge.HTTP_HANDLERS) {
-                    HttpRequestToBeSent r = (HttpRequestToBeSent) Messages.request(raw, svc, extras(messageId, ann, tool, null, listener, net), HttpRequestToBeSent.class);
+                for (HttpHandler h : drop ? List.<HttpHandler>of() : http) {
+                    HttpRequestToBeSent r = (HttpRequestToBeSent) Messages.request(raw, target, extras(messageId, ann, tool, null, listener, net), HttpRequestToBeSent.class);
                     Verdict v = verdict(h.handleHttpRequestToBeSent(r), ann);
                     // A spoof ends the chain: later handlers never see the request (Burp 2026.7).
                     if (v.spoof != null) { spoof = v.spoof; break; }
@@ -512,18 +517,18 @@ public class MontoyaBridge {
                 }
             } else {
                 HttpRequest init = (HttpRequest) Messages.request(initiating, svc, null, HttpRequest.class);
-                for (HttpHandler h : stage.equals("proxy") ? List.<HttpHandler>of() : Bridge.HTTP_HANDLERS) {
+                for (HttpHandler h : http) {
                     HttpResponseReceived r = (HttpResponseReceived) Messages.response(raw, extras(messageId, ann, tool, init, listener, net), HttpResponseReceived.class);
                     Verdict v = verdict(h.handleHttpResponseReceived(r), ann);
                     if (v.raw != null) raw = v.raw;
                 }
-                boolean proxy = tool.equalsIgnoreCase("proxy") && !stage.equals("http");
                 for (int pass = 0; proxy && pass < 2 && !drop; pass++) {
                     for (ProxyResponseHandler h : Bridge.PROXY_RESPONSE) {
                         InterceptedResponse ir = (InterceptedResponse) Messages.response(raw, extras(messageId, ann, tool, init, listener, net), InterceptedResponse.class);
                         Object act = pass == 0 ? h.handleResponseReceived(ir) : h.handleResponseToBeSent(ir);
                         Verdict v = verdict(act, ann);
                         if (v.drop && pass == 0) { drop = true; break; }
+                        if (pass == 0) hold = v.hold;
                         if (v.raw != null) raw = v.raw;
                     }
                 }
@@ -535,11 +540,15 @@ public class MontoyaBridge {
             raw = original;
             drop = false;
             spoof = null;
+            hold = null;
+            target = svc;
         }
         String verdict = spoof != null ? "spoof" : drop ? "drop" : "continue";
         StringBuilder reply = new StringBuilder("{\"id\":" + id + ",\"action\":\"" + verdict + "\"");
         if (spoof != null) reply.append(",\"response\":").append(Wire.Json.esc(Wire.b64(spoof)));
         else if (!drop && !Arrays.equals(raw, original)) reply.append(",\"raw\":").append(Wire.Json.esc(Wire.b64(raw)));
+        if (hold != null) reply.append(",\"intercept\":").append(hold);
+        if (!target.equals(svc)) reply.append(",\"service\":{\"host\":").append(Wire.Json.esc(target.host())).append(",\"port\":").append(target.port()).append(",\"secure\":").append(target.secure()).append('}');
         reply.append(",\"notes\":").append(Wire.Json.esc(ann[0].notes() == null ? "" : ann[0].notes()));
         HighlightColor c = ann[0].highlightColor();
         reply.append(",\"highlight\":").append(c == null || c == HighlightColor.NONE ? "null" : Wire.Json.esc(c.name()));
@@ -562,10 +571,11 @@ public class MontoyaBridge {
         return o;
     }
 
-    /** A handler's verdict: drop, the message to continue with, or (an
-     *  HTTP handler's spoof) the response to answer with instead of sending. */
-    record Verdict(boolean drop, byte[] raw, byte[] spoof) {
-        Verdict(boolean drop, byte[] raw) { this(drop, raw, null); }
+    /** A handler's verdict: drop, the message to continue with, (an HTTP
+     *  handler's spoof) the response to answer with instead of sending, whether
+     *  to intercept (null: the user's rules), and the request's service. */
+    record Verdict(boolean drop, byte[] raw, byte[] spoof, Boolean hold, Messages.Svc svc) {
+        Verdict(boolean drop, byte[] raw, byte[] spoof) { this(drop, raw, spoof, null, null); }
     }
 
     /** The addresses of one intercepted message (#885). The source is the
@@ -575,18 +585,9 @@ public class MontoyaBridge {
      *  literals, the destination from the engine's own DNS answer (#1095
      *  review): nothing here resolves a host name, so anything that is not
      *  a literal reads as unknown (null). */
-    static final class Net {
-        private final String source;
-        private final String destination;
-
-        Net(String source, String destination) {
-            this.source = source;
-            this.destination = destination;
-        }
-
-        java.net.InetAddress source() { return literal(source); }
-
-        java.net.InetAddress destination() { return literal(destination); }
+    record Net(String from, String to) {
+        java.net.InetAddress source() { return literal(from); }
+        java.net.InetAddress destination() { return literal(to); }
 
         /** An IPv4 dotted quad or an IPv6 literal, never a DNS lookup. */
         static java.net.InetAddress literal(String s) {
@@ -601,7 +602,7 @@ public class MontoyaBridge {
     /** A handler result: drop, or the message to continue with; its
      *  annotations become the exchange's. */
     static Verdict verdict(Object act, Annotations[] ann) {
-        if (act == null) return new Verdict(false, null);
+        if (act == null) return new Verdict(false, null, null);
         Object kind = call(act, "action");
         String k = kind instanceof Enum<?> e ? e.name() : "CONTINUE";
         Object a = call(act, "annotations");
@@ -609,18 +610,19 @@ public class MontoyaBridge {
             ann[0].setNotes(an.notes());
             ann[0].setHighlightColor(an.highlightColor());
         }
-        if (k.equals("DROP")) return new Verdict(true, null);
+        if (k.equals("DROP")) return new Verdict(true, null, null);
         if (k.startsWith("SPOOF")) {
             // RequestToBeSentAction has no response accessor: the response
             // is in the action's state (Factory.action), as in burp.Ziv7.
             Object r = null;
             if (Api.stateOf(act) instanceof Factory.Value fv) for (Object f : fv.fields()) if (f instanceof HttpResponse) r = f;
-            if (r == null) return new Verdict(true, null);
-            return new Verdict(false, null, Messages.rawOf(r));
+            return r == null ? new Verdict(true, null, null) : new Verdict(false, null, Messages.rawOf(r));
         }
         Object m = call(act, "request");
         if (m == null) m = call(act, "response");
-        return new Verdict(false, m instanceof HttpRequest || m instanceof HttpResponse ? Messages.rawOf(m) : null);
+        return new Verdict(false, m instanceof HttpRequest || m instanceof HttpResponse ? Messages.rawOf(m) : null, null,
+                k.equals("INTERCEPT") ? Boolean.TRUE : k.equals("DO_NOT_INTERCEPT") ? Boolean.FALSE : null,
+                m instanceof HttpRequest q && q.httpService() != null ? Messages.svcOf(q.httpService()) : null);
     }
 
     private static Object call(Object o, String method) {

@@ -301,6 +301,7 @@ fn the_proxy_passes_an_http3_stream_on_as_it_arrives() {
             tcp,
             true,
             ReqState::default(),
+            None,
         );
     });
     client

@@ -432,7 +432,7 @@ impl HandlerCounts {
             counts.proxy_response
         };
         match stage {
-            Some("proxy") => proxy > 0,
+            Some("proxy" | "received" | "send") => proxy > 0,
             Some("http") => counts.http > 0,
             _ => proxy > 0 || counts.http > 0,
         }
@@ -1583,8 +1583,9 @@ impl JavaSidecar {
     /// One message through the extension's handlers: the verdict, with
     /// `msg` replaced when a handler edited it and `ann` updated.
     /// `call`: the message kind ("request" or "response") and the stage:
-    /// "proxy" runs only the proxy handlers, "http" only the HTTP handlers,
-    /// None both, the proxy handlers first.
+    /// "proxy" runs only the proxy handlers ("received" and "send" one of
+    /// their two passes), "http" only the HTTP handlers, None both, the proxy
+    /// handlers first.
     fn run(
         &self,
         call: (&str, Option<&str>),
@@ -1611,6 +1612,9 @@ impl JavaSidecar {
             return ProxyAction::Continue;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // Where an earlier handler sent it.
+        let given = ann.service.clone();
+        let svc = given.as_ref().unwrap_or(svc);
         let mut line = serde_json::json!({
             "type": kind,
             "id": id,
@@ -1637,6 +1641,15 @@ impl JavaSidecar {
                     ann.notes = n.to_string();
                 }
                 ann.set_colour(reply.get("highlight").and_then(|h| h.as_str()));
+                if !matches!(stage, Some("http" | "send")) {
+                    ann.intercept = reply["intercept"].as_bool();
+                }
+                // Not from an HTTP handler: it runs after the scope was checked.
+                if stage != Some("http")
+                    && let Some(service) = service_in(&reply["service"])
+                {
+                    ann.service = Some(service);
+                }
                 // An HTTP handler's spoof: the response it supplied stands in
                 // for the exchange and ends the chain (see
                 // `Annotations::spoofed_response`).
@@ -1694,6 +1707,13 @@ impl JavaSidecar {
     fn tell_scan_received(&self, kind: &str, id: u64, ok: bool) {
         self.tell(serde_json::json!({"type": kind, "id": id, "ok": ok}).to_string());
     }
+}
+
+/// The service a proxy handler gave a request, when it changed it.
+fn service_in(v: &serde_json::Value) -> Option<HttpService> {
+    let host = v["host"].as_str().filter(|h| !h.is_empty())?;
+    let port = u16::try_from(v["port"].as_u64()?).ok()?;
+    Some(HttpService::new(host, port, v["secure"].as_bool()?))
 }
 
 fn message_json(m: &MenuMessage) -> serde_json::Value {
@@ -2470,8 +2490,18 @@ impl ProxyHooks for JavaSidecar {
         req: &mut Vec<u8>,
         ann: &mut Annotations,
     ) -> ProxyAction {
-        let stage = ann.split_stages.then_some("proxy");
+        let stage = if ann.received { "send" } else { "proxy" };
+        let stage = ann.split_stages.then_some(stage);
         self.run(("request", stage), "Proxy", svc, req, None, ann)
+    }
+
+    fn request_received(
+        &self,
+        svc: &HttpService,
+        req: &mut Vec<u8>,
+        ann: &mut Annotations,
+    ) -> ProxyAction {
+        self.run(("request", Some("received")), "Proxy", svc, req, None, ann)
     }
 
     fn handle_response(
@@ -9540,6 +9570,70 @@ mod tests {
                 text.contains("\r\nX-Listener-Interface: 127.0.0.1:18080\r\n"),
                 "{text}"
             );
+        }
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1863: the received stage runs alone, before interception, and its
+    /// intercept action and service come back; the to-be-sent stage follows
+    /// and sees that service.
+    #[test]
+    fn the_received_stage_decides_on_interception_and_the_service() {
+        let Some(dir) = stage_extension("ReceivedStageExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("received stage loads"),
+        );
+        let exts: Vec<Arc<dyn ProxyHooks>> = vec![sc.clone()];
+        let svc = HttpService::new("qa.test", 80, false);
+        let other = HttpService::new("other.test", 8443, true);
+        for (path, intercept, service) in [
+            ("/hold", Some(true), None),
+            ("/pass", Some(false), None),
+            ("/move", None, Some(other)),
+            ("/other", None, None),
+        ] {
+            let mut ann = Annotations {
+                split_stages: true,
+                received: true,
+                ..Default::default()
+            };
+            let mut req = format!("GET {path} HTTP/1.1\r\nHost: qa.test\r\n\r\n").into_bytes();
+            assert!(webprobe_support::ext::run_received_hooks(
+                &exts, &svc, &mut req, &mut ann
+            ));
+            assert_eq!(ann.intercept, intercept, "{path}");
+            assert_eq!(ann.service, service, "{path}");
+            let message = ann.message_id;
+            assert_ne!(message, 0, "{path}");
+            let text = String::from_utf8_lossy(&req).into_owned();
+            assert!(
+                text.contains("X-Stage: received\r\n") && !text.contains("X-Sent-To"),
+                "{text}"
+            );
+            assert!(run_request_hooks_annotated(
+                &exts, &svc, "GET", path, &mut req, &mut ann
+            ));
+            let text = String::from_utf8_lossy(&req).into_owned();
+            let host = service.as_ref().unwrap_or(&svc).host.clone();
+            assert!(text.contains(&format!("X-Sent-To: {host}\r\n")), "{text}");
+            assert_eq!(text.matches("X-Stage").count(), 1, "{text}");
+            assert_eq!(ann.service, service, "{path}");
+            ann.intercept = None;
+            let mut resp = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec();
+            assert!(run_response_hooks_annotated(
+                &exts, &svc, "GET", path, &req, &mut resp, &mut ann
+            ));
+            assert_eq!(ann.intercept, Some(true), "{path}");
+            assert_eq!(ann.message_id, message, "one id for every stage");
         }
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
