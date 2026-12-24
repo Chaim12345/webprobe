@@ -1011,6 +1011,59 @@ fn ambiguous_request_gets_400_and_close_with_nothing_upstream_and_exact_bytes_in
     }
 }
 
+/// #1818: the server gets the body of a request whose length is said twice,
+/// and nothing after it. The proxy took such a request for one without a body,
+/// and the body for the request that follows.
+#[test]
+fn a_body_whose_length_is_said_twice_reaches_the_server_and_is_no_request() {
+    for lengths in [
+        "Content-Length: 5, 5",
+        "Content-Length: 5\r\nContent-Length: 5",
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut got = Vec::new();
+            let mut byte = [0u8; 1];
+            while !got.ends_with(b"\r\n\r\nabcde") {
+                match s.read(&mut byte) {
+                    Ok(1) => got.push(byte[0]),
+                    other => panic!("{other:?} after {:?}", String::from_utf8_lossy(&got)),
+                }
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .unwrap();
+            // Until the proxy lets go of the connection, or for a second:
+            // whatever comes now is a request that nobody sent.
+            s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut more = Vec::new();
+            let _ = s.read_to_end(&mut more);
+            listener.set_nonblocking(true).unwrap();
+            (more, listener.accept().is_ok())
+        });
+        let shared = Shared::in_memory();
+        let (port, proxy) = spawn_proxy(Arc::clone(&shared));
+        let mut c = client(port);
+        let request = format!(
+            "POST http://127.0.0.1:{up_port}/ok HTTP/1.1\r\nHost: 127.0.0.1:{up_port}\r\n{lengths}\r\n\r\nabcde"
+        );
+        c.write_all(request.as_bytes()).unwrap();
+        assert_eq!(read_response(&mut c).unwrap(), "ok", "{lengths}");
+        // The client says no more: one answer is all there is.
+        c.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut rest = Vec::new();
+        let _ = c.read_to_end(&mut rest);
+        assert!(rest.is_empty(), "{lengths}: a second answer");
+        proxy.join().unwrap();
+        let (more, connected_again) = server.join().unwrap();
+        assert!(more.is_empty(), "{lengths}: {more:?} after the request");
+        assert!(!connected_again, "{lengths}: a second connection");
+        assert_eq!(shared.history.len(), 1, "{lengths}");
+    }
+}
+
 /// A length said twice frames the body as one that is said once (#1818): it
 /// goes to the server with the request, and is not taken for the next one.
 #[test]
