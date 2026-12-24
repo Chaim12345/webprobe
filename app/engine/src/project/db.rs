@@ -2242,6 +2242,7 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
     // Format 3 rows are small (no messages), so they are all read before
     // their bodies are; older rows hold their messages and go one by one.
     let mut stored: Vec<StoredRow> = Vec::new();
+    let mut whole = super::HistoryRead::default();
     let mut order: Vec<i64> = Vec::new();
     // The order's places count up from 0, as a save that adds to it expects.
     let mut in_place = true;
@@ -2255,7 +2256,7 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
             let read = if with_bodies {
                 parse_row(key, bytes.as_deref()).map(|row| stored.push(row))
             } else {
-                parse_row(key, bytes.as_deref()).map(|item| data.history.push(item))
+                parse_row(key, bytes.as_deref()).map(|item| whole.push(item))
             };
             match read {
                 Ok(()) => order.push(key),
@@ -2268,8 +2269,7 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
         if with_bodies {
             stored.push(serde_json::from_slice(&bytes).map_err(parse)?);
         } else {
-            data.history
-                .push(serde_json::from_slice(&bytes).map_err(parse)?);
+            whole.push(serde_json::from_slice(&bytes).map_err(parse)?);
         }
     }
     let mut blocks = None;
@@ -2282,6 +2282,8 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
     } else if with_bodies {
         let lost = for_session.then_some(&mut lost);
         data.history = items_with_bodies(&conn, path, stored, lost)?.into();
+    } else {
+        data.history = whole.items();
     }
     let mut sections: HashMap<&'static str, Vec<RowHash>> = HashMap::new();
     if with_sections {

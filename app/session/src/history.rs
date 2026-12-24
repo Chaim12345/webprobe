@@ -32,15 +32,20 @@ pub type Entry = Arc<HistEntry>;
 
 /// The items of a project made ready for a history, which takes long for
 /// many; [`ProxyHistory::replace_with`] puts them in at once.
+#[derive(Default)]
 pub struct Prepared(Blocks);
 
 impl Prepared {
     pub fn of(entries: impl IntoIterator<Item = HistEntry>) -> Self {
-        let mut rows = Blocks::default();
-        for e in entries {
-            rows.push(&Ready::of(e));
-        }
-        Prepared(rows)
+        let mut ready = Prepared::default();
+        entries.into_iter().for_each(|e| ready.push(e));
+        ready
+    }
+
+    /// Add an item after the others. This writes its messages to the store,
+    /// so they need not be there yet.
+    pub fn push(&mut self, e: HistEntry) {
+        self.0.push(&Ready::of(e));
     }
 
     /// The items of a project as its index lists them: `chunks`, whose records
