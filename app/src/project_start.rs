@@ -34,6 +34,41 @@ pub struct Chooser {
     team_error: Option<String>,
 }
 
+/// The recent projects, each with whether its file is there. The disk is asked
+/// when the list comes into view and every few seconds while it stays there,
+/// not at every frame: a file may be on a network folder (#1883).
+pub fn recent_projects(ctx: &egui::Context) -> std::sync::Arc<Vec<(String, bool)>> {
+    #[derive(Clone)]
+    struct Seen {
+        read: std::time::Instant,
+        pass: u64,
+        list: std::sync::Arc<Vec<(String, bool)>>,
+    }
+    let id = egui::Id::unique("recent-projects");
+    let pass = ctx.cumulative_pass_nr();
+    let kept = ctx
+        .data(|d| d.get_temp::<Seen>(id))
+        .filter(|s| s.pass + 2 >= pass && s.read.elapsed() < std::time::Duration::from_secs(5));
+    let mut seen = kept.unwrap_or_else(|| {
+        let list = project_files::recent_file()
+            .map(|f| project_files::load_recent(&f))
+            .unwrap_or_default();
+        let there = |p: String| {
+            let exists = std::path::Path::new(&p).is_file();
+            (p, exists)
+        };
+        Seen {
+            read: std::time::Instant::now(),
+            pass,
+            list: std::sync::Arc::new(list.into_iter().map(there).collect()),
+        }
+    });
+    seen.pass = pass;
+    let list = seen.list.clone();
+    ctx.data_mut(|d| d.insert_temp(id, seen));
+    list
+}
+
 /// Burp's file name for a new project called `name` (burp.Zb4p / Ziqt):
 /// each of `/ \ ? % * : | " < >` and each run of ASCII whitespace becomes
 /// `-`, and the date is put in front unless the name already starts with
@@ -1158,16 +1193,14 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     }));
                 }
             }
-            let recent = project_files::recent_file()
-                .map(|f| project_files::load_recent(&f))
-                .unwrap_or_default();
+            let recent = recent_projects(ui.ctx());
             if !recent.is_empty() {
                 ui.add_space(6.0);
                 ui.label(RichText::new("Recent projects").strong());
-                for p in recent {
-                    let exists = std::path::Path::new(&p).is_file();
+                for (p, exists) in recent.iter() {
+                    let exists = *exists;
                     ui.horizontal(|ui| {
-                        let label = RichText::new(&p).monospace().size(12.0).color(if exists {
+                        let label = RichText::new(p).monospace().size(12.0).color(if exists {
                             theme::ink()
                         } else {
                             theme::ink_hint()

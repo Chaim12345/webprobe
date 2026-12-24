@@ -266,19 +266,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.proj.chooser.at_start = false;
                         ui.close();
                     }
-                    let recent = webprobe_core::project_files::recent_file()
-                        .map(|f| webprobe_core::project_files::load_recent(&f))
-                        .unwrap_or_default();
+                    let recent = crate::project_start::recent_projects(ui.ctx());
                     ui.add_enabled_ui(!recent.is_empty(), |ui| {
                         ui.menu_button("Open recent project", |ui| {
-                            for p in recent {
-                                let exists = std::path::Path::new(&p).is_file();
+                            for (p, exists) in recent.iter() {
                                 if ui
-                                    .add_enabled(exists, egui::Button::new(p.clone()))
+                                    .add_enabled(*exists, egui::Button::new(p.clone()))
                                     .clicked()
                                 {
-                                    if let Err(e) =
-                                        crate::project_start::open_in_background(app, &p)
+                                    if let Err(e) = crate::project_start::open_in_background(app, p)
                                     {
                                         feedback::toast(feedback::Level::Error, e);
                                     }

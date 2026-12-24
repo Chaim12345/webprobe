@@ -206,6 +206,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
             if let (Some(index), Some(p)) = (extra, parsed) {
                 let mut specs = net::listener_specs(&app.shared);
                 if index < specs.len() {
+                    let was = specs[index].port;
                     specs[index] = net::ListenerSpec {
                         bind: bind.trim().to_string(),
                         port: p,
@@ -216,6 +217,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                         specs,
                         format!("Listener changed to {}:{p}", bind.trim()),
                     );
+                    move_redirect(&app.shared, was, Some(p));
                 }
             } else {
                 feedback::toast(Level::Error, "Port must be 1-65535");
@@ -228,8 +230,9 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
         {
             let mut specs = net::listener_specs(&app.shared);
             if index < specs.len() {
-                specs.remove(index);
+                let was = specs.remove(index).port;
                 apply(app, specs, "Listener removed".to_string());
+                move_redirect(&app.shared, was, None);
                 selected = None;
             }
         }
@@ -288,6 +291,24 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
         d.insert_temp(draft_id, (bind, port));
         d.insert_temp(redirect_id, target);
     });
+}
+
+/// A listener left port `was`, for port `now` or for good: its redirect goes
+/// with it, unless another listener still has the old port.
+fn move_redirect(shared: &net::Shared, was: u16, now: Option<u16>) {
+    let used = net::listener_specs(shared).iter().any(|s| s.port == was)
+        || shared
+            .listen
+            .proxy_port
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == was;
+    if used || now == Some(was) {
+        return;
+    }
+    let mut redirects = shared.listen.redirects.lock();
+    if let (Some(target), Some(now)) = (redirects.remove(&was), now) {
+        redirects.insert(now, target);
+    }
 }
 
 /// `host:port` of a redirect target.
@@ -1229,6 +1250,26 @@ mod ws_rule_column_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #1883: the redirect of a listener that moves goes with it, and that of
+    /// a removed one goes away.
+    #[test]
+    fn a_redirect_follows_its_listener() {
+        let shared = crate::net::Shared::in_memory();
+        let target = ("app.test".to_string(), 443);
+        shared
+            .listen
+            .redirects
+            .lock()
+            .insert(18_081, target.clone());
+        super::move_redirect(&shared, 18_081, Some(18_081));
+        assert!(shared.listen.redirects.lock().contains_key(&18_081));
+        super::move_redirect(&shared, 18_081, Some(18_082));
+        assert_eq!(shared.listen.redirects.lock().get(&18_082), Some(&target));
+        assert_eq!(shared.listen.redirects.lock().len(), 1);
+        super::move_redirect(&shared, 18_082, None);
+        assert!(shared.listen.redirects.lock().is_empty());
+    }
+
     #[test]
     fn redirect_targets_need_a_host_and_a_port() {
         assert_eq!(

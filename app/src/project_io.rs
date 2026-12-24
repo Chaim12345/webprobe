@@ -946,6 +946,8 @@ fn clear_session_tools(app: &mut App) {
     seq.req_sel = None;
     seq.live_buf = None;
     seq.samples.clear();
+    seq.captured.clear();
+    seq.samples_live = false;
     seq.stats = None;
     seq.report = None;
     seq.bits = None;

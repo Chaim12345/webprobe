@@ -1030,7 +1030,7 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
     );
     crate::tools::hint(
         ui,
-        "For HTTPS without browser warnings, export and trust this CA in your browser or test profile. Its private key stays in memory and is never written to disk.",
+        "For HTTPS without browser warnings, export and trust this CA in your browser or test profile. Its private key is kept in WebProbe's settings folder, in ca.json, which only your user can read.",
     );
     ui.add_space(10.0);
     crate::tools::upstream_options(app, ui);

@@ -942,7 +942,11 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let ok = egui::Button::new(RichText::new("OK").strong().color(egui::Color32::WHITE)).fill(theme::accent_strong()).min_size(egui::vec2(70.0, 24.0));
-                    if ui.add(ok).clicked() {
+                    let clicked = ui.add(ok).clicked();
+                    let no_url = !api_scan && app.dash.new_scan_urls.trim().is_empty();
+                    if clicked && no_url {
+                        feedback::toast(feedback::Level::Warn, "Enter at least one URL to scan");
+                    } else if clicked {
                         let urls: Vec<String> = app.dash.new_scan_urls.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
                         let urls = with_protocols(urls, app.dash.new_scan_both_protocols);
                         let (mut settings, applied) = crate::scan_library_ui::launch_settings(app);

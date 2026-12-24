@@ -236,13 +236,22 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
         });
     if generate && crate::export_guard::may_write(ctx, "report", &app.eng.report.path) {
         let ids = app.eng.report.issue_ids.clone();
-        let all = app.shared.issues.lock().clone();
-        let chosen: Vec<ScanIssue> = ids
-            .iter()
-            .filter_map(|id| all.iter().find(|i| i.id == *id).cloned())
-            .collect();
+        let chosen: Vec<ScanIssue> = {
+            let all = app.shared.issues.lock();
+            let by_id: std::collections::HashMap<u64, &ScanIssue> =
+                all.iter().map(|i| (i.id, i)).collect();
+            ids.iter()
+                .filter_map(|id| by_id.get(id).map(|i| (*i).clone()))
+                .collect()
+        };
         let selected = select_issues(&chosen, &app.eng.report.options);
-        let history = rows_named_by(&selected, &app.shared.history, Which::Proxied);
+        // As the headless report: what the crawler fetched counts too.
+        let mut history = rows_named_by(&selected, &app.shared.crawl.items, Which::All);
+        history.extend(rows_named_by(
+            &selected,
+            &app.shared.history,
+            Which::Proxied,
+        ));
         if app.eng.kb.is_none() {
             let (kb, note) = KnowledgeBase::discover_checked();
             if let Some(note) = note {

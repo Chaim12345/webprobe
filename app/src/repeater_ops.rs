@@ -92,6 +92,12 @@ impl Service {
         self.port == if self.https { 443 } else { 80 }
     }
 
+    /// The same host, port and protocol; host names have no case.
+    pub fn is_same(&self, other: &Service) -> bool {
+        (self.port, self.https) == (other.port, other.https)
+            && self.host.eq_ignore_ascii_case(&other.host)
+    }
+
     /// The Host header value: the port only when it is not the default.
     pub fn authority(&self) -> String {
         // net::split_h_p and absolute-URL parsing may store IPv6 literals
@@ -162,7 +168,7 @@ pub fn resolve_location(
     location: &str,
 ) -> Option<(Service, String)> {
     let mut loc = location.trim().to_string();
-    let (service, mut path) = if loc.is_empty() || loc.starts_with('?') || loc.starts_with('#') {
+    let (service, path) = if loc.is_empty() || loc.starts_with('?') || loc.starts_with('#') {
         // Query-only references replace the query on the current path;
         // fragment-only/empty references keep the current path and query.
         let current = request_path(req_target).split('#').next().unwrap_or("/");
@@ -209,6 +215,7 @@ pub fn resolve_location(
             (origin.clone(), format!("{dir}{loc}"))
         }
     };
+    let mut path = without_dot_segments(&path);
     // URL.getFile(): the fragment never reaches the wire.
     if let Some(i) = path.find('#') {
         path.truncate(i);
@@ -220,6 +227,31 @@ pub fn resolve_location(
         path = format!("/{path}");
     }
     Some((service, path.replace(' ', "%20")))
+}
+
+/// A path with its `.` and `..` segments worked out, as a browser does
+/// before it sends the request; the query stays as it is.
+fn without_dot_segments(target: &str) -> String {
+    let end = target.find(['?', '#']).unwrap_or(target.len());
+    let (path, rest) = target.split_at(end);
+    if !path.split('/').any(|s| matches!(s, "." | "..")) {
+        return target.to_string();
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut segments = path.split('/').skip(1).peekable();
+    while let Some(segment) = segments.next() {
+        let dots = matches!(segment, "." | "..");
+        if segment == ".." {
+            kept.pop();
+        } else if !dots {
+            kept.push(segment);
+        }
+        // "/a/.." is the directory "/", with its slash.
+        if dots && segments.peek().is_none() {
+            kept.push("");
+        }
+    }
+    format!("/{}{rest}", kept.join("/"))
 }
 
 /// Headers a cross-site redirection keeps (Zs15's set, plus Referer when the
@@ -236,22 +268,58 @@ const CROSS_SITE_HEADERS: [&str; 9] = [
     "user-agent",
 ];
 
-/// "name=value" of every Set-Cookie header in a response.
-pub fn set_cookies(resp: &[u8]) -> Vec<String> {
+/// What a Set-Cookie header does to the next request's cookies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CookieChange {
+    /// `name=value`.
+    pub pair: String,
+    /// The header deletes the cookie: its age or date is over.
+    pub gone: bool,
+}
+
+impl From<&str> for CookieChange {
+    fn from(pair: &str) -> Self {
+        CookieChange {
+            pair: pair.to_string(),
+            gone: false,
+        }
+    }
+}
+
+/// Every Set-Cookie header in a response.
+pub fn set_cookies(resp: &[u8]) -> Vec<CookieChange> {
+    let now = util::now_secs();
     util::parse_http(resp)
         .headers
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
-        .map(|(_, v)| v.split(';').next().unwrap_or("").trim().to_string())
-        .filter(|v| !v.is_empty())
+        .map(|(_, v)| {
+            let mut parts = v.split(';').map(str::trim);
+            let pair = parts.next().unwrap_or("").to_string();
+            let (mut age, mut date) = (None, None);
+            for (name, value) in parts.filter_map(|p| p.split_once('=')) {
+                if name.trim().eq_ignore_ascii_case("max-age") {
+                    age = value.trim().parse::<i64>().ok().or(age);
+                } else if name.trim().eq_ignore_ascii_case("expires") {
+                    date = crate::cookie_jar::parse_http_date(value).or(date);
+                }
+            }
+            // Max-Age goes before Expires (RFC 6265, 5.3).
+            let gone = match age {
+                Some(age) => age <= 0,
+                None => date.is_some_and(|date| date <= now),
+            };
+            CookieChange { pair, gone }
+        })
+        .filter(|c| !c.pair.is_empty())
         .collect()
 }
 
 /// Zs15.ZC: the request's cookies, then the response's, by name; a later
-/// value replaces an earlier one in place.
-pub fn merge_cookies(existing: Option<&str>, set: &[String]) -> String {
+/// value replaces an earlier one in place, and a deleted cookie goes.
+pub fn merge_cookies(existing: Option<&str>, set: &[CookieChange]) -> String {
     let mut out: Vec<(String, Option<String>)> = Vec::new();
-    let mut put = |pair: &str| {
+    let put = |out: &mut Vec<(String, Option<String>)>, pair: &str| {
         let pair = pair.trim();
         if pair.is_empty() {
             return;
@@ -266,10 +334,15 @@ pub fn merge_cookies(existing: Option<&str>, set: &[String]) -> String {
         }
     };
     for p in existing.unwrap_or("").split(';') {
-        put(p);
+        put(&mut out, p);
     }
-    for p in set {
-        put(p);
+    for c in set {
+        if c.gone {
+            let name = c.pair.split('=').next().unwrap_or("").trim();
+            out.retain(|(n, _)| n != name);
+        } else {
+            put(&mut out, &c.pair);
+        }
     }
     out.into_iter()
         .map(|(k, v)| match v {
@@ -333,14 +406,14 @@ pub fn redirect_request(
     path: &str,
     status: u16,
     process_cookies: bool,
-    cookies_from_response: &[String],
+    cookies_from_response: &[CookieChange],
 ) -> String {
     let (mut lines, body) = head_lines_and_body(req);
     if lines.is_empty() {
         return String::new();
     }
     let preserve = preserves_method(status);
-    let cross_site = origin != target;
+    let cross_site = !origin.is_same(target);
     let same_protocol = origin.https == target.https;
     let first = lines[0].clone();
     let mut words = first.split_whitespace();
@@ -389,11 +462,12 @@ pub fn redirect_request(
                     .trim()
                     .to_string()
             });
-        set_header(
-            &mut lines,
-            "Cookie",
-            &merge_cookies(existing.as_deref(), cookies_from_response),
-        );
+        let cookies = merge_cookies(existing.as_deref(), cookies_from_response);
+        if cookies.is_empty() {
+            remove_header(&mut lines, "Cookie");
+        } else {
+            set_header(&mut lines, "Cookie", &cookies);
+        }
     }
     // No Referer when an HTTPS page redirects to plain HTTP.
     if !origin.https || target.https {
@@ -439,7 +513,7 @@ pub fn should_follow(
     }
     match mode {
         FollowMode::Never => false,
-        FollowMode::OnSite => first == next,
+        FollowMode::OnSite => first.is_same(next),
         FollowMode::InScope => next_in_scope,
         FollowMode::Always => true,
     }
@@ -872,10 +946,20 @@ fn multipart_params(body: &str, content_type: &str) -> Vec<(String, String)> {
 /// urlencoded or multipart body parameters moved into the query, and the
 /// body and its Content-Type/Content-Length removed.
 pub fn toggle_request_method(req: &str) -> String {
-    let (mut lines, body) = head_lines_and_body(req);
+    let (mut lines, mut body) = head_lines_and_body(req);
     if lines.is_empty() || lines[0].split_whitespace().count() < 2 {
         return req.to_string();
     }
+    // The new request has a length of its own, so its body is not in chunks.
+    let chunked = |l: &String| {
+        header_name(l) == "transfer-encoding" && l.to_ascii_lowercase().contains("chunked")
+    };
+    if lines.iter().skip(1).any(chunked)
+        && let Some((plain, _)) = webprobe_core::codec::decode_chunked(body.as_bytes())
+    {
+        body = String::from_utf8_lossy(&plain).into_owned();
+    }
+    remove_header(&mut lines, "Transfer-Encoding");
     let mut words = lines[0].split_whitespace();
     let method = words.next().unwrap_or("").to_string();
     let target = words.next().unwrap_or("/").to_string();
@@ -1197,6 +1281,21 @@ fn replace_in_request(app: &mut crate::App, tab: u64, sel: Option<(usize, usize)
 
 // ====================== E-03 Copy as curl ======================
 
+/// `bytes` as the format of bash's printf, in single quotes.
+fn bash_printf(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() + 8);
+    for &b in bytes {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'%' => out.push_str("%%"),
+            b'\'' => out.push_str("\\x27"),
+            32..=126 => out.push(b as char),
+            _ => out.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    out
+}
+
 /// Bash $'...' quoting as Burp's Zc2z.ZX writes it.
 fn bash_ansi_c(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() + 8);
@@ -1249,7 +1348,13 @@ pub fn curl_command(req: &[u8], url: &str) -> String {
         ));
     }
     let body = &req[parts.head_len.min(req.len())..];
-    if !body.is_empty() {
+    if body.contains(&0) {
+        // An argument ends at a NUL byte, so curl reads this body from printf.
+        out.push_str(&format!(
+            "--data-binary @<(printf -- '{}') \\\n    ",
+            bash_printf(body)
+        ));
+    } else if !body.is_empty() {
         let flag = if body[0] == b'@' {
             "--data-raw"
         } else {
@@ -4542,6 +4647,14 @@ mod tests {
         );
         // "?q" and spaces; fragments never reach the wire.
         assert_eq!(
+            resolve_location(&o, "/x/y/z?q=../k", "../w/./v?u=../t"),
+            Some((o.clone(), "/x/w/v?u=../t".into()))
+        );
+        assert_eq!(
+            resolve_location(&o, "/x/y", "/a/b/../../.."),
+            Some((o.clone(), "/".into()))
+        );
+        assert_eq!(
             resolve_location(&o, "/", "/a b#frag"),
             Some((o.clone(), "/a%20b".into()))
         );
@@ -4667,6 +4780,11 @@ mod tests {
         assert!(r.contains("Cookie: a=1; b=3; c=4\r\n"), "{r}");
         let (_, off) = next_redirect(req, &o, resp, false).unwrap();
         assert!(off.contains("Cookie: a=1; b=2\r\n"), "{off}");
+        // #1883: a deleted cookie is not sent again; host names have no case.
+        let resp = b"HTTP/1.1 302 Found\r\nLocation: http://A.test/home\r\nSet-Cookie: a=; Max-Age=0\r\nSet-Cookie: b=; Expires=Thu, 01 Jan 1970 00:00:00 GMT\r\n\r\n";
+        let (next, none) = next_redirect(req, &o, resp, true).unwrap();
+        assert!(!none.contains("Cookie:"), "{none}");
+        assert!(should_follow(FollowMode::OnSite, 0, &o, &next, false));
         assert_eq!(merge_cookies(None, &["x=1".into()]), "x=1");
     }
 
@@ -5187,6 +5305,12 @@ mod tests {
             toggle_request_method(mp),
             "GET /u?f=a%26b HTTP/1.1\r\nHost: h\r\n\r\n"
         );
+        // #1883: a body in chunks is put together, and its header goes.
+        let chunked = "POST /c HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nTransfer-Encoding: chunked\r\n\r\n3\r\na=1\r\n4\r\n&b=2\r\n0\r\n\r\n";
+        assert_eq!(
+            toggle_request_method(chunked),
+            "GET /c?a=1&b=2 HTTP/1.1\r\nHost: h\r\n\r\n"
+        );
         // A JSON body has no parameters: it is dropped with its headers.
         let j = toggle_request_method(
             "PUT /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
@@ -5494,6 +5618,15 @@ mod tests {
         );
         let raw = curl_command(b"POST / HTTP/1.1\r\nHost: h\r\n\r\n@file\x01", "http://h/");
         assert!(raw.contains("--data-raw $'@file\\x01'"), "{raw}");
+        // #1883: a NUL byte cannot be in an argument.
+        let nul = curl_command(
+            b"POST / HTTP/1.1\r\nHost: h\r\n\r\n5%\x00'\\\xff",
+            "http://h/",
+        );
+        assert!(
+            nul.contains(r"--data-binary @<(printf -- '5%%\x00\x27\\\xff') "),
+            "{nul}"
+        );
     }
 
     /// AR-09: "Copy as curl" and "Copy as Python" of a tab holding a binary
@@ -5569,6 +5702,12 @@ mod tests {
 
     #[test]
     fn plus_menu_close_all_and_ws_target() {
+        // #1883: also when there are more than the reopen list usually keeps.
+        let (mut many, mut closed) = (tabs(30), Vec::new());
+        close_tabs(&mut many, 0, CloseWhich::All, &mut closed, || 99);
+        assert_eq!(closed.len(), 30);
+        close_tabs(&mut many, 0, CloseWhich::This, &mut closed, || 100);
+        assert_eq!(closed.len(), 20);
         // #973: Close all tabs leaves one fresh tab and every tab reopens.
         let mut v = tabs(3);
         let mut closed = Vec::new();

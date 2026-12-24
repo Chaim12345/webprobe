@@ -467,6 +467,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                                             crate::custom_actions::exchange_from_text(
                                                 &reps[i].request,
                                                 reps[i].response.as_deref(),
+                                                reps[i].https,
                                             )
                                         });
                                     match crate::custom_actions::panel(

@@ -236,6 +236,10 @@ pub struct SequencerState {
     pub selector: String,
     pub manual: String,
     pub samples: Vec<Vec<u8>>,
+    /// `samples` came from a live capture, not from Manual load.
+    pub samples_live: bool,
+    /// The captured tokens, while `samples` holds those of Manual load.
+    pub captured: Vec<Vec<u8>>,
     pub stats: Option<analysis::TokenStats>,
     pub report: Option<analysis::SequencerReport>,
     /// The analysis of `samples` (or why it was refused) and the file its
@@ -273,6 +277,8 @@ impl Default for SequencerState {
             selector: String::new(),
             manual: String::new(),
             samples: Vec::new(),
+            samples_live: false,
+            captured: Vec::new(),
             stats: None,
             report: None,
             bits: None,

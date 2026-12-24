@@ -321,8 +321,9 @@ fn run(app: &mut App, window: &Window, action: Action) -> Option<TabRequest> {
                 webprobe_core::api_client::add_collection(section, collection);
                 Ok::<_, GraphqlError>(())
             });
-            if saved.is_ok() {
-                feedback::toast(Level::Success, format!("Saved to {name}"));
+            match saved {
+                Ok(()) => feedback::toast(Level::Success, format!("Saved to {name}")),
+                Err(e) => feedback::toast(Level::Error, format!("Not saved to {name}: {e}")),
             }
         }
     }

@@ -254,19 +254,19 @@ pub fn menu_section(ui: &mut Ui, app: &mut crate::App, idx: usize) {
 /// closed tab (reopenable), the group goes.
 fn close_group_tabs(app: &mut crate::App, group: u64) {
     let ids = send_group::delete_group(&mut app.repeater.groups.groups, group);
+    let mut gone = Vec::new();
     let mut reps = app.shared.repeaters.lock();
     for id in ids {
         if let Some(pos) = reps.iter().position(|r| r.id == id) {
-            close_tabs(
-                &mut reps,
-                pos,
-                CloseWhich::This,
-                &mut app.rops.closed,
-                || app.shared.rep.new_tab_id(),
-            );
+            let mut one = Vec::new();
+            close_tabs(&mut reps, pos, CloseWhich::This, &mut one, || {
+                app.shared.rep.new_tab_id()
+            });
+            gone.append(&mut one);
         }
     }
     drop(reps);
+    remember_closed(&mut app.rops.closed, gone);
     if app.repeater.sel >= app.shared.repeaters.lock().len() {
         app.repeater.sel = app.shared.repeaters.lock().len().saturating_sub(1);
     }
@@ -725,6 +725,14 @@ pub enum CloseWhich {
     All,
 }
 
+/// Put tabs closed together on the reopen stack. Burp's list is short: it
+/// keeps the last 20, or all that were closed at once when these are more.
+fn remember_closed(closed: &mut Vec<ClosedTab>, gone: Vec<ClosedTab>) {
+    let most = gone.len().max(20);
+    closed.extend(gone);
+    closed.drain(..closed.len().saturating_sub(most));
+}
+
 /// Close tabs relative to `idx`; returns the new selection. The closed tabs
 /// go on the reopen stack. Repeater always keeps one tab: closing the last
 /// one leaves a fresh empty tab with `fresh_id`.
@@ -746,19 +754,16 @@ pub fn close_tabs(
         CloseWhich::All => false,
     };
     let selected_id = reps[idx].id;
+    let mut gone = Vec::new();
     let mut kept = Vec::with_capacity(reps.len());
     for (i, t) in std::mem::take(reps).into_iter().enumerate() {
         if keep(i) {
             kept.push(t);
         } else {
-            closed.push(ClosedTab::of(t));
+            gone.push(ClosedTab::of(t));
         }
     }
-    // Burp's reopen list is short; keep the last 20.
-    if closed.len() > 20 {
-        let n = closed.len() - 20;
-        closed.drain(..n);
-    }
+    remember_closed(closed, gone);
     *reps = kept;
     if reps.is_empty() {
         reps.push(new_tab(fresh_id(), "", 80, false, String::new()));
