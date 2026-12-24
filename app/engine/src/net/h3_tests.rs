@@ -318,7 +318,9 @@ fn the_proxy_passes_an_http3_stream_on_as_it_arrives() {
     served.join().unwrap();
     let e = shared
         .history
-        .newest(crate::history::Which::All, 1, |e| e.path() == "/h3/events")
+        .newest(webprobe_session::history::Which::All, 1, |e| {
+            e.path() == "/h3/events"
+        })
         .pop()
         .expect("recorded");
     let raw = e.resp_raw.clone().unwrap();
