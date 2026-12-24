@@ -1,8 +1,20 @@
 # WebProbe build progress
 
-## Status 2026-11-18
+## Status 2026-12-24
 
-`tasks.json` is the source of truth: 125 tasks, 101 done, 2 rejected, 22 todo (D-09, D-10, D-11 and the roadmap epic R-01..R-19). Where the project stands per area, and the roadmap: `qa/ZOOM-OUT-REVIEW-2026-11-18.md`. Per-wave detail after P-13: `qa/SOURCE-PARITY-2026-11-15.md`. The round log below is history and stops at 2026-11-15; three of its statements are no longer true and are corrected in place: the Intruder engine is wired to the tab (P-10, done), there is an embedded-browser launcher (L-05, done), and the engine modules moved from `app/src/` to `app/core/src/` (N-07).
+`tasks.json` is the source of truth: 281 tasks, 254 done, 5 rejected, 22 todo. The roadmap is
+`docs/ROADMAP-2026-12-22.md`; its first section says where things stand now. Bugs are tracked as
+GitHub issues.
+
+Pull request #1778 (merge `8bf6f25f`) put every open line of work on `parity/2026-11-17`: roadmap
+batches 4 to 7, the fixes from the crate-by-crate review, the hardening branch and the cloud
+agent's fixes. Before the merge: clippy over the whole workspace clean; the whole suite 4,816 of
+4,819, the three others being mistakes in tests that were corrected and passed with their
+neighbours before the merge went in or right after it.
+
+## Status 2026-11-18 (history)
+
+`tasks.json` was at 125 tasks, 101 done, 2 rejected, 22 todo (D-09, D-10, D-11 and the roadmap epic R-01..R-19). Where the project stands per area, and the roadmap: `qa/ZOOM-OUT-REVIEW-2026-11-18.md`. Per-wave detail after P-13: `qa/SOURCE-PARITY-2026-11-15.md`. The round log below is history and stops at 2026-11-15; three of its statements are no longer true and are corrected in place: the Intruder engine is wired to the tab (P-10, done), there is an embedded-browser launcher (L-05, done), and the engine modules moved from `app/src/` to `app/core/src/` (N-07).
 
 ## Round log
 
