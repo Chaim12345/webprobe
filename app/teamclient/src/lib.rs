@@ -77,6 +77,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The server's keepalive comment arrives every 25s; 35s of silence
 /// means the feed is stuck and is reopened.
 const READ_TIMEOUT: Duration = Duration::from_secs(35);
+/// The pause before a feed that ended is opened again. It doubles while the
+/// feeds end without an op, up to the last one; then the follow ends.
+const REOPEN_FIRST: Duration = Duration::from_millis(250);
+const REOPEN_LAST: Duration = Duration::from_secs(4);
+/// A feed that was open this long was a working one, also without an op.
+const FEED_WORKED: Duration = Duration::from_secs(20);
 /// Response head cap, mirroring the server's MAX_HEAD_BYTES.
 const MAX_HEAD_BYTES: usize = 64 * 1024;
 /// Bodies are project snapshots, bounded by the server's 64 MiB upload
@@ -104,6 +110,12 @@ pub enum ClientError {
 
 fn io_error(context: &'static str) -> impl Fn(std::io::Error) -> ClientError {
     move |e| ClientError::Io(format!("{context}: {e}"))
+}
+
+/// The server closed the connection before its answer was whole. Whether it did
+/// what was asked is not known, as after any other connection error.
+fn cut_off() -> ClientError {
+    ClientError::Io("the server closed the connection before its answer was whole".to_string())
 }
 
 /// A connection to the server: plain TCP, or TLS over it.
@@ -354,7 +366,7 @@ impl TeamClient {
         let head_end = raw
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
-            .ok_or_else(|| ClientError::Parse("no header terminator in the answer".to_string()))?;
+            .ok_or_else(cut_off)?;
         if head_end > MAX_HEAD_BYTES {
             return Err(ClientError::Parse(
                 "the answer head is oversized".to_string(),
@@ -366,10 +378,16 @@ impl TeamClient {
             .nth(1)
             .and_then(|code| code.parse::<u16>().ok())
             .ok_or_else(|| ClientError::Parse(format!("no status line in {head:?}")))?;
-        Ok(RawResponse {
-            status,
-            body: raw[head_end + 4..].to_vec(),
-        })
+        let body = raw[head_end + 4..].to_vec();
+        let promised = head.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            let named = name.eq_ignore_ascii_case("content-length");
+            named.then(|| value.trim().parse::<usize>().ok())?
+        });
+        if promised.is_some_and(|promised| body.len() < promised) {
+            return Err(cut_off());
+        }
+        Ok(RawResponse { status, body })
     }
 
     fn call_json(
@@ -571,6 +589,7 @@ impl TeamClient {
             user,
             runtime,
             snapshot: snapshot.body,
+            unanswered: Vec::new(),
         })
     }
 
@@ -606,6 +625,9 @@ pub struct Attached {
     user: Option<String>,
     runtime: ProjectRuntime,
     snapshot: Vec<u8>,
+    /// Ops the server may have applied although no answer came. The same
+    /// change is sent again under the same id, which applies it once.
+    unanswered: Vec<OpRequest>,
 }
 
 impl Attached {
@@ -649,7 +671,24 @@ impl Attached {
     }
 
     fn send(&mut self, op: OpRequest) -> Result<OpRecord, ClientError> {
-        let record = self.client.post_op(&self.project_id, &op)?;
+        let before = self.unanswered.iter().position(|old| old.same_change(&op));
+        let op = match before {
+            Some(at) => self.unanswered.remove(at),
+            None => op,
+        };
+        let sent = self.client.post_op(&self.project_id, &op);
+        let answered = matches!(
+            sent,
+            Ok(_)
+                | Err(ClientError::Http {
+                    status: 400..=499,
+                    ..
+                })
+        );
+        if !answered {
+            self.unanswered.push(op);
+        }
+        let record = sent?;
         self.apply(&record);
         Ok(record)
     }
@@ -738,7 +777,8 @@ impl Attached {
     /// (35s without even a keepalive) is reopened too. A resync event
     /// reloads wholesale. A refused reconnect ends the follow with
     /// `ClientError::Connect` - the online-only rule (section 9) leaves
-    /// retry policy to the caller.
+    /// retry policy to the caller. A server that ends every new feed before
+    /// it brings anything ends the follow too, with `ClientError::Io`.
     pub fn follow(&mut self, mut on_op: impl FnMut(&OpRecord) -> bool) -> Result<(), ClientError> {
         self.follow_events(|event| match event {
             Feed::Op(record) => on_op(record),
@@ -768,12 +808,35 @@ impl Attached {
     /// items (see the crate text for the wiring).
     pub fn follow_team_events(
         &mut self,
-        mut on_event: impl FnMut(&TeamEvent) -> bool,
+        on_event: impl FnMut(&TeamEvent) -> bool,
     ) -> Result<(), ClientError> {
+        let never = webprobe_support::cancel::CancelToken::new();
+        self.follow_with(on_event, |pause| {
+            never.sleep(pause);
+        })
+    }
+
+    /// `follow_team_events` with the wait passed in, for the tests.
+    fn follow_with(
+        &mut self,
+        mut on_event: impl FnMut(&TeamEvent) -> bool,
+        mut wait: impl FnMut(Duration),
+    ) -> Result<(), ClientError> {
+        let mut pause = REOPEN_FIRST;
         loop {
+            let (seq, opened) = (self.seq(), std::time::Instant::now());
             if !self.follow_once(&mut on_event)? {
                 return Ok(());
             }
+            if self.seq() != seq || opened.elapsed() >= FEED_WORKED {
+                pause = REOPEN_FIRST;
+            } else if pause > REOPEN_LAST {
+                return Err(ClientError::Io(
+                    "the server ends the live feed as soon as it is opened".to_string(),
+                ));
+            }
+            wait(pause);
+            pause *= 2;
         }
     }
 
@@ -965,6 +1028,108 @@ impl Sequencer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session with no server behind it but `address`.
+    fn attached_to(address: &str) -> Attached {
+        Attached {
+            client: TeamClient::new(address, "tok"),
+            project_id: "p".to_string(),
+            user: None,
+            runtime: ProjectRuntime::default(),
+            snapshot: Vec::new(),
+            unanswered: Vec::new(),
+        }
+    }
+
+    /// Answer each connection with the next of `answers` and close it; the
+    /// bodies of the requests come out of the channel.
+    fn stub_server(answers: Vec<String>) -> (String, std::sync::mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("addr").to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        webprobe_support::util::spawn_named("teamclient-stub", move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut reader = BufReader::new(&mut stream);
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).expect("head");
+                    let line = line.trim_end().to_ascii_lowercase();
+                    if let Some(value) = line.strip_prefix("content-length:") {
+                        length = value.trim().parse().expect("length");
+                    }
+                    if line.is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).expect("body");
+                let _ = tx.send(String::from_utf8(body).expect("text"));
+                stream.write_all(answer.as_bytes()).expect("answer");
+            }
+        });
+        (address, rx)
+    }
+
+    /// A feed that ends at once is opened again after a growing pause, which
+    /// starts over when an op arrives, and not for ever (#1787).
+    #[test]
+    fn a_feed_that_keeps_ending_is_not_asked_without_a_pause() {
+        const HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+        let op = r#"{"seq":1,"ts":1,"user":"ana","op_id":"o","op":"set_highlight","item_uuid":"i","highlight":"red"}"#;
+        let mut answers = vec![HEAD.to_string(); 2];
+        answers.push(format!("{HEAD}event: op\ndata: {op}\n\n"));
+        answers.extend(vec![HEAD.to_string(); 5]);
+        let (address, asked) = stub_server(answers);
+
+        let (mut pauses, mut ops) = (Vec::new(), 0);
+        let ended = attached_to(&address).follow_with(
+            |_| {
+                ops += 1;
+                true
+            },
+            |pause| pauses.push(pause.as_millis()),
+        );
+        assert!(matches!(ended, Err(ClientError::Io(_))), "{ended:?}");
+        assert_eq!(ops, 1);
+        assert_eq!(pauses, [250, 500, 250, 500, 1000, 2000, 4000]);
+        assert_eq!(asked.iter().count(), 8);
+    }
+
+    /// A comment whose answer was lost keeps its id for the next try, so the
+    /// server adds it once; the comment after that is a new one (#1787).
+    #[test]
+    fn a_change_without_an_answer_is_sent_again_under_its_id() {
+        let ok = |seq: u64| {
+            let op = format!(
+                r#"{{"op":{{"seq":{seq},"ts":1,"user":"ana","op_id":"o{seq}","op":"add_comment","item_uuid":"i","comment_uuid":"c{seq}","body":"hi"}}}}"#
+            );
+            format!(
+                "HTTP/1.1 201 Created\r\nContent-Length: {}\r\n\r\n{op}",
+                op.len()
+            )
+        };
+        let failed = "HTTP/1.1 500 Error\r\nContent-Length: 13\r\n\r\n{\"error\":\"x\"}";
+        let (address, asked) = stub_server(vec![String::new(), failed.to_string(), ok(1), ok(2)]);
+        let mut session = attached_to(&address);
+        let lost = session.add_comment("i", "hi");
+        assert!(matches!(lost, Err(ClientError::Io(_))), "{lost:?}");
+        assert!(session.set_highlight("i", Some("red")).is_err());
+        assert!(session.add_comment("i", "hi").is_ok());
+        assert!(session.add_comment("i", "hi").is_ok());
+        let ids: Vec<String> = asked
+            .iter()
+            .map(|body| {
+                let op: OpRequest = serde_json::from_str(&body).expect("op");
+                op.op_id().to_string()
+            })
+            .collect();
+        assert_eq!(ids.len(), 4);
+        assert_eq!(ids[0], ids[2]);
+        assert_ne!(ids[2], ids[3]);
+        assert_ne!(ids[0], ids[1]);
+    }
 
     /// The HTTP plumbing against a canned answer, no server needed.
     #[test]

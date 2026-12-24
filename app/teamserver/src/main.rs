@@ -27,6 +27,11 @@
 //!         server picks account changes up without a restart (R7).
 //!
 //!     webprobe-server project list --data-dir DIR
+//!     webprobe-server project retire PROJECT --data-dir DIR
+//!         Retiring takes a project out of service, and out of the count of
+//!         projects a server holds. Its directory moves to DIR/retired;
+//!         nothing is deleted.
+//!
 //!     webprobe-server member set PROJECT ACCOUNT viewer|annotator|admin --data-dir DIR
 //!     webprobe-server member remove PROJECT ACCOUNT --data-dir DIR
 //!     webprobe-server member list PROJECT --data-dir DIR
@@ -84,6 +89,10 @@ fn usage() {
     let _ = writeln!(err, "  webprobe-server project list --data-dir DIR");
     let _ = writeln!(
         err,
+        "  webprobe-server project retire PROJECT --data-dir DIR"
+    );
+    let _ = writeln!(
+        err,
         "  webprobe-server member set PROJECT ACCOUNT viewer|annotator|admin --data-dir DIR"
     );
     let _ = writeln!(
@@ -97,25 +106,47 @@ fn usage() {
 const OPERATOR: &str = "(operator)";
 
 /// `project list`: every project on the server, so the operator can find
-/// the id to grant a member on.
+/// the id to grant a member on. `project retire`: move one out of service.
 fn project(args: &[String]) -> i32 {
     let cli = match parse(args) {
         Ok(cli) => cli,
         Err(e) => return fail(&e.to_string()),
     };
-    if cli.positional.first().map(String::as_str) != Some("list") || cli.positional.len() != 1 {
-        usage();
-        return 2;
-    }
-    match store::all_projects(&cli.data_dir) {
-        Ok(list) => {
-            let mut out = std::io::stdout().lock();
-            for (id, created_by, created_at) in list {
-                let _ = writeln!(out, "{id}\t{created_by}\t{created_at}");
+    let p = &cli.positional;
+    match (p.first().map(String::as_str), p.len()) {
+        (Some("list"), 1) => {
+            let listed = store::all_projects(&cli.data_dir)
+                .and_then(|list| Ok((list, store::unreadable_projects(&cli.data_dir)?)));
+            match listed {
+                Ok((list, unreadable)) => {
+                    let mut out = std::io::stdout().lock();
+                    for (id, created_by, created_at) in list {
+                        let _ = writeln!(out, "{id}\t{created_by}\t{created_at}");
+                    }
+                    let mut err = std::io::stderr().lock();
+                    for id in unreadable {
+                        let _ = writeln!(
+                            err,
+                            "{id}: no project that can be read, but it counts towards the limit; `project retire` moves it away"
+                        );
+                    }
+                    0
+                }
+                Err(e) => fail(&e.to_string()),
             }
-            0
         }
-        Err(e) => fail(&e.to_string()),
+        (Some("retire"), 2) => match store::retire_project(&cli.data_dir, &p[1], OPERATOR) {
+            Ok(place) => {
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "{} moved to {}", p[1], place.display());
+                0
+            }
+            Err(e) => fail(&e.to_string()),
+        },
+        _ => {
+            usage();
+            2
+        }
     }
 }
 

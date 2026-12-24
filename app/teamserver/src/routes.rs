@@ -186,10 +186,7 @@ fn upload(request: &IncomingRequest, state: &ServerState, account: &str) -> Resp
             return Response::json_error(400, &format!("body is not a project document: {e}"));
         }
     };
-    // Serializes the meta/audit write against concurrent imports. The
-    // store also takes the project's file lock around every audit append,
-    // which is what orders this process against `webprobe-server member`.
-    let _guard = state.projects.lock();
+    let _one_at_a_time = state.transfers.lock();
     match store::create_project(&state.data_dir, account, data) {
         Ok((project_id, summary)) => Response::json(
             201,
@@ -200,7 +197,9 @@ fn upload(request: &IncomingRequest, state: &ServerState, account: &str) -> Resp
         ),
         Err(StoreError::Capacity(limit)) => Response::json_error(
             429,
-            &format!("the server holds its project limit of {limit}; export or retire one first"),
+            &format!(
+                "the server holds its project limit of {limit}; its operator can make room with `webprobe-server project retire`"
+            ),
         ),
         Err(e) => Response::json_error(500, &format!("import failed: {e}")),
     }
@@ -247,14 +246,13 @@ fn export(state: &ServerState, id: &str, account: &str, query: &str) -> Response
     // History added after the upload leaves with the project: it is merged
     // into the exported document (`history::merged_snapshot`). A project
     // without any is exported as stored, byte for byte.
-    if let Err(response) = ensure_runtime(state, id) {
-        return response;
-    }
-    let registry = state.projects.lock();
-    let batches = registry
-        .get(id)
-        .map(|runtime| runtime.history_batches.clone())
-        .unwrap_or_default();
+    let batches = match loaded(state, id) {
+        Ok(registry) => registry[id].history_batches.clone(),
+        Err(response) => return response,
+    };
+    // The files are read without the registry's lock: the snapshot does not
+    // change, and the logs only grow behind what `batches` names.
+    let _one_at_a_time = state.transfers.lock();
     let exported = store::export_project(&state.data_dir, id, account).and_then(|bytes| {
         if batches.is_empty() {
             return Ok(bytes);
@@ -301,15 +299,23 @@ fn audit(state: &ServerState, project_id: &str, event: store::AuditEvent) {
 
 /// Load the project's runtime into the registry on first use (§5: state
 /// is derived from the snapshot plus the op log).
-pub(crate) fn ensure_runtime(state: &ServerState, id: &str) -> Result<(), Response> {
-    let pdir = store::projects_dir(&state.data_dir).join(id);
-    let mut registry = state.projects.lock();
-    if registry.contains_key(id) {
+///
+/// The files are read without the registry's lock, so the other projects go
+/// on. Appends to a project's logs are made under that lock and only while the
+/// registry has the project, and only this function puts one there. So nothing
+/// is appended to the logs it reads, and cuts at an unfinished end.
+fn ensure_runtime(state: &ServerState, id: &str) -> Result<(), Response> {
+    if state.projects.lock().contains_key(id) {
         return Ok(());
     }
+    let _one_at_a_time = state.loading.lock();
+    if state.projects.lock().contains_key(id) {
+        return Ok(());
+    }
+    let pdir = store::projects_dir(&state.data_dir).join(id);
     match ops::load_runtime(&pdir) {
         Ok(runtime) => {
-            registry.insert(id.to_string(), runtime);
+            state.projects.lock().insert(id.to_string(), runtime);
             Ok(())
         }
         Err(e) => Err(Response::json_error(
@@ -319,15 +325,29 @@ pub(crate) fn ensure_runtime(state: &ServerState, id: &str) -> Result<(), Respon
     }
 }
 
+type Registry = std::collections::BTreeMap<String, ops::ProjectRuntime>;
+
+/// The registry, locked, with the project `id` in it. Another request may take
+/// it out between the load and the lock ([`reload_if_unfinished`]); then it is
+/// loaded again.
+pub(crate) fn loaded<'a>(
+    state: &'a ServerState,
+    id: &str,
+) -> Result<webprobe_support::sync::MutexGuard<'a, Registry>, Response> {
+    loop {
+        ensure_runtime(state, id)?;
+        let registry = state.projects.lock();
+        if registry.contains_key(id) {
+            return Ok(registry);
+        }
+    }
+}
+
 /// After an append that left an unfinished frame in a log, forget the
 /// project's state: nothing may be appended behind that frame. The next
 /// request loads the project from disk, which removes the frame, or fails
 /// while the disk does. The live feeds end and reconnect with `since=`.
-fn reload_if_unfinished(
-    registry: &mut std::collections::BTreeMap<String, ops::ProjectRuntime>,
-    id: &str,
-    error: &StoreError,
-) {
+fn reload_if_unfinished(registry: &mut Registry, id: &str, error: &StoreError) {
     if matches!(error, StoreError::Unfinished { .. }) {
         tracing::error!(error = %error, project = id, "the project is loaded again");
         registry.remove(id);
@@ -349,15 +369,16 @@ fn post_op(request: &IncomingRequest, state: &ServerState, id: &str, account: &s
         Ok(op) => op,
         Err(e) => return Response::json_error(400, &format!("body is not an operation: {e}")),
     };
-    if op.op_id().len() > ops::MAX_OP_ID_BYTES {
-        return Response::json_error(400, "op_id exceeds the 128 byte cap");
+    // Without an id, a second op would be answered as a retry of the first.
+    if op.op_id().is_empty() || op.op_id().len() > ops::MAX_OP_ID_BYTES {
+        return Response::json_error(400, "op_id must be 1 to 128 bytes");
     }
     let pdir = store::projects_dir(&state.data_dir).join(id);
-    if let Err(response) = ensure_runtime(state, id) {
-        return response;
-    }
-    let mut registry = state.projects.lock();
-    let runtime = registry.get_mut(id).expect("loaded above");
+    let mut registry = match loaded(state, id) {
+        Ok(registry) => registry,
+        Err(response) => return response,
+    };
+    let runtime = registry.get_mut(id).expect("loaded");
 
     // R2: the idempotency check runs before the role gate and validation,
     // so a retried op returns its sequenced copy even if the author was
@@ -459,11 +480,11 @@ fn post_history(
         return Response::json_error(400, "op_id must be 1 to 128 bytes");
     }
     let pdir = store::projects_dir(&state.data_dir).join(id);
-    if let Err(response) = ensure_runtime(state, id) {
-        return response;
-    }
-    let mut registry = state.projects.lock();
-    let runtime = registry.get_mut(id).expect("loaded above");
+    let mut registry = match loaded(state, id) {
+        Ok(registry) => registry,
+        Err(response) => return response,
+    };
+    let runtime = registry.get_mut(id).expect("loaded");
 
     // R2, as for annotation ops: a retried batch returns the op it was
     // sequenced as, before the role gate and the caps.
@@ -611,13 +632,13 @@ fn history_read(state: &ServerState, id: &str, account: &str, query: &str) -> Re
             _ => return Response::json_error(400, &format!("unknown history parameter {name}")),
         }
     }
-    if let Err(response) = ensure_runtime(state, id) {
-        return response;
-    }
     // Under the lock: choose the batches. The file reads happen after it.
     let (chosen, next, seq) = {
-        let registry = state.projects.lock();
-        let runtime = registry.get(id).expect("loaded above");
+        let registry = match loaded(state, id) {
+            Ok(registry) => registry,
+            Err(response) => return response,
+        };
+        let runtime = &registry[id];
         let mut chosen = Vec::new();
         let mut next = None;
         let (mut items, mut bytes) = (0usize, 0usize);
@@ -701,11 +722,11 @@ fn annotations(state: &ServerState, id: &str, account: &str) -> Response {
         Err(StoreError::NotFound(_)) => return Response::json_error(404, "no such project"),
         Err(e) => return Response::json_error(500, &format!("read failed: {e}")),
     }
-    if let Err(response) = ensure_runtime(state, id) {
-        return response;
-    }
-    let registry = state.projects.lock();
-    let runtime = registry.get(id).expect("loaded above");
+    let registry = match loaded(state, id) {
+        Ok(registry) => registry,
+        Err(response) => return response,
+    };
+    let runtime = &registry[id];
     Response::json(
         200,
         json!({"seq": runtime.seq, "annotations": runtime.annotations, "user": account}),
@@ -1305,6 +1326,50 @@ mod tests {
             &state,
         );
         assert_eq!(denied.status, 403);
+    }
+
+    /// While a whole project is on its way in or out, or another one is being
+    /// loaded, comments go on (#1787).
+    #[test]
+    fn a_transfer_or_a_load_does_not_stop_a_loaded_project() {
+        let (_dir, state, token) = state_with_account("routes-transfer");
+        let id = upload_project_with_item(&state, &token);
+        let post = |op_id: &str| {
+            let body = format!(
+                r#"{{"op":"add_comment","item_uuid":"item-a","op_id":"{op_id}","body":"b"}}"#
+            );
+            let path = format!("/v1/team/projects/{id}/ops");
+            dispatch(
+                &request("POST", &path, Some(&token), body.as_bytes()),
+                &state,
+            )
+            .status
+        };
+        assert_eq!(post("op-1"), 201);
+
+        let transfer = state.transfers.lock();
+        let loading = state.loading.lock();
+        let export = {
+            let (state, token, id) = (state.clone(), token.clone(), id.clone());
+            webprobe_support::util::spawn_named("teamserver-export-test", move || {
+                let path = format!("/v1/team/projects/{id}/export");
+                dispatch(&request("GET", &path, Some(&token), b""), &state).status
+            })
+        };
+        assert_eq!(post("op-2"), 201);
+        drop((transfer, loading));
+        assert_eq!(export.join().expect("export"), 200);
+    }
+
+    /// The first op without an id would answer every later one (#1787).
+    #[test]
+    fn an_op_without_an_id_is_refused() {
+        let (_dir, state, token) = state_with_account("routes-no-op-id");
+        let id = upload_project_with_item(&state, &token);
+        let body = br#"{"op":"add_comment","item_uuid":"item-a","op_id":"","body":"hi"}"#;
+        let path = format!("/v1/team/projects/{id}/ops");
+        let refused = dispatch(&request("POST", &path, Some(&token), body), &state);
+        assert_eq!(refused.status, 400);
     }
 
     /// r2 finding 5: a member demoted to viewer after their op sequenced
