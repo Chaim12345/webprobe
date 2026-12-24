@@ -38,7 +38,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec::new(
             "scan_start",
-            "Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). Returns the task id.",
+            "Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). A target outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id.",
             schema(
                 json!({
                     "urls": arr_prop("start URLs to crawl and audit", "string"),
@@ -61,7 +61,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "crawl_start",
-            "Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id.",
+            "Queue a crawl (site-map discovery, no auditing) from one or more URLs. A URL outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id.",
             schema(
                 json!({
                     "urls": arr_prop("start URLs", "string"),
@@ -640,6 +640,24 @@ fn id_list(value: Option<&Value>) -> Vec<u64> {
         .unwrap_or_default()
 }
 
+/// Why a scan or crawl may not start at `url` (#1841). The project's Target
+/// scope decides where one is set, and the call's `origins` can narrow it. A
+/// call that names no origins in a project with no scope is not limited, as
+/// when a scan is started in the desktop app.
+fn scan_refusal(ctx: &ToolCtx<'_>, url: &str) -> Option<String> {
+    let project = ctx.shared.scope.lock();
+    let refused = if project.excludes(url) {
+        "the project's Target scope excludes it"
+    } else if !project.in_scope_or_unscoped(url) {
+        "it is not in the project's Target scope"
+    } else if ctx.scope.has_includes() && !ctx.scope.in_scope(url) {
+        "it is not under the call's origins"
+    } else {
+        return None;
+    };
+    Some(format!("{url} is out of scope: {refused}"))
+}
+
 fn scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let name = as_str(args.get("name")).unwrap_or("api scan");
     let history_ids = id_list(args.get("history_ids"));
@@ -650,10 +668,17 @@ fn scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             let Some(entry) = ctx.shared.history.get(id) else {
                 return ToolOutcome::err(format!("history id {id} does not exist"));
             };
+            let url = format!("{}{}", crate::net::history_host(&entry), entry.path);
+            if let Some(why) = scan_refusal(ctx, &url) {
+                return ToolOutcome::err(format!("history id {id}: {why}"));
+            }
             entries.push(entry);
         }
         TaskKind::Audit(entries)
     } else if !urls.is_empty() {
+        if let Some(why) = urls.iter().find_map(|url| scan_refusal(ctx, url)) {
+            return ToolOutcome::err(why);
+        }
         TaskKind::CrawlAudit {
             urls,
             audit_only: args
@@ -673,6 +698,9 @@ fn crawl_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let urls = string_list(args.get("urls"));
     if urls.is_empty() {
         return ToolOutcome::err("crawl_start needs urls".into());
+    }
+    if let Some(why) = urls.iter().find_map(|url| scan_refusal(ctx, url)) {
+        return ToolOutcome::err(why);
     }
     let name = as_str(args.get("name")).unwrap_or("api crawl");
     let id = tasks::enqueue(ctx.shared, name, TaskKind::Crawl { urls });

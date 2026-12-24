@@ -43,7 +43,9 @@ Two things to know:
   `repeater_send`, `intruder_attack`, `exchange_read`, `history_list`,
   `history_search` and `scanner_passive` only touch hosts inside the
   `origins` of the call, and with no origins they touch nothing. This is
-  the guard rail the built-in agent runs under. `history_rows` and
+  the guard rail the built-in agent runs under. `scan_start` and
+  `crawl_start` go by the project's Target scope when one is set, and the
+  call's `origins` can narrow it but not widen it. `history_rows` and
   `history_read` are not bounded by it: they read what was captured and
   send nothing.
 - **`history_search` is the Search tool's engine.** `q` alone is a
@@ -894,7 +896,7 @@ optional `delay_ms` between them).
 | `cookie_jar_clear` | Remove every cookie from the jar. |
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
 | `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
-| `crawl_start` | Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id. |
+| `crawl_start` | Queue a crawl (site-map discovery, no auditing) from one or more URLs. A URL outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id. |
 | `decode` | Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input. |
 | `discover_content` | Content discovery (Burp's Discover content, feroxbuster-style): brute-force files and directories under a URL with word lists, skip soft 404s, walk directories in parallel, follow links, and add hits to the site map. Runs to the end and returns the results. |
 | `discover_params` | Hidden parameter discovery (x8 / Param Miner style) on a URL or a history item; returns each name with what changed. |
@@ -959,7 +961,7 @@ optional `delay_ms` between them).
 | `scan_remove` | Remove a finished, cancelled or queued task from the list. |
 | `scan_rename` | Give a task a new name; the project keeps it. |
 | `scan_resume` | Resume a paused task. |
-| `scan_start` | Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). Returns the task id. |
+| `scan_start` | Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). A target outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id. |
 | `scan_status` | One task's progress by id, or every task when no id is given. |
 | `crawl_live_status` | What the crawl browser is doing now: page address, title, last action, pages loaded and queued, requests seen. With `frame: true` also the newest picture of the page (`frame_base64`, JPEG). Asking for a picture makes a running crawl take them for the next few seconds, so the first call may return none: call again. Pictures need the Chromium engine (`engine` in the answer says which one runs); with the engine left on automatic, a crawl started within a few seconds of a `frame: true` call uses Chromium. Pictures are never stored in the project. |
 | `scanner_passive` | Run the passive checks over one exchange; sends nothing. |
