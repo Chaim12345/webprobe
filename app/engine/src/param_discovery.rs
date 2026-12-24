@@ -804,19 +804,26 @@ impl Ctx<'_> {
 /// Whether `n` looks like a parameter name and not a line of something else.
 pub fn plausible_name(n: &str) -> bool {
     !n.is_empty()
-        && n.len() <= 40
+        && n.len() <= MAX_NAME
         && n.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-.[]".contains(&b))
 }
 
-/// Every `x` in `text` that follows `open` and runs up to one of `ends`.
-fn spans<'t>(text: &'t str, open: &str, ends: &[char]) -> Vec<&'t str> {
+/// The longest name looked for in a page.
+const MAX_NAME: usize = 40;
+
+/// Every `x` in `text` that follows `open` and runs up to one of `ends`
+/// (ASCII), with the one it ran up to. Longer than a name can be, it is left
+/// out.
+fn spans<'t>(text: &'t str, open: &str, ends: &[u8]) -> Vec<(&'t str, u8)> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(i) = rest.find(open) {
         rest = &rest[i + open.len()..];
-        let end = rest.find(ends).unwrap_or(rest.len());
-        out.push(&rest[..end]);
+        let mut near = rest.bytes().take(MAX_NAME + 1).enumerate();
+        if let Some((end, b)) = near.find(|(_, b)| ends.contains(b)) {
+            out.push((&rest[..end], b));
+        }
     }
     out
 }
@@ -827,17 +834,20 @@ fn spans<'t>(text: &'t str, open: &str, ends: &[char]) -> Vec<&'t str> {
 pub fn names_in_response(resp: &[u8]) -> Vec<String> {
     let text = body(resp);
     let mut out = BTreeSet::new();
-    for q in ['"', '\''] {
+    for q in *b"\"'" {
         for attr in ["name=", "id="] {
-            out.extend(spans(&text, &format!("{attr}{q}"), &[q]));
+            let found = spans(&text, &format!("{attr}{}", char::from(q)), &[q]);
+            out.extend(found.into_iter().map(|(n, _)| n));
         }
     }
     for open in ["?", "&amp;", "&"] {
-        for n in spans(&text, open, &['=', '&', '"', '\'', ' ', '#', '<']) {
-            if text.contains(&format!("{open}{n}=")) {
-                out.insert(n);
-            }
-        }
+        let found = spans(&text, open, b"=&\"' #<");
+        out.extend(
+            found
+                .into_iter()
+                .filter(|(_, end)| *end == b'=')
+                .map(|(n, _)| n),
+        );
     }
     // JSON keys: a quoted string followed by a colon.
     let mut rest = text.as_str();
@@ -1289,6 +1299,11 @@ mod tests {
         for n in ["csrf_token", "sort_col", "view", "lang", "apiVersion"] {
             assert!(got.iter().any(|g| g == n), "{n} in {got:?}");
         }
+        // A key has a value; a page of openers is read once.
+        let started = std::time::Instant::now();
+        let marks = names_in_response(&self::page(&format!("?a#?b=1 {}", "?".repeat(1_000_000))));
+        assert_eq!(marks, ["b"]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
     }
 
     #[test]

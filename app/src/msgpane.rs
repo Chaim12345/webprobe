@@ -377,7 +377,7 @@ pub fn pretty_body(body: &str) -> String {
         && t.len() < 2_000_000
         && serde_json::from_str::<serde::de::IgnoredAny>(t).is_ok()
     {
-        return indent_json(t);
+        return indent_json(t).unwrap_or_else(|| body.to_string());
     }
     if t.len() < 2_000_000
         && let Some(xml) = pretty_xml(t)
@@ -387,11 +387,18 @@ pub fn pretty_body(body: &str) -> String {
     body.to_string()
 }
 
+/// The most bytes `len` bytes of a body may take when laid out. Text nested
+/// thousands of levels deep would be nearly all indentation, gigabytes of it.
+fn layout_limit(len: usize) -> usize {
+    (len * 32 + 64 * 1024).min(64 * 1024 * 1024)
+}
+
 /// Valid JSON text laid out one member per line with two-space indents.
 /// The text is re-spaced, not re-serialised: keys keep the order the server
 /// sent them in, duplicate keys stay, and numbers and escapes read exactly
-/// as on the wire.
-fn indent_json(text: &str) -> String {
+/// as on the wire. `None` when it would pass [`layout_limit`].
+fn indent_json(text: &str) -> Option<String> {
+    let limit = layout_limit(text.len());
     fn line(out: &mut String, depth: usize) {
         out.push('\n');
         for _ in 0..depth {
@@ -443,13 +450,17 @@ fn indent_json(text: &str) -> String {
             c if c.is_whitespace() => {}
             c => out.push(c),
         }
+        if out.len() > limit {
+            return None;
+        }
     }
-    out
+    Some(out)
 }
 
 /// XML with one element per line, indented by depth; an element holding only
 /// text stays on one line. `None` when the text is not XML (HTML is left as
-/// it is: its void elements do not nest) or its tags do not balance.
+/// it is: its void elements do not nest), its tags do not balance or it
+/// would pass [`layout_limit`].
 pub fn pretty_xml(text: &str) -> Option<String> {
     let t = text.trim();
     let lower: String = t.chars().take(64).collect::<String>().to_ascii_lowercase();
@@ -498,10 +509,14 @@ pub fn pretty_xml(text: &str) -> Option<String> {
     if !tokens.iter().any(|tok| is_open(tok)) {
         return None;
     }
+    let limit = layout_limit(t.len());
     let mut out = String::new();
     let mut stack: Vec<String> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
+        if out.len() > limit {
+            return None;
+        }
         let tok = tokens[i];
         let pad = "  ".repeat(stack.len());
         if is_open(tok) {
@@ -3656,6 +3671,17 @@ mod tests {
         st.live_url_encode = false;
         frame(vec![egui::Event::Text("=".into())], &mut text, &mut st);
         assert_eq!(text, "GET /?a=1%26b=");
+    }
+
+    #[test]
+    fn a_body_nested_thousands_deep_is_shown_as_it_is() {
+        let json = format!("{}1{}", "[".repeat(100_000), "]".repeat(100_000));
+        assert_eq!(pretty_body(&json), json);
+        let xml = format!("{}{}", "<a>".repeat(100_000), "</a>".repeat(100_000));
+        assert_eq!(pretty_body(&xml), xml);
+        // Nesting as real bodies have it is laid out.
+        let json = format!("{}1{}", "[".repeat(100), "]".repeat(100));
+        assert_eq!(pretty_body(&json).lines().count(), 201);
     }
 
     #[test]

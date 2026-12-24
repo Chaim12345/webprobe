@@ -75,11 +75,9 @@ pub fn forms(text: &str, low: &str) -> Vec<Form> {
             .find("<form")
             .map(|e| tag_end + e)
             .unwrap_or(low.len());
-        let end = low[tag_end..]
+        let end = low[tag_end..next_form]
             .find("</form")
-            .map(|e| tag_end + e)
-            .unwrap_or(low.len())
-            .min(next_form);
+            .map_or(next_form, |e| tag_end + e);
         let (low_tag, tag) = (&low[start..tag_end], &text[start..tag_end]);
         let method = attr(low_tag, tag, "method");
         let method_get = method
@@ -165,4 +163,24 @@ pub fn resolve_action(base: &str, action: &str) -> String {
     let path = path.split(['?', '#']).next().unwrap_or("/");
     let dir = &path[..path.rfind('/').map(|i| i + 1).unwrap_or(0)];
     format!("{origin}{}{a}", if dir.is_empty() { "/" } else { dir })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_open_forms_are_read_once() {
+        // At this size reading the rest of the page for each form's end takes
+        // minutes, reading it once well under a second.
+        let page = "<form action=a><input name=n>".repeat(200_000);
+        let started = std::time::Instant::now();
+        let found = forms(&page, &page);
+        assert_eq!(found.len(), 200_000);
+        assert_eq!(found[0].fields, ["n"]);
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        let two = "<form><input name=a></form><input name=out><form><input name=b>";
+        let names: Vec<_> = forms(two, two).into_iter().map(|f| f.fields).collect();
+        assert_eq!(names, [["a"], ["b"]]);
+    }
 }

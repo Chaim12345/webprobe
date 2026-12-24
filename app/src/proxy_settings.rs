@@ -426,11 +426,8 @@ pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
                     .map_err(|e| format!("{}: {e}", cert_path.trim()))?;
                 let key = std::fs::read(key_path.trim())
                     .map_err(|e| format!("{}: {e}", key_path.trim()))?;
-                // Validate before touching the current CA, then keep it as a backup.
-                let probe =
-                    std::env::temp_dir().join(format!("webprobe-ca-check-{}", std::process::id()));
-                crate::tls::import_ca(&probe, &cert, &key)?;
-                let _ = std::fs::remove_dir_all(&probe);
+                // It checks the pair before it touches the current CA, and keeps
+                // that one as a backup.
                 crate::tls::import_ca(&dir, &cert, &key)
             })();
             match result {

@@ -134,11 +134,12 @@ impl AgentJournal {
 
 /// Serialize and durably replace `path` with the journal: a sibling temp
 /// file, fsync, rename, directory sync - the project save discipline
-/// (design 5.5), so a crash mid-write keeps the previous journal.
+/// (design 5.5), so a crash mid-write keeps the previous journal. Only its
+/// owner can read it: the model's context holds what the target answered.
 pub fn write_atomic(path: &Path, journal: &AgentJournal) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(journal)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    webprobe_support::files::write_atomic(path, &bytes)?;
+    webprobe_support::util::write_private_atomic(path, &bytes)?;
     sync_parent(path);
     Ok(())
 }

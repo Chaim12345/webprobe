@@ -425,7 +425,7 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
         std::process::id(),
         TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    std::fs::write(&tmp, attached.snapshot_bytes())
+    util::write_private_atomic(&tmp, attached.snapshot_bytes())
         .map_err(|e| format!("cannot stage the server snapshot: {e}"))?;
     let data = webprobe_core::project::load(&tmp);
     let _ = webprobe_core::files::remove(&tmp);

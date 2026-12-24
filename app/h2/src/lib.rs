@@ -2,3 +2,4 @@
 
 pub mod h2;
 pub mod h2_server;
+mod hpack_block;

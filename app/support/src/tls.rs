@@ -47,9 +47,11 @@ fn der_of(input: &[u8]) -> Vec<u8> {
     input.to_vec()
 }
 
-/// Check that `cert_der` is a CA certificate and `key_pkcs8` its private key.
-fn check_ca_pair(cert_der: &[u8], key_pkcs8: &[u8]) -> Result<(Vec<u8>, KeyPair), String> {
-    let (_, cert) = x509_parser::parse_x509_certificate(cert_der)
+/// Check that `cert` is a CA certificate and `key` its private key (PEM or
+/// DER; PKCS#8 key), without writing either anywhere.
+pub fn check_ca_pair(cert: &[u8], key: &[u8]) -> Result<(Vec<u8>, KeyPair), String> {
+    let (cert_der, key_pkcs8) = (der_of(cert), Zeroizing::new(der_of(key)));
+    let (_, cert) = x509_parser::parse_x509_certificate(&cert_der)
         .map_err(|e| format!("not an X.509 certificate: {e}"))?;
     let is_ca = cert
         .basic_constraints()
@@ -61,12 +63,13 @@ fn check_ca_pair(cert_der: &[u8], key_pkcs8: &[u8]) -> Result<(Vec<u8>, KeyPair)
             "the certificate is not a CA certificate (basicConstraints CA:TRUE missing)".into(),
         );
     }
-    let key =
-        KeyPair::try_from(key_pkcs8).map_err(|e| format!("private key (PKCS#8 expected): {e}"))?;
+    let key = KeyPair::try_from(key_pkcs8.as_slice())
+        .map_err(|e| format!("private key (PKCS#8 expected): {e}"))?;
     if key.public_key_der() != cert.public_key().raw {
         return Err("the private key does not belong to the certificate".into());
     }
-    Ok((cert_der.to_vec(), key))
+    drop(cert);
+    Ok((cert_der, key))
 }
 
 /// Import a CA certificate and its private key (PEM or DER; PKCS#8 key),

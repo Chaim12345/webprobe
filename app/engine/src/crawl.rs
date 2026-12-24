@@ -2549,6 +2549,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         .port();
     let profile =
         std::env::temp_dir().join(format!("webprobe-crawl-{}-{dport}", std::process::id()));
+    webprobe_support::util::private_dir(&profile).map_err(|e| format!("browser profile: {e}"))?;
     let mut cmd = std::process::Command::new(&bin);
     webprobe_support::child_env::restore(&mut cmd);
     webprobe_support::util::own_process_group(&mut cmd);
@@ -4224,6 +4225,8 @@ fn dom_probe_with_binary(
         .map_err(|e| DomProbeError::Port(e.to_string()))?
         .port();
     let profile = std::env::temp_dir().join(format!("webprobe-dom-{}-{dport}", std::process::id()));
+    webprobe_support::util::private_dir(&profile)
+        .map_err(|e| DomProbeError::BrowserStart(format!("profile: {e}")))?;
     // Egress blockade: every Chromium network stack connection must
     // cross a loopback port nothing listens on. Fetch interception
     // answers real page requests through the scanner transport, so the

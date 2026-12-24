@@ -197,9 +197,6 @@ fn clear_old_profiles(current: u16) {
         clear_stale_lock(&e.path());
         if std::fs::symlink_metadata(e.path().join("SingletonLock")).is_err() {
             let _ = std::fs::remove_dir_all(e.path());
-            let _ = std::fs::remove_file(
-                std::env::temp_dir().join(format!("webprobe-browser-{port}.log")),
-            );
         }
     }
 }
@@ -368,9 +365,15 @@ pub fn launch_preconfigured_browser(
         settings.browser_disable_gpu,
         net_log.as_deref(),
     );
-    let _ = std::fs::create_dir_all(&profile);
+    // The profile holds the session cookies of the sites that are tested.
+    if profile == browser_profile(port) {
+        webprobe_core::util::private_dir(&profile)
+            .map_err(|e| format!("the browser's profile folder: {e}"))?;
+    } else {
+        let _ = std::fs::create_dir_all(&profile);
+    }
     clear_stale_lock(&profile);
-    let log_path = std::env::temp_dir().join(format!("webprobe-browser-{port}.log"));
+    let log_path = profile.join("webprobe-browser.log");
     seed_browser_prefs(&profile);
     let home = browser_home_with_ca(&profile, shared.mitm.ca_pem());
     if home.is_none() {

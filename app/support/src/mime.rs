@@ -8,6 +8,8 @@
 // column, burp.Zmlg.ZI for the labels), checked against Burp on the body
 // corpus in qa/burp-captures-2026-12-09/montoya-http/sniff.
 
+use std::cell::Cell;
+
 /// Burp's MIME code for a Content-Type value (burp.Zh63): 0 for no header,
 /// 1 when Burp does not recognise the type.
 pub fn stated_code(content_type: &str) -> u16 {
@@ -190,17 +192,7 @@ pub const SNIFF_MAX: usize = 256 * 1024;
 /// in several passes; on a large download that is seconds of work on the
 /// connection that carried it, for an answer its start already gives.
 pub fn sniff(body: &[u8]) -> u16 {
-    let body = &body[..body.len().min(SNIFF_MAX)];
-    let mut s = Sniffer {
-        b: body,
-        n: body.len(),
-        controls: 0,
-        limit: 0,
-        length: 0,
-        comments_seen: false,
-        word_seen: false,
-    };
-    s.run().unwrap_or(1)
+    Sniffer::new(body).run().unwrap_or(1)
 }
 
 struct Sniffer<'a> {
@@ -211,6 +203,8 @@ struct Sniffer<'a> {
     length: usize,
     comments_seen: bool,
     word_seen: bool,
+    /// Bytes looked at so far, a byte read twice counting twice.
+    work: Cell<usize>,
 }
 
 /// An out-of-range read: Burp's sniffer fails and reports "unrecognised".
@@ -242,7 +236,36 @@ const HTML_NAMES: [&str; 20] = [
 ];
 const SCRIPT_WORDS: [&[u8]; 4] = [b"function", b"document.", b"for ", b"var "];
 
-impl Sniffer<'_> {
+impl<'a> Sniffer<'a> {
+    fn new(body: &'a [u8]) -> Sniffer<'a> {
+        let body = &body[..body.len().min(SNIFF_MAX)];
+        Sniffer {
+            b: body,
+            n: body.len(),
+            controls: 0,
+            limit: 0,
+            length: 0,
+            comments_seen: false,
+            word_seen: false,
+            work: Cell::new(0),
+        }
+    }
+
+    fn did(&self, bytes: usize) {
+        self.work.set(self.work.get() + bytes + 1);
+    }
+
+    /// [`Sniffer::scan`] asks the same questions at every position, and a
+    /// body can be written so that each answer takes a walk to its end. An
+    /// ordinary body stays far below this.
+    fn tired(&self) -> bool {
+        self.work.get() > 64 * self.n + 1_000_000
+    }
+
+    fn fresh(&self) -> R<()> {
+        (!self.tired()).then_some(())
+    }
+
     /// The byte as Java sees it (signed).
     fn s(&self, i: usize) -> i8 {
         self.b[i] as i8
@@ -332,15 +355,20 @@ impl Sniffer<'_> {
                     x == y
                 }
             }) {
+                self.did(i - from);
                 return Some(i);
             }
             i += 1;
         }
+        self.did(i - from);
         None
     }
 
     fn index_of(&self, c: u8, from: usize, to: usize) -> Option<usize> {
-        (from..to.min(self.n)).find(|&i| self.b[i] == c)
+        let to = to.min(self.n);
+        let found = (from..to).find(|&i| self.b[i] == c);
+        self.did(found.unwrap_or(to).saturating_sub(from));
+        found
     }
 
     fn binary(&self, p: usize) -> u16 {
@@ -366,6 +394,7 @@ impl Sniffer<'_> {
         while p + k < self.n && self.s(p + k) <= 32 {
             k += 1;
         }
+        self.did(k);
         k
     }
 
@@ -571,7 +600,11 @@ impl Sniffer<'_> {
         if self.controls >= self.limit {
             return Some(1);
         }
-        let r = self.scan(p)?;
+        let r = match self.scan(p) {
+            // Nothing found in the time there is; the tags are still looked for.
+            None if self.tired() => 1,
+            r => r?,
+        };
         if r != 1 {
             return Some(r);
         }
@@ -609,6 +642,7 @@ impl Sniffer<'_> {
     fn scan(&mut self, start: usize) -> R<u16> {
         let mut p = start;
         while p + 1 < self.n {
+            self.fresh()?;
             let here = p;
             p += self.comments_at(here)?;
             if here < self.n && self.b[here] == b'<' && self.at(here + 1)? != b'!' {
@@ -659,11 +693,13 @@ impl Sniffer<'_> {
 
     /// JSON whitespace: tab, LF, CR and space only.
     fn ws_json(&self, p: usize) -> usize {
-        self.b.get(p..).map_or(0, |t| {
+        let k = self.b.get(p..).map_or(0, |t| {
             t.iter()
                 .take_while(|&&x| matches!(x, 9 | 10 | 13 | 32))
                 .count()
-        })
+        });
+        self.did(k);
+        k
     }
 
     fn skip(&self, p: usize) -> usize {
@@ -711,6 +747,7 @@ impl Sniffer<'_> {
         while i < self.n && (self.b[i].is_ascii_alphanumeric() || self.b[i] == b'$') {
             i += 1;
         }
+        self.did(i - p);
         if self.colon_at(i) {
             return Some(true);
         }
@@ -720,6 +757,7 @@ impl Sniffer<'_> {
         }
         let mut j = self.skip(q + 1);
         while j < self.n && !self.quote_at(j)? {
+            self.fresh()?;
             j += 1;
         }
         Some(self.colon_at(j + 1))
@@ -731,6 +769,7 @@ impl Sniffer<'_> {
         }
         let mut cur = self.skip(p + 1);
         while cur < self.n {
+            self.fresh()?;
             let before = cur;
             if !self.array_step(&mut cur)? {
                 return Some(1);
@@ -822,7 +861,9 @@ impl Sniffer<'_> {
     fn number(&self, p: usize) -> R<usize> {
         let neg = self.at(p)? == b'-';
         let mut q = p;
-        if !self.number_run(&mut q, neg) {
+        let run = self.number_run(&mut q, neg);
+        self.did(q - p);
+        if !run {
             return Some(0);
         }
         let len = q - p;
@@ -967,6 +1008,34 @@ mod tests {
         let mut small = b"plain words ".repeat(100);
         small.extend_from_slice(b"<html><body><div>late</div></body></html>");
         assert_eq!(sniff(&small), 256);
+    }
+
+    /// Bodies whose every position asks for a walk to their end: the search
+    /// for script, CSS and JSON is left at some point, the tags are found.
+    #[test]
+    fn a_body_that_makes_every_position_walk_is_left() {
+        let n = SNIFF_MAX;
+        let page = "<html><body><div>x</div></body></html>";
+        let spaces = " ".repeat(n / 2);
+        for (body, want) in [
+            (format!("a{spaces}{page}"), 256),
+            (format!("a{}{page}", "<!--".repeat(n / 8)), 256),
+            (format!("1{{\"{spaces}{page}"), 256),
+            (
+                format!("a {}[{}{page}", " ".repeat(n / 4), "1".repeat(n / 2)),
+                256,
+            ),
+            (
+                format!("1 {}{{{}{page}", " ".repeat(n / 4), "k".repeat(n / 4)),
+                256,
+            ),
+        ] {
+            let mut s = Sniffer::new(body.as_bytes());
+            assert_eq!(s.run(), Some(want), "{:?}", &body[..8]);
+            // One question more after the limit, and the tag searches.
+            let most = 64 * s.n + 1_000_000 + 40 * s.n;
+            assert!(s.work.get() < most, "{:?}: {}", &body[..8], s.work.get());
+        }
     }
 
     /// A Content-Type Burp recognises is the history's answer, so the body is

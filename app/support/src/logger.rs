@@ -662,7 +662,7 @@ pub const CSV_COLUMNS: [&str; 10] = [
 /// with embedded quotes doubled. A leading `=`, `+`, `-` or `@` is prefixed
 /// with `'` so a spreadsheet does not evaluate traffic as a formula.
 pub fn csv_field(s: &str) -> String {
-    let s = if s.starts_with(['=', '+', '-', '@']) {
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
         format!("'{s}")
     } else {
         s.to_string()

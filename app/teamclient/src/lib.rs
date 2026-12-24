@@ -255,7 +255,7 @@ impl TeamClient {
             reason,
         };
         let authority = self.authority();
-        let addrs: Vec<std::net::SocketAddr> = authority
+        let mut addrs: Vec<std::net::SocketAddr> = authority
             .to_socket_addrs()
             .map(Iterator::collect)
             .unwrap_or_default();
@@ -264,6 +264,16 @@ impl TeamClient {
                 "expected an address such as 127.0.0.1:8722 or https://team.example:8722"
                     .to_string(),
             ));
+        }
+        // The token and the project go over the wire: without TLS only as far
+        // as this machine (where an SSH tunnel may start).
+        if !self.tls() {
+            addrs.retain(|addr| addr.ip().is_loopback());
+            if addrs.is_empty() {
+                return Err(connect_error(format!(
+                    "a server on another machine needs TLS: use https://{authority}"
+                )));
+            }
         }
         // Every address the name resolves to, in order: "localhost" is often
         // ::1 first while the server listens on 127.0.0.1 only.
@@ -969,6 +979,18 @@ mod tests {
         });
         let client = TeamClient::new(addr.to_string(), "tok");
         assert!(matches!(client.list_projects(), Err(ClientError::Io(_))));
+    }
+
+    #[test]
+    fn without_tls_only_this_machine_is_connected_to() {
+        // An address of the documentation range: nothing is sent to it.
+        for address in ["192.0.2.1:8722", "http://192.0.2.1:8722/"] {
+            let refused = TeamClient::new(address, "tok").list_projects();
+            let Err(ClientError::Connect { reason, .. }) = &refused else {
+                panic!("{refused:?}");
+            };
+            assert!(reason.contains("https://192.0.2.1:8722"), "{reason}");
+        }
     }
 
     /// Over TLS (#1466) the server binds a non-loopback-capable listener,

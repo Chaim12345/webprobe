@@ -1047,10 +1047,13 @@ fn new_agent_dialog(app: &mut App, ui: &mut Ui) {
                 // The base journal path; the engine mints the per-task
                 // <base>-<id>.json from it (#1373 r1).
                 let (journal, project) = if app.proj.path.is_empty() {
-                    (
-                        std::env::temp_dir().join("webprobe.agent.json"),
-                        "unsaved".to_string(),
-                    )
+                    let dir =
+                        std::env::temp_dir().join(format!("webprobe-agent-{}", std::process::id()));
+                    if let Err(e) = crate::util::private_dir(&dir) {
+                        app.shared
+                            .log(&format!("Agent journal folder {}: {e}", dir.display()));
+                    }
+                    (dir.join("webprobe.agent.json"), "unsaved".to_string())
                 } else {
                     let p = std::path::Path::new(&app.proj.path);
                     (
@@ -3780,19 +3783,22 @@ fn site_rows_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
         "show_browser" => {
             app.hist.browser_url = Some((
                 "Show response in browser".into(),
-                format!("http://webprobe/show/{}", first.id),
+                net::browser_link(&app.shared, &format!("/show/{}", first.id)),
             ))
         }
         "req_browser" => {
             app.hist.browser_url = Some((
                 "Request in browser".into(),
-                format!("http://webprobe/repeat/{}", first.id),
+                net::browser_link(&app.shared, &format!("/repeat/{}", first.id)),
             ))
         }
         "req_browser_original" => {
             app.hist.browser_url = Some((
                 "Request in browser (original session)".into(),
-                format!("http://webprobe/repeat/{}?session=original", first.id),
+                net::browser_link(
+                    &app.shared,
+                    &format!("/repeat/{}?session=original", first.id),
+                ),
             ))
         }
         "save_item" => {
@@ -4119,21 +4125,21 @@ mod site_selection_tests {
         shared.history.push(entry.clone());
         let mut app = App::new(shared);
         let rows = [entry];
+        let answer = |app: &App| {
+            let (_, url) = app.hist.browser_url.as_ref().expect("a browser URL");
+            let path = url.trim_start_matches("http://webprobe");
+            net::browser_link_response(&app.shared, path)
+        };
         site_rows_command(&mut app, &rows, "decoder");
         assert!(app.decoder.input.starts_with(b"GET /x HTTP/1.1"));
         assert!(app.tab == Tab::Decoder);
         site_rows_command(&mut app, &rows, "sequencer");
         assert_eq!(app.sequencer.requests.len(), 1);
         site_rows_command(&mut app, &rows, "req_browser_original");
-        assert_eq!(
-            app.hist.browser_url.as_ref().map(|(_, u)| u.as_str()),
-            Some("http://webprobe/repeat/7?session=original")
-        );
+        let page = String::from_utf8(answer(&app).expect("the repeat")).unwrap();
+        assert!(page.contains("Location: http://h.test/x\r\n"), "{page}");
         site_rows_command(&mut app, &rows, "show_browser");
-        assert_eq!(
-            app.hist.browser_url.as_ref().map(|(_, u)| u.as_str()),
-            Some("http://webprobe/show/7")
-        );
+        assert!(answer(&app).is_none(), "no response is stored");
     }
 }
 

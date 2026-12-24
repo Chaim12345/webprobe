@@ -16,6 +16,8 @@
 //!   scanner Zueq.Zu (`"` string 16, `'` string 17, `//` comment 24,
 //!   `/* */` comment 25, code 18), xmp 20, noscript 21, title 22, else 19.
 
+use std::collections::HashMap;
+
 /// Event-handler attribute names (burp.Zueq.ZK, decoded at runtime).
 const EVENT_HANDLERS: &str = include_str!("xss_event_handlers.txt");
 
@@ -90,6 +92,9 @@ fn js_context(script: &str, pos: usize) -> u8 {
 pub fn classify(body: &str, pos: usize) -> u8 {
     let b = body.as_bytes();
     let mut open: Vec<String> = Vec::new();
+    // How many of each tag are open, so that an end tag nothing opened does
+    // not search the whole stack.
+    let mut opened: HashMap<String, usize> = HashMap::new();
     let mut i = 0;
     while i < b.len() {
         if b[i] != b'<' {
@@ -127,11 +132,19 @@ pub fn classify(body: &str, pos: usize) -> u8 {
             return attr_context(body, &tag, name_start + name_len, gt, pos);
         }
         if closing {
-            if let Some(k) = open.iter().rposition(|t| *t == tag) {
-                open.truncate(k);
+            if opened.get(&tag).is_some_and(|n| *n > 0) {
+                while let Some(t) = open.pop() {
+                    if let Some(n) = opened.get_mut(&t) {
+                        *n -= 1;
+                    }
+                    if t == tag {
+                        break;
+                    }
+                }
             }
         } else if !inner.trim_end().ends_with('/') && !tag.is_empty() {
             open.push(tag.clone());
+            *opened.entry(tag.clone()).or_default() += 1;
             if tag == "script"
                 || tag == "xmp"
                 || tag == "title"
@@ -141,11 +154,8 @@ pub fn classify(body: &str, pos: usize) -> u8 {
                 // raw text up to the matching close tag
                 let close = format!("</{tag}");
                 let start = gt + 1;
-                let end = body[start..]
-                    .to_ascii_lowercase()
-                    .find(&close)
-                    .map(|x| x + start)
-                    .unwrap_or(b.len());
+                let end = webprobe_support::util::find_ci(&body[start..], &close)
+                    .map_or(b.len(), |x| x + start);
                 if pos >= start && pos < end {
                     return text_context(&open, body, start, pos);
                 }
@@ -447,6 +457,23 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_page_is_classified_in_one_pass() {
+        let started = std::time::Instant::now();
+        for page in [
+            "<style>a</style>".repeat(200_000),
+            format!("{}{}", "<a>".repeat(300_000), "</b>".repeat(300_000)),
+        ] {
+            let body = format!("{page}zz");
+            assert_eq!(classify(&body, page.len()), 19);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        // An end tag closes what was opened inside it.
+        let at = |html: &str| classify(html, html.find("zz").unwrap());
+        assert_eq!(at("<noscript><b></noscript>zz</b>"), 19);
+        assert_eq!(at("<xmp><b></xmp></b><xmp>zz"), 20);
+    }
 
     #[test]
     fn xss_templates_cover_the_main_contexts() {

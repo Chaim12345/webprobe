@@ -891,7 +891,7 @@ impl JavaSidecar {
                 std::process::id(),
                 webprobe_support::util::now_secs()
             ));
-            std::fs::write(&f, d.to_string())
+            webprobe_support::util::write_private_atomic(&f, d.to_string().as_bytes())
                 .map_err(|e| SidecarError::ExtensionData(e.to_string()))?;
             cmd.arg("--data").arg(f);
         }
@@ -910,8 +910,15 @@ impl JavaSidecar {
         // temporary files and the user's visible folders, but not the rest
         // of the home directory (shell profiles, SSH keys, WebProbe's CA).
         // WEBPROBE_EXT_SANDBOX=0 turns this off for an extension it breaks.
-        if std::env::var("WEBPROBE_EXT_SANDBOX").as_deref() != Ok("0") {
-            webprobe_support::sandbox::confine_writes(&mut cmd, &writable);
+        if std::env::var("WEBPROBE_EXT_SANDBOX").as_deref() != Ok("0")
+            && !webprobe_support::sandbox::confine_writes(&mut cmd, &writable)
+        {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::warn!(
+                    "this system does not limit which files an extension may change: load only extensions you trust"
+                );
+            });
         }
         let mut child = cmd
             .arg(ext_jar)

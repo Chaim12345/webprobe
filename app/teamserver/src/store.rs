@@ -221,13 +221,14 @@ fn new_op_id() -> String {
 }
 
 /// Serialize `value` and atomically replace `path`, the desktop save path's
-/// discipline.
+/// discipline: a unique sibling temp file, flushed, then renamed into place.
+/// Only the server's user can read it.
 pub(crate) fn write_json_atomic<T: Serialize>(
     path: &Path,
     value: &T,
 ) -> Result<(), std::io::Error> {
     let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    write_atomic(path, &bytes)
+    webprobe_support::util::write_private_atomic(path, &bytes)
 }
 
 /// Design D4: the server never stores client-cert private keys. Embedded
@@ -734,6 +735,12 @@ fn append_event(pdir: &Path, meta: &mut ProjectMeta, event: &AuditEvent) -> Resu
     write_json_atomic(&pdir.join(META_FILE), meta).map_err(io("write", &pdir.join(META_FILE)))
 }
 
+/// Write `bytes` to `path` through a flushed sibling temp file and a
+/// rename, so a reader sees the old file or the whole new one.
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    webprobe_support::util::write_private_atomic(path, bytes)
+}
+
 /// The fewest records `--audit-max-records` accepts. Every move to an
 /// archive starts the live log with one link record, so a smaller cap
 /// would archive on every append.
@@ -1054,7 +1061,7 @@ pub fn create_project(
     summary.uuids_assigned = stamp_item_identity(&mut data);
     let id = new_project_id();
     let pdir = dir.join(&id);
-    std::fs::create_dir(&pdir).map_err(io("create", &pdir))?;
+    webprobe_support::util::private_dir(&pdir).map_err(io("create", &pdir))?;
     // Nobody else knows the new id yet, but the lock is the rule for every
     // audit append, so the import takes it like any other writer.
     let _lock = lock_project(&pdir)?;

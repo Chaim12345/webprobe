@@ -258,26 +258,27 @@ impl MapNode {
     }
 }
 
+/// The most levels the tree has under a host. The tree is walked and drawn
+/// one call per level, so its depth is not the server's to choose.
+const MAX_LEVELS: usize = 32;
+
 /// The site map tree nodes for a path: its folders (with their trailing
 /// slash) and the file. The query is left out, so every query variant of
 /// a path sits under one node and shows as a Contents row (#951, as Burp).
+/// What is deeper than [`MAX_LEVELS`] is one node, named by the rest of the
+/// path.
 pub fn path_segments(path: &str) -> Vec<String> {
     let p = path.split(['?', '#']).next().unwrap_or(path);
-    let parts: Vec<&str> = p.split('/').collect();
-    let last = parts.len() - 1;
-    parts
-        .into_iter()
-        .enumerate()
-        .filter(|(_, seg)| !seg.is_empty())
-        // Folders keep their trailing slash, as Burp's tree shows them.
-        .map(|(i, seg)| {
-            if i < last {
-                format!("{seg}/")
-            } else {
-                seg.to_string()
-            }
-        })
-        .collect()
+    let mut segments: Vec<String> = Vec::new();
+    // Folders keep their trailing slash, as Burp's tree shows them.
+    for segment in p.split_inclusive('/').filter(|s| *s != "/") {
+        let full = segments.len() == MAX_LEVELS;
+        match segments.last_mut() {
+            Some(rest) if full => rest.push_str(segment),
+            _ => segments.push(segment.to_string()),
+        }
+    }
+    segments
 }
 
 /// An item of the site map: whether it is the crawler's, and its id. Proxy
@@ -856,6 +857,26 @@ mod tests {
         c.follow(&shared, &filter, &keeps);
         assert_same(&c, &anew(&shared, &filter, &keeps), "another filter");
         assert_eq!(c.len(), 1);
+    }
+
+    #[test]
+    fn a_very_deep_path_ends_in_one_node() {
+        let path = format!("/{}end", "a/".repeat(50_000));
+        let segments = path_segments(&path);
+        assert_eq!(segments.len(), MAX_LEVELS);
+        assert_eq!(format!("/{}", segments.concat()), path);
+        assert_eq!(path_segments("//a//b/"), ["a/", "b/"]);
+
+        let shared = Shared::in_memory();
+        shared.history.push(entry(2, &path, "200"));
+        let mut c = anew(&shared, &SiteFilter::default(), &|_| true);
+        c.mark(&[("a.test".into(), path, 0)], "1", &|_| true);
+        let (mut levels, mut node) = (0, c.tree.values().next().unwrap());
+        while let Some(next) = node.children.values().next() {
+            assert_eq!(next.worst, Some(0));
+            (levels, node) = (levels + 1, next);
+        }
+        assert_eq!(levels, MAX_LEVELS);
     }
 
     #[test]

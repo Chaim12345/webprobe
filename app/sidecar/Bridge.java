@@ -377,9 +377,9 @@ final class Bridge {
 
     /** RequestOptions state: what sendRequest(req, options) adds over the
      *  plain overload. connectionId is accepted and logged (this sender
-     *  pools by route, it does not pin connections); upstream TLS
-     *  verification is always on here; the response timeout is carried to
-     *  the sender, whose own read deadlines still govern (logged if set). */
+     *  pools by route, it does not pin connections); TLS
+     *  verification is the project's setting (logged if asked for); the
+     *  timeout goes to the sender, whose own deadlines govern (logged). */
     static final class ReqOpts {
         burp.api.montoya.http.HttpMode mode;
         String connectionId;
@@ -685,7 +685,7 @@ final class Bridge {
         burp.api.montoya.http.HttpService svc = req.httpService();
         if (svc == null) throw new IllegalArgumentException("HTTP service cannot be null");
         if (o.connectionId != null) Logs.error("sendRequest: connectionId is not pinned by this sender; the pooled connection is used");
-        if (o.upstreamTls) Logs.error("sendRequest: withUpstreamTLSVerification is always on in this sender");
+        if (o.upstreamTls) Logs.error("sendRequest: withUpstreamTLSVerification has no effect; the setting \"Verify upstream server certificates\" decides");
         String[] err = { null };
         Object[] timing = { null, null };
         byte[] resp = Wire.sendRequest(req.toByteArray().getBytes(), svc.host(), svc.port(), svc.secure(), err,

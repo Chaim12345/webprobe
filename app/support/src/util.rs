@@ -395,6 +395,45 @@ pub fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
     memchr::memmem::find(hay, needle)
 }
 
+/// Where `needle` starts in `hay`, whatever the case of its ASCII letters.
+/// For a search repeated along a text: lower-casing the rest of it each time
+/// reads the whole rest, however near the match is.
+pub fn find_ci(hay: &str, needle: &str) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let needle = needle.as_bytes();
+    hay.as_bytes()
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle))
+}
+
+/// The next place of something at or after a position, for a loop that only
+/// moves forward: the last answer is kept while it still holds, so a text
+/// without the thing looked for is read once and not once per question.
+pub struct NextAt<F> {
+    find: F,
+    last: Option<(usize, Option<usize>)>,
+}
+
+impl<F: Fn(usize) -> Option<usize>> NextAt<F> {
+    /// `find` gives the first place at or after the position it is handed.
+    pub fn new(find: F) -> NextAt<F> {
+        NextAt { find, last: None }
+    }
+
+    pub fn at(&mut self, from: usize) -> Option<usize> {
+        match self.last {
+            Some((asked, found)) if from >= asked && found.is_none_or(|f| f >= from) => found,
+            _ => {
+                let found = (self.find)(from);
+                self.last = Some((from, found));
+                found
+            }
+        }
+    }
+}
+
 /// Byte offset just past the CRLFCRLF (or LFLF) that ends the message head.
 pub fn find_head_end(raw: &[u8]) -> Option<usize> {
     find_sub(raw, b"\r\n\r\n")
@@ -1482,6 +1521,43 @@ fn body_start(raw: &[u8]) -> Option<usize> {
 
 pub use crate::files::write_private_atomic;
 
+/// Make `dir` for this user alone (0700 on Unix). One that is there already
+/// is taken only when it is this user's and closed to others: in a shared
+/// temporary directory anyone can be first with a name that is expected.
+pub fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "the mode is set on Unix"))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    match builder.create(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        made => return made,
+    }
+    let found = std::fs::symlink_metadata(dir)?;
+    if !found.is_dir() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // A new file in it has this user's id.
+        let probe = dir.join(format!(".wp-{}", rnd_id(16)));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)?;
+        let ours = file.metadata()?.uid();
+        std::fs::remove_file(&probe)?;
+        if found.uid() != ours || found.mode() & 0o077 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{} is open to other users", dir.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The body of raw request bytes when it is binary (its text view would
 /// lose bytes), else `None`. Used where the exact wire bytes are at hand,
 /// so a saved entry keeps its own body instead of a lookup by text.
@@ -1598,8 +1674,59 @@ pub fn encode_url_param(s: &str) -> String {
 }
 
 #[cfg(test)]
+mod next_at_tests {
+    use super::{NextAt, find_ci};
+
+    #[test]
+    fn a_kept_place_answers_until_it_is_passed() {
+        let calls = std::cell::Cell::new(0);
+        let text = b"..x...x...";
+        let mut next = NextAt::new(|from| {
+            calls.set(calls.get() + 1);
+            (from..text.len()).find(|&i| text[i] == b'x')
+        });
+        let all: Vec<_> = (0..text.len()).map(|i| next.at(i)).collect();
+        let want: Vec<_> = (0..text.len())
+            .map(|i| (i..text.len()).find(|&k| text[k] == b'x'))
+            .collect();
+        assert_eq!(all, want);
+        assert_eq!(calls.get(), 3, "once per place, and once for none left");
+        // A step back asks again.
+        assert_eq!(next.at(0), Some(2));
+    }
+
+    #[test]
+    fn find_ci_gives_the_place_in_the_text_itself() {
+        assert_eq!(find_ci("é</ScRipt>", "</script"), Some(2));
+        assert_eq!(find_ci("</scrip", "</script"), None);
+    }
+}
+
+#[cfg(test)]
 mod private_write_tests {
-    use super::write_private_atomic;
+    use super::{private_dir, write_private_atomic};
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_directory_is_0700_and_an_open_one_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wp-private-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        private_dir(&dir).unwrap();
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // Again: it is this user's, and the check leaves nothing in it.
+        private_dir(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_dir(&dir).is_err());
+        // Nor is a link to a directory taken for one.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(private_dir(&link).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Session tokens are saved privately, atomically, and never through a
     /// symlink.

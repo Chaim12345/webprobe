@@ -75,8 +75,8 @@ fn retain_audit(request: &IncomingRequest, state: &ServerState) {
 }
 
 fn route(request: &IncomingRequest, state: &ServerState) -> Response {
-    let Some(account) = authenticate(request, &state.accounts) else {
-        return Response::json_error(401, "every /v1/team request needs a valid bearer token");
+    let Some(account) = authenticate(&request.headers, &state.accounts) else {
+        return unauthorized();
     };
     let path = request.path.split('?').next().unwrap_or("");
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
@@ -136,9 +136,11 @@ fn route(request: &IncomingRequest, state: &ServerState) -> Response {
 
 /// The bearer token names the account (design §7: "the authenticated
 /// account, never a self-claimed name").
-fn authenticate(request: &IncomingRequest, accounts: &AccountStore) -> Option<String> {
-    let (_, value) = request
-        .headers
+pub(crate) fn authenticate(
+    headers: &[(String, String)],
+    accounts: &AccountStore,
+) -> Option<String> {
+    let (_, value) = headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))?;
     let (scheme, token) = value.split_once(' ')?;
@@ -146,6 +148,11 @@ fn authenticate(request: &IncomingRequest, accounts: &AccountStore) -> Option<St
         return None;
     }
     accounts.authenticate(token.trim())
+}
+
+/// The answer to a request without a valid token.
+pub(crate) fn unauthorized() -> Response {
+    Response::json_error(401, "every /v1/team request needs a valid bearer token")
 }
 
 /// `POST /v1/team/projects`: upload a project file once (design §3 import
@@ -802,9 +809,7 @@ fn feed_checks(
     id: &str,
     query: &str,
 ) -> Result<(String, u64), Response> {
-    let account = authenticate(request, &state.accounts).ok_or_else(|| {
-        Response::json_error(401, "every /v1/team request needs a valid bearer token")
-    })?;
+    let account = authenticate(&request.headers, &state.accounts).ok_or_else(unauthorized)?;
     match store::role_of(&state.data_dir, id, &account) {
         // Every member may read the feed; the viewer role is read-only
         // about writes, not about watching them.

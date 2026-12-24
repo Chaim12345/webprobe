@@ -691,19 +691,23 @@ pub(crate) const ORGANIZER_REQUEST_IN_BROWSER: &[(&str, &str)] = &[
 
 /// The browser URL for an Organizer item command (`show_browser` or
 /// `req_browser`): the proxy answers it from the stored item.
-pub(crate) fn organizer_browser_url(id: u64, cmd: &str) -> Option<(String, String)> {
+pub(crate) fn organizer_browser_url(
+    shared: &net::Shared,
+    id: u64,
+    cmd: &str,
+) -> Option<(String, String)> {
     match cmd {
         "show_browser" => Some((
             "Show response in browser".into(),
-            format!("http://webprobe/show/organizer/{id}"),
+            net::browser_link(shared, &format!("/show/organizer/{id}")),
         )),
         "req_browser" => Some((
             "Request in browser".into(),
-            format!("http://webprobe/repeat/organizer/{id}"),
+            net::browser_link(shared, &format!("/repeat/organizer/{id}")),
         )),
         "req_browser_original" => Some((
             "Request in browser (original session)".into(),
-            format!("http://webprobe/repeat/organizer/{id}?session=original"),
+            net::browser_link(shared, &format!("/repeat/organizer/{id}?session=original")),
         )),
         _ => None,
     }
@@ -766,7 +770,7 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
             }
         }
         "show_browser" | "req_browser" | "req_browser_original" => {
-            app.hist.browser_url = organizer_browser_url(id, cmd)
+            app.hist.browser_url = organizer_browser_url(&app.shared, id, cmd)
         }
         "notes" => {
             app.org.sel = Some(id);

@@ -1494,19 +1494,19 @@ fn proxy_history_with_browser_launcher(
             "show_browser" => {
                 app.hist.browser_url = Some((
                     "Show response in browser".into(),
-                    format!("http://webprobe/show/{}", e.id),
+                    net::browser_link(&app.shared, &format!("/show/{}", e.id)),
                 ))
             }
             "req_browser" => {
                 app.hist.browser_url = Some((
                     "Request in browser".into(),
-                    format!("http://webprobe/repeat/{}", e.id),
+                    net::browser_link(&app.shared, &format!("/repeat/{}", e.id)),
                 ))
             }
             "req_browser_original" => {
                 app.hist.browser_url = Some((
                     "Request in browser (original session)".into(),
-                    format!("http://webprobe/repeat/{}?session=original", e.id),
+                    net::browser_link(&app.shared, &format!("/repeat/{}?session=original", e.id)),
                 ))
             }
             "issue_create" | "issue_add" => {
