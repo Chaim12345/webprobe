@@ -673,7 +673,7 @@ mod tests {
         let shared = crate::net::Shared::in_memory();
         *shared.scope.lock() = crate::net::ScopeRules::new(vec![crate::net::ScopeRule {
             include: false,
-            ..crate::net::ScopeRule::include(&format!("{base}/admin"), false)
+            ..crate::net::ScopeRule::include(format!("{base}/admin"), false)
         }]);
         js_crawl(&Loads, &shared, &format!("{base}/")).unwrap();
         assert_eq!(got.try_iter().collect::<Vec<_>>(), ["/api/data"]);
