@@ -55,6 +55,7 @@ texts.
 | 4 | The run completed and found an issue at or above `--fail-on`. |
 | 5 | The run completed and an API test failed (`--api-fail-on-test`, or a collection run). |
 | 6 | The run was to have an extension and ended without it: it did not load, or it stopped and did not come back. The result is incomplete. |
+| 7 | No target of the scan gave a response, so nothing was tested: a wrong address, a service that did not start, or an upstream proxy that is down. |
 
 An extension that stops is started again once in a run. When it then stays,
 the run keeps its normal code, and standard error says what happened. Code 6
@@ -64,6 +65,10 @@ project file are written before the process ends with it. A run whose extension
 does not load ends before it sends anything; earlier versions ended it with
 code 1. An extension that unloads itself is not missing. One whose restart is
 still under way at the end of the run is.
+
+When only some targets gave no response, each is named on standard error
+("nothing was tested at ...") and the code is that of the rest. Code 6 goes
+before 7 too.
 
 The threshold check runs last, after the project file and every report
 are written, so a breached run still uploads its artifacts.

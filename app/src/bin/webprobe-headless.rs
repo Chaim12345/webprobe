@@ -84,7 +84,8 @@
 //!         last, after the project and report files are written. A run
 //!         (`proxy` too) that ends without an extension it was to load
 //!         exits 6: it did not load, or stopped and the one restart did not
-//!         bring it back.
+//!         bring it back. A scan none of whose targets gave a response
+//!         exits 7; one that did not is named on standard error.
 //!         --baseline PROJECT compares the run's issues with an earlier
 //!         project's by the engine's merge key: the summary prints new /
 //!         still open / resolved counts, --diff-report writes that
@@ -2295,6 +2296,10 @@ fn missing_folder(path: &str) -> Option<String> {
     (!folder.as_os_str().is_empty() && !folder.is_dir()).then(|| folder.display().to_string())
 }
 
+/// The exit code of a scan none of whose targets gave a response.
+/// docs/HEADLESS-CI.md lists the codes.
+const EXIT_NO_ANSWER: i32 = 7;
+
 fn scan_urls(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
     let (
@@ -2722,6 +2727,13 @@ fn scan_urls(mut args: Vec<String>) {
             }
         }
     }
+    // The targets that gave no response, each with the reason.
+    let mut silent: Vec<String> = (request_files.iter().zip(&sent))
+        .filter(|(_, e)| webprobe_core::crawl::no_response(e))
+        .map(|(path, e)| format!("{path}: {}", e.note.as_deref().unwrap_or("no response")))
+        .collect();
+    // An item of a Burp file has its response from there.
+    let mut answered = !burp_items.is_empty();
     sent.extend(burp_items);
     let mut api_tests_failed = 0;
     let mut api_test_cases: Vec<webprobe_report::junit::ApiTestCase> = Vec::new();
@@ -2806,12 +2818,17 @@ fn scan_urls(mut args: Vec<String>) {
         sent.extend(set.entries);
     }
     vulnerable_js_note(&shared);
+    answered |= !sent.iter().all(webprobe_core::crawl::no_response);
     if !sent.is_empty() {
         scan::audit_requests(&shared, sent);
     }
+    let first_item = shared.ids.next_crawl.load(Ordering::SeqCst);
     scan::crawl_and_audit(&shared, &args, !crawl);
     // crawl_and_audit returns once the last item's audit has finished.
     shared.scan.wait_idle(None);
+    let unreached = webprobe_core::crawl::without_answer(&shared, &args, first_item);
+    answered |= unreached.len() < args.len();
+    silent.extend(unreached);
     finish_logger_export(&shared);
     // S-03: the custom passive check sees every exchange the scan recorded.
     if let Some(check) = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck) {
@@ -2855,6 +2872,9 @@ fn scan_urls(mut args: Vec<String>) {
             started.elapsed().as_secs_f32()
         ))
     );
+    for target in &silent {
+        eprintln!("nothing was tested at {target}");
+    }
     report_stopped_extensions(&shared);
     // Roadmap F-24: with --baseline, compare against that project's stored
     // issues by the engine's merge key (name, host, path, pervasive id) and
@@ -2947,6 +2967,11 @@ fn scan_urls(mut args: Vec<String>) {
     }
     if failed {
         std::process::exit(1);
+    }
+    // Without this a wrong address passes for a clean scan (#1868).
+    if !answered {
+        eprintln!("webprobe-headless: no target gave a response, so the scan tested nothing");
+        end_run(&shared, EXIT_NO_ANSWER);
     }
     // The threshold gate runs last, after every artifact is written, so a
     // CI run keeps its reports on a breach.

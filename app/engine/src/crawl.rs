@@ -268,7 +268,7 @@ pub fn crawl_expanding(
 
 /// A fetch that got nothing back: no response, or a connection dropped
 /// before any byte of one (an empty response).
-fn no_response(e: &HistEntry) -> bool {
+pub fn no_response(e: &HistEntry) -> bool {
     e.resp_raw.as_ref().is_none_or(|r| r.is_empty())
 }
 
@@ -306,6 +306,30 @@ pub fn origin_key(url: &str) -> String {
     } else {
         format!("{scheme}://{host}:{port}")
     }
+}
+
+/// The start URLs whose site answered no request of this run, each with the
+/// reason. The run's crawl items are those from number `first` on.
+pub fn without_answer(shared: &Shared, start_urls: &[String], first: u64) -> Vec<String> {
+    let items =
+        (shared.crawl.items).select(webprobe_session::history::Which::All, |row| row.id >= first);
+    let silent = |url: &String| {
+        let (https, rest) = split_scheme(url);
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (host, port) = net::split_h_p(&rest[..end], if https { 443 } else { 80 });
+        let mut why = None;
+        for e in &items {
+            if e.https == https && e.port == port && e.host.eq_ignore_ascii_case(&host) {
+                if !no_response(e) {
+                    return None;
+                }
+                why = why.or(Some(e.note.as_deref().unwrap_or("no response")));
+            }
+        }
+        let why = why.unwrap_or("not requested, the settings of the scan leave it out");
+        Some(format!("{url}: {why}"))
+    };
+    start_urls.iter().filter_map(silent).collect()
 }
 
 /// Whether a start URL is https, and the rest after its scheme. The scheme
