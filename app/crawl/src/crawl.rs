@@ -429,8 +429,10 @@ pub fn crawl_links(origin: &str, req_path: &str, resp: &[u8]) -> Vec<String> {
 /// An origin the URL standard has no form for (an IPv6 zone) gets a stand-in
 /// host: only paths are read from it.
 fn page_url(origin: &str, req_path: &str) -> Option<url::Url> {
-    let path = match req_path.split_once("://") {
-        Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
+    // A `://` after the path or query starts belongs to a URL in there.
+    let absolute = (req_path.split_once("://")).filter(|(s, _)| !s.contains(['/', '?']));
+    let path = match absolute {
+        Some((_, rest)) => rest.find(['/', '?']).map_or("/", |i| &rest[i..]),
         None => req_path,
     };
     let slash = if path.starts_with('/') { "" } else { "/" };
@@ -477,7 +479,11 @@ fn resolve(
             &rest[rest.find(['/', '?']).unwrap_or(rest.len())..]
         });
         let resolved = match on_origin {
-            Some(rest) => page.join("/").and_then(|root| root.join(rest)),
+            // Joined as text: `//a` after the host is a path, alone it is
+            // another host.
+            Some(rest) => page.join("/").and_then(|root| {
+                url::Url::parse(&format!("{}{rest}", root.as_str().trim_end_matches('/')))
+            }),
             None => base.join(l),
         };
         // `tel:`, `mailto:`, `javascript:` and `about:` have no such origin;
@@ -520,6 +526,12 @@ mod tests {
             ("//h.test:8080/same", Some("/same")),
             ("HTTP://H.test:8080?q=1", Some("/?q=1")),
             ("http://h.test:8080", Some("/")),
+            // Two slashes after the site's own host are its path.
+            ("http://h.test:8080//a//b?q=1", Some("//a//b?q=1")),
+            (
+                "/go?next=http://h.test:8080/x",
+                Some("/go?next=http://h.test:8080/x"),
+            ),
             ("//other.test/x", None),
             ("http://h.test/port-80", None),
             ("tel:+15550100", None),
@@ -535,6 +547,24 @@ mod tests {
             let got = links("/dir/list?page=1", &html);
             assert_eq!(got, Vec::from_iter(want.map(str::to_string)), "{link}");
         }
+    }
+
+    /// A URL in the page's query is not the page's own address.
+    #[test]
+    fn a_page_with_a_url_in_its_query_keeps_its_folder() {
+        for page in [
+            "/dir/go?next=http://other.test/a/b",
+            "http://h.test:8080/dir/go?next=http://other.test/a/b",
+        ] {
+            let got = links(page, "<a href=x>x</a><a href='?p=2'>2</a>");
+            assert_eq!(got, ["/dir/x", "/dir/go?p=2"], "{page}");
+        }
+        // The page's own path may start with two slashes too.
+        assert_eq!(links("//a/b", "<a href=c>c</a>"), ["//a/c"]);
+        assert_eq!(
+            links("http://h.test:8080?a=/b/c", "<a href=x>x</a>"),
+            ["/x"]
+        );
     }
 
     #[test]
