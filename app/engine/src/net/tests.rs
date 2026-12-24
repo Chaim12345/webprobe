@@ -3711,6 +3711,30 @@ fn listener_restart_keeps_history() {
     assert_eq!(shared.history.len(), 1, "history survives listener changes");
 }
 
+/// #1882: while the project is still being read no client is taken, on the
+/// first listener or another; then the project's own port opens.
+#[test]
+fn held_listeners_open_when_they_are_let_go() {
+    let shared = Shared::new();
+    let (early, main, extra) = (free_port(), free_port(), free_port());
+    shared.listen.held.store(true, Ordering::SeqCst);
+    shared.listen.proxy_port.store(early, Ordering::SeqCst);
+    start_proxy(shared.clone());
+    set_listeners(&shared, vec![ListenerSpec::new("127.0.0.1", extra)]).unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    let up = |port: u16| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+    assert!(!up(early) && !up(extra));
+
+    shared.listen.proxy_port.store(main, Ordering::SeqCst);
+    shared.listen.held.store(false, Ordering::SeqCst);
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while !(up(main) && up(extra)) {
+        assert!(std::time::Instant::now() < end, "the listeners stay closed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!up(early));
+}
+
 /// A port change moves the primary listener without waiting for a client
 /// to connect (a blocking accept used to hold the old port until then).
 #[test]

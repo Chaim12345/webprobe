@@ -116,6 +116,7 @@ fn after_switch(app: &mut App, path: &str, what: &str) {
     // Switching projects drops any team attach (F-26): the new project is
     // a different document than the one the server holds.
     app.proj.team = None;
+    crate::recovery::switched(app, std::path::Path::new(path));
     // The session now belongs to a project that loaded.
     app.proj.load_failed = false;
     app.proj.status = what.to_string();
@@ -1293,10 +1294,16 @@ mod tests {
         assert_eq!(behind.proj.status, before.proj.status);
         assert_eq!(behind.proj.load_failed, before.proj.load_failed);
         assert_eq!(behind.proj.path, before.proj.path);
-        assert_eq!(behind.proj.autosave_sig, before.proj.autosave_sig);
+        // Each session has a CA of its own.
+        let counts = |app: &App| {
+            let (history, issues, messages, _) = app.proj.autosave_sig;
+            (history, issues, messages)
+        };
+        assert_eq!(counts(&behind), counts(&before));
+        let latched = behind.proj.autosave_sig;
         assert_eq!(
-            behind.proj.autosave_sig,
-            crate::autosave_signature(&behind),
+            latched,
+            crate::autosave_signature(&mut behind),
             "the restore itself is not a change to save"
         );
         assert_eq!(behind.proj.chooser.open, before.proj.chooser.open);
@@ -1567,6 +1574,50 @@ mod tests {
             text: "previous conversation".into(),
         });
         (app, dir)
+    }
+
+    /// #1882: what a save would write differently is a change, also when the
+    /// numbers of items stay as they are.
+    #[test]
+    fn the_autosave_sees_changes_that_keep_the_numbers() {
+        type Change = fn(&mut App);
+        let changes: [(&str, Change); 8] = [
+            ("note", |app| {
+                (app.shared.history).update(77, |e| e.note = Some("n".into()));
+            }),
+            ("false positive", |app| {
+                app.shared.issues.lock()[0].false_positive = true;
+            }),
+            ("Repeater edit of the same length", |app| {
+                let mut tabs = app.shared.repeaters.lock();
+                tabs[0].request = tabs[0].request.replace("GET", "PUT");
+            }),
+            ("Repeater name", |app| {
+                app.shared.repeaters.lock()[0].name = "login".into();
+            }),
+            ("Decoder", |app| app.decoder.input = "another text".into()),
+            ("Sequencer", |app| app.sequencer.requests.clear()),
+            ("macro", |app| {
+                app.shell.macro_ed.request = "GET /m HTTP/1.1\r\n\r\n".into();
+            }),
+            ("Intruder", |app| {
+                app.intr.target = "https://other.test".into()
+            }),
+        ];
+        let (mut app, dir) = session_with_traffic("autosave-changes");
+        let mut last = crate::autosave_signature(&mut app);
+        for (what, change) in changes {
+            change(&mut app);
+            let now = crate::autosave_signature(&mut app);
+            assert_ne!(now, last, "{what}");
+            assert_eq!((now.0, now.1, now.2), (last.0, last.1, last.2), "{what}");
+            assert_eq!(now, crate::autosave_signature(&mut app), "{what}: stable");
+            last = now;
+        }
+        // Another tab is not worth a save.
+        app.tab = crate::nav::Tab::Decoder;
+        assert_eq!(crate::autosave_signature(&mut app), last);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn assert_empty_session(app: &App) {
