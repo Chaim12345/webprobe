@@ -456,10 +456,12 @@ fn build_bench(n: u64, path: &Path, format_3: bool) {
         at = next;
     }
     println!(
-        "n={n} format {} built in {:?}, file={:.1}MB",
+        "n={n} format {} built in {:?}, file={:.1}MB{}",
         if format_3 { 3 } else { 4 },
         start.elapsed(),
-        std::fs::metadata(path).unwrap().len() as f64 / 1e6
+        std::fs::metadata(path).unwrap().len() as f64 / 1e6,
+        // Its own memory, and what it has mapped of the temporary files.
+        resident()
     );
 }
 

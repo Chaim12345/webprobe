@@ -44,7 +44,7 @@ fn a_missing_extension_stops_the_run_with_the_reason() {
         &dir,
     );
     let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert_eq!(out.status.code(), Some(6), "{err}");
     assert!(
         err.contains("Extension code can send requests of its own"),
         "{err}"
@@ -500,4 +500,126 @@ fn an_installed_wasm_extension_reports_headless() {
         "the guest's issue reaches the headless output: {stdout}\n{err}"
     );
     let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A proxy run with `jar`, its port, and the lines it writes to standard
+/// error.
+fn proxy_with(
+    jar: &std::path::Path,
+    dir: &std::path::Path,
+) -> (std::process::Child, u16, std::sync::mpsc::Receiver<String>) {
+    use std::io::BufRead as _;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .unwrap()
+        .port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_webprobe-headless"))
+        .args(["proxy", "--port", &port.to_string(), "--extension"])
+        .arg(jar)
+        .env("WEBPROBE_DATA_DIR", dir)
+        .env_remove("WEBPROBE_EXT_JAR")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let err = std::io::BufReader::new(child.stderr.take().unwrap());
+    let (tx, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in err.lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    (child, port, lines)
+}
+
+/// The next line with `text` in it.
+fn wait_for(lines: &std::sync::mpsc::Receiver<String>, text: &str) -> String {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(180);
+    let mut seen = Vec::new();
+    loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        match lines.recv_timeout(left) {
+            Ok(line) if line.contains(text) => return line,
+            Ok(line) => seen.push(line),
+            Err(e) => panic!("no \"{text}\" ({e}): {seen:#?}"),
+        }
+    }
+}
+
+/// #1847: an extension that stops is started again once, with its data, and
+/// the run keeps its code. When it stops again the run ends without it, which
+/// its exit code says.
+#[test]
+fn a_run_that_ends_without_its_extension_has_its_own_exit_code() {
+    use std::io::{Read as _, Write as _};
+    let Some((java, api)) = java_tools() else {
+        eprintln!("skipping: no JDK or Montoya API jar");
+        return;
+    };
+    let dir = scratch("stops");
+    let jar = stage_jar(
+        &java,
+        &api,
+        &dir,
+        "StopsOnRequest",
+        r#"import burp.api.montoya.BurpExtension;
+import burp.api.montoya.MontoyaApi;
+import burp.api.montoya.http.handler.*;
+
+public final class StopsOnRequest implements BurpExtension {
+    @Override
+    public void initialize(MontoyaApi api) {
+        String before = api.persistence().extensionData().getString("before");
+        api.extension().setName(before == null ? "first start" : "second start");
+        api.http().registerHttpHandler(new HttpHandler() {
+            @Override
+            public RequestToBeSentAction handleHttpRequestToBeSent(HttpRequestToBeSent req) {
+                if (req.path().equals("/stop")) {
+                    api.persistence().extensionData().setString("before", "yes");
+                    Runtime.getRuntime().halt(3);
+                }
+                return RequestToBeSentAction.continueWith(req);
+            }
+
+            @Override
+            public ResponseReceivedAction handleHttpResponseReceived(HttpResponseReceived res) {
+                return ResponseReceivedAction.continueWith(res);
+            }
+        });
+    }
+}
+"#,
+        Some("burp.api.montoya.BurpExtension"),
+    );
+    let site = origin();
+    for (stops, code) in [(1, 0), (2, 6)] {
+        let (mut child, port, lines) = proxy_with(&jar, &dir);
+        wait_for(&lines, "proxy listening on");
+        for stop in 1..=stops {
+            let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            write!(
+                conn,
+                "GET http://127.0.0.1:{site}/stop HTTP/1.1\r\nHost: 127.0.0.1:{site}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = String::new();
+            conn.read_to_string(&mut response).unwrap();
+            assert!(response.contains("staged"), "it passes: {response}");
+            wait_for(&lines, "failed and has stopped");
+            if stop == 1 {
+                let again = wait_for(&lines, "was started again");
+                assert!(again.contains("second start"), "its data is kept: {again}");
+            }
+        }
+        // The end of its standard input ends the run.
+        drop(child.stdin.take());
+        let status = child.wait().unwrap();
+        let rest: Vec<String> = lines.iter().collect();
+        assert_eq!(status.code(), Some(code), "{rest:#?}");
+        let said = |text: &str| rest.iter().filter(|l| l.contains(text)).count();
+        assert_eq!(said("during the run: "), stops + 1, "{rest:#?}");
+        assert_eq!(said("ended without the extension"), stops - 1, "{rest:#?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -124,17 +124,24 @@ final class Wire {
         @Override public void close() throws java.io.IOException { in.close(); }
     }
 
-    static void send(String line) {
-        // One write for the line and its newline: println writes a long line
-        // in pieces of 8 KB, and WebProbe wakes for each.
-        byte[] frame = line.concat("\n").getBytes(StandardCharsets.UTF_8);
-        synchronized (Wire.class) { out.write(frame, 0, frame.length); }
+    static synchronized void send(String line) {
+        out.println(line);
     }
 
     /** Ask WebProbe to send `raw` to the service; the response bytes, or
      *  null with `error[0]` set. */
     static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error) {
         return sendRequest(raw, host, port, secure, error, null, null, null, null);
+    }
+
+    /** The message whose handler this thread runs. WebProbe is told with each
+     *  call, and does not count the time of the call as the handler's. */
+    static final ThreadLocal<Integer> HANDLED = new ThreadLocal<>();
+
+    /** The field that says so; empty on a thread without a message. */
+    private static String handled() {
+        Integer id = HANDLED.get();
+        return id == null ? "" : ",\"for\":" + id;
     }
 
     static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error,
@@ -151,7 +158,7 @@ final class Wire {
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
         if (gone) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
-        String extra = "";
+        String extra = handled();
         if (httpMode != null) extra += ",\"httpMode\":" + Json.esc(httpMode);
         if (sni != null) extra += ",\"sni\":" + Json.esc(sni);
         if (timeoutMs != null) extra += ",\"responseTimeoutMs\":" + timeoutMs;
@@ -197,7 +204,7 @@ final class Wire {
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
         if (gone) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
-        send("{\"type\":\"call\",\"sid\":" + sid + (scan >= 0 ? ",\"scan\":" + scan : "") + ",\"op\":" + Json.esc(op)
+        send("{\"type\":\"call\",\"sid\":" + sid + (scan >= 0 ? ",\"scan\":" + scan : "") + handled() + ",\"op\":" + Json.esc(op)
                 + ",\"args\":" + (args == null ? "{}" : args) + "}");
         Map<String, Object> r;
         try {

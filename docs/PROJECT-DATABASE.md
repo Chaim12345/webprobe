@@ -78,6 +78,47 @@ benchmark as `-- N DIR build` and then `-- N DIR open`, or `open heap` to
 count the heap. It opens the project as the app does, searches every response
 body, and saves it unchanged, with 100 new items and with those deleted.
 
+### A million items, format 3 and format 4
+
+Measured on 2026-12-24 at e1135035: a release build on the same 10-thread
+machine under WSL2 with an ext4 disk, nothing else compiling (load average 3 to
+5, but 12 when the format 3 build began, so the two build times do not compare
+exactly). Each format was built with `build` or `build 3` and then run four
+times: `open` and `open now` with the page cache dropped before them (cold), and
+`open` and `open heap` straight after another run (warm). Where runs differ, both
+ends are given.
+
+| | Format 3 | Format 4 |
+|---|---:|---:|
+| Written 50,000 items a save | 291 s | 102 s |
+| File | 3,713 MB | 2,198 MB |
+| Opened cold: the table can be used | 0.62 and 0.97 s | 1.23 and 0.51 s |
+| Opened cold: titles and notes are in too | 0.88 and 1.42 s | 1.34 and 0.52 s |
+| Opened warm: the table can be used | 0.24 and 0.30 s | 0.39 and 0.28 s |
+| Heap after opening, and after a save | 133 MB | 133 MB |
+| Most resident memory of a run | 530 to 557 MB | 525 to 552 MB |
+| Messages of one item, cold | 5.4 ms | 4.8 ms |
+| Messages of one item, warm | 0.11 to 0.12 ms | 0.10 to 0.13 ms |
+| Search of every response body, cold | 10.7 s (3.0 GB read) | 13.2 s (1.5 GB read) |
+| The same, warm | 5.0 to 6.3 s | 4.2 to 5.9 s |
+| Save, nothing changed | 0.09 to 0.15 s | 0.09 to 0.12 s |
+| Save after 100 new items, warm | 0.12 to 0.20 s | 0.12 to 0.15 s |
+| The same, cold | 1.17 s | 0.28 s |
+| Save after deleting those 100 | 2.5 to 3.0 s | 2.5 to 3.2 s |
+| Everything saved to a new file (always format 4) | 36 to 49 s | 28 to 35 s |
+
+Of the index, the rows are 11.7 MB and the titles, cookies, notes and hashes
+153 MB. The cold figures are of one or two runs each.
+
+**What this costs: searching bodies.** While every message was copied to the
+temporary files at opening, a warm search of all bodies took 1.2 to 3 s. It now
+reads and unpacks them from the project file and takes 4 to 6 s. The full-text
+index (task DL-7) is what is meant to win that back.
+
+A save after a deletion goes through every history row to learn which messages
+no other item uses. That is 1.8 to 2.3 s of it, and grows with the number of
+items in the project, not with what was deleted (task DL-11).
+
 ### Why a save after opening could take ten seconds
 
 A save ends when the disk has it, and on ext4 a commit also waits for what else
@@ -233,10 +274,11 @@ and so are the messages in the other lists.
 A file of format 1 or 2 still opens, and becomes format 4 the next time it
 is saved. One of format 3 stays format 3, which is read and saved in place; Save
 as under a new name writes format 4, and the Project file window and the start
-window say so. Looking one message up in format 3 reads other messages on the
-way, because SQLite compares the hash inside each row it passes: with 120,000
-messages a lookup read three times as much and took five times as long as in
-format 4, and the file was a third larger.
+window say so. In format 3 the hash is the key of the table the messages are in, and
+SQLite compares it inside each row it passes. With a million items the format 4
+file is 41 % smaller, and storing the messages of 100 new items in a file that is
+not in memory takes 0.12 s instead of 0.98 s. Reading one item takes about the
+same in both.
 
 The space the old rows used stays in the file for later saves; to
 get a smaller file at once, use Save as under a new name. A build from before

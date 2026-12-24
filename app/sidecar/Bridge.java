@@ -160,7 +160,7 @@ final class Bridge {
                 .on("unload", a -> {
                     unloadHandlers();
                     Ui.dispose();
-                    Wire.event("info", "extension unloaded itself");
+                    Wire.send("{\"type\":\"event\",\"level\":\"info\",\"message\":\"extension unloaded itself\",\"unloaded\":true}");
                     Wire.out.flush();
                     System.exit(0);
                     return null;

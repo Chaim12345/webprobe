@@ -81,9 +81,11 @@
 //!         --fail-on
 //!         high|medium|low|info exits 4 when the run found an issue at or
 //!         above that severity (0 clean, 1 error, 2 usage); the check runs
-//!         last, after the project and report files are written. A scan none
-//!         of whose targets gave a response exits 7; one that did not is
-//!         named on standard error.
+//!         last, after the project and report files are written. A run
+//!         (`proxy` too) that ends without an extension it was to load
+//!         exits 6: it did not load, or stopped and the one restart did not
+//!         bring it back. A scan none of whose targets gave a response
+//!         exits 7; one that did not is named on standard error.
 //!         --baseline PROJECT compares the run's issues with an earlier
 //!         project's by the engine's merge key: the summary prints new /
 //!         still open / resolved counts, --diff-report writes that
@@ -623,7 +625,7 @@ fn take_extension_args(
 
 /// Load the requested extensions before any traffic: restore the opened
 /// project's saved extension data first, print the egress note, wait, and exit
-/// 1 with every reason if one did not load. A run that asked for checks it did
+/// 6 with every reason if one did not load. A run that asked for checks it did
 /// not get must not scan without them. Call this after the run's settings
 /// (scope, upstream, certificates) are in place, so an extension's own
 /// start-up requests see them.
@@ -640,7 +642,7 @@ fn load_extensions_or_exit(
     // extensions, and one that cannot be read stops the run.
     let plan = ext.request.prepare().unwrap_or_else(|e| {
         eprintln!("webprobe-headless: cannot read the installed extensions: {e}");
-        std::process::exit(1)
+        std::process::exit(EXIT_WITHOUT_EXTENSION)
     });
     if let Some(data) = project {
         webprobe_core::ext_host::with_host(shared, |h| h.restore_data(data.extension_data.clone()));
@@ -654,8 +656,42 @@ fn load_extensions_or_exit(
             for failure in failures {
                 eprintln!("webprobe-headless: extension failed to load: {failure}");
             }
-            std::process::exit(1);
+            std::process::exit(EXIT_WITHOUT_EXTENSION);
         }
+    }
+}
+
+/// The exit code of a run that was to have an extension and is without it:
+/// its result is incomplete. docs/HEADLESS-CI.md lists the codes.
+const EXIT_WITHOUT_EXTENSION: i32 = 6;
+
+/// The end of a run names the extensions that stopped in it: what they would
+/// have found or changed meanwhile is not in the result.
+fn report_stopped_extensions(shared: &net::Shared) {
+    for text in webprobe_core::ext_calls::stopped_extensions(shared) {
+        eprintln!("during the run: {text}");
+    }
+}
+
+/// The last thing a run does: end the process with `code` when that is not 0,
+/// or with a code of its own when the run is without an extension it was to
+/// have. That one goes first: the other codes say that the run completed.
+fn end_run(shared: &net::Shared, code: i32) {
+    let missing = webprobe_core::ext_store::missing(shared);
+    for name in &missing {
+        eprintln!(
+            "webprobe-headless: the run ended without the extension {name}: its result is incomplete"
+        );
+    }
+    let code = if missing.is_empty() {
+        code
+    } else {
+        // The others save what they have.
+        webprobe_core::ext_store::unload_all(shared);
+        EXIT_WITHOUT_EXTENSION
+    };
+    if code != 0 {
+        std::process::exit(code);
     }
 }
 
@@ -2019,6 +2055,7 @@ fn proxy(mut args: Vec<String>) {
         eprintln!("some items of live active audits were not audited before the run ended");
     }
     finish_logger_export(&shared);
+    report_stopped_extensions(&shared);
     let issues = shared.issues.lock().clone();
     for i in &issues {
         eprintln!("issue: {}", issue_json(i));
@@ -2044,6 +2081,7 @@ fn proxy(mut args: Vec<String>) {
         let base = burp_base.as_deref();
         export_burp(&shared, kept, base, out, project_file.as_deref());
     }
+    end_run(&shared, 0);
 }
 
 /// AR-02: start the engine's Collaborator worker for `server`
@@ -2837,6 +2875,7 @@ fn scan_urls(mut args: Vec<String>) {
     for target in &silent {
         eprintln!("nothing was tested at {target}");
     }
+    report_stopped_extensions(&shared);
     // Roadmap F-24: with --baseline, compare against that project's stored
     // issues by the engine's merge key (name, host, path, pervasive id).
     let baseline_diff = baseline.map(|(path, known)| {
@@ -2931,7 +2970,7 @@ fn scan_urls(mut args: Vec<String>) {
     // Without this a wrong address passes for a clean scan (#1868).
     if !answered {
         eprintln!("webprobe-headless: no target gave a response, so the scan tested nothing");
-        std::process::exit(EXIT_NO_ANSWER);
+        end_run(&shared, EXIT_NO_ANSWER);
     }
     // The threshold gate runs last, after every artifact is written, so a
     // CI run keeps its reports on a breach.
@@ -2942,7 +2981,7 @@ fn scan_urls(mut args: Vec<String>) {
                 "--api-fail-on-test: {api_tests_failed} API test(s) failed"
             ))
         );
-        std::process::exit(5);
+        end_run(&shared, 5);
     }
     if let Some(threshold) = fail_on {
         // With --baseline the gate counts only New issues: CI fails on
@@ -2965,9 +3004,10 @@ fn scan_urls(mut args: Vec<String>) {
                     report::SEVERITIES[threshold].to_ascii_lowercase()
                 ))
             );
-            std::process::exit(4);
+            end_run(&shared, 4);
         }
     }
+    end_run(&shared, 0);
 }
 
 /// #985: the operations `decode` accepts, one per line.
@@ -4837,6 +4877,7 @@ fn main() {
     // #1191: Script-mode match and replace rules run through the sidecar.
     webprobe_core::mr_script::install();
     webprobe_core::diagnostics::init_stderr();
+    webprobe_core::notice::set_console(|line| eprintln!("webprobe-headless: {line}"));
     webprobe_core::register_runtime();
     #[cfg(feature = "agent")]
     webprobe_report::agent_tools::register();

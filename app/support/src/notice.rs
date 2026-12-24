@@ -27,6 +27,22 @@ const QUEUE_MAX: usize = 16;
 
 static QUEUE: Mutex<Vec<(Level, String)>> = Mutex::new(Vec::new());
 
+/// How a front end without a window shows a line to the user.
+static CONSOLE: Mutex<Option<fn(&str)>> = Mutex::new(None);
+
+/// Install the console of the headless program.
+pub fn set_console(show: fn(&str)) {
+    *locked(&CONSOLE) = Some(show);
+}
+
+/// A line for the user of a front end without a window; nothing elsewhere.
+pub fn on_console(text: &str) {
+    let console = *locked(&CONSOLE);
+    if let Some(show) = console {
+        show(text);
+    }
+}
+
 type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 static WAKER: Mutex<Option<Waker>> = Mutex::new(None);

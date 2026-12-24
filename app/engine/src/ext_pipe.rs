@@ -79,6 +79,12 @@ impl BridgeLink {
 
     /// Send one line. Never waits for the bridge to read.
     pub fn send(&self, line: String) -> Result<(), Closed> {
+        self.send_noting(line, || {})
+    }
+
+    /// [`send`](Self::send), with `note` called before the line is written, in
+    /// the order in which lines of all senders are.
+    pub fn send_noting(&self, line: String, note: impl FnOnce()) -> Result<(), Closed> {
         // With its newline in one write: in two, the bridge could wake for
         // the first and find no whole line.
         let mut frame = line.into_bytes();
@@ -87,6 +93,7 @@ impl BridgeLink {
         if gate.closed {
             return Err(Closed);
         }
+        note();
         let mut done = 0;
         while gate.direct && gate.waiting == 0 && done < frame.len() {
             match self.pipe.sink.write_some(&frame[done..]) {

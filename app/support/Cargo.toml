@@ -72,6 +72,8 @@ rustix = { version = "1", features = ["event", "net"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4"
+# F_SETPIPE_SZ: a pipe that takes an extension's large message at once.
+rustix = { version = "1", features = ["pipe"] }
 
 [dev-dependencies]
 bolero = "0.13"

@@ -1,7 +1,9 @@
 # Per-message handler latency, before and after MX-5 (2026-12-24)
 
 What an extension's message handlers cost the proxy, measured before the change,
-with its first part and with all of it. The earlier measurement is
+with its first part and with all of it. A last round then decided two open
+points: the bridge prints its lines with `println` again, and the pipe to it
+holds a megabyte. The earlier measurement is
 `m0-dispatch-measurements-2026-12-09.md`.
 
 ## What changed
@@ -10,11 +12,12 @@ with its first part and with all of it. The earlier measurement is
 |---|---|---|
 | 0 | the harness: `m0_dispatch_in_traffic` | `b07a80a1` |
 | 1 | a stage without a handler is not sent to the extension | `ec72cd81` |
-| 2 | a frame is one write | `7a33244c` |
+| 2 | a frame is one write; the bridge's half was taken back after the last round | `7a33244c` |
 | 3 | the bridge's stdin reader puts messages on their lane itself | `705e7ec5` |
 | 4 | the host writes on the thread that has the message | `71977da6` |
 | 6 | large bodies are copied less | `8081e9ea` |
 | 5 | engine calls run on threads that are kept | `df9737a2` |
+| 7 | the pipe to the bridge holds a megabyte (Linux) | `e9d69eef` |
 
 ## Method
 
@@ -157,18 +160,77 @@ Between base and all:
   extension's messages are handled one after another.
 - **The largest leg left is "host to line read" at 100 KB**, about 440 of 660 µs.
   The line is about 137 KB and a pipe holds 64 KB, so part of it still goes
-  through the writer thread. A larger pipe is measured next.
+  through the writer thread. The last round measured a larger pipe.
 - The budget of ADR 0004, 53 µs at p50, is still missed about five times over at
   4 KB. By the split, what is left is mostly the two wake-ups between processes
   and one thread hop in each of them; the two were not measured apart.
 
 The "reply to host" leg says nothing about change 2. The bench handler returned
 its message unchanged, so the reply was a few bytes in every build. The harness
-has a case with an edited 100 KB message since, and the next round decides by it
-whether the bridge's half of change 2 stays.
+has a case with an edited 100 KB message since, by which the last round decided
+about the bridge's half of change 2.
 
 The "host JSON encode" column of `m0_dispatch_latency` times the encoding as it
 was before change 6. It is kept as the control.
+
+## The last round: println or one write, and a larger pipe
+
+Three release builds, measured as above in five rounds, in the order A C B and
+then B C A in turn. The load average was 2.1 to 3.0 when a run began.
+
+- **A** (`aa6bc7a0`): changes 0 to 6.
+- **C** (`5163e596`): A, with `println` in the bridge's `Wire.send` as before
+  change 2.
+- **B** (`e9d69eef`): A, with the pipe to the bridge enlarged from 64 KB to 1 MB.
+
+Medians of five with the smallest and largest, in microseconds:
+
+| Case, p50 | A | C (println) | B (pipe) |
+|---|---|---|---|
+| 100 KB edited: reply to host | 470 (425-781) | 362 (315-550) | 457 (435-620) |
+| 100 KB edited: handler and reply | 879 (823-1268) | 826 (765-1076) | 853 (809-1099) |
+| 100 KB edited: host to line read | 467 (378-748) | 392 (331-591) | 367 (348-504) |
+| 100 KB: host to line read | 466 (374-621) | 439 (384-718) | 388 (320-548) |
+| 100 KB: reply to host | 128 (92-195) | 102 (94-249) | 124 (81-171) |
+| Round trip, 100 KB | 612 (499-686) | 522 (500-654) | 672 (461-1714) |
+| Round trip, 4 KB | 272 (185-419) | 238 (180-312) | 323 (238-438) |
+| Exchange, HTTP handler only, 100 KB | 1199 (1096-1919) | 1273 (1006-2178) | 991 (948-1059) |
+| Exchange, handlers at all stages, 100 KB | 2184 (1953-5032) | 1923 (1579-4224) | 1610 (1511-6606) |
+| Exchange, handlers at all stages, 4 KB | 1287 (859-2507) | 844 (758-1266) | 1768 (631-2594) |
+| Eight callers, fast handlers, exchanges per second | 3973 (2453-5219) | 4615 (2027-5381) | 4150 (3763-5399) |
+| Eight callers, one handler takes 5 ms, exchanges per second | 185 (178-188) | 185 (178-187) | 184 (181-184) |
+| Exchange, no handler, 4 KB / 100 KB | 0 / 6 | 0 / 6 | 0 / 6 |
+| Control: host encodes 100 KB | 125 (122-161) | 134 (103-140) | 130 (118-214) |
+
+The control was slow in one run, B in round 2 (214; every other run 161 or
+less). That run counts against the pipe, so it does not weaken the case for it.
+
+**The bridge's half of change 2 is taken back.** One write was expected to bring
+"reply to host" of the edited message down by 20 to 60 µs. It is about 110 µs
+higher than with `println`, by the median and by the smallest value. The ranges
+overlap, and legs with the same code in A and C differ by up to 75 µs here, so
+this says "not better, probably worse". B, which has the one write too, agrees
+with A. Four of the five rounds put C below A, and four put it below B. A likely
+reason, not tested: `println` sends a long line in pieces, which the host can
+read while the bridge still encodes the rest, where one write first copies the
+whole line. The host's half of change 2 stays.
+
+**The larger pipe stays, as a modest gain for large bodies**, roughly a tenth of
+an exchange at 100 KB.
+
+- For it: "host to line read" is lower than in A in both 100 KB cases, by the
+  median and by the smallest value. An exchange with only an HTTP handler is the
+  one line where the ranges of A and B are apart. With handlers at all stages B
+  has the lowest median and smallest value.
+- Against a larger claim: C has A's code on "host to line read" and is also
+  lower there, so on that leg alone the gain is about the scatter between builds.
+  The median of the bare 100 KB round trip is higher in B (672 against 612),
+  though its smallest value is lower.
+- At 4 KB the ranges overlap and nothing can be said, as expected: such a line
+  fits an ordinary pipe.
+
+`println` and the larger pipe are in the code together now. That pair was not
+measured as one build.
 
 ## The two costs the M5 note names
 
