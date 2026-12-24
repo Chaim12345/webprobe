@@ -1517,10 +1517,10 @@ fn read_frame<R: Read>(r: &mut R) -> (u8, u8, u32, Vec<u8>) {
     (head[3], head[4], stream, payload)
 }
 
-/// After a final DATA frame the client replenishes the connection window;
-/// absorb that WINDOW_UPDATE instead of dropping the socket under it
-/// (the write would otherwise race the close and surface as EPIPE).
-fn drain_final_window_update<S: Read>(s: &mut S) {
+/// The client acknowledges our SETTINGS when it reads them; absorb that
+/// instead of dropping the socket under it (the write would otherwise race
+/// the close and surface as EPIPE).
+fn drain_settings_ack<S: Read>(s: &mut S) {
     let mut sink = [0u8; 512];
     let _ = s.read(&mut sink);
 }
@@ -1564,13 +1564,17 @@ fn serve_h2<S: Read + Write>(s: &mut S, upgrade: bool, expected_path: &str) {
     f.extend_from_slice(&[0, 0, 0, 0]);
     s.write_all(&f).unwrap();
     if upgrade {
-        // Stream 1 is the upgrade request: the client may only ACK our
-        // SETTINGS, never resend HEADERS/DATA for it.
+        // Stream 1 is the upgrade request: the client may only open the
+        // connection's window (WINDOW_UPDATE) and ACK our SETTINGS, never
+        // resend HEADERS/DATA for it.
         loop {
             let (ty, flags, stream, _) = read_frame(s);
-            assert!(ty == 0x4, "unexpected frame type {ty} on upgraded stream 1");
+            assert!(
+                matches!(ty, 0x4 | 0x8),
+                "unexpected frame type {ty} on upgraded stream 1"
+            );
             assert_eq!(stream, 0);
-            if flags & 0x1 != 0 {
+            if ty == 0x4 && flags & 0x1 != 0 {
                 break;
             }
         }
@@ -1632,7 +1636,7 @@ fn serve_h2<S: Read + Write>(s: &mut S, upgrade: bool, expected_path: &str) {
     out.extend_from_slice(body);
     s.write_all(&out).unwrap();
     s.flush().unwrap();
-    drain_final_window_update(s);
+    drain_settings_ack(s);
 }
 
 /// Serve several sequential h2 requests on ONE accepted connection: streams
@@ -1650,6 +1654,7 @@ fn serve_h2_many<S: Read + Write>(s: &mut S, expected_paths: &[&str]) {
     s.write_all(&[0, 0, 0, 0x4, 0, 0, 0, 0, 0]).unwrap();
     let mut dec = Decoder::new();
     let mut enc = Encoder::new();
+    let mut acked = false;
     for (i, expected_path) in expected_paths.iter().enumerate() {
         let want_stream = (2 * i + 1) as u32;
         let mut block = Vec::new();
@@ -1667,6 +1672,7 @@ fn serve_h2_many<S: Read + Write>(s: &mut S, expected_paths: &[&str]) {
                 0x4 if flags & 0x1 == 0 => {
                     s.write_all(&[0, 0, 0, 0x4, 0x1, 0, 0, 0, 0]).unwrap();
                 }
+                0x4 => acked = true,
                 _ => {}
             }
         }
@@ -1702,7 +1708,9 @@ fn serve_h2_many<S: Read + Write>(s: &mut S, expected_paths: &[&str]) {
         s.write_all(&out).unwrap();
         s.flush().unwrap();
     }
-    drain_final_window_update(s);
+    if !acked {
+        drain_settings_ack(s);
+    }
 }
 
 /// Exactly one framing header and a normal HTTP/1.1 status line.
