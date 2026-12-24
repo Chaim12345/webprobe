@@ -231,7 +231,7 @@ jobs:
           missing=0
           for t in \
             agent::tests::state_changes_route_agent_tasks_through_the_channel \
-            agent::tests::the_journal_path_is_per_task \
+            agent::tests::an_earlier_sessions_journal_is_kept \
             agent::tests::a_cancel_while_parked_journals_the_terminal_entry \
             'agent::r#loop::tests::acceptance_scripted_task_files_a_tentative_finding' \
             'agent::r#loop::tests::budget_exhaustion_stops_the_loop' \

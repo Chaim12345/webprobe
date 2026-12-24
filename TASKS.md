@@ -377,6 +377,8 @@ Method: the reference jar was launched from `/opt/BurpSuite` on its own display,
 
 ## 8. Status as of 2026-11-18 (generated from tasks.json)
 
+> **History.** On 2026-12-24 the ledger had 281 tasks: 254 done, 5 rejected, 22 todo. Read `tasks.json`.
+
 137 tasks: 114 done, 2 rejected, 21 todo. Acceptance criteria and evidence are in `tasks.json`.
 
 ### A — HTTP engine correctness

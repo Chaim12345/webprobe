@@ -54,7 +54,7 @@ fn sent(body: &[u8], mark: &str, source: PayloadSource, rules: &[Processor]) -> 
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let mut request = Vec::new();
-        while !body_of(&request).is_some_and(|(length, body)| body.len() >= length) {
+        while body_of(&request).is_none_or(|(length, body)| body.len() < length) {
             let mut buf = [0; 4096];
             let n = stream.read(&mut buf).unwrap();
             assert_ne!(n, 0, "request truncated");
