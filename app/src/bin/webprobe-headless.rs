@@ -3561,7 +3561,7 @@ fn fuzz_cmd(mut args: Vec<String>) {
                     done.hits.len(),
                     done.sent,
                     start.elapsed().as_secs_f64(),
-                    done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                    webprobe_core::steady::aside(done.stopped.as_deref(), done.failed)
                 ))
             );
         }
@@ -3960,7 +3960,7 @@ fn vhosts_cmd(mut args: Vec<String>) {
                     done.found.len(),
                     done.sent,
                     start.elapsed().as_secs_f64(),
-                    done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                    webprobe_core::steady::aside(done.stopped.as_deref(), done.failed)
                 ))
             );
         }
@@ -4351,7 +4351,7 @@ fn params_cmd(mut args: Vec<String>) {
                     done.hits.len(),
                     done.sent,
                     start.elapsed().as_secs_f64(),
-                    done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                    webprobe_core::steady::aside(done.stopped.as_deref(), done.failed)
                 ))
             );
         }
@@ -4509,6 +4509,11 @@ fn discover_cmd(mut args: Vec<String>) {
         }
     });
     match result {
+        Ok(done) if done.unanswered => {
+            let why = done.stopped.unwrap_or_default();
+            eprintln!("webprobe-headless: discover: {why}");
+            std::process::exit(1);
+        }
         Ok(done) => {
             eprintln!(
                 "{}",
@@ -4517,7 +4522,7 @@ fn discover_cmd(mut args: Vec<String>) {
                     done.found.len(),
                     done.sent,
                     start.elapsed().as_secs_f64(),
-                    done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                    webprobe_core::steady::aside(done.stopped.as_deref(), done.failed)
                 ))
             );
         }

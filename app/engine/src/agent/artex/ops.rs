@@ -785,6 +785,7 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         json!({
             "results": rows,
             "requests_sent": prog.sent.load(std::sync::atomic::Ordering::SeqCst),
+            "requests_failed": prog.failed.load(std::sync::atomic::Ordering::SeqCst),
             "stopped": *prog.error.lock(),
         })
         .to_string(),
@@ -876,6 +877,7 @@ fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 json!({
                     "parameters": done.hits,
                     "requests_sent": done.sent,
+                    "requests_failed": done.failed,
                     "stopped": done.stopped,
                     "issues_recorded": issues,
                 })
@@ -1009,6 +1011,7 @@ fn discover_vhosts(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             json!({
                 "hosts": done.found,
                 "requests_sent": done.sent,
+                "requests_failed": done.failed,
                 "stopped": done.stopped,
             })
             .to_string(),
@@ -1150,6 +1153,7 @@ fn fuzz(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             json!({
                 "results": done.hits,
                 "requests_sent": done.sent,
+                "requests_failed": done.failed,
                 "calibration": done.calibrated,
                 "stopped": done.stopped,
             })

@@ -24,6 +24,7 @@ use crate::site_map::MapNode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use webprobe_core::history::{ProxyHistory, Row, Which};
+use webprobe_core::steady::aside;
 
 /// Everything this area keeps between frames. One field on `App` (`eng`).
 #[derive(Default)]
@@ -75,6 +76,12 @@ pub struct ToolJob {
     pub column: &'static str,
     pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub out: std::sync::Arc<crate::sync::Mutex<Option<Rows>>>,
+}
+
+/// The first row of a run that the server or a cap ended, so that a short
+/// list is not taken for the whole of it.
+fn stopped_early(url: &str, why: Option<&str>) -> Option<(String, String)> {
+    why.map(|why| (url.to_string(), format!("Stopped early: {why}")))
 }
 
 impl ToolJob {
@@ -151,12 +158,15 @@ impl ToolJob {
                 match pd::run_on(shared, &origin, &base, &cfg, stop) {
                     Ok(run) if run.hits.is_empty() => vec![(
                         u,
-                        format!("No hidden parameters found ({} requests).", run.sent),
+                        format!(
+                            "No hidden parameters found ({} requests){}.",
+                            run.sent,
+                            aside(run.stopped.as_deref(), run.failed)
+                        ),
                     )],
-                    Ok(run) => run
-                        .hits
-                        .iter()
-                        .map(|h| {
+                    Ok(run) => stopped_early(&u, run.stopped.as_deref())
+                        .into_iter()
+                        .chain(run.hits.iter().map(|h| {
                             let sep = if u.contains('?') { '&' } else { '?' };
                             (
                                 format!("{u}{sep}{}=", h.name),
@@ -167,7 +177,7 @@ impl ToolJob {
                                     String::from_utf8_lossy(&h.response)
                                 ),
                             )
-                        })
+                        }))
                         .collect(),
                     Err(e) => vec![(u, e.to_string())],
                 }
@@ -195,12 +205,15 @@ impl ToolJob {
                 match vd::run_on(shared, &u, cfg, stop) {
                     Ok(run) if run.found.is_empty() => vec![(
                         u.clone(),
-                        format!("No other virtual hosts found ({} requests).", run.sent),
+                        format!(
+                            "No other virtual hosts found ({} requests){}.",
+                            run.sent,
+                            aside(run.stopped.as_deref(), run.failed)
+                        ),
                     )],
-                    Ok(run) => run
-                        .found
-                        .iter()
-                        .map(|v| {
+                    Ok(run) => stopped_early(&u, run.stopped.as_deref())
+                        .into_iter()
+                        .chain(run.found.iter().map(|v| {
                             (
                                 v.host.clone(),
                                 format!(
@@ -214,7 +227,7 @@ impl ToolJob {
                                     String::from_utf8_lossy(&v.response)
                                 ),
                             )
-                        })
+                        }))
                         .collect(),
                     Err(e) => vec![(u.clone(), e.to_string())],
                 }
