@@ -153,6 +153,11 @@ pub trait ProxyHooks: Send + Sync {
     fn healthy(&self) -> bool {
         true
     }
+    /// Whether it stopped because the user or the extension itself wanted it
+    /// to.
+    fn ended_as_asked(&self) -> bool {
+        false
+    }
     /// The extension's Swing UI, for extensions that have one (Montoya).
     fn ui(&self) -> Option<ExtUi> {
         None

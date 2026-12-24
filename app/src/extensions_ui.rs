@@ -1064,6 +1064,14 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         );
     });
     let mut action: Option<&str> = None;
+    // The selected extension, when it has stopped and can be started again.
+    let stopped = app.ext.sel.and_then(|i| {
+        webprobe_core::ext_host::with_host(&app.shared, |host| {
+            let e = host.extensions.get(i)?;
+            (e.source.is_some() && !e.hooks.healthy()).then(|| std::sync::Arc::clone(&e.hooks))
+        })
+    });
+    let can_restart = stopped.is_some() && !app.ext.restarting.load(O::SeqCst);
     ui.horizontal_top(|ui| {
         ui.add_space(8.0);
         ui.vertical(|ui| {
@@ -1077,6 +1085,18 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                 {
                     action = Some(label);
                 }
+            }
+            if ui
+                .add_enabled(
+                    can_restart,
+                    egui::Button::new(RichText::new("Restart").strong())
+                        .min_size(egui::vec2(90.0, 22.0)),
+                )
+                .on_hover_text("Start this extension again, with the data it had")
+                .on_disabled_hover_text("Select an extension that has stopped")
+                .clicked()
+            {
+                action = Some("Restart");
             }
         });
         let cols = [
@@ -1250,6 +1270,15 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                 }
             }
         }
+        Some("Restart") => {
+            if let Some(hooks) = stopped {
+                app.ext.restarting.store(true, O::SeqCst);
+                let busy = std::sync::Arc::clone(&app.ext.restarting);
+                webprobe_core::ext_store::restart_in_background(&app.shared, hooks, move || {
+                    busy.store(false, O::SeqCst);
+                });
+            }
+        }
         Some(dir @ ("Up" | "Down")) => {
             if let Some(i) = app.ext.sel {
                 let moved = webprobe_core::ext_host::with_host(&app.shared, |host| {
@@ -1349,7 +1378,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                                 if hooks.healthy() {
                                     "Running".to_string()
                                 } else {
-                                    "Stopped (hooks pass everything through); see Errors"
+                                    "Stopped (hooks pass everything through); see Errors, or Restart it"
                                         .to_string()
                                 },
                             ),

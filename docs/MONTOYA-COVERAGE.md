@@ -66,7 +66,10 @@ An extension's handlers of one kind run one at a time, and messages wait for the
 `sendRequest`, say). After that the message goes on unchanged, and its history entry and the event log say
 so. A slow extension is not stopped for that; one whose handler has not returned after 45 seconds is.
 An extension that stops without being unloaded is reported in the event log and with a notice; a headless
-run writes it to standard error when it happens and again with the result.
+run writes it to standard error when it happens and again with the result. When a handler hangs, the
+unloading handlers get 5 seconds before the JVM is killed. Extensions > Restart starts a stopped extension
+again with the data it had; a headless run does that by itself, once for each extension, and exits with
+code 6 when it ends without one (`docs/HEADLESS-CI.md`).
 A request that a handler sends is not given to the handlers of its own kind in the same extension: they
 wait for it.
 

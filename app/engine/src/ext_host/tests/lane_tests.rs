@@ -91,6 +91,14 @@ pub(super) fn only_a_handler_that_does_not_return_stops_the_extension() {
     went_on(handle(&sc, "X-Sleep: 1"));
     assert!(since.elapsed() < 10 * SECOND);
     assert!(!sc.healthy(), "{:#?}", sc.errors());
+    // Its unloading handlers still run, and what they save is kept.
+    let until = Instant::now() + 20 * SECOND;
+    while crate::ext_calls::stopped_extensions(&shared).is_empty() {
+        assert!(Instant::now() < until, "nobody said so");
+        std::thread::sleep(SECOND / 50);
+    }
+    let data = sc.extension_data().unwrap_or_default().to_string();
+    assert!(data.contains("at the end"), "{data}: {:#?}", sc.errors());
     let _ = std::fs::remove_dir_all(dir);
 }
 

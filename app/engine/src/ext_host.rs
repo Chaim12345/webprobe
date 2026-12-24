@@ -1099,7 +1099,9 @@ impl JavaSidecar {
                 drop(r);
                 lanes.close();
                 // Said now, not when the next message finds out.
-                stop_bridge(&life, &errors, "stdout closed");
+                if life.ended("stdout closed") {
+                    note_stop(&errors, "stdout closed");
+                }
             });
         }
         let mut sidecar = JavaSidecar {
@@ -1183,7 +1185,7 @@ impl JavaSidecar {
         if let Some(tx) = self.to_bridge.lock().take() {
             let _ = tx.send(r#"{"type":"shutdown"}"#.into());
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + crate::ext_life::UNLOAD_TIME;
         while !self.life.exited() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
@@ -1355,7 +1357,7 @@ impl JavaSidecar {
             }
             Refused::GaveUp => SidecarError::GaveUp,
             Refused::Stuck => {
-                self.mark_dead(&format!(
+                self.end_hanging(&format!(
                     "a handler has not returned for {} s",
                     (wait * HANGS_AFTER).as_secs()
                 ));
@@ -1401,7 +1403,22 @@ impl JavaSidecar {
 
     /// Stop the bridge: its hooks let everything through from now on.
     fn mark_dead(&self, why: &str) {
-        stop_bridge(&self.life, &self.errors, why);
+        if self.life.stop(why) {
+            note_stop(&self.errors, why);
+        }
+    }
+
+    /// Stop a bridge in which a handler hangs, as [`Life::end`] says.
+    fn end_hanging(&self, why: &str) {
+        let shutdown = || {
+            // Nothing more is written to it.
+            if let Some(tx) = self.to_bridge.lock().take() {
+                let _ = tx.send(r#"{"type":"shutdown"}"#.into());
+            }
+        };
+        if self.life.end(why, shutdown) {
+            note_stop(&self.errors, why);
+        }
     }
 
     /// One message through the extension's handlers: the verdict, with
@@ -1841,14 +1858,12 @@ fn serve_send(
     }
 }
 
-/// End an extension's JVM, if it has not ended, and note why.
-fn stop_bridge(life: &Life, errors: &Mutex<std::collections::VecDeque<String>>, why: &str) {
-    if life.stop(why) {
-        push_line(
-            errors,
-            format!("sidecar stopped ({why}); its hooks now let everything through"),
-        );
-    }
+/// Note in the extension's errors that its JVM stopped, and why.
+fn note_stop(errors: &Mutex<std::collections::VecDeque<String>>, why: &str) {
+    push_line(
+        errors,
+        format!("sidecar stopped ({why}); its hooks now let everything through"),
+    );
 }
 
 impl Drop for JavaSidecar {
@@ -1883,6 +1898,10 @@ impl ProxyHooks for JavaSidecar {
 
     fn healthy(&self) -> bool {
         !self.life.is_dead()
+    }
+
+    fn ended_as_asked(&self) -> bool {
+        self.life.was_asked()
     }
 
     fn handle_request_received(

@@ -596,25 +596,7 @@ pub fn reload_changed(
         match start_with(&item, shared, launch.startup, launch.headless) {
             Ok(fresh) => {
                 let name = fresh.hooks.extension_name().to_string();
-                let swapped = crate::ext_host::with_host(shared, |h| {
-                    match h
-                        .extensions
-                        .iter()
-                        .position(|e| Arc::ptr_eq(&e.hooks, &hooks))
-                    {
-                        Some(i) => {
-                            let mut fresh = fresh;
-                            fresh.enabled = h.extensions[i].enabled;
-                            Ok(std::mem::replace(&mut h.extensions[i], fresh))
-                        }
-                        // Unloaded meanwhile: the fresh one is not wanted.
-                        None => Err(fresh),
-                    }
-                });
-                let gone = swapped.is_err();
-                // Unloaded outside the host lock: an unload can take time.
-                drop(swapped);
-                if !gone {
+                if put_in_place(shared, &hooks, fresh) {
                     shared.log(&format!(
                         "Extension reloaded after its file changed: {name} ({} {})",
                         item.kind.label(),
@@ -637,6 +619,128 @@ pub fn reload_changed(
         shared.wake();
     }
     reloaded
+}
+
+/// Put `fresh` in the place of the extension with `hooks`, which is unloaded.
+/// False when that one was removed meanwhile: then `fresh` is not wanted.
+fn put_in_place(
+    shared: &Shared,
+    hooks: &Arc<dyn webprobe_support::ext::ProxyHooks>,
+    mut fresh: LoadedExtension,
+) -> bool {
+    let swapped = crate::ext_host::with_host(shared, |h| {
+        let mut all = h.extensions.iter_mut();
+        match all.find(|e| Arc::ptr_eq(&e.hooks, hooks)) {
+            Some(old) => {
+                fresh.enabled = old.enabled;
+                Ok(std::mem::replace(old, fresh))
+            }
+            None => Err(fresh),
+        }
+    });
+    // Dropped, and so unloaded, outside the host lock: that can take time.
+    swapped.is_ok()
+}
+
+/// Start an extension that has stopped once more, in its place in the list
+/// and with the data it had. Its name, or None when it is not in the list any
+/// more or was not installed from anywhere.
+pub fn restart(
+    shared: &Arc<Shared>,
+    hooks: &Arc<dyn webprobe_support::ext::ProxyHooks>,
+) -> Result<Option<String>, StartError> {
+    let found = crate::ext_host::with_host(shared, |h| {
+        let mut all = h.extensions.iter();
+        let e = all.find(|e| Arc::ptr_eq(&e.hooks, hooks))?;
+        let (item, launch) = (e.source.clone()?, e.launch);
+        let key = crate::ext_host::extension_key(e);
+        if let Some(data) = hooks.extension_data() {
+            h.saved_data.insert(key, data);
+        }
+        Some((item, launch))
+    });
+    let Some((item, launch)) = found else {
+        return Ok(None);
+    };
+    let fresh = start_with(&item, shared, launch.startup, launch.headless)?;
+    let name = fresh.hooks.extension_name().to_string();
+    Ok(put_in_place(shared, hooks, fresh).then_some(name))
+}
+
+/// [`restart`] on a thread of its own; the outcome goes to the event log.
+/// `done` is called at the end.
+pub fn restart_in_background(
+    shared: &Arc<Shared>,
+    hooks: Arc<dyn webprobe_support::ext::ProxyHooks>,
+    done: impl FnOnce() + Send + 'static,
+) {
+    let shared = Arc::clone(shared);
+    crate::util::spawn_contained("ext_restart", move || {
+        if let Some(text) = restart_and_say(&shared, &hooks) {
+            shared.log(&text);
+        }
+        done();
+        shared.wake();
+    });
+}
+
+/// [`restart`], and what there is to say about it.
+fn restart_and_say(
+    shared: &Arc<Shared>,
+    hooks: &Arc<dyn webprobe_support::ext::ProxyHooks>,
+) -> Option<String> {
+    match restart(shared, hooks) {
+        Ok(name) => name.map(|name| format!("Extension {name} was started again")),
+        Err(e) => Some(format!(
+            "Extension {} could not be started again: {e}",
+            hooks.extension_name()
+        )),
+    }
+}
+
+/// In a run without a window nobody can press Restart: start an extension
+/// that stops again by itself, once in the run for each.
+fn restart_when_stopped(shared: &Arc<Shared>) {
+    /// Where the extensions came from that had their restart.
+    #[derive(Default, Clone)]
+    struct Restarted(Arc<webprobe_support::sync::Mutex<std::collections::BTreeSet<String>>>);
+    let weak = Arc::downgrade(shared);
+    let restart_stopped = move || {
+        let Some(shared) = weak.upgrade() else { return };
+        // A start takes seconds, and the caller is the extension's reader.
+        crate::util::spawn_contained("ext_restart", move || {
+            let had: Restarted = shared.tool_state.get_or_insert();
+            for (hooks, source) in stopped(&shared) {
+                let first = had.0.lock().insert(source);
+                if first && let Some(text) = restart_and_say(&shared, &hooks) {
+                    crate::ext_calls::report_extension(&shared, &text);
+                }
+            }
+        });
+    };
+    crate::ext_calls::when_extension_stops(shared, Arc::new(restart_stopped));
+}
+
+type Stopped = (Arc<dyn webprobe_support::ext::ProxyHooks>, String);
+
+/// The extensions loaded for a run without a window that have stopped though
+/// nobody wanted them to, and where they came from.
+fn stopped(shared: &Shared) -> Vec<Stopped> {
+    crate::ext_host::with_host(shared, |h| {
+        let all = h.extensions.iter().filter(|e| e.launch.headless);
+        all.filter(|e| !e.hooks.healthy() && !e.hooks.ended_as_asked())
+            .filter_map(|e| Some((Arc::clone(&e.hooks), e.source.as_ref()?.source.clone())))
+            .collect()
+    })
+}
+
+/// The names of the extensions a headless run was to have and is without: they
+/// stopped, and the one restart did not bring them back or has yet to.
+pub fn missing(shared: &Shared) -> Vec<String> {
+    let stopped = stopped(shared).into_iter();
+    stopped
+        .map(|(hooks, _)| hooks.extension_name().to_string())
+        .collect()
 }
 
 /// Start the auto-reload watcher once per session: a tick a second while
@@ -955,6 +1059,7 @@ pub fn load_headless(
     if plan.iter().any(|i| i.auto_reload) {
         watch_for_changes(shared);
     }
+    restart_when_stopped(shared);
     for item in plan {
         let what = format!("{} {}", item.kind.label(), item.source);
         let (tx, rx) = std::sync::mpsc::channel();

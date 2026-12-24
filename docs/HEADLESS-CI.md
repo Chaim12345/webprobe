@@ -53,6 +53,15 @@ texts.
 | 1 | A run error (a config, request file or report path failed). |
 | 2 | A usage error (an unknown or invalid flag, no URL). |
 | 4 | The run completed and found an issue at or above `--fail-on`. |
+| 5 | The run completed and an API test failed (`--api-fail-on-test`, or a collection run). |
+| 6 | The run was to have an extension and ended without it: it did not load, or it stopped and did not come back. The result is incomplete. |
+
+An extension that stops is started again once in a run. When it then stays,
+the run keeps its normal code, and standard error says what happened. Code 6
+goes before 4 and 5, which say that the run completed; the messages about the
+threshold and the tests are still printed. In a `scan` the reports and the
+project file are written before the process ends with it. A run whose extension
+does not load ends before it sends anything.
 
 The threshold check runs last, after the project file and every report
 are written, so a breached run still uploads its artifacts.
