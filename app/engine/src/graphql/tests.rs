@@ -162,13 +162,78 @@ fn variables_are_placeholders_of_the_right_types() {
     let search = s.build(OperationKind::Query, "search", 1).unwrap();
     assert_eq!(
         search.variables,
-        json!({"filter": {"text": "string", "and": null, "min": 1}, "tags": ["string"]})
+        json!({"filter": {"text": "string", "min": 1}, "tags": ["string"]})
     );
     let create = s.build(OperationKind::Mutation, "createPost", 2).unwrap();
     assert_eq!(
         create.variables,
         json!({"input": {"title": "string", "tags": ["string"], "score": 1.5, "draft": false}})
     );
+}
+
+/// #1846: a schema as Hasura makes it, one filter type per table with a
+/// field for every related table. All operations of 40 tables were 291 MB.
+#[test]
+fn filters_that_refer_to_each_other_stay_small() {
+    let filter = |n: usize| format!("t{n}_bool_exp");
+    let mut types = vec![
+        object(
+            "Query",
+            (0..40)
+                .map(|n| {
+                    let args = vec![
+                        arg("where", named(&filter(n))),
+                        arg("limit", named("Int")),
+                        arg("ids", non_null(named("Ids"))),
+                    ];
+                    field(&format!("t{n}"), named("String"), args)
+                })
+                .collect(),
+        ),
+        json!({"kind": "INPUT_OBJECT", "name": "text_comparison", "inputFields": [
+            arg("_eq", named("String")), arg("_in", list_of(non_null(named("String")))),
+        ]}),
+        json!({"kind": "INPUT_OBJECT", "name": "Ids", "inputFields": [
+            arg("first", non_null(named("Pair"))), arg("second", named("Pair")),
+        ]}),
+        json!({"kind": "INPUT_OBJECT", "name": "Pair", "inputFields": [
+            arg("a", non_null(named("ID"))), arg("b", named("ID")),
+        ]}),
+    ];
+    for n in 0..40 {
+        let mut fields = vec![arg("_not", named(&filter(n)))];
+        fields.extend((1..=6).map(|r| arg(&format!("r{r}"), named(&filter((n + r) % 40)))));
+        fields.extend((0..8).map(|c| arg(&format!("c{c}"), named("text_comparison"))));
+        types.push(json!({"kind": "INPUT_OBJECT", "name": filter(n), "inputFields": fields}));
+    }
+    let doc = json!({"__schema": {"queryType": {"name": "Query"}, "types": types}});
+    let s = Schema::from_json(doc.to_string().as_bytes()).unwrap();
+    for n in 0..40 {
+        let built = s.build(OperationKind::Query, &format!("t{n}"), 3).unwrap();
+        // What an object needs is there, however deep.
+        assert_eq!(
+            built.variables,
+            json!({"where": {}, "limit": 1, "ids": {"first": {"a": "1"}}})
+        );
+    }
+}
+
+/// Required fields are never left out, but a wide object ends at the budget.
+#[test]
+fn a_wide_input_object_ends_at_the_budget() {
+    let mut fields: Vec<Value> = (0..2000)
+        .map(|n| arg(&format!("f{n}"), named("Int")))
+        .collect();
+    fields.push(arg("last", non_null(named("Int"))));
+    let doc = json!({"__schema": {"queryType": {"name": "Query"}, "types": [
+        object("Query", vec![field("q", named("Int"), vec![arg("in", named("Wide"))])]),
+        {"kind": "INPUT_OBJECT", "name": "Wide", "inputFields": fields},
+    ]}});
+    let s = Schema::from_json(doc.to_string().as_bytes()).unwrap();
+    let built = s.build(OperationKind::Query, "q", 3).unwrap();
+    let sent = built.variables["in"].as_object().unwrap();
+    assert!(sent.len() <= VALUE_BUDGET + 1, "{}", sent.len());
+    assert_eq!(sent["last"], 1);
 }
 
 #[test]
