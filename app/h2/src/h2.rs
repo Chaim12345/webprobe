@@ -320,6 +320,8 @@ struct StreamRx {
     /// The response was whole before the request was: its body is not sent
     /// to the end.
     unsent: bool,
+    /// The names of header fields with a CR, LF or NUL in them, escaped.
+    odd: Vec<String>,
 }
 
 impl StreamRx {
@@ -340,6 +342,7 @@ impl StreamRx {
             trailers: Vec::new(),
             unread: false,
             unsent: false,
+            odd: Vec::new(),
         }
     }
 
@@ -411,13 +414,22 @@ impl StreamRx {
         let mut status: Option<String> = None;
         let mut headers: Vec<(String, Vec<u8>)> = Vec::new();
         for (name, value) in fields {
-            let name = String::from_utf8_lossy(&name).into_owned();
             // Never let a decoded field break the normalized HTTP/1.1 view
-            // (CR/LF would split headers or the message body).
-            if name.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
-                || value.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))
-            {
+            // (CR/LF would split headers or the message body). HTTP/2 can
+            // carry them, a front end that writes HTTP/1 from it is open to
+            // response splitting, so the field is shown escaped and reported.
+            let odd = splits_a_line(&name) || splits_a_line(&value);
+            let (name, value) = if odd {
+                (escaped(&name), escaped(&value))
+            } else {
+                (name, value)
+            };
+            let name = String::from_utf8_lossy(&name).into_owned();
+            if odd && name.starts_with(':') {
                 continue;
+            }
+            if odd {
+                self.odd.push(name.clone());
             }
             if let Some(rest) = name.strip_prefix(':') {
                 if rest == "status" {
@@ -530,6 +542,25 @@ impl StreamRx {
     }
 }
 
+/// Whether a header name or value holds a byte that ends a line, or a NUL.
+fn splits_a_line(field: &[u8]) -> bool {
+    field.iter().any(|b| matches!(b, b'\r' | b'\n' | 0))
+}
+
+/// `field` with such bytes written out, as `\r`, `\n` and `\0`.
+fn escaped(field: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(field.len() + 2);
+    for b in field {
+        match b {
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            0 => out.extend_from_slice(b"\\0"),
+            other => out.push(*other),
+        }
+    }
+    out
+}
+
 /// One header line, the value byte for byte.
 fn push_field(out: &mut Vec<u8>, name: &str, value: &[u8]) {
     out.extend_from_slice(name.as_bytes());
@@ -593,6 +624,8 @@ pub struct Conn<S> {
     /// The last [`Conn::exchange`]'s timing: when its request went out and
     /// the nanoseconds to the response's first HEADERS and to its end.
     last_timing: Option<webprobe_support::hist::Timing>,
+    /// See [`Conn::take_odd_headers`].
+    odd_headers: Vec<String>,
 }
 
 impl<S: Read + Write> Conn<S> {
@@ -629,6 +662,7 @@ impl<S: Read + Write> Conn<S> {
             stream_idle: None,
             stream_idle_applied: false,
             last_timing: None,
+            odd_headers: Vec::new(),
         }
     }
 
@@ -953,10 +987,11 @@ impl<S: Read + Write> Conn<S> {
         let sent_ms = webprobe_support::util::now_millis();
         let sent = std::time::Instant::now();
         let outcome = self.pump(id, body, &mut sink);
-        let Some(srx) = self.streams.remove(&id) else {
+        let Some(mut srx) = self.streams.remove(&id) else {
             self.retired = true;
             return Err(StreamError::fatal("h2: stream state lost"));
         };
+        self.odd_headers = std::mem::take(&mut srx.odd);
         let nanos = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
         self.last_timing = Some(webprobe_support::hist::Timing {
             sent_ms,
@@ -999,6 +1034,13 @@ impl<S: Read + Write> Conn<S> {
     /// response took (Burp's TimingData).
     pub fn last_timing(&self) -> Option<webprobe_support::hist::Timing> {
         self.last_timing
+    }
+
+    /// The names of headers in the last [`Conn::exchange`]'s response that
+    /// had a CR, LF or NUL in them. RFC 9113 §8.2.1 forbids those; the
+    /// response shows them escaped.
+    pub fn take_odd_headers(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.odd_headers)
     }
 
     /// Continue an h2c upgrade (RFC 7540 §3.2): stream 1 *is* the HTTP/1.1
@@ -1958,6 +2000,29 @@ mod tests {
         };
         let sent = Decoder::new().decode(&block).unwrap();
         assert!(sent.contains(&(b"x-sent".to_vec(), b"a\xe9\xff b\xfe".to_vec())));
+    }
+
+    /// #1805: a header that would break an HTTP/1 head in two is worth
+    /// knowing about. It is shown escaped, and reported.
+    #[test]
+    fn a_header_with_a_line_end_in_it_is_shown_escaped() {
+        let head = Encoder::new().encode(vec![
+            (b":status".as_ref(), b"200".as_ref()),
+            (b"x-a".as_ref(), b"1\r\nSet-Cookie: b=2\0".as_ref()),
+            (b"x-c".as_ref(), b"3".as_ref()),
+        ]);
+        let ends = FLAG_END_HEADERS | FLAG_END_STREAM;
+        let mut conn = Conn::new(scripted(&[
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, ends, 1, &head),
+        ]));
+        let answer = conn.exchange(&get_request(), None).unwrap();
+        assert_eq!(
+            String::from_utf8(answer).unwrap(),
+            "HTTP/1.1 200\r\nx-a: 1\\r\\nSet-Cookie: b=2\\0\r\nx-c: 3\r\nContent-Length: 0\r\n\r\n"
+        );
+        assert_eq!(conn.take_odd_headers(), ["x-a"]);
+        assert!(conn.take_odd_headers().is_empty());
     }
 
     /// The RST_STREAM frames in what the client wrote: stream and code.

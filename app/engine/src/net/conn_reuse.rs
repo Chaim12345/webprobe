@@ -598,6 +598,22 @@ fn stream_idle(stream: &mut UpstreamConn, ms: u64) {
     let _ = stream.set_read_timeout_ms(ms);
 }
 
+/// Log the response headers that HTTP/1 could not carry: the message shows
+/// them escaped, and a server that sends them may let others split responses.
+fn report_odd_headers(
+    shared: &Shared,
+    host: &str,
+    conn: &mut webprobe_h2::h2::Conn<UpstreamConn>,
+) {
+    let names = conn.take_odd_headers();
+    if !names.is_empty() {
+        shared.log(&format!(
+            "The HTTP/2 response from {host} has a line end or a NUL in the header {}; it is shown escaped",
+            names.join(", ")
+        ));
+    }
+}
+
 /// Before an HTTP/2 connection that streamed goes back to the pool: the
 /// pool's normal read timeout again.
 fn restore_after_stream(conn: &mut webprobe_h2::h2::Conn<UpstreamConn>, ctx: &SendContext) {
@@ -741,6 +757,7 @@ pub fn send_tls_inner(
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
                 shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
+                report_odd_headers(shared, host, &mut conn);
                 let timing = conn.last_timing();
                 if keep_h2 && conn.idle() {
                     restore_after_stream(&mut conn, ctx);
@@ -843,6 +860,7 @@ pub fn send_tls_inner(
         scanner_send_admission(shared)?;
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
+                report_odd_headers(shared, host, &mut conn);
                 let timing = conn.last_timing();
                 // Pool the connection for the next request to this origin.
                 if keep_h2 && !custom_sni && !force_h2 && conn.idle() {
@@ -870,6 +888,7 @@ pub fn send_tls_inner(
                             let r = retry_conn
                                 .exchange(&h2req, sink.as_deref_mut())
                                 .map(|resp| (resp, retry_conn.last_timing()));
+                            report_odd_headers(shared, host, &mut retry_conn);
                             if r.is_ok() && keep_h2 && !custom_sni && !force_h2 && retry_conn.idle()
                             {
                                 restore_after_stream(&mut retry_conn, ctx);
