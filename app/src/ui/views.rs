@@ -811,7 +811,7 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
         // Rows without a number come before those with one.
         7 => (e.param_count).map_or_else(String::new, |n| format!("{n:020}")),
         11 => (logger_start_ms(e)).map_or_else(String::new, |ms| format!("{ms:020}")),
-        0..LOGGER_COLUMNS => logger_cell(e, col),
+        _ if col < LOGGER_COLUMNS => logger_cell(e, col),
         // A regex column; past them is the Bambda column.
         _ => (rules_ui.verdict(e.id))
             .and_then(|v| v.cells.get(col - LOGGER_COLUMNS).cloned())

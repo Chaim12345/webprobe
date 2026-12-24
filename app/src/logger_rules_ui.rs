@@ -470,7 +470,8 @@ mod tests {
             },
         );
         let texts = painted(&mut app);
-        assert!(texts.contains("/keep?id=4711"), "{texts}");
+        assert!(texts.lines().any(|l| l == "/keep"), "{texts}");
+        assert!(texts.lines().any(|l| l == "id=4711"), "{texts}");
         assert!(!texts.contains("/hidden"), "{texts}");
         assert!(texts.lines().any(|l| l == "Order"), "{texts}");
         assert!(texts.lines().any(|l| l == "4711"), "{texts}");
