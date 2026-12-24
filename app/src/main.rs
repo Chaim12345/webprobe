@@ -111,6 +111,7 @@ use webprobe_core::rest_api;
 mod extensions_ui;
 mod project_io;
 mod project_start;
+mod project_trust;
 mod proxy_settings;
 mod recovery;
 mod render_tab;
@@ -398,9 +399,10 @@ impl eframe::App for App {
         self.hold_listeners(restoring);
         if restoring {
             project_start::restoring_view(self, ui);
+            project_trust::window(self, ctx);
             // A driver on the egui-mcp socket still gets its answers.
             self.diag.mcp.frame(ctx);
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            project_start::look_again(self, ctx);
             return;
         }
         // Before anything is drawn: a click on "Run" or another page finds
@@ -420,7 +422,7 @@ impl eframe::App for App {
         // A project being read for Open: switch over when it is ready, and
         // keep looking while it is not.
         if project_start::poll_opening(self) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            project_start::look_again(self, ctx);
         }
         // Montoya project options: apply an extension's Repeater import,
         // then mirror Repeater's settings for the next export (#633).
@@ -483,6 +485,8 @@ impl eframe::App for App {
         extensions_ui::show_ai_consent(self, ctx);
         // #1753: Java is needed and there is none.
         extensions_ui::show_java_ask(self, ctx);
+        // A project someone else made is being opened.
+        project_trust::window(self, ctx);
         // #1702: the "Save as" chooser of Save item, and its write.
         save_as::show(ctx);
         self.shell.toasts.show(ctx);
@@ -1565,13 +1569,9 @@ fn main() {
     // describes the flag (the 2026.11.3 desktop build ignored it). Scripted
     // runs (a fixed tab, no start screen) are not paused either.
     // Settings > Suite > Startup behavior can turn the pause off.
-    if crate::ui_prefs::with(|p| p.suite.pause_tasks_on_start)
-        && start_paused(
-            unpause,
-            std::env::var_os("WEBPROBE_TAB").is_some()
-                || std::env::var_os("WEBPROBE_NO_START_SCREEN").is_some(),
-        )
-    {
+    let scripted = std::env::var_os("WEBPROBE_TAB").is_some()
+        || std::env::var_os("WEBPROBE_NO_START_SCREEN").is_some();
+    if crate::ui_prefs::with(|p| p.suite.pause_tasks_on_start) && start_paused(unpause, scripted) {
         webprobe_core::tasks::set_pause_on_open(&app.shared, true);
         webprobe_core::tasks::set_task_execution_paused(&app.shared, true);
     }
@@ -1600,6 +1600,15 @@ fn main() {
         app.dash.task = dash_view::DashCard::Task(id);
         app.dash.sub = 6;
     }
+    // Before the first project is read. A run that cannot show a window first
+    // cannot ask either.
+    project_files::trust::begin(&project_start::default_project_file(
+        &webprobe_core::paths::Lookup::process().data_dir(),
+    ));
+    let window_waits = restore_before_window(app.diag.screenshot.is_some(), |name| {
+        std::env::var_os(name).is_some()
+    });
+    app.proj.ask_trust = !scripted && !window_waits;
     let restoring = autosave_enabled() && recovery::startup(&mut app);
     if !restoring {
         // #940: no project file to restore, so this is a new session: it
@@ -1628,9 +1637,7 @@ fn main() {
             // user asks, and then these go over the project.
             app.eng.recovery_overrides = Some(overrides);
             Ok(())
-        } else if restore_before_window(app.diag.screenshot.is_some(), |name| {
-            std::env::var_os(name).is_some()
-        }) {
+        } else if window_waits {
             project_io::restore_project(&mut app, true);
             overrides.apply(&mut app)
         } else {
