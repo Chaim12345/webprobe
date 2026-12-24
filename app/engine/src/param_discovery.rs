@@ -815,7 +815,7 @@ fn spans<'t>(text: &'t str, open: &str, ends: &[u8]) -> Vec<(&'t str, u8)> {
 pub fn names_in_response(resp: &[u8]) -> Vec<String> {
     let text = body(resp);
     let mut out = BTreeSet::new();
-    for q in [b'"', b'\''] {
+    for q in *b"\"'" {
         for attr in ["name=", "id="] {
             let found = spans(&text, &format!("{attr}{}", char::from(q)), &[q]);
             out.extend(found.into_iter().map(|(n, _)| n));

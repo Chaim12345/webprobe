@@ -272,8 +272,9 @@ pub fn path_segments(path: &str) -> Vec<String> {
     let mut segments: Vec<String> = Vec::new();
     // Folders keep their trailing slash, as Burp's tree shows them.
     for segment in p.split_inclusive('/').filter(|s| *s != "/") {
+        let full = segments.len() == MAX_LEVELS;
         match segments.last_mut() {
-            Some(rest) if segments.len() == MAX_LEVELS => rest.push_str(segment),
+            Some(rest) if full => rest.push_str(segment),
             _ => segments.push(segment.to_string()),
         }
     }
