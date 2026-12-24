@@ -1138,6 +1138,7 @@ mod tests {
     /// audited when they are all sent.
     #[test]
     fn a_task_that_sends_first_can_be_stopped_while_it_sends() {
+        crate::scan::register_task_ops();
         let shared = Shared::in_memory();
         let (port, hits) = origin();
         let (sent, sending) = std::sync::mpsc::channel();
