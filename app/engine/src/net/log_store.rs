@@ -207,6 +207,10 @@ impl LoggerState {
                 status: e.status.clone(),
                 mime,
                 source: "proxy".to_string(),
+                timing: e.timing,
+                param_count: (!in_file)
+                    .then(|| crate::insertion::parameter_count(&e.req_raw))
+                    .flatten(),
                 hist_id: Some(e.id),
                 // F-26 (#1317): one exchange, one identity.
                 item_uuid: e.item_uuid.clone(),
@@ -254,6 +258,7 @@ pub(super) fn log_send(
     }
     let keep = |b: &[u8], cap: usize| -> Arc<[u8]> { Arc::from(&b[..b.len().min(cap)]) };
     row.truncated = request.len() > request_cap || response.is_some_and(|r| r.len() > response_cap);
+    row.param_count = crate::insertion::parameter_count(request);
     row.request = Some(keep(request, request_cap));
     row.response = response.map(|r| keep(r, response_cap));
     let mut state = store.lock();
@@ -395,6 +400,33 @@ mod tests {
         shared.push_history(item(3, "/later"));
         sync_logger(&shared);
         assert_eq!(paths(&shared), ["/proxied", "/sent", "/later"]);
+    }
+
+    /// UG-19: what the Logger's Param count and Start response timer show, for
+    /// both kinds of row.
+    #[test]
+    fn a_row_has_the_number_of_parameters_and_the_time_of_its_exchange() {
+        let shared = Shared::in_memory();
+        let timing = webprobe_support::hist::Timing {
+            sent_ms: 5,
+            start_nanos: Some(7_000_000),
+            end_nanos: None,
+        };
+        let request = b"POST /a?x=1&y=2 HTTP/1.1\r\nCookie: s=1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nb=2";
+        let mut proxied = item(1, "/a?x=1&y=2");
+        proxied.req_raw = request.to_vec().into();
+        proxied.timing = Some(timing);
+        shared.push_history(proxied);
+        log_send(&shared, LogEntry::default(), request, None);
+        let long = [&request[..], &[b'x'; 70_000]].concat();
+        log_send(&shared, LogEntry::default(), &long, None);
+        let store = log_store(&shared);
+        let store = store.lock();
+        let counts: Vec<_> = (store.logger.entries.iter())
+            .map(|e| e.param_count)
+            .collect();
+        assert_eq!(counts, [Some(4), Some(4), None]);
+        assert_eq!(store.logger.entries[0].timing, Some(timing));
     }
 
     #[test]

@@ -90,6 +90,9 @@ pub struct LogEntry {
     /// `timingData()` on a Logger item). Tool rows carry their own; rows
     /// mirrored from Proxy history read the history item's.
     pub timing: Option<crate::hist::Timing>,
+    /// How many parameters the request has (Burp's "Param count"). `None`
+    /// when it was not counted: it was not at hand, or is very long.
+    pub param_count: Option<u32>,
     /// The scan task whose Scanner sent this row, 0 for none: a task's
     /// own Logger on the Dashboard shows only its rows, as Burp's does.
     pub task: u64,
