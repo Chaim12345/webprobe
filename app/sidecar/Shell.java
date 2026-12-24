@@ -119,7 +119,7 @@ final class Shell {
                 reader.start();
                 Duration t = o.timeout();
                 boolean done;
-                if (t.isPositive()) {
+                if (!t.isZero() && !t.isNegative()) { // isPositive() is Java 18
                     done = p.waitFor(t.toMillis(), TimeUnit.MILLISECONDS);
                 } else {
                     p.waitFor();

@@ -55,7 +55,7 @@ pub fn register() {
     suite::register_extra(
         ToolSpec::new(
             "extension_unload",
-            "Unload a loaded extension by name; its unloading handlers run first.",
+            "Unload a loaded extension by name, for this run; its unloading handlers run first. It stays installed: its files are kept and the desktop app loads it again at the next start.",
             object(
                 json!({"name": {"type": "string", "description": "the name extension_list shows"}}),
                 &["name"],
@@ -149,7 +149,7 @@ fn extension_unload(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
     };
     // Outside the host lock: a sidecar waits up to 5 s for its JVM.
     extension.hooks.unload();
-    shared.log(&format!("Removed extension {name}"));
+    shared.log(&format!("Unloaded extension {name}"));
     Ok(json!({"unloaded": name}).to_string())
 }
 

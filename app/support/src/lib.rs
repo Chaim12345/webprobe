@@ -10,6 +10,7 @@ pub mod cancel;
 pub mod charset;
 pub mod child_env;
 pub mod compare;
+pub mod curl;
 pub mod dedup;
 pub mod diagnostics;
 pub mod digest_auth;

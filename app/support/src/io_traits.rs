@@ -1,6 +1,7 @@
 // Split from net.rs (L5, issue #35). Bodies unchanged; visibility promoted
 // to pub where siblings across the split need access.
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::io::Read;
 use std::io::Write;
 use std::net::TcpStream;
@@ -104,29 +105,27 @@ pub trait ProxyIo: Read + Write {
 /// error) or `timeout` passes. A relay that found nothing to do waits here
 /// instead of waking every few milliseconds (AR-06).
 ///
-/// Where the kernel cannot be asked (not Unix, or the poll failed) this is
-/// a short sleep, which is what the relay did before.
+/// Where the kernel cannot be asked (no socket, or the poll failed) this is
+/// a short sleep.
 pub fn wait_readable(sockets: &[&TcpStream], timeout: Duration) {
-    #[cfg(unix)]
-    if !sockets.is_empty() {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        let flags = PollFlags::IN | PollFlags::RDHUP;
-        #[cfg(not(any(target_os = "linux", target_os = "android")))]
-        let flags = PollFlags::IN;
-        let mut fds: Vec<PollFd> = sockets.iter().map(|s| PollFd::new(*s, flags)).collect();
-        let wait = Timespec {
-            tv_sec: timeout.as_secs() as _,
-            tv_nsec: timeout.subsec_nanos() as _,
-        };
-        match poll(&mut fds, Some(&wait)) {
-            Ok(_) | Err(rustix::io::Errno::INTR) => return,
-            Err(_) => {}
-        }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let flags = PollFlags::IN | PollFlags::RDHUP;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let flags = PollFlags::IN;
+    let mut fds: Vec<PollFd> = sockets.iter().map(|s| PollFd::new(*s, flags)).collect();
+    if !wait_for(&mut fds, timeout) {
+        fallback_pause(timeout.min(SOCKET_WAIT_PAUSE));
     }
-    #[cfg(not(unix))]
-    let _ = sockets;
-    fallback_pause(timeout.min(SOCKET_WAIT_PAUSE));
+}
+
+/// Wait for one of `fds`: poll(2), and WSAPoll on Windows. False when the
+/// kernel could not be asked, so that the caller does not spin.
+fn wait_for(fds: &mut [PollFd], timeout: Duration) -> bool {
+    let wait = Timespec {
+        tv_sec: timeout.as_secs() as _,
+        tv_nsec: timeout.subsec_nanos() as _,
+    };
+    !fds.is_empty() && matches!(poll(fds, Some(&wait)), Ok(_) | Err(rustix::io::Errno::INTR))
 }
 
 /// Make our end of a child's stdin non-blocking, or blocking again. The
@@ -157,24 +156,11 @@ pub fn enlarge_stdin(stdin: &std::process::ChildStdin, bytes: usize) {
 /// passes. A writer whose peer's window is full waits here instead of
 /// sleeping and retrying (AR-06).
 ///
-/// Where the kernel cannot be asked (not Unix, or the poll failed) this is
-/// a short sleep, which is what the writer did before.
+/// Where the poll failed this is a short sleep.
 pub fn wait_writable(socket: &TcpStream, timeout: Duration) {
-    #[cfg(unix)]
-    {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
-        let mut fds = [PollFd::new(socket, PollFlags::OUT)];
-        let wait = Timespec {
-            tv_sec: timeout.as_secs() as _,
-            tv_nsec: timeout.subsec_nanos() as _,
-        };
-        match poll(&mut fds, Some(&wait)) {
-            Ok(_) | Err(rustix::io::Errno::INTR) => return,
-            Err(_) => {}
-        }
+    if !wait_for(&mut [PollFd::new(socket, PollFlags::OUT)], timeout) {
+        fallback_pause(timeout.min(Duration::from_millis(2)));
     }
-    let _ = socket;
-    fallback_pause(timeout.min(Duration::from_millis(2)));
 }
 
 /// What a readiness wait does where the kernel cannot be asked: a plain
@@ -184,8 +170,8 @@ pub fn fallback_pause(at_most: Duration) {
     std::thread::sleep(at_most);
 }
 
-/// The longest a socket wait sleeps where the kernel cannot be asked (not
-/// Unix): data that arrives meanwhile waits at most this long.
+/// The longest a socket wait sleeps where the kernel cannot be asked: data
+/// that arrives meanwhile waits at most this long.
 const SOCKET_WAIT_PAUSE: Duration = Duration::from_millis(10);
 
 /// The peer closed or reset the connection, seen without consuming data.
@@ -197,7 +183,6 @@ const SOCKET_WAIT_PAUSE: Duration = Duration::from_millis(10);
 pub fn tcp_closed(s: &TcpStream) -> bool {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
         let gone = PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR;
         let mut fds = [PollFd::new(s, PollFlags::RDHUP)];
         let zero = Timespec {
@@ -378,11 +363,9 @@ mod tests {
     fn wait_readable_returns_on_data_or_close_and_otherwise_waits() {
         let (server, mut client) = pair();
         let long = Duration::from_secs(5);
-        if cfg!(any(target_os = "linux", target_os = "android")) {
-            let t = std::time::Instant::now();
-            wait_readable(&[&server], Duration::from_millis(80));
-            assert!(t.elapsed() >= Duration::from_millis(70), "idle: waited");
-        }
+        let t = std::time::Instant::now();
+        wait_readable(&[&server], Duration::from_millis(80));
+        assert!(t.elapsed() >= Duration::from_millis(60), "idle: waited");
         client.write_all(b"x").unwrap();
         let t = std::time::Instant::now();
         wait_readable(&[&server], long);
@@ -396,6 +379,41 @@ mod tests {
             t.elapsed() < Duration::from_secs(2),
             "a close wakes the wait"
         );
+    }
+
+    /// A full send buffer lasts the wait out; a peer that reads ends it.
+    #[test]
+    fn wait_writable_returns_when_the_peer_reads_and_otherwise_waits() {
+        let (mut server, mut client) = pair();
+        // Full only when it stays full: the kernel moves bytes on by itself.
+        let mut full = false;
+        while !full {
+            while server.write(&[b'x'; 65536]).is_ok() {}
+            wait_writable(&server, Duration::from_millis(100));
+            full = server.write(b"x").is_err();
+        }
+        let t = std::time::Instant::now();
+        wait_writable(&server, Duration::from_millis(80));
+        assert!(t.elapsed() >= Duration::from_millis(60), "full: waited");
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            client.set_read_timeout(Some(Duration::from_millis(300)))?;
+            std::io::copy(&mut client, &mut std::io::sink())
+        });
+        let t = std::time::Instant::now();
+        wait_writable(&server, Duration::from_secs(10));
+        assert!(t.elapsed() < Duration::from_secs(5), "room wakes the wait");
+        // It ends with the read timeout, once nothing more comes.
+        let _ = reader.join().unwrap();
+    }
+
+    /// No socket to ask about: a short pause, not a busy loop or a long one.
+    #[test]
+    fn a_wait_without_sockets_is_short() {
+        let t = std::time::Instant::now();
+        wait_readable(&[], Duration::from_secs(5));
+        assert!(t.elapsed() >= SOCKET_WAIT_PAUSE);
+        assert!(t.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

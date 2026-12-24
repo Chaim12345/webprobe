@@ -245,13 +245,14 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
 
 // ================= Sessions and macros =================
 
+fn small(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.0).color(theme::ink_faint()));
+}
+
 /// A session rule's URL and parameter scope, and which cookies and
 /// parameters its action updates.
 fn rule_scope(ui: &mut Ui, rule: &mut net::SessionRule) {
     use net::UrlScope;
-    let small = |ui: &mut Ui, text: &str| {
-        ui.label(RichText::new(text).size(12.0).color(theme::ink_faint()));
-    };
     ui.horizontal_wrapped(|ui| {
         ui.add_space(24.0);
         small(ui, "URL scope:");
@@ -295,6 +296,40 @@ fn rule_scope(ui: &mut Ui, rule: &mut net::SessionRule) {
             ui.vertical(|ui| own_scope(ui, scope));
         });
     }
+}
+
+/// How "check session" validates, beside the text it looks for.
+fn check_how(ui: &mut Ui, rule: &mut net::SessionRule, macros: &[String]) {
+    let invalid = rule.check_how.expression(&rule.check).err();
+    let how = &mut rule.check_how;
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(24.0);
+        small(ui, "Look in:");
+        ui.checkbox(&mut how.in_headers, "Headers");
+        ui.checkbox(&mut how.in_body, "Body");
+        ui.checkbox(&mut how.in_redirect, "URL of a redirect");
+        ui.checkbox(&mut how.regex, "Regex");
+        ui.checkbox(&mut how.case_sensitive, "Case-sensitive");
+        if invalid.is_some() {
+            ui.colored_label(theme::bad(), "not a valid expression");
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(24.0);
+        small(ui, "Check with:");
+        const THIS: &str = "This request";
+        let shown = Some(how.by_macro.as_str()).filter(|m| !m.is_empty());
+        egui::ComboBox::from_id_salt("check_by")
+            .selected_text(shown.unwrap_or(THIS).to_string())
+            .width(190.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut how.by_macro, String::new(), THIS);
+                for name in macros {
+                    ui.selectable_value(&mut how.by_macro, name.clone(), name);
+                }
+            });
+        ui.checkbox(&mut how.stop_if_valid, "If valid, apply no further rules");
+    });
 }
 
 /// A comma-separated list of names; a comma is not eaten while typing.
@@ -630,6 +665,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                             "Match indicates valid session",
                         );
                     });
+                    check_how(ui, rule, &macro_names);
                 }
                 ui.add_space(4.0);
             });

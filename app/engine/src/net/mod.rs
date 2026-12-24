@@ -95,6 +95,18 @@ impl Audited {
     fn left_param(&self, request: &[u8], name: &str) -> bool {
         crate::macros::param_location(request, name) == crate::macros::param_location(&self.0, name)
     }
+
+    /// Header `name` of `request` is as the audit found it.
+    fn left_header(&self, request: &[u8], name: &str) -> bool {
+        let values = |raw: &[u8]| -> Vec<String> {
+            let headers = util::parse_http(raw).headers.into_iter();
+            headers
+                .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v)
+                .collect()
+        };
+        values(request) == values(&self.0)
+    }
 }
 
 /// While alive, this thread's Scanner sends belong to an audit of `request`;

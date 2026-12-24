@@ -1,7 +1,7 @@
 //! Java fetched on first use: a pinned Eclipse Temurin JDK for extensions,
 //! Bambdas and script rules on a machine that has none. It is downloaded
-//! only on a yes (the button under Extensions settings, or
-//! `WEBPROBE_FETCH_JAVA=1`), checked against its pinned size and SHA-256, and
+//! only on a yes (the question asked when Java is first needed, the button
+//! under Extensions settings, or `WEBPROBE_FETCH_JAVA=1`), checked against its pinned size and SHA-256, and
 //! unpacked into `<data dir>/jdk/<version>/`. A configured or installed JDK
 //! always wins over it ([`crate::paths::Lookup::java`]).
 
@@ -9,8 +9,8 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -20,7 +20,7 @@ pub use crate::paths::JavaSource;
 use crate::paths::{Lookup, Missing};
 
 /// Set to `1` to let a feature that needs Java download it (headless runs
-/// and tests; the desktop has a button).
+/// and tests; the desktop asks).
 pub const FETCH_ENV: &str = "WEBPROBE_FETCH_JAVA";
 
 /// Why the pinned JDK could not be installed.
@@ -85,6 +85,8 @@ pub enum JavaError {
     Missing(Missing),
     /// None found, and the download failed.
     Download { missing: Missing, error: JdkError },
+    /// None found yet: the user is being asked, or it is on its way.
+    Asked,
 }
 
 impl fmt::Display for JavaError {
@@ -94,6 +96,10 @@ impl fmt::Display for JavaError {
             JavaError::Download { missing, error } => {
                 write!(f, "{missing} The Java download failed: {error}")
             }
+            JavaError::Asked => f.write_str(
+                "Java is needed for this and not here yet. WebProbe asks whether to download it; \
+                 try again when it is there.",
+            ),
         }
     }
 }
@@ -104,6 +110,72 @@ impl From<Missing> for JavaError {
     fn from(m: Missing) -> Self {
         JavaError::Missing(m)
     }
+}
+
+/// Asks the user whether this build may be downloaded, and waits for the
+/// answer.
+pub type AskHook = Box<dyn Fn(&Pin) -> bool + Send + Sync>;
+
+/// The question whether Java may be downloaded (#1753). It is asked once in a
+/// run: what needs Java later goes by the same answer.
+struct Question {
+    hook: OnceLock<AskHook>,
+    answer: Mutex<Option<bool>>,
+    /// Work that does not wait has had it asked ([`java_or_ask`]).
+    asked_aside: AtomicBool,
+}
+
+static QUESTION: Question = Question::new();
+
+impl Question {
+    const fn new() -> Self {
+        Question {
+            hook: OnceLock::new(),
+            answer: Mutex::new(None),
+            asked_aside: AtomicBool::new(false),
+        }
+    }
+
+    /// The user's answer, asked for now when there is none yet. Others that
+    /// need it meanwhile wait for the same one. No when nobody can be asked.
+    fn may_fetch(&self) -> bool {
+        let (Some(ask), Some(pin)) = (self.hook.get(), pin()) else {
+            return false;
+        };
+        let mut answer = self.answer.lock().unwrap_or_else(|p| p.into_inner());
+        *answer.get_or_insert_with(|| ask(pin))
+    }
+
+    /// The download failed: not again in this run, unless the user starts it
+    /// (Extensions settings).
+    fn give_up(&self) {
+        *self.answer.lock().unwrap_or_else(|p| p.into_inner()) = Some(false);
+    }
+
+    /// Whether the answer may still be, or was, a yes. Does not wait.
+    fn is_open(&self) -> bool {
+        self.hook.get().is_some()
+            && pin().is_some()
+            && !matches!(self.answer.try_lock().as_deref(), Ok(Some(false)))
+    }
+}
+
+/// How to ask the user: set once, by the desktop app at its start.
+pub fn set_ask_hook(ask: AskHook) {
+    let _ = QUESTION.hook.set(ask);
+}
+
+/// Whether [`java_fetching`] would now wait for the user: there is no Java,
+/// and a window to ask in.
+pub fn would_ask() -> bool {
+    QUESTION.is_open() && !env_allows() && crate::paths::java().is_err()
+}
+
+static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the pinned JDK is being downloaded or unpacked now.
+pub fn downloading() -> bool {
+    DOWNLOADING.load(Ordering::Relaxed)
 }
 
 /// The java of the pinned JDK, when it has been downloaded and unpacked.
@@ -143,6 +215,7 @@ pub fn ensure() -> Result<PathBuf, JdkError> {
     std::fs::create_dir_all(&root).map_err(|e| io_error(&root, e))?;
     let part = root.join(unique_name(pin.version, "part"));
     tracing::info!("downloading Java {} from {}", pin.version, pin.url);
+    DOWNLOADING.store(true, Ordering::Relaxed);
     let result = curl_fetch(pin, &part).and_then(|()| {
         verify_and_unpack(
             &part,
@@ -153,6 +226,7 @@ pub fn ensure() -> Result<PathBuf, JdkError> {
         )
     });
     let _ = crate::files::remove(&part);
+    DOWNLOADING.store(false, Ordering::Relaxed);
     if let Ok(java) = &result {
         tracing::info!("Java installed at {}", java.display());
         *SEEN.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -161,12 +235,47 @@ pub fn ensure() -> Result<PathBuf, JdkError> {
 }
 
 /// [`crate::paths::java`], downloading the pinned JDK first when there is
-/// none and `WEBPROBE_FETCH_JAVA=1` allows it. For features about to run
-/// Java code; a check that only asks whether Java is there uses
+/// none and `WEBPROBE_FETCH_JAVA=1` or the user allows it. For features about
+/// to run Java code, on a thread that may wait minutes for the answer and the
+/// download; a check that only asks whether Java is there uses
 /// `paths::java`, which never touches the network.
 pub fn java_fetching() -> Result<PathBuf, JavaError> {
-    let allowed = fetch_allowed(std::env::var_os(FETCH_ENV).as_deref());
-    java_fetching_with(&Lookup::process(), allowed, ensure)
+    let may_fetch = || env_allows() || QUESTION.may_fetch();
+    let fetch = || ensure().inspect_err(|_| QUESTION.give_up());
+    java_fetching_with(&Lookup::process(), may_fetch, fetch)
+}
+
+/// [`java_fetching`] for work that must not wait for an answer: a message on
+/// its way through the proxy, the end of a scan, a worker the window waits
+/// for. Without Java it fails at once, and the question and the download go
+/// on beside it.
+pub fn java_or_ask() -> Result<PathBuf, JavaError> {
+    let missing = match crate::paths::java() {
+        Ok(java) => return Ok(java),
+        Err(missing) => missing,
+    };
+    if env_allows() {
+        return java_fetching();
+    }
+    if !QUESTION.is_open() {
+        return Err(missing.into());
+    }
+    if !QUESTION.asked_aside.swap(true, Ordering::Relaxed) {
+        crate::util::spawn_contained("jdk_ask", || {
+            // Nobody else is there to say it.
+            if let Err(JavaError::Download { error, .. }) = java_fetching() {
+                crate::notice::toast(
+                    crate::notice::Level::Error,
+                    format!("Could not download Java: {error}"),
+                );
+            }
+        });
+    }
+    Err(JavaError::Asked)
+}
+
+fn env_allows() -> bool {
+    fetch_allowed(std::env::var_os(FETCH_ENV).as_deref())
 }
 
 fn fetch_allowed(value: Option<&OsStr>) -> bool {
@@ -175,14 +284,14 @@ fn fetch_allowed(value: Option<&OsStr>) -> bool {
 
 fn java_fetching_with(
     lookup: &Lookup,
-    allowed: bool,
+    may_fetch: impl FnOnce() -> bool,
     fetch: impl FnOnce() -> Result<PathBuf, JdkError>,
 ) -> Result<PathBuf, JavaError> {
     let missing = match lookup.java() {
         Ok(java) => return Ok(java),
         Err(missing) => missing,
     };
-    if !allowed {
+    if !may_fetch() {
         return Err(missing.into());
     }
     match fetch() {
@@ -207,34 +316,14 @@ fn unique_name(stem: &str, kind: &str) -> String {
 }
 
 fn curl_fetch(pin: &Pin, part: &Path) -> Result<(), JdkError> {
-    let failed = |detail: String| JdkError::Download {
-        url: pin.url.to_string(),
-        detail,
+    let limit = crate::curl::Limit {
+        bytes: pin.size,
+        seconds: 1800,
     };
-    let out = Command::new("curl")
-        // --disable first: the user's ~/.curlrc (insecure, proxy) must not
-        // apply to downloads that become code.
-        .args([
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--location",
-        ])
-        .args(["--proto", "=https", "--max-time", "1800"])
-        .args(["--max-filesize", &pin.size.to_string()])
-        .arg("--output")
-        .arg(part)
-        .arg("--")
-        .arg(pin.url)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| failed(format!("could not run curl: {e}")))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(failed(err.trim().trim_start_matches("curl: ").to_string()));
-    }
-    Ok(())
+    crate::curl::save(pin.url, part, limit).map_err(|e| JdkError::Download {
+        url: pin.url.to_string(),
+        detail: e.to_string(),
+    })
 }
 
 /// Refuse `archive` unless it has this size and SHA-256.
@@ -427,11 +516,67 @@ mod tests {
         assert!(!fetch_allowed(None));
         let data = scratch("switch");
         let lk = Lookup::with_vars([("WEBPROBE_DATA_DIR", data.clone())]);
-        let err = java_fetching_with(&lk, false, || panic!("fetched without leave"));
+        let err = java_fetching_with(&lk, || false, || panic!("fetched without leave"));
         assert!(matches!(err, Err(JavaError::Missing(_))));
-        let err = java_fetching_with(&lk, true, || Err(JdkError::Unsupported));
+        let err = java_fetching_with(&lk, || true, || Err(JdkError::Unsupported));
         assert!(matches!(err, Err(JavaError::Download { .. })));
         let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn the_user_is_asked_once_and_only_when_java_is_missing() {
+        if pin().is_none() {
+            return;
+        }
+        // Nobody to ask: no.
+        assert!(!Question::new().may_fetch());
+        assert!(!Question::new().is_open());
+        for yes in [true, false] {
+            let asked = std::sync::Arc::new(AtomicU64::new(0));
+            let count = asked.clone();
+            let q = Question::new();
+            let hook: AskHook = Box::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(30));
+                yes
+            });
+            assert!(q.hook.set(hook).is_ok());
+            assert!(q.is_open());
+            // Several that need it at once share one question.
+            std::thread::scope(|s| {
+                let all: Vec<_> = (0..4).map(|_| s.spawn(|| q.may_fetch())).collect();
+                for one in all {
+                    assert_eq!(one.join().unwrap(), yes);
+                }
+            });
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert_eq!(q.is_open(), yes);
+            // A download that failed is not tried again by itself.
+            q.give_up();
+            assert!(!q.is_open() && !q.may_fetch());
+        }
+        let data = scratch("found");
+        let own = put_java(&data.join("own/bin"));
+        let lk = Lookup::with_vars([
+            ("WEBPROBE_DATA_DIR", data.clone()),
+            ("WEBPROBE_JAVA", own.clone()),
+        ]);
+        let java = java_fetching_with(&lk, || panic!("asked"), || panic!("fetched"));
+        assert_eq!(java.unwrap(), own);
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// The real thing, on this platform.
+    #[test]
+    #[ignore = "downloads about 200 MB; the jdk-pins workflow runs it"]
+    fn the_pinned_build_downloads_and_runs() {
+        let java = ensure().unwrap();
+        for (tool, arg) in [("java", "-version"), ("javac", "--version")] {
+            let tool = java.with_file_name(format!("{tool}{}", std::env::consts::EXE_SUFFIX));
+            let out = Command::new(&tool).arg(arg).output().unwrap();
+            assert!(out.status.success(), "{}: {out:?}", tool.display());
+        }
+        assert!(!downloading());
     }
 
     #[test]

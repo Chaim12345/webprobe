@@ -79,6 +79,81 @@ pub fn show_ai_consent(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// The question whether Java may be downloaded, while it is unanswered
+/// (#1753). What needs Java waits for the answer on its own thread. An app
+/// that exits with the question open answers no ([`JavaAsk::close`]).
+#[derive(Default)]
+pub struct JavaAsk {
+    pub pending: std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<bool>>>>,
+}
+
+impl JavaAsk {
+    /// The question as the core asks it: show it, wake the window, wait.
+    pub fn hook(&self, wake: impl Fn() + Send + Sync + 'static) -> webprobe_core::jdk::AskHook {
+        let pending = std::sync::Arc::clone(&self.pending);
+        Box::new(move |_pin| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *pending.lock().unwrap() = Some(tx);
+            wake();
+            rx.recv().unwrap_or(false)
+        })
+    }
+
+    /// Answer an open question with no: the window is closing.
+    pub fn close(&self) {
+        self.pending.lock().unwrap().take();
+    }
+}
+
+/// The open Java question, over whichever tab is shown (called from the
+/// frame loop).
+pub fn show_java_ask(app: &mut App, ctx: &egui::Context) {
+    if app.ext.java_ask.pending.lock().unwrap().is_none() {
+        return;
+    }
+    let mut answer = None;
+    let mut open = true;
+    crate::dialog::window("Java needed")
+        .default_pos(theme::window_pos(ctx))
+        .resizable(false)
+        .show_dialog(ctx, &mut open, |ui| {
+            ui.label("An extension, a Bambda or a script rule needs Java, and none was found on this computer.");
+            let size = webprobe_core::jdk::pin().map_or(200, |pin| pin.size / 1_000_000);
+            ui.label(format!(
+                "WebProbe can download Java 21 (Eclipse Temurin, {size} MB) from Adoptium's releases on GitHub."
+            ));
+            ui.label("It checks the file against a pinned SHA-256 and keeps Java in its own data directory.");
+            ui.horizontal(|ui| {
+                if ui.button("Download Java").clicked() {
+                    answer = Some(true);
+                }
+                if ui
+                    .button("Not now")
+                    .on_hover_text("Later: Extensions > Extensions settings")
+                    .clicked()
+                {
+                    answer = Some(false);
+                }
+            });
+        });
+    // Escape or the close button: nothing is downloaded.
+    if !open {
+        answer = answer.or(Some(false));
+    }
+    let Some(yes) = answer else { return };
+    if let Some(tx) = app.ext.java_ask.pending.lock().unwrap().take() {
+        let _ = tx.send(yes);
+    }
+    if yes {
+        app.shared
+            .log("Extensions: downloading Java (Eclipse Temurin 21)");
+        crate::feedback::toast(
+            crate::feedback::Level::Info,
+            "Downloading Java. What needed it goes on when it is there.",
+        );
+    }
+}
+
 pub fn extensions(app: &mut App, ui: &mut Ui) {
     // Burp's Extensions (live 52685): Installed | BApp Store | APIs | Custom
     // scan checks | Bambda library | Extensions settings. Installed shows the
@@ -205,11 +280,10 @@ fn extension_settings(app: &mut App, ui: &mut Ui) {
 }
 
 /// Which Java extensions, Bambdas and script rules run on, and, when there
-/// is none, the button that downloads one. Nothing is downloaded without it.
+/// is none, the button that downloads one. Nothing is downloaded without a yes.
 fn java_runtime_row(app: &mut App, ui: &mut Ui) {
-    use std::sync::atomic::Ordering;
     let found = webprobe_core::jdk::in_use_recent();
-    let downloading = app.ext.java_downloading.load(Ordering::SeqCst);
+    let downloading = webprobe_core::jdk::downloading();
     ui.horizontal(|ui| {
         ui.label(RichText::new("Java runtime").size(12.5));
         if let Some((java, source)) = found {
@@ -248,12 +322,9 @@ fn java_runtime_row(app: &mut App, ui: &mut Ui) {
 /// Download the pinned JDK on a worker thread; the event log and a toast
 /// report the outcome.
 fn download_java(app: &mut App) {
-    use std::sync::atomic::Ordering;
     let Some(pin) = webprobe_core::jdk::pin() else {
         return;
     };
-    app.ext.java_downloading.store(true, Ordering::SeqCst);
-    let flag = std::sync::Arc::clone(&app.ext.java_downloading);
     let shared = std::sync::Arc::clone(&app.shared);
     webprobe_core::util::spawn_contained("jdk_download", move || {
         shared.log(&format!(
@@ -280,7 +351,6 @@ fn download_java(app: &mut App) {
                 );
             }
         }
-        flag.store(false, Ordering::SeqCst);
         shared.wake();
     });
 }
@@ -2681,6 +2751,33 @@ mod tests {
         let ask = std::thread::spawn(move || hook("gone.ext"));
         std::thread::sleep(std::time::Duration::from_millis(50));
         q.pending.lock().unwrap().pop_front();
+        assert!(!ask.join().unwrap());
+    }
+
+    /// #1753: what needs Java waits for the answer, and closing the window
+    /// is a no.
+    #[test]
+    fn the_java_question_waits_for_its_answer() {
+        let mut app = App::new(crate::net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let hook = app.ext.java_ask.hook(|| {});
+        let pin = webprobe_core::jdk::PINS[0];
+        let ask = std::thread::spawn(move || hook(&pin));
+        while app.ext.java_ask.pending.lock().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!ask.is_finished());
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| show_java_ask(&mut app, ui.ctx()));
+        assert!(!ask.join().unwrap());
+        assert!(app.ext.java_ask.pending.lock().unwrap().is_none());
+
+        // Closing WebProbe is a no as well.
+        let hook = app.ext.java_ask.hook(|| {});
+        let ask = std::thread::spawn(move || hook(&pin));
+        while app.ext.java_ask.pending.lock().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.ext.java_ask.close();
         assert!(!ask.join().unwrap());
     }
 

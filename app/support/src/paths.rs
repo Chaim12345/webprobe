@@ -152,6 +152,14 @@ pub(crate) fn java_in(dir: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// True for the `/usr/bin/java` every Mac has when no Java is installed in
+/// `homes`: that program then only says so, and is no Java to use.
+fn empty_java_stub(os: &str, java: &Path, homes: &[PathBuf]) -> bool {
+    os == "macos"
+        && java == Path::new("/usr/bin/java")
+        && !homes.iter().any(|dir| java_in(dir).is_some())
+}
+
 /// Where a set of Burp resource files is read from: an extracted
 /// directory (for scan configurations, the `BuiltInConfigs` directory; its
 /// sibling `Preferences` holds Burp's defaults) or the burpsuite.jar itself.
@@ -638,7 +646,14 @@ impl Lookup {
                 candidates.extend(JAVA_NAMES.iter().map(|n| (dir.join(n), JavaSource::Path)));
             }
         }
-        if let Some(found) = candidates.iter().find(|(p, _)| p.is_file()) {
+        // The places the stub looks in itself (`/usr/libexec/java_home -V`).
+        let mut apple = vec![PathBuf::from("/Library/Java/JavaVirtualMachines")];
+        apple.extend(
+            self.var("HOME")
+                .map(|home| home.join("Library/Java/JavaVirtualMachines")),
+        );
+        let runs = |p: &Path| p.is_file() && !empty_java_stub(std::env::consts::OS, p, &apple);
+        if let Some(found) = candidates.iter().find(|(p, _)| runs(p)) {
             return Ok(found.clone());
         }
         if let Some(java) = self.downloaded_java() {
@@ -702,7 +717,7 @@ impl Lookup {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&tmp);
-        let result = compile_bridge(java, api_jar, &tmp).map_err(|e| {
+        let result = compile_bridge(java, api_jar, &tmp, &[]).map_err(|e| {
             let _ = std::fs::remove_dir_all(&tmp);
             format!("could not run the Java compiler: {e}")
         })?;
@@ -877,6 +892,7 @@ fn compile_bridge(
     java: &Path,
     api_jar: &Path,
     tmp: &Path,
+    options: &[&str],
 ) -> std::io::Result<std::process::Output> {
     let src = tmp.join("src");
     let written = MONTOYA_BRIDGE_SOURCES
@@ -891,8 +907,9 @@ fn compile_bridge(
                 "-proc:none",
                 "-encoding",
                 "UTF-8",
-                "-cp",
             ])
+            .args(options)
+            .arg("-cp")
             .arg(api_jar)
             .arg("-d")
             .arg(tmp)
@@ -1316,7 +1333,13 @@ mod tests {
         std::fs::create_dir_all(&shared).unwrap();
         std::fs::write(shared.join("Engine.java"), "class Engine { broken").unwrap();
         let tmp = data.join("classes-tmp-test");
-        assert!(compile_bridge(&java, &api, &tmp).unwrap().status.success());
+        // For the oldest Java WebProbe accepts, whichever one is installed here.
+        let compiled = compile_bridge(&java, &api, &tmp, &["--release", "17"]).unwrap();
+        assert!(
+            compiled.status.success(),
+            "{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
         assert!(tmp.join("Engine.class").is_file() && tmp.join("MontoyaBridge.class").is_file());
         assert!(!tmp.join("src").exists(), "the private sources are removed");
         let _ = std::fs::remove_dir_all(&data);
@@ -1456,5 +1479,27 @@ mod tests {
             "developer paths at run time:\n{}",
             offenders.join("\n")
         );
+    }
+
+    /// A Mac without Java has a `/usr/bin/java` all the same. It counts only
+    /// when it has a Java to start, or the download would never be offered.
+    #[test]
+    fn the_java_of_a_mac_without_java_does_not_count() {
+        let dir = scratch("mac-stub");
+        let homes = [dir.join("none"), dir.clone()];
+        let stub = Path::new("/usr/bin/java");
+        assert!(empty_java_stub("macos", stub, &homes));
+        assert!(!empty_java_stub("linux", stub, &homes));
+        let own = Path::new("/opt/homebrew/opt/openjdk/bin/java");
+        assert!(!empty_java_stub("macos", own, &homes));
+        let bin = dir.join("temurin-21.jdk/Contents/Home/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            bin.join(format!("java{}", std::env::consts::EXE_SUFFIX)),
+            "",
+        )
+        .unwrap();
+        assert!(!empty_java_stub("macos", stub, &homes));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
