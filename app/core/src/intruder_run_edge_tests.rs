@@ -78,6 +78,9 @@ fn csv_field_quotes_only_when_needed() {
     );
     assert_eq!(csv_field("@SUM(1)"), "'@SUM(1)");
     assert_eq!(csv_field("-1"), "'-1");
+    // A spreadsheet drops these before it looks for a formula.
+    assert_eq!(csv_field("\t=1+1"), "'\t=1+1");
+    assert_eq!(csv_field("\r=1+1"), "\"'\r=1+1\"");
 }
 
 #[test]
