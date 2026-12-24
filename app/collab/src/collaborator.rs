@@ -38,8 +38,16 @@ pub const DEFAULT_HTTP_PORT: u16 = 8090;
 pub const DEFAULT_DNS_PORT: u16 = 15353;
 /// A non-privileged SMTP port (25 needs root); point the relay at it.
 pub const DEFAULT_SMTP_PORT: u16 = 2525;
-/// Bound on retained interactions, so a noisy probe cannot grow memory forever.
+/// Bound on the interactions the table shows, so a noisy probe cannot grow
+/// memory forever. What a scan waits for does not depend on it
+/// ([`CollaboratorState::take_unmatched`]).
 pub const MAX_INTERACTIONS: usize = 500;
+/// The server is not polled while this many interactions wait to be matched: it
+/// deletes what it hands out, and keeps the rest until the next poll.
+const HOLD_POLL_AT: usize = 1_000;
+/// Interactions of the local listeners that wait to be matched at most: they
+/// cannot be told to wait. A matcher runs ten times a second.
+const MAX_LOCAL_UNMATCHED: usize = 10_000;
 /// Seconds between polls of an interactsh server unless set otherwise.
 pub const DEFAULT_POLL_SECS: u64 = 3;
 /// Bound on retained generated payloads.
@@ -151,6 +159,21 @@ pub struct Interaction {
 }
 
 impl Interaction {
+    /// About how much memory it takes.
+    pub(crate) fn size(&self) -> usize {
+        let detail = match &self.detail {
+            InteractionDetail::Http(http) => {
+                let headers = http.headers.iter();
+                let headers: usize = headers.map(|(name, value)| name.len() + value.len()).sum();
+                http.method.len() + http.target.len() + headers + http.body.len()
+            }
+            InteractionDetail::Dns(dns) => dns.qname.len() + dns.raw_query.len(),
+            InteractionDetail::Smtp(smtp) => smtp.from.len() + smtp.conversation.len(),
+        };
+        let token = self.token.as_ref().map_or(0, String::len);
+        std::mem::size_of::<Self>() + self.source.len() + token + detail
+    }
+
     pub fn kind(&self) -> InteractionKind {
         match self.detail {
             InteractionDetail::Http(_) => InteractionKind::Http,
@@ -208,6 +231,11 @@ pub struct Payload {
 struct InteractionLog {
     next_id: AtomicU64,
     entries: Mutex<VecDeque<Interaction>>,
+    /// Those with a payload id that no matcher has seen yet (#1785). The bounds
+    /// of the table, its retention and "Clear" do not touch them.
+    unmatched: Mutex<Vec<Interaction>>,
+    /// It was said that local ones were left out.
+    overflowed: AtomicBool,
     /// Drop interactions older than this many seconds (0 keeps them until
     /// the MAX_INTERACTIONS bound pushes them out).
     retention_secs: AtomicU64,
@@ -218,10 +246,13 @@ impl InteractionLog {
         Self {
             next_id: AtomicU64::new(1),
             entries: Mutex::new(VecDeque::new()),
+            unmatched: Mutex::new(Vec::new()),
+            overflowed: AtomicBool::new(false),
             retention_secs: AtomicU64::new(0),
         }
     }
 
+    /// Record what a local listener received.
     fn record(
         &self,
         at: u64,
@@ -229,32 +260,71 @@ impl InteractionLog {
         token: Option<String>,
         detail: InteractionDetail,
     ) -> u64 {
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        self.add(at, source, token, detail, MAX_LOCAL_UNMATCHED)
+    }
+
+    /// Record what the server handed out. It has deleted it, so all of it waits
+    /// for the matcher; [`Self::poll_unless_behind`] bounds how much that is.
+    fn record_remote(
+        &self,
+        at: u64,
+        source: String,
+        token: Option<String>,
+        detail: InteractionDetail,
+    ) -> u64 {
+        self.add(at, source, token, detail, usize::MAX)
+    }
+
+    fn add(
+        &self,
+        at: u64,
+        source: String,
+        token: Option<String>,
+        detail: InteractionDetail,
+        most_unmatched: usize,
+    ) -> u64 {
         let mut entries = lock(&self.entries);
-        self.expire(&mut entries, at);
-        while entries.len() >= MAX_INTERACTIONS {
-            entries.pop_front();
-        }
-        entries.push_back(Interaction {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let interaction = Interaction {
             id,
             at,
             source,
             token,
             detail,
-        });
+        };
+        // Without a payload id there is nothing to match.
+        if interaction.token.is_some() {
+            let mut unmatched = lock(&self.unmatched);
+            if unmatched.len() < most_unmatched {
+                unmatched.push(interaction.clone());
+            } else if !self.overflowed.swap(true, Ordering::SeqCst) {
+                tell(
+                    "The local Collaborator listeners receive more than scans can match: some interactions raise no issue",
+                );
+            }
+        }
+        self.expire(&mut entries, at);
+        while entries.len() >= MAX_INTERACTIONS {
+            entries.pop_front();
+        }
+        entries.push_back(interaction);
         id
     }
 
-    /// Interactions with an id above `after`, oldest first (ids rise
-    /// monotonically, so this walks only the new tail).
-    fn since(&self, after: u64) -> Vec<Interaction> {
-        let entries = lock(&self.entries);
-        let fresh = entries.iter().rev().take_while(|i| i.id > after).count();
-        entries
-            .iter()
-            .skip(entries.len() - fresh)
-            .cloned()
-            .collect()
+    fn take_unmatched(&self) -> Vec<Interaction> {
+        std::mem::take(&mut *lock(&self.unmatched))
+    }
+
+    /// Poll the server, or leave what it has there while many interactions wait
+    /// to be matched. So at most [`HOLD_POLL_AT`] and one response wait here.
+    fn poll_unless_behind<T, E>(
+        &self,
+        poll: impl FnOnce() -> Result<Vec<T>, E>,
+    ) -> Result<Vec<T>, E> {
+        if lock(&self.unmatched).len() >= HOLD_POLL_AT {
+            return Ok(Vec::new());
+        }
+        poll()
     }
 
     fn snapshot(&self) -> Vec<Interaction> {
@@ -277,6 +347,12 @@ impl InteractionLog {
     fn len(&self) -> usize {
         lock(&self.entries).len()
     }
+}
+
+/// Tell the user that interactions were lost.
+fn tell(text: &str) {
+    tracing::error!(target: "webprobe", event_code = "oast.interactions.lost", error = %text, "Collaborator interactions were lost");
+    webprobe_support::notice::toast(webprobe_support::notice::Level::Error, text);
 }
 
 /// State shared with the listener worker threads.
@@ -912,20 +988,29 @@ impl CollaboratorState {
             Arc::clone(&error),
             Arc::clone(&self.log),
         );
+        let poll_log = Arc::clone(&self.log);
         let polling = polling::PollTask::start(
             move || Duration::from_secs(poll_secs.load(Ordering::SeqCst).clamp(1, 3600)),
-            move || poll_session.poll(),
+            move || poll_log.poll_unless_behind(|| poll_session.poll()),
             move |result| match result {
                 Ok(items) => {
                     *lock(&err) = None;
                     for it in items {
                         if let Some(detail) = remote_detail(&it) {
                             let token = (!it.unique_id.is_empty()).then(|| it.unique_id.clone());
-                            log.record(unix_secs(), it.remote_address.clone(), token, detail);
+                            let source = it.remote_address.clone();
+                            log.record_remote(unix_secs(), source, token, detail);
                         }
                     }
                 }
-                Err(e) => *lock(&err) = Some(e.to_string()),
+                Err(e) => {
+                    let text = e.to_string();
+                    // The next good poll takes the error off the tab.
+                    if matches!(&e, polling::PollFailure::Failed(e) if e.lost_interactions()) {
+                        tell(&text);
+                    }
+                    *lock(&err) = Some(text);
+                }
             },
             move || cleanup_session.deregister(),
         );
@@ -985,9 +1070,11 @@ impl CollaboratorState {
         self.log.snapshot()
     }
 
-    /// Interactions recorded after the one with id `after`.
-    pub fn interactions_since(&self, after: u64) -> Vec<Interaction> {
-        self.log.since(after)
+    /// The interactions with a payload id that were recorded since the last
+    /// call, oldest first, whatever the table still shows. For the one matcher
+    /// of this Collaborator: they are handed out once.
+    pub fn take_unmatched(&self) -> Vec<Interaction> {
+        self.log.take_unmatched()
     }
 
     pub fn interaction_count(&self) -> usize {
@@ -2075,22 +2162,89 @@ mod tests {
         });
     }
 
-    /// Review finding 14: only interactions newer than the last matched one
-    /// are handed out, oldest first.
-    #[test]
-    fn interactions_since_returns_only_the_new_tail() {
-        let log = InteractionLog::new();
-        let smtp = || InteractionDetail::Smtp(SmtpInteraction::default());
-        let ids: Vec<u64> = (0..5)
-            .map(|i| log.record(unix_secs(), format!("s{i}"), None, smtp()))
-            .collect();
-        assert_eq!(log.since(0).iter().map(|i| i.id).collect::<Vec<_>>(), ids);
-        assert_eq!(
-            log.since(ids[2]).iter().map(|i| i.id).collect::<Vec<_>>(),
-            ids[3..].to_vec()
-        );
-        assert!(log.since(ids[4]).is_empty());
+    fn dns_lookup() -> InteractionDetail {
+        InteractionDetail::Dns(DnsInteraction {
+            qname: "x".into(),
+            qtype: 1,
+            raw_query: Vec::new(),
+        })
     }
+
+    /// Review finding 14: an interaction is matched once.
+    #[test]
+    fn unmatched_interactions_are_handed_out_once_and_in_order() {
+        let log = InteractionLog::new();
+        let record = |token: Option<&str>| {
+            log.record(1, "s".into(), token.map(str::to_string), dns_lookup())
+        };
+        let first = [record(Some("a")), record(Some("b"))];
+        record(None);
+        let ids = |log: &InteractionLog| -> Vec<u64> {
+            log.take_unmatched().iter().map(|i| i.id).collect()
+        };
+        assert_eq!(ids(&log), first);
+        assert!(ids(&log).is_empty());
+        let next = record(Some("a"));
+        assert_eq!(ids(&log), [next]);
+        assert_eq!(log.len(), 4, "the table keeps them");
+    }
+
+    /// #1785: red while the scanner read the table, which keeps 500.
+    #[test]
+    fn a_finding_is_raised_however_many_interactions_follow_in_one_poll() {
+        for cleared in [false, true] {
+            let st = CollaboratorState::new();
+            let oob = crate::oob::OobState::default();
+            let issue = webprobe_support::issues::ScanIssue::default();
+            oob.register("probe".into(), None, issue);
+            let record = |token: String| {
+                st.log
+                    .record_remote(unix_secs(), "192.0.2.1".into(), Some(token), dns_lookup());
+            };
+            record("probe".into());
+            for n in 0..3_000 {
+                record(format!("other{n}"));
+            }
+            assert_eq!(st.interaction_count(), MAX_INTERACTIONS);
+            if cleared {
+                st.clear_interactions();
+            }
+            let raised = oob.match_new(&st);
+            assert_eq!(raised.len(), 1, "cleared: {cleared}");
+            assert_eq!(raised[0].name, "External service interaction (DNS)");
+            // An extension's or a BCheck's payload is asked for later.
+            assert_eq!(oob.observed_for(&["other0".to_string()]).len(), 1);
+            assert!(oob.match_new(&st).is_empty(), "once");
+        }
+    }
+
+    #[test]
+    fn the_server_keeps_its_interactions_while_many_wait_to_be_matched() {
+        let log = InteractionLog::new();
+        let poll = || log.poll_unless_behind(|| Ok::<_, String>(vec![()]));
+        for n in 0..HOLD_POLL_AT {
+            assert_eq!(poll().unwrap().len(), 1, "{n} wait");
+            log.record_remote(1, "s".into(), Some("t".into()), dns_lookup());
+        }
+        assert!(poll().unwrap().is_empty(), "not asked");
+        assert_eq!(log.take_unmatched().len(), HOLD_POLL_AT);
+        assert_eq!(poll().unwrap().len(), 1, "asked again");
+    }
+
+    /// Nobody matches: the local listeners cannot fill the memory. One
+    /// response of the server is kept whole all the same.
+    #[test]
+    fn only_local_interactions_are_bounded_while_nobody_matches() {
+        let log = InteractionLog::new();
+        for _ in 0..MAX_LOCAL_UNMATCHED + 5 {
+            log.record(1, "s".into(), Some("t".into()), dns_lookup());
+        }
+        log.record_remote(1, "s".into(), Some("r".into()), dns_lookup());
+        let waiting = log.take_unmatched();
+        assert_eq!(waiting.len(), MAX_LOCAL_UNMATCHED + 1);
+        assert_eq!(waiting.last().unwrap().token.as_deref(), Some("r"));
+    }
+
     use std::collections::HashSet;
 
     #[test]
