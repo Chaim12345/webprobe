@@ -1063,7 +1063,44 @@ pub fn results_xml(rows: &[Arc<ResultRow>], sets: usize, cfg: &AttackSettings) -
     out
 }
 
-/// Row order for a click-sorted column: numeric when both cells parse.
+/// What a cell sorts by. One total order over all cells of a column (the
+/// variants in this order, then their values), however they are mixed: a
+/// comparison that is numeric for some pairs and textual for others can go
+/// in circles, and `sort_by` may panic on one that does.
+enum SortKey {
+    Empty,
+    Number(f64),
+    Text(String),
+}
+
+impl SortKey {
+    fn of(cell: String) -> SortKey {
+        if cell.is_empty() {
+            return SortKey::Empty;
+        }
+        // `parse` also takes "nan" and "inf", which are words in a payload.
+        match cell.parse::<f64>() {
+            Ok(n) if n.is_finite() => SortKey::Number(n),
+            _ => SortKey::Text(cell),
+        }
+    }
+
+    fn compare(&self, other: &SortKey) -> std::cmp::Ordering {
+        let rank = |key: &SortKey| match key {
+            SortKey::Empty => 0,
+            SortKey::Number(_) => 1,
+            SortKey::Text(_) => 2,
+        };
+        match (self, other) {
+            (SortKey::Number(a), SortKey::Number(b)) => a.total_cmp(b),
+            (SortKey::Text(a), SortKey::Text(b)) => a.cmp(b),
+            _ => rank(self).cmp(&rank(other)),
+        }
+    }
+}
+
+/// Row order for a click-sorted column: empty cells, then numbers by value,
+/// then text; equal cells by request number. Descending is the exact reverse.
 pub fn sort_order(
     rows: &[Arc<ResultRow>],
     sets: usize,
@@ -1072,17 +1109,21 @@ pub fn sort_order(
     asc: bool,
 ) -> Vec<usize> {
     let mut order: Vec<usize> = (0..rows.len()).collect();
-    let keys: Vec<String> = rows
+    let keys: Vec<SortKey> = rows
         .iter()
-        .map(|r| r.cells(sets, cfg).get(col).cloned().unwrap_or_default())
+        .map(|r| {
+            let mut cells = r.cells(sets, cfg);
+            SortKey::of(if col < cells.len() {
+                cells.swap_remove(col)
+            } else {
+                String::new()
+            })
+        })
         .collect();
     order.sort_by(|&a, &b| {
-        let (ka, kb) = (&keys[a], &keys[b]);
-        let ord = match (ka.parse::<f64>(), kb.parse::<f64>()) {
-            (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
-            _ => ka.cmp(kb),
-        };
-        let ord = ord.then(rows[a].number.cmp(&rows[b].number));
+        let ord = keys[a]
+            .compare(&keys[b])
+            .then(rows[a].number.cmp(&rows[b].number));
         if asc { ord } else { ord.reverse() }
     });
     order
