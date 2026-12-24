@@ -1315,7 +1315,11 @@ pub fn os_cmd_output_hit(
         format!("{value}\"&echo {a}^{b}&\""),
     ];
     for payload in payloads {
-        let (request, response) = send(&payload)?;
+        // One payload the server gives no answer to says nothing about the
+        // next (#1837).
+        let Some((request, response)) = send(&payload) else {
+            continue;
+        };
         let parts = util::parse_http(&response);
         let body = &response[parts.head_len.min(response.len())..];
         if body.windows(joined.len()).any(|w| w == joined.as_bytes()) {
@@ -2061,7 +2065,9 @@ fn decode_breakout(
             payload.extend(spell(gt));
             let raw = crate::scan::insertion::inject_payload_bytes(&cx.req, ip, &payload);
             let key = format!("decode:{name}:{tag}");
-            let resp = rec.send(cx, &key, &raw)?;
+            let Some(resp) = rec.send(cx, &key, &raw) else {
+                continue 'spelling;
+            };
             let html = util::get_header(&util::parse_http(&resp).headers, "Content-Type")
                 .is_none_or(|ct| ct.to_ascii_lowercase().contains("html"));
             let (_, body) = status_body(&resp);

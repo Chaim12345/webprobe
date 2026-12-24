@@ -513,6 +513,50 @@ fn open_redirect_follows_burp_zuag() {
     assert_eq!(zw9s_encode("//a1/"), "%2f%2fa1%2f");
 }
 
+/// #1837: a value given to `location` itself redirects as `location.href`
+/// does; the same text elsewhere does not.
+#[test]
+fn a_script_that_sets_location_is_an_open_redirect() {
+    let found = |before: &str, after: &str| {
+        run_open_redirect_check("home", ScanSpeed::Normal, |p| {
+            Some(
+                format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{before}{p}{after}")
+                    .into_bytes(),
+            )
+        })
+        .is_some()
+    };
+    for sink in [
+        "window.location = \"",
+        "window.location=\"",
+        "location = \"",
+        "document.location = \"",
+        "top . location = \"",
+        "window.top.location = \"",
+        "location.replace(\"",
+        "window.location.assign( \"",
+        "go();location.replace(\"",
+    ] {
+        assert!(found(&format!("<script>{sink}"), "\")</script>"), "{sink}");
+    }
+    assert!(found("<button onclick=\"location='", "'\">Go</button>"));
+    for (before, after) in [
+        // A comparison, other names, a path under the site, a comment.
+        ("<script>if (location == \"", "\") {}</script>"),
+        ("<script>var userLocation = \"", "\";</script>"),
+        ("<script>shop.location = \"", "\";</script>"),
+        ("<script>x = {location: \"", "\"};</script>"),
+        ("<script>location = \"/go/", "\";</script>"),
+        ("<script>location.search = \"", "\";</script>"),
+        ("<script>// location = \"", "\n</script>"),
+        // Not a script at all.
+        ("<div location=\"", "\"></div>"),
+        ("<p>Set window.location = \"", "\" to go on.</p>"),
+    ] {
+        assert!(!found(before, after), "{before}");
+    }
+}
+
 /// Minimal percent-decoder for the test server below.
 fn pct_decode(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
@@ -852,6 +896,20 @@ fn known_file_follow_up_retrieves_only_with_a_clean_control() {
         }
     };
     assert!(known_file_follow_up("page", b"", flaky).is_none());
+
+    // One request without an answer, on a probe or a control, does not end
+    // the search for the other files (#1837).
+    for silent in ["Web.config", "Web.configX"] {
+        let serve = |p: &str| -> Option<Vec<u8>> {
+            (p != silent).then(|| match p {
+                "Web.config" => b"<system.web>x</system.web>".to_vec(),
+                "WEB-INF/web.xml" => b"<web-app><servlet/></web-app>".to_vec(),
+                _ => Vec::new(),
+            })
+        };
+        let hit = known_file_follow_up("page", b"", serve).expect(silent);
+        assert_eq!(hit.payload, "WEB-INF/web.xml", "{silent}");
+    }
 
     // The marker already on the baseline page: never reported.
     let serve = |p: &str| -> Option<Vec<u8>> {

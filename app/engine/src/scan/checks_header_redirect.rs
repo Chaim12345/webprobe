@@ -101,6 +101,26 @@ pub fn js_redirect_at(body: &str, pos: usize) -> bool {
     .any(|s| letters.ends_with(s))
 }
 
+/// Whether the string that opens right before `pos` is given to `location`
+/// itself: `location = "..."`, `location.assign("...")` or
+/// `location.replace("...")`, plain or through window, document, self, top,
+/// parent or this. Burp's sink list has only the `href` form (#1837). Only
+/// in a script or an event handler: elsewhere `location="..."` may be any
+/// attribute or text.
+fn js_location_at(body: &str, pos: usize) -> bool {
+    static SINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?:^|[^\w$.-])(?:(?:window|document|self|top|parent|this)\s*\.\s*)*location\s*(?:=|\.\s*(?:assign|replace)\s*\()\s*["'`]$"#,
+        )
+        .expect("a fixed pattern")
+    });
+    let start = body.floor_char_boundary(pos.saturating_sub(80));
+    body.get(start..pos).is_some_and(|b| SINK.is_match(b))
+        // An event handler's value, or a script's string, code or template
+        // literal: not text, another attribute or a comment.
+        && matches!(webprobe_xss::classify(body, pos), 12..=18 | 26)
+}
+
 /// The redirect target in `resp` that contains `needle`, as (target, offset
 /// of the needle). Script sinks yield the body from the reflection onwards.
 pub fn redirect_target_with(resp: &[u8], needle: &str) -> Option<(String, usize)> {
@@ -118,7 +138,7 @@ pub fn redirect_target_with(resp: &[u8], needle: &str) -> Option<(String, usize)
     let low = body.to_ascii_lowercase();
     let mut from = 0;
     while let Some(i) = low.get(from..).and_then(|s| s.find(&nl)).map(|x| x + from) {
-        if js_redirect_at(&body, i) {
+        if js_redirect_at(&body, i) || js_location_at(&body, i) {
             return Some((body[i..].to_string(), 0));
         }
         from = i + 1;

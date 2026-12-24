@@ -552,12 +552,15 @@ fn jwt_public_keys(cx: &ScanCtx, token: &webprobe_support::jwt::Jwt) -> Vec<(Vec
     let host_keys = match cached {
         Some(k) => k,
         None => {
-            let mut k = Vec::new();
+            let (mut k, mut complete) = (Vec::new(), true);
             for path in JWK_SET_PATHS {
                 if cx.stopped() {
+                    complete = false;
                     break;
                 }
-                if let Some(resp) = burp_send(cx, &host_request(cx, "GET", path, &[], b""))
+                let resp = burp_send(cx, &host_request(cx, "GET", path, &[], b""));
+                complete &= resp.as_ref().is_some_and(|r| status_body(r).0 != 0);
+                if let Some(resp) = resp
                     && status_body(&resp).0 == 200
                 {
                     k.extend(jw::rsa_keys_in(
@@ -565,7 +568,11 @@ fn jwt_public_keys(cx: &ScanCtx, token: &webprobe_support::jwt::Jwt) -> Vec<(Vec
                     ));
                 }
             }
-            fetched.lock().insert(origin, k.clone());
+            // A stop or a request without an answer says nothing about the
+            // host's keys: the next token asks again (#1837).
+            if complete {
+                fetched.lock().insert(origin, k.clone());
+            }
             k
         }
     };
@@ -973,7 +980,9 @@ pub fn find_sub(hay: &[u8], needle: &[u8]) -> bool {
 /// XPath error signatures of burp.Ze2s (decoded strings), with the API
 /// each suggests (Zwvf.ZK: 1 ASP.NET, 2 Java). The grouping by API is
 /// WebProbe's reading of the vendor names; Burp's index tables are stripped.
-pub const XPATH_ERRORS: [(&str, u8); 11] = [
+/// The last ones are WebProbe's own (#1837): 3 PHP, 4 libxml2 as other
+/// languages report it (lxml, Nokogiri).
+pub const XPATH_ERRORS: [(&str, u8); 20] = [
     ("System.Xml.XPath", 1),
     ("MS.Internal.Xml.XPath", 1),
     ("has an invalid token", 1),
@@ -985,6 +994,15 @@ pub const XPATH_ERRORS: [(&str, u8); 11] = [
     ("misquoted literal", 2),
     ("Extra illegal tokens", 2),
     ("Expression must evaluate to a node-set", 2),
+    ("SimpleXMLElement::xpath()", 3),
+    ("DOMXPath::query()", 3),
+    ("DOMXPath::evaluate()", 3),
+    ("XPathEvalError", 4),
+    ("XPathSyntaxError", 4),
+    ("Nokogiri::XML::XPath::SyntaxError", 4),
+    ("xmlXPathEval", 4),
+    ("xmlXPathCompiledEval", 4),
+    ("xmlXPathCompOpEval", 4),
 ];
 
 /// The first XPath error signature in `body` the baseline does not have.
@@ -1041,10 +1059,11 @@ impl PointCheck for XPathInjection {
                     util::html_encode(quote),
                     ip.describe_short(false)
                 );
-                detail.push_str(if api == 1 {
-                    "<br><br>The application appears to be using the ASP.NET XPath APIs."
-                } else {
-                    "<br><br>The application appears to be using the Java XPath APIs."
+                detail.push_str(match api {
+                    1 => "<br><br>The application appears to be using the ASP.NET XPath APIs.",
+                    2 => "<br><br>The application appears to be using the Java XPath APIs.",
+                    3 => "<br><br>The application appears to be using the PHP XPath APIs.",
+                    _ => "<br><br>The application appears to be using the libxml2 XPath APIs.",
                 });
                 cx.report(vec![
                     mk_point("XPath injection", "high", "Firm", &cx.entry, ip, detail)
@@ -1801,6 +1820,74 @@ impl PointCheck for StaticJsReflected {
             .collect();
         if !issues.is_empty() {
             cx.report(issues);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// #1837: a stop, or a request without an answer, is not remembered as
+    /// "this host has no keys".
+    #[test]
+    fn keys_that_could_not_be_fetched_are_asked_for_again() {
+        let up = Arc::new(AtomicBool::new(false));
+        let serving = up.clone();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = super::super::tests::lab_serve(listener, move |_, path, _| {
+            if !serving.load(Ordering::SeqCst) {
+                return String::new();
+            }
+            let (status, body) = if path == "/.well-known/jwks.json" {
+                (
+                    "200 OK",
+                    r#"{"keys":[{"kty":"RSA","n":"abcd","e":"AQAB"}]}"#,
+                )
+            } else {
+                ("404 Not Found", "")
+            };
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        });
+        let shared = crate::net::Shared::in_memory();
+        let cx = super::super::timing_gate_tests::ctx(&shared, port);
+        // Put together here: a whole token in the source reads as a leaked one.
+        let parts = ["eyJhbGciOiJSUzI1NiJ9", "eyJzdWIiOiJhIn0", "c2lnbmF0dXJl"];
+        let token = webprobe_support::jwt::Jwt::parse(&parts.join(".")).unwrap();
+        // The host gives no answer, then the scan is stopped.
+        assert!(jwt_public_keys(&cx, &token).is_empty());
+        up.store(true, Ordering::SeqCst);
+        shared.scan.run().stop.store(true, Ordering::SeqCst);
+        assert!(jwt_public_keys(&cx, &token).is_empty());
+        shared.scan.run().stop.store(false, Ordering::SeqCst);
+        assert_eq!(jwt_public_keys(&cx, &token).len(), 1);
+        // Once known they are kept.
+        up.store(false, Ordering::SeqCst);
+        assert_eq!(jwt_public_keys(&cx, &token).len(), 1);
+    }
+
+    #[test]
+    fn xpath_errors_of_php_and_libxml2_are_known() {
+        for (error, api) in [
+            (
+                "Warning: SimpleXMLElement::xpath(): Invalid predicate in",
+                3,
+            ),
+            (
+                "Warning: DOMXPath::query(): Invalid expression in /srv/a.php",
+                3,
+            ),
+            ("lxml.etree.XPathEvalError: Invalid predicate", 4),
+            ("xmlXPathCompOpEval: parameter error", 4),
+        ] {
+            let found = xpath_error_in(error.as_bytes(), b"<p>ok</p>").map(|(_, api)| api);
+            assert_eq!(found, Some(api), "{error}");
+            assert!(xpath_error_in(error.as_bytes(), error.as_bytes()).is_none());
         }
     }
 }

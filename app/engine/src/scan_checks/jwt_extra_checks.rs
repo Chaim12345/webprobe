@@ -99,11 +99,15 @@ fn answer_of(resp: &[u8], tok: &str) -> (String, String) {
     (p.status, body)
 }
 
+/// `tok` with another character in the middle of its signature. The last
+/// character will not do: some of its bits stand for nothing, and many
+/// decoders ignore them, so the token may still be valid (#1837).
 fn corrupt(tok: &str) -> String {
-    let mut t = tok.to_string();
-    let last = t.pop().unwrap_or('A');
-    t.push(if last == 'A' { 'B' } else { 'A' });
-    t
+    let start = tok.rfind('.').map_or(0, |i| i + 1);
+    let at = start + (tok.len() - start) / 2;
+    let other = if tok[at..].starts_with('A') { "B" } else { "A" };
+    let rest = tok.get(at + 1..).unwrap_or("");
+    format!("{}{other}{rest}", &tok[..at])
 }
 
 /// JWT credential exposure and NUL-truncated signature verification.
@@ -218,6 +222,17 @@ mod tests {
         assert!(
             set_cookie_for(resp.as_bytes(), "session").is_some_and(|v| !v.contains("HttpOnly"))
         );
-        assert_ne!(corrupt(T), T);
+        // Changed in the middle of the signature, where every bit counts.
+        for signature in ["AAAA", "dKYqiXCmVJ4", "dKYqiXCAVJ4", "x"] {
+            let token = format!("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhIn0.{signature}");
+            let changed = corrupt(&token);
+            let (head, bad) = changed.rsplit_once('.').unwrap();
+            assert_eq!(head, "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhIn0");
+            let differs: Vec<usize> = (0..signature.len())
+                .filter(|&i| bad.as_bytes()[i] != signature.as_bytes()[i])
+                .collect();
+            assert_eq!(bad.len(), signature.len());
+            assert_eq!(differs, [signature.len() / 2], "{changed}");
+        }
     }
 }
