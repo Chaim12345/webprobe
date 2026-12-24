@@ -52,29 +52,14 @@ final class Wire {
                 String line;
                 while ((line = in.next()) != null) {
                     if (line.isBlank()) continue;
-                    long read = TRACE ? System.nanoTime() : 0;
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> msg = (Map<String, Object>) Json.parse(line);
-                    if (TRACE) msg.put("stamps", read + "," + System.nanoTime());
-                    if ("sent".equals(msg.get("type"))) {
-                        CompletableFuture<Map<String, Object>> f = PENDING.remove((int) num(msg.get("sid")));
-                        if (f != null) f.complete(msg);
-                    } else if (str(msg, "type", "").startsWith("engine.")) {
-                        EngineRun.frame(str(msg, "type", ""), msg);
-                    } else if (str(msg, "type", "").startsWith("ws.client-")) {
-                        // Taken here, not by the main loop: a handler may
-                        // be waiting for one of these.
-                        WsSocket.frame(str(msg, "type", ""), msg);
-                    } else if (lanes && QUEUED.get() == 0 && MontoyaBridge.lane(str(msg, "type", "")) != null) {
-                        // Straight to its lane, which saves the hop through
-                        // the main loop; never past a message that waits there.
-                        MontoyaBridge.dispatch(str(msg, "type", ""), msg);
-                    } else {
-                        QUEUED.incrementAndGet();
-                        INBOX.add(msg);
+                    // One line that cannot be handled costs that line only.
+                    try {
+                        take(line);
+                    } catch (Throwable e) {
+                        skipped(line, e);
                     }
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 Logs.error("[bridge] stdin reader: " + e);
             }
             // Nothing will be answered any more: whoever waits hears it now.
@@ -84,6 +69,51 @@ final class Wire {
         }, "bridge-stdin");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** One line from WebProbe. */
+    private static void take(String line) {
+        long read = TRACE ? System.nanoTime() : 0;
+        @SuppressWarnings("unchecked")
+        Map<String, Object> msg = (Map<String, Object>) Json.parse(line);
+        if (TRACE) msg.put("stamps", read + "," + System.nanoTime());
+        String type = str(msg, "type", "");
+        if (type.equals("sent")) {
+            CompletableFuture<Map<String, Object>> f = PENDING.remove((int) num(msg.get("sid")));
+            if (f != null) f.complete(msg);
+        } else if (type.startsWith("engine.")) {
+            EngineRun.frame(type, msg);
+        } else if (type.startsWith("ws.client-")) {
+            // Taken here, not by the main loop: a handler may be waiting for
+            // one of these.
+            WsSocket.frame(type, msg);
+        } else if (lanes && QUEUED.get() == 0 && MontoyaBridge.lane(type) != null) {
+            // Straight to its lane, which saves the hop through the main
+            // loop; never past a message that waits there.
+            MontoyaBridge.dispatch(type, msg);
+        } else {
+            QUEUED.incrementAndGet();
+            INBOX.add(msg);
+        }
+    }
+
+    /** The number of a reply; inside a string its quotes would be escaped. */
+    private static final java.util.regex.Pattern SID = java.util.regex.Pattern.compile("\"sid\":(\\d{1,9})\\b");
+
+    /** Says that a line was left out, and why. When it was a reply (too
+     *  large for the memory, say), its call hears that now. */
+    private static void skipped(String line, Throwable why) {
+        Logs.error("[bridge] a message of " + line.length() + " characters from WebProbe was skipped: " + why);
+        if (!line.contains("\"type\":\"sent\"")) return;
+        java.util.regex.Matcher m = SID.matcher(line);
+        CompletableFuture<Map<String, Object>> f = m.find() ? PENDING.remove(Integer.parseInt(m.group(1))) : null;
+        if (f != null) f.completeExceptionally(new java.io.IOException("its answer could not be read: " + why));
+    }
+
+    /** How long a send may take: the usual wait, and on top of it the time
+     *  the extension gives the server to answer (at most a day). */
+    static long waitMs(Long timeoutMs) {
+        return 120_000 + (timeoutMs == null ? 0 : Math.max(0, Math.min(timeoutMs, 86_400_000L)));
     }
 
     /** The lines of a stream. A line is decoded once and whole, however
@@ -166,7 +196,7 @@ final class Wire {
         send("{\"type\":\"send\",\"sid\":" + sid + ",\"raw\":" + Json.esc(b64(raw)) + ",\"host\":" + Json.esc(host)
                 + ",\"port\":" + port + ",\"secure\":" + secure + extra + "}");
         try {
-            Map<String, Object> r = f.get(120, TimeUnit.SECONDS);
+            Map<String, Object> r = f.get(waitMs(timeoutMs), TimeUnit.MILLISECONDS);
             Object resp = r.get("raw");
             if (timing != null) {
                 timing[0] = r.get("timing");
