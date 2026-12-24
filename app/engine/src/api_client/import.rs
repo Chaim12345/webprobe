@@ -687,9 +687,7 @@ fn insomnia(text: &str) -> Result<Collection, ApiClientError> {
             &field(env, "name"),
         );
     }
-    let lost = of_type("request")
-        .count()
-        .saturating_sub(counts(&items).1);
+    let lost = of_type("request").count().saturating_sub(counts(&items).1);
     if lost > 0 {
         notes.add(
             "requests whose folder is missing or could not be read were left out",
@@ -1098,9 +1096,7 @@ mod tests {
     /// each level, 4 of them would be 4^32 items.
     #[test]
     fn a_broken_insomnia_file_does_not_hang_the_import() {
-        let folder = |parent: &str| {
-            serde_json::json!({"_id": "g", "_type": "request_group", "parentId": parent, "name": "f"})
-        };
+        let folder = |parent: &str| serde_json::json!({"_id": "g", "_type": "request_group", "parentId": parent, "name": "f"});
         let mut resources = vec![
             serde_json::json!({"_id": "w", "_type": "workspace", "name": "Shop"}),
             folder("w"),
@@ -1148,27 +1144,27 @@ mod tests {
                 "auth": {"mode": auth}}})
         };
         let doc = serde_json::json!({"name": "B", "version": "1",
-            "root": {
-                "docs": "About B",
-                "request": {
-                    "auth": {"mode": "bearer", "bearer": {"token": "{{grant}}"}},
-                    "headers": [{"name": "X-Team", "value": "red", "enabled": true},
-                        {"name": "X-Where", "value": "root", "enabled": true}],
-                    "vars": {"req": [{"name": "base", "value": "https://api.test", "enabled": true}]},
-                    "script": {"req": "bru.setVar('a', 1)"}}},
-            "environments": [{"name": "Lab", "variables": []}],
-            "items": [
-                request("one", "inherit", serde_json::json!([
-                    {"name": "x-team", "value": "blue", "enabled": true}])),
-                {"type": "folder", "name": "f",
-                    "root": {"request": {
-                        "auth": {"mode": "none"},
-                        "headers": [{"name": "X-Where", "value": "folder", "enabled": true}],
-                        "vars": {"req": [{"name": "v", "value": "1", "enabled": true}]}}},
-                    "items": [
-                        request("two", "inherit", serde_json::json!([])),
-                        request("three", "ntlm", serde_json::json!([]))]},
-            ]})
+        "root": {
+            "docs": "About B",
+            "request": {
+                "auth": {"mode": "bearer", "bearer": {"token": "{{grant}}"}},
+                "headers": [{"name": "X-Team", "value": "red", "enabled": true},
+                    {"name": "X-Where", "value": "root", "enabled": true}],
+                "vars": {"req": [{"name": "base", "value": "https://api.test", "enabled": true}]},
+                "script": {"req": "bru.setVar('a', 1)"}}},
+        "environments": [{"name": "Lab", "variables": []}],
+        "items": [
+            request("one", "inherit", serde_json::json!([
+                {"name": "x-team", "value": "blue", "enabled": true}])),
+            {"type": "folder", "name": "f",
+                "root": {"request": {
+                    "auth": {"mode": "none"},
+                    "headers": [{"name": "X-Where", "value": "folder", "enabled": true}],
+                    "vars": {"req": [{"name": "v", "value": "1", "enabled": true}]}}},
+                "items": [
+                    request("two", "inherit", serde_json::json!([])),
+                    request("three", "ntlm", serde_json::json!([]))]},
+        ]})
         .to_string();
         let c = import_collection(&doc, ImportFormat::Bruno).unwrap();
         assert_eq!(c.description, "About B");

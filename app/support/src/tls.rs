@@ -183,7 +183,8 @@ pub fn retire_ca(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let backup = dir.join(format!("ca.json.retired-{secs}"));
-    crate::files::replace(&file, &backup).map_err(|e| format!("Could not set the CA aside: {e}"))?;
+    crate::files::replace(&file, &backup)
+        .map_err(|e| format!("Could not set the CA aside: {e}"))?;
     Ok(backup)
 }
 

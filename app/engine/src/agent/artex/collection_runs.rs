@@ -473,7 +473,10 @@ mod tests {
         let results = || (0..150).map(|n| json!({"number": n})).collect::<Vec<_>>();
         let cut = fuzz_answer(results(), DEFAULT_ROWS);
         assert_eq!(cut["results"].as_array().unwrap().len(), 100);
-        assert_eq!((&cut["sent"], &cut["not_listed"]), (&json!(150), &json!(50)));
+        assert_eq!(
+            (&cut["sent"], &cut["not_listed"]),
+            (&json!(150), &json!(50))
+        );
         assert!(cut["note"].as_str().unwrap().contains("limit"), "{cut}");
         let whole = fuzz_answer(results(), 150);
         assert_eq!(whole["results"].as_array().unwrap().len(), 150);
