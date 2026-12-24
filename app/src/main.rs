@@ -81,6 +81,7 @@ use webprobe_glenv as gl_env;
 mod history_filter;
 use webprobe_core::intruder;
 mod issue_view;
+mod item_commands;
 mod jwt_tab;
 mod kept_ui;
 use webprobe_core::intruder_run;
@@ -408,6 +409,7 @@ impl eframe::App for App {
         // Montoya project(): the extension bridge learns which file is open.
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
         project_io::keep_recovery_log(self);
+        item_commands::run_ready(self, ctx);
         // #1702: saves and exports default to the project's folder.
         save_dir::set_project(&self.proj.path);
         // Autosave once a minute when the project changed.

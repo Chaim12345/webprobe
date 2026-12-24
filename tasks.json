@@ -2596,8 +2596,8 @@
       "title": "Commands on history items read the messages off the UI thread",
       "acceptance": "No menu command on history or site map items reads the project file on the UI thread, whatever the number of items selected.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Left by DL-6, whose frame guard covers drawing. Send to, Copy, Save items, Record an issue and the GraphQL branch window read the messages of the items they act on where the click is handled: one item should not be noticed, a selection of thousands will be (not measured). An item that is shown is at hand already."
+      "status": "done",
+      "notes": "Left by DL-6, whose frame guard covers drawing. Send to, Copy, Save items, Record an issue and the GraphQL branch window read the messages of the items they act on where the click is handled: one item should not be noticed, a selection of thousands will be (not measured). An item that is shown is at hand already. 2026-12-24: such a command reads its messages on a worker and runs when they are there; it is dropped when another project is opened first. A test runs one on 300 items and checks that the UI thread reads none."
     },
     {
       "id": "AC-1",

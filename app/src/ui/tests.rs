@@ -3108,9 +3108,8 @@ mod manual_issue_ui_tests {
         );
     }
 
-    /// The history menu wiring maps every selected row to a dialog message,
-    /// response or not (#1338 review): 3 seeded rows, one without a
-    /// response, through the same entries step "issue_create" runs.
+    /// Every item becomes a dialog message, response or not (#1338 review):
+    /// 3 items, one without a response, as "Record an issue" maps them.
     #[test]
     fn the_multi_row_issue_create_maps_every_selected_row() {
         let mut app = App::new(net::Shared::in_memory());
@@ -3124,14 +3123,12 @@ mod manual_issue_ui_tests {
             resp_raw: resp.map(|r| r.to_vec().into()),
             ..Default::default()
         };
-        let rows = vec![
-            mk(1, "/a", Some(&resp)).into(),
-            mk(2, "/b", None).into(),
-            mk(3, "/c", Some(&resp)).into(),
+        let entries = [
+            mk(1, "/a", Some(&resp)),
+            mk(2, "/b", None),
+            mk(3, "/c", Some(&resp)),
         ];
-        let ids = vec![1, 2, 3];
-        let (entries, messages) = super::super::history::issue_dialog_entries(&rows, &ids);
-        assert_eq!(entries.len(), 3, "every selected row is picked up");
+        let messages = super::super::history::dialog_messages(&entries);
         assert_eq!(messages.len(), 3);
         assert!(messages[0].1.is_some() && messages[2].1.is_some());
         assert!(
@@ -5948,6 +5945,7 @@ mod site_map_window_tests {
             "Save items",
             egui::PointerButton::Primary,
         );
+        crate::item_commands::settle(&mut app);
         let files = crate::save_as::take_asked();
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["item-1.http", "item-2.http"]);
