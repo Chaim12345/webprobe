@@ -205,12 +205,75 @@ fn fetch_raw(
     e
 }
 
-/// Whether the scan's detailed scope excludes `url` (#1027).
+/// Whether the scan's detailed scope (#1027) or the Target scope (#1794)
+/// excludes `url`.
 pub fn excluded(shared: &Shared, url: &str) -> bool {
-    crate::scan_config::run_config(shared)
-        .lock()
-        .crawl
-        .excluded(url)
+    let config = crate::scan_config::run_config(shared);
+    let by_scan = config.lock().crawl.excluded(url);
+    by_scan || shared.scope.lock().excludes(url)
+}
+
+/// What one crawl may request. Every crawl engine asks it, and asks just
+/// before the request, so a rule added meanwhile counts.
+pub struct CrawlScope {
+    shared: Arc<Shared>,
+    /// The crawl began inside the Target scope and stays there (#1885).
+    inside: bool,
+    /// The crawl has a session, which a log out link would end.
+    signed_in: bool,
+    left_out: webprobe_support::sync::Mutex<BTreeSet<String>>,
+}
+
+impl CrawlScope {
+    pub fn of(shared: &Arc<Shared>, start_url: &str) -> Self {
+        let inside = {
+            let scope = shared.scope.lock();
+            scope.narrows() && scope.in_scope(start_url)
+        };
+        Self {
+            shared: shared.clone(),
+            inside,
+            signed_in: !start_cookies(shared, start_url).is_empty(),
+            left_out: Default::default(),
+        }
+    }
+
+    /// `url` must not be requested at all: a rule excludes it, or it would
+    /// end the session.
+    pub fn refuses(&self, url: &str) -> bool {
+        excluded(&self.shared, url) || self.signed_in && crate::crawl_login::ends_session(url)
+    }
+
+    /// `url` is a page for this crawl.
+    pub fn follows(&self, url: &str) -> bool {
+        let follows =
+            !self.refuses(url) && (!self.inside || self.shared.scope.lock().in_scope(url));
+        if !follows {
+            self.left_out.lock().insert(url.to_string());
+        }
+        follows
+    }
+
+    /// Whether a browser's requests have to be held and looked at.
+    fn holds(&self) -> bool {
+        self.inside || self.signed_in || self.shared.scope.lock().has_excludes()
+    }
+
+    /// Say in the task's log how many links were left out.
+    pub fn report(&self) {
+        let links = self.left_out.lock().len();
+        if links > 0 {
+            self.shared.event(
+                webprobe_support::diagnostics::Level::Info,
+                "crawl.scope.left_out",
+                "The crawl left out links that the scope does not allow",
+                &[webprobe_support::diagnostics::Field::Count(
+                    "links",
+                    links as u64,
+                )],
+            );
+        }
+    }
 }
 
 /// "Audit selected items": just the URL itself.
@@ -405,6 +468,7 @@ pub fn crawl_expanding_in(
     // in place of an audit's while it runs.
     let _timeouts = limits.timeouts.enter();
     let started = std::time::Instant::now();
+    let scope = CrawlScope::of(shared, start_url);
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
     let push = |p: String,
@@ -413,7 +477,7 @@ pub fn crawl_expanding_in(
                 queue: &mut VecDeque<(String, usize)>| {
         // #1027: an excluded location is never queued, so never requested.
         let url = format!("{}://{authority}{p}", if https { "https" } else { "http" });
-        if limits.excluded(&url) {
+        if !scope.follows(&url) {
             return;
         }
         if seen.len() < limits.max_locations && seen.insert(limits.crawl_key(&p)) {
@@ -433,7 +497,7 @@ pub fn crawl_expanding_in(
     .filter(|(_, on)| *on)
     .map(|(p, _)| p)
     .filter(|p| {
-        !limits.excluded(&format!(
+        scope.follows(&format!(
             "{}://{authority}{p}",
             if https { "https" } else { "http" }
         ))
@@ -495,7 +559,7 @@ pub fn crawl_expanding_in(
                 "{}://{authority}{path}",
                 if https { "https" } else { "http" }
             );
-            if limits.excluded(&url) || !seen.insert(limits.crawl_key(path)) {
+            if !scope.follows(&url) || !seen.insert(limits.crawl_key(path)) {
                 continue;
             }
             let e = fetch(
@@ -651,6 +715,7 @@ pub fn crawl_expanding_in(
             *slot = (*slot).max(left);
         }
     }
+    scope.report();
     let skipped = memory.skipped - skipped_before;
     if skipped > 0 {
         shared.event(
@@ -1016,6 +1081,108 @@ mod tests {
                     || p.eq_ignore_ascii_case("/logout")),
             "an excluded path reached the origin: {seen:?}"
         );
+    }
+
+    /// A site with an application under /app/ and pages outside it; its port
+    /// and the paths it was asked for.
+    fn app_site() -> (u16, Arc<webprobe_support::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let got = Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+        let log = got.clone();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    let mut lines = std::io::BufReader::new(s.try_clone().unwrap()).lines();
+                    let Some(Ok(first)) = lines.next() else {
+                        return;
+                    };
+                    while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+                    let path = first.split(' ').nth(1).unwrap_or_default().to_string();
+                    let page = match path.as_str() {
+                        "/app/" => concat!(
+                            "<img src=/static/logo><a href=/app/ok>ok</a> <a href=/other/a>out</a> ",
+                            "<a href=/app/admin/delete>delete</a> <a href=/app/logout>bye</a> ",
+                            "<form action=/app/admin/save><input name=a><input type=submit></form>",
+                            "<button onclick=\"fetch('/app/admin/wipe')\">Wipe</button> ",
+                            "<button onclick=\"location='/other/b'\">Leave</button>"
+                        ),
+                        _ => "ok",
+                    };
+                    log.lock().push(path);
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                        page.len()
+                    );
+                });
+            }
+        });
+        (port, got)
+    }
+
+    /// The Target scope of an [`app_site`]: its application without the
+    /// administration.
+    fn app_scope(port: u16) -> crate::net::ScopeRules {
+        let rule = |path: &str, include| crate::net::ScopeRule {
+            include,
+            ..crate::net::ScopeRule::include(format!("http://127.0.0.1:{port}{path}"), false)
+        };
+        crate::net::ScopeRules::new(vec![rule("/app/", true), rule("/app/admin", false)])
+    }
+
+    fn asked(got: &webprobe_support::sync::Mutex<Vec<String>>, start: &str) -> bool {
+        got.lock().iter().any(|p| p.starts_with(start))
+    }
+
+    /// #1794, #1885: a crawl that begins in the Target scope stays in it,
+    /// and none requests what the scope excludes.
+    #[test]
+    fn a_crawl_keeps_to_the_target_scope() {
+        let (port, got) = app_site();
+        let shared = Shared::in_memory();
+        let start = format!("http://127.0.0.1:{port}/app/");
+        *shared.scope.lock() = app_scope(port);
+        crawl_expanding(&shared, &start);
+        assert!(asked(&got, "/app/ok") && asked(&got, "/app/logout"));
+        let paths = got.lock().clone();
+        assert!(
+            paths
+                .iter()
+                .all(|p| p.starts_with("/app/") && !p.starts_with("/app/admin")),
+            "{paths:?}"
+        );
+        assert!(crawl_single(&shared, &format!("{start}admin/x")).is_empty());
+
+        // One that begins outside it is held back by the exclusions only.
+        got.lock().clear();
+        *shared.scope.lock() = app_scope(1);
+        crawl_expanding(&shared, &start);
+        assert!(asked(&got, "/other/a") && asked(&got, "/app/admin"));
+
+        // A session does not follow the link that ends it.
+        got.lock().clear();
+        crate::crawl_login::seed(&shared, "127.0.0.1", "sid=1");
+        crawl_expanding(&shared, &start);
+        assert!(asked(&got, "/app/ok") && !asked(&got, "/app/logout"));
+    }
+
+    #[test]
+    fn a_browser_crawl_keeps_to_the_target_scope_against_live_browser() {
+        if chromium_binary().is_none() {
+            return;
+        }
+        let (port, got) = app_site();
+        let shared = Shared::in_memory();
+        *shared.scope.lock() = app_scope(port);
+        let start = format!("http://127.0.0.1:{port}/app/");
+        let seen = browser_crawl_with(&shared, &start, false).unwrap();
+        assert!(asked(&got, "/app/ok"));
+        assert!(asked(&got, "/static/logo"), "the page loads whole");
+        assert!(!asked(&got, "/app/admin") && !asked(&got, "/other/"));
+        assert!(!seen.iter().any(|r| r.url.contains("/app/admin")));
     }
 
     /// A site of `/` linking to /p0../p11, answering after `delay_ms`;
@@ -1493,7 +1660,7 @@ struct Cdp {
     next: u64,
     seen: Vec<SeenRequest>,
     dom_route: Option<DomRoute>,
-    /// What a signed-in crawl may load ([`Gate`]).
+    /// What the crawl may load ([`Gate`]).
     gate: Option<Gate>,
     /// The page's load event fired since the last [`Cdp::settle`] began.
     loaded: bool,
@@ -1508,30 +1675,25 @@ struct Cdp {
     dialogs: usize,
 }
 
-/// The requests a signed-in browser crawl may send (#1665). It clicks
-/// controls and submits forms with the tester's session, so every request is
-/// held at the network layer first: a URL the target scope or the scan's own
-/// exclusions leave out is not sent, nor one that would end the session.
+/// The requests a browser crawl may send (#1665, #1794). It clicks controls
+/// and submits forms, maybe with the tester's session, so every request is
+/// held at the network layer first when there is something to hold back.
 struct Gate {
-    shared: Arc<Shared>,
+    scope: Arc<CrawlScope>,
     /// The requests refused so far, "METHOD URL".
     refused: BTreeSet<String>,
 }
 
 impl Gate {
-    fn new(shared: &Arc<Shared>) -> Gate {
-        Gate {
-            shared: shared.clone(),
-            refused: BTreeSet::new(),
-        }
-    }
-
     /// The answer to one `Fetch.requestPaused`.
     fn reply(&mut self, event: &serde_json::Value) -> (&'static str, serde_json::Value) {
         let id = &event["requestId"];
         let url = event["request"]["url"].as_str().unwrap_or("");
         let method = event["request"]["method"].as_str().unwrap_or("GET");
-        if self.refuses(url) {
+        // What a page loads may lie outside the scope's paths; a page that a
+        // click or a script opens may not.
+        let page = event["resourceType"] == "Document";
+        if self.scope.refuses(url) || page && !self.scope.follows(url) {
             self.refused.insert(format!("{method} {url}"));
             return (
                 "Fetch.failRequest",
@@ -1542,12 +1704,6 @@ impl Gate {
             "Fetch.continueRequest",
             serde_json::json!({"requestId": id}),
         )
-    }
-
-    fn refuses(&self, url: &str) -> bool {
-        excluded(&self.shared, url)
-            || crate::crawl_login::ends_session(url)
-            || self.shared.scope.lock().excludes(url)
     }
 }
 
@@ -2543,13 +2699,13 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
     // crawl fails.
     // Someone has the live view open (#1665): Obscura has no renderer and
     // would give it no picture, so the automatic choice is Chromium then. It
-    // is too for a signed-in crawl, whose every request must pass the
+    // is too for a crawl whose every request must pass the
     // [`Gate`]: Obscura does not hold stylesheets back for it.
     let obscura = engine.is_empty()
         && webprobe_support::paths::obscura()
             .is_ok_and(|bin| obscura_ignores_cert_errors(&bin.display().to_string()));
     let chromium_first =
-        crate::crawl_live::watched(shared) || !start_cookies(shared, start_url).is_empty();
+        crate::crawl_live::watched(shared) || CrawlScope::of(shared, start_url).holds();
     if obscura
         && !chromium_first
         && let Ok(seen) = browser_crawl_with(shared, start_url, true)
@@ -2599,6 +2755,7 @@ fn set_cookies_params(
 /// [`browser_crawl`] with Obscura (`obscura`) or Chromium, driven over the
 /// same DevTools protocol.
 fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> BrowserCrawl {
+    let scope = Arc::new(CrawlScope::of(shared, start_url));
     let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let bin = if obscura {
         webprobe_support::paths::obscura()
@@ -2740,19 +2897,31 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 serde_json::json!({ "urls": blocked }),
             )?;
         }
-        // The crawl's session (#1665). The gate comes first: without it the
-        // crawl stays signed out.
+        // What must not be requested is held back before the first page
+        // loads. A browser that cannot do that crawls signed out, and not at
+        // all where the scope excludes something.
+        let held = scope.holds() && {
+            cdp.gate = Some(Gate {
+                scope: scope.clone(),
+                refused: BTreeSet::new(),
+            });
+            let held = cdp.call(
+                "Fetch.enable",
+                serde_json::json!({"patterns": [{"urlPattern": "*"}]}),
+            );
+            if held.is_err() && shared.scope.lock().has_excludes() {
+                return Err("the browser cannot hold back the pages out of scope".into());
+            }
+            held.is_ok()
+        };
+        // The crawl's session (#1665).
         let cookies = start_cookies(shared, start_url);
         let mut signed_in = false;
         if !cookies.is_empty() {
-            cdp.gate = Some(Gate::new(shared));
-            signed_in = cdp
-                .call(
-                    "Fetch.enable",
-                    serde_json::json!({"patterns": [{"urlPattern": "*"}]}),
-                )
-                .and_then(|_| cdp.call("Network.setCookies", set_cookies_params(&origin, &cookies)))
-                .is_ok();
+            signed_in = held
+                && cdp
+                    .call("Network.setCookies", set_cookies_params(&origin, &cookies))
+                    .is_ok();
             let (level, name, message) = if signed_in {
                 (
                     webprobe_support::diagnostics::Level::Info,
@@ -2778,8 +2947,10 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         }
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut queue: VecDeque<(String, usize)> = VecDeque::new();
-        seen.insert(start_url.to_string());
-        queue.push_back((start_url.to_string(), 0));
+        if scope.follows(start_url) {
+            seen.insert(start_url.to_string());
+            queue.push_back((start_url.to_string(), 0));
+        }
         let mut pages = 0;
         let mut form_keys: BTreeSet<String> = BTreeSet::new();
         let mut clicked: BTreeSet<String> = BTreeSet::new();
@@ -2837,6 +3008,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             for l in links {
                 let l = l.trim_end_matches('#').to_string();
                 if same_origin(&l, &origin)
+                    && scope.follows(&l)
                     && seen.len() < limits.max_locations
                     && seen.insert(l.clone())
                 {
@@ -2876,6 +3048,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                     };
                     let l = l.trim_end_matches('#').to_string();
                     if same_origin(&l, &origin)
+                        && scope.follows(&l)
                         && seen.len() < limits.max_locations
                         && seen.insert(l.clone())
                     {
@@ -2896,6 +3069,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 for l in opened.into_iter().chain(revealed) {
                     let l = l.trim_end_matches('#').to_string();
                     if same_origin(&l, &origin)
+                        && scope.follows(&l)
                         && seen.len() < limits.max_locations
                         && seen.insert(l.clone())
                     {
@@ -2935,7 +3109,10 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                         .collect::<Vec<_>>()
                         .join(",")
                 );
-                if !same_origin(&f.action, &origin) || !form_keys.insert(key) {
+                if !same_origin(&f.action, &origin)
+                    || !scope.follows(&f.action)
+                    || !form_keys.insert(key)
+                {
                     continue;
                 }
                 // Burp's crawler fills and submits in the browser, twice
@@ -2969,6 +3146,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                     for l in revealed {
                         let l = l.trim_end_matches('#').to_string();
                         if same_origin(&l, &origin)
+                            && scope.follows(&l)
                             && seen.len() < limits.max_locations
                             && seen.insert(l.clone())
                         {
@@ -3026,6 +3204,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 for l in here.into_iter().chain(revealed) {
                     let l = l.trim_end_matches('#').to_string();
                     if same_origin(&l, &origin)
+                        && scope.follows(&l)
                         && seen.len() < limits.max_locations
                         && seen.insert(l.clone())
                     {
@@ -3046,6 +3225,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             );
         }
         let refused = cdp.gate.take().map(|g| g.refused).unwrap_or_default();
+        scope.report();
         let out: Vec<SeenRequest> = cdp
             .seen
             .iter()

@@ -1542,9 +1542,9 @@ fn crawl_run(
                     // Only the start origin is crawled and audited, whatever
                     // the browser was led to request.
                     let start = crate::crawl::origin_of(url).unwrap_or_default();
+                    let scope = crate::crawl::CrawlScope::of(shared, url);
                     for r in seen.into_iter().filter(|r| {
-                        crate::crawl::same_origin(&r.url, &start)
-                            && !crate::crawl::excluded(shared, &r.url)
+                        crate::crawl::same_origin(&r.url, &start) && scope.follows(&r.url)
                     }) {
                         let path = r
                             .url

@@ -852,6 +852,15 @@ impl ScopeRules {
         }
     }
 
+    /// An enabled exclude rule exists in the list that decides.
+    pub fn has_excludes(&self) -> bool {
+        if self.advanced_mode {
+            self.advanced_compiled.iter().any(|r| !r.include)
+        } else {
+            self.compiled.iter().any(|r| !r.include)
+        }
+    }
+
     /// An enabled exclude rule matches `url`. Unlike "not in scope", false
     /// for a URL no rule mentions.
     pub fn excludes(&self, url: &str) -> bool {
