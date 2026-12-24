@@ -282,3 +282,11 @@ what it covers, and a clean exit leaves only the project file.
 
 Open the project and save it under the other kind of name: Save as in the
 desktop app, or `project_open` followed by `project_save` through the API.
+
+The desktop app offers this once for a JSON project of 256 MB or more, which is
+about 40,000 items of a few kilobytes. The database is written beside the JSON
+file, under its name with `.wpdb` (or `-2.wpdb` and so on when that is taken),
+while work goes on. When it is complete the session continues in it; the JSON
+file stays as it was last saved. When it cannot be written the session goes on
+in the JSON file. Which projects were asked about is kept in
+`database-offers.json` beside the list of recent projects.

@@ -64,6 +64,7 @@ mod collab_runtime;
 mod collaborator_ui;
 mod confirm;
 mod convert_body_ui;
+mod convert_offer;
 use webprobe_core::decoder_ops;
 mod discovery;
 mod engagement;

@@ -58,6 +58,26 @@ pub fn note_used(path: &str) {
     }
 }
 
+/// The projects whose conversion to a database was offered, beside the list of
+/// recent ones.
+fn offered_file() -> Option<PathBuf> {
+    recent_file().map(|file| file.with_file_name("database-offers.json"))
+}
+
+/// Whether [`note_offered`] was called for `path`, in this or an earlier run.
+pub fn was_offered(path: &str) -> bool {
+    offered_file().is_some_and(|file| load_recent(&file).iter().any(|p| p == path))
+}
+
+/// Remember that the user was asked about `path` (best effort).
+pub fn note_offered(path: &str) {
+    if let Some(file) = offered_file() {
+        let mut list = load_recent(&file);
+        list.push(path.to_string());
+        let _ = save_recent(&file, &list);
+    }
+}
+
 /// What a project file holds, for the confirmation before opening it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {

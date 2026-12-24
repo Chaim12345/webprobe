@@ -49,6 +49,8 @@ pub struct ProjectView {
     /// the window shows only that the project is being opened
     /// (`project_start::poll_opening`).
     pub opening: Option<project_start::Opening>,
+    /// The offer to convert a large JSON project to a database.
+    pub convert: crate::convert_offer::ConvertOffer,
     /// A `.burp` file the user asked to open: its import window opens on it.
     pub burp_offer: Option<String>,
     /// What the last Burp import or export did, until dismissed.
@@ -87,6 +89,7 @@ impl Default for ProjectView {
             log_refused: None,
             team: None,
             opening: None,
+            convert: Default::default(),
             burp_offer: None,
             import_summary: None,
             burp_export: None,

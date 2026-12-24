@@ -195,6 +195,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     crate::help_guides::window(ctx);
     crate::intruder_ui::attack_config::window(app, ctx);
     crate::project_start::window(app, ctx);
+    crate::convert_offer::window(app, ctx);
     // Toasts are drawn once, by App::ui after this function returns, so
     // they sit above everything (drawing them here too doubled every toast's
     // widget ids).
