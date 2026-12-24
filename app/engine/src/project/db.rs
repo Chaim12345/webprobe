@@ -2734,11 +2734,12 @@ mod tests {
             ..Default::default()
         };
         save(&path, &data, false).unwrap();
+        let later = NEWEST_FORMAT + 1;
         rusqlite::Connection::open(&path)
             .unwrap()
             .execute(
                 "UPDATE meta SET value = ?1 WHERE key = 'format'",
-                [b"webprobe-project-db 5".as_slice()],
+                [format!("{FORMAT_NAME}{later}").into_bytes()],
             )
             .unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -2750,7 +2751,8 @@ mod tests {
         for error in refused {
             let error = error.expect("refused").to_string();
             assert!(
-                error.contains("format 5") && error.contains("up to 4"),
+                error.contains(&format!("format {later}"))
+                    && error.contains(&format!("up to {NEWEST_FORMAT}")),
                 "{error}"
             );
         }
