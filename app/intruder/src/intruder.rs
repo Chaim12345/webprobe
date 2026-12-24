@@ -4514,7 +4514,7 @@ mod tests {
         let one = matrix_of(
             "a=\u{a7}1\u{a7}&b=\u{a7}2\u{a7}",
             AttackType::Sniper,
-            &[forever.clone()],
+            std::slice::from_ref(&forever),
         );
         assert_eq!(one.total(), None);
         assert_eq!(payloads_of(one.attack(usize::MAX)), [Some("".into()), None]);
