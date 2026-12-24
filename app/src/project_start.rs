@@ -29,9 +29,36 @@ pub struct Chooser {
     /// fetched project list, the pick, and the last connect error.
     team_addr: String,
     team_token: String,
-    team_projects: Vec<(String, String, String)>,
+    team_projects: TeamProjects,
     team_sel: Option<usize>,
     team_error: Option<String>,
+    team_listing: crate::background_job::Job<Result<TeamProjects, String>>,
+}
+
+/// The projects of a team server, as (id, created by, own role).
+type TeamProjects = Vec<(String, String, String)>;
+
+impl Chooser {
+    pub fn close(&mut self) {
+        self.open = false;
+        self.checked = None;
+    }
+
+    /// Show the project list a worker fetched.
+    fn take_team_projects(&mut self) {
+        let Some(list) = self.team_listing.take() else {
+            return;
+        };
+        self.team_sel = None;
+        (self.team_projects, self.team_error) = match list {
+            Ok(list) if list.is_empty() => {
+                let none = "The account of this token is a member of no project on the server";
+                (list, Some(none.to_string()))
+            }
+            Ok(list) => (list, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+    }
 }
 
 /// The recent projects, each with whether its file is there. The disk is asked
@@ -525,8 +552,7 @@ pub fn poll_opening(app: &mut App) -> bool {
     };
     match done {
         Ok(()) => {
-            app.proj.chooser.open = false;
-            app.proj.chooser.checked = None;
+            app.proj.chooser.close();
         }
         Err(e) => {
             app.proj.status = e.clone();
@@ -1084,10 +1110,14 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                             260.0,
                             crate::file_chooser::Mode::Save,
                         );
+                        let idle = !team.exporting.is_running();
                         export = ui
-                            .button("Export with audit log")
+                            .add_enabled(idle, egui::Button::new("Export with audit log"))
                             .on_hover_text("Admins only: the project plus its full audit log")
                             .clicked();
+                        if !idle {
+                            ui.spinner();
+                        }
                     });
                     if !team.audit_error.is_empty() {
                         ui.label(
@@ -1117,16 +1147,16 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         });
                 }
                 if let Some(older) = load {
-                    action = Some(Box::new(move |app| {
-                        crate::team_ui::load_audit(app, older);
-                        Ok(())
-                    }));
+                    // The window stays: the rows come into it.
+                    crate::team_ui::load_audit(app, older);
                 }
-                if export {
-                    action = Some(Box::new(crate::team_ui::export_with_audit));
+                if export && let Err(e) = crate::team_ui::export_with_audit(app) {
+                    feedback::toast(Level::Error, e);
                 }
             } else {
                 let clean = crate::team_ui::session_is_clean(app);
+                let connecting = app.proj.team_connecting.is_running();
+                app.proj.chooser.take_team_projects();
                 ui.horizontal(|ui| {
                     ui.label("Address:");
                     ui.add(
@@ -1142,11 +1172,19 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     );
                     let have_token = !app.proj.chooser.team_token.trim().is_empty();
                     if ui
-                        .add_enabled(clean && have_token, egui::Button::new("List projects"))
-                        .on_disabled_hover_text(if clean {
+                        .add_enabled(
+                            clean
+                                && have_token
+                                && !connecting
+                                && !app.proj.chooser.team_listing.is_running(),
+                            egui::Button::new("List projects"),
+                        )
+                        .on_disabled_hover_text(if !clean {
+                            "Attach needs a clean session: save or close the current project"
+                        } else if !have_token {
                             "Enter the bearer token"
                         } else {
-                            "Attach needs a clean session: save or close the current project"
+                            "Waiting for the server"
                         })
                         .clicked()
                     {
@@ -1154,18 +1192,14 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                             crate::team_ui::team_address(&app.proj.chooser.team_addr),
                             app.proj.chooser.team_token.trim(),
                         );
-                        match client.list_projects() {
-                            Ok(list) => {
-                                app.proj.chooser.team_projects =
-                                    crate::team_ui::project_rows(&list);
-                                app.proj.chooser.team_sel = None;
-                                app.proj.chooser.team_error = None;
-                            }
-                            Err(e) => {
-                                app.proj.chooser.team_projects.clear();
-                                app.proj.chooser.team_error = Some(e.to_string());
-                            }
-                        }
+                        (app.proj.chooser.team_listing).start(&app.shared, "team-list", move || {
+                            let list = client.list_projects().map_err(|e| e.to_string())?;
+                            Ok(crate::team_ui::project_rows(&list))
+                        });
+                    }
+                    if connecting || app.proj.chooser.team_listing.is_running() {
+                        ui.spinner();
+                        ui.label(RichText::new("Waiting for the server...").size(12.0));
                     }
                 });
                 for (i, (id, by, role)) in app.proj.chooser.team_projects.iter().enumerate() {
@@ -1190,8 +1224,15 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     );
                 }
                 if ui
-                    .add_enabled(attach.is_some(), egui::Button::new("Connect"))
-                    .on_disabled_hover_text("List the server's projects and pick one")
+                    .add_enabled(
+                        attach.is_some() && !connecting,
+                        egui::Button::new("Connect"),
+                    )
+                    .on_disabled_hover_text(if connecting {
+                        "Waiting for the server"
+                    } else {
+                        "List the server's projects and pick one"
+                    })
                     .clicked()
                 {
                     let addr = crate::team_ui::team_address(&app.proj.chooser.team_addr);
@@ -1228,11 +1269,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         });
     if let Some(f) = action {
         match f(app) {
-            // An open still being read keeps the chooser up until it ends.
-            Ok(()) if app.proj.opening.is_some() => {}
+            // What is still being read keeps the chooser up until it ends.
+            Ok(()) if app.proj.opening.is_some() || app.proj.team_connecting.is_running() => {}
             Ok(()) => {
-                app.proj.chooser.open = false;
-                app.proj.chooser.checked = None;
+                app.proj.chooser.close();
             }
             Err(e) => feedback::toast(Level::Error, e),
         }

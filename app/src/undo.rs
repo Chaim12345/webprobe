@@ -35,7 +35,7 @@ enum Deleted {
 fn offer(app: &mut App, text: String, deleted: Deleted) {
     app.shell
         .toasts
-        .push_action(Level::Success, plurals(text), "Undo", UNDO_DELETE, deleted);
+        .push_action(Level::Success, text, "Undo", UNDO_DELETE, deleted);
 }
 
 fn rows_changed(app: &mut App) {
@@ -90,9 +90,9 @@ fn offer_rows(
     }
     rows_changed(app);
     let text = if n == 0 {
-        format!("Deleted {} link(s)", links.len())
+        plurals(format!("Deleted {} link(s)", links.len()))
     } else {
-        format!("Deleted {n} item(s)")
+        plurals(format!("Deleted {n} item(s)"))
     };
     let deleted = Deleted::Rows {
         history,
@@ -127,7 +127,7 @@ pub(crate) fn delete_issues(app: &mut App, gone: impl Fn(&ScanIssue) -> bool) ->
     let n = removed.len();
     offer(
         app,
-        format!("Deleted {n} issue(s)"),
+        plurals(format!("Deleted {n} issue(s)")),
         Deleted::Issues(removed),
     );
     n
@@ -142,7 +142,7 @@ pub(crate) fn delete_organizer_item(app: &mut App, id: u64) {
     if let Some((at, item)) = taken {
         offer(
             app,
-            "Deleted 1 item(s)".into(),
+            "Deleted 1 item".into(),
             Deleted::Organizer(at, Box::new(item)),
         );
     }
@@ -167,31 +167,31 @@ pub(crate) fn poll(app: &mut App) {
                 }
                 rows_changed(app);
                 if rows == 0 {
-                    ("link(s)", known, known)
+                    ("link", known, known)
                 } else {
-                    ("item(s)", restored, rows)
+                    ("item", restored, rows)
                 }
             }
             Deleted::Issues(issues) => {
                 let n = issues.len();
-                ("issue(s)", restore_issues(app, issues), n)
+                ("issue", restore_issues(app, issues), n)
             }
             Deleted::Organizer(at, item) => {
                 let back = app.shared.organizer().lock().put_back(at, *item);
-                ("item(s)", usize::from(back), 1)
+                ("item", usize::from(back), 1)
             }
         };
         if restored == n {
             toast(
                 Level::Success,
-                plurals(format!("Restored {restored} {what}")),
+                plurals(format!("Restored {restored} {what}(s)")),
             );
         } else {
             // An id is taken again when something was recorded under it since.
             toast(
                 Level::Warn,
                 plurals(format!(
-                    "Restored {restored} of {n} {what}: the other ids are in use again"
+                    "Restored {restored} of {n} {what}(s): the other ids are in use again"
                 )),
             );
         }

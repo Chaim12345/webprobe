@@ -75,11 +75,56 @@ pub fn step_params(step: &Step) -> Vec<String> {
 }
 
 /// One step of a test run, as shown.
-#[derive(Clone)]
 struct TestStep {
     line: String,
     request: String,
     response: String,
+}
+
+impl TestStep {
+    fn of((i, r): (usize, &net::MacroStepResult)) -> Self {
+        let status = r
+            .response
+            .as_deref()
+            .map_or_else(|| "no response".to_string(), first_line);
+        let list = |what: &str, values: &[(String, String)]| {
+            let all: Vec<_> = values.iter().map(|(n, v)| format!("{n}={v}")).collect();
+            if all.is_empty() {
+                return String::new();
+            }
+            format!("  {what}: {}", all.join(", "))
+        };
+        let derived = list("filled", &r.derived) + &list("found", &r.captured);
+        TestStep {
+            line: format!(
+                "{}. {}  ->  {status}{derived}",
+                i + 1,
+                first_line(&r.request)
+            ),
+            request: shown(&r.request),
+            response: r
+                .response
+                .as_deref()
+                .map_or_else(|| "No response.".to_string(), shown),
+        }
+    }
+}
+
+/// "Test macro": the run in flight, and the steps of the last one.
+#[derive(Default)]
+pub struct TestRun {
+    job: crate::background_job::Job<Vec<TestStep>>,
+    steps: Option<Vec<TestStep>>,
+}
+
+impl TestRun {
+    fn start(&mut self, shared: &std::sync::Arc<net::Shared>, text: &str) {
+        let (on, text) = (shared.clone(), text.to_string());
+        self.job.start(shared, "macro-test", move || {
+            let results = net::run_macro_text(&on, &text);
+            results.iter().enumerate().map(TestStep::of).collect()
+        });
+    }
 }
 
 const SHOWN_BYTES: usize = 8 * 1024;
@@ -100,10 +145,6 @@ fn first_line(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes.split(|b| *b == b'\n').next().unwrap_or_default())
         .trim()
         .to_string()
-}
-
-fn test_id() -> egui::Id {
-    egui::Id::unique("macro_test_steps")
 }
 
 fn recorder_id() -> egui::Id {
@@ -286,50 +327,32 @@ fn actions(app: &mut App, ui: &mut Ui) {
             let block = macros::step_text(&crate::util::origin_form(&e.req_raw), e.https, &[]);
             append_step(&mut app.shell.macro_ed.request, &block);
         }
-        if ui.button("Test macro").clicked() {
-            let steps: Vec<TestStep> =
-                net::run_macro_text(&app.shared, &app.shell.macro_ed.request)
-                    .iter()
-                    .enumerate()
-                    .map(|(i, r)| {
-                        let status = r
-                            .response
-                            .as_deref()
-                            .map_or_else(|| "no response".to_string(), first_line);
-                        let list = |what: &str, values: &[(String, String)]| {
-                            let all: Vec<_> =
-                                values.iter().map(|(n, v)| format!("{n}={v}")).collect();
-                            if all.is_empty() {
-                                return String::new();
-                            }
-                            format!("  {what}: {}", all.join(", "))
-                        };
-                        let derived = list("filled", &r.derived) + &list("found", &r.captured);
-                        TestStep {
-                            line: format!(
-                                "{}. {}  ->  {status}{derived}",
-                                i + 1,
-                                first_line(&r.request)
-                            ),
-                            request: shown(&r.request),
-                            response: r
-                                .response
-                                .as_deref()
-                                .map_or_else(|| "No response.".to_string(), shown),
-                        }
-                    })
-                    .collect();
-            ui.data_mut(|d| d.insert_temp(test_id(), (true, steps)));
+        let editor = &mut app.shell.macro_ed;
+        let running = editor.test.job.is_running();
+        if ui
+            .add_enabled(!running, egui::Button::new("Test macro"))
+            .on_disabled_hover_text("The macro is running")
+            .clicked()
+        {
+            editor.test.start(&app.shared, &editor.request);
         }
     });
 }
 
-fn test_results(ui: &mut Ui) {
-    let (ran, steps): (bool, Vec<TestStep>) =
-        ui.data_mut(|d| d.get_temp(test_id())).unwrap_or_default();
-    if !ran {
+fn test_results(ui: &mut Ui, test: &mut TestRun) {
+    if let Some(steps) = test.job.take() {
+        test.steps = Some(steps);
+    }
+    if test.job.is_running() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Sending the macro's requests...").color(theme::ink_faint()));
+        });
         return;
     }
+    let Some(steps) = &test.steps else {
+        return;
+    };
     if steps.is_empty() {
         ui.label(RichText::new("The macro has no requests.").color(theme::ink_faint()));
         return;
@@ -580,7 +603,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     if let Some(steps) = steps_panel(ui, &app.shell.macro_ed.request) {
         app.shell.macro_ed.request = macros::to_text(&steps);
     }
-    test_results(ui);
+    test_results(ui, &mut app.shell.macro_ed.test);
     egui::CollapsingHeader::new("Text form (import and export)")
         .id_salt("macro_text_form")
         .show(ui, |ui| {

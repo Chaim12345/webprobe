@@ -74,8 +74,10 @@ pub struct TeamState {
     /// it, not whatever the field holds now, so two filters' rows never
     /// mix.
     audit_loaded_user: String,
-    /// Where "Export with audit log" writes the bundle.
+    /// Where "Export with audit log" writes the bundle, and the export being
+    /// written.
     pub export_path: String,
+    pub exporting: crate::background_job::Job<()>,
 }
 
 /// A note or highlight set here that the server has not sequenced yet.
@@ -213,30 +215,22 @@ pub fn team_address(input: &str) -> String {
     }
 }
 
-/// The `GET /v1/team/projects` answer as (id, created-by, role) rows for
-/// the chooser's project picker.
+/// The server's project list as (id, created-by, role) rows for the
+/// chooser's project picker.
 pub fn project_rows(list: &serde_json::Value) -> Vec<(String, String, String)> {
-    list.get("projects")
-        .and_then(|p| p.as_array())
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|p| {
-                    let id = p.get("project_id")?.as_str()?.to_string();
-                    let by = p
-                        .get("created_by")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    let role = p
-                        .get("role")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    Some((id, by, role))
-                })
-                .collect()
+    let text = |p: &serde_json::Value, key: &str| p[key].as_str().unwrap_or("").to_string();
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["project_id"].is_string())
+        .map(|p| {
+            (
+                text(p, "project_id"),
+                text(p, "created_by"),
+                text(p, "role"),
+            )
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 /// Row-uuid to note/highlight over every live annotation, so the history
@@ -608,18 +602,37 @@ pub fn session_is_clean(app: &App) -> bool {
         && app.log.store.lock().logger.is_empty()
 }
 
-/// Attach to a team project: fetch the snapshot, replace the local
-/// session with it wholesale (no merge, R8), seed the UI state from the
-/// one attach, and hand that session to the feed thread.
-pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> Result<(), String> {
-    if !session_is_clean(app) {
-        return Err(
-            "attach needs a clean session: save or close the current project first".to_string(),
-        );
+fn needs_clean_session(app: &App) -> Result<(), String> {
+    if session_is_clean(app) && app.proj.opening.is_none() {
+        return Ok(());
     }
+    Err("attach needs a clean session: save or close the current project first".to_string())
+}
+
+/// A team project as the server sent it, ready to become the session.
+pub struct Arrived {
+    client: TeamClient,
+    attached: webprobe_teamclient::Attached,
+    data: webprobe_core::project::ProjectData,
+    history: webprobe_core::project::Prepared,
+    address: String,
+    project_id: String,
+}
+
+/// Attach to a team project: fetch the snapshot on a worker. [`poll`] puts it
+/// in when it is there; closing the chooser before that gives it up.
+pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> Result<(), String> {
+    needs_clean_session(app)?;
     let client = TeamClient::new(address, token);
-    let attached = client.attach(project_id).map_err(|e| e.to_string())?;
-    let sequencer = Sequencer::new(attached.runtime().state_clone());
+    let (address, project_id) = (address.to_string(), project_id.to_string());
+    (app.proj.team_connecting).start(&app.shared, "team-connect", move || {
+        fetch(client, address, project_id).map(Box::new)
+    });
+    Ok(())
+}
+
+fn fetch(client: TeamClient, address: String, project_id: String) -> Result<Arrived, String> {
+    let attached = client.attach(&project_id).map_err(|e| e.to_string())?;
     // The snapshot is the on-disk document form; parse it through the same
     // loader the Open path uses.
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -633,7 +646,50 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
     let data = webprobe_core::project::load(&tmp);
     let _ = webprobe_core::files::remove(&tmp);
     let data = data.map_err(|e| format!("the server snapshot did not parse: {e}"))?;
-    crate::project_io::apply_project(app, &data, true);
+    Ok(Arrived {
+        history: crate::project_io::history_entries(&data),
+        client,
+        attached,
+        data,
+        address,
+        project_id,
+    })
+}
+
+/// Take what [`connect`] fetched. True when it ended.
+fn poll_connect(app: &mut App) -> bool {
+    if !app.proj.team_connecting.is_running() {
+        return false;
+    }
+    if !app.proj.chooser.open {
+        app.proj.team_connecting = Default::default();
+        return true;
+    }
+    let Some(result) = app.proj.team_connecting.take() else {
+        return false;
+    };
+    match result.and_then(|arrived| attach(app, *arrived)) {
+        Ok(()) => app.proj.chooser.close(),
+        Err(e) => feedback::toast(Level::Error, e),
+    }
+    true
+}
+
+/// Replace the local session with the server's wholesale (no merge, R8), seed
+/// the UI state from the one attach, and hand that attach to the feed thread.
+fn attach(app: &mut App, arrived: Arrived) -> Result<(), String> {
+    // Traffic may have come in while the server was answering.
+    needs_clean_session(app)?;
+    let Arrived {
+        client,
+        attached,
+        data,
+        history,
+        address,
+        project_id,
+    } = arrived;
+    let sequencer = Sequencer::new(attached.runtime().state_clone());
+    crate::project_io::apply_project_with(app, &data, true, Some(history));
 
     let me = attached.user().map(str::to_string);
     let (tx, rx) = mpsc::channel();
@@ -651,8 +707,8 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
         me,
         sequencer,
         client,
-        project_id: project_id.to_string(),
-        address: address.to_string(),
+        project_id: project_id.clone(),
+        address,
         feed_error: None,
         post_error: None,
         rx,
@@ -664,6 +720,7 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
         audit_previous: None,
         audit_loaded_user: String::new(),
         export_path: String::new(),
+        exporting: Default::default(),
     });
     // The server holds the document; there is no local file to autosave.
     app.proj.path = String::new();
@@ -836,9 +893,10 @@ fn write_new(path: &str, text: &str) -> Result<(), String> {
 }
 
 /// Save the server's export bundle (snapshot plus full audit log) to the
-/// chosen path. Admins only; the server's refusal is the error.
+/// chosen path, on a worker, which says how it went. Admins only; the
+/// server's refusal is the error.
 pub fn export_with_audit(app: &mut App) -> Result<(), String> {
-    let Some(team) = app.proj.team.as_ref() else {
+    let Some(team) = app.proj.team.as_mut() else {
         return Err("not attached to a team server".to_string());
     };
     let path = team.export_path.trim().to_string();
@@ -849,18 +907,27 @@ pub fn export_with_audit(app: &mut App) -> Result<(), String> {
     if std::path::Path::new(&path).exists() {
         return Err(export_exists(&path));
     }
-    let bundle = team
-        .client
-        .export_with_audit(&team.project_id)
-        .map_err(|e| e.to_string())?;
-    let records = bundle["audit"].as_array().map_or(0, Vec::len);
-    let text = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
-    write_new(&path, &text)?;
-    feedback::toast(
-        Level::Success,
-        format!("Exported the project with {records} audit records to {path}"),
-    );
+    let (client, project_id) = (team.client.clone(), team.project_id.clone());
+    team.exporting.start(&app.shared, "team-export", move || {
+        match write_bundle(&client, &project_id, &path) {
+            Ok(records) => feedback::toast(
+                Level::Success,
+                format!("Exported the project with {records} audit records to {path}"),
+            ),
+            Err(e) => feedback::toast(Level::Error, e),
+        }
+    });
     Ok(())
+}
+
+/// How many audit records the bundle written to `path` has.
+fn write_bundle(client: &TeamClient, project_id: &str, path: &str) -> Result<usize, String> {
+    let bundle = client
+        .export_with_audit(project_id)
+        .map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
+    write_new(path, &text)?;
+    Ok(bundle["audit"].as_array().map_or(0, Vec::len))
 }
 
 /// Drop the attach. The feed thread ends when its sends start failing.
@@ -871,18 +938,20 @@ pub fn disconnect(app: &mut App) {
     feedback::toast(Level::Success, "Disconnected from the team server");
     // The batch on its way still arrives; what waited behind it does not.
     if !team.outbox.is_empty() {
-        let lost = format!("{} change(s) were not sent", team.outbox.len());
-        feedback::toast(Level::Warn, util::plurals(lost));
+        let lost = util::plurals(format!("{} change(s) were not sent", team.outbox.len()));
+        feedback::toast(Level::Warn, lost);
     }
 }
 
 /// Drain the feed channel into the session. Returns true when anything
 /// changed, so the UI repaints.
 pub fn poll(app: &mut App) -> bool {
+    let connected = poll_connect(app);
     let Some(team) = app.proj.team.as_mut() else {
-        return false;
+        return connected;
     };
-    let mut changed = team.take_audit_page();
+    let exported = team.exporting.take().is_some();
+    let mut changed = team.take_audit_page() || connected || exported;
     let mut rows_changed = team.take_posted();
     while let Ok(event) = team.rx.try_recv() {
         changed = true;
@@ -964,6 +1033,68 @@ mod tests {
             ["2", "bob", "add_comment", "i1", "hi"].map(String::from)
         );
         assert_eq!(rows[2][2], "import");
+    }
+
+    /// A team server that answers `times` requests, each with `body` once
+    /// the test lets it go.
+    fn slow_server(times: usize, body: &'static str) -> (String, mpsc::Sender<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (go, gate) = mpsc::channel();
+        util::spawn_named("slow-team-server", move || {
+            for _ in 0..times {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                if gate.recv().is_err() {
+                    return;
+                }
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (address, go)
+    }
+
+    /// The desktop looked for the list a level too deep, and so listed no
+    /// project of any server.
+    #[test]
+    fn the_projects_of_the_server_are_listed() {
+        let (address, go) = slow_server(
+            1,
+            r#"{"projects": [{"project_id": "p1", "created_by": "ana", "created_at": 1, "role": "admin"}]}"#,
+        );
+        go.send(()).unwrap();
+        let list = TeamClient::new(address, "t").list_projects().unwrap();
+        assert_eq!(
+            project_rows(&list),
+            [("p1".to_string(), "ana".to_string(), "admin".to_string())]
+        );
+    }
+
+    /// #1787: the window does not wait for the server, a connection that
+    /// fails says so, and closing the chooser gives one up.
+    #[test]
+    fn connecting_does_not_wait_for_the_server() {
+        let mut app = App::new(webprobe_core::net::Shared::in_memory());
+        app.proj.path.clear();
+        app.proj.chooser.open = true;
+        // The snapshot, the annotations, and the second try.
+        let (address, go) = slow_server(3, "{}");
+        connect(&mut app, &address, "t", "p1").unwrap();
+        assert!(!poll(&mut app) && app.proj.team_connecting.is_running());
+        go.send(()).unwrap();
+        go.send(()).unwrap();
+        crate::background_job::tests::wait_for(|| poll(&mut app).then_some(()));
+        assert!(!app.proj.team_connecting.is_running() && app.proj.team.is_none());
+        assert!(app.proj.chooser.open, "to try again");
+
+        connect(&mut app, &address, "t", "p1").unwrap();
+        app.proj.chooser.close();
+        assert!(poll(&mut app) && !app.proj.team_connecting.is_running());
     }
 
     /// #1471: the view asks for one bounded page of the newest records,

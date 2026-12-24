@@ -643,6 +643,8 @@ mod tests {
             Some("out.test"),
             "no scope is set"
         );
+        // A URL list fills the advanced list, which counts once it is on.
+        assert!(shared.scope.lock().turn_advanced_on().is_ok());
         let list = shared.scope.lock().import_url_list("http://in.test/", true);
         assert_eq!(list.added, 1);
         assert_eq!(host(&shared).as_deref(), Some("in.test"));

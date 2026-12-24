@@ -8,6 +8,7 @@ use webprobe_core::burp_config;
 use webprobe_core::codec;
 mod analysis_ui;
 mod api_client;
+mod background_job;
 mod background_view;
 mod backup;
 mod diag_state;

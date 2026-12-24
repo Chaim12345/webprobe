@@ -44,6 +44,8 @@ pub struct ProjectView {
     /// F-26 team-server attach: Some while connected (design section 9).
     /// The server holds the project then, so saving and autosave are off.
     pub team: Option<team_ui::TeamState>,
+    /// The team project being fetched to connect to (`team_ui::connect`).
+    pub team_connecting: background_job::Job<Result<Box<team_ui::Arrived>, String>>,
     /// A project being read on a worker thread: for Open, where the window
     /// stays usable until it is ready, or for the restore at start, where
     /// the window shows only that the project is being opened
@@ -88,6 +90,7 @@ impl Default for ProjectView {
             restored: Default::default(),
             log_refused: None,
             team: None,
+            team_connecting: Default::default(),
             opening: None,
             convert: Default::default(),
             burp_offer: None,
