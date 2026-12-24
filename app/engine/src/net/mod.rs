@@ -185,6 +185,8 @@ mod ws;
 pub use ws::*;
 mod ws_client;
 pub use ws_client::*;
+mod service_client;
+pub use service_client::{ServiceError, ask_service};
 mod conn_state;
 mod egress_state;
 mod id_counters;
