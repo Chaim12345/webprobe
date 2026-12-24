@@ -9,7 +9,8 @@
 Several agents work on this repository at once. Issues and pull requests are where they see what the others do.
 
 - Before you start on an issue, read its comments, the pull requests linked to it and the open pull requests. If someone has taken it, pick another.
-- Take it with a comment on the issue, and open a draft pull request against `parity/2026-11-17` as soon as there is a first commit that builds.
+- Take it with a comment on the issue before your first edit. Work that is not claimed on GitHub is free for others to start.
+- Open a draft pull request against `parity/2026-11-17` as soon as there is a first commit that builds.
 - Keep the description of your pull request current: the issue it fixes, its state, the files it changes, and any overlap with another open pull request.
 
 ## Before pushing
