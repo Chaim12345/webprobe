@@ -820,6 +820,35 @@ fn both_upgraded(upstream: &[u8], delivered: &[u8]) -> bool {
     util::parse_http(upstream).status == "101" && util::parse_http(delivered).status == "101"
 }
 
+/// The client's answer to its handshake, written after the extensions
+/// heard of the socket: a creation handler has run, and its message
+/// handlers are in place, before the client can send a frame or anything
+/// watching the client can see the upgrade. With the client answered first,
+/// a busy machine left the socket open for most of a second before the
+/// extension knew of it.
+///
+/// Err: the client is gone. Ok(None): the upgrade was not accepted, and the
+/// client has the answer that says so.
+fn answer_handshake<C: ProxyIo + ?Sized>(
+    shared: &Shared,
+    client: &mut C,
+    socket: u64,
+    (host, port, secure): (&str, u16, bool),
+    req_out: &[u8],
+    response: &[u8],
+    delivered: &[u8],
+) -> Result<Option<WsSetup>, ()> {
+    let setup = both_upgraded(response, delivered)
+        .then(|| ws_setup(shared, socket, host, port, secure, req_out, response));
+    if client.write_all(&server_answer(delivered)).is_err() {
+        if setup.is_some() {
+            shared.ws.connection_ended(socket);
+        }
+        return Err(());
+    }
+    Ok(setup)
+}
+
 /// `default_port` is the port a portless Host means: 80 on a direct proxy
 /// connection, the CONNECT port inside a cleartext tunnel, as for every
 /// other request the tunnel carries (`serve_plain`).
@@ -917,10 +946,18 @@ pub fn handle_websocket<C: ProxyIo>(
         shared.log("WebSocket handshake response dropped by an extension hook");
         return;
     };
-    if client.write_all(&server_answer(&delivered)).is_err() {
-        return;
-    }
     let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
+    let Ok(setup) = answer_handshake(
+        &shared,
+        &mut client,
+        socket,
+        (&host, port, false),
+        &req_out,
+        &response,
+        &delivered,
+    ) else {
+        return;
+    };
     push_ws_handshake(&shared, socket, &host, "request", &req_out);
     push_ws_handshake(&shared, socket, &host, "response", &delivered);
     record(
@@ -935,16 +972,15 @@ pub fn handle_websocket<C: ProxyIo>(
         &Default::default(),
         handshake_originals(&response, &delivered),
     );
-    if !both_upgraded(&response, &delivered) {
+    let Some(setup) = setup else {
         shared.log(&format!(
             "WebSocket upgrade for {host}:{port} was not accepted"
         ));
         return;
-    }
+    };
     shared.log(&format!(
         "WebSocket upgraded for {host}:{port}; capturing frames"
     ));
-    let setup = ws_setup(&shared, socket, &host, port, false, &req_out, &response);
     let (mut client, mut upstream) = (client, upstream);
     relay_ws_tls(&shared, &mut client, &mut upstream, host, setup);
 }
@@ -1319,10 +1355,18 @@ fn finish_tls_websocket<C: ProxyIo, U: ProxyIo>(
         shared.log("TLS WebSocket handshake response dropped by an extension hook");
         return false;
     };
-    if client.write_all(&server_answer(&delivered)).is_err() {
-        return false;
-    }
     let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
+    let Ok(setup) = answer_handshake(
+        shared,
+        client,
+        socket,
+        (host, port, true),
+        req_out,
+        &response,
+        &delivered,
+    ) else {
+        return false;
+    };
     push_ws_handshake(shared, socket, host, "request", req_out);
     push_ws_handshake(shared, socket, host, "response", &delivered);
     record(
@@ -1337,13 +1381,12 @@ fn finish_tls_websocket<C: ProxyIo, U: ProxyIo>(
         &Default::default(),
         handshake_originals(&response, &delivered),
     );
-    if !both_upgraded(&response, &delivered) {
+    let Some(setup) = setup else {
         return false;
-    }
+    };
     shared.log(&format!(
         "TLS WebSocket upgraded for {host}:{port}; capturing frames"
     ));
-    let setup = ws_setup(shared, socket, host, port, true, req_out, &response);
     relay_ws_tls(shared, client, upstream, host.to_string(), setup);
     true
 }

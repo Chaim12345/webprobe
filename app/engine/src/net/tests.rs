@@ -3364,6 +3364,99 @@ fn ws_messages_are_held_edited_and_forwarded_end_to_end() {
     );
 }
 
+/// An extension hears of a proxied WebSocket before the client is told the
+/// upgrade succeeded: its creation handler has run, and its message
+/// handlers are in place, before the client can send a frame or anything
+/// watching the client can see the socket open. With the client answered
+/// first, a busy machine left the socket open for most of a second before
+/// the extension knew of it.
+#[test]
+fn an_extension_hears_of_a_websocket_before_the_client_does() {
+    struct Watcher {
+        client: std::sync::Mutex<Option<TcpStream>>,
+        /// Whether the client already had its answer when the hook ran.
+        client_first: std::sync::Mutex<Option<bool>>,
+    }
+    impl webprobe_support::ext::ProxyHooks for Watcher {
+        fn extension_name(&self) -> &str {
+            "ws-order"
+        }
+        fn ws_open(
+            &self,
+            _socket: u64,
+            _svc: &webprobe_support::ext::HttpService,
+            _upgrade: &[u8],
+        ) -> bool {
+            if let Some(c) = self.client.lock().unwrap().take() {
+                c.set_read_timeout(Some(Duration::from_millis(300)))
+                    .unwrap();
+                let answered = c.peek(&mut [0u8; 1]).is_ok_and(|n| n > 0);
+                *self.client_first.lock().unwrap() = Some(answered);
+            }
+            false
+        }
+    }
+    struct Src(Vec<Arc<dyn webprobe_support::ext::ProxyHooks>>);
+    impl ext_source::ExtHookSource for Src {
+        fn active_hooks(&self) -> Vec<Arc<dyn webprobe_support::ext::ProxyHooks>> {
+            self.0.clone()
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_port = origin.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut s, _) = origin.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let _ = read_request_head(&mut s);
+        s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n").unwrap();
+        // Hold the socket until the client leaves.
+        let _ = s.read(&mut [0u8; 16]);
+    });
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let watcher = Arc::new(Watcher {
+        client: std::sync::Mutex::new(Some(client.try_clone().unwrap())),
+        client_first: std::sync::Mutex::new(None),
+    });
+    let hooks: Arc<dyn webprobe_support::ext::ProxyHooks> = watcher.clone();
+    let shared = Shared::in_memory();
+    *shared.ext_hooks.lock() = Box::new(Src(vec![hooks]));
+    let sh = shared.clone();
+    std::thread::spawn(move || {
+        let (s, _) = proxy.accept().unwrap();
+        handle_conn(sh, s);
+    });
+    write!(
+        client,
+        "GET http://127.0.0.1:{origin_port}/ws HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    )
+    .unwrap();
+    // Nothing is read here until the hook has looked: a read would take the
+    // answer out of the socket, and the hook would then see none.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while watcher.client_first.lock().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let head = read_request_head(&mut client);
+    assert!(
+        head.starts_with(b"HTTP/1.1 101"),
+        "{}",
+        String::from_utf8_lossy(&head)
+    );
+    assert_eq!(
+        *watcher.client_first.lock().unwrap(),
+        Some(false),
+        "the client had its answer before the extension heard of the socket"
+    );
+}
+
 /// B-09 over TLS: CONNECT, MITM handshake, WebSocket upgrade to a local
 /// TLS server; with Intercept on the client's message is held, edited
 /// and forwarded, and the server's reply reaches the client.
