@@ -669,10 +669,11 @@ fn a_payload_in_a_cookie_of_the_jar_is_sent() {
         .filter_map(|c| c.split("track=").nth(1))
         .collect();
     assert!(tracks.len() > 10 && tracks.contains("jar"), "{tracks:?}");
-    assert!(
-        !sent.iter().any(|c| c.contains("sid=stale;")),
-        "the session is the jar's"
-    );
+    // A payload can start with a `;` right after the value: no blank there.
+    let stale: Vec<_> = (sent.iter())
+        .filter(|c| c.contains("sid=stale; track="))
+        .collect();
+    assert!(stale.is_empty(), "the session is the jar's: {stale:?}");
     let names: Vec<String> = (shared.issues.lock().iter())
         .map(|i| i.name.clone())
         .collect();
