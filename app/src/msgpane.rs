@@ -342,82 +342,19 @@ pub enum LineKind {
     Body,
 }
 
-/// Pretty view body: indented JSON when the body parses as JSON, otherwise the
-/// raw body. Burp's Pretty tab reformats JSON/XML/HTML; JSON is the common case.
+/// Pretty view body: JSON and XML indented, anything else as it is. JSON may
+/// stop part way, as it does in the preview of a large message.
 pub fn pretty_body(body: &str) -> String {
-    let t = body.trim();
-    if (t.starts_with('{') || t.starts_with('['))
-        && t.len() < 2_000_000
-        && serde_json::from_str::<serde::de::IgnoredAny>(t).is_ok()
-    {
-        return indent_json(t);
+    if let Some(json) = crate::pretty_json::layout(body) {
+        return json;
     }
+    let t = body.trim();
     if t.len() < 2_000_000
         && let Some(xml) = pretty_xml(t)
     {
         return xml;
     }
     body.to_string()
-}
-
-/// Valid JSON text laid out one member per line with two-space indents.
-/// The text is re-spaced, not re-serialised: keys keep the order the server
-/// sent them in, duplicate keys stay, and numbers and escapes read exactly
-/// as on the wire.
-fn indent_json(text: &str) -> String {
-    fn line(out: &mut String, depth: usize) {
-        out.push('\n');
-        for _ in 0..depth {
-            out.push_str("  ");
-        }
-    }
-    let mut out = String::with_capacity(text.len() * 2);
-    let mut depth = 0usize;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                out.push(c);
-                let mut escaped = false;
-                for s in chars.by_ref() {
-                    out.push(s);
-                    if escaped {
-                        escaped = false;
-                    } else if s == '\\' {
-                        escaped = true;
-                    } else if s == '"' {
-                        break;
-                    }
-                }
-            }
-            '{' | '[' => {
-                out.push(c);
-                while chars.peek().is_some_and(|n| n.is_whitespace()) {
-                    chars.next();
-                }
-                // An empty object or array stays on one line.
-                if chars.peek().is_some_and(|n| matches!(n, '}' | ']')) {
-                    out.extend(chars.next());
-                } else {
-                    depth += 1;
-                    line(&mut out, depth);
-                }
-            }
-            '}' | ']' => {
-                depth = depth.saturating_sub(1);
-                line(&mut out, depth);
-                out.push(c);
-            }
-            ',' => {
-                out.push(c);
-                line(&mut out, depth);
-            }
-            ':' => out.push_str(": "),
-            c if c.is_whitespace() => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 /// XML with one element per line, indented by depth; an element holding only

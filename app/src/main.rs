@@ -90,6 +90,7 @@ use webprobe_core::net;
 use webprobe_core::notice;
 mod browser_launch_task;
 mod onboarding;
+mod pretty_json;
 pub(crate) use webprobe_browser as browser_launch;
 use webprobe_core::organizer;
 use webprobe_core::project;
