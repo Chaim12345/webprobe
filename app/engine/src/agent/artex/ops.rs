@@ -1503,6 +1503,9 @@ fn project_save(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         project_id: id.clone(),
         ..crate::project::capture_engine(shared)
     };
+    if let Some(mark) = &mark {
+        mark.written().wait();
+    }
     match crate::project::save(file, &data) {
         Ok(()) => {
             match mark {
