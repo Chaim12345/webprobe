@@ -2191,12 +2191,12 @@ fn organizer_copy_and_export_entries() {
     let mut app = app;
     let ctx = egui::Context::default();
     super::views::organizer_item_action(&mut app, &ctx, id, "scope");
-    assert!(
-        app.shared
-            .scope
-            .lock()
-            .in_scope("https://lab.local/anything")
-    );
+    {
+        let scope = app.shared.scope.lock();
+        assert!(scope.in_scope("https://lab.local:8443/anything"));
+        // The site on the default port is another one (#1825).
+        assert!(!scope.in_scope("https://lab.local/anything"));
+    }
     app.org.sel = Some(id);
     super::views::organizer_item_action(&mut app, &ctx, id, "delete");
     assert!(app.shared.organizer().lock().get(id).is_none());
