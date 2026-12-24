@@ -820,6 +820,27 @@ fn both_upgraded(upstream: &[u8], delivered: &[u8]) -> bool {
     util::parse_http(upstream).status == "101" && util::parse_http(delivered).status == "101"
 }
 
+/// The server's answer to an upgrade request: the head of a 101, so that no
+/// frame behind it is taken, or any other response with its body. Interim
+/// responses are read past.
+fn upgrade_answer<U: ResponseRead>(upstream: &mut U, method: &str) -> std::io::Result<Vec<u8>> {
+    let mut answer = loop {
+        let head = read_response_head(upstream)?;
+        let status = util::parse_http(&head).status;
+        if head.is_empty() || status == "101" {
+            return Ok(head);
+        }
+        if !status.starts_with('1') {
+            break head;
+        }
+    };
+    match webprobe_codec::codec::read_message(upstream, &mut answer, method, None) {
+        Ok((whole, _)) => Ok(whole),
+        // A body that breaks off is still what the server answered.
+        Err(_) => Ok(answer),
+    }
+}
+
 /// A handshake the server has answered.
 struct Handshake<'a> {
     host: &'a str,
@@ -957,7 +978,7 @@ pub fn handle_websocket<C: ProxyIo>(
         ));
         return;
     }
-    let response = match read_response_head(&mut upstream) {
+    let response = match upgrade_answer(&mut upstream, &parts.method) {
         Ok(r) if !r.is_empty() => r,
         _ => {
             shared.log(&format!(
@@ -1307,7 +1328,10 @@ pub fn handle_tls_websocket<C: ProxyIo>(
             return;
         }
     };
-    let conn = match rustls::ClientConnection::new(super::upgrade_tls_config(shared), server_name) {
+    let conn = match rustls::ClientConnection::new(
+        super::upgrade_tls_config(shared, &up_host),
+        server_name,
+    ) {
         Ok(conn) => conn,
         Err(e) => {
             shared.log(&format!("TLS WebSocket client setup failed: {e}"));
@@ -1336,7 +1360,7 @@ struct TlsWsTunnel<'a> {
 /// The upstream half of a TLS WebSocket, over whichever TLS connection
 /// `upstream` is: send the handshake, answer the client, and relay frames
 /// until one side closes. False when it ended before the relay.
-fn finish_tls_websocket<C: ProxyIo, U: ProxyIo>(
+fn finish_tls_websocket<C: ProxyIo, U: ProxyIo + ResponseRead>(
     shared: &Shared,
     client: &mut C,
     upstream: &mut U,
@@ -1354,7 +1378,7 @@ fn finish_tls_websocket<C: ProxyIo, U: ProxyIo>(
         shared.log(&format!("TLS WebSocket upstream write failed: {e}"));
         return false;
     }
-    let response = match read_response_head(upstream) {
+    let response = match upgrade_answer(upstream, &parts.method) {
         Ok(response) if !response.is_empty() => response,
         _ => {
             shared.log("TLS WebSocket upstream closed without an upgrade response");
@@ -1378,7 +1402,7 @@ fn finish_tls_websocket<C: ProxyIo, U: ProxyIo>(
         host,
         port,
         secure: true,
-        default_port: 443,
+        default_port: port,
         req_out,
         response: &response,
         delivered: &delivered,
