@@ -5948,6 +5948,7 @@ mod site_map_window_tests {
             "Save items",
             egui::PointerButton::Primary,
         );
+        crate::item_commands::settle(&mut app);
         let files = crate::save_as::take_asked();
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["item-1.http", "item-2.http"]);

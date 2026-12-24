@@ -129,15 +129,17 @@ pub(crate) fn search_command(app: &mut App, at: usize, cmd: &str) {
         );
         return;
     };
-    if e.req_raw.is_empty() {
-        feedback::toast(feedback::Level::Warn, "This item has no request to send");
-        return;
-    }
-    if cmd == "organizer" {
-        send_entry_to_organizer(app, &e, tool);
-    } else {
-        logger_command(app, &e, cmd);
-    }
+    let cmd = cmd.to_string();
+    crate::item_commands::with_messages(app, vec![e], move |app, entry| {
+        let [e] = entry else { return };
+        if e.req_raw.is_empty() {
+            feedback::toast(feedback::Level::Warn, "This item has no request to send");
+        } else if cmd == "organizer" {
+            send_entry_to_organizer(app, e, tool);
+        } else {
+            logger_command(app, e, &cmd);
+        }
+    });
 }
 
 fn search_options(app: &mut App, ui: &mut Ui) {

@@ -3204,6 +3204,19 @@ fn site_contents_table(
     out
 }
 
+/// Run `run` on the clicked item once its messages are at hand.
+fn on_clicked(
+    app: &mut App,
+    clicked: &net::HistEntry,
+    run: impl FnOnce(&mut App, &net::HistEntry) + Send + 'static,
+) {
+    crate::item_commands::with_messages(app, vec![clicked.clone()], move |app, entry| {
+        if let [e] = entry {
+            run(app, e);
+        }
+    });
+}
+
 /// A row menu pick: `keys` are the rows it acts on, `key` the clicked one.
 pub(crate) fn run_site_menu(
     app: &mut App,
@@ -3224,20 +3237,21 @@ pub(crate) fn run_site_menu(
     let origin = history_host(&clicked);
     let cmd = match pick {
         RowPick::Tool(crate::engagement::Tool::CsrfPoc) => {
-            app.hist.csrf_poc = Some(csrf_poc_html(&clicked));
-            return;
+            return on_clicked(app, &clicked, |app, e| {
+                app.hist.csrf_poc = Some(csrf_poc_html(e));
+            });
         }
         RowPick::Tool(crate::engagement::Tool::SmugglingProbe) => {
-            let e = &clicked;
-            app.eng
-                .smuggling
-                .open_for(e.https, &e.host, e.port, &e.req_raw);
-            return;
+            return on_clicked(app, &clicked, |app, e| {
+                let window = &mut app.eng.smuggling;
+                window.open_for(e.https, &e.host, e.port, &e.req_raw);
+            });
         }
         // A row has its own message to read the schema and headers from.
         RowPick::Tool(crate::engagement::Tool::GraphqlOperations) => {
-            app.eng.graphql.open_for(Some(&clicked), "");
-            return;
+            return on_clicked(app, &clicked, |app, e| {
+                app.eng.graphql.open_for(Some(e), "");
+            });
         }
         RowPick::Tool(tool) => {
             crate::engagement::run_engagement_tool(app, tool, &origin, &clicked.path);
@@ -3260,16 +3274,21 @@ pub(crate) fn run_site_menu(
             ctx.copy_text(urls.join("\n"));
         }
         "copy_curl" => {
-            let all: Vec<String> = targets().iter().map(curl_command_of).collect();
-            ctx.copy_text(all.join("\n"));
+            let ctx = ctx.clone();
+            crate::item_commands::with_messages(app, targets(), move |_, entries| {
+                let all: Vec<String> = entries.iter().map(curl_command_of).collect();
+                ctx.copy_text(all.join("\n"));
+            });
         }
         "copy_links" => {
-            let all: Vec<String> = targets()
-                .iter()
-                .map(links_in_response)
-                .filter(|l| !l.is_empty())
-                .collect();
-            ctx.copy_text(all.join("\n"));
+            let ctx = ctx.clone();
+            crate::item_commands::with_messages(app, targets(), move |_, entries| {
+                let all: Vec<String> = (entries.iter())
+                    .map(links_in_response)
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                ctx.copy_text(all.join("\n"));
+            });
         }
         "delete" => {
             let (history_ids, crawl_ids) = split_site_keys(keys);
@@ -3757,6 +3776,20 @@ pub(crate) fn site_selection_entries(
 /// row's request, with its response when it has one, and prefills from the
 /// first row in table order (as the HTTP history does, #1333).
 fn site_rows_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
+    // The scans read their items on threads of their own.
+    if crate::item_commands::reads_messages(cmd) && !matches!(cmd, "scan" | "passive" | "active") {
+        let cmd = cmd.to_string();
+        crate::item_commands::with_messages(app, entries.to_vec(), move |app, entries| {
+            site_rows_command_now(app, entries, &cmd);
+        });
+    } else {
+        site_rows_command_now(app, entries, cmd);
+    }
+}
+
+/// [`site_rows_command`] on items whose messages are at hand, when `cmd`
+/// needs them.
+fn site_rows_command_now(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
     let Some(first) = entries.first() else { return };
     match cmd {
         "issue_create" | "issue_add" => {
@@ -3765,25 +3798,13 @@ fn site_rows_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
             } else {
                 crate::manual_issue_ui::Pick::AddTo
             };
-            let messages: Vec<(Vec<u8>, Option<Vec<u8>>)> = entries
-                .iter()
-                .map(|e| {
-                    (
-                        util::restore_binary_body(
-                            crate::reqfmt::request_for_tools(&e.req_raw).as_bytes(),
-                        ),
-                        e.resp_raw.as_ref().map(|b| b.to_vec()),
-                    )
-                })
-                .collect();
-            if let [(q, s)] = messages.as_slice() {
-                crate::manual_issue_ui::open_for_entry(app, pick, first, q, s.as_deref());
+            if entries.len() == 1 {
+                let request = crate::reqfmt::request_for_tools(&first.req_raw);
+                let request = util::restore_binary_body(request.as_bytes());
+                let response = first.resp_raw.as_deref();
+                crate::manual_issue_ui::open_for_entry(app, pick, first, &request, response);
             } else {
-                let refs: Vec<(&[u8], Option<&[u8]>)> = messages
-                    .iter()
-                    .map(|(q, s)| (q.as_slice(), s.as_deref()))
-                    .collect();
-                crate::manual_issue_ui::open_for_entries(app, pick, first, &refs);
+                history::record_issue_on(app, pick, entries);
             }
         }
         "scope" | "scan" | "passive" | "cmp_req" | "cmp_resp" => {

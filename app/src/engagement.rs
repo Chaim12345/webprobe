@@ -19,6 +19,7 @@ use eframe::egui;
 
 use std::collections::BTreeSet;
 
+use crate::item_commands::{Wanted, after};
 use crate::net::{HistEntry, HistRow, Shared};
 use crate::site_map::MapNode;
 use std::sync::Arc;
@@ -1418,7 +1419,11 @@ pub fn site_map_menu(
     if let Some(e) = latest
         && let Some(pick) = crate::manual_issue_ui::record_menu(ui, true, true)
     {
-        crate::manual_issue_ui::open_for_entry(app, pick, &e, &e.req_raw, e.resp_raw.as_deref());
+        let entry = vec![crate::net::HistEntry::clone(&e)];
+        crate::item_commands::with_messages(app, entry, move |app, entry| {
+            let [e] = entry else { return };
+            crate::manual_issue_ui::open_for_entry(app, pick, e, &e.req_raw, e.resp_raw.as_deref());
+        });
     }
     ui.separator();
     let scan = |ui: &mut egui::Ui, app: &mut crate::App, prefix: &str, active: bool| {
@@ -1492,16 +1497,21 @@ pub fn site_map_menu(
         ui.ctx().copy_text(location.clone());
         ui.close();
     }
-    let copy = |ui: &mut egui::Ui, app: &crate::App, prefix: &str| {
-        let entries = site_entries(&app.shared, |e| is_in_branch(e, origin, prefix));
-        let links: Vec<(String, String)> = app.shared.crawl.links.lock().iter().cloned().collect();
-        let urls = urls_in_branch(&entries, &links, origin, prefix);
-        let n = urls.len();
-        ui.ctx().copy_text(urls.join("\n"));
-        crate::feedback::toast(
-            crate::feedback::Level::Success,
-            webprobe_core::util::plurals(format!("Copied {n} URL(s)")),
-        );
+    let copy = |ui: &mut egui::Ui, app: &mut crate::App, prefix: &str| {
+        let (ctx, origin, prefix) = (ui.ctx().clone(), origin.to_string(), prefix.to_string());
+        let find = move |shared: &Shared, _: &Wanted| {
+            let entries = site_entries(shared, |e| is_in_branch(e, &origin, &prefix));
+            let links: Vec<(String, String)> = shared.crawl.links.lock().iter().cloned().collect();
+            urls_in_branch(&entries, &links, &origin, &prefix)
+        };
+        after(app, "Copying the URLs".into(), find, move |_, urls| {
+            let n = urls.len();
+            ctx.copy_text(urls.join("\n"));
+            crate::feedback::toast(
+                crate::feedback::Level::Success,
+                webprobe_core::util::plurals(format!("Copied {n} URL(s)")),
+            );
+        });
     };
     if ui.button("Copy URLs in this host").clicked() {
         copy(ui, app, "/");
@@ -1513,25 +1523,28 @@ pub fn site_map_menu(
     }
     // Burp's "Copy links in this host": every link found in the responses
     // of the host's items (the branch's, for a node below the host).
-    let copy_links = |ui: &mut egui::Ui, app: &crate::App, prefix: &str| {
-        let entries = site_entries(&app.shared, |e| is_in_branch(e, origin, prefix));
-        let mut links: Vec<String> = (entries.iter())
-            .flat_map(|e| {
-                crate::reqfmt::links_in_response(e)
-                    .lines()
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .filter(|l| !l.is_empty())
-            .collect();
-        links.sort();
-        links.dedup();
-        let n = links.len();
-        ui.ctx().copy_text(links.join("\n"));
-        crate::feedback::toast(
-            crate::feedback::Level::Success,
-            webprobe_core::util::plurals(format!("Copied {n} link(s)")),
-        );
+    let copy_links = |ui: &mut egui::Ui, app: &mut crate::App, prefix: &str| {
+        let (ctx, origin, prefix) = (ui.ctx().clone(), origin.to_string(), prefix.to_string());
+        let find = move |shared: &Shared, wanted: &Wanted| {
+            let mut links = BTreeSet::new();
+            // Each item goes, with its messages, before the next is read.
+            for e in site_entries(shared, |e| is_in_branch(e, &origin, &prefix)) {
+                if !wanted.is() {
+                    break;
+                }
+                let found = crate::reqfmt::links_in_response(&e);
+                links.extend(found.lines().filter(|l| !l.is_empty()).map(str::to_string));
+            }
+            links
+        };
+        after(app, "Copying the links".into(), find, move |_, links| {
+            let n = links.len();
+            ctx.copy_text(links.into_iter().collect::<Vec<_>>().join("\n"));
+            crate::feedback::toast(
+                crate::feedback::Level::Success,
+                webprobe_core::util::plurals(format!("Copied {n} link(s)")),
+            );
+        });
     };
     if ui
         .button(if whole_host {
@@ -1547,24 +1560,27 @@ pub fn site_map_menu(
     if ui.button("Save items").clicked() {
         // Numbered in order: the history and the crawl number their items
         // independently, so their ids would name two files alike.
-        let entries = site_entries(&app.shared, |e| is_in_branch(e, origin, branch));
-        let files: Vec<_> = (entries.iter())
-            .enumerate()
-            .map(|(n, e)| {
-                (
-                    format!("item-{}.http", n + 1),
-                    crate::save_as::item_bytes(e),
-                )
-            })
-            .collect();
-        if files.is_empty() {
-            crate::feedback::toast(
-                crate::feedback::Level::Info,
-                "No items in this part of the site map",
-            );
-        } else {
-            crate::save_as::ask(files);
-        }
+        let (origin, branch) = (origin.to_string(), branch.to_string());
+        let find = move |shared: &Shared, wanted: &Wanted| {
+            (site_entries(shared, |e| is_in_branch(e, &origin, &branch)).into_iter())
+                .take_while(|_| wanted.is())
+                .enumerate()
+                .map(|(n, e)| {
+                    let name = format!("item-{}.http", n + 1);
+                    (name, crate::save_as::item_bytes(&e))
+                })
+                .collect::<Vec<_>>()
+        };
+        after(app, "Reading the items to save".into(), find, |_, files| {
+            if files.is_empty() {
+                crate::feedback::toast(
+                    crate::feedback::Level::Info,
+                    "No items in this part of the site map",
+                );
+            } else {
+                crate::save_as::ask(files);
+            }
+        });
         ui.close();
     }
     ui.separator();

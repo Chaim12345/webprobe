@@ -53,6 +53,8 @@ pub struct HistView {
     pub multi: table::MultiSelect,
     /// The Proxy tab's selected sub-tab.
     pub proxy_sub: usize,
+    /// Row menu commands whose items are being read.
+    pub commands: crate::item_commands::Commands,
 }
 
 /// The filtered and sorted history, and where the history was read to.

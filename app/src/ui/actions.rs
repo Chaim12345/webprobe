@@ -97,13 +97,7 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
             }
         }
         "send_to_burp_at" => match app.hist.sel.and_then(|id| app.shared.history.get(id)) {
-            Some(e) => {
-                app.ai.input = crate::ai::explain_prompt(
-                    &request_for_tools(&e.req_raw).into_bytes(),
-                    e.resp_raw.as_deref(),
-                );
-                app.tab = Tab::BurpAi;
-            }
+            Some(e) => entry_command(app, &e, "ai", "Proxy"),
             None => feedback::toast(feedback::Level::Warn, "Select a history entry first"),
         },
         "editor_copy_prettified" => {
@@ -287,9 +281,8 @@ pub(crate) fn curl_command_of(e: &net::HistEntry) -> String {
 
 pub fn send_history_to_repeater(app: &mut App) {
     let Some(id) = app.hist.sel else { return };
-    let entry = app.shared.history.get(id);
-    if let Some(e) = entry {
-        send_entry_to_repeater(app, &e);
+    if let Some(e) = app.shared.history.get(id) {
+        entry_command(app, &e, "repeater", "Proxy");
     }
 }
 
@@ -391,7 +384,7 @@ pub(crate) fn repeater_tab_to_new_tab(app: &mut App) {
 pub fn send_history_to_intruder(app: &mut App) {
     let Some(id) = app.hist.sel else { return };
     if let Some(e) = app.shared.history.get(id) {
-        send_entry_to_intruder(app, &e);
+        entry_command(app, &e, "intruder", "Proxy");
     }
 }
 
@@ -471,6 +464,20 @@ pub(crate) fn logger_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
 /// The commands of a message table's row menu on one message, whichever
 /// store it is from; `tool` is where the Organizer says it came from.
 pub(crate) fn entry_command(app: &mut App, e: &net::HistEntry, cmd: &str, tool: &str) {
+    if !crate::item_commands::reads_messages(cmd) {
+        return entry_command_now(app, e, cmd, tool);
+    }
+    let (cmd, tool) = (cmd.to_string(), tool.to_string());
+    crate::item_commands::with_messages(app, vec![e.clone()], move |app, entry| {
+        if let [e] = entry {
+            entry_command_now(app, e, &cmd, &tool);
+        }
+    });
+}
+
+/// [`entry_command`] on an item whose messages are at hand, when `cmd` needs
+/// them.
+fn entry_command_now(app: &mut App, e: &net::HistEntry, cmd: &str, tool: &str) {
     match cmd {
         "scope" => {
             app.shared.scope.lock().add_origin(e.https, &e.host, e.port);
@@ -491,6 +498,13 @@ pub(crate) fn entry_command(app: &mut App, e: &net::HistEntry, cmd: &str, tool: 
         "intruder" => send_entry_to_intruder(app, e),
         "repeater" => send_entry_to_repeater(app, e),
         "organizer" => send_entry_to_organizer(app, e, tool),
+        "ai" => {
+            app.ai.input = crate::ai::explain_prompt(
+                &request_for_tools(&e.req_raw).into_bytes(),
+                e.resp_raw.as_deref(),
+            );
+            app.tab = Tab::BurpAi;
+        }
         "sequencer" => {
             app.sequencer.requests.push(e.clone());
             app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
