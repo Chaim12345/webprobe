@@ -11,34 +11,60 @@ fn asks_close(req: &[u8]) -> bool {
         .is_some_and(|v| v.to_ascii_lowercase().contains("close"))
 }
 
-/// Apply or replace a connection header without dropping the body.
-pub fn set_connection(req: &[u8], value: &str) -> Vec<u8> {
-    let parts = util::parse_http(req);
-    let head_end = parts.head_len;
-    let head = String::from_utf8_lossy(&req[..head_end]);
-    let mut out = String::with_capacity(req.len() + 32);
-    let mut first = true;
-    for line in head.lines() {
-        if line.trim().is_empty() {
+/// Set `close` or `keep-alive` in the `Connection` header and leave every
+/// other byte of the message as it is.
+///
+/// Other names the header lists stay: they ask a front end to drop those
+/// headers, and that is something to test. `Upgrade` and `HTTP2-Settings`
+/// go, since this connection does not follow an upgrade.
+pub fn set_connection(message: &[u8], value: &str) -> Vec<u8> {
+    const NAME: &str = "Connection";
+    let head = util::RawHead::of(message);
+    let ours = |token: &[u8]| token.eq_ignore_ascii_case(value.as_bytes());
+    let replaced = |token: &[u8]| {
+        ["close", "keep-alive", "upgrade", "http2-settings"]
+            .iter()
+            .any(|name| token.eq_ignore_ascii_case(name.as_bytes()))
+    };
+    let mut set = false;
+    let mut fields: Vec<std::borrow::Cow<'_, [u8]>> = Vec::with_capacity(head.fields.len() + 1);
+    for field in &head.fields {
+        if !util::field_is(field, NAME) {
+            fields.push((*field).into());
             continue;
         }
-        if line.to_ascii_lowercase().starts_with("connection:") {
-            if first {
-                out.push_str(&format!("Connection: {value}\r\n"));
-                first = false;
-            }
+        let (name, listed) = field.split_at(NAME.len() + 1);
+        let listed: Vec<&[u8]> = listed
+            .split(|b| *b == b',')
+            .map(<[u8]>::trim_ascii)
+            .filter(|token| !token.is_empty())
+            .collect();
+        let mut tokens: Vec<&[u8]> = listed.iter().copied().filter(|t| !replaced(t)).collect();
+        let first = !std::mem::replace(&mut set, true);
+        let unchanged = if first {
+            tokens.len() + 1 == listed.len() && listed.iter().any(|t| ours(t))
+        } else {
+            tokens.len() == listed.len()
+        };
+        if unchanged {
+            fields.push((*field).into());
             continue;
         }
-        out.push_str(line);
-        out.push_str("\r\n");
+        if first {
+            tokens.insert(0, value.as_bytes());
+        }
+        if !tokens.is_empty() {
+            fields.push(
+                [name, b" ", tokens.join(&b", "[..]).as_slice()]
+                    .concat()
+                    .into(),
+            );
+        }
     }
-    if first {
-        out.push_str(&format!("Connection: {value}\r\n"));
+    if !set {
+        fields.push(format!("{NAME}: {value}").into_bytes().into());
     }
-    out.push_str("\r\n");
-    let mut bytes = out.into_bytes();
-    bytes.extend_from_slice(&req[head_end..]);
-    bytes
+    head.with_fields(fields)
 }
 
 /// Attempt an HTTP/1.1 → h2c upgrade (RFC 7540 §3.2) on a direct plain

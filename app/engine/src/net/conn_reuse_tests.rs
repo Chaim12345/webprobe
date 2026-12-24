@@ -34,6 +34,60 @@ fn set_connection_does_not_touch_similarly_named_headers() {
     assert!(out.ends_with("Connection: close\r\n\r\n"));
 }
 
+/// Everything but the `Connection` value goes out as written (#1821).
+#[test]
+fn set_connection_keeps_every_other_byte() {
+    let raw = b"GET /caf\xE9 HTTP/1.1\nX-Name: Jos\xE9\nConnection: Keep-Alive\n\n\xFF\r\n";
+    assert_eq!(set_connection(raw, "keep-alive"), raw, "nothing to change");
+    assert_eq!(
+        set_connection(raw, "close"),
+        b"GET /caf\xE9 HTTP/1.1\nX-Name: Jos\xE9\nConnection: close\n\n\xFF\r\n"
+    );
+    assert_eq!(
+        set_connection(b"GET /\xE9 HTTP/1.1\nHost: h\n\n", "close"),
+        b"GET /\xE9 HTTP/1.1\nHost: h\nConnection: close\n\n"
+    );
+}
+
+#[test]
+fn set_connection_keeps_the_other_names_in_the_header() {
+    let with = |lines: &str| format!("GET / HTTP/1.1\r\n{lines}Host: h\r\n\r\n");
+    for (value, before, after) in [
+        (
+            "close",
+            "Connection: close, X-Real-IP\r\n",
+            "Connection: close, X-Real-IP\r\n",
+        ),
+        (
+            "keep-alive",
+            "Connection: close, X-Real-IP\r\n",
+            "Connection: keep-alive, X-Real-IP\r\n",
+        ),
+        (
+            "close",
+            "Connection: X-A,\r\n X-B\r\n",
+            "Connection: close, X-A, X-B\r\n",
+        ),
+        (
+            "close",
+            "Connection: Upgrade, HTTP2-Settings\r\n",
+            "Connection: close\r\n",
+        ),
+        // A second header keeps its names and loses what contradicts.
+        (
+            "close",
+            "Connection: close\r\nconnection: X-A\r\nConnection: keep-alive, X-B\r\n",
+            "Connection: close\r\nconnection: X-A\r\nConnection: X-B\r\n",
+        ),
+    ] {
+        assert_eq!(
+            text(set_connection(with(before).as_bytes(), value)),
+            with(after),
+            "{value} on {before:?}"
+        );
+    }
+}
+
 #[test]
 fn http_1_0_reuse_needs_an_explicit_keep_alive() {
     assert!(!response_headers_allow_reuse(
