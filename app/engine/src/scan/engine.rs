@@ -182,6 +182,7 @@ pub fn start_active_scan_collecting(
         move || {
             let _caller = caller.install();
             let _tool = crate::net::tool_scope("Scanner");
+            let _audited = crate::net::audit_of(&entry.req_raw);
             // scanner.audit_project_option_overrides: the audit's own timeouts,
             // carried to worker threads with the send context.
             let _timeouts = crate::scan_config::run_config(&shared)

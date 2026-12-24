@@ -592,6 +592,7 @@ impl PairCtx {
         item: &webprobe_stored::stored::Item,
         raw: &str,
     ) -> Vec<(String, Option<Vec<u8>>)> {
+        let _audited = crate::net::audit_of(item.req.as_bytes());
         let mut out = Vec::new();
         let mut req = raw.to_string();
         let host_hdr = util::get_header(&util::parse_http(item.req.as_bytes()).headers, "Host")

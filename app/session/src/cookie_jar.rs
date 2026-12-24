@@ -326,25 +326,26 @@ impl CookieJar {
         }
         let existing =
             webprobe_support::util::get_header(&parts.headers, "Cookie").unwrap_or_default();
-        let mut pairs: Vec<(String, String)> = existing
-            .split(';')
-            .filter_map(|p| {
-                p.split_once('=')
-                    .map(|(n, v)| (n.trim().to_string(), v.trim().to_string()))
-            })
-            .filter(|(n, _)| !n.is_empty())
-            .collect();
+        // Only the values of the jar's cookies change: the rest of the header
+        // stays as written, also what is no cookie (a payload with a `;`).
+        let mut pieces: Vec<String> = existing.split(';').map(str::to_string).collect();
+        while pieces.last().is_some_and(|p| p.trim().is_empty()) {
+            pieces.pop();
+        }
         for c in jar {
-            match pairs.iter_mut().find(|(n, _)| *n == c.name) {
-                Some(p) => p.1 = c.value.clone(),
-                None => pairs.push((c.name.clone(), c.value.clone())),
+            let name_of = |p: &String| p.split_once('=').map(|(name, _)| name.to_string());
+            let held =
+                (pieces.iter_mut()).find(|p| name_of(p).is_some_and(|name| name.trim() == c.name));
+            match held {
+                // The name with the blank before it.
+                Some(p) => *p = format!("{}={}", name_of(p).unwrap_or_default(), c.value),
+                None => {
+                    let space = if pieces.is_empty() { "" } else { " " };
+                    pieces.push(format!("{space}{}={}", c.name, c.value));
+                }
             }
         }
-        let value = pairs
-            .iter()
-            .map(|(n, v)| format!("{n}={v}"))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let value = pieces.join(";");
         webprobe_support::util::replace_or_add_header(request, "Cookie", &value)
     }
 
