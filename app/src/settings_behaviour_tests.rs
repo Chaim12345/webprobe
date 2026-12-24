@@ -280,6 +280,25 @@ fn the_pause_switch_decides_whether_an_opened_project_is_paused() {
     }
 }
 
+/// UG-19: "Always trust project files" leaves the question out.
+#[test]
+fn the_trust_switch_decides_whether_a_project_is_asked_about() {
+    let _prefs = Prefs::with(|_| ());
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.ask_trust = true;
+    let mut data = webprobe_core::project::ProjectData::new_project();
+    data.proxy.listener_all_interfaces = true;
+    let asks =
+        |app: &App| !crate::project_trust::question(app, "/nowhere/theirs.json", &data).is_empty();
+    assert!(asks(&app));
+    click(
+        &egui::Context::default(),
+        "Always trust project files",
+        &mut |ui| crate::settings_pages::startup_page(&mut app, ui),
+    );
+    assert!(!asks(&app));
+}
+
 const INTERIM: &[u8] = b"HTTP/1.1 103 Early Hints\r\nX-Early: yes\r\n\r\n";
 const FINAL: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
 const INTERIM_LINE: &str = "Interim responses: 103 Early Hints";

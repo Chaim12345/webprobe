@@ -479,6 +479,9 @@ pub struct SidePanel {
 #[serde(default)]
 pub struct Suite {
     pub pause_tasks_on_start: bool,
+    /// "Always trust project files": open a project this computer did not
+    /// save with all its settings, without a question.
+    pub trust_projects: bool,
     /// Ask before the window closes (Burp's "Don't confirm before closing"
     /// unticked).
     pub confirm_close: bool,
@@ -495,6 +498,7 @@ impl Default for Suite {
     fn default() -> Self {
         Suite {
             pause_tasks_on_start: true,
+            trust_projects: false,
             confirm_close: true,
             temp_dir: String::new(),
             backup_enabled: false,

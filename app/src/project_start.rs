@@ -9,6 +9,7 @@ use webprobe_core::project_files;
 
 use crate::App;
 use crate::feedback::{self, Level};
+use crate::project_trust::{self, Answer};
 use crate::theme;
 
 /// State of the project chooser.
@@ -209,10 +210,19 @@ pub struct Opening {
     /// Say "Project restored" when the project is in: the restore the user
     /// asked for from the recovery prompt, not the one every start does.
     announce: bool,
+    /// What the project would switch on, once it was read and is not one this
+    /// computer saved: the window asks (`project_trust::window`).
+    question: Option<Vec<webprobe_core::project_files::trust::Risk>>,
+    pub answer: Option<Answer>,
     started: std::time::Instant,
 }
 
 impl Opening {
+    /// The question that has no answer yet.
+    pub fn asking(&self) -> Option<&[webprobe_core::project_files::trust::Risk]> {
+        self.question.as_deref().filter(|_| self.answer.is_none())
+    }
+
     /// This is the restore at start, not Project > Open.
     pub fn at_start(&self) -> bool {
         self.at_start.is_some()
@@ -329,6 +339,8 @@ pub fn open_in_background(app: &mut App, path: &str) -> Result<(), String> {
         at_start: None,
         burp: None,
         announce: false,
+        question: None,
+        answer: None,
         started: std::time::Instant::now(),
     });
     Ok(())
@@ -405,6 +417,8 @@ pub fn import_burp_in_background(app: &mut App, burp: &str, add: bool) -> Result
         at_start: None,
         burp: Some(BurpImport { add, summary }),
         announce: false,
+        question: None,
+        answer: None,
         started: std::time::Instant::now(),
     });
     Ok(())
@@ -426,7 +440,7 @@ fn finish_burp_import(
         let merged = webprobe_core::burp_project::merge(current, data, &mut summary);
         crate::project_io::apply_project(app, &merged, true);
     } else {
-        switch_to(app, path, data, None)?;
+        switch_to(app, path, data, None, None)?;
     }
     app.proj.import_summary = Some(summary.lines());
     Ok(())
@@ -490,9 +504,20 @@ fn restore_behind_window(
         at_start: Some(overrides),
         burp: None,
         announce,
+        question: None,
+        answer: None,
         started: std::time::Instant::now(),
     });
     Ok(())
+}
+
+/// Look again soon whether the project was read. A question waits for a click,
+/// which draws a frame by itself.
+pub fn look_again(app: &App, ctx: &egui::Context) {
+    let asking = app.proj.opening.as_ref().and_then(Opening::asking);
+    if asking.is_none() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
 }
 
 /// What the worker of [`restore_at_start`] does: read the project, in the
@@ -511,23 +536,41 @@ pub fn poll_opening(app: &mut App) -> bool {
     let Some(opening) = &app.proj.opening else {
         return false;
     };
+    if opening.asking().is_some() {
+        return true;
+    }
     let Some(loaded) = opening.result.lock().take() else {
         return true;
     };
+    // The file was read: ask before a stranger's settings are in force. The
+    // project waits where it was, so at start the session still counts as
+    // being restored and nothing is saved over the file.
+    if opening.answer.is_none()
+        && let Ok((data, _)) = &loaded
+    {
+        let risks = project_trust::question(app, &opening.path, data);
+        if !risks.is_empty() {
+            *opening.result.lock() = Some(loaded);
+            if let Some(opening) = &mut app.proj.opening {
+                opening.question = Some(risks);
+            }
+            return true;
+        }
+    }
     let Some(opening) = app.proj.opening.take() else {
         return false;
     };
-    let path = opening.path;
+    let (path, answer) = (opening.path, opening.answer);
     if let Some(overrides) = opening.at_start {
         let quiet = !opening.announce;
-        if let Err(line) = finish_restore_at_start(app, &path, loaded, &overrides, quiet) {
+        if let Err(line) = finish_restore_at_start(app, &path, loaded, &overrides, quiet, answer) {
             leave_after_failed_start(app, &line);
         }
         return false;
     }
     let done = match &opening.burp {
         Some(import) => finish_burp_import(app, &path, import, loaded),
-        None => loaded.and_then(|(data, history)| switch_to(app, &path, data, history)),
+        None => loaded.and_then(|(data, history)| switch_to(app, &path, data, history, answer)),
     };
     match done {
         Ok(()) => {
@@ -551,6 +594,7 @@ fn finish_restore_at_start(
     loaded: Loaded,
     overrides: &StartupOverrides,
     quiet: bool,
+    answer: Option<Answer>,
 ) -> Result<(), String> {
     // Nothing can change the project path while the restore is shown, but
     // a project read from one path is never put into a session at another.
@@ -562,7 +606,7 @@ fn finish_restore_at_start(
         Ok((data, history)) => (Ok(data), history),
         Err(e) => (Err(e), None),
     };
-    crate::project_io::finish_restore(app, data.as_ref().map_err(String::as_str), history, quiet);
+    crate::project_io::finish_restore(app, data, history, quiet, answer);
     overrides.apply(app)
 }
 
@@ -592,6 +636,10 @@ pub fn restoring_view(app: &App, ui: &mut Ui) {
     let size = std::fs::metadata(&o.path).map(|m| m.len()).unwrap_or(0);
     let panel = egui::CentralPanel::default().frame(egui::Frame::default().fill(theme::surface()));
     panel.show(ui, |ui| {
+        // Read, and waiting for an answer: nothing runs.
+        if o.asking().is_some() {
+            return;
+        }
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.38).max(0.0));
             ui.add(egui::Spinner::new().size(28.0));
@@ -626,7 +674,7 @@ fn restoring_progress(bytes: u64, elapsed: std::time::Duration) -> String {
 /// what the save just wrote, not the older on-disk state.
 pub fn open(app: &mut App, path: &str) -> Result<(), String> {
     let (_, checked) = project_files::checked_load(std::path::Path::new(path))?;
-    switch_to(app, path, checked, None)
+    switch_to(app, path, checked, None, None)
 }
 
 /// Leave the current session for the project at `path`, whose file was
@@ -636,6 +684,7 @@ fn switch_to(
     path: &str,
     checked: webprobe_core::project::ProjectData,
     history: Option<webprobe_core::history::Prepared>,
+    answer: Option<Answer>,
 ) -> Result<(), String> {
     let p = std::path::Path::new(path);
     // Saving the session being left can only change the file being opened
@@ -651,13 +700,15 @@ fn switch_to(
         _ => true,
     };
     save_current(app)?;
-    let (data, history) = if same_file {
+    let (mut data, history) = if same_file {
         drop((checked, history));
         let data = webprobe_core::project::open(p).map_err(|e| format!("{path}: {e}"))?;
         (data, None)
     } else {
         (checked, history)
     };
+    // Of the data that goes in: the file may just have been read again.
+    project_trust::admit(app, path, &mut data, answer);
     app.proj.path = path.to_string();
     crate::project_io::apply_project_with(app, &data, true, history);
     after_switch(app, path, "Opened project");
@@ -1005,7 +1056,9 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 .size(12.0)
                 .color(theme::ink_dim()),
             );
-            if let Some(o) = &app.proj.opening {
+            if let Some(o) = &app.proj.opening
+                && o.asking().is_none()
+            {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(RichText::new(format!("Opening {}...", o.path)).size(12.0));
@@ -1580,6 +1633,8 @@ mod tests {
             at_start: Some(StartupOverrides::default()),
             burp: None,
             announce: false,
+            question: None,
+            answer: None,
             started: std::time::Instant::now(),
         });
         assert!(app.proj.restoring_at_start());
@@ -1634,7 +1689,15 @@ mod tests {
         let (mut app, other_dir) = session_with_traffic("start-moved-session");
         let data = read_for_restore(std::path::Path::new(&path));
         let here = app.proj.path.clone();
-        finish_restore_at_start(&mut app, &path, data, &StartupOverrides::default(), true).unwrap();
+        finish_restore_at_start(
+            &mut app,
+            &path,
+            data,
+            &StartupOverrides::default(),
+            true,
+            None,
+        )
+        .unwrap();
         assert_eq!(app.proj.path, here);
         assert!(
             app.shared.history.row(77).is_some(),
