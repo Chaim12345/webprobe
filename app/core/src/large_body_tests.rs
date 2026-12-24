@@ -61,34 +61,37 @@ fn upload_server(chunked: bool) -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for s in l.incoming() {
-            let mut s = s.unwrap();
-            let mut taken = Vec::new();
-            loop {
-                let mut buf = [0u8; 16 * 1024];
-                let n = s.read(&mut buf).unwrap_or(0);
-                taken.extend_from_slice(&buf[..n]);
-                // What has come so far, for a test that follows the upload.
-                let _ = tx.send(buf[..n].to_vec());
-                let Some(head) = crate::util::find_head_end(&taken) else {
-                    if n == 0 {
+            let (mut s, tx) = (s.unwrap(), tx.clone());
+            // Each on its own: an idle connection stays open.
+            std::thread::spawn(move || {
+                let mut taken = Vec::new();
+                loop {
+                    let mut buf = [0u8; 16 * 1024];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    taken.extend_from_slice(&buf[..n]);
+                    // What has come so far, for a test that follows the upload.
+                    let _ = tx.send(buf[..n].to_vec());
+                    let Some(head) = crate::util::find_head_end(&taken) else {
+                        if n == 0 {
+                            break;
+                        }
+                        continue;
+                    };
+                    let ended = if chunked {
+                        taken.ends_with(b"\r\n0\r\n\r\n")
+                    } else {
+                        let parts = crate::util::parse_http(&taken[..head]);
+                        let len = crate::util::get_header(&parts.headers, "Content-Length");
+                        taken.len() >= head + len.map_or(0, |v| v.trim().parse().unwrap())
+                    };
+                    if ended {
+                        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone");
+                        taken.clear();
+                    } else if n == 0 {
                         break;
                     }
-                    continue;
-                };
-                let ended = if chunked {
-                    taken.ends_with(b"\r\n0\r\n\r\n")
-                } else {
-                    let parts = crate::util::parse_http(&taken[..head]);
-                    let len = crate::util::get_header(&parts.headers, "Content-Length");
-                    taken.len() >= head + len.map_or(0, |v| v.trim().parse().unwrap())
-                };
-                if ended {
-                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone");
-                    taken.clear();
-                } else if n == 0 {
-                    break;
                 }
-            }
+            });
         }
     });
     (port, rx)

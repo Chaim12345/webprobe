@@ -356,7 +356,10 @@ fn a_body_over_the_limit_goes_on_as_a_stream() {
     let limit = Duration::from_secs(20);
     let mut sink = Events::new(BodyMode::Buffer, &|| {});
     let refused = events_through(false, (port, roots.clone()), limit, &mut sink);
-    assert!(matches!(refused, Err(H3Error::TooLarge)));
+    // The request went out, so the failure says that too.
+    assert!(
+        matches!(&refused, Err(H3Error::AfterSend(why)) if *why == H3Error::TooLarge.to_string())
+    );
     assert!(sink.client.is_empty() && sink.ended.is_empty());
 
     sink.large = true;

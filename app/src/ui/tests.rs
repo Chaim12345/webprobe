@@ -6583,7 +6583,8 @@ mod api_tab_layout_tests {
                 painted_frame(&ctx, Vec::new(), &mut app, show);
             }
             let response = app.rops.api.tabs[at].send.response.as_ref().unwrap();
-            String::from_utf8_lossy(response.body_bytes()).into_owned()
+            // The body view is given an empty head before the body.
+            String::from_utf8_lossy(response.body_bytes().trim_ascii_start()).into_owned()
         };
         assert_eq!(answer("Orders of mine"), "who are you", "not signed in yet");
         assert!(answer("Sign in").contains("fixture-grant"));
