@@ -2020,11 +2020,24 @@ fn copy(from: &Path, to: &Path, generation: &str) -> Result<bool, Box<dyn std::e
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     drop(options.open(to)?);
     let mut target = rusqlite::Connection::open(to)?;
+    // There is nothing to go back to: a copy that is cut short is thrown away.
+    // With a journal, and a wait for the disk each time the cache is full, it
+    // took longer than writing the project from the start. It waits once.
+    target.pragma_update(None, "journal_mode", "OFF")?;
+    target.pragma_update(None, "synchronous", "OFF")?;
+    target.pragma_update(None, "cache_size", -65_536)?;
     let copying = rusqlite::backup::Backup::new(&source, &mut target)?;
     match copying.step(-1)? {
-        rusqlite::backup::StepResult::Done => Ok(true),
-        other => Err(format!("SQLite says {other:?}").into()),
+        rusqlite::backup::StepResult::Done => {}
+        other => return Err(format!("SQLite says {other:?}").into()),
     }
+    drop(copying);
+    target.close().map_err(|(_, error)| error)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(to)?
+        .sync_all()?;
+    Ok(true)
 }
 
 /// Read the database at `path`, every message of it.
