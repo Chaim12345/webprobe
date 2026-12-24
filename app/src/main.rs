@@ -451,6 +451,7 @@ impl eframe::App for App {
         tools::drain_tool_sends(self);
         intruder_ui::poll_preparing(self);
         intruder_counts::poll_load(self);
+        settings_dialog::poll_load(self);
         for text in crate::ext_menu::drain_status() {
             feedback::toast(feedback::Level::Info, text);
         }

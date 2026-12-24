@@ -54,6 +54,18 @@ pub fn save_project(app: &mut App, quiet: bool) -> Result<(), String> {
     save_project_with(app, quiet, false)
 }
 
+/// "Save project" for the session's own file: queued as the autosave is, and
+/// said when it is on disk. What the autosave does not write to is written
+/// here and now.
+pub fn save_own_project(app: &mut App) {
+    let now = app.proj.load_failed
+        || app.proj.restoring_at_start()
+        || project::hold::is_refused(std::path::Path::new(&app.proj.path));
+    app.proj.status = format!("saving {}...", app.proj.path);
+    // A failure is reported by the save.
+    let _ = save_project_with(app, false, !now);
+}
+
 /// Autosave: queue the save and return; the UI thread only takes the
 /// snapshot (message bodies are shared handles), the project-save worker
 /// writes it. Its result shows up through [`drain_save_results`].
@@ -1926,14 +1938,7 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
     let (Some(a), Some(b)) = (app.comparer.sel1, app.comparer.sel2) else {
         return;
     };
-    let unit = match app.comparer.unit_label {
-        "Bytes" => crate::compare::Unit::Bytes,
-        "Characters" => crate::compare::Unit::Chars,
-        _ => crate::compare::Unit::Words,
-    };
-    app.comparer.analysis.left = app.comparer.items.get(a).cloned().unwrap_or_default();
-    app.comparer.analysis.right = app.comparer.items.get(b).cloned().unwrap_or_default();
-    app.comparer.analysis.recompute();
+    let unit = crate::tool_state::compare_unit(app.comparer.unit_label);
     app.comparer.diff_cursor = [None; 2];
     app.comparer.result = Some(crate::compare::compare(
         &app.comparer.bytes_of(a),

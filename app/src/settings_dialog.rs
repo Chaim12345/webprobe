@@ -575,24 +575,12 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
         .on_disabled_hover_text("Load needs an existing settings file")
         .clicked()
     {
-        let result = crate::project::load(std::path::Path::new(path.trim()))
-            .map_err(|e| e.to_string())
-            .and_then(|settings| {
-                let current = snapshot(app)?;
-                // Installing settings resets traffic logging, as opening a
-                // project does; what this session set stays in force.
-                let logging = webprobe_core::traffic_log::settings(&app.shared);
-                let installed = install(app, &crate::project::apply_settings(&current, &settings));
-                webprobe_core::traffic_log::set(&app.shared, logging);
-                installed
-            });
-        match result {
-            Ok(()) => toast(
-                Level::Success,
-                format!("Settings loaded from {}", path.trim()),
-            ),
-            Err(e) => toast(Level::Error, format!("Could not load settings: {e}")),
-        }
+        // It may be a whole project.
+        let file = path.trim().to_string();
+        (app.shell.settings_load).start(&app.shared, "settings-load", move || {
+            let read = crate::project::load(std::path::Path::new(&file));
+            (file, read.map(Box::new).map_err(|e| e.to_string()))
+        });
         ui.close();
     }
     ui.separator();
@@ -601,6 +589,30 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
         ui.close();
     }
     ui.data_mut(|d| d.insert_temp(path_id, path));
+}
+
+/// A settings file as read by a worker: its path and what it holds.
+pub(crate) type SettingsRead = (String, Result<Box<crate::project::ProjectData>, String>);
+
+/// Put in the settings file that "Load settings" had read (every frame).
+pub(crate) fn poll_load(app: &mut App) {
+    use crate::feedback::{Level, toast};
+    let Some((path, read)) = app.shell.settings_load.take() else {
+        return;
+    };
+    let result = read.and_then(|settings| {
+        let current = snapshot(app)?;
+        // Installing settings resets traffic logging, as opening a
+        // project does; what this session set stays in force.
+        let logging = webprobe_core::traffic_log::settings(&app.shared);
+        let installed = install(app, &crate::project::apply_settings(&current, &settings));
+        webprobe_core::traffic_log::set(&app.shared, logging);
+        installed
+    });
+    match result {
+        Ok(()) => toast(Level::Success, format!("Settings loaded from {path}")),
+        Err(e) => toast(Level::Error, format!("Could not load settings: {e}")),
+    }
 }
 
 fn restore_all_id() -> egui::Id {

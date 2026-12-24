@@ -678,15 +678,11 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             );
         }
         "passive" => {
-            for e in entries {
-                crate::scan::add_passive_issues(
-                    &app.shared,
-                    crate::scan::passive_check_for(&app.shared, e),
-                );
-            }
+            let rows = entries.iter().cloned().map(std::sync::Arc::new);
+            crate::engagement::passive_scan(app.shared.clone(), rows.collect());
             feedback::toast(
-                feedback::Level::Success,
-                webprobe_core::util::plurals(format!("Passive scan of {n} item(s) done")),
+                feedback::Level::Info,
+                webprobe_core::util::plurals(format!("Passive scan of {n} item(s) started")),
             );
         }
         "repeater" => {

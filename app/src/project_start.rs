@@ -774,7 +774,7 @@ pub fn project_file_box(app: &mut App, ui: &mut Ui) {
 pub(crate) fn save_project_at(app: &mut App, ctx: &egui::Context, path: &str) {
     if is_open_project(app, path) {
         app.proj.path_draft = None;
-        let _ = crate::project_io::save_project(app, false);
+        crate::project_io::save_own_project(app);
         return;
     }
     if path.trim().is_empty() {
@@ -801,7 +801,7 @@ pub(crate) fn save_project_at(app: &mut App, ctx: &egui::Context, path: &str) {
 pub(crate) fn restore_project_from(app: &mut App, path: &str) {
     if is_open_project(app, path) {
         crate::project_io::restore_project(app, false);
-    } else if let Err(e) = open(app, path) {
+    } else if let Err(e) = open_in_background(app, path) {
         say_failed(app, format!("restore failed: {e}"));
     }
 }

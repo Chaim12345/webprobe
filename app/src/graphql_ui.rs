@@ -12,7 +12,7 @@ use webprobe_core::graphql::{
 
 use crate::dialog::WindowExt as _;
 use crate::feedback::{self, Level};
-use crate::net::{HistEntry, HistRow};
+use crate::net::{HistEntry, HistRow, Shared};
 use crate::sync::Mutex;
 use crate::{App, table, theme};
 
@@ -34,6 +34,37 @@ struct Loaded {
     args: Vec<String>,
 }
 
+/// A message of the branch the window was opened on: one that answers an
+/// introspection query, with its schema, or else a GraphQL request.
+struct Found {
+    entry: HistRow,
+    schema: Option<Schema>,
+}
+
+impl Found {
+    /// The first of `rows` of each kind.
+    fn among(rows: &[HistRow]) -> Option<Self> {
+        let answer = |e: &HistRow| {
+            let resp = e.resp_raw.as_deref().filter(|r| mentions_schema(r))?;
+            Some(Found {
+                entry: e.clone(),
+                schema: Some(Schema::from_response(resp).ok()?),
+            })
+        };
+        rows.iter().find_map(answer).or_else(|| {
+            let asks = |e: &&HistRow| graphql::message::detect(&e.req_raw).is_some();
+            rows.iter().find(asks).map(|e| Found {
+                entry: e.clone(),
+                schema: None,
+            })
+        })
+    }
+}
+
+fn endpoint_of(e: &HistEntry) -> Endpoint {
+    Endpoint::from_request(&e.req_raw, e.https, &e.host, e.port)
+}
+
 type Fetched = Arc<Mutex<Option<Result<Schema, GraphqlError>>>>;
 
 pub struct Window {
@@ -47,6 +78,8 @@ pub struct Window {
     from: String,
     error: Option<String>,
     fetching: Option<Fetched>,
+    /// The site map's message to open for, being looked for.
+    searching: crate::background_job::Job<Option<Found>>,
     selected: table::MultiSelect,
     table: table::TableState,
     /// The selected operation written out, and what it was made for.
@@ -63,7 +96,7 @@ impl State {
     /// introspection answer, and its request gives the endpoint. Without a
     /// message, `url` is the endpoint.
     pub(crate) fn open_for(&mut self, entry: Option<&HistEntry>, url: &str) {
-        let captured = entry.map(|e| Endpoint::from_request(&e.req_raw, e.https, &e.host, e.port));
+        let captured = entry.map(endpoint_of);
         let mut window = Window {
             url: captured
                 .as_ref()
@@ -74,6 +107,7 @@ impl State {
             from: String::new(),
             error: None,
             fetching: None,
+            searching: Default::default(),
             selected: Default::default(),
             table: Default::default(),
             preview: None,
@@ -88,29 +122,20 @@ impl State {
     }
 
     /// Open for the branch `branch` of `origin`: from its first
-    /// introspection answer, else from its first GraphQL request.
-    pub(crate) fn open_for_branch(&mut self, rows: &[HistRow], origin: &str, branch: &str) {
-        let inside: Vec<&HistEntry> = rows
-            .iter()
-            .map(|e| &**e)
-            .filter(|e| {
-                crate::site_index::origin_of(e) == origin
-                    && webprobe_core::sitemap_compare::path_in_branch(&e.path, branch)
-            })
-            .collect();
-        let entry = inside
-            .iter()
-            .find(|e| {
-                e.resp_raw
-                    .as_deref()
-                    .is_some_and(|r| mentions_schema(r) && Schema::from_response(r).is_ok())
-            })
-            .or_else(|| {
-                inside
-                    .iter()
-                    .find(|e| graphql::message::detect(&e.req_raw).is_some())
+    /// introspection answer, else from its first GraphQL request, which a
+    /// worker looks for.
+    pub(crate) fn open_for_branch(&mut self, shared: &Arc<Shared>, origin: &str, branch: &str) {
+        self.open_for(None, &format!("{origin}{branch}"));
+        let Some(window) = &mut self.open else { return };
+        let site = shared.clone();
+        let (origin, branch) = (origin.to_string(), branch.to_string());
+        window.searching.start(shared, "graphql-search", move || {
+            let rows = crate::site_index::site_entries(&site, |e| {
+                crate::net::history_host_is(e, &origin)
+                    && webprobe_core::sitemap_compare::path_in_branch(e.path(), &branch)
             });
-        self.open_for(entry.copied(), &format!("{origin}{branch}"));
+            Found::among(&rows)
+        });
     }
 }
 
@@ -172,7 +197,24 @@ impl Window {
         });
     }
 
+    /// Go on from the message that was found, unless the user has.
+    fn take_found(&mut self) {
+        let Some(found) = self.searching.take().flatten() else {
+            return;
+        };
+        if self.loaded.is_some() || self.fetching.is_some() {
+            return;
+        }
+        let endpoint = endpoint_of(&found.entry);
+        self.url = endpoint.url();
+        self.captured = Some(endpoint);
+        if let Some(schema) = found.schema {
+            self.load(Ok(schema), "the response");
+        }
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
+        self.take_found();
         let Some(slot) = &self.fetching else {
             return;
         };
@@ -404,8 +446,11 @@ fn body(ui: &mut Ui, app_shared: &Arc<crate::net::Shared>, w: &mut Window) -> Op
         if ui.button("Load schema file").clicked() {
             crate::file_chooser::open_save(ui.ctx(), CHOOSER, crate::save_dir::default_dir(), "");
         }
-        if w.fetching.is_some() {
+        if w.fetching.is_some() || w.searching.is_running() {
             ui.spinner();
+        }
+        if w.searching.is_running() {
+            ui.label("Looking for a schema in the site map...");
         }
         ui.label("Selection depth");
         ui.add(egui::DragValue::new(&mut w.depth).range(1..=MAX_DEPTH));
@@ -519,6 +564,35 @@ mod tests {
         assert_eq!(w.url, "https://api.test/graphql");
         assert_eq!(loaded.ops[0].name, "user");
         assert_eq!(loaded.args[0], "id: ID!");
+    }
+
+    /// #1875: the branch's messages are read on a worker, and the window
+    /// takes the introspection answer among them.
+    #[test]
+    fn a_branch_opens_on_its_introspection_answer() {
+        let shared = Shared::in_memory();
+        for (id, path, answer) in [
+            (1, "/graphql", false),
+            (2, "/graphql", true),
+            (3, "/other", true),
+        ] {
+            shared.history.push(HistEntry {
+                id,
+                path: path.into(),
+                resp_raw: if answer { entry().resp_raw } else { None },
+                ..entry()
+            });
+        }
+        let mut state = State::default();
+        state.open_for_branch(&shared, "https://api.test", "/graphql");
+        let w = state.open.as_mut().unwrap();
+        crate::background_job::tests::wait_for(|| {
+            w.take_found();
+            (!w.searching.is_running()).then_some(())
+        });
+        assert_eq!(w.from, "the response");
+        assert!(w.loaded.is_some() && w.captured.is_some());
+        assert_eq!(w.url, "https://api.test/graphql");
     }
 
     #[test]

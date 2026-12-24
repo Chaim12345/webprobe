@@ -1133,10 +1133,12 @@ pub fn large_attack_dialog(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// Typed payload lists up to this size are made ready within a frame.
+const FRAME_BYTES: usize = 64 * 1024;
+
 /// [`start_attack`], with `asked` once the user said yes to a large attack.
 fn begin_attack(app: &mut App, request: &str, asked: bool) -> Result<(), String> {
     let template = intruder::Template::for_attack(request)?;
-    let sources = effective_sources(app);
     let target = run::parse_target(&app.intr.target)
         .ok_or_else(|| "Enter a target such as https://example.com".to_string())?;
     // #1253: the tab's previous attack is kept (Burp keeps every attack):
@@ -1151,9 +1153,25 @@ fn begin_attack(app: &mut App, request: &str, asked: bool) -> Result<(), String>
         app.intr.ext_proc.clone(),
         app.intr.rules.clone(),
     );
+    // Extension calls and Collaborator minting can both wait on a slow
+    // supplier, and a word list can be large: those attacks are prepared on a worker thread, never the UI.
+    let texts = app.intr.sets.clone();
+    let sources: Vec<PayloadSource> = app.intr.sources.iter().take(texts.len()).cloned().collect();
+    let on_worker = sources.iter().any(|s| {
+        matches!(
+            s,
+            PayloadSource::Extension { .. }
+                | PayloadSource::CollaboratorPayloads { .. }
+                | PayloadSource::RuntimeFile { .. }
+        )
+    }) || procs.iter().any(|p| !p.is_empty())
+        // #891 review: processing a long list is not done on the UI thread.
+        || rules.iter().flatten().any(|r| r.enabled)
+        || texts.iter().map(String::len).sum::<usize>() > FRAME_BYTES;
     let request = request.to_string();
     let asked_request = request.clone();
     let prepare = move || -> Result<Prepared, String> {
+        let sources = intruder::effective_sources(&texts, &sources);
         let (specs, fetched) =
             resolved_sets(&shared, &request, &template, kind, sources, &rules, &procs)?;
         let bases = template.position_values().to_vec();
@@ -1170,19 +1188,7 @@ fn begin_attack(app: &mut App, request: &str, asked: bool) -> Result<(), String>
                 .map_err(|e| e.to_string())?;
         Ok(Prepared::Started(state, fetched))
     };
-    // Extension calls and Collaborator minting can both wait on a slow
-    // supplier, and a word list can be large: those attacks are prepared on a worker thread, never the UI.
-    let uses_extension = effective_sources(app).iter().any(|s| {
-        matches!(
-            s,
-            PayloadSource::Extension { .. }
-                | PayloadSource::CollaboratorPayloads { .. }
-                | PayloadSource::RuntimeFile { .. }
-        )
-    }) || app.intr.ext_proc.iter().any(|p| !p.is_empty())
-        // #891 review: processing a long list is not done on the UI thread.
-        || app.intr.rules.iter().flatten().any(|r| r.enabled);
-    if !uses_extension {
+    if !on_worker {
         let prepared = prepare()?;
         finish_preparing(app, prepared, asked_request);
         return Ok(());

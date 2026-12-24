@@ -204,41 +204,22 @@ if row.clicked() {
                 ui.add_space((ui.available_height() - 108.0).max(10.0));
                 ui.label(RichText::new("Compare ...").size(12.5).color(theme::ink()));
                 let ready = app.comparer.sel1.is_some() && app.comparer.sel2.is_some();
-                for (label, bytes) in [("Words", false), ("Bytes", true), ("Characters", false)] {
+                let comparing = app.comparer.is_comparing();
+                for label in ["Words", "Bytes", "Characters"] {
                     if ui
                         .add_enabled(
-                            ready,
+                            ready && !comparing,
                             egui::Button::new(RichText::new(label).strong())
                                 .min_size(egui::vec2(btn_w, 22.0)),
                         )
                         .clicked()
+                        && let (Some(a), Some(b)) = (app.comparer.sel1, app.comparer.sel2)
                     {
-                        let (a, b) = (app.comparer.sel1.unwrap(), app.comparer.sel2.unwrap());
-                        app.comparer.analysis.left =
-                            app.comparer.items.get(a).cloned().unwrap_or_default();
-                        app.comparer.analysis.right =
-                            app.comparer.items.get(b).cloned().unwrap_or_default();
-                        app.comparer.analysis.recompute();
-                        let unit = match label {
-                            "Bytes" => crate::compare::Unit::Bytes,
-                            "Characters" => crate::compare::Unit::Chars,
-                            _ => crate::compare::Unit::Words,
-                        };
-                        app.comparer.unit_label = label;
-                        // The items' real bytes: a binary body's text is lossy.
-                        app.comparer.diff_cursor = [None; 2];
-                        app.comparer.result = Some(crate::compare::compare(
-                            &app.comparer.bytes_of(a),
-                            &app.comparer.bytes_of(b),
-                            unit,
-                        ));
-                        app.comparer.window = Some((a, b, bytes));
-                        // "Sync views in new Comparer results windows".
-                        app.comparer.sync =
-                            crate::ui_prefs::with(|p| p.tools.comparer_sync_views);
-                        app.comparer.hex = bytes;
-                        app.comparer.scroll = egui::Vec2::ZERO;
+                        app.comparer.compare(ui.ctx(), a, b, label);
                     }
+                }
+                if comparing {
+                    ui.spinner();
                 }
             });
         });
@@ -257,6 +238,7 @@ if row.clicked() {
             app.comparer.paste_pending = false;
         }
     }
+    app.comparer.take_compared();
     if let Some((a, b, bytes)) = app.comparer.window {
         let mut open = true;
         let Some(result) = app.comparer.result.clone() else {

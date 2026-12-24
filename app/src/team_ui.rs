@@ -614,7 +614,7 @@ pub struct Arrived {
     client: TeamClient,
     attached: webprobe_teamclient::Attached,
     data: webprobe_core::project::ProjectData,
-    history: webprobe_core::project::Prepared,
+    history: webprobe_core::history::Prepared,
     address: String,
     project_id: String,
 }

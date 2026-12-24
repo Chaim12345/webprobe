@@ -271,6 +271,47 @@ pub struct RuleDialog {
     pub compile_errors: Option<String>,
 }
 
+/// What the dialog's worker came to: a test's text, or a script and its
+/// compilation errors (none: "").
+enum Done {
+    Tested(String),
+    Compiled(String, String),
+}
+
+/// The dialog's worker. The dialog itself is copied every frame.
+#[derive(Clone, Default)]
+struct Worker(std::sync::Arc<webprobe_core::sync::Mutex<crate::background_job::Job<Done>>>);
+
+impl Worker {
+    fn id(dialog: egui::Id) -> egui::Id {
+        dialog.with("worker")
+    }
+
+    fn of(ctx: &egui::Context, dialog: egui::Id) -> Self {
+        ctx.data_mut(|m| m.get_temp_mut_or_default::<Self>(Self::id(dialog)).clone())
+    }
+
+    fn is_running(&self) -> bool {
+        self.0.lock().is_running()
+    }
+
+    fn start(&self, ctx: &egui::Context, work: impl FnOnce() -> Done + Send + 'static) {
+        self.0.lock().start(ctx, "rule-script", work);
+    }
+
+    /// Compile the script without running it (Burp's Compilation errors
+    /// panel). Runs the Java compiler, never the script.
+    fn compile(&self, ctx: &egui::Context, script: String) {
+        self.start(ctx, move || {
+            let errors = match webprobe_core::mr_script::compile_check(&script) {
+                Ok(()) => String::new(),
+                Err(e) => e.to_string(),
+            };
+            Done::Compiled(script, errors)
+        });
+    }
+}
+
 /// The starting script of a new Script-mode rule.
 fn script_template(request_side: bool) -> String {
     if request_side {
@@ -332,19 +373,23 @@ impl RuleDialog {
 
     /// Run the draft (enabled, on its own) over the sample. The sample is
     /// edited with plain line breaks; the engine sees CRLF, as on the wire.
+    /// A script is compiled first, which takes seconds: the dialog does that
+    /// on a worker.
     pub fn test(&mut self) {
+        self.tested = Some(self.test_result());
+    }
+
+    fn test_result(&self) -> String {
         let mut rule = self.draft.clone();
         rule.enabled = true;
         let wire = self.sample.replace("\r\n", "\n").replace('\n', "\r\n");
         let out = if let Some(script) = &rule.script {
             // A script runs only once trusted, as it will in the proxy.
             if !self.trusted {
-                self.tested = Some("Tick \"I trust this Java code\" to run the script.".into());
-                return;
+                return "Tick \"I trust this Java code\" to run the script.".into();
             }
             if let Err(e) = webprobe_core::mr_script::trust(script) {
-                self.tested = Some(format!("The trust could not be saved: {e}"));
-                return;
+                return format!("The trust could not be saved: {e}");
             }
             // Test is a try again for a script that did not start.
             webprobe_core::mr_script::retry(script);
@@ -359,19 +404,19 @@ impl RuleDialog {
         } else {
             apply_rules(wire.as_bytes(), std::slice::from_ref(&rule))
         };
-        self.tested = Some(String::from_utf8_lossy(&out).replace("\r\n", "\n"));
+        String::from_utf8_lossy(&out).replace("\r\n", "\n")
     }
 
-    /// Compile the script without running it (Burp's Compilation errors
-    /// panel). Runs the Java compiler, never the script.
-    pub fn compile(&mut self) {
-        let Some(script) = &self.draft.script else {
-            return;
-        };
-        self.compile_errors = match webprobe_core::mr_script::compile_check(script) {
-            Ok(()) => Some(String::new()),
-            Err(e) => Some(e.to_string()),
-        };
+    /// Show what the worker of the dialog came to.
+    fn take(&mut self, done: Done) {
+        match done {
+            Done::Tested(text) => self.tested = Some(text),
+            // Not of a script edited since.
+            Done::Compiled(script, errors) if self.draft.script.as_ref() == Some(&script) => {
+                self.compile_errors = Some(errors);
+            }
+            Done::Compiled(..) => {}
+        }
     }
 
     /// Store the draft in `rules`. Refuses an invalid regex.
@@ -393,7 +438,7 @@ impl RuleDialog {
 }
 
 /// Script mode's fields: the script, a comment, the trust box and Compile.
-fn script_fields(ui: &mut egui::Ui, id: egui::Id, d: &mut RuleDialog) {
+fn script_fields(ui: &mut egui::Ui, id: egui::Id, d: &mut RuleDialog, worker: &Worker) {
     let request_side = d.request_side;
     ui.label(grey(
         if request_side {
@@ -431,12 +476,13 @@ fn script_fields(ui: &mut egui::Ui, id: egui::Id, d: &mut RuleDialog) {
             &mut d.trusted,
             "I trust this Java code to access my files and network",
         );
-        if row
-            .button("Compile")
-            .on_hover_text("Check the script with the Java compiler; it is not run")
-            .clicked()
+        let compile = row
+            .add_enabled(!worker.is_running(), egui::Button::new("Compile"))
+            .on_hover_text("Check the script with the Java compiler; it is not run");
+        if compile.clicked()
+            && let Some(script) = d.draft.script.clone()
         {
-            d.compile();
+            worker.compile(row.ctx(), script);
         }
     });
     match d.compile_errors.as_deref() {
@@ -467,6 +513,10 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
     } else {
         "Add match/replace rule"
     };
+    let worker = Worker::of(ctx, id);
+    if let Some(done) = worker.0.lock().take() {
+        d.take(done);
+    }
     let mut keep = true;
     let mut close = false;
     crate::dialog::window(title)
@@ -491,7 +541,7 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
                 }
             });
             if d.draft.script.is_some() {
-                script_fields(ui, id, &mut d);
+                script_fields(ui, id, &mut d, &worker);
             } else {
             egui::Grid::new(id.with("fields"))
                 .num_columns(2)
@@ -572,11 +622,19 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
             });
             ui.horizontal(|row| {
                 if row
-                    .button("Test")
+                    .add_enabled(!worker.is_running(), egui::Button::new("Test"))
                     .on_hover_text("Run this rule over the sample with the proxy's rule engine")
                     .clicked()
                 {
-                    d.test();
+                    if d.draft.script.is_some() && d.trusted {
+                        let d = d.clone();
+                        worker.start(row.ctx(), move || Done::Tested(d.test_result()));
+                    } else {
+                        d.test();
+                    }
+                }
+                if worker.is_running() {
+                    row.spinner();
                 }
                 row.add_space(16.0);
                 let ok = row
@@ -591,7 +649,10 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
             });
         });
     if close || !keep {
-        ctx.data_mut(|m| m.remove::<RuleDialog>(id));
+        ctx.data_mut(|m| {
+            m.remove::<RuleDialog>(id);
+            m.remove::<Worker>(Worker::id(id));
+        });
     } else {
         ctx.data_mut(|m| m.insert_temp(id, d));
     }

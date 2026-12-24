@@ -7,6 +7,7 @@ use eframe::egui;
 pub use webprobe_report::report::*;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::scan::ScanIssue;
 use webprobe_core::history::Which;
@@ -75,12 +76,63 @@ fn parse_limit(s: &str) -> Option<usize> {
     s.trim().parse::<usize>().ok().filter(|n| *n >= 1)
 }
 
+/// What writing a report came to: the texts it was written with, for the next
+/// one, and the dialog's status line.
+pub struct Written {
+    kb: Arc<KnowledgeBase>,
+    status: String,
+}
+
+fn write_report(
+    shared: &crate::net::Shared,
+    chosen: &[ScanIssue],
+    kb: Option<Arc<KnowledgeBase>>,
+    options: &ReportOptions,
+    path: &str,
+) -> Written {
+    use crate::feedback::{Level, toast};
+    let selected = select_issues(chosen, options);
+    // As the headless report: what the crawler fetched counts too.
+    let mut history = rows_named_by(&selected, &shared.crawl.items, Which::All);
+    history.extend(rows_named_by(&selected, &shared.history, Which::Proxied));
+    let kb = kb.unwrap_or_else(|| {
+        let (kb, note) = KnowledgeBase::discover_checked();
+        if let Some(note) = note {
+            toast(Level::Warn, note);
+        }
+        Arc::new(kb)
+    });
+    let ris = build_report_issues(&selected, &history, &kb);
+    let status = match webprobe_report::write_file(&ris, options, crate::util::now_secs(), path) {
+        Ok(bytes) => {
+            crate::save_dir::remember(path);
+            toast(Level::Success, format!("Report saved to {path}"));
+            webprobe_core::util::plurals(format!(
+                "Wrote {} issue(s), {bytes} bytes, to {}",
+                ris.len(),
+                crate::save_dir::full_path(path)
+            ))
+        }
+        Err(e) => {
+            let failed = format!("Could not write {path}: {e}");
+            toast(Level::Error, failed.clone());
+            failed
+        }
+    };
+    Written { kb, status }
+}
+
 /// The report dialog window. Collects the chosen issues, their history
 /// evidence and the knowledge base, renders and writes the file.
 pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
     if !app.eng.report.open {
         return;
     }
+    if let Some(written) = app.eng.report_job.take() {
+        app.eng.kb = Some(written.kb);
+        app.eng.report.status = written.status;
+    }
+    let writing = app.eng.report_job.is_running();
     let mut open = true;
     let mut generate = false;
     let n = app.eng.report.issue_ids.len();
@@ -222,9 +274,14 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
                             crate::file_chooser::Mode::Save,
                         );
                     });
-                    if ui.button("Save report").clicked() {
-                        generate = true;
-                    }
+                    ui.horizontal(|ui| {
+                        generate = ui
+                            .add_enabled(!writing, egui::Button::new("Save report"))
+                            .clicked();
+                        if writing {
+                            ui.spinner();
+                        }
+                    });
                     if !d.status.is_empty() {
                         ui.label(
                             egui::RichText::new(&d.status)
@@ -244,47 +301,12 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
                 .filter_map(|id| by_id.get(id).map(|i| (*i).clone()))
                 .collect()
         };
-        let selected = select_issues(&chosen, &app.eng.report.options);
-        // As the headless report: what the crawler fetched counts too.
-        let mut history = rows_named_by(&selected, &app.shared.crawl.items, Which::All);
-        history.extend(rows_named_by(
-            &selected,
-            &app.shared.history,
-            Which::Proxied,
-        ));
-        if app.eng.kb.is_none() {
-            let (kb, note) = KnowledgeBase::discover_checked();
-            if let Some(note) = note {
-                crate::feedback::toast(crate::feedback::Level::Warn, note);
-            }
-            app.eng.kb = Some(kb);
-        }
-        let kb = app.eng.kb.as_ref().unwrap();
-        let ris = build_report_issues(&selected, &history, kb);
-        let path = app.eng.report.path.clone();
-        let now = crate::util::now_secs();
-        match webprobe_report::write_file(&ris, &app.eng.report.options, now, &path) {
-            Ok(bytes) => {
-                crate::save_dir::remember(&path);
-                app.eng.report.status = webprobe_core::util::plurals(format!(
-                    "Wrote {} issue(s), {} bytes, to {}",
-                    ris.len(),
-                    bytes,
-                    crate::save_dir::full_path(&path)
-                ));
-                crate::feedback::toast(
-                    crate::feedback::Level::Success,
-                    format!("Report saved to {path}"),
-                );
-            }
-            Err(e) => {
-                app.eng.report.status = format!("Could not write {path}: {e}");
-                crate::feedback::toast(
-                    crate::feedback::Level::Error,
-                    app.eng.report.status.clone(),
-                );
-            }
-        }
+        let (shared, kb) = (app.shared.clone(), app.eng.kb.clone());
+        let (options, path) = (app.eng.report.options.clone(), app.eng.report.path.clone());
+        app.eng.report.status = "Writing the report...".into();
+        (app.eng.report_job).start(&app.shared, "report", move || {
+            write_report(&shared, &chosen, kb, &options, &path)
+        });
     }
     if !open {
         app.eng.report.open = false;

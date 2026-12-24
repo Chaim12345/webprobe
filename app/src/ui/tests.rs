@@ -4116,7 +4116,7 @@ mod dialog_key_tests {
             case(
                 "Analyze target",
                 Tab::Dashboard,
-                |a, _| a.eng.analyze.open_for("http://h.test", "/", Vec::new()),
+                |a, _| (a.eng.analyze).open_for(&a.shared, "http://h.test", "/"),
                 |a, _| a.eng.analyze.open.is_some(),
             ),
             case(

@@ -6,6 +6,23 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use crate::net::Shared;
 
+/// What has the window drawn.
+pub trait Window: Clone + Send + 'static {
+    fn draw(&self);
+}
+
+impl Window for Arc<Shared> {
+    fn draw(&self) {
+        self.wake();
+    }
+}
+
+impl Window for eframe::egui::Context {
+    fn draw(&self) {
+        self.request_repaint();
+    }
+}
+
 /// The one run in flight of an action, and what it came to.
 pub struct Job<T>(Option<Receiver<T>>);
 
@@ -16,11 +33,11 @@ impl<T> Default for Job<T> {
 }
 
 /// Has the window drawn when the run ends, also when it panics.
-struct Wake(Arc<Shared>);
+struct Wake<W: Window>(W);
 
-impl Drop for Wake {
+impl<W: Window> Drop for Wake<W> {
     fn drop(&mut self) {
-        self.0.wake();
+        self.0.draw();
     }
 }
 
@@ -51,16 +68,16 @@ impl<T: Send + 'static> Job<T> {
     /// Run `work`. The result of a run before it is not wanted any more.
     pub fn start(
         &mut self,
-        shared: &Arc<Shared>,
+        window: &impl Window,
         name: &'static str,
         work: impl FnOnce() -> T + Send + 'static,
     ) {
         let (send, result) = std::sync::mpsc::channel();
-        let shared = shared.clone();
+        let window = window.clone();
         webprobe_core::util::spawn_contained(name, move || {
             // Dropped last: the result, or that there is none, is seen when
             // the window is drawn.
-            let _wake = Wake(shared);
+            let _wake = Wake(window);
             let send = send;
             let _ = send.send(work());
         });
