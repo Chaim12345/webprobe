@@ -5,8 +5,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::io::Read;
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 /// A body without length information is bounded by the open-ended
@@ -69,28 +68,29 @@ pub fn keep_alive(socket: &TcpStream) {
 /// refuses connections on Linux and Windows, but macOS lets them time out.
 pub struct DeadPort {
     port: u16,
-    ended: Arc<AtomicBool>,
+    /// Its thread ends when this is gone.
+    kept: Option<Sender<()>>,
 }
 
 impl DeadPort {
     pub fn reserve() -> std::io::Result<Self> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
-        let ended = Arc::new(AtomicBool::new(false));
-        let end = Arc::clone(&ended);
+        let (kept, end) = channel::<()>();
         crate::util::spawn_contained("dead_port", move || {
             for connection in listener.incoming() {
-                if end.load(Ordering::Acquire) {
+                // Out of file handles, say: not a busy loop.
+                let pause = Duration::from_millis(if connection.is_ok() { 0 } else { 50 });
+                drop(connection);
+                if end.recv_timeout(pause) == Err(RecvTimeoutError::Disconnected) {
                     break;
-                }
-                match connection {
-                    Ok(connection) => drop(connection),
-                    // Out of file handles, say: not a busy loop.
-                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
                 }
             }
         });
-        Ok(DeadPort { port, ended })
+        Ok(DeadPort {
+            port,
+            kept: Some(kept),
+        })
     }
 
     pub fn port(&self) -> u16 {
@@ -100,7 +100,7 @@ impl DeadPort {
 
 impl Drop for DeadPort {
     fn drop(&mut self) {
-        self.ended.store(true, Ordering::Release);
+        self.kept = None;
         // Wakes the thread, which then lets go of the port.
         let at = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, self.port));
         let _ = TcpStream::connect_timeout(&at, Duration::from_secs(1));
