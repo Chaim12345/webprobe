@@ -9,8 +9,11 @@
 //! items, more than memory holds, that was a read from the disk for each.
 
 use super::filed::{Pass, look_up};
-use super::{BATCH_BYTES, BodyHash, Inflater, Names, StoredRow, par_map, par_map_all};
+use super::{
+    BATCH_BYTES, BodyHash, Inflater, Names, StoredRow, par_map, par_map_all, parse_row, raw,
+};
 use crate::project::DerivedFields;
+use crate::project::kept::Kept;
 use std::collections::HashMap;
 use std::sync::Arc;
 use webprobe_session::history::index::{Chunk, ROWS, Strings, Types};
@@ -225,13 +228,19 @@ pub(super) fn records(
     Ok(Some(store_all(&records)))
 }
 
-/// The items of the file in their order: the lines and the records of each
-/// block, as they would be stored. `None` when they are not listed by their
-/// ids, or a row is damaged: the project is then read whole, which says what
-/// is wrong.
-pub(super) fn list(
-    conn: &rusqlite::Connection,
-) -> Result<Option<Vec<(Chunk, Body)>>, rusqlite::Error> {
+/// What [`list`] made of a file.
+pub(super) struct Found {
+    /// The lines and the records of each block, as they would be stored.
+    pub blocks: Vec<(Chunk, Body)>,
+    /// The rows of the items that are not in them: damaged, or gone.
+    pub left_out: Vec<Kept>,
+}
+
+/// The items of the file in their order. `None` when they are not listed by
+/// their ids: the project is then read whole. A row that cannot be read is
+/// left out and handed over: one of a million must not keep the project closed
+/// (#1838).
+pub(super) fn list(conn: &rusqlite::Connection) -> Result<Option<Found>, rusqlite::Error> {
     let empty = BodyHash::of(&[]);
     let mut known = Known::read(conn)?;
     // An empty message has no row.
@@ -247,33 +256,43 @@ pub(super) fn list(
     )?;
     let mut found = all.query([])?;
     let mut parts = Vec::new();
+    let mut left_out = Vec::new();
     let mut at = 0i64;
     loop {
-        let mut rows: Vec<(i64, Vec<u8>)> = Vec::new();
+        let mut rows: Vec<(i64, Option<Vec<u8>>)> = Vec::new();
         while rows.len() < BLOCKS * ROWS
             && let Some(row) = found.next()?
         {
-            let in_place = row.get::<_, i64>(0)? == at;
-            let Some(bytes) = row.get::<_, Option<Vec<u8>>>(2)?.filter(|_| in_place) else {
+            if row.get::<_, i64>(0)? != at {
                 return Ok(None);
-            };
+            }
             at += 1;
-            rows.push((row.get(1)?, bytes));
+            rows.push((row.get(1)?, raw(row.get_ref(2)?)));
         }
         if rows.is_empty() {
-            return Ok(Some(parts));
+            return Ok(Some(Found {
+                blocks: parts,
+                left_out,
+            }));
         }
         let read = par_map(
             rows,
             || (),
-            |(), (key, bytes)| {
-                let row: StoredRow = serde_json::from_slice(&bytes).ok()?;
-                (row.item.id.cast_signed() == key).then_some(row)
-            },
+            |(), (key, bytes)| (key, parse_row::<StoredRow>(key, bytes.as_deref())),
         );
-        let Some(mut read) = read.into_iter().collect::<Option<Vec<StoredRow>>>() else {
-            return Ok(None);
-        };
+        let mut sound = Vec::with_capacity(read.len());
+        for (key, row) in read {
+            match row {
+                Ok(row) if row.item.id.cast_signed() != key => return Ok(None),
+                Ok(row) => sound.push(row),
+                // Listed by their numbers, so the key is the number.
+                Err(kept) => left_out.push(Kept {
+                    item: Some(key.cast_unsigned()),
+                    ..*kept
+                }),
+            }
+        }
+        let mut read = sound;
         for row in &read {
             known.complete(conn, &row.hashes())?;
         }

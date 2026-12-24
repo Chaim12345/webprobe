@@ -64,7 +64,7 @@ pub fn write_backup(path: &Path, data: SaveData, done: SaveDone) {
 }
 
 /// "Include in-scope items only": drop the recorded traffic the target
-/// scope does not cover. Everything else is kept.
+/// scope does not cover, and what could not be read. Everything else is kept.
 pub fn keep_in_scope(data: &mut ProjectData, scope: &ScopeRules) {
     let inside = |https: bool, host: &str, port: u16, path: &str| {
         scope.in_scope_exchange(https, host, port, path)
@@ -79,6 +79,8 @@ pub fn keep_in_scope(data: &mut ProjectData, scope: &ScopeRules) {
         scope.in_scope(&format!("https://{}/", w.host))
             || scope.in_scope(&format!("http://{}/", w.host))
     });
+    // Nobody can say whose traffic it is. The project itself keeps it.
+    data.kept.clear();
 }
 
 /// Whether the session is a project that can be backed up: the cases the

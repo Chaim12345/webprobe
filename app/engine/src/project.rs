@@ -14,6 +14,7 @@
 
 pub mod db;
 pub mod hold;
+pub mod kept;
 pub mod recovery_log;
 pub(crate) mod session_tools;
 
@@ -3380,6 +3381,10 @@ pub struct ProjectData {
     /// those of history items, for the few that had any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interim_responses: Vec<ProjectInterim>,
+    /// What an earlier open could not read, as it was found ([`kept`]). A
+    /// database has it in a table of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<kept::Kept>,
 }
 
 /// The interim heads of one history item.
@@ -3509,6 +3514,7 @@ impl Default for ProjectData {
             tool_settings: Default::default(),
             burp_origin: None,
             interim_responses: Vec::new(),
+            kept: Vec::new(),
         }
     }
 }
@@ -3713,6 +3719,7 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         project_id: String::new(),
         recovered: 0,
         burp_origin: None,
+        kept: Vec::new(),
         intruder: blank.intruder,
         // #1253: saved attacks are project content.
         intruder_attacks: Vec::new(),
@@ -4078,11 +4085,10 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
         });
     }
 
-    // A hard link atomically creates the destination only if it does not
-    // exist, including a dangling symlink. The temporary file is on the same
-    // filesystem as the destination. Ordinary saves still replace by rename.
+    // The temporary file is on the same filesystem as the destination.
+    // Ordinary saves replace by rename.
     let installed = if new_only {
-        std::fs::hard_link(&temporary, path)
+        place(&temporary, path)
     } else {
         std::fs::rename(&temporary, path)
     };
@@ -4351,6 +4357,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         authz: (*crate::authz::current(shared)).clone(),
         tool_settings: crate::tool_settings::get(shared),
         burp_origin: crate::burp_origin::origin(shared),
+        kept: kept::of(shared).to_vec(),
         repeaters: session_tools::repeaters_of(shared, true),
         organizer: session_tools::organizer_of(shared),
         organizer_collections: session_tools::collections_of(shared),
@@ -4382,6 +4389,11 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         cookie_jar: now.cookie_jar,
         api_client: now.api_client,
         burp_origin: now.burp_origin.or_else(|| base.burp_origin.clone()),
+        kept: if now.kept.is_empty() {
+            base.kept.clone()
+        } else {
+            now.kept
+        },
         logger_filter: ProjectLoggerFilter {
             rules: now.logger_filter.rules,
             ..base.logger_filter.clone()
@@ -4617,6 +4629,7 @@ pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectDa
     ProjectAuditLogEntry::restore(shared, &data.audit_log);
     crate::api_client::replace(shared, data.api_client.clone());
     crate::burp_origin::set_origin(shared, data.burp_origin.clone());
+    kept::replace(shared, data.kept.clone());
     crate::jwt_keys::replace(shared, data.jwt_keys.clone());
     crate::authz::replace(shared, data.authz.clone());
     shared
@@ -4783,6 +4796,36 @@ fn decode(bytes: &[u8], label: &str) -> Result<ProjectData, ProjectError> {
 }
 
 /// A unique sibling of the destination, so rename stays on one filesystem.
+/// Give the finished file `temporary` the name `out` without replacing a file
+/// that is there, a dangling link included: `AlreadyExists` then. It may keep
+/// its old name too.
+pub(crate) fn place(temporary: &Path, out: &Path) -> std::io::Result<()> {
+    place_with(temporary, out, |from, to| std::fs::hard_link(from, to))
+}
+
+/// [`place`], with what makes the hard link.
+fn place_with(
+    temporary: &Path,
+    out: &Path,
+    link: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match link(temporary, out) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            // A file system without links (exFAT, some network drives): claim
+            // the name with an empty file of our own, which the rename then
+            // replaces.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(out)?;
+            std::fs::rename(temporary, out).inspect_err(|_| {
+                let _ = std::fs::remove_file(out);
+            })
+        }
+        done => done,
+    }
+}
+
 fn temporary_path(path: &Path) -> Result<PathBuf, ProjectError> {
     if path.file_name().is_none() {
         return Err(ProjectError::NoFileName {
@@ -6023,6 +6066,12 @@ mod tests {
                 numbers: vec![(1, 9, 1)],
                 ..Default::default()
             }),
+            kept: vec![kept::Kept::row(
+                7,
+                None,
+                Some(b"{\"item\":{\"id\":7,\xff"),
+                "cut off".into(),
+            )],
         }
     }
 
@@ -6547,6 +6596,26 @@ mod tests {
         assert_eq!(restored.scope.len(), original.scope.len());
         assert_eq!(restored.layout.tab, original.layout.tab);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// #1838: a new project on a drive without hard links.
+    #[test]
+    fn a_file_is_placed_without_hard_links_and_never_over_another() {
+        let no_links = |_: &Path, _: &Path| Err(std::io::ErrorKind::Unsupported.into());
+        let (made, out) = (temporary_project("made"), temporary_project("placed"));
+        let _ = std::fs::remove_file(&out);
+        std::fs::write(&made, "new").unwrap();
+        place_with(&made, &out, no_links).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "new");
+        std::fs::write(&made, "newer").unwrap();
+        let refused = place_with(&made, &out, no_links).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "new");
+        // Nothing to place: the name is free again.
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&made);
+        assert!(place_with(&made, &out, no_links).is_err());
+        assert!(!out.exists());
     }
 
     #[cfg(unix)]

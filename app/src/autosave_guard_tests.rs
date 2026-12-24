@@ -40,6 +40,76 @@ fn clear_notices() {
     crate::feedback::drain(&mut t);
 }
 
+/// #1838: what an open could not read goes through the desktop's own lists of
+/// what a project has, both ways, so an autosave does not lose it.
+#[test]
+fn what_could_not_be_read_stays_in_the_file_across_autosaves() {
+    use webprobe_core::project::{self, ProjectData, kept::Kept};
+    let name = format!("wp-ag-kept-{:08x}", rand::random::<u32>());
+    let dir = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["p.wpdb", "p.json"] {
+        let path = dir.join(file);
+        let kept = vec![Kept {
+            id: 5,
+            source: "history".into(),
+            key: "3".into(),
+            item: Some(3),
+            reason: "cut off".into(),
+            found: 1,
+            codec: None,
+            raw_len: None,
+            data: Some(b"{\x00\xff".to_vec().into()),
+        }];
+        let data = ProjectData {
+            kept: kept.clone(),
+            ..Default::default()
+        };
+        project::save(&path, &data).unwrap();
+        let mut app = App::new(net::Shared::in_memory());
+        app.proj.path = path.display().to_string();
+        project_io::restore_project(&mut app, true);
+        for _ in 0..2 {
+            push_history(&mut app);
+            project_io::autosave_project(&mut app);
+            project::wait_for_saves();
+        }
+        let back = project::load(&path).unwrap();
+        assert_eq!(back.kept, kept, "{file}");
+        assert!(!back.history.is_empty(), "{file}: it was saved");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #1838: red while the copy counted as saved because a file was there. The
+/// older copy cannot be saved over: it is no database.
+#[test]
+fn a_failed_save_copy_is_not_reported_as_saved_when_an_older_copy_is_there() {
+    let name = format!("wp-ag-copy-{:08x}", rand::random::<u32>());
+    let dir = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join("site-copy.wpdb");
+    std::fs::write(&copy, "an older file").unwrap();
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.path = dir.join("site.wpdb").display().to_string();
+    clear_notices();
+    crate::ui::menus::save_project_copy(&mut app);
+    let status = app.proj.status.clone();
+    // Other tests raise notices too: only those about this copy count.
+    let about: Vec<_> = crate::notice::take_queued()
+        .into_iter()
+        .filter(|(_, text)| text.contains(&copy.display().to_string()))
+        .collect();
+    let left = std::fs::read_to_string(&copy).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(left, "an older file");
+    assert!(status.starts_with("save failed"), "{status}");
+    assert!(
+        (about.iter()).all(|(level, _)| *level != crate::notice::Level::Success),
+        "{about:?}"
+    );
+}
+
 /// Red without the background guard in save_project_with: the autosave
 /// writes the live session over the unreadable file.
 #[test]

@@ -293,6 +293,11 @@ fn run(app: &mut crate::App, action: &Action) -> String {
             webprobe_core::tasks::set_task_execution_paused(&app.shared, false);
             "resumed".to_string()
         }
+        // As the autosave: nobody is there to decide that the session may
+        // replace a file that could not be read (#1838).
+        Action::SaveProject if app.proj.load_failed => {
+            "not saved (the project file could not be opened, and a save would replace it)".into()
+        }
         Action::SaveProject => match crate::project_io::save_project(app, true) {
             Ok(()) => "saved".to_string(),
             Err(e) => format!("not saved ({e})"),
@@ -412,6 +417,27 @@ mod tests {
             repeat,
             last: String::new(),
         }
+    }
+
+    /// #1838: red without the check in [`run`], which saved the session over
+    /// the file.
+    #[test]
+    fn a_scheduled_save_leaves_a_project_that_failed_to_load_as_it_is() {
+        let name = format!("wp-schedule-unread-{:08x}.json", rand::random::<u32>());
+        let file = std::env::temp_dir().join(name);
+        std::fs::write(&file, "not a project").unwrap();
+        let mut app = crate::App::new(crate::net::Shared::in_memory());
+        app.proj.path = file.display().to_string();
+        crate::project_io::restore_project(&mut app, true);
+        assert!(app.proj.load_failed, "{}", app.proj.status);
+        let done = run(&mut app, &Action::SaveProject);
+        let after = std::fs::read_to_string(&file).unwrap();
+        app.proj.load_failed = false;
+        let saved = run(&mut app, &Action::SaveProject);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(after, "not a project");
+        assert!(done.starts_with("not saved"), "{done}");
+        assert_eq!(saved, "saved", "any other project is saved");
     }
 
     #[test]

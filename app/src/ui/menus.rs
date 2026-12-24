@@ -42,15 +42,16 @@ pub fn save_project_copy(app: &mut App) {
     let (original, edited) = (app.proj.path.clone(), app.proj.path_edited);
     app.proj.path = copy_path(&original);
     let target = app.proj.path.clone();
-    let _ = crate::project_io::save_project(app, true);
+    // Not quiet: the user asked for this file, and the save says that it is
+    // there. A quiet one goes elsewhere while a crashed project waits.
+    let saved = crate::project_io::save_project(app, false);
     app.proj.path = original;
     app.proj.path_edited = edited;
-    if std::path::Path::new(&target).exists() {
-        feedback::toast(Level::Success, format!("Project copy saved to {target}"));
-    } else {
+    // An older copy may be there: that the file exists says nothing (#1838).
+    if let Err(e) = saved {
         feedback::toast(
             Level::Error,
-            format!("Could not save a project copy to {target}"),
+            format!("Could not save a project copy to {target}: {e}"),
         );
     }
 }
