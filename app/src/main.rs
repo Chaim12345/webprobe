@@ -975,7 +975,9 @@ fn main() {
     // API keys are never logged). Scan-configuration keys go through R-11's
     // model: each --config-file is one library entry, overlaid in order.
     let mut listener = burp_config::ProxyListener::default();
-    let mut http = burp_config::HttpOptions::default();
+    // The HTTP options a --config-file names: only those override the values
+    // a restored project saved.
+    let mut config_http = burp_config::NamedHttpOptions::default();
     let mut api = burp_config::ApiConfig::default();
     let mut scan_configs: Vec<webprobe_core::scan_library::LibraryConfig> = Vec::new();
     let read_config = |path: &str| -> String {
@@ -984,9 +986,6 @@ fn main() {
             std::process::exit(1);
         })
     };
-    // Whether a --config-file named http.http2.enable_http2: only then does
-    // it override the value a restored project saved.
-    let mut http_explicit = false;
     // `target.scope` of the last --config-file that has one.
     let mut config_scope: Option<net::ScopeRules> = None;
     let mut config_oos: Option<net::OutOfScopeRequests> = None;
@@ -1009,9 +1008,14 @@ fn main() {
             eprintln!("{f}: not a JSON object: {e}");
             std::process::exit(1);
         });
-        http_explicit |= json.pointer("/http/http2/enable_http2").is_some();
+        config_http.read(&json);
         let mut notes = Vec::new();
-        burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
+        burp_config::apply_project_options(
+            &json,
+            &mut listener,
+            &mut burp_config::HttpOptions::default(),
+            &mut notes,
+        );
         if let Some(scope) = burp_config::scope_from_options(&json, &mut notes) {
             config_scope = Some(scope);
         }
@@ -1164,7 +1168,7 @@ fn main() {
         if let Err(e) = listener.apply(&shared) {
             eprintln!("--config-file: proxy listeners: {e}");
         }
-        webprobe_core::scan_config::apply_http_options(&shared, &http);
+        config_http.apply(&shared);
         if let Some(scope) = config_scope.clone() {
             *shared.scope.lock() = scope;
         }
@@ -1552,7 +1556,7 @@ fn main() {
         // The command line is the later, explicit source: it wins over the
         // settings the project was saved with (StartupOverrides::apply).
         let overrides = project_start::StartupOverrides {
-            http: http_explicit.then(|| http.clone()),
+            http: config_http,
             scope: config_scope.clone(),
             out_of_scope: config_oos.clone(),
             timeouts: config_timeouts,

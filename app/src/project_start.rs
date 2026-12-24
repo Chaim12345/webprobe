@@ -183,8 +183,8 @@ impl Opening {
 /// no `--config-file` named it, which leaves the project's value alone.
 #[derive(Clone, Default)]
 pub struct StartupOverrides {
-    /// Set only when a config file named `http.http2.enable_http2`.
-    pub http: Option<webprobe_core::burp_config::HttpOptions>,
+    /// The HTTP options a config file named, each on its own.
+    pub http: webprobe_core::burp_config::NamedHttpOptions,
     pub scope: Option<webprobe_core::net::ScopeRules>,
     pub out_of_scope: Option<webprobe_core::net::OutOfScopeRequests>,
     pub timeouts: Option<webprobe_core::dns::Timeouts>,
@@ -207,9 +207,7 @@ impl StartupOverrides {
     /// (the headless commands do the same). Nothing after it was applied.
     pub fn apply(&self, app: &mut App) -> Result<(), String> {
         use webprobe_core::net;
-        if let Some(http) = &self.http {
-            webprobe_core::scan_config::apply_http_options(&app.shared, http);
-        }
+        self.http.apply(&app.shared);
         if let Some(scope) = self.scope.clone() {
             *app.shared.scope.lock() = scope;
         }

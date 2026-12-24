@@ -286,6 +286,35 @@ fn take_burp_flags(args: &mut Vec<String>) -> BurpFlags {
     flags
 }
 
+/// What the `--config-file` and `--user-config-file` options hold. A field
+/// is None when no file named that setting: the project's own value stays.
+/// Of several files, the last one that names a setting wins.
+#[derive(Default)]
+struct RunConfig {
+    listener: burp_config::ProxyListener,
+    http: burp_config::NamedHttpOptions,
+    api: burp_config::ApiConfig,
+    scan_configs: Vec<scan_library::LibraryConfig>,
+    client_certs: Vec<net::ClientCertRule>,
+    /// `target.scope`.
+    scope: Option<net::ScopeRules>,
+    /// `connections.out_of_scope_requests` (#831).
+    out_of_scope: Option<net::OutOfScopeRequests>,
+    timeouts: Option<webprobe_core::dns::Timeouts>,
+    /// `proxy.ssl_pass_through` hosts.
+    tls_pass_through: Option<Vec<String>>,
+    /// `dns.hostname_resolution` overrides.
+    hostnames: Option<Vec<webprobe_core::dns::HostnameOverride>>,
+    /// `misc.logging` files.
+    logging: Option<webprobe_core::traffic_log::TrafficLogging>,
+    /// `http.redirections` types.
+    redirections: Option<net::Redirections>,
+    /// `connections.platform_authentication`.
+    platform_auth: Option<net::platform_auth::PlatformAuth>,
+    /// `ssl.negotiation`.
+    tls_negotiation: Option<webprobe_core::tls::TlsNegotiation>,
+}
+
 /// Read and merge the config JSONs. The scan-configuration keys go through
 /// R-11's model (`scan_library`): each --config-file is one library entry,
 /// overlaid in order (Burp: last wins per key). Notes name files and
@@ -293,53 +322,8 @@ fn take_burp_flags(args: &mut Vec<String>) -> BurpFlags {
 /// Also the client TLS certificates of
 /// `project_options.ssl.client_certificates`, resolved from their files in
 /// file order; a file that cannot be used notes itself and is skipped.
-/// A --config-file's `target.scope` and its out-of-scope request handling
-/// (#831), each from the last file that has one.
-type ConfigScope = (
-    Option<net::ScopeRules>,
-    Option<net::OutOfScopeRequests>,
-    Option<webprobe_core::dns::Timeouts>,
-    // `proxy.ssl_pass_through` hosts.
-    Option<Vec<String>>,
-    // `dns.hostname_resolution` overrides.
-    Option<Vec<webprobe_core::dns::HostnameOverride>>,
-    // `misc.logging` files.
-    Option<webprobe_core::traffic_log::TrafficLogging>,
-    // `http.redirections` types.
-    Option<net::Redirections>,
-    // `connections.platform_authentication`.
-    Option<net::platform_auth::PlatformAuth>,
-    // `ssl.negotiation`.
-    Option<webprobe_core::tls::TlsNegotiation>,
-);
-
-fn load_burp_configs(
-    flags: &BurpFlags,
-) -> (
-    burp_config::ProxyListener,
-    burp_config::HttpOptions,
-    burp_config::ApiConfig,
-    Vec<scan_library::LibraryConfig>,
-    Vec<net::ClientCertRule>,
-    ConfigScope,
-) {
-    let mut listener = burp_config::ProxyListener::default();
-    let mut http = burp_config::HttpOptions::default();
-    let mut api = burp_config::ApiConfig::default();
-    let mut configs = Vec::new();
-    let mut client_certs = Vec::new();
-    // `target.scope` of the last config file that has one.
-    let mut scope = None;
-    // `connections.out_of_scope_requests` likewise (#831).
-    let mut out_of_scope = None;
-    // `connections.timeouts` likewise.
-    let mut timeouts = None;
-    let mut tls_pass_through = None;
-    let mut hostname_resolution = None;
-    let mut traffic_logging = None;
-    let mut redirections = None;
-    let mut platform_auth = None;
-    let mut tls_negotiation = None;
+fn load_burp_configs(flags: &BurpFlags) -> RunConfig {
+    let mut config = RunConfig::default();
     let read = |path: &str| -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
@@ -353,33 +337,39 @@ fn load_burp_configs(
             std::process::exit(1);
         });
         let mut notes = Vec::new();
-        burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
+        burp_config::apply_project_options(
+            &json,
+            &mut config.listener,
+            &mut burp_config::HttpOptions::default(),
+            &mut notes,
+        );
+        config.http.read(&json);
         if let Some(s) = burp_config::scope_from_options(&json, &mut notes) {
-            scope = Some(s);
+            config.scope = Some(s);
         }
         if let Some(o) = burp_config::out_of_scope_from_options(&json, &mut notes) {
-            out_of_scope = Some(o);
+            config.out_of_scope = Some(o);
         }
         if let Some(t) = burp_config::timeouts_from_options(&json, &mut notes) {
-            timeouts = Some(t);
+            config.timeouts = Some(t);
         }
         if let Some(hosts) = burp_config::tls_pass_through_from_options(&json, &mut notes) {
-            tls_pass_through = Some(hosts);
+            config.tls_pass_through = Some(hosts);
         }
         if let Some(rows) = burp_config::hostname_resolution_from_options(&json, &mut notes) {
-            hostname_resolution = Some(rows);
+            config.hostnames = Some(rows);
         }
         if let Some(l) = burp_config::traffic_logging_from_options(&json, &mut notes) {
-            traffic_logging = Some(l);
+            config.logging = Some(l);
         }
         if let Some(r) = burp_config::redirections_from_options(&json, &mut notes) {
-            redirections = Some(r);
+            config.redirections = Some(r);
         }
         if let Some(a) = burp_config::platform_auth_from_options(&json, &mut notes) {
-            platform_auth = Some(a);
+            config.platform_auth = Some(a);
         }
         if let Some(n) = burp_config::tls_negotiation_from_options(&json, &mut notes) {
-            tls_negotiation = Some(n);
+            config.tls_negotiation = Some(n);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -392,7 +382,7 @@ fn load_burp_configs(
                     &cf.private_key_file,
                     &cf.password,
                 ) {
-                    Ok(rule) => client_certs.push(rule),
+                    Ok(rule) => config.client_certs.push(rule),
                     Err(e) => {
                         eprintln!("{f}: client certificate for {host} not imported: {e}");
                     }
@@ -404,7 +394,7 @@ fn load_burp_configs(
                 // The proxy listener is applied above; keep it out of the
                 // scan-configuration overlay so not_applied stays honest.
                 c.tree.as_object_mut().map(|m| m.remove("proxy"));
-                configs.push(c);
+                config.scan_configs.push(c);
             }
             Err(e) => eprintln!("{f}: {e}"),
         }
@@ -415,29 +405,116 @@ fn load_burp_configs(
             std::process::exit(1);
         });
         let mut notes = Vec::new();
-        burp_config::apply_user_options(&json, &mut api, &mut notes);
+        burp_config::apply_user_options(&json, &mut config.api, &mut notes);
         for n in notes {
             eprintln!("{f}: {n}");
         }
     }
-    (
-        listener,
-        http,
-        api,
-        configs,
+    config
+}
+
+/// The options files that can be read as JSON, with their names.
+/// [`load_burp_configs`] has already ended the run for one that cannot.
+fn options_files(files: &[String]) -> impl Iterator<Item = (&String, serde_json::Value)> {
+    files.iter().filter_map(|f| {
+        let text = std::fs::read_to_string(f).ok()?;
+        Some((f, serde_json::from_str(&text).ok()?))
+    })
+}
+
+/// Put the command line's options files in force on `shared`, over the
+/// project it opened: every setting of [`RunConfig`] but the proxy's
+/// listener and the REST API, which only `proxy` runs. `client_certs` come
+/// from `--client-cert`; `project_certs` is how the project's own ones loaded.
+///
+/// Every command that sends requests comes through here (#1869), so a file
+/// that names an upstream proxy or a scope holds for all of them. The
+/// command's own options are applied after it: they win.
+fn apply_run_config(
+    shared: &Arc<net::Shared>,
+    flags: &BurpFlags,
+    config: RunConfig,
+    client_certs: Vec<net::ClientCertRule>,
+    project_certs: Option<&project::ClientCertLoad>,
+) {
+    // Upstream and SOCKS proxies from --user-config-file, over the project's.
+    for (f, json) in options_files(&flags.user_config_files) {
+        let mut notes = Vec::new();
+        burp_config::apply_user_connections(&json, shared, &mut notes);
+        for n in notes {
+            eprintln!("{f}: {n}");
+        }
+    }
+    // A project options file's own upstream and SOCKS proxies (its
+    // `use_user_options` false) win over the user options, as in Burp.
+    let mut connections = false;
+    for (f, json) in options_files(&flags.config_files) {
+        let mut notes = Vec::new();
+        if burp_config::apply_project_connections(&json, shared, &mut notes) {
+            connections = true;
+            eprintln!("{f}: applied the project's upstream proxy settings");
+        }
+        for n in notes {
+            eprintln!("{f}: {n}");
+        }
+    }
+    // --config-file's certificates sit between the project's and the
+    // --client-cert ones: the later, explicit source wins, so splicing the
+    // command line last leaves it first.
+    add_config_certs(shared, config.client_certs);
+    add_client_certs(shared, client_certs);
+    print_client_cert_notes(shared, project_certs);
+    config.http.apply(shared);
+    apply_config_message_options(shared, flags);
+    // A --config-file's target.scope replaces the project's scope.
+    if let Some(scope) = config.scope {
+        *shared.scope.lock() = scope;
+    }
+    if let Some(oos) = config.out_of_scope {
+        net::set_out_of_scope_requests(shared, oos);
+    }
+    if let Some(t) = config.timeouts {
+        webprobe_core::dns::set_project_timeouts(t);
+    }
+    if let Some(rows) = config.hostnames {
+        webprobe_core::dns::set_hostname_overrides(rows);
+    }
+    if let Some(logging) = config.logging {
+        webprobe_core::traffic_log::set(shared, logging);
+    }
+    if let Some(r) = config.redirections {
+        net::set_redirections(shared, r);
+    }
+    if let Some(a) = config.platform_auth {
+        net::platform_auth::set(shared, a);
+    }
+    if let Some(n) = config.tls_negotiation
+        && let Err(e) = net::set_tls_negotiation(shared, n)
+    {
+        // Asked to narrow TLS and unable to: do not run wider than asked.
+        eprintln!("--config-file: ssl.negotiation: {e}");
+        std::process::exit(1);
+    }
+    if let Some(hosts) = config.tls_pass_through {
+        *shared.egress.tls_bypass.lock() = hosts;
+    }
+    apply_scan_configs(shared, &config.scan_configs, connections);
+}
+
+/// [`apply_run_config`] for the commands that run one tool.
+fn configure(
+    shared: &Arc<net::Shared>,
+    flags: &BurpFlags,
+    client_certs: Vec<net::ClientCertRule>,
+    project_certs: Option<&project::ClientCertLoad>,
+) {
+    apply_run_config(
+        shared,
+        flags,
+        load_burp_configs(flags),
         client_certs,
-        (
-            scope,
-            out_of_scope,
-            timeouts,
-            tls_pass_through,
-            hostname_resolution,
-            traffic_logging,
-            redirections,
-            platform_auth,
-            tls_negotiation,
-        ),
-    )
+        project_certs,
+    );
 }
 
 /// A `--config-file`'s message handling, for the proxy and for a scan:
@@ -445,13 +522,7 @@ fn load_burp_configs(
 /// and match and replace rules, streaming responses, session macros and
 /// the cookie jar's tools.
 fn apply_config_message_options(shared: &net::Shared, flags: &BurpFlags) {
-    for f in &flags.config_files {
-        let Some(json) = std::fs::read_to_string(f)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        else {
-            continue;
-        };
+    for (f, json) in options_files(&flags.config_files) {
         let mut notes = Vec::new();
         burp_config::apply_network_options(&json, shared, &mut notes);
         let applied = burp_config::apply_proxy_message_options(&json, shared, &mut notes);
@@ -948,10 +1019,8 @@ fn collection_cmd(mut args: Vec<String>) {
     let shared = net::Shared::new();
     let mut loaded_certs = None;
     let opened = open_project_with(&shared, project_file.as_deref(), true, &mut loaded_certs);
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
+    configure(&shared, &flags, certs, loaded_certs.as_ref());
     apply_scope_lists(&shared, &scope_lists);
-    print_client_cert_notes(&shared, loaded_certs.as_ref());
     let source = collection_source(
         &shared,
         &what,
@@ -1674,24 +1743,9 @@ fn proxy_starts_paused(opened_existing: bool, unpause: bool) -> bool {
 
 fn proxy(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (
-        mut listener,
-        http,
-        api,
-        scan_configs,
-        config_certs,
-        (
-            config_scope,
-            config_oos,
-            config_timeouts,
-            config_pass_through,
-            config_hostnames,
-            config_logging,
-            config_redirections,
-            config_platform_auth,
-            config_tls_negotiation,
-        ),
-    ) = load_burp_configs(&flags);
+    let mut config = load_burp_configs(&flags);
+    let mut listener = std::mem::take(&mut config.listener);
+    let api = std::mem::take(&mut config.api);
     // Without a --config-file the headless default stays 8090; with one,
     // the config's listener port applies and an explicit --port beats it.
     let default_port = if flags.config_files.is_empty() {
@@ -1766,91 +1820,18 @@ fn proxy(mut args: Vec<String>) {
         })),
         None => opened,
     };
-    // Upstream and SOCKS proxies from --user-config-file, over the project's.
-    for f in &flags.user_config_files {
-        if let Some(json) = std::fs::read_to_string(f)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        {
-            let mut notes = Vec::new();
-            burp_config::apply_user_connections(&json, &shared, &mut notes);
-            for n in notes {
-                eprintln!("{f}: {n}");
-            }
-        }
-    }
-    // A project options file's own upstream and SOCKS proxies (its
-    // `use_user_options` false) win over the user options, as in Burp.
-    let mut config_connections = false;
-    for f in &flags.config_files {
-        if let Some(json) = std::fs::read_to_string(f)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        {
-            let mut notes = Vec::new();
-            if burp_config::apply_project_connections(&json, &shared, &mut notes) {
-                config_connections = true;
-                eprintln!("{f}: applied the project's upstream proxy settings");
-            }
-            for n in notes {
-                eprintln!("{f}: {n}");
-            }
-        }
-    }
-    // --config-file's certificates sit between the project's and the
-    // --client-cert ones: the later, explicit source wins, so splicing the
-    // command line last leaves it first.
-    add_config_certs(&shared, config_certs);
-    add_client_certs(&shared, client_certs);
-    print_client_cert_notes(&shared, cert_load.as_ref());
-    if let Some(dir) = export_ca_dir.as_deref() {
-        export_ca(&shared, dir);
-    }
-    static_js.apply(&shared);
-    webprobe_core::scan_config::apply_http_options(&shared, &http);
-    apply_config_message_options(&shared, &flags);
-    apply_scanner_history(&shared, scanner_history);
-    // A --config-file's target.scope replaces the project's scope.
-    if let Some(scope) = config_scope.clone() {
-        *shared.scope.lock() = scope;
-    }
-    // #831: and its out-of-scope request handling.
-    if let Some(oos) = config_oos.clone() {
-        net::set_out_of_scope_requests(&shared, oos);
-    }
-    // And its connection timeouts.
-    if let Some(t) = config_timeouts {
-        webprobe_core::dns::set_project_timeouts(t);
-    }
-    if let Some(rows) = config_hostnames {
-        webprobe_core::dns::set_hostname_overrides(rows);
-    }
-    if let Some(logging) = config_logging {
-        webprobe_core::traffic_log::set(&shared, logging);
-    }
-    if let Some(r) = config_redirections {
-        net::set_redirections(&shared, r);
-    }
-    if let Some(a) = config_platform_auth {
-        net::platform_auth::set(&shared, a);
-    }
-    if let Some(n) = config_tls_negotiation
-        && let Err(e) = net::set_tls_negotiation(&shared, n)
-    {
-        // Asked to narrow TLS and unable to: do not run wider than asked.
-        eprintln!("--config-file: ssl.negotiation: {e}");
-        std::process::exit(1);
-    }
-    if let Some(hosts) = config_pass_through {
-        *shared.egress.tls_bypass.lock() = hosts;
-    }
     // #1007: the user's enabled library BChecks run here too.
     webprobe_core::bcheck_library::install(
         &shared,
         webprobe_core::bcheck_library::library_dir().as_deref(),
     );
+    apply_run_config(&shared, &flags, config, client_certs, cert_load.as_ref());
+    if let Some(dir) = export_ca_dir.as_deref() {
+        export_ca(&shared, dir);
+    }
+    static_js.apply(&shared);
+    apply_scanner_history(&shared, scanner_history);
     apply_scope_lists(&shared, &scope_lists);
-    apply_scan_configs(&shared, &scan_configs, config_connections);
     // After the config files' resource pool, so the flag wins.
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
@@ -2213,24 +2194,7 @@ fn vulnerable_js_note(shared: &net::Shared) {
 
 fn scan_urls(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (
-        _listener,
-        http,
-        _api,
-        scan_configs,
-        config_certs,
-        (
-            config_scope,
-            config_oos,
-            config_timeouts,
-            config_pass_through,
-            config_hostnames,
-            config_logging,
-            config_redirections,
-            config_platform_auth,
-            config_tls_negotiation,
-        ),
-    ) = load_burp_configs(&flags);
+    let config = load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
     let report_file = take_opt(&mut args, "--report");
     // Roadmap F-20: JUnit XML beside --report's formats, and a severity
@@ -2440,43 +2404,12 @@ fn scan_urls(mut args: Vec<String>) {
     // The project's settings first; options given on the command line win.
     let mut cert_load = None;
     let opened = open_project_with(&shared, project_file.as_deref(), true, &mut cert_load);
-    // Upstream and SOCKS proxies from --user-config-file, over the project's.
-    for f in &flags.user_config_files {
-        if let Some(json) = std::fs::read_to_string(f)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        {
-            let mut notes = Vec::new();
-            burp_config::apply_user_connections(&json, &shared, &mut notes);
-            for n in notes {
-                eprintln!("{f}: {n}");
-            }
-        }
-    }
-    // A project options file's own upstream and SOCKS proxies (its
-    // `use_user_options` false) win over the user options, as in Burp.
-    let mut config_connections = false;
-    for f in &flags.config_files {
-        if let Some(json) = std::fs::read_to_string(f)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        {
-            let mut notes = Vec::new();
-            if burp_config::apply_project_connections(&json, &shared, &mut notes) {
-                config_connections = true;
-                eprintln!("{f}: applied the project's upstream proxy settings");
-            }
-            for n in notes {
-                eprintln!("{f}: {n}");
-            }
-        }
-    }
-    // --config-file's certificates sit between the project's and the
-    // --client-cert ones: the later, explicit source wins, so splicing the
-    // command line last leaves it first.
-    add_config_certs(&shared, config_certs);
-    add_client_certs(&shared, client_certs);
-    print_client_cert_notes(&shared, cert_load.as_ref());
+    // #1007: the user's enabled library BChecks run here too.
+    webprobe_core::bcheck_library::install(
+        &shared,
+        webprobe_core::bcheck_library::library_dir().as_deref(),
+    );
+    apply_run_config(&shared, &flags, config, client_certs, cert_load.as_ref());
     if let Some(dir) = export_ca_dir.as_deref() {
         export_ca(&shared, dir);
     }
@@ -2510,53 +2443,9 @@ fn scan_urls(mut args: Vec<String>) {
         config.crawl.discover_params |= discover_params;
         config.crawl.extended_links |= extended_crawl;
     }
-    // A --config-file's http.http2.enable_http2 gates Hidden HTTP/2 here
-    // too, not only in proxy mode.
-    webprobe_core::scan_config::apply_http_options(&shared, &http);
-    apply_config_message_options(&shared, &flags);
     apply_scanner_history(&shared, scanner_history);
     start_logger_export(&shared, logger_export.as_ref());
-    // A --config-file's target.scope replaces the project's scope.
-    if let Some(scope) = config_scope.clone() {
-        *shared.scope.lock() = scope;
-    }
-    // #831: and its out-of-scope request handling.
-    if let Some(oos) = config_oos.clone() {
-        net::set_out_of_scope_requests(&shared, oos);
-    }
-    // And its connection timeouts.
-    if let Some(t) = config_timeouts {
-        webprobe_core::dns::set_project_timeouts(t);
-    }
-    if let Some(rows) = config_hostnames {
-        webprobe_core::dns::set_hostname_overrides(rows);
-    }
-    if let Some(logging) = config_logging {
-        webprobe_core::traffic_log::set(&shared, logging);
-    }
-    if let Some(r) = config_redirections {
-        net::set_redirections(&shared, r);
-    }
-    if let Some(a) = config_platform_auth {
-        net::platform_auth::set(&shared, a);
-    }
-    if let Some(n) = config_tls_negotiation
-        && let Err(e) = net::set_tls_negotiation(&shared, n)
-    {
-        // Asked to narrow TLS and unable to: do not run wider than asked.
-        eprintln!("--config-file: ssl.negotiation: {e}");
-        std::process::exit(1);
-    }
-    if let Some(hosts) = config_pass_through {
-        *shared.egress.tls_bypass.lock() = hosts;
-    }
-    // #1007: the user's enabled library BChecks run here too.
-    webprobe_core::bcheck_library::install(
-        &shared,
-        webprobe_core::bcheck_library::library_dir().as_deref(),
-    );
     apply_scope_lists(&shared, &scope_lists);
-    apply_scan_configs(&shared, &scan_configs, config_connections);
     // After the config files' resource pool, so the flag wins.
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
@@ -3034,7 +2923,7 @@ fn subdomains_cmd(mut args: Vec<String>) {
         usage_because("subdomains takes one domain, such as example.com");
     }
     let shared = net::Shared::new();
-    apply_config_message_options(&shared, &flags);
+    configure(&shared, &flags, Vec::new(), None);
     let start = Instant::now();
     match sd::run_on(
         shared,
@@ -3117,8 +3006,7 @@ fn recon_cmd(mut args: Vec<String>) {
         usage_because("recon takes one domain or URL");
     }
     let shared = net::Shared::new();
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
+    configure(&shared, &flags, certs, None);
     let start = Instant::now();
     let r = rc::run_on(
         shared,
@@ -3204,8 +3092,7 @@ fn bypass_cmd(mut args: Vec<String>) {
         usage_because("bypass takes one URL, such as https://example.test/admin");
     }
     let shared = net::Shared::new();
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
+    configure(&shared, &flags, certs, None);
     match fb::run_on(
         shared,
         &args[0],
@@ -3283,8 +3170,7 @@ fn smuggling_cmd(mut args: Vec<String>) {
         usage_because(&format!("not a URL: {origin}"))
     };
     let shared = net::Shared::new();
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
+    configure(&shared, &flags, certs, None);
     scan_config::shared_config(&shared)
         .lock()
         .disabled_checks
@@ -3408,8 +3294,7 @@ fn fuzz_cmd(mut args: Vec<String>) {
         _ => usage_because("fuzz takes -u URL or --request FILE"),
     };
     let shared = net::Shared::new();
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
+    configure(&shared, &flags, certs, None);
     let start = Instant::now();
     match fz::run_on(
         shared,
@@ -3523,22 +3408,23 @@ fn fast_cmd(mut args: Vec<String>) {
         template = template.replace("FUZZ", "\u{a7}FUZZ\u{a7}");
     }
     let shared = net::Shared::new();
-    match &project_file {
-        Some(path) => {
-            if !std::path::Path::new(path).exists() {
-                fail(format!("{path} does not exist"));
-            }
-            let mut loaded_certs = None;
-            open_project_with(&shared, Some(path), false, &mut loaded_certs);
-            print_client_cert_notes(&shared, loaded_certs.as_ref());
+    let mut loaded_certs = None;
+    if let Some(path) = &project_file {
+        if !std::path::Path::new(path).exists() {
+            fail(format!("{path} does not exist"));
         }
-        None => {
-            let named = fast::origin_of(&origin).unwrap_or_else(|| usage_because("not a URL"));
-            shared.scope.lock().add_url(&format!("{named}/"), true);
+        open_project_with(&shared, Some(path), false, &mut loaded_certs);
+    }
+    configure(&shared, &flags, certs, loaded_certs.as_ref());
+    if project_file.is_none() {
+        // A --config-file's scope decides as a project's does. One that only
+        // excludes, or none at all, leaves the target named here in scope.
+        let named = fast::origin_of(&origin).unwrap_or_else(|| usage_because("not a URL"));
+        let mut scope = shared.scope.lock();
+        if !scope.has_includes() {
+            scope.add_url(&format!("{named}/"), true);
         }
     }
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
     let source = match (script_file, example) {
         (None, None) => None,
         (Some(path), None) => {
@@ -3645,8 +3531,7 @@ fn jsrecon_cmd(mut args: Vec<String>) {
         usage_because("jsrecon takes one or more page or script URLs");
     }
     let shared = net::Shared::new();
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
+    configure(&shared, &flags, certs, None);
     let fetch = |url: &str| -> Option<Vec<u8>> {
         let (origin, req) = webprobe_core::param_discovery::request_for_url(url)?;
         let (https, host, port, _) = webprobe_core::discovery::parse_origin(&origin)?;
@@ -3704,8 +3589,7 @@ fn tech_cmd(mut args: Vec<String>) {
         usage_because("tech takes one or more URLs");
     }
     let shared = net::Shared::new();
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
+    configure(&shared, &flags, certs, None);
     let mut pages = Vec::new();
     for url in &args {
         let Some((origin, req)) = webprobe_core::param_discovery::request_for_url(url) else {
@@ -3805,8 +3689,7 @@ fn vhosts_cmd(mut args: Vec<String>) {
         words
     };
     let shared = net::Shared::new();
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
+    configure(&shared, &flags, certs, None);
     let start = Instant::now();
     match vd::run_on(
         shared,
@@ -3878,8 +3761,16 @@ fn ports_cmd(mut args: Vec<String>) {
         usage_because("ports takes one host, address or URL");
     }
     let shared = net::Shared::new();
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
+    configure(&shared, &flags, certs, None);
+    let route = shared.upstream_for(&ps::host_of(&args[0]));
+    if route.kind != webprobe_core::upstream::UpstreamKind::None {
+        // A port check is a TCP connect of its own: say so instead of
+        // letting the tester think it went through their proxy.
+        eprintln!(
+            "webprobe-headless: ports: nothing was sent: the options set an upstream proxy for this host, and a port scan connects directly. Leave that setting out to scan it."
+        );
+        std::process::exit(1);
+    }
     let start = Instant::now();
     match ps::run_on(
         shared,
@@ -3981,9 +3872,7 @@ fn authz_cmd(mut args: Vec<String>) {
     let shared = net::Shared::new();
     let mut loaded_certs = None;
     let opened = open_project_with(&shared, Some(&project_file), true, &mut loaded_certs);
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
-    print_client_cert_notes(&shared, loaded_certs.as_ref());
+    configure(&shared, &flags, certs, loaded_certs.as_ref());
     if let Some(path) = identities_file {
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| fail(format!("cannot read {path}: {e}")));
@@ -4201,8 +4090,7 @@ fn params_cmd(mut args: Vec<String>) {
     }
     cfg.words = words;
     let shared = net::Shared::new();
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
+    configure(&shared, &flags, certs, None);
     let start = Instant::now();
     match pd::run_on(
         shared,
@@ -4368,8 +4256,7 @@ fn discover_cmd(mut args: Vec<String>) {
     cfg.file_words = files;
     cfg.dir_words = dirs;
     let shared = net::Shared::new();
-    apply_config_message_options(&shared, &flags);
-    add_client_certs(&shared, certs);
+    configure(&shared, &flags, certs, None);
     if let Some(dir) = export {
         export_ca(&shared, &dir);
     }
@@ -5335,7 +5222,11 @@ mod tests {
         .unwrap();
         let mut args = strings(&["--config-file", f.to_str().unwrap()]);
         let flags = take_burp_flags(&mut args);
-        let (listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
+        let RunConfig {
+            listener,
+            scan_configs: configs,
+            ..
+        } = load_burp_configs(&flags);
         assert_eq!(listener.port, 9091);
         assert_eq!(configs.len(), 1);
         assert!(configs[0].tree.get("proxy").is_none());
@@ -5514,7 +5405,7 @@ mod tests {
         .unwrap();
         let mut args = strings(&["--config-file", config.to_str().unwrap()]);
         let flags = take_burp_flags(&mut args);
-        let (_listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
+        let configs = load_burp_configs(&flags).scan_configs;
         assert!(
             scan_library::not_applied_options_import(&configs.iter().collect::<Vec<_>>())
                 .is_empty(),
@@ -5568,7 +5459,7 @@ mod tests {
         .unwrap();
         let mut args = strings(&["--config-file", config.to_str().unwrap()]);
         let flags = take_burp_flags(&mut args);
-        let (_listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
+        let configs = load_burp_configs(&flags).scan_configs;
         apply_scan_configs(&shared, &configs, false);
         shared.egress.client_certs.lock().push(net::ClientCertRule {
             host_pattern: "mtls.test".into(),
@@ -5593,5 +5484,72 @@ mod tests {
         assert!(!text.contains("CERT-NOT-SAVED"), "{text}");
         assert!(!text.contains("KEY-NOT-SAVED"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn run_with_config(name: &str, json: &str, shared: &Arc<net::Shared>) {
+        let dir = std::env::temp_dir().join(format!("webprobe-1869-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("options.json");
+        std::fs::write(&config, json).unwrap();
+        let mut args = strings(&["--config-file", config.to_str().unwrap()]);
+        let flags = take_burp_flags(&mut args);
+        configure(shared, &flags, Vec::new(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1869: a tool takes the routing, scope and HTTP options of a
+    /// `--config-file`, not only the proxy's message handling.
+    #[test]
+    fn a_tool_takes_every_section_of_a_config_file() {
+        let shared = net::Shared::in_memory();
+        run_with_config(
+            "sections",
+            r#"{"project_options":{
+                "connections":{
+                    "upstream_proxy":{"use_user_options":false,"servers":[{"enabled":true,
+                        "destination_host":"*","proxy_host":"proxy.test","proxy_port":3128,"auth_type":"none"}]},
+                    "out_of_scope_requests":{"drop_all_out_of_scope":true,"scope_option":"suite"}},
+                "http":{"http2":{"enable_http2":false}}},
+              "target":{"scope":{"advanced_mode":false,
+                "include":[{"enabled":true,"prefix":"http://in.test/"}],
+                "exclude":[{"enabled":true,"prefix":"http://in.test/admin"}]}}}"#,
+            &shared,
+        );
+        let route = shared.upstream_for("in.test");
+        assert_eq!(
+            (route.host.as_str(), route.port.as_str()),
+            ("proxy.test", "3128")
+        );
+        {
+            let scope = shared.scope.lock();
+            assert!(scope.in_scope("http://in.test/a"));
+            assert!(!scope.in_scope("http://in.test/admin/x"));
+            assert!(!scope.in_scope("http://other.test/"));
+        }
+        assert!(net::out_of_scope_requests(&shared).drop_all);
+        assert!(!scan_config::http_options(&shared).http2_enabled);
+    }
+
+    /// #1869: the project's HTTP/2 and keep-alive settings hold unless a
+    /// config file names them, each on its own.
+    #[test]
+    fn a_projects_http_options_hold_unless_a_file_names_them() {
+        let project = burp_config::HttpOptions {
+            http2_enabled: false,
+            keep_alive: true,
+        };
+        let shared = net::Shared::in_memory();
+        scan_config::apply_http_options(&shared, &project);
+        configure(&shared, &BurpFlags::default(), Vec::new(), None);
+        assert_eq!(scan_config::http_options(&shared), project);
+        run_with_config("silent", r#"{"target":{}}"#, &shared);
+        assert_eq!(scan_config::http_options(&shared), project);
+        run_with_config(
+            "keep",
+            r#"{"project_options":{"http":{"http1":{"enable_keep_alive":false}}}}"#,
+            &shared,
+        );
+        let now = scan_config::http_options(&shared);
+        assert!(!now.http2_enabled && !now.keep_alive, "{now:?}");
     }
 }

@@ -169,6 +169,14 @@ level. Requests go through WebProbe's own upstream stack, so upstream
 proxies, TLS settings, client certificates (`--client-cert`) and
 `--config-file` settings apply.
 
+Every command that sends requests takes the whole of a `--config-file` and a
+`--user-config-file`: upstream and SOCKS proxies, target scope and
+"drop out-of-scope requests", hostname overrides, timeouts, platform
+authentication, TLS negotiation, client certificates, HTTP/2 and keep-alive.
+What a file does not name stays as the project has it, and an option of the
+command itself wins over the file. `ports` connects directly, so it refuses
+to run when an upstream proxy is set for its host.
+
 | Option | Default | Meaning |
 |---|---|---|
 | `--wordlist FILE` (repeatable) | Burp's short lists if found, else SecLists raft-medium (bundled) | Names tried as files and directories. |
