@@ -31,7 +31,6 @@ pub mod insertion;
 /// Content security policy issues (burp.Zxr9 / Zupz / Zifp).
 pub mod timing;
 
-
 /// The one metadata record every check registry exposes (AR-10 / F14).
 mod registry;
 pub use registry::*;
@@ -53,22 +52,22 @@ pub mod bcheck_checks;
 /// The scan context and the check interfaces: below both the driver and the
 /// checks.
 mod check_context;
-mod check_interface;
-mod stored_base;
 mod check_def;
+mod check_interface;
+mod graphql_probe;
 pub mod host_response;
 mod registered;
-mod graphql_probe;
-mod smuggling_send;
 /// The smuggling and desync checks on one chosen request.
 pub mod smuggling_probe;
+mod smuggling_send;
+mod stored_base;
 pub use check_context::*;
-pub use check_interface::*;
-pub use stored_base::*;
 pub use check_def::*;
-pub use registered::*;
+pub use check_interface::*;
 pub use graphql_probe::*;
+pub use registered::*;
 pub use smuggling_send::*;
+pub use stored_base::*;
 mod engine;
 mod hooks;
 pub mod moved_params;

@@ -166,11 +166,8 @@ pub const SCOPE_PASSIVE: &str = "passive, per response";
 /// configuration's check list.
 pub fn check_catalogue() -> Vec<(&'static str, &'static str, &'static str)> {
     let active = active_checks_registered();
-    let mut v: Vec<(&'static str, &'static str, &'static str)> = vec![(
-        STORED_INPUT_ID,
-        STORED_INPUT_ISSUE,
-        SCOPE_POINT,
-    )];
+    let mut v: Vec<(&'static str, &'static str, &'static str)> =
+        vec![(STORED_INPUT_ID, STORED_INPUT_ISSUE, SCOPE_POINT)];
     v.extend(active.point.iter().map(|c| {
         let m = c.meta();
         (m.id, m.issue, SCOPE_POINT)

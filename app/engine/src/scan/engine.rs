@@ -221,10 +221,18 @@ pub fn start_active_scan_collecting(
                                 let _context = context.install();
                                 (active_checks_registered().run_request_checks)(&cx);
                             });
-                            (active_checks_registered().run_point_checks_counted)(&cx, &points, &on_scanned)
+                            (active_checks_registered().run_point_checks_counted)(
+                                &cx,
+                                &points,
+                                &on_scanned,
+                            )
                         })
                     } else {
-                        let failed = (active_checks_registered().run_point_checks_counted)(&cx, &points, &on_scanned);
+                        let failed = (active_checks_registered().run_point_checks_counted)(
+                            &cx,
+                            &points,
+                            &on_scanned,
+                        );
                         (active_checks_registered().run_request_checks)(&cx);
                         failed
                     };
@@ -1951,7 +1959,8 @@ fn audit_items(
     let fetched = webprobe_support::sync::Mutex::new(fetched);
     // The client-side desync pause runs on while the next items are audited;
     // this waits for it before the batch returns.
-    let _beside = checks_registered().then(|| (active_checks_registered().defer_beside_checks)(shared));
+    let _beside =
+        checks_registered().then(|| (active_checks_registered().defer_beside_checks)(shared));
     // One item's passive and active audit; false when the run was stopped
     // or is out of time.
     let audit_one = |e: HistEntry| -> bool {

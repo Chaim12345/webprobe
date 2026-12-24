@@ -49,9 +49,7 @@ webprobe-session = { path = "../session" }
 webprobe-setup-page = { path = "../setup_page" }
 webprobe-stored = { path = "../stored" }
 webprobe-support = { path = "../support" }
-webprobe-tls-cert = { path = "../tls_cert" }
 webprobe-upstream = { path = "../upstream" }
-webprobe-url-payloads = { path = "../url_payloads" }
 webprobe-variations = { path = "../variations" }
 webprobe-xss = { path = "../xss" }
 base64.workspace = true

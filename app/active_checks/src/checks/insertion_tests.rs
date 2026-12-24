@@ -4,9 +4,9 @@
 use super::*;
 use crate::checks;
 use crate::checks as ck;
+use crate::scan_config::ScanConfig;
 use base64::Engine as _;
 use webprobe_support::insertion::PointType;
-use crate::scan_config::ScanConfig;
 
 fn b64(s: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(s)
@@ -22,8 +22,7 @@ fn an_authorization_header_with_a_jwt_is_an_insertion_point() {
         b64(r#"{"sub":"test-user"}"#),
         b64("not-a-real-signature-0123456789")
     );
-    let req =
-        format!("GET /jw/none HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer {jwt}\r\n\r\n");
+    let req = format!("GET /jw/none HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer {jwt}\r\n\r\n");
     let pts = insertion_points(&req);
     let p = pts
         .iter()

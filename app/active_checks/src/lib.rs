@@ -3,18 +3,18 @@
 //! start-up: [`register`].
 
 // The names the moved files know the engine by.
+#[cfg(test)]
+use webprobe_engine::{api_defs, crawl_login, scan_library};
 use webprobe_engine::{
     audit_plan, crawl, ext_host, host_probe_state, net, resource_pool, scan_config, subdomains,
     tasks,
 };
-#[cfg(test)]
-use webprobe_engine::{api_defs, crawl_login, scan_library};
 mod scan {
     #[cfg(test)]
     pub use crate::checks;
+    pub use webprobe_engine::scan::*;
     #[cfg(test)]
     pub use webprobe_passive_checks::passive_checks;
-    pub use webprobe_engine::scan::*;
 }
 
 pub mod checks;

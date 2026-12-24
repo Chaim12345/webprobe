@@ -4,9 +4,7 @@
 use std::time::Duration;
 
 use super::*;
-use crate::scan::timing::smuggling::{
-    H2Send, H2Sent, RawSend, SmuggleHit, Variant, h2_text,
-};
+use crate::scan::timing::smuggling::{H2Send, H2Sent, RawSend, SmuggleHit, Variant, h2_text};
 
 /// Sends a smuggling probe on a new HTTP/1 connection that is not pooled
 /// afterwards, so a hung back-end cannot poison a pooled connection.
@@ -151,10 +149,7 @@ pub fn timeout_issue(cx: &ScanCtx, hit: SmuggleHit<ScanEvidence>) -> ScanIssue {
 }
 
 /// The issue for a CL.0 hit.
-pub fn cl0_issue(
-    cx: &ScanCtx,
-    hit: crate::scan::timing::cl0::Cl0Hit<ScanEvidence>,
-) -> ScanIssue {
+pub fn cl0_issue(cx: &ScanCtx, hit: crate::scan::timing::cl0::Cl0Hit<ScanEvidence>) -> ScanIssue {
     let path = cx.req.split(' ').nth(1).unwrap_or("/");
     let detail = format!(
         "The server appears to be vulnerable to CL.0 request smuggling. A POST request was sent to the path '{}' with a partial second request as its body. The server answered without reading the body, which was then taken as the start of the next request on the connection: the follow-up request received the response meant for the smuggled one. This was confirmed twice.",

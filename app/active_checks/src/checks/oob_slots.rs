@@ -43,20 +43,13 @@ pub(super) fn slots_for(
     }
     // Collaborator everywhere (burp.Zc7h), host-level: one id per slot.
     if config.check_enabled("active.collaborator-everywhere") {
-        out.extend(
-            EVERYWHERE_SLOTS
-                .iter()
-                .map(|s| format!("#host:ce:{s}")),
-        );
+        out.extend(EVERYWHERE_SLOTS.iter().map(|s| format!("#host:ce:{s}")));
     }
     out
 }
 
 /// The slots of the request-level extra checks.
-pub(super) fn extra_slots(
-    req_raw: &[u8],
-    config: &crate::scan_config::ScanConfig,
-) -> Vec<String> {
+pub(super) fn extra_slots(req_raw: &[u8], config: &crate::scan_config::ScanConfig) -> Vec<String> {
     // Log4Shell, a WebProbe extra: ids only when it is going to run, and
     // last, so a short pool starves it before any other check.
     if config.check_enabled(LOG4SHELL_ID) && config.issue_allowed(LOG4SHELL_ISSUE, true) {

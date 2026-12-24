@@ -368,8 +368,7 @@ pub fn run_stored_stage_budgeted(
         let config_slot = crate::scan_config::run_config(shared);
         let config = config_slot.lock();
         std::array::from_fn(|i| {
-            config.issue_allowed(stored[i].issue(), true)
-                && config.check_enabled(stored[i].id())
+            config.issue_allowed(stored[i].issue(), true) && config.check_enabled(stored[i].id())
         })
     };
     let mut incomplete = false;

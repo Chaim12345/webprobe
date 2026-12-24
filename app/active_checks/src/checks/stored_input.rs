@@ -34,7 +34,6 @@ pub fn run_stored_seeding(cx: &ScanCtx, points: &[InsertionPoint]) {
     }
 }
 
-
 /// Open redirection (stored), burp.Zuag in the stored stage: burp.Zcug
 /// registers the same check class for OPEN_REDIRECTION_STORED, and its
 /// factory burp.Zezc makes the stored variant Medium, Certain. Each payload

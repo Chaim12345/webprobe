@@ -17,8 +17,8 @@
 
 // What the check files take with `use super::*`: the scanner base and the
 // names it uses.
-pub use crate::net::{HistEntry, Shared};
 pub(crate) use crate::net;
+pub use crate::net::{HistEntry, Shared};
 pub use std::sync::Arc;
 pub use std::sync::atomic::Ordering;
 pub use webprobe_engine::scan::*;
@@ -50,8 +50,8 @@ mod mass_assignment;
 mod named_vuln_checks;
 mod noise;
 mod nosql_checks;
-mod oob_slots;
 mod oauth_checks;
+mod oob_slots;
 mod point_checks;
 mod proto_pollution_checks;
 mod race_checks;

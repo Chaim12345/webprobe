@@ -35,7 +35,10 @@ pub fn passive_check_filtered(
     let extra = crate::scan_config::run_extra_checks(shared);
     let mut v = passive_check_budgeted(
         e,
-        &|id| config.check_enabled(id) && (extra || !(passive_checks_registered().is_mining_check)(id)),
+        &|id| {
+            config.check_enabled(id)
+                && (extra || !(passive_checks_registered().is_mining_check)(id))
+        },
         Some(&*shared.passive()),
         config.static_js_budget(),
     );
