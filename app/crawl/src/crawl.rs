@@ -480,8 +480,11 @@ fn resolve(
             Some(rest) => page.join("/").and_then(|root| root.join(rest)),
             None => base.join(l),
         };
-        // `tel:`, `mailto:`, `javascript:` and `about:` have no such origin.
-        let Some(url) = resolved.ok().filter(|u| u.origin() == page.origin()) else {
+        // `tel:`, `mailto:`, `javascript:` and `about:` have no such origin;
+        // `blob:` has the page's and is no address of the site.
+        let Some(url) =
+            (resolved.ok()).filter(|u| u.scheme() == page.scheme() && u.origin() == page.origin())
+        else {
             continue;
         };
         let path = match url.query() {
