@@ -3447,38 +3447,35 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
     CompiledRules::lenient(rules).run_payload(payload)
 }
 
-/// One rule that needs nothing but the payload. `Err` with the payload as it
-/// is where Burp's rule throws: no later rule runs on it.
-fn map_rule(rule: &Processor, payload: String) -> Result<String, String> {
+/// One rule that needs nothing but the payload. `None` where Burp's rule
+/// throws: no later rule runs on it.
+fn map_rule(rule: &Processor, payload: &str) -> Option<String> {
     // Rules read the characters Burp shows; a payload of bytes stays one.
-    let text = |f: &dyn Fn(&str) -> String| byte_text::on_shown(&payload, f);
-    Ok(match rule {
-        Processor::SubstringLen { offset, length } => cut_bytes(&payload, |bytes| {
+    let text = |f: &dyn Fn(&str) -> String| byte_text::on_shown(payload, f);
+    Some(match rule {
+        Processor::SubstringLen { offset, length } => cut_bytes(payload, |bytes| {
             let start = (*offset).min(bytes.len());
             &bytes[start..start.saturating_add(*length).min(bytes.len())]
         }),
-        Processor::ReverseSubstring { offset, length } => cut_bytes(&payload, |bytes| {
+        Processor::ReverseSubstring { offset, length } => cut_bytes(payload, |bytes| {
             let end = bytes.len().saturating_sub(*offset);
             &bytes[end.saturating_sub(*length)..end]
         }),
-        Processor::UrlDecode => decoded(&payload, burp_url_decode),
-        Processor::HtmlDecode => decoded(&payload, burp_html_decode),
-        Processor::HexDecode => decoded(&payload, burp_hex_decode),
-        Processor::Base64Decode => {
-            match burp_base64_decode(&burp_bytes(&byte_text::shown(&payload))) {
-                Some(bytes) => byte_text::from_bytes(&bytes),
-                None => return Err(payload),
-            }
-        }
+        Processor::UrlDecode => decoded(payload, burp_url_decode),
+        Processor::HtmlDecode => decoded(payload, burp_html_decode),
+        Processor::HexDecode => decoded(payload, burp_hex_decode),
+        Processor::Base64Decode => byte_text::from_bytes(&burp_base64_decode(&burp_bytes(
+            &byte_text::shown(payload),
+        ))?),
         Processor::AddPrefix(prefix) => text(&|p| format!("{prefix}{p}")),
         Processor::AddSuffix(suffix) => text(&|p| format!("{p}{suffix}")),
-        Processor::Substring { start, end } => substring(&payload, *start, *end),
+        Processor::Substring { start, end } => substring(payload, *start, *end),
         Processor::Reverse => payload.chars().rev().collect(),
         // Burp changes ASCII letters only (É stays É).
         Processor::Lowercase => payload.to_ascii_lowercase(),
         Processor::Uppercase => payload.to_ascii_uppercase(),
-        Processor::Propername => proper_name_form(&payload, true),
-        Processor::ProperNameKeep => proper_name_form(&payload, false),
+        Processor::Propername => proper_name_form(payload, true),
+        Processor::ProperNameKeep => proper_name_form(payload, false),
         Processor::Base64Encode => text(&|p| util::b64_encode(&burp_bytes(p))),
         Processor::UrlEncodeAll => text(&url_encode_all),
         Processor::UrlEncodeKey => text(&util::url_encode_key),
@@ -3493,10 +3490,10 @@ fn map_rule(rule: &Processor, payload: String) -> Result<String, String> {
         Processor::Sha1 => text(&|p| digest(Op::Sha1, p)),
         Processor::Sha256 => text(&|p| digest(Op::Sha256, p)),
         Processor::Hash(name) => {
-            let bytes = burp_bytes(&byte_text::shown(&payload));
+            let bytes = burp_bytes(&byte_text::shown(payload));
             webprobe_support::hash_list::by_label(name)
                 .and_then(|spec| webprobe_support::hash_list::digest_hex(spec, &bytes).ok())
-                .unwrap_or(payload)
+                .unwrap_or_else(|| payload.to_string())
         }
         // Compiled to steps of their own (see `CompiledRules::new`).
         Processor::MatchReplace { .. }
@@ -3505,7 +3502,7 @@ fn map_rule(rule: &Processor, payload: String) -> Result<String, String> {
         | Processor::ReplaceBase
         | Processor::MakeUnique { .. }
         | Processor::ReplaceCollaborator { .. }
-        | Processor::InvokeExtension { .. } => payload,
+        | Processor::InvokeExtension { .. } => payload.to_string(),
     })
 }
 
@@ -3658,12 +3655,10 @@ impl CompiledRules {
                 Step::Raw(true) => item.now.insert_str(0, &item.raw),
                 Step::Raw(false) => item.now.push_str(&item.raw),
                 Step::Base => item.now = item.now.replace("{base}", base),
-                Step::Map(rule) => {
-                    item.now = map_rule(rule, item.now).unwrap_or_else(|now| {
-                        item.ended = true;
-                        now
-                    });
-                }
+                Step::Map(rule) => match map_rule(rule, &item.now) {
+                    Some(now) => item.now = now,
+                    None => item.ended = true,
+                },
                 Step::Replace(re, replacement) => {
                     item.now = byte_text::on_shown(&item.now, |now| {
                         java_replace_all(re, now, replacement).unwrap_or_else(|| now.to_string())
