@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use webprobe_scan_state::scan_run::Counting;
 
 use crate::net::{self, HistEntry, Shared};
+use webprobe_support::driven_browser::{self, DrivenBrowser};
 use webprobe_support::util;
 
 // Phase 1 crate split: link, URL and form helpers live in webprobe-crawl.
@@ -1502,6 +1503,9 @@ struct Cdp {
     settled: std::collections::HashSet<String>,
     /// `seen.len()` when the last navigation or script evaluation was sent.
     mark: usize,
+    /// Dialogs pages opened (`alert`, `confirm`, `prompt`, `beforeunload`),
+    /// each answered as it opened.
+    dialogs: usize,
 }
 
 /// The requests a signed-in browser crawl may send (#1665). It clicks
@@ -2023,6 +2027,7 @@ impl Cdp {
             last_net: std::time::Instant::now(),
             settled: std::collections::HashSet::new(),
             mark: 0,
+            dialogs: 0,
         })
     }
 
@@ -2054,7 +2059,26 @@ impl Cdp {
         Ok(())
     }
 
+    /// Send a command whose answer nobody waits for.
+    fn post(&mut self, method: &str, params: serde_json::Value) {
+        let msg = self.frame(self.next, method, params);
+        self.next += 1;
+        let _ = self.ws.send(tungstenite::Message::text(msg));
+    }
+
     fn handle_event(&mut self, v: &serde_json::Value) {
+        // An open dialog stops the page, and every command to it, until it
+        // is answered (#1829): leave when the page asks to be left, and
+        // cancel the others.
+        if v["method"] == "Page.javascriptDialogOpening" {
+            self.dialogs += 1;
+            let leave = v["params"]["type"] == "beforeunload";
+            self.post(
+                "Page.handleJavaScriptDialog",
+                serde_json::json!({"accept": leave}),
+            );
+            return;
+        }
         if v["method"] == "Fetch.requestPaused" {
             let reply = match (&mut self.dom_route, &mut self.gate) {
                 (Some(route), _) => Some(route.reply(&v["params"])),
@@ -2062,9 +2086,7 @@ impl Cdp {
                 (None, None) => None,
             };
             if let Some((method, params)) = reply {
-                let msg = self.frame(self.next, method, params);
-                self.next += 1;
-                let _ = self.ws.send(tungstenite::Message::text(msg));
+                self.post(method, params);
             }
             return;
         }
@@ -2211,6 +2233,9 @@ impl Cdp {
                 self.handle_event(&v);
             }
         }
+        // A script that never ends holds the page: stop it, so the next
+        // command does not wait as long.
+        self.post("Runtime.terminateExecution", serde_json::json!({}));
         Err(CdpError::Timeout(method.to_string()))
     }
 
@@ -2602,11 +2627,9 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         .local_addr()
         .map_err(|e| e.to_string())?
         .port();
-    let profile =
-        std::env::temp_dir().join(format!("webprobe-crawl-{}-{dport}", std::process::id()));
+    let profile = driven_browser::profile(driven_browser::Kind::Crawl, dport);
     let mut cmd = std::process::Command::new(&bin);
     webprobe_support::child_env::restore(&mut cmd);
-    webprobe_support::util::own_process_group(&mut cmd);
     if let Some(confine) = &confine {
         // Never --stealth (it fakes the fingerprint and blocks trackers);
         // private targets need --allow-private-network.
@@ -2659,11 +2682,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             "about:blank",
         ]);
     }
-    let mut child = cmd
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("browser start: {e}"))?;
+    let browser = DrivenBrowser::start(cmd, profile).map_err(|e| format!("browser start: {e}"))?;
     let run = || {
         let mut ws_url = None;
         for _ in 0..75 {
@@ -3017,6 +3036,17 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 }
             }
         }
+        if cdp.dialogs > 0 {
+            shared.event(
+                webprobe_support::diagnostics::Level::Info,
+                "crawl.browser.dialogs",
+                "Browser crawl: pages opened dialogs; each was closed",
+                &[webprobe_support::diagnostics::Field::Count(
+                    "dialogs",
+                    cdp.dialogs as u64,
+                )],
+            );
+        }
         let refused = cdp.gate.take().map(|g| g.refused).unwrap_or_default();
         let out: Vec<SeenRequest> = cdp
             .seen
@@ -3038,22 +3068,13 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         }
         Ok(out)
     };
-    let kill = |child: &mut std::process::Child| {
-        // The whole browser tree, not just its main process (see kill_process_tree).
-        webprobe_support::util::kill_process_tree(
-            child.id(),
-            Some(&profile.display().to_string()),
-            std::time::Duration::from_secs(2),
-        );
-        let _ = child.wait();
-    };
-    let result: BrowserCrawl = match &confine {
+    match &confine {
         Some(confine) => std::thread::scope(|scope| {
             scope.spawn(|| confine.serve());
             let mut result = run();
             // The browser goes first, so no tunnel it holds keeps the
             // proxy's scope open.
-            kill(&mut child);
+            drop(browser);
             confine.stop();
             if let Ok(seen) = &mut result {
                 fill_from_proxy(seen, &confine.forwarded());
@@ -3062,12 +3083,10 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         }),
         None => {
             let result = run();
-            kill(&mut child);
+            drop(browser);
             result
         }
-    };
-    let _ = std::fs::remove_dir_all(&profile);
-    result
+    }
 }
 
 /// Prefix of the history note on a crawl item whose browser response was not
@@ -4229,7 +4248,7 @@ fn dom_probe_with_binary(
         .local_addr()
         .map_err(|e| DomProbeError::Port(e.to_string()))?
         .port();
-    let profile = std::env::temp_dir().join(format!("webprobe-dom-{}-{dport}", std::process::id()));
+    let profile = driven_browser::profile(driven_browser::Kind::DomProbe, dport);
     // Egress blockade: every Chromium network stack connection must
     // cross a loopback port nothing listens on. Fetch interception
     // answers real page requests through the scanner transport, so the
@@ -4243,11 +4262,10 @@ fn dom_probe_with_binary(
         .port();
     let mut cmd = std::process::Command::new(&bin);
     webprobe_support::child_env::restore(&mut cmd);
-    webprobe_support::util::own_process_group(&mut cmd);
     cmd.args(webprobe_support::browser_sandbox::args_for(
         std::path::Path::new(&bin),
     ));
-    let mut child = cmd
+    cmd
         .args([
             "--headless=new",
             "--disable-gpu",
@@ -4271,10 +4289,8 @@ fn dom_probe_with_binary(
             &format!("--remote-debugging-port={dport}"),
             &format!("--user-data-dir={}", profile.display()),
             "about:blank",
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
+        ]);
+    let browser = DrivenBrowser::start(cmd, profile)
         .map_err(|e| DomProbeError::BrowserStart(e.to_string()))?;
     let result = (|| {
         let mut ws_url = None;
@@ -4429,13 +4445,7 @@ fn dom_probe_with_binary(
             diagnostic,
         })
     })();
-    webprobe_support::util::kill_process_tree(
-        child.id(),
-        Some(&profile.display().to_string()),
-        std::time::Duration::from_secs(2),
-    );
-    let _ = child.wait();
-    let _ = std::fs::remove_dir_all(&profile);
+    drop(browser);
     result
 }
 
@@ -4735,6 +4745,133 @@ mod dom_route_tests {
             }
             stop.scan.run().stop.store(true, Ordering::SeqCst);
         })
+    }
+
+    /// The paths a test site was asked for, with when.
+    type Visits = Arc<webprobe_support::sync::Mutex<Vec<(String, std::time::Instant)>>>;
+
+    /// A site of HTML pages, "/" first; its port and visits.
+    fn page_site(pages: &'static [(&'static str, &'static str)]) -> (u16, Visits) {
+        use std::io::{BufRead, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let got = Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+        let log = got.clone();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    let mut lines = std::io::BufReader::new(s.try_clone().unwrap()).lines();
+                    let Some(Ok(first)) = lines.next() else {
+                        return;
+                    };
+                    while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+                    let path = first.split(' ').nth(1).unwrap_or_default().to_string();
+                    let page = pages.iter().find(|(p, _)| *p == path);
+                    log.lock().push((path, std::time::Instant::now()));
+                    let (status, body) = page.map_or(("404 Not Found", ""), |p| ("200 OK", p.1));
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        (port, got)
+    }
+
+    /// #1829: a page that opens dialogs is crawled like any other, and so is
+    /// what it links to.
+    #[test]
+    fn a_page_with_dialogs_does_not_hold_the_browser_crawl_against_live_browser() {
+        if chromium_binary().is_none() {
+            return;
+        }
+        let (port, got) = page_site(&[
+            (
+                "/",
+                "<a href=/second>second</a><script>alert(1);\
+                 if (!confirm('go on?')) fetch('/dismissed');\
+                 window.onbeforeunload = () => 'stay?';</script>",
+            ),
+            (
+                "/second",
+                "<button onclick=\"prompt('name'); fetch('/clicked')\">Name</button>",
+            ),
+        ]);
+        let shared = Shared::in_memory();
+        browser_crawl_with(&shared, &format!("http://127.0.0.1:{port}/"), false).unwrap();
+        let requests = got.lock().clone();
+        for wanted in ["/", "/dismissed", "/second", "/clicked"] {
+            assert!(
+                requests.iter().any(|(path, _)| path == wanted),
+                "{wanted}: {requests:?}"
+            );
+        }
+        let first = requests.iter().find(|(p, _)| p == "/").unwrap().1;
+        let second = requests.iter().find(|(p, _)| p == "/second").unwrap().1;
+        // Unanswered, each dialog cost four calls of 30 s.
+        assert!(
+            second - first < std::time::Duration::from_secs(25),
+            "{:?}",
+            second - first
+        );
+    }
+
+    /// #1829: a script that never ends costs one time limit, not one for
+    /// each command that follows.
+    #[test]
+    fn an_endless_script_is_stopped_after_one_time_limit_against_live_browser() {
+        if chromium_binary().is_none() {
+            return;
+        }
+        let (port, _got) = page_site(&[("/", "<script>for (;;) {}</script>")]);
+        let folder = driven_browser::profile(driven_browser::Kind::Crawl, port);
+        let dport = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .unwrap()
+            .port();
+        let bin = chromium_binary().unwrap();
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.args(webprobe_support::browser_sandbox::args_for(
+            std::path::Path::new(&bin),
+        ))
+        .args([
+            "--headless=new",
+            "--disable-gpu",
+            "--no-first-run",
+            &format!("--remote-debugging-port={dport}"),
+            &format!("--user-data-dir={}", folder.display()),
+            "about:blank",
+        ]);
+        let _browser = DrivenBrowser::start(cmd, folder).unwrap();
+        let page = (0..100)
+            .find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let list = http_get_local(dport, "/json/list")?;
+                let list: serde_json::Value = serde_json::from_str(&list).ok()?;
+                list.as_array()?.iter().find(|t| t["type"] == "page")?["webSocketDebuggerUrl"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .unwrap();
+        let mut cdp = Cdp::connect(&page).unwrap();
+        cdp.call("Page.enable", serde_json::json!({})).unwrap();
+        cdp.call(
+            "Page.navigate",
+            serde_json::json!({"url": format!("http://127.0.0.1:{port}/")}),
+        )
+        .unwrap();
+        cdp.pump(1000);
+        let sum = serde_json::json!({"expression": "1 + 1", "returnByValue": true});
+        let held = cdp.call("Runtime.evaluate", sum.clone());
+        assert_eq!(held, Err(CdpError::Timeout("Runtime.evaluate".into())));
+        // The stop may still take the first command after it.
+        let t0 = std::time::Instant::now();
+        let after = (0..5).find_map(|_| cdp.call("Runtime.evaluate", sum.clone()).ok());
+        assert_eq!(after.unwrap()["result"]["value"], 2);
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10));
     }
 
     /// A site whose menu needs the session `sid=s3`: it links to a member
