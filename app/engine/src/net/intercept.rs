@@ -16,6 +16,45 @@ pub fn client_gone<S: ProxyIo>(stream: &S) -> bool {
     gone
 }
 
+/// Whether requests are intercepted at all.
+fn intercepts_requests(shared: &Shared) -> bool {
+    shared.intercept.on.load(Ordering::SeqCst) && incoming_request_edits(shared).intercept_requests
+}
+
+/// Whether the interception rules may select a request of which only the
+/// head is there: a rule that looks at the body cannot tell.
+pub(super) fn holds_large_request(shared: &Shared, head: &[u8], default_port: u16) -> bool {
+    use webprobe_support::intercept_rules::Kind;
+    let reads_body = shared.intercept.rules.lock().looks_at(Kind::Body);
+    intercepts_requests(shared) && (reads_body || rules_hold(shared, head, default_port, true))
+}
+
+/// Whether the interception rules select this request. `body_follows`: it
+/// has a body that is not in `req`.
+fn rules_hold(shared: &Shared, req: &[u8], default_port: u16, body_follows: bool) -> bool {
+    let parts = util::parse_http(req);
+    let (host, port) = host_of(&parts, default_port);
+    let head = parts.head_len.min(req.len());
+    let url = history_host(&HistEntry {
+        host: host.clone(),
+        port,
+        https: default_port == 443,
+        ..Default::default()
+    }) + &path_of(&parts);
+    let facts = webprobe_support::intercept_rules::Facts {
+        in_scope: in_scope(shared, &url),
+        domain: host,
+        method: parts.method.clone(),
+        extension: webprobe_support::intercept_rules::extension_of(&parts.path),
+        headers: String::from_utf8_lossy(&req[..head]).into_owned(),
+        body: String::from_utf8_lossy(&req[head..]).into_owned(),
+        has_parameters: parts.path.contains('?') || body_follows || req.len() > head,
+        url,
+        ..Default::default()
+    };
+    shared.intercept.rules.lock().should_intercept(&facts)
+}
+
 /// Hold a request that the interception rules select until the user
 /// forwards or drops it. `alive` is the client connection's liveness: when
 /// it turns false the held item leaves the queue and the request is dropped
@@ -38,34 +77,10 @@ pub fn intercept_request(
         Some(unpacked) => unpacked,
         None => req,
     };
-    if !shared.intercept.on.load(Ordering::SeqCst) || !edits.intercept_requests {
+    if !intercepts_requests(shared) || !rules_hold(shared, &req, default_port, false) {
         return (Some(req), ReqState::default());
     }
-    let parts = util::parse_http(&req);
-    let (host, port) = host_of(&parts, default_port);
-    {
-        let head = parts.head_len.min(req.len());
-        let url = history_host(&HistEntry {
-            host: host.clone(),
-            port,
-            https: default_port == 443,
-            ..Default::default()
-        }) + &path_of(&parts);
-        let facts = webprobe_support::intercept_rules::Facts {
-            in_scope: in_scope(shared, &url),
-            domain: host.clone(),
-            method: parts.method.clone(),
-            extension: webprobe_support::intercept_rules::extension_of(&parts.path),
-            headers: String::from_utf8_lossy(&req[..head]).into_owned(),
-            body: String::from_utf8_lossy(&req[head..]).into_owned(),
-            has_parameters: parts.path.contains('?') || req.len() > head,
-            url,
-            ..Default::default()
-        };
-        if !shared.intercept.rules.lock().should_intercept(&facts) {
-            return (Some(req), ReqState::default());
-        }
-    }
+    let (host, port) = host_of(&util::parse_http(&req), default_port);
     let (tx, rx) = mpsc::channel::<Option<String>>();
     let id = shared.next_queue_item_id();
     let shown = String::from_utf8_lossy(&req).into_owned();

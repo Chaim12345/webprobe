@@ -1,6 +1,8 @@
 // Split from net.rs (L5, issue #35). Bodies unchanged; visibility promoted
 // to pub where siblings across the split need access.
 
+use std::borrow::Cow;
+
 use super::*;
 
 tool_slot!(
@@ -600,7 +602,9 @@ fn serve_plain(shared: Arc<Shared>, mut stream: TcpStream, mut pending: Vec<u8>,
                 return;
             }
             Ok(ReadOutcome::TooLarge(b)) => {
-                super::large_body::refuse_request(&shared, &mut stream, &b, port, false);
+                if !super::large_body::serve(&shared, &mut stream, &b, port, false, &mut pending) {
+                    continue;
+                }
                 let _ = stream.shutdown(std::net::Shutdown::Write);
                 super::large_body::drain_client(&mut stream);
                 return;
@@ -891,7 +895,11 @@ fn serve_mitm_conn<S: ProxyIo>(
                 return;
             }
             Ok(ReadOutcome::TooLarge(b)) => {
-                super::large_body::refuse_request(&shared, &mut tls, &b, 443, true);
+                if !super::large_body::serve(&shared, &mut tls, &b, 443, true, &mut pending) {
+                    first_request = false;
+                    drain_tls_plaintext(&mut tls, &mut pending);
+                    continue;
+                }
                 tls.conn.send_close_notify();
                 let _ = tls.flush();
                 super::large_body::drain_client(&mut tls);
@@ -1028,8 +1036,10 @@ pub fn forwarded(original: Vec<u8>, shown: &str, edited: String) -> (Vec<u8>, bo
 /// (#1826) goes the same way, its first part always kept.
 ///
 /// [`Tee`]: webprobe_support::streaming::Tee
-pub struct ProxySink<'a, W: Write> {
+pub struct ProxySink<'a, W: Read + Write> {
     client: &'a mut W,
+    /// A request body that is still on its way from the client.
+    upload: Option<&'a mut super::large_body::Upload>,
     exchange: super::large_body::LargeResponse<'a>,
     limit: usize,
     /// Set for a body over the limit.
@@ -1061,10 +1071,15 @@ pub struct Streamed {
     clean: bool,
 }
 
-impl<'a, W: Write> ProxySink<'a, W> {
-    fn new(client: &'a mut W, exchange: super::large_body::LargeResponse<'a>) -> Self {
+impl<'a, W: Read + Write> ProxySink<'a, W> {
+    fn new(
+        client: &'a mut W,
+        upload: Option<&'a mut super::large_body::Upload>,
+        exchange: super::large_body::LargeResponse<'a>,
+    ) -> Self {
         ProxySink {
             client,
+            upload,
             limit: body_limit(exchange.shared),
             large: false,
             refused: None,
@@ -1100,7 +1115,7 @@ impl<'a, W: Write> ProxySink<'a, W> {
         if self.large {
             let head_len = util::find_head_end(&message).unwrap_or(message.len());
             note = if cut {
-                super::large_body::stored_part(message.len() - head_len, self.passed)
+                super::large_body::stored_part("response", message.len() - head_len, self.passed)
             } else {
                 String::from("Large response")
             };
@@ -1126,7 +1141,17 @@ impl<'a, W: Write> ProxySink<'a, W> {
     }
 }
 
-impl<W: Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
+impl<W: Read + Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
+    fn send_body(
+        &mut self,
+        server: &mut dyn Write,
+    ) -> Result<bool, webprobe_support::streaming::BodyError> {
+        match self.upload.as_deref_mut() {
+            Some(upload) => upload.pass_on(self.client, server),
+            None => Ok(true),
+        }
+    }
+
     fn head(&mut self, head: &[u8]) -> webprobe_support::streaming::BodyMode {
         self.refused = None;
         if webprobe_support::streaming::decide(self.exchange.url, head, &self.settings)
@@ -1148,7 +1173,7 @@ impl<W: Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
     }
 
     fn streamed(&self) -> bool {
-        self.head.is_some()
+        self.head.is_some() || self.upload.as_ref().is_some_and(|u| u.started())
     }
 
     fn hold_limit(&self) -> Option<usize> {
@@ -1417,6 +1442,20 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     use_tls: bool,
     req_state: ReqState,
 ) -> bool {
+    deliver(shared, stream, req, default_port, use_tls, req_state, None)
+}
+
+/// [`upstream_and_deliver`]; with an `upload`, `req` is the head alone and
+/// the body is still on its way from the client.
+pub(super) fn deliver<S: ProxyIo>(
+    shared: &Shared,
+    stream: &mut S,
+    req: Vec<u8>,
+    default_port: u16,
+    use_tls: bool,
+    req_state: ReqState,
+    mut upload: Option<&mut super::large_body::Upload>,
+) -> bool {
     let was_edited = req_state.edited;
     let client_keeps = request_keeps_alive(&req);
     let parts = util::parse_http(&req);
@@ -1666,7 +1705,20 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         request: req_state,
         rules_apply: mr_on,
     };
-    let mut sink = ProxySink::new(stream, exchange);
+    let mut context = proxy_send_context(shared);
+    if let Some(upload) = upload.as_deref_mut() {
+        if !upload.fits(&req_out) {
+            let needs = "a rule that changes the length header";
+            super::large_body::refuse_request(shared, stream, &req, default_port, use_tls, needs);
+            return true;
+        }
+        upload.keep_under(&req_hist, body_limit(shared));
+        // HTTP/2 and HTTP/3 sends take a body whole.
+        if let Some(choice) = context.http2.as_mut() {
+            choice.want_h2 = Some(false);
+        }
+    }
+    let mut sink = ProxySink::new(stream, upload.as_deref_mut(), exchange);
     // Proxy > Miscellaneous: HTTP/1.0 in requests to the server. Only the
     // bytes on the wire change; history and the hooks keep the request.
     let wire_req = if super::incoming_request_edits(shared).http10_to_server {
@@ -1677,7 +1729,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     let up = if use_tls {
         send_tls_raw_with(
             shared,
-            &proxy_send_context(shared),
+            &context,
             &up_host,
             up_port,
             &wire_req,
@@ -1686,7 +1738,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     } else {
         send_raw_with(
             shared,
-            &proxy_send_context(shared),
+            &context,
             &up_host,
             up_port,
             &wire_req,
@@ -1697,8 +1749,21 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // interception and nested sends cannot change it.
     let exchange_reusable = up.reusable;
     let up_timing = up.timing;
-    if let Some(needs) = sink.refused {
-        let note = sink.exchange.refuse(sink.client, needs);
+    let refused = (sink.refused).map(|needs| sink.exchange.refuse(sink.client, needs));
+    let streamed = sink.finish();
+    // History has the first part of an upload, in both forms when nothing
+    // changed the request.
+    let stored = upload.map(|upload| {
+        let (request, note) = upload.stored();
+        ann.notes = note;
+        request
+    });
+    let (req, req_hist) = match stored.as_deref() {
+        Some(stored) if req == req_hist => (Cow::Borrowed(stored), Cow::Borrowed(stored)),
+        Some(stored) => (Cow::Owned(req), Cow::Borrowed(stored)),
+        None => (Cow::Owned(req), Cow::Owned(req_hist)),
+    };
+    if let Some(note) = refused {
         record_entry(
             shared,
             &req_hist,
@@ -1718,7 +1783,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         );
         return true;
     }
-    if let Some(done) = sink.finish() {
+    if let Some(done) = streamed {
         let reusable = client_keeps
             && done.clean
             && exchange_reusable

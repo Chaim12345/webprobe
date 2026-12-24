@@ -936,3 +936,43 @@ fn a_download_over_the_limit_reaches_https_clients_whole() {
         assert_eq!(stored.len() - head, LIMIT);
     }
 }
+
+/// #1826: an upload over the limit goes to an HTTPS server as it arrives,
+/// over HTTP/1.1 also where the server would take HTTP/2.
+#[test]
+fn an_upload_over_the_limit_reaches_an_https_server() {
+    let post = |port: u16, path: &str, body: &[u8]| {
+        let mut request =
+            format!("POST {path} HTTP/1.1\r\nHost: localhost:{port}\r\n").into_bytes();
+        request.extend(format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes());
+        request.extend_from_slice(body);
+        request
+    };
+    let shared = proxy();
+    crate::net::set_body_limit(&shared, 1000);
+    let port = upstream(&shared, Arc::new(Mutex::new(None)));
+    let body = b"0123456789".repeat(5000);
+    let mut c = connect(&shared, port, &[b"http/1.1"]);
+    c.write_all(&post(port, "/post", &body)).unwrap();
+    let mut answer = Vec::new();
+    c.read_to_end(&mut answer).unwrap();
+    let want = [&b"got 50000 bytes: "[..], &body].concat();
+    assert!(answer.ends_with(&want));
+
+    let mut shared = Shared::in_memory();
+    let ca = shared.mitm.ca_der();
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = tls_client(ca, &[b"h2", b"http/1.1"]);
+    crate::net::set_body_limit(&shared, 10);
+    shared.listen.proxy_port.store(0, Ordering::SeqCst);
+    crate::net::start_proxy(shared.clone());
+    while !shared.listen.running.load(Ordering::SeqCst) {
+        std::thread::yield_now();
+    }
+    let (port, server) = lab(&shared, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
+    let mut c = connect(&shared, port, &[b"http/1.1"]);
+    c.write_all(&post(port, "/x", &[b'x'; 20])).unwrap();
+    let mut answer = Vec::new();
+    c.read_to_end(&mut answer).unwrap();
+    assert!(answer.ends_with(b"h1"));
+    assert_eq!(server.join().unwrap(), "POST /x HTTP/1.1");
+}

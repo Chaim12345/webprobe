@@ -164,8 +164,24 @@ pub enum BodyMode {
     HeadOnly,
 }
 
+/// Why the rest of a request body did not go out
+/// ([`ResponseSink::send_body`]).
+#[derive(Debug)]
+pub enum BodyError {
+    /// Its sender stopped or sent no body: there is no exchange any more.
+    Client(std::io::Error),
+    /// The server took no more of it, and may have answered already.
+    Server(std::io::Error),
+}
+
 /// Where a response goes while it is read.
 pub trait ResponseSink {
+    /// The request as it was given is written to `server`: pass on a body
+    /// that is not in it but still on its way (an upload too large to hold).
+    /// Returns whether the connection may carry another request after it.
+    fn send_body(&mut self, _server: &mut dyn std::io::Write) -> Result<bool, BodyError> {
+        Ok(true)
+    }
     /// The response head is in (after interim 1xx responses): how to read
     /// the body.
     fn head(&mut self, head: &[u8]) -> BodyMode;
@@ -204,9 +220,9 @@ pub trait ResponseSink {
     fn over_limit(&mut self, _head: &[u8]) -> BodyMode {
         BodyMode::Buffer
     }
-    /// True once this sink has taken a response as a streaming one: what
-    /// it was given has gone on (to the client), so the exchange cannot be
-    /// made again behind its back.
+    /// True once this sink has taken a response as a streaming one, or a
+    /// request body from its sender: what it was given has gone on, so the
+    /// exchange cannot be made again behind its back.
     fn streamed(&self) -> bool {
         false
     }
