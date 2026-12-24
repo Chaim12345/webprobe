@@ -183,9 +183,9 @@
 //! Only point it at hosts you are authorised to test.
 
 use std::collections::{HashMap, HashSet};
-use std::io::BufRead;
+use std::io::{BufRead, Write as _};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
@@ -195,6 +195,45 @@ use webprobe_core::logger_export;
 use webprobe_core::project::recovery_log;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
+
+/// What is written to standard output. The reader of a pipe may leave before
+/// the end (`| head`, `| grep -q`), at which the standard macro panics.
+macro_rules! println {
+    ($($what:tt)*) => { crate::print_line(format_args!($($what)*)) };
+}
+
+/// Its reader may leave as well (`2>&1 | head`).
+macro_rules! eprintln {
+    ($($what:tt)*) => { crate::note_line(format_args!($($what)*)) };
+}
+
+/// Whether the command has more to do than to print: a project or a report to
+/// write, or clients to serve. It then goes on when nobody reads its output.
+static GOES_ON: AtomicBool = AtomicBool::new(false);
+/// The output could not be written, for a reason other than that.
+static NOT_PRINTED: AtomicBool = AtomicBool::new(false);
+
+fn goes_on_unread(command: &str, args: &[String]) -> bool {
+    matches!(command, "scan" | "proxy" | "collection" | "authz" | "api")
+        || args.iter().any(|a| a == "--project")
+}
+
+fn print_line(line: std::fmt::Arguments) {
+    let Err(e) = writeln!(std::io::stdout(), "{line}") else {
+        return;
+    };
+    let unread = e.kind() == std::io::ErrorKind::BrokenPipe;
+    if !unread && !NOT_PRINTED.swap(true, Ordering::SeqCst) {
+        eprintln!("could not write the output: {e}");
+    }
+    if !GOES_ON.load(Ordering::SeqCst) {
+        std::process::exit(i32::from(!unread));
+    }
+}
+
+fn note_line(line: std::fmt::Arguments) {
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
 
 const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--keep-alive] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--export-burp OUT [--burp-base BASE]] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--burp-project FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--scan-concurrency N] [--scanner-history on|off] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--logger-export FILE.csv|FILE.jsonl [--logger-export-bodies]]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--keep-alive] scan [URL...] [--request FILE]... [--https] [--session-cookie-env NAME] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--script-host HOST]... [--api-list] [--api-fail-on-test] [--api-collection NAME|FILE]... [--api-folder F] [--api-environment E] [--burp-items FILE]... [--burp-project FILE]... [--export-burp OUT [--burp-base BASE]] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N] [--scanner-history on|off] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE] [--logger-export FILE.csv|FILE.jsonl [--logger-export-bodies]]\n  webprobe-headless [--config-file FILE]... discover URL [--wordlist FILE]... [--dir-wordlist FILE]... [--extensions LIST] [--threads N] [--depth N] [--no-recurse] [--files-only | --dirs-only] [--no-variants] [--max-requests N (0 = none, the default)] [--rate-limit N/s] [--time-limit SECONDS] [--head] [--no-extract-links] [--one-request-per-word] [--match-status LIST] [--hide-status LIST] [--hide-length LIST] [--json] [--client-cert ...]... [--export-ca DIR]\n  webprobe-headless [--config-file FILE]... params (URL | --request FILE [--https]) [--location query|body|json|header|cookie] [--list NAME] [--wordlist FILE]... [--batch N] [--threads N] [--max-requests N] [--no-cache-buster] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... ports HOST|URL [--ports LIST|top|top100|all] [--concurrency N] [--timeout-ms N] [--no-identify] [--json | --urls] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... vhosts URL [--domain DOMAIN] [--wordlist FILE]... [--threads N] [--max-requests N] [--hide-status LIST] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... tech URL... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... jsrecon URL... [--no-scripts] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... fuzz (-u URL | --request FILE [--https]) -w FILE... [-X METHOD] [-H 'Name: value']... [-d DATA] [-t N] [--rate N] [--max-requests N] [--mc LIST] [--fc LIST] [--fs LIST] [--fw LIST] [--fl LIST] [--mr REGEX] [--fr REGEX] [--ac] [--json]   (FUZZ marks the spots)\n  webprobe-headless [--config-file FILE]... fast (-u URL [-X METHOD] [-H 'Name: value']... [-d DATA] | --request FILE [--https]) [-w FILE]... [--repeat N] [--gate N] [--connections N] [--pipeline N] [--rate N] [--max-requests N] [--learn N] [--only-different] [--script FILE.wat | --example word-list|race|follow-up] [--no-url-encode] [--http2] [--timeout SECONDS] [--project FILE] [--json] [--client-cert ...]...   (FUZZ marks the spots; at most 500 requests a second)\n  webprobe-headless [--config-file FILE]... bypass URL [-H 'Name: value']... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... smuggling (URL | --request FILE [--https]) [--follow-ups] [--disable-check ID[,ID...]]... [--json] [--client-cert ...]...   (malformed requests: other users of a shared server can be affected)\n  webprobe-headless [--config-file FILE]... subdomains DOMAIN [--wordlist FILE]... [--threads N] [--no-probe] [--no-resolve] [--alive] [--json]   (sends DOMAIN to Cert Spotter and crt.sh)\n  webprobe-headless [--config-file FILE]... recon DOMAIN|URL [--no-subdomains] [--discover] [--max-hosts N] [--discover-max-requests N] [--threads N] [--json] [--client-cert ...]...   (a domain is sent to Cert Spotter and crt.sh)\n  webprobe-headless [--config-file FILE]... authz --project FILE [--identities FILE.json] (--items ID[,ID...] | --scope URL) URL | --collection NAME [--folder F] [--env E] [--identity-env NAME]... [--identity-presets FILE.json]) [--include-state-changing] [--max-requests N] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... collection run (FILE | --project FILE --collection NAME) [--folder F] [--env E] [--data FILE] [--iterations N] [--delay MS] [--junit OUT] [--json OUT] [--bail] [--script-timeout SECONDS] [--script-host HOST]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--scope-urls FILE]... [--client-cert ...]...\n  webprobe-headless tools [--names | --describe NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON | @FILE | -] [--content] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE] [--allow-extension-load] [--logger-export FILE.csv|FILE.jsonl [--logger-export-bodies]]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp [--api URL [--key KEY | --key-env NAME]] [--allow-extension-load]\n  webprobe-headless --version | --help";
 
@@ -605,7 +644,7 @@ fn load_extensions_or_exit(
         webprobe_core::ext_host::with_host(shared, |h| h.restore_data(data.extension_data.clone()));
     }
     if let Some(note) = ext_store::egress_note(&plan) {
-        eprint!("{note}");
+        eprintln!("{}", note.trim_end());
     }
     match ext_store::load_headless(shared, &plan, ext.timeout) {
         Ok(names) => eprintln!("extensions loaded: {}", names.join(", ")),
@@ -2211,6 +2250,12 @@ fn vulnerable_js_note(shared: &net::Shared) {
     }
 }
 
+/// The folder that `path` is to be written in, when there is none.
+fn missing_folder(path: &str) -> Option<String> {
+    let folder = std::path::Path::new(path).parent()?;
+    (!folder.as_os_str().is_empty() && !folder.is_dir()).then(|| folder.display().to_string())
+}
+
 fn scan_urls(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
     let (
@@ -2241,6 +2286,9 @@ fn scan_urls(mut args: Vec<String>) {
     // Roadmap F-24: compare the run's issues with an earlier project's.
     let baseline_file = take_opt(&mut args, "--baseline");
     let diff_report_file = take_opt(&mut args, "--diff-report");
+    if diff_report_file.is_some() && baseline_file.is_none() {
+        usage_because("--diff-report needs --baseline");
+    }
     let fail_on = match take_opt(&mut args, "--fail-on").as_deref() {
         None => None,
         Some("high") => Some(0),
@@ -2436,6 +2484,28 @@ fn scan_urls(mut args: Vec<String>) {
             })
         })
         .collect();
+    // Checked before the first request, not when the scan is over.
+    for path in [
+        &report_file,
+        &junit_file,
+        &check_stats_file,
+        &diff_report_file,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Some(folder) = missing_folder(path) {
+            eprintln!("could not write {path}: there is no folder {folder}");
+            std::process::exit(1);
+        }
+    }
+    let baseline = baseline_file.map(|path| match project::load(std::path::Path::new(&path)) {
+        Ok(data) => (path, data.issues),
+        Err(e) => {
+            eprintln!("could not read baseline {path}: {e}");
+            std::process::exit(1);
+        }
+    });
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
     let mut cert_load = None;
@@ -2718,6 +2788,23 @@ fn scan_urls(mut args: Vec<String>) {
     }
     let issues = shared.issues.lock().clone();
     let found = issues_found_this_run(&issues, opened.as_ref());
+    // The scan is saved before anything else is written: what goes wrong with a
+    // report, or with the reader of the output, does not cost it.
+    let mut failed = false;
+    let kept = burp_out.as_ref().and_then(|_| opened.clone());
+    if let Some(path) = &project_file {
+        match save_project(&shared, path, opened) {
+            Ok(()) => eprintln!("saved the scan to {path}"),
+            Err(e) => {
+                eprintln!("could not save {path}: {e}");
+                failed = true;
+            }
+        }
+    }
+    let mut not_written = |path: &str, e: &std::io::Error| {
+        eprintln!("could not write {path}: {e}");
+        failed = true;
+    };
     for i in &found {
         println!("{}", issue_json(i));
     }
@@ -2731,57 +2818,21 @@ fn scan_urls(mut args: Vec<String>) {
     );
     // Roadmap F-24: with --baseline, compare against that project's stored
     // issues by the engine's merge key (name, host, path, pervasive id).
-    let baseline_diff =
-        baseline_file
-            .as_deref()
-            .map(|path| match project::load(std::path::Path::new(path)) {
-                Ok(data) => {
-                    let d = webprobe_report::diff::diff(&data.issues, &issues);
-                    eprintln!(
-                        "baseline {path}: {} new, {} still open, {} resolved",
-                        d.new_issues.len(),
-                        d.open.len(),
-                        d.resolved.len()
-                    );
-                    d
-                }
-                Err(e) => {
-                    eprintln!("could not read baseline {path}: {e}");
-                    std::process::exit(1);
-                }
-            });
-    if let Some(path) = diff_report_file {
-        match &baseline_diff {
-            Some(d) => match std::fs::write(&path, webprobe_report::diff::render_html(d)) {
-                Ok(()) => eprintln!("scan diff written to {path}"),
-                Err(e) => {
-                    eprintln!("could not write {path}: {e}");
-                    std::process::exit(1);
-                }
-            },
-            None => {
-                eprintln!("--diff-report needs --baseline");
-                std::process::exit(1);
-            }
+    let baseline_diff = baseline.map(|(path, known)| {
+        let d = webprobe_report::diff::diff(&known, &issues);
+        eprintln!(
+            "baseline {path}: {} new, {} still open, {} resolved",
+            d.new_issues.len(),
+            d.open.len(),
+            d.resolved.len()
+        );
+        d
+    });
+    if let (Some(path), Some(d)) = (diff_report_file, &baseline_diff) {
+        match std::fs::write(&path, webprobe_report::diff::render_html(d)) {
+            Ok(()) => eprintln!("scan diff written to {path}"),
+            Err(e) => not_written(&path, &e),
         }
-    }
-    // With --burp-project and no --burp-base, that file is the base: none
-    // of its items are in this run's history.
-    let burp_base = burp_base
-        .or_else(|| (burp_project_files.len() == 1).then(|| burp_project_files[0].clone()));
-    let kept = burp_out.as_ref().and_then(|_| opened.clone());
-    if let Some(path) = &project_file {
-        match save_project(&shared, path, opened) {
-            Ok(()) => eprintln!("saved the scan to {path}"),
-            Err(e) => {
-                eprintln!("could not save {path}: {e}");
-                std::process::exit(1);
-            }
-        }
-    }
-    if let Some(out) = &burp_out {
-        let base = burp_base.as_deref();
-        export_burp(&shared, kept, base, out, project_file.as_deref());
     }
     if let Some(path) = report_file {
         let format = report::ReportFormat::for_path(&path);
@@ -2805,10 +2856,7 @@ fn scan_urls(mut args: Vec<String>) {
                     items.len()
                 ))
             ),
-            Err(e) => {
-                eprintln!("could not write {path}: {e}");
-                std::process::exit(1);
-            }
+            Err(e) => not_written(&path, &e),
         }
     }
     if let Some(path) = check_stats_file {
@@ -2819,10 +2867,7 @@ fn scan_urls(mut args: Vec<String>) {
                 "requests per check ({} in all, {} unattributed) written to {path}",
                 stats.requests_total, stats.unattributed
             ),
-            Err(e) => {
-                eprintln!("could not write {path}: {e}");
-                std::process::exit(1);
-            }
+            Err(e) => not_written(&path, &e),
         }
     }
     if let Some(path) = junit_file {
@@ -2848,11 +2893,19 @@ fn scan_urls(mut args: Vec<String>) {
                     items.len()
                 ))
             ),
-            Err(e) => {
-                eprintln!("could not write {path}: {e}");
-                std::process::exit(1);
-            }
+            Err(e) => not_written(&path, &e),
         }
+    }
+    // With --burp-project and no --burp-base, that file is the base: none
+    // of its items are in this run's history.
+    let burp_base = burp_base
+        .or_else(|| (burp_project_files.len() == 1).then(|| burp_project_files[0].clone()));
+    if let Some(out) = &burp_out {
+        let base = burp_base.as_deref();
+        export_burp(&shared, kept, base, out, project_file.as_deref());
+    }
+    if failed {
+        std::process::exit(1);
     }
     // The threshold gate runs last, after every artifact is written, so a
     // CI run keeps its reports on a breach.
@@ -4801,7 +4854,9 @@ fn main() {
         usage();
     }
     burp_command_first(&mut args);
-    match args.remove(0).as_str() {
+    let command = args.remove(0);
+    GOES_ON.store(goes_on_unread(&command, &args), Ordering::SeqCst);
+    match command.as_str() {
         "--version" => println!("webprobe-headless {}", env!("CARGO_PKG_VERSION")),
         "--help" => println!("{USAGE}"),
         "proxy" => proxy(args),
@@ -4831,6 +4886,9 @@ fn main() {
         #[cfg(feature = "agent")]
         "mcp" => mcp_cmd(args),
         _ => usage(),
+    }
+    if NOT_PRINTED.load(Ordering::SeqCst) {
+        std::process::exit(1);
     }
 }
 
