@@ -153,6 +153,7 @@ fn updates_from(action: &Value, rule: &mut SessionRule) {
         false => NameFilter::none(),
     };
     (rule.cookies, rule.params) = (filter("cookies"), filter("params"));
+    rule.tolerate_url_mismatch = flag(action, "tolerate_url_mismatch", false);
 }
 
 /// `validate_session`: Burp's "Check session is valid".
@@ -237,6 +238,7 @@ fn action_from(
     let kind = text(action, "type");
     let mut rule = SessionRule {
         params: NameFilter::none(),
+        tolerate_url_mismatch: false,
         ..SessionRule::new()
     };
     let is_check = has("look_for") || has("validation_action");
@@ -278,11 +280,15 @@ fn action_from(
         } else if has("add_as") {
             rule.action = "set parameter".into();
             rule.value = format!("{name}={value}");
-            if added {
-                notes.push(format!(
-                    "{kind}: {name} is set where the request has it and not added elsewhere"
-                ));
-            }
+            notes.push(format!(
+                "{kind}: a parameter {name} is set where the request has one{}; a cookie of \
+                 that name is left alone",
+                if added {
+                    " and not added elsewhere"
+                } else {
+                    ""
+                }
+            ));
         } else {
             rule.action = "set header".into();
             rule.value = format!("{name}: {value}");
@@ -371,6 +377,7 @@ fn same_rule(a: &SessionRule, b: &SessionRule) -> bool {
         && a.check == b.check
         && a.check_invalid_on_match == b.check_invalid_on_match
         && a.check_how == b.check_how
+        && a.tolerate_url_mismatch == b.tolerate_url_mismatch
         && a.named_params == b.named_params
         && a.cookies == b.cookies
         && a.params == b.params
@@ -405,6 +412,16 @@ pub fn apply_session_rules(
         }));
         count += usize::from(!made.is_empty());
         read.extend(made);
+    }
+    // Burp's post-request macro is an action like the others, which a valid
+    // session ends; here those rules run after the request, on their own.
+    let ends = (read.iter()).position(|r| r.enabled && r.check_how.stop_if_valid);
+    if let Some(at) = ends
+        && (read[at..].iter()).any(|r| r.enabled && r.action == "post-request macro")
+    {
+        notes.push(format!(
+            "{KEY}: a post-request macro after a session check also runs when the session is valid"
+        ));
     }
     let mut live = shared.session.rules.lock();
     live.retain(|old| {
@@ -583,7 +600,7 @@ fn put_updates(action: &mut Value, what: &str, names: &NameFilter) {
 fn put_run_macro(action: &mut Value, rule: &SessionRule) {
     put_updates(action, "cookies", &rule.cookies);
     put_updates(action, "params", &rule.params);
-    action["tolerate_url_mismatch"] = json!(false);
+    action["tolerate_url_mismatch"] = json!(rule.tolerate_url_mismatch);
     action["invoke_extension_action"] = json!(false);
     if !rule.value.is_empty() && rule.value != BROWSER_RECOVERY {
         action["macro_serial_number"] = json!(macro_serial(&rule.value));
@@ -595,7 +612,10 @@ fn put_check(action: &mut Value, rule: &SessionRule) {
     let how = &rule.check_how;
     let (mut run, mut prompt) = (json!({}), json!({}));
     let recovery = rule.value == BROWSER_RECOVERY;
-    let all = SessionRule::new();
+    let all = SessionRule {
+        tolerate_url_mismatch: false,
+        ..SessionRule::new()
+    };
     put_run_macro(&mut run, if recovery { &all } else { rule });
     let cookies = if recovery {
         &rule.cookies

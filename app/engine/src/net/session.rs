@@ -176,7 +176,26 @@ fn warn_unfilled<'a>(shared: &Shared, who: &str, names: impl Iterator<Item = &'a
 /// `noaccept` turn those off per step. Stops at the first step with no
 /// response.
 pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
-    let (results, last) = run_macro_steps(
+    let (results, last) = send_macro(shared, text);
+    keep_answer(shared, last.as_ref());
+    results
+}
+
+/// What [`expand_placeholders`] reads from now on.
+fn keep_answer(shared: &Shared, last: Option<&crate::macros::Answer>) {
+    if let Some(last) = last {
+        let slot = shared.tool_state.get_or_insert::<MacroLastResponse>();
+        slot.lock().clone_from(last);
+    }
+}
+
+/// [`run_macro_text`] without keeping its answer; the last step's comes with
+/// the results.
+fn send_macro(
+    shared: &Shared,
+    text: &str,
+) -> (Vec<MacroStepResult>, Option<crate::macros::Answer>) {
+    run_macro_steps(
         &crate::macros::parse(text),
         &shared.session.cookie_jar,
         &mut |host, port, https, request| {
@@ -189,14 +208,7 @@ pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
                 send_raw_with(shared, &ctx, host, port, request, None).resp
             }
         },
-    );
-    if let Some(resp) = last {
-        *shared
-            .tool_state
-            .get_or_insert::<MacroLastResponse>()
-            .lock() = resp;
-    }
-    results
+    )
 }
 
 /// How a macro step is sent: host, port, whether to use TLS and the request;
@@ -296,11 +308,14 @@ fn expand_from(last: &crate::macros::Answer, value: &str) -> String {
 /// Run a stored macro by name. Returns the last step's response, or `None`
 /// when the macro is unknown, empty, or a step got no response.
 pub fn run_macro(shared: &Shared, name: &str) -> Option<crate::macros::Answer> {
-    run_macro_kept(shared, name).0
+    let (last, _) = send_stored_macro(shared, name);
+    keep_answer(shared, last.as_ref());
+    last
 }
 
-/// [`run_macro`], with what each step sent and got.
-fn run_macro_kept(
+/// [`run_macro`] without keeping its answer, and with what each step sent
+/// and got.
+fn send_stored_macro(
     shared: &Shared,
     name: &str,
 ) -> (Option<crate::macros::Answer>, Vec<MenuMessage>) {
@@ -310,17 +325,12 @@ fn run_macro_kept(
     let Some(text) = text else {
         return Default::default();
     };
-    let results = run_macro_text(shared, &text);
+    let (results, answer) = send_macro(shared, &text);
     for (at, (step, result)) in crate::macros::parse(&text).iter().zip(&results).enumerate() {
         let missing = (step.derive.iter().map(|(name, _)| name.as_str()))
             .filter(|name| !result.derived.iter().any(|(n, _)| n == name));
         warn_unfilled(shared, &format!("Macro {name}, step {}", at + 1), missing);
     }
-    let answer = results.last().and_then(|last| {
-        let mut answer = crate::macros::Answer::from(last.response.as_deref()?);
-        answer.captured.clone_from(&last.captured);
-        Some(answer)
-    });
     let sent = results.into_iter().map(|step| MenuMessage {
         request: step.request,
         response: step.response,
@@ -411,8 +421,9 @@ pub(super) fn rules_need_body(
 /// * use cookie: reuse the newest Set-Cookie value of that name from history
 /// * use cookie jar: put the jar's cookies for this URL on the request
 /// * run macro: run the named macro first, then update the request's
-///   cookies from the jar (which the macro's response has just fed) and its
-///   parameters from the macro's last response
+///   cookies from the jar (which the macro's response has just fed), its
+///   parameters from the macro's last response and its headers from that
+///   response's custom parameters
 /// * invoke extension: the extension's action changes the request; it sees
 ///   what the macro of an earlier rule sent and got
 /// * check session: send the request as it stands, or run the check's own
@@ -460,7 +471,8 @@ pub fn apply_session_rules_for(
     let after_macro = |rule: &SessionRule, out: &[u8]| {
         let mut last = None;
         if !rule.value.is_empty() {
-            (last, *sent.borrow_mut()) = run_macro_kept(shared, &rule.value);
+            (last, *sent.borrow_mut()) = send_stored_macro(shared, &rule.value);
+            keep_answer(shared, last.as_ref());
         }
         let mut out = from_jar(rule, out);
         if let Some(last) = &last {
@@ -474,6 +486,22 @@ pub fn apply_session_rules_for(
                         out = crate::macros::substitute_param(&out, &name, &value);
                     }
                     None => unfilled.push(name),
+                }
+            }
+            // Burp's "parameters and headers": a header the request has takes
+            // the custom parameter of its name.
+            for (name, value) in &last.captured {
+                let headers = util::parse_http(&out).headers;
+                let Some((header, _)) = headers.iter().find(|(h, _)| h.eq_ignore_ascii_case(name))
+                else {
+                    continue;
+                };
+                // A line break would start another header.
+                if rule.params.admits(name)
+                    && ctx.sets_header(&out, header)
+                    && !value.contains(['\r', '\n'])
+                {
+                    out = util::replace_or_add_header(&out, header, value);
                 }
             }
             // A rule for every parameter there may be is not about each one.
@@ -613,7 +641,8 @@ pub fn apply_session_rules_for(
             }
             "check session" if !rule.check_how.by_macro.is_empty() => {
                 let by_macro = &rule.check_how.by_macro;
-                let answer = run_macro(shared, by_macro);
+                // Not kept: a `{name}` stands for what a login answered.
+                let (answer, _) = send_stored_macro(shared, by_macro);
                 let Some(invalid) =
                     answer.and_then(|a| session_invalid(shared, &rule, a.response()))
                 else {

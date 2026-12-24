@@ -300,15 +300,57 @@ fn an_extension_action_after_a_macro_is_a_rule_behind_it() {
     );
 }
 
+/// Burp's own export of a project with every action.
+fn whole_export() -> Value {
+    let export = include_str!(
+        "../../../../qa/burp-captures-2026-12-24/macro-custom-params/project-options.json"
+    );
+    serde_json::from_str(export).unwrap()
+}
+
+/// The export through the two functions the desktop and `webprobe-headless`
+/// read a `--config-file` with.
+#[test]
+fn a_whole_burp_export_loads() {
+    use crate::burp_config::{HttpOptions, ProxyListener};
+    use webprobe_support::intercept_rules::Kind;
+    let tree = whole_export();
+    let shared = Shared::in_memory();
+    let (mut listener, mut http) = (ProxyListener::default(), HttpOptions::default());
+    let mut notes = Vec::new();
+    crate::burp_config::apply_project_options(&tree, &mut listener, &mut http, &mut notes);
+    assert_eq!((listener.port, listener.running), (6573, true));
+    let others: Vec<_> = (listener.others.iter())
+        .map(|l| (&*l.bind, l.port, l.enabled))
+        .collect();
+    assert_eq!(others, [("127.0.0.1", 6574, false)]);
+
+    crate::burp_config::apply_proxy_message_options(&tree, &shared, &mut notes);
+    let responses = shared.intercept.response_rules.lock().rules();
+    assert!(responses.enabled);
+    assert_eq!(responses.rules.len(), 6);
+    let own = &responses.rules[5];
+    assert!(own.enabled && !own.negate && own.kind == Kind::DomainName);
+    assert_eq!(own.condition, "^api\\.");
+    {
+        let macros = shared.session.macros.lock();
+        assert_eq!((macros.len(), &*macros[0].name), (1, "Login"));
+        let steps = crate::macros::parse(&macros[0].request);
+        assert_eq!((steps.len(), steps[0].capture.len()), (2, 4));
+    }
+    let mut names: Vec<_> = (shared.session.rules.lock().iter())
+        .map(|r| r.name.clone())
+        .collect();
+    names.dedup();
+    assert_eq!(names, ["Rule 1", "Rule 2", "Rule 3"], "{notes:#?}");
+}
+
 /// Burp's own export with every action
 /// (qa/burp-captures-2026-12-24/macro-custom-params): it loads with the note
 /// a difference needs, and is written back in the same shape.
 #[test]
 fn every_burp_action_loads_and_saves_back_in_its_shape() {
-    let export = include_str!(
-        "../../../../qa/burp-captures-2026-12-24/macro-custom-params/project-options.json"
-    );
-    let tree: Value = serde_json::from_str(export).unwrap();
+    let tree = whole_export();
     let shared = Shared::in_memory();
     let mut notes = Vec::new();
     crate::burp_config::apply_macros(
@@ -324,7 +366,9 @@ fn every_burp_action_loads_and_saves_back_in_its_shape() {
         "not every 10",
         "Burp AI",
         "the response to its own request",
-        "lang is set where the request has it",
+        "a parameter lang is set where the request has one and not added elsewhere",
+        "a cookie of that name is left alone",
+        "a post-request macro after a session check",
         "X-Only is also added",
     ] {
         assert!(notes.iter().any(|n| n.contains(part)), "{part}: {notes:#?}");
@@ -416,7 +460,6 @@ fn every_burp_action_loads_and_saves_back_in_its_shape() {
             "run_post_request_macro" => a["pass_back"] = json!("current_response"),
             "validate_session" => a["validate_every_num_requests"] = json!(false),
             "run_macro" => {
-                a["tolerate_url_mismatch"] = json!(false);
                 a["invoke_extension_action"] = json!(false);
                 let handler = a.as_object_mut().unwrap().remove("extension_action");
                 if let Some(name) = handler {

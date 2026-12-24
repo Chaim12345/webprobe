@@ -182,6 +182,69 @@ fn a_session_is_checked_by_macro_and_a_valid_one_ends_the_rules() {
     assert_eq!(logins.load(Ordering::SeqCst), 1);
 }
 
+/// The check's own macro is no login: a later `{name}` still stands for what
+/// the login answered.
+#[test]
+fn a_check_by_macro_leaves_the_last_answer_alone() {
+    let shared = Shared::in_memory();
+    let (port, _) = app();
+    for (name, path) in [("login", "/login"), ("look", "/protected")] {
+        shared.session.macros.lock().push(Macro {
+            name: name.into(),
+            request: format!("GET {path} HTTP/1.1\nHost: 127.0.0.1:{port}"),
+        });
+    }
+    assert!(run_macro(&shared, "login").is_some());
+    let mut check = rule("check session", "login", &["Scanner"]);
+    check.check = "welcome".into();
+    check.check_invalid_on_match = false;
+    check.check_how.by_macro = "look".into();
+    let token = rule("set header", "Authorization: Bearer {sid}", &["Scanner"]);
+    shared.session.rules.lock().extend([check, token]);
+    let req = format!("GET /echo HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let ctx = SendContext::capture();
+    let out = apply_session_rules_for(&shared, &ctx, "Scanner", req.as_bytes(), port, false);
+    let out = String::from_utf8(out.unwrap()).unwrap();
+    assert!(out.contains("Authorization: Bearer ok\r\n"), "{out}");
+}
+
+/// Burp's "parameters and headers": a custom parameter also updates the
+/// header of its name, where the request has it and the rule names it.
+#[test]
+fn a_custom_parameter_updates_the_header_of_its_name() {
+    let shared = Shared::in_memory();
+    let (port, _) = app();
+    shared.session.macros.lock().push(Macro {
+        name: "token".into(),
+        request: format!(
+            "### cut=x-token:=t%3D:=%20,x-other:=t%3D:=%20,x-lines:=t%3D:=:body\n\
+             GET /echo?t=tok-9 HTTP/1.1\nHost: 127.0.0.1:{port}\n"
+        ),
+    });
+    let mut run = rule("run macro", "token", &["Scanner"]);
+    run.params.names = vec!["x-other".into()];
+    shared.session.rules.lock().push(run);
+    let apply = |ctx: &SendContext| {
+        let req = format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Token: old\r\nX-Other: old\r\n\
+             X-Lines: old\r\n\r\n"
+        );
+        let out = apply_session_rules_for(&shared, ctx, "Scanner", req.as_bytes(), port, false);
+        String::from_utf8(out.unwrap()).unwrap()
+    };
+    let out = apply(&SendContext::capture());
+    assert!(out.contains("\r\nX-Token: tok-9\r\n"), "{out}");
+    // Named as an exception, and a value no header can hold.
+    assert!(
+        out.contains("\r\nX-Other: old\r\nX-Lines: old\r\n"),
+        "{out}"
+    );
+    // An audit's payload in that header stays.
+    let _audit = audit_of(b"GET / HTTP/1.1\r\nHost: h\r\nX-Token: seen\r\n\r\n");
+    let out = apply(&SendContext::capture());
+    assert!(out.contains("\r\nX-Token: old\r\n"), "{out}");
+}
+
 #[test]
 fn check_session_logs_in_once_and_only_for_tools_in_scope() {
     let shared = Shared::new();

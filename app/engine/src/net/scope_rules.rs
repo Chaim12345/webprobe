@@ -613,6 +613,9 @@ pub struct SessionRule {
     /// is invalid ("Please log in"), false when it means valid.
     pub check_invalid_on_match: bool,
     pub check_how: SessionCheck,
+    /// Burp's "Tolerate URL mismatch when matching parameters", kept for its
+    /// file only: a value is taken here whatever URL its form is for.
+    pub tolerate_url_mismatch: bool,
     /// Beside `host_match`, which narrows it further.
     pub urls: UrlScope,
     /// Only requests with one of these parameters; empty for any request.
@@ -655,6 +658,7 @@ impl SessionRule {
             check: String::new(),
             check_invalid_on_match: true,
             check_how: SessionCheck::default(),
+            tolerate_url_mismatch: true,
             urls: UrlScope::All,
             named_params: Vec::new(),
             cookies: NameFilter::default(),

@@ -27,7 +27,7 @@ from a run of the macro ("Test macro") against the server:
 | Exclude HTTP headers | an expression that stands in the headers is not found |
 | Regex | the first group; an expression without a group is refused |
 | Extracted value is URL-encoded | decoded when taken; a form field is encoded again: `Ab%2B99` was sent as `Ab%2b99` |
-| Prefix, suffix | in the dialog only: `byexpr` had `P-` and `-S`, and the export has neither |
+| Prefix, suffix | in the dialog only: `byexpr` had `P-` and `-S`, and the export has neither. The run below was made after this file was loaded again, so it does not show what Burp sends with them |
 
 The macro sent
 `byexpr=tok-1234-abcd&bypos=Ab%2b99&byregex=hdr&plain=hdr-5678` after this
