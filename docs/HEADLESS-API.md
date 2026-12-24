@@ -919,7 +919,11 @@ between calls run `webprobe-headless api` (or `mcp`) and keep it with
 
 - `api_collection_import` also reads `har`, `insomnia` (a v4 export),
   `bruno` (a collection exported as one JSON file), `curl` command lines and
-  `raw`, one HTTP request. Files a document names are not read.
+  `raw`, one HTTP request. Files a document names are not read. Its answer
+  lists in `not_carried_over` what the document has and the collection has
+  not, such as Bruno's and Insomnia's scripts, further environments and auth
+  of an unsupported kind (such a request is sent with no credential). The
+  desktop's event log and `collection run FILE` say the same.
 - Auth: OAuth 2.0 (client credentials, password, refresh token), Digest,
   AWS Signature Version 4 and HMAC work from a send. Tokens are kept in
   memory, per environment, and a token request must be in the call's

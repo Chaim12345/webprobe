@@ -295,6 +295,7 @@ pub fn import_postman(document: &str) -> Result<Collection, ApiClientError> {
         pre_request_script: postman_script(&doc, "prerequest"),
         post_response_script: postman_script(&doc, "test"),
         items: import_items(&doc),
+        import_notes: Vec::new(),
     })
 }
 

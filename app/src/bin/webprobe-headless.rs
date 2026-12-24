@@ -886,6 +886,9 @@ fn collection_source(
                 }
             }
             .map(|c| {
+                for note in &c.import_notes {
+                    eprintln!("{what}: {note}");
+                }
                 // Given ids, as a saved collection's requests have.
                 let mut own = api_client::ProjectApiClient::default();
                 api_client::add_collection(&mut own, c);
