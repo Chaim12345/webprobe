@@ -1127,6 +1127,77 @@ fn xxe_probe_matches_burp_zge7() {
     assert!(hit.is_some());
 }
 
+/// #1837: a document keeps its one DOCTYPE: the probe's entity joins the
+/// declarations it has, or becomes them. A second DOCTYPE is not
+/// well-formed, and the parser would refuse the probe before reading it.
+#[test]
+fn xxe_probe_joins_the_doctype_the_document_has() {
+    let probe = |body: &str| {
+        let (base, doc, points) = xxe_points(body);
+        assert_eq!(points.len(), 1, "{body}");
+        xxe_probe_at(&base, doc, points[0], "e", 1)
+    };
+    // Declarations of its own, with every place a bracket can hide.
+    assert_eq!(
+        probe(
+            "<?xml version=\"1.0\"?>\n<!-- <!DOCTYPE x> -->\n<!DOCTYPE r [\n<!-- it's ]> --><!ENTITY co \"<b>]></b>\">\n]>\n<r><a>&co;1</a></r>"
+        ),
+        "<?xml version=\"1.0\"?>\n<!-- <!DOCTYPE x> -->\n<!DOCTYPE r [<!ENTITY e SYSTEM \"file:///etc/passwd\">\n<!-- it's ]> --><!ENTITY co \"<b>]></b>\">\n]>\n<r><a>&co;1&e;</a></r>"
+    );
+    // An external DTD only.
+    assert_eq!(
+        probe("<!DOCTYPE r SYSTEM \"http://h/a>b.dtd\"><r>1</r>"),
+        "<!DOCTYPE r SYSTEM \"http://h/a>b.dtd\" [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><r>1&e;</r>"
+    );
+    // No element value: the added element follows the DOCTYPE.
+    assert_eq!(
+        probe("<!DOCTYPE data>"),
+        "<!DOCTYPE data [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><data>&e;</data>"
+    );
+    // An unfinished one is text the check knows nothing about.
+    assert!(probe("<!DOCTYPE r [<r>1</r>").starts_with("<!DOCTYPE foo ["));
+
+    let (base, doc, points) = xxe_points("<!DOCTYPE r [<!ELEMENT r ANY>]><r>1</r>");
+    assert_eq!(
+        expansion_probe_at(&base, doc, points[0], "ab", "SEED", 1),
+        "<!DOCTYPE r [<!ENTITY ab0 \"SEED\"><!ENTITY ab1 \"&ab0;&ab0;\"><!ELEMENT r ANY>]><r>1&ab1;</r>"
+    );
+}
+
+/// #1837: no answer to the negative control is no evidence. It is asked for
+/// once more; without an answer nothing is reported.
+#[test]
+fn a_file_read_needs_an_answer_to_its_control() {
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n";
+    // The first `lost` controls get no answer, later ones `control`.
+    let answers = |lost: usize, control: &'static str| {
+        let mut controls = 0;
+        move |p: &str| {
+            if p.contains("passwdX") || p.contains("shadowX") {
+                controls += 1;
+                return (controls > lost).then(|| control.to_string());
+            }
+            Some(if p.contains("passwd") {
+                PASSWD.into()
+            } else {
+                String::new()
+            })
+        }
+    };
+    let xml = "<r><a>1</a></r>";
+    for (lost, control, reported) in [
+        (usize::MAX, "", false),
+        (1, PASSWD, false),
+        (1, "no such file", true),
+        (0, "no such file", true),
+    ] {
+        let hit = run_traversal_check("abc", "", ScanSpeed::Fast, answers(lost, control));
+        assert_eq!(hit.is_some(), reported, "traversal: {lost} {control:?}");
+        let hit = run_xxe_check(xml, "", "e", answers(lost, control));
+        assert_eq!(hit.is_some(), reported, "XXE: {lost} {control:?}");
+    }
+}
+
 #[test]
 fn sql_error_check_follows_burp_ze() {
     let quotes = |p: &str| p.chars().rev().take_while(|c| *c == '\'').count();
@@ -4411,7 +4482,7 @@ fn stored_input_pairs_across_items_and_stage_a4_finds_stored_xss() {
     assert!(
         s.detail
             .contains("/comment is copied into the response for the URL http://127.0.0.1:")
-            && s.detail.contains("/list.<br><br>Burp has captured"),
+            && s.detail.contains("/list.<br><br>WebProbe has captured"),
         "{}",
         s.detail
     );
@@ -4461,7 +4532,7 @@ fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
         .find(|i| i.path == "/comment")
         .expect("stored input issue");
     assert!(
-        s.detail.contains("/list.<br><br>Burp has captured"),
+        s.detail.contains("/list.<br><br>WebProbe has captured"),
         "{}",
         s.detail
     );
@@ -5120,11 +5191,11 @@ fn hardening_binary_sniff_preserves_text_and_nul_window_contract() {
 
 #[test]
 fn entity_expansion_depth2_confirmed_by_depth3() {
-    // The doctype: seed entity plus `depth` doublers (burp.Zgij.java:108-150).
-    let d2 = entity_expansion_doctype("ab", "SEEDSEED", 2);
+    // The declarations: seed entity plus `depth` doublers (burp.Zgij.java:108-150).
+    let d2 = entity_expansion_declarations("ab", "SEEDSEED", 2);
     assert_eq!(
         d2,
-        "<!DOCTYPE foo [<!ENTITY ab0 \"SEEDSEED\"><!ENTITY ab1 \"&ab0;&ab0;\"><!ENTITY ab2 \"&ab1;&ab1;\"> ]>"
+        "<!ENTITY ab0 \"SEEDSEED\"><!ENTITY ab1 \"&ab0;&ab0;\"><!ENTITY ab2 \"&ab1;&ab1;\">"
     );
     assert_eq!(
         entity_expansion_marker("SEEDSEED", 2),
@@ -5176,7 +5247,7 @@ fn entity_expansion_probe_is_internal_and_finite() {
     // Internal general entities only: no external entities, no parameter
     // entities, no external DTD subset, no timing anywhere in the probe.
     for depth in [2, 3] {
-        let d = entity_expansion_doctype("xeeabcde", "12345678", depth);
+        let d = entity_expansion_declarations("xeeabcde", "12345678", depth);
         assert_eq!(d.matches("<!ENTITY ").count(), depth + 1);
         for banned in ["SYSTEM", "PUBLIC", "%", "<!ATTLIST", "<!ELEMENT", "http"] {
             assert!(
@@ -5516,6 +5587,14 @@ fn transformation_payloads_reach_the_server_as_burp_encodes_them() {
     let body = InsertionPoint::new(IpKind::Body, "a", "v");
     let b = checks::transformation_request(post, &body, "%41", true).unwrap();
     assert!(b.ends_with("\r\n\r\na=v%2541"), "{b}");
+    // The value it is appended to stays as the request wrote it (#1837).
+    let post = post.replace("a=v", "a=x+y%2B%E6%97%A5");
+    let body = insertion_points(&post)
+        .into_iter()
+        .find(|p| p.kind == IpKind::Body)
+        .unwrap();
+    let b = checks::transformation_request(&post, &body, "%41", true).unwrap();
+    assert!(b.ends_with("\r\n\r\na=x+y%2B%E6%97%A5%2541"), "{b}");
     let json = "POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{\"a\":\"v\"}";
     let jp = InsertionPoint::new(IpKind::Json(vec!["a".into()]), "a", "v");
     assert_eq!(

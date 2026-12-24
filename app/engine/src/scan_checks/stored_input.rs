@@ -65,7 +65,7 @@ pub fn stored_input_issue(
         STORED_INPUT_ISSUE,
         &pair.item.entry,
         format!(
-            "The {} submitted to the URL {} is copied into the response for the URL {}.<br><br>Burp has captured the first observed location where this stored input is returned. There might be other locations within the application where the same input is returned. To identify all such locations, perform a full crawl of the application and then do a global search for the highlighted value.",
+            "The {} submitted to the URL {} is copied into the response for the URL {}.<br><br>WebProbe has captured the first observed location where this stored input is returned. There might be other locations within the application where the same input is returned. To identify all such locations, perform a full crawl of the application and then do a global search for the highlighted value.",
             pair.point.describe_bold(),
             util::html_encode(&pair.item.url()),
             util::html_encode(&pair.retrieval.url())
