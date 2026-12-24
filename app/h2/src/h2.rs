@@ -131,7 +131,8 @@ fn read_frame<R: Read>(r: &mut R) -> std::io::Result<Frame> {
     Ok(Frame {
         ty: head[3],
         flags: head[4],
-        stream: u32::from_be_bytes([head[5], head[6], head[7], head[8]]),
+        // The first bit is reserved and says nothing (RFC 9113 §4.1).
+        stream: u32::from_be_bytes([head[5], head[6], head[7], head[8]]) & 0x7fff_ffff,
         payload,
     })
 }
@@ -257,6 +258,7 @@ pub enum StreamError {
 }
 
 const REFUSED_STREAM: u32 = 0x7;
+const CANCEL: u32 = 0x8;
 
 impl StreamError {
     fn fatal(message: impl Into<String>) -> Self {
@@ -310,6 +312,12 @@ struct StreamRx {
     /// gRPC's grpc-status travels here, so they stay trailers in the
     /// HTTP/1.1 form (a chunked body's trailer section), not head fields.
     trailers: Vec<(String, String)>,
+    /// `done` was decided here, for a response nobody wants the body of: the
+    /// server goes on sending it.
+    unread: bool,
+    /// The response was whole before the request was: its body is not sent
+    /// to the end.
+    unsent: bool,
 }
 
 impl StreamRx {
@@ -328,6 +336,8 @@ impl StreamRx {
             client_gone: false,
             first_at: None,
             trailers: Vec::new(),
+            unread: false,
+            unsent: false,
         }
     }
 
@@ -373,7 +383,10 @@ impl StreamRx {
                         .is_err();
                 }
             }
-            webprobe_support::streaming::BodyMode::HeadOnly => self.done = true,
+            webprobe_support::streaming::BodyMode::HeadOnly => {
+                self.unread = !self.done;
+                self.done = true;
+            }
             webprobe_support::streaming::BodyMode::Buffer => {}
         }
     }
@@ -951,6 +964,8 @@ impl<S: Read + Write> Conn<S> {
             if let Some(s) = sink {
                 s.end(false);
             }
+        } else if srx.unread || srx.unsent {
+            self.abandon(id, srx.unread);
         }
         match srx.finish() {
             Ok(response) => Ok(response),
@@ -959,6 +974,15 @@ impl<S: Read + Write> Conn<S> {
                 Err(error)
             }
         }
+    }
+
+    /// Tell the server that stream `id` is over although one side is not done.
+    /// When that is the server's side, frames of the stream are still on their
+    /// way, and the next request would run into them: the connection is not
+    /// used again.
+    fn abandon(&mut self, id: u32, more_to_come: bool) {
+        let told = write_frame(&mut self.io, FRAME_RST_STREAM, 0, id, &CANCEL.to_be_bytes());
+        self.retired |= more_to_come || told.is_err();
     }
 
     /// When the last [`Conn::exchange`]'s request went out and how long its
@@ -1090,8 +1114,11 @@ impl<S: Read + Write> Conn<S> {
                     }
                 }
             }
-            match self.streams.get(&active) {
-                Some(s) if s.done => return Ok(()),
+            match self.streams.get_mut(&active) {
+                Some(s) if s.done => {
+                    s.unsent = sending;
+                    return Ok(());
+                }
                 None => return Ok(()),
                 _ => {}
             }
@@ -1860,6 +1887,93 @@ mod tests {
             verbatim: false,
             declared_length: None,
         }
+    }
+
+    /// The RST_STREAM frames in what the client wrote: stream and code.
+    fn resets(written: &[u8]) -> Vec<(u32, u32)> {
+        let mut rest = &written[PREFACE.len()..];
+        let mut resets = Vec::new();
+        while let Some((f, used)) = parse_frame(rest, MAX_FRAME).unwrap() {
+            if f.ty == FRAME_RST_STREAM {
+                let code = f.payload.as_slice().try_into().unwrap();
+                resets.push((f.stream, u32::from_be_bytes(code)));
+            }
+            rest = &rest[used..];
+        }
+        resets
+    }
+
+    /// #1805: a sink that wants the head alone leaves the server sending. The
+    /// stream is cancelled, and the connection not used for another request,
+    /// which would get the rest of the old body.
+    #[test]
+    fn a_response_cut_after_its_head_retires_the_connection() {
+        struct HeadOnly;
+        impl webprobe_support::streaming::ResponseSink for HeadOnly {
+            fn head(&mut self, _: &[u8]) -> webprobe_support::streaming::BodyMode {
+                webprobe_support::streaming::BodyMode::HeadOnly
+            }
+            fn wire(&mut self, _: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn payload(&mut self, _: &[u8]) {}
+            fn end(&mut self, _: bool) {}
+        }
+        for (ends, wanted) in [(0, vec![(1, CANCEL)]), (FLAG_END_STREAM, vec![])] {
+            let head = Encoder::new().encode(vec![(b":status".as_ref(), b"200".as_ref())]);
+            let mut conn = Conn::new(scripted(&[
+                (FRAME_SETTINGS, 0, 0, &[]),
+                (FRAME_HEADERS, FLAG_END_HEADERS | ends, 1, &head),
+            ]));
+            let mut sink = HeadOnly;
+            conn.exchange(&get_request(), Some(&mut sink)).unwrap();
+            // A response without a body was whole: nothing to cancel.
+            assert_eq!(conn.idle(), wanted.is_empty());
+            assert_eq!(resets(&conn.into_inner().out), wanted);
+        }
+    }
+
+    /// #1805: an answer that comes before the request's body is through ends
+    /// the exchange. The server is told that the rest does not come, and the
+    /// connection stays good.
+    #[test]
+    fn a_request_answered_early_is_cancelled() {
+        let mut enc = Encoder::new();
+        let window = 4u32.to_be_bytes();
+        let mut settings = SETTINGS_INITIAL_WINDOW_SIZE.to_be_bytes().to_vec();
+        settings.extend_from_slice(&window);
+        let refused = enc.encode(vec![(b":status".as_ref(), b"413".as_ref())]);
+        let next = enc.encode(vec![(b":status".as_ref(), b"200".as_ref())]);
+        let ends = FLAG_END_HEADERS | FLAG_END_STREAM;
+        let mut conn = Conn::new(scripted(&[
+            (FRAME_SETTINGS, 0, 0, &settings),
+            (FRAME_HEADERS, ends, 1, &refused),
+            (FRAME_HEADERS, ends, 3, &next),
+        ]));
+        let upload = H2Request {
+            method: "POST".into(),
+            body: vec![b'x'; 100],
+            ..get_request()
+        };
+        let answer = conn.exchange(&upload, None).unwrap();
+        assert!(answer.starts_with(b"HTTP/1.1 413"));
+        assert!(conn.idle(), "nothing more comes on the old stream");
+        let answer = conn.exchange(&get_request(), None).unwrap();
+        assert!(answer.starts_with(b"HTTP/1.1 200"));
+        assert_eq!(resets(&conn.into_inner().out), [(1, CANCEL)]);
+    }
+
+    /// #1805: the reserved bit of a stream id is ignored.
+    #[test]
+    fn a_reserved_bit_in_the_stream_id_is_ignored() {
+        let head = Encoder::new().encode(vec![(b":status".as_ref(), b"200".as_ref())]);
+        let ends = FLAG_END_HEADERS | FLAG_END_STREAM;
+        let mut conn = Conn::new(scripted(&[
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, ends, 0x8000_0001, &head),
+        ]));
+        let answer = conn.exchange(&get_request(), None).unwrap();
+        assert!(answer.starts_with(b"HTTP/1.1 200"));
     }
 
     /// R-06: an event-stream response over an h2 upstream goes to the sink
