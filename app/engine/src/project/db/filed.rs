@@ -583,7 +583,8 @@ impl ProjectFile {
     }
 }
 
-fn tell(text: &str) {
+/// Tell the user that something of a project could not be read.
+pub(super) fn tell(text: &str) {
     tracing::error!(target: "webprobe", event_code = "project.body.unreadable", error = %text, "A message of the project could not be read");
     webprobe_support::notice::toast(webprobe_support::notice::Level::Error, text);
 }

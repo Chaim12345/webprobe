@@ -225,13 +225,19 @@ pub(super) fn records(
     Ok(Some(store_all(&records)))
 }
 
-/// The items of the file in their order: the lines and the records of each
-/// block, as they would be stored. `None` when they are not listed by their
-/// ids, or a row is damaged: the project is then read whole, which says what
-/// is wrong.
-pub(super) fn list(
-    conn: &rusqlite::Connection,
-) -> Result<Option<Vec<(Chunk, Body)>>, rusqlite::Error> {
+/// What [`list`] made of a file.
+pub(super) struct Found {
+    /// The lines and the records of each block, as they would be stored.
+    pub blocks: Vec<(Chunk, Body)>,
+    /// How many items are not in them, because their rows are damaged or gone.
+    pub left_out: usize,
+}
+
+/// The items of the file in their order. `None` when they are not listed by
+/// their ids: the project is then read whole. A row that cannot be read is
+/// left out and counted: one of a million must not keep the project closed
+/// (#1838).
+pub(super) fn list(conn: &rusqlite::Connection) -> Result<Option<Found>, rusqlite::Error> {
     let empty = BodyHash::of(&[]);
     let mut known = Known::read(conn)?;
     // An empty message has no row.
@@ -247,33 +253,39 @@ pub(super) fn list(
     )?;
     let mut found = all.query([])?;
     let mut parts = Vec::new();
+    let mut left_out = 0;
     let mut at = 0i64;
     loop {
         let mut rows: Vec<(i64, Vec<u8>)> = Vec::new();
         while rows.len() < BLOCKS * ROWS
             && let Some(row) = found.next()?
         {
-            let in_place = row.get::<_, i64>(0)? == at;
-            let Some(bytes) = row.get::<_, Option<Vec<u8>>>(2)?.filter(|_| in_place) else {
+            if row.get::<_, i64>(0)? != at {
                 return Ok(None);
-            };
+            }
             at += 1;
-            rows.push((row.get(1)?, bytes));
+            // Empty when the row is gone, which reads as a damaged one.
+            let bytes = row.get_ref(2)?.as_blob().unwrap_or_default();
+            rows.push((row.get(1)?, bytes.to_vec()));
         }
         if rows.is_empty() {
-            return Ok(Some(parts));
+            return Ok(Some(Found {
+                blocks: parts,
+                left_out,
+            }));
         }
+        let taken = rows.len();
         let read = par_map(
             rows,
             || (),
-            |(), (key, bytes)| {
-                let row: StoredRow = serde_json::from_slice(&bytes).ok()?;
-                (row.item.id.cast_signed() == key).then_some(row)
-            },
+            |(), (key, bytes)| Some((key, serde_json::from_slice::<StoredRow>(&bytes).ok()?)),
         );
-        let Some(mut read) = read.into_iter().collect::<Option<Vec<StoredRow>>>() else {
+        let read: Vec<(i64, StoredRow)> = read.into_iter().flatten().collect();
+        if (read.iter()).any(|(key, row)| row.item.id.cast_signed() != *key) {
             return Ok(None);
-        };
+        }
+        left_out += taken - read.len();
+        let mut read: Vec<StoredRow> = read.into_iter().map(|(_, row)| row).collect();
         for row in &read {
             known.complete(conn, &row.hashes())?;
         }
