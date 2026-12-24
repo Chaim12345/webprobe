@@ -114,7 +114,13 @@ pub fn try_h2c_upgrade<S: Read + Write + ResponseRead>(
     }
     // The server declined (or ignored) the upgrade: read the rest of the
     // HTTP/1.1 message per its framing and return it unchanged.
-    let kind = webprobe_codec::codec::response_body_kind(&head, &parts.method);
+    let mut kind = webprobe_codec::codec::response_body_kind(&head, &parts.method);
+    if kind == webprobe_codec::codec::BodyKind::UntilEof
+        && let Some(n) = webprobe_codec::codec::shortest_length(&head)
+    {
+        // Lengths that differ: no waiting for the close.
+        kind = webprobe_codec::codec::BodyKind::Length(n);
+    }
     let mut msg = head;
     let head_len = util::find_head_end(&msg).unwrap_or(msg.len());
     match kind {

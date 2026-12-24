@@ -59,13 +59,39 @@ pub fn response_body_kind(head: &[u8], method: &str) -> BodyKind {
     if chunked {
         return BodyKind::Chunked;
     }
-    let mut lengths =
-        header_values(&head, "Content-Length").filter_map(|v| v.parse::<usize>().ok());
-    match (lengths.next(), lengths.next()) {
-        (Some(first), None) => BodyKind::Length(first),
-        // duplicate or conflicting Content-Length values: no usable length
+    // Said more than once, a length is that length (RFC 9110 8.6). Different
+    // ones are none: see `differing_lengths`.
+    match declared_lengths(&head).as_slice() {
+        [first, rest @ ..] if rest.iter().all(|n| n == first) => BodyKind::Length(*first),
         _ => BodyKind::UntilEof,
     }
+}
+
+/// Every length the head declares, in one header or several; a header with
+/// anything but numbers in it declares none.
+fn declared_lengths(head: &str) -> Vec<usize> {
+    header_values(head, "Content-Length")
+        .filter_map(|value| {
+            let numbers = value.split(',').map(|n| n.trim().parse::<usize>().ok());
+            numbers.collect::<Option<Vec<_>>>()
+        })
+        .flatten()
+        .collect()
+}
+
+/// The lengths a head declares when they are not the same: the message is
+/// malformed, and nobody can say where it ends. Whoever reads one takes the
+/// shortest, which every reading of the head has in common, and does not wait
+/// for the connection to close; the connection is not used again.
+pub fn differing_lengths(head: &[u8]) -> Option<Vec<usize>> {
+    let lengths = declared_lengths(&String::from_utf8_lossy(head));
+    let first = lengths.first()?;
+    lengths.iter().any(|n| n != first).then_some(lengths)
+}
+
+/// [`differing_lengths`]: how much of the body to read.
+pub fn shortest_length(head: &[u8]) -> Option<usize> {
+    differing_lengths(head)?.into_iter().min()
 }
 
 /// Why a message head has no trustworthy body framing (strict mode only).
@@ -620,6 +646,16 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
             }
         }
         BodyKind::UntilEof => {
+            if let Some(n) = shortest_length(&buffer[..head_end]) {
+                let end = body_start.saturating_add(n);
+                while buffer.len() < end && buffer.len() - body_start <= MAX_BODY {
+                    if read_more(stream, buffer)? == 0 {
+                        break;
+                    }
+                }
+                // With what came behind it: all of it is evidence.
+                return Ok((std::mem::take(buffer), false));
+            }
             // No length information: the open-ended timeout bounds the read
             // (ProjectDefaults.json connections.timeouts.open_ended_response_timeout).
             // A send with its own response timeout keeps it instead, and a
@@ -667,6 +703,10 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
 ) -> std::io::Result<Vec<u8>> {
     use webprobe_support::streaming::{Dechunker, Fed};
     let head = buffer[..head_end].to_vec();
+    let malformed = match kind {
+        BodyKind::UntilEof => shortest_length(&head),
+        _ => None,
+    };
     if let Some(ms) = sink.idle_timeout_ms() {
         stream.set_read_timeout_ms(ms)?;
     }
@@ -675,7 +715,8 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
     let mut left: Option<u64> = match kind {
         BodyKind::Length(n) => Some(n as u64),
         BodyKind::None => Some(0),
-        _ => None,
+        BodyKind::UntilEof => malformed.map(|n| n as u64),
+        BodyKind::Chunked => None,
     };
     let mut dechunk = matches!(kind, BodyKind::Chunked).then(Dechunker::default);
     let mut chunk = vec![0u8; 16384];
@@ -750,7 +791,7 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
             Err(_) => break false,
         }
     };
-    sink.end(complete);
+    sink.end(complete && malformed.is_none());
     Ok(head)
 }
 
@@ -837,6 +878,13 @@ pub fn response_incompleteness(raw: &[u8], method: &str) -> Option<String> {
             "Incomplete response: chunked body did not end ({received} body bytes received); stored as received"
         )),
         BodyKind::UntilEof => {
+            if let Some(lengths) = differing_lengths(head) {
+                let lengths: Vec<String> = lengths.iter().map(usize::to_string).collect();
+                return Some(format!(
+                    "Malformed response: Content-Length values differ ({}); body read up to the shortest ({received} bytes); stored as received",
+                    lengths.join(", ")
+                ));
+            }
             let head_text = String::from_utf8_lossy(head);
             let declared = header_values(&head_text, "Content-Length")
                 .next()
