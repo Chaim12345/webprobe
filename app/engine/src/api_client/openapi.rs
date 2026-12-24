@@ -6,7 +6,10 @@
 use super::{
     ApiClientError, Auth, Body, Collection, Folder, Item, Param, Part, PartValue, SavedRequest,
 };
-use crate::api_defs::{deref, example, scalar, yaml_document};
+use crate::api_defs::{
+    deref, example, first_example, is_binary, is_json, media_type, properties, scalar,
+    yaml_document,
+};
 use serde_json::{Map, Value, json};
 
 const METHODS: [&str; 8] = [
@@ -28,30 +31,7 @@ fn flag(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::as_bool) == Some(true)
 }
 
-fn media_type(content_type: &str) -> String {
-    content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase()
-}
-
-fn is_json(content_type: &str) -> bool {
-    let media = media_type(content_type);
-    media == "application/json" || media.ends_with("+json") || media == "*/*"
-}
-
 // ------------------------------------------------------------- examples
-
-/// The first of a parameter's or media type's `examples`.
-fn first_example(doc: &Value, holder: &Value) -> Option<Value> {
-    holder
-        .get("examples")?
-        .as_object()?
-        .values()
-        .find_map(|e| deref(doc, e).get("value").cloned())
-}
 
 /// The value the definition itself gives a parameter. Nothing is made up:
 /// an empty field tells the tester there is something to fill in.
@@ -64,29 +44,6 @@ fn declared_value(doc: &Value, param: &Value) -> Option<Value> {
         .or_else(|| schema.get("example").cloned())
         .or_else(|| schema.get("default").cloned())
         .or_else(|| param.get("default").cloned())
-}
-
-/// A schema's properties, `allOf` branches included.
-fn properties<'a>(doc: &'a Value, schema: &'a Value, depth: usize) -> Vec<(&'a String, &'a Value)> {
-    let schema = deref(doc, schema);
-    let mut out: Vec<(&String, &Value)> = schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .map(|p| p.iter().collect())
-        .unwrap_or_default();
-    if depth < 6 {
-        for branch in list(schema, "allOf") {
-            out.extend(properties(doc, branch, depth + 1));
-        }
-    }
-    out
-}
-
-fn is_binary(doc: &Value, schema: &Value) -> bool {
-    let schema = deref(doc, schema);
-    text(schema, "format") == "binary"
-        || text(schema, "type") == "file"
-        || text(schema, "contentMediaType") == "application/octet-stream"
 }
 
 // ----------------------------------------------------------------- auth
@@ -173,7 +130,7 @@ fn raw_body(doc: &Value, content_type: &str, given: Option<Value>, schema: Optio
         (Some(Value::String(s)), _) => s,
         (Some(v), _) => pretty(&v),
         (None, Some(schema)) => {
-            let v = example(doc, schema, 0);
+            let v = example(doc, schema);
             match v {
                 _ if is_json(content_type) => pretty(&v),
                 Value::String(s) => s,
@@ -191,7 +148,7 @@ fn raw_body(doc: &Value, content_type: &str, given: Option<Value>, schema: Optio
 
 /// The named fields of a form body with their values and descriptions.
 fn form_fields(doc: &Value, given: Option<Value>, schema: &Value) -> Vec<Param> {
-    let value = given.unwrap_or_else(|| example(doc, schema, 0));
+    let value = given.unwrap_or_else(|| example(doc, schema));
     let described = properties(doc, schema, 0);
     let describe = |name: &str| {
         described
@@ -233,7 +190,7 @@ fn multipart_body(doc: &Value, media: &Value) -> Body {
                     .as_ref()
                     .and_then(|g| g.get(name.as_str()))
                     .cloned()
-                    .unwrap_or_else(|| example(doc, property, 0));
+                    .unwrap_or_else(|| example(doc, property));
                 PartValue::Text(scalar(&v))
             };
             Part {
