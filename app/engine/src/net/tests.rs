@@ -1475,6 +1475,39 @@ fn a_reused_connection_gets_the_callers_timeouts() {
     assert_eq!(tcp.write_timeout().unwrap(), normal);
 }
 
+/// #1818: the proxy refuses a client's request with lengths that differ; a
+/// tool that sends one on purpose, as the smuggling checks do, is not in its
+/// way.
+#[test]
+fn a_tool_can_send_lengths_that_differ() {
+    for lengths in [
+        "Content-Length: 4\r\nContent-Length: 9",
+        "Content-Length: 4, 9",
+        "Content-Length: 4\r\nTransfer-Encoding: chunked",
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let head = read_request_head(&mut s);
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+            // Unread bytes would turn the close into a reset.
+            let _ = s.read(&mut [0u8; 64]);
+            String::from_utf8_lossy(&head).into_owned()
+        });
+        let request = format!(
+            "POST /x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{lengths}\r\n\r\n0\r\n\r"
+        );
+        let shared = Shared::in_memory();
+        let answer = send_raw(&shared, "127.0.0.1", port, request.as_bytes());
+        assert!(answer.resp.is_some(), "{lengths}: {:?}", answer.error);
+        let sent = server.join().unwrap();
+        assert!(sent.contains(&format!("\r\n{lengths}\r\n")), "{sent}");
+    }
+}
+
 /// A-04: a chunked request body is reassembled for storage.
 #[test]
 fn chunked_request_is_normalised_for_storage() {

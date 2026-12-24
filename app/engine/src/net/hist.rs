@@ -145,8 +145,17 @@ pub fn record(
     // History shows the decoded message: chunked bodies reassembled and
     // content coding removed (MECHANICS.md A-01/A-02). The bytes forwarded to
     // the server or client are untouched.
-    let resp = resp
-        .map(|r| webprobe_support::body::Body::from(webprobe_codec::codec::normalize_response(&r)));
+    let mut note = note;
+    let resp = resp.map(|r| {
+        let (shown, part) = webprobe_codec::codec::normalize_response_noting(&r);
+        if let Some(part) = part {
+            note = Some(match note.take() {
+                Some(n) if !n.is_empty() => format!("{n}; {part}"),
+                _ => part.to_string(),
+            });
+        }
+        webprobe_support::body::Body::from(shown)
+    });
     record_entry(
         shared,
         req,

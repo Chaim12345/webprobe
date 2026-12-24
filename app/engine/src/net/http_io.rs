@@ -7,17 +7,16 @@ pub fn head_end(bytes: &[u8]) -> Option<usize> {
     util::find_head_end(bytes)
 }
 
+/// The length a request head declares, the first one when it does so more than
+/// once ("5, 5", or two headers). The guard of the proxy has refused lengths
+/// that differ by then; the tools' own traffic is taken as it is.
 pub fn content_length(head: &[u8]) -> Option<usize> {
-    let s = String::from_utf8_lossy(head);
-    for line in s.lines() {
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("content-length:")
-            && let Some(v) = line.split(':').nth(1)
-        {
-            return v.trim().parse::<usize>().ok();
-        }
-    }
-    None
+    let head = String::from_utf8_lossy(head);
+    let value = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length").then_some(value)
+    })?;
+    value.split(',').next()?.trim().parse().ok()
 }
 
 pub fn read_request<R: Read>(stream: &mut R) -> std::io::Result<Vec<u8>> {

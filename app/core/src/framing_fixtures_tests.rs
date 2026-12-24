@@ -73,8 +73,20 @@ fn cases() -> Vec<Case> {
         (
             "identical CL list",
             "HTTP/1.1 200 OK\r\nContent-Length: 5, 5\r\n\r\n",
-            UntilEof,
+            Length(5),
             Ok(Length(5)),
+        ),
+        (
+            "identical CL headers",
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\n",
+            Length(5),
+            Ok(Length(5)),
+        ),
+        (
+            "conflicting CL list",
+            "HTTP/1.1 200 OK\r\nContent-Length: 3, 9\r\n\r\n",
+            UntilEof,
+            Err(BadContentLength),
         ),
         (
             "space before colon",
