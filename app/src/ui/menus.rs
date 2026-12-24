@@ -660,13 +660,16 @@ mod tests {
 
     #[test]
     fn copy_path_keeps_the_directory_and_extension() {
-        assert_eq!(copy_path("/home/u/site.json"), "/home/u/site-copy.json");
-        assert_eq!(
-            copy_path("webprobe-project.json"),
-            "webprobe-project-copy.json"
-        );
-        assert_eq!(copy_path("/tmp/noext"), "/tmp/noext-copy");
-        assert_eq!(copy_path("/tmp/a.b/c.d.json"), "/tmp/a.b/c.d-copy.json");
+        // As paths: Windows joins the name with its own separator.
+        let copy = |path: &str| std::path::PathBuf::from(copy_path(path));
+        for (path, want) in [
+            ("/home/u/site.json", "/home/u/site-copy.json"),
+            ("webprobe-project.json", "webprobe-project-copy.json"),
+            ("/tmp/noext", "/tmp/noext-copy"),
+            ("/tmp/a.b/c.d.json", "/tmp/a.b/c.d-copy.json"),
+        ] {
+            assert_eq!(copy(path), std::path::Path::new(want));
+        }
     }
 
     #[test]
