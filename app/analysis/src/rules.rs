@@ -11,6 +11,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use regex::bytes::{Regex, RegexBuilder};
+use webprobe_support::util::java_replacement;
 
 /// A rule's regex as Burp's Java engine reads it against an ISO-8859-1
 /// view of the message: `.` and classes work on bytes, so binary bodies
@@ -18,55 +19,6 @@ use regex::bytes::{Regex, RegexBuilder};
 /// UTF-8 bytes.
 fn compile(pattern: &str) -> Option<Regex> {
     RegexBuilder::new(pattern).unicode(false).build().ok()
-}
-
-/// Java's `Matcher.replaceAll` replacement syntax in the `regex` crate's:
-/// `$n` takes as many digits as name an existing group (`$1abc` is group 1
-/// then "abc", where the crate would read a group named "1abc"), `\x` is a
-/// literal x, `${name}` stays.
-fn java_replacement(rep: &str, groups: usize) -> String {
-    let b: Vec<char> = rep.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            '\\' if i + 1 < b.len() => {
-                if b[i + 1] == '$' {
-                    out.push_str("$$");
-                } else {
-                    out.push(b[i + 1]);
-                }
-                i += 2;
-            }
-            '$' if i + 1 < b.len() && b[i + 1].is_ascii_digit() => {
-                let mut n = b[i + 1].to_digit(10).unwrap_or(0) as usize;
-                let mut j = i + 2;
-                while j < b.len() && b[j].is_ascii_digit() {
-                    let next = n * 10 + b[j].to_digit(10).unwrap_or(0) as usize;
-                    if next >= groups {
-                        break;
-                    }
-                    n = next;
-                    j += 1;
-                }
-                out.push_str(&format!("${{{n}}}"));
-                i = j;
-            }
-            '$' if i + 1 < b.len() && b[i + 1] == '{' => {
-                out.push('$');
-                i += 1;
-            }
-            '$' => {
-                out.push_str("$$");
-                i += 1;
-            }
-            c => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    out
 }
 
 /// The part of an HTTP message a rule edits.

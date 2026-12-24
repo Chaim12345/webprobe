@@ -3,13 +3,17 @@
 //! condition evaluation. The scan runner that drives definitions over
 //! audited traffic lands in a follow-up slice.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use base64::Engine;
 use rand::Rng;
 use sha2::Digest;
 
-use super::{Condition, Expr, InteractionKind, Interpol, ModMode, Part, RequestMod, Value};
+use super::pattern::compile;
+use super::{
+    Condition, Expr, InteractionKind, Interpol, ModMode, Part, Pattern, RequestMod, Value,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RequestData {
@@ -331,6 +335,7 @@ pub fn eval_expr(cx: &mut Context, e: &Expr) -> Result<String, ExecError> {
         Expr::Int(n) => Ok(n.to_string()),
         Expr::Null => Ok(String::new()),
         Expr::Str(s) => resolve_interpol(cx, s),
+        Expr::Regex(p) => resolve_interpol(cx, &p.text),
         Expr::Var(name) => match name.as_str() {
             "user_agent" => Ok(cx.user_agent.clone()),
             "insertion_point_base_value" => {
@@ -471,6 +476,16 @@ fn request_property(ex: &Exchange, rest: &[String]) -> Result<String, ExecError>
     }
 }
 
+/// A pattern's regex: compiled already, unless it has holes to fill first.
+fn regex_of<'a>(cx: &mut Context, p: &'a Pattern) -> Result<Cow<'a, regex::Regex>, ExecError> {
+    match p.compiled() {
+        Some(re) => Ok(Cow::Borrowed(re)),
+        None => compile(&resolve_interpol(cx, &p.text)?)
+            .map(Cow::Owned)
+            .map_err(|e| ExecError(e.to_string())),
+    }
+}
+
 fn eval_call(cx: &mut Context, name: &str, args: &[Expr]) -> Result<String, ExecError> {
     let argc = |want: usize| -> Result<(), ExecError> {
         if args.len() == want {
@@ -498,10 +513,16 @@ fn eval_call(cx: &mut Context, name: &str, args: &[Expr]) -> Result<String, Exec
         "regex_replace" => {
             argc(3)?;
             let source = eval_expr(cx, &args[0])?;
-            let pattern = eval_expr(cx, &args[1])?;
-            let replacement = eval_expr(cx, &args[2])?;
-            let re = regex::Regex::new(&pattern)
-                .map_err(|e| ExecError(format!("bad regex in regex_replace: {e}")))?;
+            let re = match &args[1] {
+                Expr::Regex(p) => regex_of(cx, p)?,
+                other => Cow::Owned(
+                    compile(&eval_expr(cx, other)?).map_err(|e| ExecError(e.to_string()))?,
+                ),
+            };
+            let replacement = webprobe_support::util::java_replacement(
+                &eval_expr(cx, &args[2])?,
+                re.captures_len(),
+            );
             Ok(re.replace_all(&source, replacement.as_str()).into_owned())
         }
         "to_lower" => {
@@ -718,12 +739,9 @@ fn replace_path_query(url: &str, path: &str, query: &str) -> String {
 /// Evaluate a condition against the context.
 pub fn eval_condition(cx: &mut Context, c: &Condition) -> Result<bool, ExecError> {
     match c {
-        Condition::Matches(e, re_interpol) => {
+        Condition::Matches(e, pattern) => {
             let value = eval_expr(cx, e)?;
-            let pattern = resolve_interpol(cx, re_interpol)?;
-            let re = regex::Regex::new(&pattern)
-                .map_err(|e2| ExecError(format!("bad matches regex: {e2}")))?;
-            Ok(re.is_match(&value))
+            Ok(regex_of(cx, pattern)?.is_match(&value))
         }
         // Burp's `differs from` is a weighted response diff; exact inequality
         // of the serialized responses is the conservative equivalent and is
@@ -1178,14 +1196,20 @@ mod tests {
         assert!(
             eval_condition(
                 &mut cx,
-                &Condition::Matches(path("base.response.body"), interp("h.llo"))
+                &Condition::Matches(
+                    path("base.response.body"),
+                    Pattern::new(interp("h.llo")).unwrap()
+                )
             )
             .unwrap()
         );
         assert!(
             !eval_condition(
                 &mut cx,
-                &Condition::Matches(path("base.response.body"), interp("^h.llo$"))
+                &Condition::Matches(
+                    path("base.response.body"),
+                    Pattern::new(interp("^h.llo$")).unwrap()
+                )
             )
             .unwrap()
         );
