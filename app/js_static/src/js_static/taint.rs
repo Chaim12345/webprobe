@@ -29,6 +29,11 @@
 //!
 //! Beyond Burp's grammar: a template literal's expressions -> the literal,
 //! and `??` like `||`. Burp cannot parse either.
+//!
+//! Beyond Burp's tables, the way most pages read a parameter today:
+//! `new URLSearchParams(x)` and `new URL(x)` take the taint of `x`, an
+//! object's `searchParams` takes the object's, and `get()` and `getAll()`
+//! return their receiver's.
 
 use super::Deadline;
 use super::marks::{Mark, marks_in};
@@ -39,7 +44,7 @@ use oxc_ast::ast::{
     ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
     BinaryExpression, BindingPattern, CallExpression, ComputedMemberExpression,
     ConditionalExpression, Expression, FormalParameters, Function, IdentifierReference,
-    LogicalExpression, ParenthesizedExpression, ReturnStatement, SequenceExpression,
+    LogicalExpression, NewExpression, ParenthesizedExpression, ReturnStatement, SequenceExpression,
     StaticMemberExpression, TemplateLiteral, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -246,6 +251,9 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
             expr(it.span),
             false,
         );
+        if it.property.name == "searchParams" {
+            self.hop(expr(it.object.span()), expr(it.span), false);
+        }
         walk::walk_static_member_expression(self, it);
     }
 
@@ -293,6 +301,17 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
         walk::walk_template_literal(self, it);
     }
 
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        let name = self.text(it.callee.span());
+        let name = name.strip_prefix("window.").unwrap_or(name);
+        if matches!(name, "URLSearchParams" | "URL")
+            && let Some(argument) = it.arguments.first()
+        {
+            self.hop(expr(argument.span()), expr(it.span), false);
+        }
+        walk::walk_new_expression(self, it);
+    }
+
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         let name = self.text(it.callee.span()).to_string();
         let preservers = super::tables::declarations()
@@ -314,6 +333,13 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
             if let Some(from) = from {
                 self.hop(expr(from), expr(it.span), strong);
             }
+        }
+        // A parameter read from a query object comes out decoded, as from a
+        // `true` preserver.
+        if let Expression::StaticMemberExpression(member) = &it.callee
+            && matches!(member.property.name.as_str(), "get" | "getAll")
+        {
+            self.hop(expr(member.object.span()), expr(it.span), true);
         }
         // A call of a function the program defines.
         let defined = match &it.callee {
@@ -736,6 +762,35 @@ mod tests {
             one("el.innerHTML = unescape(document.referrer).toLowerCase();").0,
             "document.referrer"
         );
+    }
+
+    #[test]
+    fn a_parameter_read_from_a_query_object_is_a_flow() {
+        for code in [
+            "el.innerHTML = new URLSearchParams(location.search).get('q');",
+            "const p = new window.URLSearchParams(location.search); el.innerHTML = p.get('q');",
+            "el.innerHTML = new URLSearchParams(location.search).getAll('q')[0];",
+        ] {
+            assert_eq!(one(code).0, "location.search", "{code}");
+        }
+        assert_eq!(
+            one("var u = new URL(location.href); el.innerHTML = u.searchParams.get('q');").0,
+            "location.href"
+        );
+        // An open redirection: a URL in, a URL out.
+        assert_eq!(
+            one("location = new URL(location.href).searchParams.get('next');").1,
+            "location"
+        );
+        // Another constructor, a query of the page's own, and a test for a
+        // parameter are not flows.
+        for code in [
+            "el.innerHTML = new Clean(location.search).get('q');",
+            "el.innerHTML = new URLSearchParams('a=1').get('a');",
+            "el.innerHTML = new URLSearchParams(location.search).has('q');",
+        ] {
+            assert!(flows(code).is_empty(), "{code}");
+        }
     }
 
     #[test]

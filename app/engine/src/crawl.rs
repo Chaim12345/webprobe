@@ -1614,6 +1614,71 @@ fn dom_request_header_fits(current_len: usize, name: &str, value: &str) -> bool 
         <= DOM_MAX_REQUEST_BYTES
 }
 
+/// The page a DOM probe asks for: the audited page with a token in each query
+/// value, and the page to fall back on when the server refuses those values.
+pub struct DomProbeUrl {
+    url: String,
+    original: Option<DomOriginal>,
+}
+
+impl DomProbeUrl {
+    pub fn new(url: String, original: Option<DomOriginal>) -> Self {
+        Self { url, original }
+    }
+}
+
+impl From<&String> for DomProbeUrl {
+    fn from(url: &String) -> Self {
+        Self::new(url.clone(), None)
+    }
+}
+
+/// The audited page with its own query values, and what it looked like.
+pub struct DomOriginal {
+    path: String,
+    status: String,
+    scripts: usize,
+    /// The browser was given this page.
+    used: bool,
+}
+
+impl DomOriginal {
+    /// `path`: the request target; `response`: the audited page's response.
+    pub fn new(path: String, response: &[u8]) -> Self {
+        let (status, scripts) = Self::shape(response);
+        Self {
+            path,
+            status,
+            scripts,
+            used: false,
+        }
+    }
+
+    /// The status code and the number of script elements.
+    fn shape(response: &[u8]) -> (String, usize) {
+        let head = util::parse_http(response);
+        let body = &response[head.head_len.min(response.len())..];
+        (
+            head.first
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string(),
+            body.windows(7)
+                .filter(|w| w.eq_ignore_ascii_case(b"<script"))
+                .count(),
+        )
+    }
+
+    /// The server answered the changed values with another page: another
+    /// status, or a page that lost some of its scripts. `?id=5<token>` is
+    /// often a 404, and none of the page's own code would run in it.
+    fn refused(&self, response: &[u8]) -> bool {
+        let (status, scripts) = Self::shape(response);
+        status != self.status || scripts < self.scripts
+    }
+}
+
 struct DomRoute {
     shared: Arc<Shared>,
     origin: String,
@@ -1624,9 +1689,24 @@ struct DomRoute {
     sent: usize,
     document_url: String,
     document_response: Option<Vec<u8>>,
+    original: Option<DomOriginal>,
 }
 
 impl DomRoute {
+    /// One counted request to the target.
+    fn send(&mut self, raw: &str) -> Option<Vec<u8>> {
+        self.sent += 1;
+        let response = crate::scan_send::send_one(
+            &self.shared,
+            self.https,
+            &self.host,
+            self.port,
+            raw.as_bytes(),
+        );
+        self.shared.scan.bump_progress();
+        response
+    }
+
     fn reply(&mut self, event: &serde_json::Value) -> (&'static str, serde_json::Value) {
         let id = &event["requestId"];
         let blocked = || {
@@ -1732,15 +1812,25 @@ impl DomRoute {
         if self.shared.scan.run().stop.load(Ordering::SeqCst) {
             return blocked();
         }
-        self.sent += 1;
-        let response = crate::scan_send::send_one(
-            &self.shared,
-            self.https,
-            &self.host,
-            self.port,
-            raw.as_bytes(),
-        );
-        self.shared.scan.bump_progress();
+        let document = event["resourceType"] == "Document" && url == self.document_url;
+        let mut response = self.send(&raw);
+        if document
+            && self.sent < DOM_MAX_REQUESTS_PER_PROBE
+            && !self.shared.scan.run().stop.load(Ordering::SeqCst)
+            && let Some(original) = &self.original
+            && response
+                .as_ref()
+                .is_none_or(|r| original.refused(&webprobe_codec::codec::normalize_response(r)))
+        {
+            let headers = &raw[raw.find("\r\n").unwrap_or(raw.len())..];
+            let again = format!("{method} {} HTTP/1.1{headers}", original.path);
+            if let Some(page) = self.send(&again) {
+                response = Some(page);
+                if let Some(original) = &mut self.original {
+                    original.used = true;
+                }
+            }
+        }
         let Some(response) = response else {
             return blocked();
         };
@@ -1775,7 +1865,7 @@ impl DomRoute {
         use base64::Engine;
         let body_start = parsed.head_len.min(response.len());
         let body_len = (response.len() - body_start).min(DOM_MAX_FULFILL_BODY);
-        if response_complete && event["resourceType"] == "Document" && url == self.document_url {
+        if response_complete && document {
             self.document_response = Some(dom_fulfilled_evidence(
                 status,
                 &headers,
@@ -3970,6 +4060,14 @@ fn bracket_token(s: &str) -> Option<&str> {
     (j > i).then(|| &s[i..j])
 }
 
+/// The token of the query payload in `url`. The payload is appended, so it is
+/// the last `__proto__[...]`: the page's own parameters may have brackets too
+/// (`filter[x]=1`), and theirs are not the probe's.
+fn query_token(url: &str) -> Option<&str> {
+    let query = url.split_once('?')?.1;
+    bracket_token(&query[query.rfind("__proto__[").unwrap_or(0)..])
+}
+
 /// The instrumentation with both probe tokens substituted. TOKEN (from
 /// `canary`) marks the fragment payload; QTOKEN marks the query payload
 /// and is read back out of the probe URL's query string. A probe whose
@@ -3977,11 +4075,7 @@ fn bracket_token(s: &str) -> Option<&str> {
 /// attribution then reports "unknown" rather than guessing a source.
 pub fn dom_instrument_js(url: &str, canary: &str, stored: &str) -> String {
     let fragment_token = bracket_token(canary).unwrap_or(canary).to_string();
-    let query_token = url
-        .split_once('?')
-        .and_then(|(_, q)| bracket_token(q))
-        .unwrap_or(&fragment_token)
-        .to_string();
+    let query_token = query_token(url).unwrap_or(&fragment_token).to_string();
     DOM_INSTRUMENT_JS
         .replace("%CANARY%", canary)
         .replace("%CANARY2%", &query_token)
@@ -4010,6 +4104,9 @@ fn seeded_token(prefix: &str, fragment_token: &str) -> String {
 pub struct DomProbeResult {
     pub hits: Vec<DomHit>,
     pub document_response: Option<Vec<u8>>,
+    /// The server refused the changed query values, so the page ran as it is
+    /// served for its own values ([`DomOriginal`]).
+    pub served_original: bool,
     /// The page's rendered text (`innerText`, at most 200,000 characters)
     /// when the watch finished cleanly.
     pub rendered_text: Option<String>,
@@ -4064,7 +4161,7 @@ impl From<DomProbeError> for String {
 )]
 pub fn dom_analysis_probe(
     shared: &Arc<Shared>,
-    url: &str,
+    url: impl Into<DomProbeUrl>,
     canary: &str,
     template: &str,
     host: &str,
@@ -4110,7 +4207,7 @@ fn submit_dom_stored_variant(
 )]
 fn dom_probe_with_binary(
     shared: &Arc<Shared>,
-    url: &str,
+    url: impl Into<DomProbeUrl>,
     canary: &str,
     template: &str,
     host: &str,
@@ -4120,6 +4217,8 @@ fn dom_probe_with_binary(
     submit: impl FnOnce() -> Result<(), String>,
     binary: Result<String, String>,
 ) -> Result<DomProbeResult, DomProbeError> {
+    let DomProbeUrl { url, original } = url.into();
+    let url = url.as_str();
     // Run budget first: over-budget probes fail closed without spawning
     // a browser, and concurrent callers wait for a browser slot.
     let budget = &shared.scan_dedup().dom_budget;
@@ -4223,6 +4322,7 @@ fn dom_probe_with_binary(
             sent: 0,
             document_url: url.split('#').next().unwrap_or(url).into(),
             document_response: None,
+            original,
         });
         cdp.call("Page.enable", serde_json::json!({}))?;
         cdp.call("Network.enable", serde_json::json!({}))?;
@@ -4291,10 +4391,7 @@ fn dom_probe_with_binary(
             match eval_json::<Vec<DomHit>>(&mut cdp, "JSON.stringify(window.__wpDomHits || [])") {
                 Some(snapshot) => {
                     let hash = bracket_token(canary).unwrap_or(canary);
-                    let query = url
-                        .split_once('?')
-                        .and_then(|(_, q)| bracket_token(q))
-                        .unwrap_or(hash);
+                    let query = query_token(url).unwrap_or(hash);
                     dom_merge_confirmed_hits(
                         &mut hits,
                         snapshot,
@@ -4341,6 +4438,11 @@ fn dom_probe_with_binary(
         Ok(DomProbeResult {
             hits,
             document_response: response,
+            served_original: cdp
+                .dom_route
+                .as_ref()
+                .and_then(|r| r.original.as_ref())
+                .is_some_and(|o| o.used),
             rendered_text,
             complete,
             cancelled,
@@ -4373,6 +4475,7 @@ mod dom_route_tests {
             sent: 0,
             document_url: String::new(),
             document_response: None,
+            original: None,
         };
         let calls = std::sync::atomic::AtomicUsize::new(0);
         submit_dom_stored_variant(&mut route, "", || {
@@ -4493,6 +4596,7 @@ mod dom_route_tests {
             sent: 0,
             document_url: url.clone(),
             document_response: None,
+            original: None,
         };
         let (method, params) = route.reply(&serde_json::json!({"requestId":"head",
             "resourceType":"Document","request":{"url":url,"method":"GET","headers":{}}}));
@@ -4508,6 +4612,73 @@ mod dom_route_tests {
         assert_eq!(
             evidence,
             dom_fulfilled_evidence(200, params["responseHeaders"].as_array().unwrap(), &body)
+        );
+    }
+
+    #[test]
+    fn a_page_that_refuses_the_token_is_loaded_with_its_own_values() {
+        use std::io::{Read, Write};
+        let page = "<script>go()</script>";
+        // (what the changed value gets, whether the page's own value is asked)
+        for (changed, refused) in [("HTTP/1.1 404 Not Found", true), ("HTTP/1.1 200 OK", false)] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let mut asked = Vec::new();
+                for _ in 0..=usize::from(refused) {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut raw = [0; 4096];
+                    let n = stream.read(&mut raw).unwrap();
+                    let head = String::from_utf8_lossy(&raw[..n]).into_owned();
+                    let path = head.split(' ').nth(1).unwrap().to_string();
+                    let status = if path == "/p?id=5" {
+                        "HTTP/1.1 200 OK"
+                    } else {
+                        changed
+                    };
+                    write!(
+                        stream,
+                        "{status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                        page.len()
+                    )
+                    .unwrap();
+                    asked.push(path);
+                }
+                asked
+            });
+            let url = format!("http://127.0.0.1:{port}/p?id=5token");
+            let base = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{page}");
+            let mut route = DomRoute {
+                shared: Shared::new(),
+                origin: format!("http://127.0.0.1:{port}"),
+                host: "127.0.0.1".into(),
+                port,
+                https: false,
+                template: String::new(),
+                sent: 0,
+                document_url: url.clone(),
+                document_response: None,
+                original: Some(DomOriginal::new("/p?id=5".into(), base.as_bytes())),
+            };
+            let (_, answer) = route.reply(&serde_json::json!({"requestId":"page",
+                "resourceType":"Document","request":{"url":url,"method":"GET","headers":{}}}));
+            let mut expected = vec!["/p?id=5token"];
+            if refused {
+                expected.push("/p?id=5");
+            }
+            assert_eq!(server.join().unwrap(), expected);
+            assert_eq!(answer["responseCode"], 200);
+            assert_eq!(route.original.unwrap().used, refused);
+            assert_eq!(route.sent, expected.len());
+        }
+        // A page that lost its scripts is another page, whatever its status.
+        let original = DomOriginal::new(
+            "/p?id=5".into(),
+            b"HTTP/1.1 200 OK\r\n\r\n<SCRIPT>a()</SCRIPT><script>b()</script>",
+        );
+        assert!(original.refused(b"HTTP/1.1 200 OK\r\n\r\n<script>a()</script>Not found"));
+        assert!(
+            !original.refused(b"HTTP/1.1 200 OK\r\n\r\n<script>a()</script><script>b()</script>")
         );
     }
 
@@ -5062,6 +5233,7 @@ mod dom_route_tests {
             sent: 0,
             document_url: String::new(),
             document_response: None,
+            original: None,
         };
         for (method, url) in [
             ("POST", "http://127.0.0.1:1/"),

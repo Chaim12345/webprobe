@@ -325,13 +325,22 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
             canary.push_str(&format!("&wpt={fragment}"));
             (fragment_marks, query_marks, query)
         });
-        let nav_url = match &template {
-            Some((_, _, marker)) => with_query_suffix(&url, &util::encode_url_param(marker)),
-            None => url.clone(),
-        };
-        let sep = if nav_url.contains('?') { "&" } else { "?" };
-        let probe_url = format!("{nav_url}{sep}{}", pollution_payload(&tok_s));
+        // The query token goes into each value the page already has, too: a
+        // script that reads `q` never sees an added parameter.
+        let marker = template
+            .as_ref()
+            .map(|(_, _, marker)| util::encode_url_param(marker))
+            .unwrap_or_default();
+        let nav_url = with_query_suffix(&url, &format!("{marker}{tok_s}"));
+        let sep = if url.contains('?') { "&" } else { "?" };
+        let payload = pollution_payload(&tok_s);
+        let probe_url = format!("{nav_url}{sep}{payload}");
         let origin = crate::crawl::origin_of(&probe_url).unwrap_or_default();
+        // A server that refuses the changed values (`?id=5` with a token is
+        // often a 404) is asked for the page with its own values instead.
+        let original = (nav_url != url).then(|| {
+            crate::crawl::DomOriginal::new(format!("{path}{sep}{payload}"), &cx.baseline.raw)
+        });
         // The stored-DOM variant (burp.Zf24's STORED; Zhp's template: the
         // value "submitted to the URL ... is copied into a JavaScript string
         // literal" of a later response): submit a distinct stored token with
@@ -363,7 +372,7 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
         };
         let probe = crate::crawl::dom_analysis_probe(
             &cx.shared,
-            &probe_url,
+            crate::crawl::DomProbeUrl::new(probe_url, original),
             &canary,
             &cx.req,
             &cx.host,
@@ -428,7 +437,19 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
                     .iter()
                     .any(|c| matches!(c, crate::scan::G11Context::JsText))
             })
-            .then_some(tok_s);
+            .then_some(tok_s.clone());
+        let query_note = if probe.served_original {
+            "The server answered the changed parameter values with a different page, so the page was run as it is served for the original values."
+        } else if reflected.is_none()
+            && probe
+                .document_response
+                .as_ref()
+                .is_some_and(|r| util::find_sub(r, tok_s.as_bytes()).is_some())
+        {
+            "The server's response also contains the value, so the script may have read it from the page and not from the URL."
+        } else {
+            ""
+        };
         let hits = probe
             .hits
             .into_iter()
@@ -441,6 +462,7 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
             complete: probe.complete,
             cancelled: probe.cancelled,
             diagnostic: probe.diagnostic,
+            query_note,
             template: template.map(|(fragment, query, _)| {
                 let response = probe
                     .document_response
@@ -495,6 +517,7 @@ macro_rules! dom_family_check {
                     stored: stored_token,
                     complete,
                     diagnostic,
+                    query_note,
                     ..
                 } = dom_analysis_hits(cx);
                 let mut seen: std::collections::HashSet<(&str, &str, &str)> = std::collections::HashSet::new();
@@ -547,6 +570,11 @@ macro_rules! dom_family_check {
                         )
                     };
                     if !seen.insert((hit.sink.as_str(), issue, hit.source.as_str())) { continue; }
+                    let detail = if !query_note.is_empty() && hit.source.contains("location.search") {
+                        format!("{detail}<br><br>{query_note}")
+                    } else {
+                        detail
+                    };
                     let detail=if complete { detail } else { format!("{}<br><br>DOM operation incomplete: {}. This finding retains independently observed evidence only.",detail,util::html_encode(&diagnostic)) };
                     let mut i = mk($severity, issue, &cx.entry, detail);
                     // burp.Zwf8's confidence mapping is established for a
@@ -1312,6 +1340,18 @@ fn pollution_payload_keeps_the_attribution_token_first() {
     assert!(p.contains("constructor[prototype][wpSs]=wpSs") && p.ends_with("__proto__.wpSs=wpSs"));
     let out = crate::crawl::dom_instrument_js(
         &format!("http://h/p?q=1&{p}"),
+        &pollution_payload("wpHh"),
+        "",
+    );
+    assert!(out.contains(r#"var QTOKEN = "wpSs";"#), "query token");
+}
+
+/// The page's own parameters may have brackets; their names are not tokens.
+#[test]
+fn a_parameter_with_brackets_is_not_taken_for_the_query_token() {
+    let p = pollution_payload("wpSs");
+    let out = crate::crawl::dom_instrument_js(
+        &format!("http://h/p?filter[size]=1&__proto__[own]=2&{p}"),
         &pollution_payload("wpHh"),
         "",
     );

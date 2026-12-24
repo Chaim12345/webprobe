@@ -171,6 +171,9 @@ pub struct DomProbeOutcome {
     pub complete: bool,
     pub cancelled: bool,
     pub diagnostic: String,
+    /// What a finding from the query string has to say about how the server
+    /// answered the changed parameter values ("" for nothing).
+    pub query_note: &'static str,
     /// The page's rendered text after the watch (WebProbe extra checks
     /// only).
     pub rendered_text: Option<String>,

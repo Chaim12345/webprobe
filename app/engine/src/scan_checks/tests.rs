@@ -3698,6 +3698,70 @@ fn dom_source_provenance_matrix_against_a_live_lab() {
     }
 }
 
+/// A page that writes one of its own query parameters into the document, the
+/// most common form: read with URLSearchParams, with a parser of the page's
+/// own, and into a sink named at run time. A page whose server refuses the
+/// changed value is still analysed. Skipped when no Chromium is available.
+#[test]
+fn a_named_query_parameter_reaching_a_sink_is_reported() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let read = "new URLSearchParams(location.search).get('q')";
+        let script = if path.starts_with("/params") {
+            format!("document.getElementById('o').innerHTML = {read};")
+        } else if path.starts_with("/parser") {
+            "var o={};location.search.slice(1).split('&').forEach(function(p){var i=p.indexOf('=');o[p.slice(0,i)]=p.slice(i+1);});document.getElementById('o').innerHTML=o.q;".to_string()
+        } else if path.starts_with("/computed") {
+            format!("document.getElementById('o')['inner'+'HTML'] = {read};")
+        } else if path.starts_with("/refuses") {
+            "document.getElementById('o').innerHTML = location.hash.slice(1);".to_string()
+        } else {
+            format!("document.getElementById('o').textContent = {read};")
+        };
+        let refused = path
+            .strip_prefix("/refuses?q=5")
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('&'));
+        let body = if refused {
+            "<html><body>No such product</body></html>".to_string()
+        } else {
+            format!("<html><body><div id='o'></div><script>{script}</script></body></html>")
+        };
+        format!(
+            "HTTP/1.1 {}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            if refused { "404 Not Found" } else { "200 OK" },
+            body.len()
+        )
+    });
+    let host = format!("127.0.0.1:{port}");
+    let scan = |target: &str| {
+        lab_scan(
+            port,
+            &["active.dom-xss"],
+            "GET",
+            target,
+            format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        )
+    };
+    for (target, confidence) in [
+        ("/params?q=hello", "Tentative"),
+        ("/parser?q=hello", "Tentative"),
+        ("/computed?q=hello", "Tentative"),
+        ("/refuses?q=5", "Firm"),
+    ] {
+        let got = scan(target);
+        assert!(
+            got.iter()
+                .any(|(n, _, c)| n == "Cross-site scripting (DOM-based)" && c == confidence),
+            "{target}: {got:?}"
+        );
+    }
+    let got = scan("/text?q=hello");
+    assert!(got.is_empty(), "text is not markup: {got:?}");
+}
+
 /// R-13 reflected-DOM variant: a page whose response copies the query
 /// payload's token into a JavaScript string literal and passes it to a
 /// sink is the reflected variant; the plain location.hash page stays the
