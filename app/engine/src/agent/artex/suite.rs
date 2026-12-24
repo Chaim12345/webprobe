@@ -139,7 +139,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "scope_add_urls",
-            "Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on. Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it.",
+            "Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on (the simple rules are copied to advanced ones then). Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it.",
             schema(
                 json!({
                     "urls": {"type": "array", "items": {"type": "string"}, "description": "the URLs"},
@@ -350,20 +350,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
                     })
                 })
                 .collect();
-            let advanced: Vec<Value> = scope
-                .advanced_rules()
-                .iter()
-                .map(|r| {
-                    json!({
-                        "include": r.include,
-                        "enabled": r.enabled,
-                        "protocol": format!("{:?}", r.protocol),
-                        "host": r.host,
-                        "port": r.port,
-                        "file": r.file,
-                    })
-                })
-                .collect();
+            let advanced = advanced_rule_rows(&scope);
             Ok(json!({
                 "advanced_mode": scope.advanced_mode(),
                 "rules": rules,
@@ -842,6 +829,21 @@ fn options_import(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     Ok(json!({"applied": true, "log": &events[from..]}).to_string())
 }
 
+/// The advanced rules of a scope, as the scope tools list them.
+pub(super) fn advanced_rule_rows(scope: &crate::net::ScopeRules) -> Vec<Value> {
+    let rows = scope.advanced_rules().iter().map(|r| {
+        json!({
+            "include": r.include,
+            "enabled": r.enabled,
+            "protocol": format!("{:?}", r.protocol),
+            "host": r.host,
+            "port": r.port,
+            "file": r.file,
+        })
+    });
+    rows.collect()
+}
+
 fn scope_add_urls(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     let urls: Vec<&str> = args
         .get("urls")
@@ -853,21 +855,26 @@ fn scope_add_urls(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     }
     let include = args.get("include").and_then(Value::as_bool).unwrap_or(true);
     let mut scope = shared.scope.lock();
+    let switched = !scope.advanced_mode();
+    let left_out = scope.turn_advanced_on().map_err(|e| {
+        format!(
+            "scope_add_urls turns advanced scope control on, where simple rules do not count, and {e}. Remove it with scope_remove and exclude those URLs with scope_add_urls and include=false"
+        )
+    })?;
     let out = scope.import_url_list(&urls.join("\n"), include);
-    if !scope.advanced_mode() {
-        *scope = crate::net::ScopeRules::with_advanced(
-            scope.rules().to_vec(),
-            scope.advanced_rules().to_vec(),
-            true,
-        );
-    }
-    Ok(json!({
+    let mut answer = json!({
         "added": out.added,
         "already_there": out.present,
         "not_urls": out.bad,
         "advanced_mode": true,
-    })
-    .to_string())
+    });
+    if switched {
+        answer["note"] =
+            "advanced scope control was turned on; the simple rules were copied to advanced ones"
+                .into();
+        answer["simple_rules_left_out"] = json!(left_out);
+    }
+    Ok(answer.to_string())
 }
 
 fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {

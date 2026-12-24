@@ -70,9 +70,17 @@ Two things to know:
   an error.
 - **A target on a port other than 80 or 443 needs `scope_add_urls`.** The
   sending tools reach such a port only through a scope rule that names it,
-  and a plain-text rule from `scope_add` does not. The sending tools also
-  report a refused send (for example `ScopeRejected`) in `content` with
-  `ok` true, so read the text.
+  and a plain-text rule from `scope_add` does not. It turns advanced scope
+  control on and copies the simple rules to advanced ones; it refuses when
+  an exclude rule can't be copied. A send that is refused (for example
+  `ScopeRejected`) has `ok` false and says why in `content`.
+- **Calls with the same `task` share one exploration graph.** What
+  `record_fact`, `report_finding`, `add_intent`, `add_hint`, `set_goals` and
+  `set_constraints` write is there for the next call until WebProbe ends or
+  `project_open` opens another project. Without `task` it is task 0's.
+- **A running call can be stopped.** `scan_status` without an id lists the
+  running calls under `calls`, and `scan_cancel` takes the number as `call`.
+  Over the REST API a call also stops when its client closes the connection.
 
 ## MCP
 
@@ -905,7 +913,7 @@ optional `delay_ms` between them).
 | `ca_certificate` | The proxy's CA certificate as PEM, for a client or browser to trust. |
 | `collaborator_interactions` | The DNS, HTTP and SMTP interactions seen so far for the given payload ids. |
 | `collaborator_payload` | A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions. |
-| `compare` | Compare two history exchanges by status, length and body bytes. |
+| `compare` | Compare two history exchanges in task scope by status, length and body. first_diff is an offset in the bodies; same_response also compares the headers. |
 | `bypass_forbidden` | 401/403 bypass testing (403 Bypasser style): path tricks, override headers and methods on a forbidden URL. |
 | `cookie_jar_clear` | Remove every cookie from the jar. |
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
@@ -921,7 +929,7 @@ optional `delay_ms` between them).
 | `extension_list` | The loaded extensions: name, kind, source, whether enabled, and their last error lines. |
 | `extension_load` | Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load. |
 | `extension_unload` | Unload a loaded extension by name; its unloading handlers run first. |
-| `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids this task touched. |
+| `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids: for an agent those its task touched, over the API any in the call's origins. |
 | `fuzz` | Keyword fuzzing (ffuf style) with matchers, filters and auto-calibration. |
 | `get_worker_output` | The last result a worker wrote for one intent. |
 | `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
@@ -969,21 +977,21 @@ optional `delay_ms` between them).
 | `repeater_send` | Send a raw request through the one-shot port under task scope, optionally from an existing Repeater tab. Records history. |
 | `report_finding` | Record a confirmed vulnerability with reproducible evidence. |
 | `report_write` | Write the Issues list as a report file: Burp's HTML report or XML issue export, SARIF 2.1.0, or JUnit XML. The format follows the file extension (.html, .xml, .sarif) unless format says otherwise; JUnit needs format "junit". |
-| `scan_cancel` | Cancel a task and stop its work. |
+| `scan_cancel` | Cancel a task and stop its work, or stop a tool call that is still running, such as discover_content or fuzz: give id or call. |
 | `scan_pause` | Pause a queued or running task. |
 | `scan_ports` | TCP port scan with service identification (RustScan style), limited to in-scope ports. |
 | `scan_remove` | Remove a finished, cancelled or queued task from the list. |
 | `scan_rename` | Give a task a new name; the project keeps it. |
 | `scan_resume` | Resume a paused task. |
 | `scan_start` | Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). A target outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id. |
-| `scan_status` | One task's progress by id, or every task when no id is given. |
+| `scan_status` | One task's progress by id, or every task when no id is given, with the tool calls that are running now (calls: number, tool, task, seconds). |
 | `crawl_live_status` | What the crawl browser is doing now: page address, title, last action, pages loaded and queued, requests seen. With `frame: true` also the newest picture of the page (`frame_base64`, JPEG). Asking for a picture makes a running crawl take them for the next few seconds, so the first call may return none: call again. Pictures need the Chromium engine (`engine` in the answer says which one runs); with the engine left on automatic, a crawl started within a few seconds of a `frame: true` call uses Chromium. Pictures are never stored in the project. |
 | `scanner_passive` | Run the passive checks over one exchange; sends nothing. |
-| `scope_add` | Add a Target scope rule. |
-| `scope_add_urls` | Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on. Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it. |
-| `scope_list` | The task scope snapshot. |
+| `scope_add` | Add a simple Target scope rule. For a URL on a port other than 80 or 443, or while advanced scope control is on, use scope_add_urls: a simple rule does not count there, and the answer's note says so. |
+| `scope_add_urls` | Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on (the simple rules are copied to advanced ones then). Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it. |
+| `scope_list` | The scope of this call: one rule for each of the origins it was given. target_scope_list shows the Target scope, which bounds the sending tools too. |
 | `scope_remove` | Remove every scope rule whose pattern matches exactly. |
-| `send_one` | Send one exact HTTP request to an in-scope host. Pass the request as "request" (plain text, preferred) or "request_b64" (base64). Every line must end with CRLF; a bare LF inside "request" is fixed for you. |
+| `send_one` | Send one exact HTTP request to an in-scope host. Pass the request as "request" (plain text, preferred) or "request_b64" (base64). Every line must end with CRLF; a bare LF in the request line and headers is fixed for you, and the body is sent as written. |
 | `sequencer_analyze` | Sequencer's analysis of a list of tokens: count, unique tokens, entropy per character, effective alphabet, chi-square and numeric statistics. |
 | `set_constraints` | Record an operation constraint (allow or deny). |
 | `set_goals` | Add goals the task must reach. |

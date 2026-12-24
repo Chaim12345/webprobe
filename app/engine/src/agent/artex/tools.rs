@@ -182,7 +182,7 @@ pub fn worker_specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "send_one",
-            "Send one exact HTTP request to an in-scope host. Pass the request as \"request\" (plain text, preferred) or \"request_b64\" (base64). Every line must end with CRLF; a bare LF inside \"request\" is fixed for you.",
+            "Send one exact HTTP request to an in-scope host. Pass the request as \"request\" (plain text, preferred) or \"request_b64\" (base64). Every line must end with CRLF; a bare LF in the request line and headers is fixed for you, and the body is sent as written.",
             schema(
                 json!({
                     "https": json!({ "type": "boolean" }),
@@ -266,7 +266,7 @@ pub fn worker_specs() -> Vec<ToolSpec> {
         ).changes(),
         ToolSpec::new(
             "findings_write",
-            "Write one issue into WebProbe's Issues list, citing history exchange ids this task touched.",
+            "Write one issue into WebProbe's Issues list, citing history exchange ids: for an agent those its task touched, over the API any in the call's origins.",
             schema(
                 json!({
                     "name": str_prop("finding name"),
@@ -460,12 +460,12 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "scope_list",
-            "The task scope snapshot.",
+            "The scope of this call: one rule for each of the origins it was given. target_scope_list shows the Target scope, which bounds the sending tools too.",
             schema(json!({}), &[]),
         ).reads(),
         ToolSpec::new(
             "compare",
-            "Compare two history exchanges by status, length and body bytes.",
+            "Compare two history exchanges in task scope by status, length and body. first_diff is an offset in the bodies; same_response also compares the headers.",
             schema(
                 json!({
                     "a": int_prop("first history id"),
@@ -655,14 +655,19 @@ fn parents(args: &serde_json::Value) -> Vec<u64> {
 }
 
 pub(super) fn from_wp(result: wp::ToolResult, count_send: bool) -> ToolOutcome {
-    let sends = if count_send {
+    let sends = if count_send && result.result != "not_started" {
         result
             .sends
             .unwrap_or_else(|| u32::from(wp::counted_send_result(&result.result)))
     } else {
         0
     };
-    let is_error = result.result.starts_with("denied:") || result.result.starts_with("rejected:");
+    // Nothing reached the wire: the scope, the framing or the connection
+    // stopped it.
+    let not_started = result.result == "not_started";
+    let is_error = not_started
+        || result.result.starts_with("denied:")
+        || result.result.starts_with("rejected:");
     ToolOutcome {
         content: result.context,
         is_error,
@@ -683,6 +688,25 @@ pub(super) fn send_context<'a>(ctx: &'a ToolCtx<'_>) -> wp::send::SendContext<'a
         },
         log: ctx.intents,
     }
+}
+
+/// Whether a tool reads or writes [`ToolCtx::graph`].
+pub fn uses_graph(name: &str) -> bool {
+    matches!(
+        name,
+        "graph_overview"
+            | "list_facts"
+            | "list_findings"
+            | "node_detail"
+            | "add_intent"
+            | "prove_goal"
+            | "record_fact"
+            | "report_finding"
+            | "add_hint"
+            | "set_goals"
+            | "set_constraints"
+            | "get_worker_output"
+    )
 }
 
 /// Execute one native tool call.
@@ -745,6 +769,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
                     json!({
                         "id": n.id,
                         "name": n.title,
+                        "severity": n.severity,
                         "detail": n.body,
                         "evidence": n.evidence,
                     })
@@ -767,6 +792,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
                         "parents": node.parents,
                         "yields": node.yields,
                         "confidence": node.confidence,
+                        "severity": node.severity,
                         "evidence": node.evidence,
                     })
                     .to_string(),
@@ -818,12 +844,20 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             let Some(name) = as_str(call.args.get("name")) else {
                 return ToolOutcome::err("report_finding needs a name".into());
             };
+            let Some(severity) =
+                as_str(call.args.get("severity")).filter(|s| wp::findings::SEVERITIES.contains(s))
+            else {
+                return ToolOutcome::err(
+                    "report_finding needs a severity: high, medium, low or info".into(),
+                );
+            };
             let intent = as_u64(call.args.get("intent_id"))
                 .or(ctx.intent)
                 .unwrap_or(0);
             let id = ctx.graph.add_finding(
                 intent,
                 name.to_string(),
+                Some(severity.to_string()),
                 as_str(call.args.get("detail")).unwrap_or("").to_string(),
                 as_str(call.args.get("evidence")).unwrap_or("").to_string(),
             );
@@ -1041,19 +1075,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             )
         }
         "scope_list" => {
-            let rules: Vec<_> = ctx
-                .scope
-                .entries()
-                .iter()
-                .map(|rule| {
-                    json!({
-                        "enabled": rule.enabled,
-                        "include": rule.include,
-                        "pattern": rule.pattern,
-                        "regex": rule.is_regex,
-                    })
-                })
-                .collect();
+            let rules = super::suite::advanced_rule_rows(ctx.scope);
             ToolOutcome::ok(
                 json!({ "has_includes": ctx.scope.has_includes(), "rules": rules }).to_string(),
             )
@@ -1068,13 +1090,25 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             else {
                 return ToolOutcome::err(format!("history ids {a} and {b} must both exist"));
             };
+            for e in [&first, &second] {
+                if ctx.scope.has_includes()
+                    && !ctx
+                        .scope
+                        .in_scope_exchange(e.https, &e.host, e.port, &e.path)
+                {
+                    let id = e.id;
+                    return ToolOutcome::err(format!("exchange #{id} is outside the task's scope"));
+                }
+            }
             let left = first.resp_raw.as_deref().unwrap_or(&[]);
             let right = second.resp_raw.as_deref().unwrap_or(&[]);
-            let same = left == right;
+            let same_response = left == right;
+            let (left_body, right_body) = (body_of(left), body_of(right));
+            let same = left_body == right_body;
             let diff = if same {
                 serde_json::Value::Null
             } else {
-                first_difference(left, right)
+                first_difference(left_body, right_body)
             };
             ToolOutcome::ok(
                 json!({
@@ -1085,6 +1119,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
                     "len_a": left.len(),
                     "len_b": right.len(),
                     "same_body": same,
+                    "same_response": same_response,
                     "first_diff": diff,
                 })
                 .to_string(),
@@ -1092,6 +1127,11 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
         }
         other => ToolOutcome::err(format!("unknown tool {other}")),
     }
+}
+
+/// A response's body; all of it when it has no end of the headers.
+fn body_of(response: &[u8]) -> &[u8] {
+    webprobe_support::util::find_sub(response, b"\r\n\r\n").map_or(response, |i| &response[i + 4..])
 }
 
 fn first_difference(a: &[u8], b: &[u8]) -> serde_json::Value {
