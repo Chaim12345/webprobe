@@ -203,10 +203,13 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
     };
     if ui
         .button(add_label)
-        .on_hover_text("Add an enabled rule with an empty match, replacement, and comment.")
+        .on_hover_text("Add an empty rule, switched off until you tick it")
         .clicked()
     {
         edit_rules(rules, RuleEdit::Add, request_side);
+        if let Some(added) = rules.last_mut() {
+            added.enabled = false;
+        }
     }
     ui.horizontal(|row| {
         if row

@@ -3,7 +3,7 @@
 // local Collaborator, project persistence, and the extension blocker.
 
 use crate::dialog::WindowExt as _;
-use crate::widgets::{RowAct, RowMenu};
+use crate::widgets::{RowAct, RowMenu, settled, typed};
 use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, RichText, Ui};
@@ -584,7 +584,7 @@ fn scope_load_window(ctx: &egui::Context, st: &mut ScopeTablesUi) {
 
 fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     let saved = app.shared.scope.lock().rules().to_vec();
-    let mut rules = saved.clone();
+    let fields = |ui: &mut Ui, rules: &mut Vec<net::ScopeRule>| {
     let mut remove = None;
     let mut menu = RowMenu::new("scope");
     egui::Grid::new("scope_grid")
@@ -633,7 +633,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
         rules.remove(i);
     }
     if let Some(chosen) = menu.show(ui, rules.len(), RowAct::SWITCHED) {
-        chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
+        chosen.apply(rules, |r| r.enabled = !r.enabled);
     }
     // A blank rule selects nothing and an invalid regex never matches: say
     // so, or the rule silently does nothing.
@@ -655,18 +655,19 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     if ui.button("+ scope rule").clicked() {
         rules.push(net::ScopeRule::include("", false));
     }
-    // Recompile only on an actual edit: this runs every frame.
-    if rules != saved {
+    };
+    let (shared, from) = (app.shared.clone(), saved.clone());
+    settled(ui, "scope_rules", &saved, fields, move |rules| {
         // As in the advanced editor: never onto a scope that changed
-        // since this frame's copy was taken.
-        let mut scope = app.shared.scope.lock();
-        if scope.rules() != saved.as_slice() || scope.advanced_mode() {
+        // since this copy was taken.
+        let mut scope = shared.scope.lock();
+        if scope.rules() != from.as_slice() || scope.advanced_mode() {
             return;
         }
         *scope = net::ScopeRules::with_advanced(rules, scope.advanced_rules().to_vec(), false);
         drop(scope);
-        webprobe_core::ext_host::scope_changed(&app.shared);
-    }
+        webprobe_core::ext_host::scope_changed(&shared);
+    });
     hint(
         ui,
         "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.",
@@ -878,9 +879,7 @@ pub fn connection_timeouts(ui: &mut Ui) {
         "Values are in seconds. Zero or blank: never time out. The domain name resolution \
          values are how long a successful or failed lookup is reused before it is made again.",
     );
-    let before = dns::project_timeouts();
-    let mut t = before;
-    {
+    let fields = |ui: &mut Ui, t: &mut dns::Timeouts| {
         let rows: [(&str, &mut u64); 5] = [
             ("Normal", &mut t.normal_timeout),
             ("Open-ended responses", &mut t.open_ended_response_timeout),
@@ -900,30 +899,25 @@ pub fn connection_timeouts(ui: &mut Ui) {
             .show(ui, |ui| {
                 for (label, ms) in rows {
                     ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
-                    let mut text = if *ms == 0 {
-                        String::new()
-                    } else if *ms % 1000 == 0 {
-                        (*ms / 1000).to_string()
-                    } else {
-                        format!("{}", *ms as f64 / 1000.0)
-                    };
-                    let edit = ui.add(
-                        egui::TextEdit::singleline(&mut text)
-                            .desired_width(80.0)
-                            .font(egui::TextStyle::Monospace),
-                    );
-                    if edit.changed()
-                        && let Some(v) = parse_timeout_secs(&text)
-                    {
-                        *ms = v;
-                    }
+                    let id = egui::Id::unique(("connection_timeout", label));
+                    typed(ui, id, ms, timeout_text, parse_timeout_secs, |ui, text| {
+                        ui.add(
+                            egui::TextEdit::singleline(text)
+                                .desired_width(80.0)
+                                .font(egui::TextStyle::Monospace),
+                        )
+                    });
                     ui.end_row();
                 }
             });
-    }
-    if t != before {
-        dns::set_project_timeouts(t);
-    }
+    };
+    settled(
+        ui,
+        "connection_timeouts",
+        &dns::project_timeouts(),
+        fields,
+        dns::set_project_timeouts,
+    );
 }
 
 /// Settings > Network > TLS negotiation (`ssl.negotiation`): the
@@ -1038,31 +1032,51 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
              Hosts listed here are kept with the project and refused until a build has it."
         },
     );
-    let hosts_id = egui::Id::unique("legacy_tls_hosts_text");
-    let listed = now.legacy_tls_hosts.join("\n");
-    // The text as typed is kept while it still means the same list, so a
-    // trailing new line is not eaten while the next host is typed.
-    let mut text: String = ui
-        .data_mut(|d| d.get_temp::<String>(hosts_id))
-        .filter(|t| legacy_host_lines(t) == now.legacy_tls_hosts)
-        .unwrap_or(listed);
-    ui.add(
-        egui::TextEdit::multiline(&mut text)
-            .desired_rows(3)
-            .desired_width(320.0)
-            .hint_text("old-appliance.example\n*.plant.example")
-            .font(egui::TextStyle::Monospace),
-    );
-    now.legacy_tls_hosts = legacy_host_lines(&text);
-    ui.data_mut(|d| d.insert_temp(hosts_id, text));
-    if now != before
-        && let Err(e) = webprobe_core::net::set_tls_negotiation(&app.shared, now)
-    {
+    let fields = |ui: &mut Ui, hosts: &mut Vec<String>| {
+        lines_field(ui, "legacy_tls_hosts_text", hosts, |text| {
+            egui::TextEdit::multiline(text)
+                .desired_rows(3)
+                .desired_width(320.0)
+                .hint_text("old-appliance.example\n*.plant.example")
+                .font(egui::TextStyle::Monospace)
+        });
+    };
+    let shared = app.shared.clone();
+    let saved = &before.legacy_tls_hosts;
+    settled(ui, "legacy_tls_hosts", saved, fields, move |hosts| {
+        let mut now = webprobe_core::net::tls_negotiation(&shared);
+        now.legacy_tls_hosts = hosts;
+        put_tls_negotiation(&shared, now);
+    });
+    if now != before {
+        put_tls_negotiation(&app.shared, now);
+    }
+}
+
+fn put_tls_negotiation(shared: &net::Shared, now: webprobe_core::tls::TlsNegotiation) {
+    if let Err(e) = webprobe_core::net::set_tls_negotiation(shared, now) {
         crate::feedback::toast(
             crate::feedback::Level::Error,
             format!("TLS negotiation not changed: {e}"),
         );
     }
+}
+
+/// A list with one entry per line; a new line is not eaten while typing.
+pub(crate) fn lines_field(
+    ui: &mut Ui,
+    id: &str,
+    lines: &mut Vec<String>,
+    field: impl for<'t> FnOnce(&'t mut String) -> egui::TextEdit<'t>,
+) {
+    typed(
+        ui,
+        egui::Id::unique(id),
+        lines,
+        |lines| lines.join("\n"),
+        |text| Some(legacy_host_lines(text)),
+        |ui, text| ui.add(field(text)),
+    );
 }
 
 /// The hosts in the legacy TLS box: one per line, blanks dropped.
@@ -1092,8 +1106,7 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
          which later requests to that server share; the domain and the name of this computer \
          are for NTLM. Passwords are saved in the project file.",
     );
-    let before = platform_auth::settings(&app.shared);
-    let mut now = before.clone();
+    let fields = |ui: &mut Ui, now: &mut platform_auth::PlatformAuth| {
     ui.checkbox(
         &mut now.do_platform_authentication,
         "Do platform authentication",
@@ -1162,9 +1175,12 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
     if ui.button("Add").clicked() {
         now.credentials.push(platform_auth::Credential::default());
     }
-    if now != before {
-        platform_auth::set(&app.shared, now);
-    }
+    };
+    let shared = app.shared.clone();
+    let saved = platform_auth::settings(&shared);
+    settled(ui, "platform_authentication", &saved, fields, move |now| {
+        platform_auth::set(&shared, now);
+    });
 }
 
 /// Settings > Project > Logging: the files each tool's requests and
@@ -1177,8 +1193,7 @@ pub fn traffic_logging(app: &mut App, ui: &mut Ui) {
          it; \"All tools\" takes every tool's. Leave a field blank to log nothing. The files hold \
          whatever credentials the traffic carries and are created readable by you only.",
     );
-    let before = traffic_log::settings(&app.shared);
-    let mut now = before.clone();
+    let fields = |ui: &mut Ui, now: &mut traffic_log::TrafficLogging| {
     egui::Grid::new("traffic_logging")
         .num_columns(3)
         .spacing([12.0, 4.0])
@@ -1210,9 +1225,12 @@ pub fn traffic_logging(app: &mut App, ui: &mut Ui) {
                 ui.end_row();
             }
         });
-    if now != before {
-        traffic_log::set(&app.shared, now);
-    }
+    };
+    let shared = app.shared.clone();
+    let saved = traffic_log::settings(&shared);
+    settled(ui, "traffic_logging", &saved, fields, move |now| {
+        traffic_log::set(&shared, now);
+    });
 }
 
 /// `from` laid over `into`: objects merge key by key, anything else
@@ -1243,8 +1261,7 @@ pub fn hostname_resolution(ui: &mut Ui) {
         "Requests to a listed hostname connect to its IP address instead of the one DNS gives. \
          A row applies when it is enabled and its address is a valid IPv4 or IPv6 address.",
     );
-    let before = dns::hostname_overrides();
-    let mut rows = before.clone();
+    let fields = |ui: &mut Ui, rows: &mut Vec<dns::HostnameOverride>| {
     let mut remove = None;
     let mut menu = RowMenu::new("hostname_resolution");
     egui::Grid::new("hostname_resolution")
@@ -1294,7 +1311,7 @@ pub fn hostname_resolution(ui: &mut Ui) {
         rows.remove(i);
     }
     if let Some(chosen) = menu.show(ui, rows.len(), RowAct::SWITCHED) {
-        chosen.apply(&mut rows, |r| r.enabled = !r.enabled);
+        chosen.apply(rows, |r| r.enabled = !r.enabled);
     }
     if ui.button("Add").clicked() {
         rows.push(dns::HostnameOverride {
@@ -1302,8 +1319,17 @@ pub fn hostname_resolution(ui: &mut Ui) {
             ..Default::default()
         });
     }
-    if rows != before {
-        dns::set_hostname_overrides(rows);
+    };
+    let saved = dns::hostname_overrides();
+    settled(ui, "hostname_resolution", &saved, fields, dns::set_hostname_overrides);
+}
+
+/// A timeout in ms as its field shows it: seconds, blank for never.
+fn timeout_text(ms: &u64) -> String {
+    match *ms {
+        0 => String::new(),
+        ms if ms % 1000 == 0 => (ms / 1000).to_string(),
+        ms => (ms as f64 / 1000.0).to_string(),
     }
 }
 
@@ -1325,7 +1351,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
             .size(14.0)
             .strong(),
     );
-    let mut config = app.shared.egress.upstream.lock().clone();
+    let fields = |ui: &mut Ui, config: &mut crate::upstream::UpstreamConfig| {
     ui.horizontal(|ui| {
         let kinds = [
             ("direct", UpstreamKind::None),
@@ -1385,7 +1411,12 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
                 .font(egui::TextStyle::Monospace),
         );
     });
-    *app.shared.egress.upstream.lock() = config;
+    };
+    let shared = app.shared.clone();
+    let saved = shared.egress.upstream.lock().clone();
+    settled(ui, "upstream", &saved, fields, move |config| {
+        *shared.egress.upstream.lock() = config;
+    });
     hint(
         ui,
         "HTTP routing uses absolute-form requests and CONNECT for TLS; SOCKS5 supports username/password authentication.",
@@ -1399,7 +1430,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
             .size(13.0)
             .strong(),
     );
-    let mut rules = app.shared.egress.rules.lock().clone();
+    let fields = |ui: &mut Ui, rules: &mut Vec<crate::upstream::UpstreamRule>| {
     let mut remove = None;
     let mut swap = None;
     let mut menu = RowMenu::new("upstream_rules");
@@ -1480,16 +1511,26 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
         rules.remove(i);
     }
     if let Some(chosen) = menu.show(ui, rules.len(), RowAct::RULES) {
-        chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
+        chosen.apply(rules, |r| r.enabled = !r.enabled);
     }
-    if ui.small_button("Add rule").clicked() {
+    // Switched off: it would send every host past the proxy above.
+    let add = ui.small_button("Add rule");
+    if add
+        .on_hover_text("Add a rule, switched off until you tick it")
+        .clicked()
+    {
         rules.push(crate::upstream::UpstreamRule {
-            enabled: true,
+            enabled: false,
             destination: "*".into(),
             config: Default::default(),
         });
     }
-    *app.shared.egress.rules.lock() = rules;
+    };
+    let shared = app.shared.clone();
+    let saved = shared.egress.rules.lock().clone();
+    settled(ui, "upstream_rules", &saved, fields, move |rules| {
+        *shared.egress.rules.lock() = rules;
+    });
 }
 
 // ================= WebSocket history =================

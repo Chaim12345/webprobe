@@ -35,7 +35,7 @@ pub struct UpstreamConfig {
 /// One row of Burp's "Upstream proxy servers" table: traffic to hosts
 /// matching `destination` (exact, `*`, or `*.example.com`) goes through
 /// `config` (kind None = direct). The first enabled matching rule wins.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpstreamRule {
     #[serde(default)]
     pub enabled: bool,

@@ -6,7 +6,7 @@ use crate::App;
 use crate::net;
 use crate::theme::{self};
 use crate::tools::hint;
-use crate::widgets::{RowAct, RowMenu};
+use crate::widgets::{RowAct, RowMenu, settled, typed};
 
 /// The macro editor: the name being edited and the request text.
 pub struct MacroEditor {
@@ -291,29 +291,17 @@ fn rule_scope(ui: &mut Ui, rule: &mut net::SessionRule) {
     }
 }
 
-/// A comma-separated list of names, kept as typed while it has the focus.
+/// A comma-separated list of names; a comma is not eaten while typing.
 fn name_list(ui: &mut Ui, id: &str, hint: &str, names: &mut Vec<String>) {
     let id = ui.make_persistent_id(id);
-    let mut text = ui
-        .data(|d| d.get_temp::<String>(id))
-        .unwrap_or_else(|| names.join(", "));
-    let edit = egui::TextEdit::singleline(&mut text)
-        .desired_width(130.0)
-        .hint_text(hint);
-    let shown = ui.add(edit);
-    if shown.changed() {
-        *names = text
-            .split(',')
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .map(str::to_string)
-            .collect();
-    }
-    if shown.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, text));
-    } else {
-        ui.data_mut(|d| d.remove_temp::<String>(id));
-    }
+    let read = |text: &str| {
+        let names = text.split(',').map(str::trim).filter(|n| !n.is_empty());
+        Some(names.map(str::to_string).collect())
+    };
+    typed(ui, id, names, |n| n.join(", "), read, |ui, text| {
+        let edit = egui::TextEdit::singleline(text);
+        ui.add(edit.desired_width(130.0).hint_text(hint))
+    });
 }
 
 fn name_filter(ui: &mut Ui, id: &str, filter: &mut net::NameFilter) {
@@ -453,7 +441,6 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         ui,
         "Each rule applies to the ticked tools, on hosts and URLs in its scope, in order. A macro's cookies go to the cookie jar and from there onto the request; the request's parameters take the values of the same name in the macro's last response. In a header or cookie value, {name} is replaced by that value from the last macro response, e.g. Authorization: Bearer {token}.",
     );
-    let mut rules = app.shared.session.rules.lock().clone();
     let macro_names: Vec<String> = app
         .shared
         .session
@@ -462,6 +449,8 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         .iter()
         .map(|m| m.name.clone())
         .collect();
+    let shared = app.shared.clone();
+    let fields = |ui: &mut Ui, rules: &mut Vec<net::SessionRule>| {
     let mut remove = None;
     // Burp applies the rules in order, so order is editable (Up/Down), and
     // Duplicate copies a rule as "<name> - copy".
@@ -521,7 +510,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                             }
                         });
                 } else if rule.action == "invoke extension" {
-                    let names: Vec<String> = webprobe_core::ext_host::active_hooks(&app.shared)
+                    let names: Vec<String> = webprobe_core::ext_host::active_hooks(&shared)
                         .iter()
                         .filter_map(|e| e.ui())
                         .flat_map(|u| u.session_actions)
@@ -648,7 +637,12 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     {
         rules.push(net::SessionRule::new());
     }
-    *app.shared.session.rules.lock() = rules;
+    };
+    let saved = shared.session.rules.lock().clone();
+    let held = shared.clone();
+    settled(ui, "session_rules", &saved, fields, move |rules| {
+        *held.session.rules.lock() = rules;
+    });
 
     ui.add_space(10.0);
     cookie_jar_panel(app, ui);

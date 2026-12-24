@@ -3,7 +3,7 @@
 // interception rules table.
 
 use crate::dialog::WindowExt as _;
-use crate::widgets::{RowAct, RowMenu};
+use crate::widgets::{RowAct, RowMenu, settled};
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
@@ -616,23 +616,19 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         }
     }
     ui.label(RichText::new("TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).").size(12.5).color(theme::ink_dim()));
-    let mut text = app.shared.egress.tls_bypass.lock().join("\n");
-    if ui
-        .add(
-            egui::TextEdit::multiline(&mut text)
+    let fields = |ui: &mut Ui, hosts: &mut Vec<String>| {
+        crate::tools::lines_field(ui, "tls_pass_through_text", hosts, |text| {
+            egui::TextEdit::multiline(text)
                 .desired_rows(3)
                 .desired_width(420.0)
-                .hint_text("*.bank.example"),
-        )
-        .changed()
-    {
-        *app.shared.egress.tls_bypass.lock() = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect();
-    }
+                .hint_text("*.bank.example")
+        });
+    };
+    let shared = app.shared.clone();
+    let saved = shared.egress.tls_bypass.lock().clone();
+    settled(ui, "tls_pass_through", &saved, fields, move |hosts| {
+        *shared.egress.tls_bypass.lock() = hosts;
+    });
 }
 
 /// Burp's "Request interception rules" table with Add / Remove / Up / Down.
@@ -885,8 +881,7 @@ pub fn streaming_responses(app: &mut App, ui: &mut Ui) {
             .size(12.0)
             .color(theme::ink_dim()),
     );
-    let mut s = app.shared.streaming().lock().clone();
-    let before = s.clone();
+    let fields = |ui: &mut Ui, s: &mut STREAMTYPE| {
     let mut text = s.urls.join("\n");
     ui.label(
         RichText::new("Streaming URL prefixes (one per line):")
@@ -927,11 +922,14 @@ pub fn streaming_responses(app: &mut App, ui: &mut Ui) {
             "Strip chunked encoding metadata in streaming responses",
         ),
     );
-    if s != before {
+    };
+    let shared = app.shared.clone();
+    let before = shared.streaming().lock().clone();
+    settled(ui, "streaming_responses", &before.clone(), fields, move |s| {
         // Only what was edited here: the page works on a copy, and the
         // settings may have changed since it was taken.
-        app.shared.streaming().lock().apply_edit(&before, &s);
-    }
+        shared.streaming().lock().apply_edit(&before, &s);
+    });
 }
 
 /// Burp's "WebSocket match and replace rules" (Zcgm): enabled, type
@@ -967,14 +965,14 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
             .rules_in_scope_only
             .store(in_scope, std::sync::atomic::Ordering::SeqCst);
     }
-    let (mut rules, valid) = {
+    let (saved, valid) = {
         let held = app.shared.ws.rules.lock();
         let valid: Vec<bool> = (0..held.rules().len())
             .map(|i| held.pattern_is_valid(i))
             .collect();
         (held.rules().to_vec(), valid)
     };
-    let before = rules.clone();
+    let fields = |ui: &mut Ui, rules: &mut Vec<WsRule>| {
     let mut action: Option<(usize, i32)> = None;
     let edit_id = egui::Id::unique("ws_mr_edit");
     let mut editing: Option<(usize, WsRule)> = ui.data(|d| d.get_temp(edit_id)).flatten();
@@ -1022,7 +1020,7 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
                             ui.selectable_value(&mut r.is_simple_match, true, "Literal");
                             ui.selectable_value(&mut r.is_simple_match, false, "Regex");
                         });
-                    if !valid[i] {
+                    if !valid.get(i).copied().unwrap_or(true) {
                         invalid_regex(ui);
                     }
                 });
@@ -1049,7 +1047,7 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
             }
         });
     if let Some(chosen) = menu.show(ui, rules.len(), RowAct::RULES) {
-        chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
+        chosen.apply(rules, |r| r.enabled = !r.enabled);
         // The open dialog names its rule by place.
         if chosen.act != RowAct::Toggle {
             editing = None;
@@ -1057,10 +1055,10 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     }
     if ui
         .button("Add")
-        .on_hover_text("Add a new match/replace rule")
+        .on_hover_text("Add a new match/replace rule, switched off until you tick it")
         .clicked()
     {
-        rules.push(WsRule::new(true, "", ""));
+        rules.push(WsRule::new(false, "", ""));
     }
     if let Some((i, rule)) = editing.take() {
         match ws_rule_dialog(ui.ctx(), rule) {
@@ -1085,9 +1083,11 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
             _ => {}
         }
     }
-    if rules != before {
-        *app.shared.ws.rules.lock() = webprobe_core::ws_rules::CompiledWsRules::new(rules);
-    }
+    };
+    let shared = app.shared.clone();
+    settled(ui, "ws_match_replace", &saved, fields, move |rules| {
+        *shared.ws.rules.lock() = webprobe_core::ws_rules::CompiledWsRules::new(rules);
+    });
 }
 
 /// Next to a rule whose regex does not compile: it changes no message.

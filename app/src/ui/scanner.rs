@@ -9,17 +9,22 @@ pub(crate) fn mr_table(ui: &mut Ui, app: &mut App, request_side: bool) {
     } else {
         app.shared.mr.response.lock().clone()
     };
-    let mut rules = saved.rules().to_vec();
-    crate::rules_ui::rules_editor(ui, &mut rules, request_side);
-    // Recompile only on an actual edit: this runs every frame.
-    if rules != saved.rules() {
+    let fields = |ui: &mut Ui, rules: &mut Vec<webprobe_core::rules::MrRule>| {
+        crate::rules_ui::rules_editor(ui, rules, request_side);
+    };
+    let (name, shared) = match request_side {
+        true => ("mr_request_rules", app.shared.clone()),
+        false => ("mr_response_rules", app.shared.clone()),
+    };
+    // Recompiled only after an actual edit: this runs every frame.
+    crate::widgets::settled(ui, name, &saved.rules().to_vec(), fields, move |rules| {
         let compiled = std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(rules));
         if request_side {
-            *app.shared.mr.request.lock() = compiled;
+            *shared.mr.request.lock() = compiled;
         } else {
-            *app.shared.mr.response.lock() = compiled;
+            *shared.mr.response.lock() = compiled;
         }
-    }
+    });
 }
 
 /// Burp's message area under the history table: Request over Response on the
