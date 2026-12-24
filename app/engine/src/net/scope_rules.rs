@@ -127,6 +127,59 @@ impl AdvancedScopeRule {
     }
 }
 
+/// A simple exclude rule that advanced scope control cannot express.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the exclude rule {0:?} cannot be turned into an advanced one")]
+pub struct NoAdvancedForm(pub String);
+
+/// The advanced rules that select what a simple rule does, none when there
+/// are no such rules. Where the two kinds differ, an include selects less and
+/// an exclude more.
+fn advanced_forms(rule: &ScopeRule) -> Vec<AdvancedScopeRule> {
+    let pattern = rule.pattern.as_str();
+    let with = |host: String, file: String| AdvancedScopeRule {
+        enabled: true,
+        include: rule.include,
+        protocol: ScopeProtocol::Any,
+        host,
+        port: String::new(),
+        file,
+    };
+    if rule.is_regex {
+        return Vec::new();
+    }
+    if pattern.contains("://") {
+        if rule.include && pattern.contains('?') {
+            return Vec::new();
+        }
+        let Some(mut form) = AdvancedScopeRule::from_url(pattern, rule.include) else {
+            return Vec::new();
+        };
+        // A simple rule is matched against recorded traffic without its
+        // port, so an exclude that names none holds for every port.
+        let authority = pattern.split_once("://").map_or("", |(_, rest)| rest);
+        let authority = authority.split(['/', '?', '#']).next().unwrap_or("");
+        let host = authority.rsplit(['@', ']']).next().unwrap_or("");
+        if !rule.include && !host.contains(':') {
+            form.port.clear();
+        }
+        return vec![form];
+    }
+    // Any other text is looked for in the whole URL.
+    let text = regex::escape(pattern);
+    if pattern.starts_with('/') && !pattern.starts_with("//") {
+        vec![with(String::new(), text)]
+    } else if !pattern.contains(['/', ':']) {
+        let mut forms = vec![with(text.clone(), String::new())];
+        if !rule.include {
+            forms.push(with(String::new(), text));
+        }
+        forms
+    } else {
+        Vec::new()
+    }
+}
+
 /// #953: the most a URL-list file may hold; a larger file is refused.
 pub const URL_LIST_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -681,6 +734,38 @@ impl ScopeRules {
             *self = Self::with_advanced(self.rules.clone(), advanced, self.advanced_mode);
         }
         out
+    }
+
+    /// Turn advanced scope control on and take the enabled simple rules
+    /// along, which stop counting there (#1842). Nothing that was out of
+    /// scope may come into it: an exclude rule with no advanced form is an
+    /// error and changes nothing. The patterns of include rules with none
+    /// are returned.
+    pub fn turn_advanced_on(&mut self) -> Result<Vec<String>, NoAdvancedForm> {
+        let mut left_out = Vec::new();
+        if self.advanced_mode {
+            return Ok(left_out);
+        }
+        let mut advanced = self.advanced.clone();
+        for rule in &self.rules {
+            if !rule.enabled || rule.pattern.trim().is_empty() {
+                continue;
+            }
+            let forms = advanced_forms(rule);
+            if forms.is_empty() {
+                if !rule.include {
+                    return Err(NoAdvancedForm(rule.pattern.clone()));
+                }
+                left_out.push(rule.pattern.clone());
+            }
+            for form in forms {
+                if !advanced.contains(&form) {
+                    advanced.push(form);
+                }
+            }
+        }
+        *self = Self::with_advanced(self.rules.clone(), advanced, true);
+        Ok(left_out)
     }
 
     pub fn push_advanced(&mut self, rule: AdvancedScopeRule) {
