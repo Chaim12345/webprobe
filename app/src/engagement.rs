@@ -1065,7 +1065,7 @@ fn folders_below(
         return;
     }
     out.push(ids(origin, path));
-    for (name, child) in &node.children {
+    for (name, child) in node.children.iter() {
         folders_below(
             ids,
             origin,

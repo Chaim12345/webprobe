@@ -5689,11 +5689,8 @@ mod site_map_window_tests {
 
     /// The menu of a host node with something under it.
     fn host_menu(app: &mut App, ui: &mut egui::Ui) {
-        let node = crate::site_map::MapNode {
-            children: [("page".to_string(), Default::default())].into(),
-            requested: true,
-            ..Default::default()
-        };
+        let mut node = crate::site_map::MapNode::default();
+        node.insert("/page", true);
         crate::engagement::site_map_menu(
             ui,
             app,

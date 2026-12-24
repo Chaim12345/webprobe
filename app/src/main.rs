@@ -132,6 +132,7 @@ mod settings_pages;
 mod shortcuts;
 mod site_index;
 mod site_map;
+mod site_nodes;
 mod site_rows;
 mod sitemap_compare_ui;
 mod smuggling_probe_ui;
