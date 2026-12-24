@@ -1822,7 +1822,8 @@ impl PointCheck for TemplateInjection {
             let rp = util::parse_http(&resp);
             Some(String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]).into_owned())
         };
-        if let Some(hit) = run_ssti_check(&ip.value, send) {
+        let extra = crate::scan_config::run_extra_checks(&cx.shared);
+        if let Some(hit) = run_ssti_check(&ip.value, extra, send) {
             cx.report(vec![
                 mk_point(
                     "Server-side template injection",
