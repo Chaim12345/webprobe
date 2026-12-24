@@ -336,3 +336,86 @@ fn log_read_is_capped_before_allocation() {
     assert_eq!(line.len(), "l1: ".len() + MAX_LOG_LINE, "capped: {line:?}");
     assert!(line[4..].bytes().all(|b| b == b'A'));
 }
+
+#[test]
+fn a_log_line_is_cut_at_a_character_boundary() {
+    // 1023 `a` and a two-byte character: the cap lands inside it (#1800).
+    let split = format!("{}\\c3\\a9", "a".repeat(MAX_LOG_LINE - 1));
+    // Not UTF-8: every byte becomes a three-byte U+FFFD.
+    let invalid = "\\ff".repeat(MAX_LOG_LINE);
+    let logged = |data: &str| {
+        let wat = format!(
+            r#"
+(module
+  (import "webprobe.v1" "log" (func $log (param i32 i32 i32)))
+  (import "webprobe.v1" "register_passive_check" (func $register (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "cut")
+  (data (i32.const 64) "{data}")
+  (func (export "register")
+    (drop (call $register (i32.const 0) (i32.const 3) (i32.const 1) (i32.const 2))))
+  (func (export "check") (param i32)
+    (call $log (i32.const 1) (i32.const 64) (i32.const 2000))))
+"#
+        );
+        let outcome = host(&wat).invoke(0, b"req", b"resp");
+        let Outcome::Ran { log, .. } = outcome else {
+            panic!("expected Ran, got {outcome:?}");
+        };
+        assert_eq!(log.len(), 1, "{log:?}");
+        log[0].clone()
+    };
+    assert_eq!(
+        logged(&split),
+        format!("l1: {}", "a".repeat(MAX_LOG_LINE - 1))
+    );
+    assert_eq!(
+        logged(&invalid),
+        format!("l1: {}", "\u{fffd}".repeat(MAX_LOG_LINE / 3))
+    );
+}
+
+/// A guest whose table starts at `elements` and that logs what growing it by
+/// one element returned.
+fn table_guest(elements: usize) -> Result<Host, LoadError> {
+    let wat = format!(
+        r#"
+(module
+  (import "webprobe.v1" "log" (func $log (param i32 i32 i32)))
+  (import "webprobe.v1" "register_passive_check" (func $register (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (table $t {elements} funcref)
+  (data (i32.const 0) "table")
+  (data (i32.const 64) "refused")
+  (func (export "register")
+    (drop (call $register (i32.const 0) (i32.const 5) (i32.const 1) (i32.const 2))))
+  (func (export "check") (param i32)
+    (if (i32.eq (table.grow $t (ref.null func) (i32.const 1)) (i32.const -1))
+      (then (call $log (i32.const 1) (i32.const 64) (i32.const 7))))))
+"#
+    );
+    let (_dir, verified) = write_extension(&wat::parse_str(&wat).unwrap(), "grants = [\"log\"]\n");
+    Host::load(&verified)
+}
+
+#[test]
+fn a_huge_table_fails_to_load() {
+    // 100 million elements are 800 MB outside the linear memory cap (#1800).
+    let Err(LoadError::Link(reason)) = table_guest(100_000_000) else {
+        panic!("expected the load to fail");
+    };
+    assert!(reason.contains("table"), "names the table: {reason}");
+}
+
+#[test]
+fn a_table_cannot_grow_past_the_limit() {
+    let log = |elements| {
+        let outcome = table_guest(elements).unwrap().invoke(0, b"req", b"resp");
+        let Outcome::Ran { log, .. } = outcome else {
+            panic!("expected Ran, got {outcome:?}");
+        };
+        log
+    };
+    assert_eq!(log(MAX_TABLE_ELEMENTS - 1), Vec::<String>::new());
+    assert_eq!(log(MAX_TABLE_ELEMENTS), ["l1: refused"]);
+}
