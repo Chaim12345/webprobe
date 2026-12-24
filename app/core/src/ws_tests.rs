@@ -497,3 +497,59 @@ fn a_held_message_leaves_the_intercept_when_the_connection_ends() {
     relay.join().unwrap();
     assert!(shared.intercept.queue.lock().is_empty());
 }
+
+/// A server that answers and closes at once: its messages the user still reads
+/// reach the client when they are let go, one after the other, and then the
+/// connection ends. A client's message has nobody left to go to.
+#[test]
+fn what_a_server_said_before_it_closed_still_reaches_the_client() {
+    use std::io::{Read as _, Write as _};
+    let shared = Shared::in_memory();
+    let (mut client, mut server, relay) = relayed(&shared);
+    shared.ws.intercept_server.store(true, Ordering::SeqCst);
+    client
+        .write_all(&build_ws_frame(0x81, b"late", true))
+        .unwrap();
+    wait_for_held(&shared, 1);
+    let mut said = build_ws_frame(0x81, b"one", false);
+    said.extend(build_ws_frame(0x81, b"two", false));
+    server.write_all(&said).unwrap();
+    wait_for_held(&shared, 2);
+    drop(server);
+    // The client's message leaves the intercept, the server's stays.
+    wait_for_held(&shared, 1);
+    // The client goes on talking: that must not cost it the answer.
+    client
+        .write_all(&build_ws_frame(0x81, b"hello?", true))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    for text in ["one", "two"] {
+        wait_for_held(&shared, 1);
+        let item = shared.intercept.queue.lock().remove(0);
+        assert_eq!(item.edited, text);
+        item.tx.send(Some(item.edited.clone())).unwrap();
+        assert_eq!(next_frame(&mut client), (0x81, text.as_bytes().to_vec()));
+    }
+    relay.join().unwrap();
+    assert!(shared.intercept.queue.lock().is_empty());
+    client
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    assert!(matches!(client.read(&mut [0u8; 8]), Ok(0) | Err(_)));
+}
+
+/// A client that leaves ends it all, also with a server's message held for it.
+#[test]
+fn a_message_held_for_a_client_that_left_is_dropped() {
+    use std::io::Write as _;
+    let shared = Shared::in_memory();
+    let (client, mut server, relay) = relayed(&shared);
+    shared.ws.intercept_server.store(true, Ordering::SeqCst);
+    server
+        .write_all(&build_ws_frame(0x81, b"held", false))
+        .unwrap();
+    wait_for_held(&shared, 1);
+    drop(client);
+    relay.join().unwrap();
+    assert!(shared.intercept.queue.lock().is_empty());
+}
