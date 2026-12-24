@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 PROGRAMS = ["webprobe", "webprobe-headless", "webprobe-mcp"]
 HOME = "https://github.com/Chaim12345/webprobe"
-LICENCE = re.compile(r"(licen[cs]e|copying|notice|copyright|unlicense|ofl)", re.I)
+LICENCE = re.compile(r"(licen[cs]e|copying|notice|copyright|unlicense|.*ofl\.txt$)", re.I)
 
 # Loaded with dlopen when a window opens, so dpkg-shlibdeps cannot see them.
 # webprobe-glenv names the same ones when they are missing.
