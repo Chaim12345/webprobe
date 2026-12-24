@@ -932,6 +932,66 @@ pub fn own_process_group(cmd: &mut std::process::Command) {
     let _ = cmd;
 }
 
+/// Linux: the child is killed when the thread that starts it ends, however
+/// it ends, so a WebProbe that was killed leaves no browser behind (#1829).
+/// Only for a child its own thread waits for. Elsewhere this does nothing.
+pub fn end_with_parent(cmd: &mut std::process::Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent = rustix::process::getpid();
+        // SAFETY: the closure runs in the forked child before exec. It makes
+        // two system calls, prctl(2) and getppid(2); it does not allocate or
+        // lock.
+        unsafe {
+            cmd.pre_exec(move || {
+                rustix::process::set_parent_process_death_signal(Some(
+                    rustix::process::Signal::KILL,
+                ))?;
+                // The parent ended before the call: no signal will come.
+                if rustix::process::getppid() != Some(parent) {
+                    return Err(std::io::ErrorKind::NotFound.into());
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
+}
+
+/// Whether a process with this id is there, whoever owns it. Off Unix
+/// nothing can be told, so the answer is yes.
+pub fn process_exists(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Some(pid) = i32::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        else {
+            return false;
+        };
+        rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+/// Kill every other process whose command line contains `marker`.
+pub fn kill_marked(marker: &str) {
+    #[cfg(unix)]
+    for p in processes_with(marker) {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &p.to_string()])
+            .output();
+    }
+    #[cfg(not(unix))]
+    let _ = marker;
+}
+
 /// End a process group started with `own_process_group` (SIGTERM, then
 /// SIGKILL after `grace`), plus any stragglers that still carry `marker` in
 /// their command line (a browser's unique --user-data-dir), which catches
@@ -959,11 +1019,7 @@ pub fn kill_process_tree(pid: u32, marker: Option<&str>, grace: std::time::Durat
             .args(["-KILL", "--", &group])
             .output();
         if let Some(m) = marker {
-            for p in processes_with(m) {
-                let _ = std::process::Command::new("kill")
-                    .args(["-KILL", &p.to_string()])
-                    .output();
-            }
+            kill_marked(m);
         }
     }
     #[cfg(not(unix))]

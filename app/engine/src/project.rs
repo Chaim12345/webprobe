@@ -52,6 +52,16 @@ pub enum ProjectError {
         path: PathBuf,
         source: rusqlite::Error,
     },
+    /// The save before was killed half way, and what it wrote could not be
+    /// taken back: that needs the right to write to the file and its folder.
+    #[error(
+        "project database {}: its last save was interrupted, and WebProbe must be able to write to the file and its folder to repair it: {source}",
+        .path.display()
+    )]
+    InterruptedSave {
+        path: PathBuf,
+        source: rusqlite::Error,
+    },
     #[error("{} is not a WebProbe project database", .path.display())]
     NotADatabase { path: PathBuf },
     #[error(

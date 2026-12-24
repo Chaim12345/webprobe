@@ -2072,6 +2072,9 @@ fn proxy(mut args: Vec<String>) {
         let _ = woken.recv_timeout(Duration::from_millis(200));
         while woken.try_recv().is_ok() {}
     }
+    // A scan started over the REST API is not waited for; its browser does
+    // not stay behind (#1829).
+    webprobe_core::driven_browser::end_all();
     if let Some(pump) = collab_pump {
         // One last poll and match before the issues are listed and saved.
         pump.finish(Duration::from_secs(2));
@@ -2654,6 +2657,7 @@ fn scan_urls(mut args: Vec<String>) {
     }
     let pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
         .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
+    let signals = ScanSignals::watch(&shared);
     let started = Instant::now();
     let mut sent = Vec::new();
     for (path, raw) in request_files.iter().zip(&requests) {
@@ -2777,8 +2781,12 @@ fn scan_urls(mut args: Vec<String>) {
         bambda_check(&shared, &check, &seen);
     }
     if let Some(pump) = pump {
-        eprintln!("waiting {collaborator_wait} s for Collaborator interactions");
-        pump.finish(Duration::from_secs(collaborator_wait));
+        let wait = match signals.stopped_by() {
+            Some(_) => collaborator_wait.min(2),
+            None => collaborator_wait,
+        };
+        eprintln!("waiting {wait} s for Collaborator interactions");
+        pump.finish(Duration::from_secs(wait));
     }
     let issues = shared.issues.lock().clone();
     let found = issues_found_this_run(&issues, opened.as_ref());
@@ -2911,6 +2919,11 @@ fn scan_urls(mut args: Vec<String>) {
         eprintln!("webprobe-headless: no target gave a response, so the scan tested nothing");
         end_run(&shared, EXIT_NO_ANSWER);
     }
+    // A scan that was stopped has no verdict: it ends as the signal would
+    // have ended it, whatever the checks below would say.
+    if let Some(sig) = signals.stopped_by() {
+        std::process::exit(128 + sig);
+    }
     // The threshold gate runs last, after every artifact is written, so a
     // CI run keeps its reports on a breach.
     if api_fail_on_test && api_tests_failed > 0 {
@@ -2945,6 +2958,60 @@ fn scan_urls(mut args: Vec<String>) {
             );
             end_run(&shared, 4);
         }
+    }
+}
+
+/// Ends a scan on Ctrl+C or SIGTERM (`docker stop`, a CI time limit): the
+/// scan stops as Cancel does in the desktop app, so its browser is closed
+/// (#1829) and what was found is still printed, saved and reported. A second
+/// signal ends the program at once.
+struct ScanSignals {
+    /// Each signal, and whether it has come.
+    seen: [(i32, Arc<std::sync::atomic::AtomicBool>); 2],
+    /// Dropped with this: the thread that acts on them ends.
+    _over: std::sync::mpsc::Sender<()>,
+}
+
+impl ScanSignals {
+    fn watch(shared: &Arc<net::Shared>) -> ScanSignals {
+        use signal_hook::{consts, flag};
+        use std::sync::mpsc::RecvTimeoutError;
+        let seen = [consts::SIGINT, consts::SIGTERM].map(|sig| (sig, Arc::default()));
+        for (sig, now) in &seen {
+            // Registered first, so it acts from the second signal on.
+            for (_, before) in &seen {
+                let _ = flag::register_conditional_shutdown(*sig, 128 + *sig, Arc::clone(before));
+            }
+            let _ = flag::register(*sig, Arc::clone(now));
+        }
+        let (_over, over) = std::sync::mpsc::channel();
+        let signals = ScanSignals { seen, _over };
+        let (seen, shared) = (signals.seen.clone(), shared.clone());
+        webprobe_core::util::spawn_contained("scan-signals", move || {
+            let mut said = false;
+            while over.recv_timeout(Duration::from_millis(100)) == Err(RecvTimeoutError::Timeout) {
+                if !seen.iter().any(|(_, seen)| seen.load(Ordering::SeqCst)) {
+                    continue;
+                }
+                if !said {
+                    eprintln!("stopping the scan; signal again to end at once");
+                    said = true;
+                }
+                // Again and again: a scan that is about to start clears the
+                // stop of an earlier one.
+                shared.scan.default_run().stop.store(true, Ordering::SeqCst);
+                net::abort_scanner_sends(&shared);
+            }
+        });
+        signals
+    }
+
+    /// The signal that stopped the scan, if one did.
+    fn stopped_by(&self) -> Option<i32> {
+        self.seen
+            .iter()
+            .find(|(_, seen)| seen.load(Ordering::SeqCst))
+            .map(|(sig, _)| *sig)
     }
     end_run(&shared, 0);
 }

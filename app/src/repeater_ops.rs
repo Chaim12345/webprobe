@@ -139,7 +139,7 @@ pub fn preserves_method(status: u16) -> bool {
 }
 
 /// Strip an absolute-form request target to its path.
-fn request_path(target: &str) -> &str {
+pub(crate) fn request_path(target: &str) -> &str {
     let lower = target
         .get(..8.min(target.len()))
         .unwrap_or("")

@@ -203,6 +203,7 @@ public class MontoyaBridge {
             String type = Wire.str(msg, "type", "");
             if (type.equals("shutdown")) break;
             if (type.equals("show")) { Ui.show(); continue; }
+            if (type.equals("project-opened")) { Engine.projectOpened(); continue; }
             if (type.equals("restore")) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> data = (Map<String, Object>) msg.get("data");

@@ -2210,6 +2210,66 @@ fn organizer_copy_and_export_entries() {
     assert_eq!(app.org.sel, None);
 }
 
+/// #1870: what a request was sent to is where the attack goes, whatever its
+/// Host header says, and the header stays as it was sent.
+#[test]
+fn send_to_intruder_keeps_the_destination_and_the_host_header() {
+    let to_attack = |app: &crate::App| {
+        let intr = &app.intr;
+        assert!(
+            intr.req.contains("\r\nHost: other.test\r\n")
+                || intr.req.contains("\nHost: other.test\n")
+        );
+        (intr.target.clone(), intr.update_host)
+    };
+    let entry = |host: &str, port, header: &str| net::HistEntry {
+        method: "GET".into(),
+        host: host.into(),
+        port,
+        path: "/x".into(),
+        req_raw: format!("GET /x HTTP/1.1\r\nHost: {header}\r\n\r\n")
+            .into_bytes()
+            .into(),
+        ..Default::default()
+    };
+    let e = entry("127.0.0.1", 8081, "other.test");
+    let expected = ("http://127.0.0.1:8081".to_string(), false);
+
+    let mut app = crate::App::new(net::Shared::in_memory());
+    // Typed into the still empty tab before: not where this request goes.
+    app.intr.target = "http://typed.test".into();
+    super::actions::send_entry_to_intruder(&mut app, &e);
+    assert_eq!(to_attack(&app), expected);
+
+    super::actions::send_entry_to_repeater(&mut app, &e);
+    super::actions::repeater_tab_to_intruder(&mut app);
+    assert_eq!(app.intr.active_tab(), 1);
+    assert_eq!(to_attack(&app), expected);
+
+    // The usual request: its header follows a target edited later.
+    for (e, target) in [
+        (entry("lab.local", 80, "lab.local"), "http://lab.local"),
+        (
+            entry("lab.local", 8080, "LAB.local:8080"),
+            "http://lab.local:8080",
+        ),
+        (entry("::1", 8080, "[::1]:8080"), "http://[::1]:8080"),
+    ] {
+        super::actions::send_entry_to_intruder(&mut app, &e);
+        assert_eq!(
+            (app.intr.target.as_str(), app.intr.update_host),
+            (target, true)
+        );
+    }
+
+    // The copied forms name the same place.
+    assert_eq!(super::actions::history_url(&e), "http://127.0.0.1:8081/x");
+    let curl = super::actions::curl_command_of(&e);
+    assert!(curl.contains("$'http://127.0.0.1:8081/x'"), "{curl}");
+    assert!(curl.contains("-H $'Host: other.test'"), "{curl}");
+    assert!(super::csrf_poc_html(&e).contains("action=\"http://127.0.0.1:8081/x\""));
+}
+
 /// #663: Send to Intruder opens a tab per request (the empty first tab is
 /// used first); each tab keeps its own request; tabs close, rename and come
 /// back with the project; an extension's tab name titles its tab.

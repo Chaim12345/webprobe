@@ -2888,25 +2888,28 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
     Some(scope)
 }
 
+/// Host labels before the host of a simple rule with `include_subdomains`.
+const SUBDOMAINS: &str = "([A-Za-z0-9_-]+\\.)*";
+/// The protocols of a simple prefix that names none.
+const ANY_PROTOCOL: &str = "https?";
+
 /// The regex a Burp simple-scope `prefix` becomes: the URL must start with
-/// it. A prefix that ends in the host (no path) must end at a host boundary,
+/// it, after either protocol when it names none (`example.com/admin`, #1848).
+/// A prefix that ends in the host (no path) must end at a host boundary,
 /// so `http://corp.test` does not admit `http://corp.test.evil.example`.
 /// With `subdomains`, host labels may come before the host, and only host
 /// labels: nothing from a query string or a path can stand in for them.
 pub fn prefix_pattern(prefix: &str, subdomains: bool) -> String {
-    let boundary = |rest: &str| {
-        if rest.contains('/') { "" } else { "([/:?#]|$)" }
+    let (protocol, rest) = match prefix.split_once("://") {
+        // Not the "://" of a URL further on.
+        Some((protocol, rest)) if !protocol.contains(['/', '?', '#']) => {
+            (regex::escape(protocol), rest)
+        }
+        _ => (ANY_PROTOCOL.to_string(), prefix),
     };
-    match prefix.split_once("://") {
-        Some((scheme, rest)) if subdomains => format!(
-            "^{}://([A-Za-z0-9_-]+\\.)*{}{}",
-            regex::escape(scheme),
-            regex::escape(rest),
-            boundary(rest)
-        ),
-        Some((_, rest)) => format!("^{}{}", regex::escape(prefix), boundary(rest)),
-        None => format!("^{}", regex::escape(prefix)),
-    }
+    let labels = if subdomains { SUBDOMAINS } else { "" };
+    let boundary = if rest.contains('/') { "" } else { "([/:?#]|$)" };
+    format!("^{protocol}://{labels}{}{boundary}", regex::escape(rest))
 }
 
 /// The Burp prefix a simple rule stands for, with its `include_subdomains`:
@@ -2933,12 +2936,17 @@ pub fn burp_prefix_of(rule: &crate::net::ScopeRule) -> Option<(String, bool)> {
     };
     let body = rule.pattern.strip_prefix('^')?;
     let body = body.strip_suffix("([/:?#]|$)").unwrap_or(body);
-    let (candidate, subdomains) = match body.split_once("://([A-Za-z0-9_-]+\\.)*") {
-        Some((scheme, rest)) => (format!("{}://{}", unescape(scheme), unescape(rest)), true),
-        None => (unescape(body), false),
+    let (protocol, rest) = body.split_once("://")?;
+    let (rest, subdomains) = match rest.strip_prefix(SUBDOMAINS) {
+        Some(rest) => (unescape(rest), true),
+        None => (unescape(rest), false),
     };
-    (is_url_start(&candidate) && prefix_pattern(&candidate, subdomains) == rule.pattern)
-        .then_some((candidate, subdomains))
+    let candidate = if protocol == ANY_PROTOCOL {
+        rest
+    } else {
+        Some(format!("{}://{rest}", unescape(protocol))).filter(|url| is_url_start(url))?
+    };
+    (prefix_pattern(&candidate, subdomains) == rule.pattern).then_some((candidate, subdomains))
 }
 
 /// The sub-trees of `options` named by dotted `paths` (Burp's
@@ -4585,6 +4593,45 @@ mod tests {
         let h = scope_from_options(&host_only, &mut Vec::new()).unwrap();
         assert!(h.in_scope("http://corp.test") && h.in_scope("http://a.corp.test:8080/x"));
         assert!(!h.in_scope("http://corp.test.evil.example/"));
+        // #1848: a prefix with no protocol is for both, and as strict about
+        // the rest: the page the user left out is not requested.
+        let bare = json!({"target": {"scope": {
+            "include": [{"prefix": "shop.test", "include_subdomains": true}, {"prefix": "127.0.0.1:8080"}],
+            "exclude": [{"prefix": "shop.test/admin"}, {"prefix": "shop.test/go?to=http://a.test/"}],
+        }}});
+        let mut notes = Vec::new();
+        let b = scope_from_options(&bare, &mut notes).unwrap();
+        assert_eq!(notes, Vec::<String>::new());
+        for inside in [
+            "http://shop.test/",
+            "https://shop.test",
+            "https://a.b.shop.test/x",
+            "https://shop.test/go?to=http://b.test/",
+            "http://127.0.0.1:8080/x",
+        ] {
+            assert!(b.in_scope(inside), "{inside}");
+        }
+        for outside in [
+            "http://shop.test/admin",
+            "https://shop.test/admin/users",
+            "https://shop.test/go?to=http://a.test/",
+            "http://shop.test.evil.example/",
+            "http://evil.example/?u=http://shop.test/",
+            "ftp://shop.test/",
+            "http://127.0.0.1:80801/",
+        ] {
+            assert!(!b.in_scope(outside), "{outside}");
+        }
+        let mut out = json!({});
+        add_scope_options(&mut out, &b);
+        assert_eq!(out["target"]["scope"]["include"][0]["prefix"], "shop.test");
+        assert_eq!(
+            out["target"]["scope"]["include"][0]["include_subdomains"],
+            true
+        );
+        let back = scope_from_options(&out, &mut Vec::new()).unwrap();
+        assert!(back.rules() == b.rules());
+
         // What was read is written back as the same prefixes, and reads back the same.
         let mut out = json!({});
         add_scope_options(&mut out, &scope);

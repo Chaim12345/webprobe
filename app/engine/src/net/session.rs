@@ -152,6 +152,18 @@ pub struct MacroStepResult {
     pub captured: Vec<(String, String)>,
 }
 
+/// #1855: say which parameters go out with their old value, because the
+/// response they are read from has none for them.
+fn warn_unfilled<'a>(shared: &Shared, who: &str, names: impl Iterator<Item = &'a str>) {
+    let names: Vec<&str> = names.collect();
+    if !names.is_empty() {
+        shared.log(&format!(
+            "{who} could not find a value for {} in the response: the old one was sent",
+            names.join(", ")
+        ));
+    }
+}
+
 /// Run the steps of a macro text in order (see `macros.rs` for the format).
 /// Each request goes to the host in its Host header (TLS for an `https` step
 /// or port 443), has its derived parameters filled from a prior response and
@@ -260,10 +272,7 @@ fn expand_from(last: &crate::macros::Answer, value: &str) -> String {
         match rest[open..].find('}') {
             Some(close) => {
                 let name = &rest[open + 1..open + close];
-                match (!name.is_empty() && !last.response.is_empty())
-                    .then(|| last.value(name))
-                    .flatten()
-                {
+                match (!name.is_empty()).then(|| last.value(name)).flatten() {
                     Some(v) => out.push_str(&v),
                     None => out.push_str(&rest[open..=open + close]),
                 }
@@ -289,11 +298,16 @@ pub fn run_macro(shared: &Shared, name: &str) -> Option<crate::macros::Answer> {
         .iter()
         .find(|m| m.name == name)
         .map(|m| m.request.clone())?;
-    let last = run_macro_text(shared, &text).pop()?;
-    Some(crate::macros::Answer {
-        response: last.response?,
-        captured: last.captured,
-    })
+    let mut results = run_macro_text(shared, &text);
+    for (at, (step, result)) in crate::macros::parse(&text).iter().zip(&results).enumerate() {
+        let missing = (step.derive.iter().map(|(name, _)| name.as_str()))
+            .filter(|name| !result.derived.iter().any(|(n, _)| n == name));
+        warn_unfilled(shared, &format!("Macro {name}, step {}", at + 1), missing);
+    }
+    let last = results.pop()?;
+    let mut answer = crate::macros::Answer::from(last.response?.as_slice());
+    answer.captured = last.captured;
+    Some(answer)
 }
 
 /// Apply the proxy's session rules to a request before it is sent upstream.
@@ -403,12 +417,22 @@ pub fn apply_session_rules_for(
             .flatten();
         let mut out = from_jar(rule, out);
         if let Some(last) = &last {
+            let mut unfilled = Vec::new();
             for name in crate::macros::param_names(&out) {
-                if rule.params.admits(&name)
-                    && let Some(value) = last.value(&name)
-                {
-                    out = crate::macros::substitute_param(&out, &name, &value);
+                if !rule.params.admits(&name) {
+                    continue;
                 }
+                match last.value(&name) {
+                    Some(value) => {
+                        out = crate::macros::substitute_param(&out, &name, &value);
+                    }
+                    None => unfilled.push(name),
+                }
+            }
+            // A rule for every parameter there may be is not about each one.
+            if rule.params.only {
+                let who = format!("Session rule '{}'", rule.name);
+                warn_unfilled(shared, &who, unfilled.iter().map(String::as_str));
             }
         }
         let ran = last.is_some();
@@ -534,7 +558,7 @@ pub fn apply_session_rules_for(
                     );
                 }
                 let found = !rule.check.is_empty()
-                    && String::from_utf8_lossy(&resp)
+                    && String::from_utf8_lossy(&crate::macros::plain(&resp))
                         .to_ascii_lowercase()
                         .contains(&rule.check.to_ascii_lowercase());
                 let invalid = found == rule.check_invalid_on_match;

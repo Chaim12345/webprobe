@@ -1063,7 +1063,7 @@ type Listed = (Vec<Chunk>, Vec<IndexBlock>);
 /// the items is not looked at: it was written by the save the index belongs to.
 fn listed_in(conn: &rusqlite::Connection) -> Result<Option<Listed>, rusqlite::Error> {
     use rusqlite::OptionalExtension as _;
-    let meta = |key: &str| meta_value(conn, key);
+    let meta = |key: &str| meta_value(conn, key).ok().flatten();
     let format = meta("format");
     let known_form = [FORMAT, FORMAT_3].map(|f| Some(f.as_bytes()));
     let known_form = known_form.contains(&format.as_deref());
@@ -1135,9 +1135,15 @@ fn open_to_read(path: &Path) -> Result<rusqlite::Connection, ProjectError> {
     Ok(conn)
 }
 
-fn meta_value(conn: &rusqlite::Connection, key: &str) -> Option<Vec<u8>> {
+/// The value of `key` in the `meta` table; None when it has none, or when
+/// the file has no such table and so is no project.
+fn meta_value(conn: &rusqlite::Connection, key: &str) -> Result<Option<Vec<u8>>, rusqlite::Error> {
+    use rusqlite::OptionalExtension as _;
+    if !conn.table_exists(None, "meta")? {
+        return Ok(None);
+    }
     conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-        .ok()
+        .optional()
 }
 
 /// Write one section: the rows the file does not hold yet, the order when
@@ -1502,7 +1508,16 @@ fn roll_back(path: &Path) -> Result<(), ProjectError> {
     )
     .map_err(&err)?;
     conn.busy_timeout(Duration::from_secs(10)).map_err(&err)?;
-    first_read(&conn).map_err(&err)
+    first_read(&conn).map_err(|source| match source.sqlite_error_code() {
+        // SQLite opened it to read only, as the file or its folder is.
+        Some(rusqlite::ErrorCode::ReadOnly | rusqlite::ErrorCode::CannotOpen) => {
+            ProjectError::InterruptedSave {
+                path: path.to_path_buf(),
+                source,
+            }
+        }
+        _ => err(source),
+    })
 }
 
 /// The first look at a file, which is where SQLite says that it cannot be read.
@@ -1597,7 +1612,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
             .map_err(&err)?;
     }
     let tx = conn.transaction().map_err(&err)?;
-    let format = meta_value(&tx, "format");
+    let format = meta_value(&tx, "format").map_err(&err)?;
     refuse_newer(path, format.as_deref())?;
     let older_layout = format.as_deref() == Some(FORMAT_3.as_bytes());
     let (format, body_table) = if older_layout {
@@ -2012,16 +2027,20 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
     roll_back(path)?;
     let conn = open_to_read(path)?;
     match first_read(&conn) {
-        // Said below, as of any file that is no project.
-        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {}
+        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
+            return Err(ProjectError::NotADatabase {
+                path: path.to_path_buf(),
+            });
+        }
         looked => looked.map_err(&err)?,
     }
     // One state of the file for the index and what follows it.
     let _tx = (for_session.then(|| conn.unchecked_transaction()))
         .transpose()
         .map_err(&err)?;
-    let meta = |key: &str| meta_value(&conn, key);
-    let format = meta("format");
+    let needed = |key: &str| meta_value(&conn, key).map_err(&err);
+    let meta = |key: &str| meta_value(&conn, key).ok().flatten();
+    let format = needed("format")?;
     refuse_newer(path, format.as_deref())?;
     let older_layout = format.as_deref() == Some(FORMAT_3.as_bytes());
     let with_bodies = older_layout || format.as_deref() == Some(FORMAT.as_bytes());
@@ -2031,7 +2050,7 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
             path: path.to_path_buf(),
         });
     }
-    let document = meta("document").ok_or_else(|| ProjectError::NotADatabase {
+    let document = needed("document")?.ok_or_else(|| ProjectError::NotADatabase {
         path: path.to_path_buf(),
     })?;
     let mut data = super::decode(&document, &label)?;
@@ -2223,7 +2242,7 @@ mod tests {
 
     fn format_of(path: &Path) -> String {
         let conn = rusqlite::Connection::open(path).unwrap();
-        String::from_utf8(meta_value(&conn, "format").unwrap()).unwrap()
+        String::from_utf8(meta_value(&conn, "format").unwrap().unwrap()).unwrap()
     }
 
     /// Make `path` and its journal what a process killed while it saved leaves:
@@ -2458,6 +2477,90 @@ mod tests {
         drop(conn);
         super::super::save(&path, &data).unwrap();
         assert_eq!(super::super::load(&path).unwrap().history.len(), 5);
+    }
+
+    /// The project at `from` as a save that was killed leaves it: part of
+    /// the save is in the file, and the journal to take it out again is
+    /// beside it.
+    fn killed_in_a_save(from: &Path, to: &Path) {
+        let mut conn = rusqlite::Connection::open(from).unwrap();
+        // A small cache writes to the file before the commit.
+        conn.pragma_update(None, "cache_size", 1).unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute("DELETE FROM history", []).unwrap();
+        for key in 0..2000 {
+            tx.execute(
+                "INSERT INTO history(key, row) VALUES (?1, zeroblob(500))",
+                [key],
+            )
+            .unwrap();
+        }
+        std::fs::copy(from, to).unwrap();
+        std::fs::copy(journal_of(from), journal_of(to)).unwrap();
+    }
+
+    /// #1884: it used to be refused as "not a WebProbe project database".
+    #[test]
+    fn a_project_whose_save_was_killed_opens_as_it_was_before_that_save() {
+        let dir = TestDir::new();
+        let (path, killed) = (dir.0.join("p.wpdb"), dir.0.join("killed.wpdb"));
+        let data = ProjectData {
+            history: (1..=300).map(|id| entry(id, "note")).collect(),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        killed_in_a_save(&path, &killed);
+        assert_ne!(
+            std::fs::read(&killed).unwrap(),
+            std::fs::read(&path).unwrap(),
+            "part of the save is in the file"
+        );
+
+        // Where the file cannot be written to, the message says what to do.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |m| std::fs::set_permissions(&killed, PermissionsExt::from_mode(m)).unwrap();
+            mode(0o400);
+            // Root may write to it all the same.
+            if std::fs::OpenOptions::new()
+                .write(true)
+                .open(&killed)
+                .is_err()
+            {
+                let refused = load(&killed).err().unwrap().to_string();
+                assert!(refused.contains("last save was interrupted"), "{refused}");
+            }
+            mode(0o600);
+        }
+
+        let back = load(&killed).unwrap();
+        assert_eq!(back.history.len(), 300);
+        assert!(
+            back.history
+                .iter()
+                .all(|h| h.note.as_deref() == Some("note"))
+        );
+        assert!(!journal_of(&killed).exists(), "the save was taken back");
+    }
+
+    /// Another WebProbe saving right now is no interrupted save.
+    #[test]
+    fn a_project_is_read_beside_the_journal_of_a_save_going_on() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let data = ProjectData {
+            history: vec![entry(1, "")].into(),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        let mut other = rusqlite::Connection::open(&path).unwrap();
+        let tx = other.transaction().unwrap();
+        tx.execute("DELETE FROM history", []).unwrap();
+        assert!(journal_of(&path).exists());
+        assert_eq!(load(&path).unwrap().history.len(), 1);
+        tx.commit().unwrap();
+        assert_eq!(row_count(&path), 0);
     }
 
     #[test]

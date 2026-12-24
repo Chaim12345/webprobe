@@ -100,6 +100,7 @@ webprobe_core::net::tool_slot!(
 
 /// Close the browsers WebProbe opened (whole process trees). Burp's browser
 /// closes when Burp exits; leaving them would keep tens of processes running.
+/// The one a crawl or the DOM probe drives right now goes with them (#1829).
 pub fn close_launched_browsers(shared: &webprobe_core::net::Shared) {
     let launched: LaunchedBrowsers = shared.tool_state.get_or_insert();
     let drained: Vec<(u32, String)> = launched.lock().drain(..).collect();
@@ -110,6 +111,7 @@ pub fn close_launched_browsers(shared: &webprobe_core::net::Shared) {
             std::time::Duration::from_secs(2),
         );
     }
+    webprobe_core::driven_browser::end_all();
 }
 
 /// A private HOME for the browser whose NSS database (~/.pki/nssdb, where

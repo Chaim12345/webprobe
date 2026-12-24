@@ -586,7 +586,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .show(ui, |ui| {
             crate::tools::hint(
                 ui,
-                "The same macro as text, to copy out or paste in. Separate steps with a line starting with ###. On that line: 'https' sends the step over TLS; 'derive=csrf,token@1' fills parameters from the previous response (or step 1's); 'preset=user:bob' sets a fixed value (%20 for a space); 'capture=token:expression' takes a value from this response by regular expression; 'nocookies' leaves out the session cookie jar's cookies and 'noaccept' keeps this response's cookies out of the jar.",
+                "The same macro as text, to copy out or paste in. Separate steps with a line starting with ###. On that line: 'https' sends the step over TLS; 'derive=csrf,token@1' fills parameters from the previous response (or step 1's); 'preset=user:bob' sets a fixed value (%20 for a space); 'capture=token:expression' takes a value from this response by regular expression; 'crlf' ends the body's lines with CRLF (a multipart form) and 'base64' takes the body in base64; 'nocookies' leaves out the session cookie jar's cookies and 'noaccept' keeps this response's cookies out of the jar.",
             );
             egui::ScrollArea::vertical()
                 .id_salt("macro_scroll")
