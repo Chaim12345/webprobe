@@ -151,6 +151,32 @@ fn count_pairs(text: &str, sep: char) -> usize {
         .count()
 }
 
+/// How many parameters `request` has: URL, body (form) and cookie ones.
+pub fn parameter_count(request: &[u8]) -> usize {
+    let req = crate::util::parse_http(request);
+    let query = req.path.split_once('?').map_or("", |(_, query)| query);
+    let query = query.split('#').next().unwrap_or_default();
+    let body = request.get(req.head_len..).unwrap_or_default();
+    count_parameters(&req.headers, query, body)
+}
+
+fn count_parameters(headers: &[(String, String)], query: &str, body: &[u8]) -> usize {
+    let values = |name: &'static str| {
+        let named = headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(name));
+        named.map(|(_, v)| v.as_str())
+    };
+    let form = values("Content-Type").any(|v| {
+        v.to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
+    });
+    let in_body = match form {
+        true => count_pairs(String::from_utf8_lossy(body).trim(), '&'),
+        false => 0,
+    };
+    let in_cookies: usize = values("Cookie").map(|v| count_pairs(v, ';')).sum();
+    count_pairs(query, '&') + in_body + in_cookies
+}
+
 /// The text of a message, and its bytes when the text cannot hold them.
 fn text_and_bytes(message: &[u8]) -> (Arc<str>, Option<Arc<[u8]>>) {
     let text = String::from_utf8_lossy(message);
@@ -212,32 +238,8 @@ impl OrganizerItem {
         };
         let (path, query) = target.split_once('?').unwrap_or((&target, ""));
         let query = query.split('#').next().unwrap_or_default();
-        let mut params = if query.is_empty() {
-            0
-        } else {
-            count_pairs(query, '&')
-        };
-        let header = |name: &str| {
-            req.headers
-                .iter()
-                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v.as_str())
-                .collect::<Vec<_>>()
-        };
-        let form = header("Content-Type").iter().any(|v| {
-            v.to_ascii_lowercase()
-                .starts_with("application/x-www-form-urlencoded")
-        });
-        if form {
-            let body = self.request.get(req.head_len..).unwrap_or_default();
-            if !body.trim().is_empty() {
-                params += count_pairs(body.trim(), '&');
-            }
-        }
-        params += header("Cookie")
-            .iter()
-            .map(|v| count_pairs(v, ';'))
-            .sum::<usize>();
+        let body = self.request.as_bytes().get(req.head_len..);
+        let params = count_parameters(&req.headers, query, body.unwrap_or_default());
         let status_code = if self.response.is_empty() {
             String::new()
         } else {

@@ -933,13 +933,6 @@ fn path_extension(path: &str) -> &str {
     last.rfind('.').map(|i| &last[i + 1..]).unwrap_or("")
 }
 
-/// How many parameters `req` has, for a column of the Logger. `None` for a
-/// request too long to be read for that.
-pub(crate) fn parameter_count(req: &[u8]) -> Option<u32> {
-    const LONGEST: usize = 64 << 10;
-    (req.len() <= LONGEST).then(|| request_parameters(req).len() as u32)
-}
-
 /// The parameters `req` carries, for the target analyzer: the kind of place
 /// and the name of each, in request order. Every one of them, unlike
 /// [`audit_points`]: no cap, no skip list and no values nested in values. A
