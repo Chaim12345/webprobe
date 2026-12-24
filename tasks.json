@@ -2617,7 +2617,7 @@
       "acceptance": "The project file of the demo scan (66,752 items, 50 MB in format 3) is at most 60 % of its size when saved to a new file. Every message and row reads the same. Nothing packed with a dictionary, nor the dictionary, is written to another project. Files of format 3 and 4 stay what they are when they are saved in place. No save, open or search is slower by more than a tenth.",
       "effort": "L",
       "status": "todo",
-      "notes": "Asked for on 2026-12-24 (compress item records, zstd for messages). Written on feat/project-format-5; to be measured against the acceptance."
+      "notes": "Asked for on 2026-12-24 (compress item records, zstd for messages). Written on feat/project-format-5, all tests pass, not merged: it misses its acceptance. Measured 2026-12-24, median of three rounds in turn with format 4. Size: demo scan 35.0 MB, 70 % of format 3 (50.0 MB; 60 % asked) and 54 % of format 4 (65.2 MB); 200,000 made-up items 335 MB against 439 MB. Save to a new file: demo scan 2.07 s against 1.87 s, made-up items 10.8 s against 8.3 s and slower in each round (a tenth allowed). Opening, searching, reading and saves in place show no steady difference; the machine was short of memory and the times spread widely. Next: find where the full save spends the extra time, and pack history_texts (11 MB of the demo scan)."
     },
     {
       "id": "AC-1",
