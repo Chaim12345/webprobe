@@ -4004,9 +4004,17 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
     ["CONNECTING", "OPEN", "CLOSING", "CLOSED"].forEach(function (k) { window.WebSocket[k] = OrigWs[k]; });
   }
   if (typeof RegExp === "function") {
-    var OrigRe = window.RegExp;
-    window.RegExp = function (pt) { record("RegExp", pt); return Reflect.construct(OrigRe, arguments); };
-    window.RegExp.prototype = OrigRe.prototype;
+    // A proxy, not a function: pages read RegExp.$1 and the other members
+    // of the last match, which change all the time, call RegExp.escape, and
+    // extend the class. The real constructor, not the proxy, is the
+    // receiver of its own accessors.
+    var proxyRe = new Proxy(window.RegExp, {
+      construct: function (re, args, nt) { record("RegExp", args[0]); return Reflect.construct(re, args, nt); },
+      apply: function (re, self, args) { record("RegExp", args[0]); return Reflect.apply(re, self, args); },
+      get: function (re, k, r) { return Reflect.get(re, k, r === proxyRe ? re : r); },
+      set: function (re, k, v, r) { return Reflect.set(re, k, v, r === proxyRe ? re : r); }
+    });
+    window.RegExp = proxyRe;
   }
   if (typeof XMLHttpRequest === "function" && XMLHttpRequest.prototype.open) {
     var origOpen = XMLHttpRequest.prototype.open;
