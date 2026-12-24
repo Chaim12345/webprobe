@@ -297,22 +297,21 @@ fn hash_of(body: &Body) -> BodyHash {
     }
 }
 
-fn packer() -> flate2::Compress {
-    flate2::Compress::new(flate2::Compression::new(6), false)
+fn packer() -> libdeflater::Compressor {
+    libdeflater::Compressor::new(libdeflater::CompressionLvl::default())
 }
 
 /// The bytes a body row holds, and how: deflated only when that saves at
 /// least a tenth, so images and compressed downloads are not made slower to
 /// load for nothing.
-fn encode_body<'a>(packer: &mut flate2::Compress, bytes: &'a [u8]) -> (i64, Cow<'a, [u8]>) {
+fn encode_body<'a>(packer: &mut libdeflater::Compressor, bytes: &'a [u8]) -> (i64, Cow<'a, [u8]>) {
     if bytes.len() >= MIN_COMPRESS {
-        packer.reset();
         // Room for nine tenths and no more: a body that needs more is
         // stored as it is, and the compressor stops as soon as that shows.
-        let mut packed = Vec::with_capacity(bytes.len() - bytes.len().div_ceil(10));
-        if let Ok(flate2::Status::StreamEnd) =
-            packer.compress_vec(bytes, &mut packed, flate2::FlushCompress::Finish)
-        {
+        let mut packed = vec![0; bytes.len() - bytes.len().div_ceil(10)];
+        if let Ok(len) = packer.deflate_compress(bytes, &mut packed) {
+            packed.truncate(len);
+            packed.shrink_to_fit();
             return (CODEC_DEFLATE, Cow::Owned(packed));
         }
     }
@@ -582,13 +581,24 @@ fn drop_bodies(
     Ok(())
 }
 
+const WRONG_LENGTH: &str = "its length does not match";
+/// The room [`Inflater::view`] keeps between messages; more is given back.
+const ROOM: usize = 4 << 20;
+
 /// Unpacks bodies one after the other. Setting a decompressor up costs more
 /// than the few kilobytes of most messages, so whoever unpacks many keeps one.
-struct Inflater(flate2::Decompress);
+struct Inflater {
+    inflate: libdeflater::Decompressor,
+    /// What [`Self::view`] unpacks into, message after message.
+    room: Vec<u8>,
+}
 
 impl Inflater {
     fn new() -> Self {
-        Inflater(flate2::Decompress::new(false))
+        Inflater {
+            inflate: libdeflater::Decompressor::new(),
+            room: Vec::new(),
+        }
     }
 
     /// The bytes of a body row, checked against the length the row states; the
@@ -599,34 +609,71 @@ impl Inflater {
         raw_len: i64,
         data: &'a [u8],
     ) -> Result<Cow<'a, [u8]>, &'static str> {
-        const WRONG_LENGTH: &str = "its length does not match";
         let raw_len = usize::try_from(raw_len).map_err(|_| "its length is negative")?;
         match codec {
             CODEC_STORED if data.len() == raw_len => Ok(Cow::Borrowed(data)),
             CODEC_STORED => Err(WRONG_LENGTH),
             CODEC_DEFLATE => {
-                // The stated length is not trusted with the allocation: deflate
-                // makes no more than 1,032 bytes of one. A byte past it is
-                // enough to see that the row is wrong.
-                let most = data.len().saturating_mul(1032);
                 let mut out = Vec::new();
-                out.try_reserve_exact(raw_len.min(most).saturating_add(1))
-                    .map_err(|_| WRONG_LENGTH)?;
-                self.0.reset(false);
-                let end = flate2::FlushDecompress::Finish;
-                let done = self.0.decompress_vec(data, &mut out, end);
-                if out.len() > raw_len {
-                    return Err(WRONG_LENGTH);
-                }
-                if !matches!(done, Ok(flate2::Status::StreamEnd)) {
-                    return Err("it does not decompress");
-                }
-                if out.len() != raw_len {
-                    return Err(WRONG_LENGTH);
-                }
+                self.inflate_into(raw_len, data, &mut out)?;
                 Ok(Cow::Owned(out))
             }
             _ => Err("it is compressed in a way this build does not know"),
+        }
+    }
+
+    /// [`Self::unpack`] for a look at many messages, one after the other: the
+    /// bytes are there until the next one.
+    fn view<'a>(
+        &'a mut self,
+        codec: i64,
+        raw_len: i64,
+        data: &'a [u8],
+    ) -> Result<&'a [u8], &'static str> {
+        match usize::try_from(raw_len) {
+            Ok(len) if codec == CODEC_DEFLATE => {
+                let mut room = std::mem::take(&mut self.room);
+                let done = self.inflate_into(len, data, &mut room);
+                self.room = room;
+                done?;
+                Ok(&self.room)
+            }
+            _ => match self.unpack(codec, raw_len, data)? {
+                Cow::Borrowed(bytes) => Ok(bytes),
+                Cow::Owned(bytes) => {
+                    self.room = bytes;
+                    Ok(&self.room)
+                }
+            },
+        }
+    }
+
+    /// Unpack a deflated body of `raw_len` bytes into `out`, whose old content
+    /// is written over.
+    fn inflate_into(
+        &mut self,
+        raw_len: usize,
+        data: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), &'static str> {
+        // The stated length is not trusted with the allocation: deflate makes
+        // no more than 1,032 bytes of one.
+        if raw_len > data.len().saturating_mul(1032) {
+            return Err(WRONG_LENGTH);
+        }
+        if out.capacity() > ROOM && raw_len <= ROOM {
+            *out = Vec::new();
+        }
+        if out.len() < raw_len {
+            out.try_reserve_exact(raw_len - out.len())
+                .map_err(|_| WRONG_LENGTH)?;
+            out.resize(raw_len, 0);
+        }
+        out.truncate(raw_len);
+        match self.inflate.deflate_decompress(data, out) {
+            Ok(len) if len == raw_len => Ok(()),
+            Ok(_) | Err(libdeflater::DecompressionError::InsufficientSpace) => Err(WRONG_LENGTH),
+            Err(libdeflater::DecompressionError::BadData) => Err("it does not decompress"),
         }
     }
 
@@ -2834,6 +2881,56 @@ mod tests {
         let second = back[1].response.as_ref().unwrap();
         assert_eq!(&first[..], &page()[..]);
         assert_eq!(first.as_ptr(), second.as_ptr(), "one body in memory too");
+    }
+
+    /// Earlier builds packed and unpacked with zlib. Both ways round: what they
+    /// wrote is read here, and what is written here they can read.
+    #[test]
+    fn messages_are_packed_as_earlier_builds_do() {
+        let words = page();
+        let long = page().repeat(400);
+        for bytes in [&words, &long] {
+            let mut zlib = flate2::Compress::new(flate2::Compression::new(6), false);
+            let mut theirs = Vec::with_capacity(bytes.len());
+            zlib.compress_vec(bytes, &mut theirs, flate2::FlushCompress::Finish)
+                .unwrap();
+            let len = bytes.len() as i64;
+            let mut inflater = Inflater::new();
+            let unpacked = inflater.unpack(CODEC_DEFLATE, len, &theirs).unwrap();
+            assert!(unpacked[..] == bytes[..]);
+            let viewed = inflater.view(CODEC_DEFLATE, len, &theirs).unwrap();
+            assert!(viewed == &bytes[..]);
+
+            let (codec, ours) = encode_body(&mut packer(), bytes);
+            assert_eq!(codec, CODEC_DEFLATE);
+            let mut read = Vec::new();
+            std::io::Read::read_to_end(
+                &mut flate2::read::DeflateDecoder::new(&ours[..]),
+                &mut read,
+            )
+            .unwrap();
+            assert!(read == bytes[..]);
+        }
+    }
+
+    /// One look after the other in the same room: a short message after a long
+    /// one has nothing of it, and a damaged one is an error and harms no other.
+    #[test]
+    fn a_look_at_a_message_leaves_nothing_for_the_next() {
+        let (long, short) = (page().repeat(3), page());
+        let mut inflater = Inflater::new();
+        let pack = |bytes: &[u8]| encode_body(&mut packer(), bytes).1.into_owned();
+        let (long_packed, short_packed) = (pack(&long), pack(&short));
+        let mut look = |raw: &[u8], data: &[u8]| {
+            (inflater.view(CODEC_DEFLATE, raw.len() as i64, data)).map(|bytes| bytes == raw)
+        };
+        assert_eq!(look(&long, &long_packed), Ok(true));
+        assert_eq!(look(&short, &short_packed), Ok(true));
+        assert!(look(&short, &long_packed).is_err());
+        assert!(look(&long, &short_packed).is_err());
+        assert!(look(&long, &[0xff; 40]).is_err());
+        assert_eq!(look(&long, &long_packed), Ok(true));
+        assert_eq!(inflater.view(CODEC_STORED, 3, b"abc"), Ok(&b"abc"[..]));
     }
 
     #[test]
