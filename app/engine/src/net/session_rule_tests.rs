@@ -135,18 +135,25 @@ fn a_session_check_looks_only_where_it_is_told_to() {
     assert!(!how.finds("", redirect).unwrap());
 }
 
+/// The macros "login" and "look": one signs in, one asks for a page that
+/// needs it.
+fn sign_in_and_look(shared: &Shared, port: u16) {
+    let step = |path: &str| format!("GET {path} HTTP/1.1\nHost: 127.0.0.1:{port}");
+    let (sign_in, look) = (step("/login"), step("/protected"));
+    let mut macros = shared.session.macros.lock();
+    for (name, request) in [("login", sign_in), ("look", look)] {
+        let name = name.into();
+        macros.push(Macro { name, request });
+    }
+}
+
 /// A check with a macro does not send the request; a valid session ends the
 /// rules when the rule says so.
 #[test]
 fn a_session_is_checked_by_macro_and_a_valid_one_ends_the_rules() {
     let shared = Shared::in_memory();
     let (port, logins) = app();
-    for (name, path) in [("login", "/login"), ("look", "/protected")] {
-        shared.session.macros.lock().push(Macro {
-            name: name.into(),
-            request: format!("GET {path} HTTP/1.1\nHost: 127.0.0.1:{port}"),
-        });
-    }
+    sign_in_and_look(&shared, port);
     let mut check = rule("check session", "login", &["Scanner"]);
     check.check = "^wel".into();
     check.check_invalid_on_match = false;
@@ -188,12 +195,7 @@ fn a_session_is_checked_by_macro_and_a_valid_one_ends_the_rules() {
 fn a_check_by_macro_leaves_the_last_answer_alone() {
     let shared = Shared::in_memory();
     let (port, _) = app();
-    for (name, path) in [("login", "/login"), ("look", "/protected")] {
-        shared.session.macros.lock().push(Macro {
-            name: name.into(),
-            request: format!("GET {path} HTTP/1.1\nHost: 127.0.0.1:{port}"),
-        });
-    }
+    sign_in_and_look(&shared, port);
     assert!(run_macro(&shared, "login").is_some());
     let mut check = rule("check session", "login", &["Scanner"]);
     check.check = "welcome".into();
