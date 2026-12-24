@@ -1226,6 +1226,12 @@ mod logger_menu_tests {
     #[test]
     fn settings_opens_with_an_empty_search() {
         let mut app = App::new(net::Shared::in_memory());
+        // Closing Settings saves the session, on another thread: into a
+        // scratch directory, not into the directory the tests run in.
+        let scratch =
+            std::env::temp_dir().join(format!("wp-settings-search-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        app.proj.path = scratch.join("p.json").to_string_lossy().into_owned();
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
         let run = |app: &mut App, ctx: &egui::Context| {
