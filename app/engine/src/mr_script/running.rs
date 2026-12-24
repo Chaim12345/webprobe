@@ -1,0 +1,173 @@
+//! The JVMs of the scripts that have run: one for each script, started when it
+//! is first used and again after it stopped (#1847).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// How often a script is started again before it is left.
+const RESTARTS: u32 = 3;
+/// How long after a start the next one may come: a script that stops or fails
+/// at once must not start a JVM for every message.
+const PAUSE: Duration = Duration::from_secs(10);
+
+/// Why there is nothing to run the script with.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unusable<E> {
+    /// It was just tried, and does not start.
+    Failed(E),
+    /// It was started a moment ago and has stopped, or does not start.
+    Resting,
+    /// It has stopped too often.
+    GivenUp,
+}
+
+struct Slot<T> {
+    running: Option<T>,
+    starts: u32,
+    last_start: Option<Instant>,
+}
+
+/// `T` is what runs a script.
+pub struct Running<T>(Mutex<HashMap<String, Arc<Mutex<Slot<T>>>>>);
+
+impl<T: Clone> Running<T> {
+    pub fn new() -> Self {
+        Running(Mutex::new(HashMap::new()))
+    }
+
+    /// What runs the script `key`: the one that does, if `healthy` says so,
+    /// or a fresh one. Others that want the same script wait for its start.
+    /// A failure for which `passing` holds is not the script's, and does not
+    /// count.
+    pub fn usable<E>(
+        &self,
+        key: &str,
+        now: Instant,
+        healthy: impl Fn(&T) -> bool,
+        passing: impl Fn(&E) -> bool,
+        start: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, Unusable<E>> {
+        let slot = {
+            let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let slot = all.entry(key.to_string()).or_insert_with(|| {
+                Arc::new(Mutex::new(Slot {
+                    running: None,
+                    starts: 0,
+                    last_start: None,
+                }))
+            });
+            Arc::clone(slot)
+        };
+        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(running) = slot.running.as_ref().filter(|r| healthy(r)) {
+            return Ok(running.clone());
+        }
+        slot.running = None;
+        if slot.starts > RESTARTS {
+            return Err(Unusable::GivenUp);
+        }
+        if slot
+            .last_start
+            .is_some_and(|last| now.saturating_duration_since(last) < PAUSE)
+        {
+            return Err(Unusable::Resting);
+        }
+        slot.last_start = Some(now);
+        match start() {
+            Ok(running) => {
+                slot.starts += 1;
+                slot.running = Some(running.clone());
+                Ok(running)
+            }
+            Err(e) => {
+                if !passing(&e) {
+                    slot.starts += 1;
+                }
+                Err(Unusable::Failed(e))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    type Jvm = Arc<AtomicBool>;
+
+    fn healthy(jvm: &Jvm) -> bool {
+        jvm.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn a_stopped_script_runs_again_three_times_and_is_then_left() {
+        let scripts = Running::<Jvm>::new();
+        let begin = Instant::now();
+        let mut starts = 0;
+        let mut at = |seconds| {
+            scripts.usable(
+                "a",
+                begin + Duration::from_secs(seconds),
+                healthy,
+                |_: &&str| false,
+                || {
+                    starts += 1;
+                    Ok(Arc::new(AtomicBool::new(true)))
+                },
+            )
+        };
+        for round in 0..=3 {
+            let jvm = at(round * 100).unwrap();
+            assert!(Arc::ptr_eq(&jvm, &at(round * 100 + 1).unwrap()), "kept");
+            jvm.store(false, Ordering::SeqCst);
+            if round < 3 {
+                let again = at(round * 100 + 2);
+                assert!(matches!(again, Err(Unusable::Resting)), "too soon");
+            }
+        }
+        assert!(matches!(at(1000), Err(Unusable::GivenUp)));
+        assert_eq!(starts, 4);
+    }
+
+    #[test]
+    fn a_failure_that_is_not_the_scripts_does_not_count() {
+        let scripts = Running::<Jvm>::new();
+        let begin = Instant::now();
+        let at = |n: u32, passing: bool| {
+            let now = begin + PAUSE * n;
+            let result = scripts.usable("a", now, healthy, |_| passing, || Err("no"));
+            result.unwrap_err()
+        };
+        for n in 0..20 {
+            assert_eq!(at(n, true), Unusable::Failed("no"));
+        }
+        for n in 20..24 {
+            assert_eq!(at(n, false), Unusable::Failed("no"));
+        }
+        assert_eq!(at(24, false), Unusable::GivenUp);
+    }
+
+    #[test]
+    fn two_first_uses_of_a_script_start_one_jvm() {
+        let scripts = Running::<Jvm>::new();
+        let starts = AtomicUsize::new(0);
+        let both = std::sync::Barrier::new(2);
+        let start = || {
+            starts.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            Ok::<_, &str>(Arc::new(AtomicBool::new(true)))
+        };
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    both.wait();
+                    let used = scripts.usable("a", Instant::now(), healthy, |_| false, start);
+                    assert!(used.is_ok());
+                });
+            }
+        });
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
+}
