@@ -124,12 +124,13 @@ pub fn read_request_outcome_within<R: Read>(
 
 /// Whether the client waits for a 100 before it sends its body (RFC 9110
 /// 10.1.1; an HTTP/1.0 client's `Expect` is ignored). `head` is in lower
-/// case.
+/// case, and says HTTP/2 for a stream of an HTTP/2 client.
 pub(super) fn expects_continue(head: &str) -> bool {
     let mut lines = head.lines();
     lines
         .next()
-        .is_some_and(|line| line.trim_end().ends_with("http/1.1"))
+        .map(str::trim_end)
+        .is_some_and(|line| line.ends_with("http/1.1") || line.ends_with("http/2"))
         && lines
             .filter_map(|line| line.strip_prefix("expect:"))
             .any(|value| value.trim() == "100-continue")

@@ -1148,6 +1148,7 @@ pub fn serve_h2_client<S: ProxyIo>(
     // The connection's addresses, for each stream's listener and client.
     let addrs = tls.get_ref().conn_addrs();
     let pipeline_shared = Arc::clone(&shared);
+    let limit = body_limit(&shared);
     let handler: webprobe_h2::h2_server::Handler = Arc::new(
         move |req: Vec<u8>, mut out: webprobe_h2::h2_server::ResponseWriter| {
             let _context = stream_ctx.install();
@@ -1156,16 +1157,12 @@ pub fn serve_h2_client<S: ProxyIo>(
                 addrs,
             };
             let head = webprobe_support::util::find_head_end(&req).unwrap_or(req.len());
-            let limit = body_limit(&pipeline_shared).min(webprobe_codec::codec::MAX_BODY);
-            if req.len() - head > limit {
-                let needs = "a request over HTTP/2";
-                return super::large_body::refuse_request(
-                    &pipeline_shared,
-                    &mut io,
-                    &req,
-                    (port, true),
-                    needs,
-                );
+            if io.out.has_more_body() || req.len() - head > limit {
+                // A stream has one request: nothing comes behind its body.
+                let mut behind = Vec::new();
+                let origin = (port, true);
+                super::large_body::serve(&pipeline_shared, &mut io, &req, origin, &mut behind);
+                return;
             }
             // A reset or closed stream flips the writer's closed flag.
             let (req, state, received) = receive_request(&pipeline_shared, &io, req, port, true);
@@ -1175,7 +1172,7 @@ pub fn serve_h2_client<S: ProxyIo>(
                 upstream_and_deliver(&pipeline_shared, &mut io, req, port, true, state, received);
         },
     );
-    webprobe_h2::h2_server::serve(&mut tls, handler);
+    webprobe_h2::h2_server::serve_holding(&mut tls, limit, handler);
     tls.conn.send_close_notify();
     let _ = tls.get_ref().set_nonblocking_io(false);
     let _ = tls.flush();

@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -55,14 +55,6 @@ const OUTPUT_LOW: usize = 256 * 1024;
 /// (PING / SETTINGS replies it never reads). Responses stop at
 /// [`OUTPUT_LOW`], so they never reach it.
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
-/// Largest request body held for one stream. The handler of a larger one gets
-/// the request as far as it came, over this size, to answer that it is too
-/// large (#1826).
-const MAX_REQUEST_BODY: usize = if cfg!(test) {
-    64 * 1024
-} else {
-    webprobe_codec::codec::MAX_BODY
-};
 const MAX_WINDOW: i64 = 0x7fff_ffff;
 
 const NO_ERROR: u32 = 0x0;
@@ -78,7 +70,9 @@ const ENHANCE_YOUR_CALM: u32 = 0xb;
 
 /// Runs one request: `raw` is the request as HTTP/1.1 bytes; the response
 /// goes into the writer as HTTP/1.1 bytes (head, then the body framed by
-/// Content-Length, chunked, or ended by dropping the writer).
+/// Content-Length, chunked, or ended by dropping the writer). A body larger
+/// than the connection holds is not all in `raw`: the handler reads the rest
+/// from the writer ([`ResponseWriter::has_more_body`]).
 pub type Handler = Arc<dyn Fn(Vec<u8>, ResponseWriter) + Send + Sync>;
 
 /// Where a stream's handler writes its HTTP/1.1 response. Writes fail once
@@ -87,12 +81,82 @@ pub type Handler = Arc<dyn Fn(Vec<u8>, ResponseWriter) + Send + Sync>;
 pub struct ResponseWriter {
     tx: mpsc::SyncSender<Vec<u8>>,
     closed: Arc<AtomicBool>,
+    body: Option<RestOfBody>,
     // Last: dropped after `tx`, so the loop it wakes sees the end.
     wake: Wake,
 }
 
-/// Ends the connection loop's idle wait: after each write of a handler and,
-/// on drop, when its response is over.
+impl ResponseWriter {
+    /// Whether the request's body goes on after what the handler was given:
+    /// it is read from here, as HTTP/1.1 bytes, while the client sends it
+    /// (#1826). A read of nothing is its end, or the client is gone; the
+    /// body's own framing tells which.
+    pub fn has_more_body(&self) -> bool {
+        self.body.is_some()
+    }
+}
+
+/// The handler's end of a request body that is still on its way. At most a
+/// flow-control window of it waits here: the client may send as much more as
+/// was read.
+struct RestOfBody {
+    rx: mpsc::Receiver<BodyPart>,
+    part: Vec<u8>,
+    /// How much of `part` was read.
+    at: usize,
+    read: Arc<AtomicUsize>,
+}
+
+/// Body bytes as HTTP/1.1 has them, and what they count in the stream's
+/// flow-control window.
+struct BodyPart {
+    bytes: Vec<u8>,
+    counts: usize,
+}
+
+/// The connection's end of a request body that its handler reads as it comes.
+struct Upload {
+    /// None once the handler reads no more.
+    tx: Option<mpsc::Sender<BodyPart>>,
+    /// Bytes of the window the handler has read since it was last given back.
+    read: Arc<AtomicUsize>,
+    /// The client did not declare a length: the handler gets chunks.
+    chunked: bool,
+}
+
+impl Upload {
+    /// Hand over `data`, which counts `counts` in the window; `last`: the
+    /// body ends with it.
+    fn pass(&mut self, data: Vec<u8>, counts: usize, last: bool) {
+        let mut bytes = data;
+        if self.chunked {
+            bytes = chunk(&bytes);
+            if last {
+                bytes.extend_from_slice(b"0\r\n\r\n");
+            }
+        }
+        if bytes.is_empty() && counts == 0 {
+            return;
+        }
+        if let Some(tx) = &self.tx
+            && tx.send(BodyPart { bytes, counts }).is_err()
+        {
+            self.tx = None;
+        }
+    }
+}
+
+/// `data` as one chunk of a chunked body; nothing for no data, which would
+/// end the body.
+fn chunk(data: &[u8]) -> Vec<u8> {
+    if data.is_empty() {
+        return Vec::new();
+    }
+    [format!("{:x}\r\n", data.len()).as_bytes(), data, b"\r\n"].concat()
+}
+
+/// Ends the connection loop's idle wait: after each write of a handler, after
+/// it read of the request's body and, on drop, when its response is over.
 struct Wake(mpsc::SyncSender<()>);
 
 impl Wake {
@@ -137,8 +201,24 @@ impl Write for ResponseWriter {
 }
 
 impl Read for ResponseWriter {
-    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-        Ok(0)
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Some(body) = &mut self.body else {
+            return Ok(0);
+        };
+        while body.at == body.part.len() {
+            let Ok(next) = body.rx.recv() else {
+                return Ok(0);
+            };
+            body.part = next.bytes;
+            body.at = 0;
+            body.read.fetch_add(next.counts, Ordering::SeqCst);
+            self.wake.now();
+        }
+        let left = &body.part[body.at..];
+        let n = left.len().min(buf.len());
+        buf[..n].copy_from_slice(&left[..n]);
+        body.at += n;
+        Ok(n)
     }
 }
 
@@ -160,9 +240,10 @@ struct Stream {
     method: String,
     head: Vec<u8>,
     body: Vec<u8>,
+    /// The handler has the request, or as much of it as was held.
     req_done: bool,
-    /// Its body is too large: what still comes of it is dropped.
-    too_large: bool,
+    /// The rest of the body, until the client has sent all of it.
+    upload: Option<Upload>,
     recv_window: i64,
     send_window: i64,
     rx: Option<mpsc::Receiver<Vec<u8>>>,
@@ -186,6 +267,9 @@ struct ConnError(u32, String);
 /// What the connection knows about its peer and its streams.
 struct Conn {
     handler: Handler,
+    /// Most bytes of a request body that are held for its handler. A larger
+    /// one is read by the handler as it comes.
+    max_body: usize,
     dec: hpack::Decoder<'static>,
     streams: HashMap<u32, Stream>,
     last_stream: u32,
@@ -210,8 +294,15 @@ struct Conn {
 /// must be non-blocking (or return `WouldBlock`/`TimedOut` when idle); it
 /// returns when the peer closes, after GOAWAY, or on an I/O error.
 pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
+    serve_holding(io, webprobe_codec::codec::MAX_BODY, handler);
+}
+
+/// As [`serve`], holding at most `max_body` bytes of a request body: the
+/// handler of a larger one reads it as it comes (#1826).
+pub fn serve_holding<S: Read + Write>(io: &mut S, max_body: usize, handler: Handler) {
     let (wake, woken) = mpsc::sync_channel::<()>(1);
     let mut conn = Conn::new(handler, wake);
+    conn.max_body = max_body;
     conn.dec.set_max_table_size(HEADER_TABLE_SIZE);
     // Our SETTINGS: MAX_CONCURRENT_STREAMS, MAX_HEADER_LIST_SIZE, ENABLE_PUSH 0.
     let mut settings = Vec::new();
@@ -272,6 +363,7 @@ pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
                 break Err(e);
             }
         }
+        progressed |= conn.pump_uploads();
         progressed |= conn.pump_responses();
         if conn.out.len() > MAX_OUTPUT {
             break Err(ConnError(
@@ -393,6 +485,7 @@ impl Conn {
     fn new(handler: Handler, wake: mpsc::SyncSender<()>) -> Self {
         Conn {
             handler,
+            max_body: webprobe_codec::codec::MAX_BODY,
             dec: hpack::Decoder::new(),
             streams: HashMap::new(),
             last_stream: 0,
@@ -609,42 +702,35 @@ impl Conn {
                 let payload = data_payload(f.flags, &f.payload)
                     .map_err(|e| ConnError(PROTOCOL_ERROR, e.to_string()))?
                     .to_vec();
-                let Some(s) = self.streams.get_mut(&f.stream) else {
+                let ends = f.flags & FLAG_END_STREAM != 0;
+                let Some(s) =
+                    (self.streams.get_mut(&f.stream)).filter(|s| !s.req_done || s.upload.is_some())
+                else {
                     self.stream_reset(f.stream, STREAM_CLOSED);
                     return Ok(());
                 };
-                if s.too_large {
-                    s.too_large = f.flags & FLAG_END_STREAM == 0;
-                    return Ok(());
-                }
-                if s.req_done {
-                    self.stream_reset(f.stream, STREAM_CLOSED);
-                    return Ok(());
-                }
                 s.recv_window -= len;
                 if s.recv_window < 0 {
                     self.stream_reset(f.stream, FLOW_CONTROL_ERROR);
                     return Ok(());
                 }
-                s.body.extend_from_slice(&payload);
-                if s.body.len() > MAX_REQUEST_BODY {
-                    s.too_large = f.flags & FLAG_END_STREAM == 0;
-                    self.dispatch(f.stream);
+                if let Some(upload) = &mut s.upload {
+                    // The window comes back as the handler reads.
+                    upload.pass(payload, len as usize, ends);
+                    if ends {
+                        s.upload = None;
+                    }
                     return Ok(());
                 }
-                if f.flags & FLAG_END_STREAM != 0 {
-                    self.dispatch(f.stream);
-                } else if len > 0 {
-                    let _ = write_frame(
-                        &mut self.out,
-                        FRAME_WINDOW_UPDATE,
-                        0,
-                        f.stream,
-                        &(len as u32).to_be_bytes(),
-                    );
-                    if let Some(s) = self.streams.get_mut(&f.stream) {
-                        s.recv_window += len;
-                    }
+                s.body.extend_from_slice(&payload);
+                let over = s.body.len() > self.max_body;
+                if ends {
+                    self.dispatch(f.stream, true);
+                    return Ok(());
+                }
+                self.give_back(f.stream, len);
+                if over {
+                    self.dispatch(f.stream, false);
                 }
                 Ok(())
             }
@@ -658,15 +744,15 @@ impl Conn {
             .map_err(|e| ConnError(COMPRESSION_ERROR, e.to_string()))?;
         if let Some(s) = self.streams.get_mut(&id) {
             // Trailers: they must end the stream; their fields are dropped.
-            if s.too_large && end_stream {
-                s.too_large = false;
+            if end_stream && let Some(mut upload) = s.upload.take() {
+                upload.pass(Vec::new(), 0, true);
                 return Ok(());
             }
             if s.req_done || !end_stream {
                 self.stream_reset(id, PROTOCOL_ERROR);
                 return Ok(());
             }
-            self.dispatch(id);
+            self.dispatch(id, true);
             return Ok(());
         }
         if id <= self.last_stream {
@@ -685,6 +771,11 @@ impl Conn {
             self.stream_reset(id, PROTOCOL_ERROR);
             return Ok(());
         };
+        // A body that says it is too large to hold is not waited for.
+        let declared = (decoded.iter().flatten())
+            .find(|(name, _)| name.as_slice() == b"content-length")
+            .and_then(|(_, value)| std::str::from_utf8(value).ok()?.trim().parse().ok());
+        let over = declared.is_some_and(|length: usize| length > self.max_body);
         let closed = Arc::new(AtomicBool::new(false));
         self.streams.insert(
             id,
@@ -694,7 +785,7 @@ impl Conn {
                 head,
                 body: Vec::new(),
                 req_done: false,
-                too_large: false,
+                upload: None,
                 recv_window: DEFAULT_WINDOW,
                 send_window: self.peer_initial_window,
                 rx: None,
@@ -707,37 +798,89 @@ impl Conn {
                 cut: false,
             },
         );
-        if end_stream {
-            self.dispatch(id);
+        if end_stream || over {
+            self.dispatch(id, end_stream);
         }
         Ok(())
     }
 
-    /// The request of stream `id` is complete: run it.
-    fn dispatch(&mut self, id: u32) {
+    /// Let the client send `n` more body bytes on stream `id`.
+    fn give_back(&mut self, id: u32, n: i64) {
+        if n == 0 {
+            return;
+        }
+        if let Some(s) = self.streams.get_mut(&id) {
+            s.recv_window += n;
+            let more = (n as u32).to_be_bytes();
+            let _ = write_frame(&mut self.out, FRAME_WINDOW_UPDATE, 0, id, &more);
+        }
+    }
+
+    /// Run the request of stream `id`: it is `whole`, or its handler reads
+    /// the rest of the body as it comes.
+    fn dispatch(&mut self, id: u32, whole: bool) {
         let Some(s) = self.streams.get_mut(&id) else {
             return;
         };
         s.req_done = true;
         let mut raw = std::mem::take(&mut s.head);
-        if !s.body.is_empty()
-            && !String::from_utf8_lossy(&raw)
-                .to_ascii_lowercase()
-                .contains("\r\ncontent-length:")
-        {
+        let mut held = std::mem::take(&mut s.body);
+        let declared = String::from_utf8_lossy(&raw)
+            .to_ascii_lowercase()
+            .contains("\r\ncontent-length:");
+        let chunked = !whole && !declared;
+        let framing = if chunked {
+            Some("Transfer-Encoding: chunked".to_string())
+        } else {
+            (!declared && !held.is_empty()).then(|| format!("Content-Length: {}", held.len()))
+        };
+        if let Some(framing) = framing {
             raw.truncate(raw.len() - 2);
-            raw.extend_from_slice(format!("Content-Length: {}\r\n\r\n", s.body.len()).as_bytes());
+            raw.extend_from_slice(format!("{framing}\r\n\r\n").as_bytes());
         }
-        raw.append(&mut s.body);
+        if chunked {
+            held = chunk(&held);
+        }
+        raw.append(&mut held);
+        let mut body = None;
+        if !whole {
+            let (tx, rx) = mpsc::channel();
+            let read = Arc::new(AtomicUsize::new(0));
+            s.upload = Some(Upload {
+                tx: Some(tx),
+                read: Arc::clone(&read),
+                chunked,
+            });
+            body = Some(RestOfBody {
+                rx,
+                part: Vec::new(),
+                at: 0,
+                read,
+            });
+        }
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(16);
         s.rx = Some(rx);
         let writer = ResponseWriter {
             tx,
             closed: Arc::clone(&s.closed),
+            body,
             wake: Wake(self.wake.clone()),
         };
         let handler = Arc::clone(&self.handler);
         webprobe_support::util::spawn_contained("h2_server", move || handler(raw, writer));
+    }
+
+    /// Give the clients of uploads the window their handlers have read. True
+    /// when there was any.
+    fn pump_uploads(&mut self) -> bool {
+        let read: Vec<(u32, usize)> = (self.streams.iter())
+            .filter_map(|(&id, s)| Some((id, s.upload.as_ref()?.read.swap(0, Ordering::SeqCst))))
+            .filter(|&(_, n)| n > 0)
+            .collect();
+        for &(id, n) in &read {
+            self.give_back(id, n as i64);
+        }
+        !read.is_empty()
     }
 
     /// Move handler output into frames: HEADERS as soon as the head is in,
@@ -837,7 +980,7 @@ impl Conn {
                 moved = true;
                 continue;
             }
-            if s.finished && s.too_large {
+            if s.finished && s.upload.is_some() {
                 // The answer is complete: the client need not send the rest
                 // (RFC 9113 8.1).
                 self.stream_reset(id, NO_ERROR);
@@ -1086,6 +1229,8 @@ impl webprobe_support::io_traits::ProxyIo for ResponseWriter {
 }
 
 #[cfg(test)]
+mod upload_tests;
+#[cfg(test)]
 mod wake_tests;
 
 #[cfg(test)]
@@ -1170,9 +1315,9 @@ mod trailer_frame_tests {
         }
     }
 
-    /// #1826: the handler of a request over the limit gets what came of it,
-    /// so it can say so. What still comes is dropped, and once the answer is
-    /// out the client is told that the rest is not needed.
+    /// #1826: the handler of a request over the limit may answer without the
+    /// rest of it. What still comes is dropped, and once the answer is out
+    /// the client is told that the rest is not needed.
     #[test]
     fn a_request_over_the_limit_is_answered() {
         const ANSWER: &[u8] = b"HTTP/1.1 413 Content Too Large\r\nContent-Length: 2\r\n\r\nno";
@@ -1183,6 +1328,7 @@ mod trailer_frame_tests {
                 got.send(raw).unwrap();
             });
             let mut conn = Conn::new(handler, mpsc::sync_channel(1).0);
+            conn.max_body = 64 * 1024;
             conn.settings_seen = true;
             let mut block = Vec::new();
             for (name, value) in [
@@ -1204,7 +1350,7 @@ mod trailer_frame_tests {
             };
             frame(FRAME_HEADERS, FLAG_END_HEADERS, block);
             let part = vec![b'u'; DEFAULT_MAX_FRAME];
-            let parts = MAX_REQUEST_BODY / part.len() + 1;
+            let parts = 64 * 1024 / part.len() + 1;
             for _ in 0..parts + 2 {
                 frame(FRAME_DATA, 0, part.clone());
             }
@@ -1213,7 +1359,7 @@ mod trailer_frame_tests {
             }
             let raw = seen.recv_timeout(Duration::from_secs(20)).unwrap();
             assert!(raw.starts_with(b"POST /up HTTP/2\r\n"));
-            assert!(raw.ends_with(&part.repeat(parts)));
+            assert!(raw.ends_with(&chunk(&part.repeat(parts))));
             assert!(raw.len() < part.len() * (parts + 1));
             while conn.pump_responses() || !conn.streams.is_empty() {
                 std::thread::yield_now();
@@ -1280,7 +1426,7 @@ mod trailer_frame_tests {
             head: Vec::new(),
             body: Vec::new(),
             req_done: true,
-            too_large: false,
+            upload: None,
             recv_window: DEFAULT_WINDOW,
             send_window: DEFAULT_WINDOW,
             rx: None,

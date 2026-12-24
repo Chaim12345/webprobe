@@ -1,8 +1,8 @@
 //! Uploads larger than the proxy holds in memory (#1826).
 //!
 //! The limit is on what is held and stored, not on what is passed on: such a
-//! request goes to the server as the client sends it, over HTTP/1.1, and
-//! history keeps its first part. What would have to see or change the whole
+//! request goes to the server as the client sends it, over HTTP/1.1 also for a
+//! client that speaks HTTP/2, and history keeps its first part. What would have to see or change the whole
 //! body cannot, so then the request is refused with an answer the client can
 //! read, never cut. (A response over the limit streams through the proxy's
 //! sink, see [`super::engine::ProxySink`].)
