@@ -438,10 +438,8 @@ async fn request(
     if let Some(sink) = sink {
         match sink.head(&bare) {
             BodyMode::Buffer => {}
-            BodyMode::HeadOnly => {
-                stream.stop_sending(h3::error::Code::H3_REQUEST_CANCELLED);
-                return Ok(timed(bare));
-            }
+            // The dropped stream tells the server to stop.
+            BodyMode::HeadOnly => return Ok(timed(bare)),
             BodyMode::Stream if is_head || matches!(head.status().as_u16(), 204 | 304) => {
                 let sent = sink.wire(&render_head(&head, "Content-Length: 0\r\n"));
                 sink.end(sent.is_ok());
