@@ -106,6 +106,82 @@ fn browser_recovery_waits_for_the_login_and_uses_the_new_cookie() {
     assert!(shared.session.browser_recovery.pending().is_none());
 }
 
+/// Where Burp's "Check session is valid" looks, and how.
+#[test]
+fn a_session_check_looks_only_where_it_is_told_to() {
+    let page = b"HTTP/1.1 200 OK\r\nX-Note: Login first\r\n\r\n<a href=/login>sign in</a>";
+    let redirect = b"HTTP/1.1 302 Found\r\nLocation: /Login?next=1\r\n\r\nmoved";
+    let only = |headers, body, redirect| SessionCheck {
+        in_headers: headers,
+        in_body: body,
+        in_redirect: redirect,
+        ..SessionCheck::default()
+    };
+    // A page with a link to the login is not a redirect to it.
+    let to_login = only(false, false, true);
+    assert!(!to_login.finds("login", page).unwrap());
+    assert!(to_login.finds("login", redirect).unwrap());
+    assert!(only(false, true, false).finds("login", page).unwrap());
+    assert!(!only(false, true, false).finds("login", redirect).unwrap());
+    assert!(only(true, false, false).finds("login", page).unwrap());
+
+    let mut how = to_login;
+    how.case_sensitive = true;
+    assert!(!how.finds("login", redirect).unwrap());
+    assert!(!how.finds("/Login.next", redirect).unwrap());
+    how.regex = true;
+    assert!(how.finds("/Login.next", redirect).unwrap());
+    assert!(how.finds("(", redirect).is_err());
+    assert!(!how.finds("", redirect).unwrap());
+}
+
+/// A check with a macro does not send the request; a valid session ends the
+/// rules when the rule says so.
+#[test]
+fn a_session_is_checked_by_macro_and_a_valid_one_ends_the_rules() {
+    let shared = Shared::in_memory();
+    let (port, logins) = app();
+    for (name, path) in [("login", "/login"), ("look", "/protected")] {
+        shared.session.macros.lock().push(Macro {
+            name: name.into(),
+            request: format!("GET {path} HTTP/1.1\nHost: 127.0.0.1:{port}"),
+        });
+    }
+    let mut check = rule("check session", "login", &["Scanner"]);
+    check.check = "^wel".into();
+    check.check_invalid_on_match = false;
+    check.check_how = SessionCheck {
+        in_headers: false,
+        regex: true,
+        by_macro: "look".into(),
+        stop_if_valid: true,
+        ..SessionCheck::default()
+    };
+    let later = rule("set header", "X-Later: 1", &["Scanner"]);
+    shared.session.rules.lock().extend([check, later]);
+    let apply = || {
+        let req = format!("GET /echo HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let ctx = SendContext::capture();
+        let out = apply_session_rules_for(&shared, &ctx, "Scanner", req.as_bytes(), port, false);
+        String::from_utf8(out.unwrap()).unwrap()
+    };
+    // Not signed in: the login runs, and the rules go on.
+    let out = apply();
+    assert!(
+        out.contains("sid=ok") && out.contains("X-Later: 1"),
+        "{out}"
+    );
+    assert_eq!(logins.load(Ordering::SeqCst), 1);
+    // Signed in: nothing is changed any more.
+    let out = apply();
+    assert!(!out.contains("X-Later"), "{out}");
+    assert_eq!(logins.load(Ordering::SeqCst), 1);
+    // What cannot be checked is neither valid nor invalid.
+    shared.session.rules.lock()[0].check = "(".into();
+    assert!(apply().contains("X-Later: 1"));
+    assert_eq!(logins.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 fn check_session_logs_in_once_and_only_for_tools_in_scope() {
     let shared = Shared::new();

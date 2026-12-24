@@ -534,6 +534,65 @@ pub enum UrlScope {
     Own(ScopeRules),
 }
 
+/// How "check session" validates a session (Burp's "Check session is valid"),
+/// beside the text it looks for.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SessionCheck {
+    pub in_headers: bool,
+    pub in_body: bool,
+    /// The `Location` of a redirect.
+    pub in_redirect: bool,
+    pub regex: bool,
+    pub case_sensitive: bool,
+    /// The macro whose last response is looked at; empty to send the request
+    /// itself.
+    pub by_macro: String,
+    /// No later rule is applied to a request whose session is valid.
+    pub stop_if_valid: bool,
+}
+
+impl Default for SessionCheck {
+    fn default() -> Self {
+        Self {
+            in_headers: true,
+            in_body: true,
+            in_redirect: false,
+            regex: false,
+            case_sensitive: false,
+            by_macro: String::new(),
+            stop_if_valid: false,
+        }
+    }
+}
+
+impl SessionCheck {
+    /// The expression for `text`; an error when it is not a valid one.
+    pub fn expression(&self, text: &str) -> Result<regex::bytes::Regex, regex::Error> {
+        let literal = (!self.regex).then(|| regex::escape(text));
+        regex::bytes::RegexBuilder::new(literal.as_deref().unwrap_or(text))
+            .case_insensitive(!self.case_sensitive)
+            .build()
+    }
+
+    /// Whether `text` is where this check looks in `response` (its body
+    /// decoded). An empty text is nowhere.
+    pub fn finds(&self, text: &str, response: &[u8]) -> Result<bool, regex::Error> {
+        if text.is_empty() {
+            return Ok(false);
+        }
+        let expression = self.expression(text)?;
+        let parts = webprobe_support::util::parse_http(response);
+        let (head, body) = response.split_at(parts.head_len.min(response.len()));
+        let target = (self.in_redirect && parts.status.starts_with('3'))
+            .then(|| webprobe_support::util::get_header(&parts.headers, "Location"))
+            .flatten();
+        Ok((self.in_headers && expression.is_match(head))
+            || (self.in_body && expression.is_match(body))
+            || target.is_some_and(|to| expression.is_match(to.as_bytes())))
+    }
+}
+
 /// One session-handling rule. The local implementation supports the original's
 /// core actions: set a header, reuse a captured cookie, or run a macro first.
 #[derive(Clone, PartialEq)]
@@ -553,6 +612,7 @@ pub struct SessionRule {
     /// "check session": true when finding the expression means the session
     /// is invalid ("Please log in"), false when it means valid.
     pub check_invalid_on_match: bool,
+    pub check_how: SessionCheck,
     /// Beside `host_match`, which narrows it further.
     pub urls: UrlScope,
     /// Only requests with one of these parameters; empty for any request.
@@ -594,6 +654,7 @@ impl SessionRule {
                 .collect(),
             check: String::new(),
             check_invalid_on_match: true,
+            check_how: SessionCheck::default(),
             urls: UrlScope::All,
             named_params: Vec::new(),
             cookies: NameFilter::default(),

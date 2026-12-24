@@ -188,9 +188,15 @@ fn unreadable_rules_and_actions_are_named() {
     ] {
         assert!(notes.iter().any(|n| n.contains(part)), "{part}: {notes:#?}");
     }
-    // None of these has a known form in Burp's file.
-    let notes = add_session_rules(&mut json!({}), &[], &rules);
-    assert_eq!(notes.len(), 3, "{notes:?}");
+    // What Burp has no action for is left out and named.
+    let mut rules = rules;
+    rules[0].value = "X-Test: {token}".into();
+    rules[1].action = "use cookie".into();
+    let mut tree = json!({});
+    let notes = add_session_rules(&mut tree, &[], &rules);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    let out = &tree["sessions"]["session_handling_rules"]["rules"];
+    assert_eq!(out[0]["actions"][0]["type"], "invoke_extension", "{out}");
     // A scope that cannot be read back selects nothing.
     assert!(matches!(url_scope_from(&Value::Null), UrlScope::Own(s) if !s.in_scope("http://a/")));
 }
@@ -292,4 +298,189 @@ fn an_extension_action_after_a_macro_is_a_rule_behind_it() {
         url_scope_json(&rules[1].urls),
         url_scope_json(&rules[2].urls)
     );
+}
+
+/// Burp's own export with every action
+/// (qa/burp-captures-2026-12-24/macro-custom-params): it loads with the note
+/// a difference needs, and is written back in the same shape.
+#[test]
+fn every_burp_action_loads_and_saves_back_in_its_shape() {
+    let export = include_str!(
+        "../../../../qa/burp-captures-2026-12-24/macro-custom-params/project-options.json"
+    );
+    let tree: Value = serde_json::from_str(export).unwrap();
+    let shared = Shared::in_memory();
+    let mut notes = Vec::new();
+    crate::burp_config::apply_macros(
+        section(&tree, "macros").unwrap(),
+        &mut shared.session.macros.lock(),
+        &mut notes,
+    );
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(apply_session_rules(&tree, &shared, &mut notes), Some(3));
+    for part in [
+        "`prompt_for_browser_recovery` is not supported",
+        "`match_and_replace` is not supported",
+        "not every 10",
+        "Burp AI",
+        "the response to its own request",
+        "lang is set where the request has it",
+        "X-Only is also added",
+    ] {
+        assert!(notes.iter().any(|n| n.contains(part)), "{part}: {notes:#?}");
+    }
+    let rules = shared.session.rules.lock().clone();
+    let of =
+        |name: &str| -> Vec<&SessionRule> { rules.iter().filter(|r| r.name == name).collect() };
+    let actions = |name: &str| -> Vec<(String, String)> {
+        let rules = of(name).into_iter();
+        rules.map(|r| (r.action.clone(), r.value.clone())).collect()
+    };
+    let pair = |a: &str, v: &str| (a.to_string(), v.to_string());
+    assert_eq!(
+        actions("Rule 1"),
+        [
+            pair("set parameter", "lang=en"),
+            pair("use cookie jar", ""),
+            pair("check session", "Login"),
+            pair("run macro", "Login"),
+            pair("post-request macro", "Login"),
+            pair("set header", "X-Api: k1"),
+            pair("check session", BROWSER_RECOVERY),
+        ]
+    );
+    let (first, second) = (of("Rule 1")[2], of("Rule 1")[6]);
+    assert_eq!(
+        (&*first.check, first.check_invalid_on_match),
+        ("login", true)
+    );
+    assert_eq!(
+        first.check_how,
+        SessionCheck {
+            in_headers: false,
+            in_body: false,
+            in_redirect: true,
+            stop_if_valid: true,
+            ..SessionCheck::default()
+        }
+    );
+    assert_eq!(
+        (&*second.check, second.check_invalid_on_match),
+        ("Welcome", false)
+    );
+    assert_eq!(
+        second.check_how,
+        SessionCheck {
+            regex: true,
+            case_sensitive: true,
+            by_macro: "Login".into(),
+            stop_if_valid: true,
+            ..SessionCheck::default()
+        }
+    );
+    // Burp's word for its target scope.
+    assert!(of("Rule 2").iter().all(|r| r.urls == UrlScope::Target));
+    assert_eq!(actions("Rule 2")[0], pair("set cookie", "ck=1"));
+    assert_eq!(
+        actions("Rule 3"),
+        [
+            pair("invoke extension", "Sign request"),
+            pair("run macro", "Login"),
+            pair("invoke extension", "Sign request"),
+        ]
+    );
+
+    let mut out = json!({});
+    assert!(add_session_rules(&mut out, &[], &rules).is_empty());
+    let ours = section(&out, "session_handling_rules").unwrap()["rules"].clone();
+    let theirs = &section(&tree, "session_handling_rules").unwrap()["rules"];
+    // Burp's actions with what the notes above name changed.
+    let serial = json!(macro_serial("Login"));
+    let as_ours = |action: &Value| -> Vec<Value> {
+        let mut a = action.clone();
+        for at in [
+            "/macro_serial_number",
+            "/run_macro_action/macro_serial_number",
+        ] {
+            if let Some(n) = a.pointer_mut(at) {
+                *n = serial.clone();
+            }
+        }
+        match text(action, "type") {
+            "prompt_for_browser_recovery" | "match_and_replace" => return Vec::new(),
+            "set_param" if text(action, "add_as") != "cookie" => {
+                a["add_as"] = json!("url_parameter");
+                a["add_if_not_present"] = json!(false);
+            }
+            "set_header" => a["add_if_not_present"] = json!(true),
+            "run_post_request_macro" => a["pass_back"] = json!("current_response"),
+            "validate_session" => a["validate_every_num_requests"] = json!(false),
+            "run_macro" => {
+                a["tolerate_url_mismatch"] = json!(false);
+                a["invoke_extension_action"] = json!(false);
+                let handler = a.as_object_mut().unwrap().remove("extension_action");
+                if let Some(name) = handler {
+                    let after =
+                        json!({"action_name": name, "enabled": true, "type": "invoke_extension"});
+                    return vec![a, after];
+                }
+            }
+            _ => {}
+        }
+        vec![a]
+    };
+    assert_eq!(ours.as_array().unwrap().len(), 3);
+    for (n, ours) in ours.as_array().unwrap().iter().enumerate() {
+        let theirs = &theirs[n + 1];
+        let want = theirs["actions"].as_array().unwrap();
+        let want: Vec<Value> = want.iter().flat_map(as_ours).collect();
+        assert_eq!(ours["actions"], json!(want), "rule {}", n + 1);
+        for key in [
+            "description",
+            "enabled",
+            "include_in_scope",
+            "exclude_from_scope",
+            "url_scope",
+            "url_scope_advanced_mode",
+            "named_params",
+            "restrict_scope_to_named_params",
+        ] {
+            assert_eq!(ours[key], theirs[key], "rule {} {key}", n + 1);
+        }
+    }
+
+    // A project file from before Burp's word was known still has its scope.
+    assert!(url_scope_from(&json!({"url_scope": "target"})) == UrlScope::Target);
+}
+
+/// A check that cannot be made as Burp makes it does not become another one.
+#[test]
+fn a_session_check_that_cannot_be_read_is_left_out() {
+    let shared = Shared::in_memory();
+    let check = |more: Value| {
+        let mut action = json!({"type": "validate_session", "look_for": "(", "match_type": "regex",
+            "inspect_response_body": true, "match_indicates": "invalid",
+            "perform_action_if_invalid": true, "action": "run_macro",
+            "run_macro_action": {"macro_serial_number": 5}});
+        for (k, v) in more.as_object().unwrap() {
+            action[k] = v.clone();
+        }
+        action
+    };
+    let tree = json!({"sessions": {"session_handling_rules": {"rules": [{
+    "description": "checks", "enabled": true, "url_scope": "all", "tools_scope": ["Repeater"],
+    "actions": [
+        check(json!({})),
+        check(json!({"match_type": "literal", "validation_action": "run_macro",
+                     "macro_serial_number": 4})),
+        check(json!({"match_type": "literal"})),
+    ]}]}}});
+    let mut notes = Vec::new();
+    apply_session_rules(&tree, &shared, &mut notes);
+    let rules = shared.session.rules.lock().clone();
+    assert_eq!(rules.len(), 1, "{notes:#?}");
+    // Its macro is not there: it checks, and leaves the request alone.
+    assert_eq!((&*rules[0].check, &*rules[0].value), ("(", ""));
+    assert_eq!(rules[0].cookies, NameFilter::none());
+    assert_eq!(notes.len(), 3, "{notes:#?}");
 }

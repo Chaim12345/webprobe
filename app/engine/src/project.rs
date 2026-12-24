@@ -1242,6 +1242,9 @@ pub struct ProjectSessionRule {
     pub check: String,
     #[serde(default = "yes")]
     pub check_invalid_on_match: bool,
+    /// Rules saved before this was kept looked in the headers and the body.
+    #[serde(default)]
+    pub check_how: crate::net::SessionCheck,
     /// The URL scope in Burp's keys (`session_rules::url_scope_json`);
     /// none for all URLs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1267,6 +1270,7 @@ impl ProjectSessionRule {
             tools: rule.tools.clone(),
             check: rule.check.clone(),
             check_invalid_on_match: rule.check_invalid_on_match,
+            check_how: rule.check_how.clone(),
             // A scope Burp's keys cannot hold is written as one that cannot
             // be read, which selects nothing.
             url_scope: own.then(|| {
@@ -1288,6 +1292,7 @@ impl ProjectSessionRule {
             tools: self.tools.clone(),
             check: self.check.clone(),
             check_invalid_on_match: self.check_invalid_on_match,
+            check_how: self.check_how.clone(),
             urls: (self.url_scope.as_ref())
                 .map(crate::burp_config::session_rules::url_scope_from)
                 .unwrap_or_default(),
@@ -5703,6 +5708,11 @@ mod tests {
                 tools: vec!["Scanner".into(), "Repeater".into()],
                 check: "Please log in".into(),
                 check_invalid_on_match: false,
+                check_how: crate::net::SessionCheck {
+                    in_redirect: true,
+                    by_macro: "Login".into(),
+                    ..Default::default()
+                },
                 url_scope: Some(serde_json::json!({
                     "exclude_from_scope": [],
                     "include_in_scope": [{"enabled": true, "include_subdomains": false,
