@@ -258,8 +258,7 @@ tool_slot!(
 /// What is kept with the session's project.
 pub fn of(shared: &Shared) -> Arc<Vec<Kept>> {
     let slot: KeptSlot = shared.tool_state.get_or_insert();
-    let kept = slot.kept.lock().clone();
-    kept
+    slot.kept.lock().clone()
 }
 
 /// Put a project's in force (a project being opened), or none: the next save

@@ -1936,13 +1936,17 @@ fn left_out(path: &Path, items: usize, messages: usize) -> Option<String> {
     ))
 }
 
+/// What [`open_listed`] gives: the history, its index blocks, and what is kept
+/// of the items whose rows cannot be read.
+type OpenedListed = (HistoryItems, Vec<IndexBlock>, Vec<Kept>);
+
 /// The history of the file as its index lists it, and its blocks: none when it
 /// had no usable index. Last, what is kept of the items that were left out,
 /// because their rows cannot be read. `None` when it has to be read item by item.
 fn open_listed(
     conn: &rusqlite::Connection,
     path: &Path,
-) -> Result<Option<(HistoryItems, Vec<IndexBlock>, Vec<Kept>)>, ProjectError> {
+) -> Result<Option<OpenedListed>, ProjectError> {
     // Another WebProbe that opened the file just now may take messages out.
     let Ok(hold) = super::hold::take(path) else {
         return Ok(None);
