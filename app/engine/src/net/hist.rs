@@ -669,10 +669,15 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
 /// its comment, the highlight its row colour (Burp shows Montoya
 /// annotations the same way).
 pub fn annotate(e: &mut HistEntry, ann: &webprobe_support::ext::Annotations) {
-    if !ann.notes.is_empty() {
+    let late = ann
+        .unanswered
+        .iter()
+        .map(|name| format!("Went on without the extension {name}, which did not answer in time"));
+    let notes = std::iter::once(ann.notes.clone()).filter(|n| !n.is_empty());
+    for note in notes.chain(late) {
         e.note = Some(match e.note.take() {
-            Some(n) if !n.is_empty() => format!("{n}; {}", ann.notes),
-            _ => ann.notes.clone(),
+            Some(n) if !n.is_empty() => format!("{n}; {note}"),
+            _ => note,
         });
     }
     if ann.highlight.is_some() {

@@ -301,6 +301,7 @@ public class MontoyaBridge {
     static void handle(String type, Map<String, Object> msg) {
         int mid = (int) Wire.num(msg.get("id"));
         long started = Wire.TRACE ? System.nanoTime() : 0;
+        Wire.HANDLED.set(mid);
         try {
             String reply = switch (type) {
                 case "menu" -> Ui.menu(mid, msg);
@@ -330,6 +331,8 @@ public class MontoyaBridge {
         } catch (Throwable t) {
             Logs.error("[bridge] " + type + " failed: " + Logs.trace(t));
             if (!type.equals("ws-close") && !type.equals("scope-change")) Wire.send("{\"id\":" + mid + ",\"error\":" + Wire.Json.esc(String.valueOf(t)) + "}");
+        } finally {
+            Wire.HANDLED.remove();
         }
     }
 

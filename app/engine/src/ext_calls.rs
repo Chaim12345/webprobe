@@ -1113,6 +1113,55 @@ fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, S
     Ok(json!(id))
 }
 
+crate::net::tool_slot!(
+    /// What was said about extensions that stopped, oldest first.
+    StoppedExtensions(webprobe_support::sync::Mutex<Vec<String>>)
+);
+crate::net::tool_slot!(
+    /// Called when an extension has stopped by itself.
+    WhenStopped(webprobe_support::sync::Mutex<Option<Then>>)
+);
+type Then = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// Tell the user, wherever they look, about an extension that stopped: the
+/// event log, a headless run's console, and its result.
+pub fn report_extension(shared: &Shared, text: &str) {
+    shared.log(text);
+    webprobe_support::notice::on_console(text);
+    let stopped: StoppedExtensions = shared.tool_state.get_or_insert();
+    stopped.lock().push(text.to_string());
+    shared.wake();
+}
+
+/// An extension stopped without being unloaded.
+fn extension_stopped(shared: &Shared, text: &str) {
+    report_extension(shared, text);
+    webprobe_support::notice::toast(
+        webprobe_support::notice::Level::Error,
+        format!("{text}. Restart it under Extensions."),
+    );
+    let slot: WhenStopped = shared.tool_state.get_or_insert();
+    let then = slot.lock().clone();
+    if let Some(then) = then {
+        then();
+    }
+}
+
+/// Have `then` called whenever an extension has stopped by itself, on the
+/// thread that found out.
+pub fn when_extension_stops(shared: &Shared, then: Then) {
+    let slot: WhenStopped = shared.tool_state.get_or_insert();
+    *slot.lock() = Some(then);
+}
+
+/// What was said about the extensions that stopped in this run without being
+/// unloaded, oldest first.
+pub fn stopped_extensions(shared: &Shared) -> Vec<String> {
+    let stopped: StoppedExtensions = shared.tool_state.get_or_insert();
+    let texts = stopped.lock();
+    texts.clone()
+}
+
 /// The host link to a running WebProbe for a sidecar or helper process:
 /// sends with net::send_raw / send_tls_raw, events to the event log, engine
 /// calls to dispatch. Holds the engine weakly (the engine owns its
@@ -1132,7 +1181,13 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {
-                shared.log(&format!("Extension event ({level}): {msg}"));
+                if level == crate::ext_host::STOPPED_EVENT {
+                    extension_stopped(&shared, msg);
+                } else if level == crate::ext_host::OWN_EVENT {
+                    shared.log(msg);
+                } else {
+                    shared.log(&format!("Extension event ({level}): {msg}"));
+                }
             }
         }),
         call: Box::new(move |ext, op, args| {

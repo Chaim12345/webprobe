@@ -140,9 +140,7 @@ pub(super) fn an_idle_bridge_that_ended_is_reported() {
     let exts: Vec<Arc<dyn ProxyHooks>> = vec![sc.clone()];
     exchange(&exts, REQUEST);
     assert!(sc.healthy());
-    if let Some(child) = sc.child.lock().as_mut() {
-        child.kill().unwrap();
-    }
+    sc.life.crash();
     let until = Instant::now() + Duration::from_secs(20);
     while sc.healthy() {
         assert!(Instant::now() < until, "nobody noticed");

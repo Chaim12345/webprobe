@@ -211,24 +211,36 @@ impl ProxyHooks for ExampleHeaderExtension {
 // ---------- Path B: sidecar JVM for real Montoya .jar extensions ----------
 
 use std::io::BufReader;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use webprobe_support::sync::Mutex;
 
+use crate::ext_lane::{Caller, Lanes, Progress, Refused};
+use crate::ext_life::Life;
 use crate::ext_pipe::BridgeLink;
 
 /// How long a Montoya handler may take on one message; past it the message
-/// passes through unchanged.
+/// passes through unchanged. Counted from when the handler gets it, without
+/// the time the handler waits for WebProbe (`ext_lane`).
 const HOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// A handler that has not returned after this many times that hangs, and its
+/// bridge is stopped (its hooks then pass everything through). One that
+/// answers late is slow, and goes on for as long as it does answer.
+const HANGS_AFTER: u32 = 3;
+
+/// A message that has waited this long for its handler is worth a line.
+const LONG_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The level of an event that is WebProbe's own and not the extension's.
+pub const OWN_EVENT: &str = "webprobe";
+/// The level of the event that an extension has stopped.
+pub const STOPPED_EVENT: &str = "webprobe-stopped";
 
 /// In the path of an extension whose bridge puts time stamps in its replies.
 #[cfg(test)]
 const TRACED_EXTENSION: &str = "wp-stage-traced";
-
-/// Timeouts in a row on one lane before the bridge is stopped (its hooks
-/// then pass everything through).
-const MAX_TIMEOUTS: usize = 3;
 
 /// The bridge's lanes (`MontoyaBridge.lane`, same mapping): messages of one
 /// lane run one at a time in arrival order, lanes run side by side, so an
@@ -252,8 +264,6 @@ enum Lane {
 }
 
 impl Lane {
-    const COUNT: usize = 8;
-
     fn of(kind: &str) -> Lane {
         match kind {
             "request" | "response" => Lane::Http,
@@ -489,7 +499,7 @@ impl crate::ext_ws::Host for HostLink {
 /// degrade to pass-through instead of breaking the proxy.
 pub struct JavaSidecar {
     name: String,
-    child: Mutex<Option<Child>>,
+    life: Arc<Life>,
     /// Lines to the bridge. A bridge that stops reading does not block a
     /// proxy thread on a full pipe.
     to_bridge: Mutex<Option<BridgeLink>>,
@@ -497,9 +507,14 @@ pub struct JavaSidecar {
     /// itself serves sendRequest, engine calls and events).
     router: Arc<Mutex<Router>>,
     next_id: AtomicU64,
-    dead: AtomicBool,
-    /// Timeouts in a row, per lane (`Lane as usize`).
-    timeouts: [std::sync::atomic::AtomicUsize; Lane::COUNT],
+    link: Option<Arc<HostLink>>,
+    /// The messages that wait for a handler and those that have one.
+    lanes: Lanes,
+    /// [`HOOK_TIMEOUT`] and [`LONG_WAIT`], which a test shortens.
+    hook_timeout: std::time::Duration,
+    long_wait: std::time::Duration,
+    /// [`UNLOAD_TIME`](crate::ext_life::UNLOAD_TIME), which a test lengthens.
+    unload_time: std::time::Duration,
     /// JVM stderr (the extension's output and errors) and bridge errors,
     /// last 200 lines, for the Errors pane.
     errors: Arc<Mutex<std::collections::VecDeque<String>>>,
@@ -725,6 +740,10 @@ pub enum SidecarError {
     StdinClosed,
     #[error("sidecar did not answer in time")]
     Timeout,
+    /// The message went on before a handler had it: it was not wanted any
+    /// more, or waited too long, or came from the handler itself.
+    #[error("the message went on without the extension")]
+    GaveUp,
     #[error("unexpected ping reply: {0}")]
     UnexpectedPing(String),
     /// The extension did not load; the JVM's last lines say why.
@@ -897,6 +916,9 @@ impl JavaSidecar {
         }));
         let data = Arc::new(Mutex::new(opts.data.clone()));
         let handlers = Arc::new(Mutex::new(HandlerCounts::default()));
+        let lanes = Lanes::default();
+        let life = Arc::new(Life::new(Some(child)));
+        let own_link = link.clone();
         let prefs_home = prefs_home.clone();
         let file_label = std::path::Path::new(ext_jar)
             .file_name()
@@ -904,6 +926,8 @@ impl JavaSidecar {
             .unwrap_or_default();
         {
             let handlers = Arc::clone(&handlers);
+            let lanes = lanes.clone();
+            let life = Arc::clone(&life);
             let (errors, back, ui, data, label, router) = (
                 Arc::clone(&errors),
                 to_bridge.clone(),
@@ -944,8 +968,13 @@ impl JavaSidecar {
                 );
                 for line in webprobe_support::util::capped_lines(stdout, MAX_BRIDGE_LINE) {
                     let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+                    // The handler that makes this call waits for it, which is
+                    // not its own time.
+                    let caller = msg["for"].as_u64().and_then(|id| lanes.called(id));
                     match msg.get("type").and_then(|t| t.as_str()) {
-                        Some("send") => serve_send(&sends, &msg, link.clone(), back.clone()),
+                        Some("send") => {
+                            serve_send(&sends, &msg, link.clone(), back.clone(), caller)
+                        }
                         // {"type":"abort","sid":K}: the bridge stopped
                         // waiting for this sid's answer (its 120 s wire wait
                         // ran out): drop the send if it is still queued. No
@@ -964,7 +993,7 @@ impl JavaSidecar {
                         // order they were written, and never waited for.
                         Some("call") if msg["op"] == "ws.create" => {
                             let host = link.clone().map(|l| l as Arc<dyn crate::ext_ws::Host>);
-                            sockets.create(&msg, host, back.clone());
+                            sockets.create(&msg, host, back.clone(), caller);
                         }
                         Some(t) if t.starts_with("ws.client-") => sockets.frame(t, &msg),
                         Some("call")
@@ -978,7 +1007,8 @@ impl JavaSidecar {
                         // Calls a scan check makes are answered on the scan's
                         // thread (`exchange_with`); the rest here.
                         Some("call") if !msg["op"].as_str().unwrap_or("").starts_with("scan-") => {
-                            serve_call(&calls, msg, link.clone(), back.clone(), label.clone())
+                            let back = (back.clone(), caller);
+                            serve_call(&calls, msg, link.clone(), back, label.clone())
                         }
                         Some("call") => route_scan_call(&router, msg, &back),
                         Some("ui") => {
@@ -1045,11 +1075,15 @@ impl JavaSidecar {
                                 msg["message"].as_str().unwrap_or(""),
                             );
                             push_line(&errors, format!("[event {level}] {text}"));
+                            if msg["unloaded"] == true {
+                                // The extension's own wish.
+                                life.ask();
+                            }
                             if let Some(l) = &link {
                                 (l.event)(level, text);
                             }
                         }
-                        _ => route_reply(&router, &errors, msg, line),
+                        _ => route_reply(&router, &lanes, &errors, msg, line),
                     }
                 }
                 // EOF: the JVM is gone, so sends still waiting for a slot
@@ -1062,16 +1096,25 @@ impl JavaSidecar {
                 let mut r = router.lock();
                 r.closed = true;
                 r.pending.clear();
+                drop(r);
+                lanes.close();
+                // Said now, not when the next message finds out.
+                if life.ended("stdout closed") {
+                    note_stop(&errors, "stdout closed");
+                }
             });
         }
         let mut sidecar = JavaSidecar {
             name: format!("Montoya bridge ({file_label})"),
-            child: Mutex::new(Some(child)),
+            life,
             to_bridge: Mutex::new(Some(to_bridge)),
             router,
             next_id: AtomicU64::new(1),
-            dead: AtomicBool::new(false),
-            timeouts: Default::default(),
+            link: own_link,
+            lanes,
+            hook_timeout: HOOK_TIMEOUT,
+            long_wait: LONG_WAIT,
+            unload_time: crate::ext_life::UNLOAD_TIME,
             errors,
             ui,
             data,
@@ -1104,6 +1147,16 @@ impl JavaSidecar {
                 });
             }
         }
+        if let Some(link) = sidecar.link.clone() {
+            let name = sidecar.name.clone();
+            sidecar.life.loaded(Box::new(move |why| {
+                let text = format!(
+                    "Extension {name} failed and has stopped ({why}): messages now pass it by \
+                     unchanged"
+                );
+                (link.event)(STOPPED_EVENT, &text);
+            }));
+        }
         Ok(sidecar)
     }
 
@@ -1129,59 +1182,81 @@ impl JavaSidecar {
     /// Unload the extension: its unloading handlers run, then the JVM
     /// exits (killed after 5 s).
     pub fn unload(&self) {
+        self.life.ask();
         if let Some(tx) = self.to_bridge.lock().take() {
             let _ = tx.send(r#"{"type":"shutdown"}"#.into());
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::time::Instant::now() < deadline {
-            let exited = self
-                .child
-                .lock()
-                .as_mut()
-                .is_none_or(|c| c.try_wait().map(|s| s.is_some()).unwrap_or(true));
-            if exited {
-                break;
-            }
+        let deadline = std::time::Instant::now() + crate::ext_life::UNLOAD_TIME;
+        while !self.life.exited() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         // Let the stderr reader take the last lines.
         std::thread::sleep(std::time::Duration::from_millis(200));
-        self.dead.store(true, Ordering::Relaxed);
-        self.kill();
+        self.life.stop("unloaded");
     }
 
     /// One JSON-lines round trip: `msg` goes to the bridge and its reply
     /// (the one carrying its `id`; a ping's pong has none) comes back. A
     /// failed round trip passes the message through (Err); the sidecar is
-    /// marked dead only when the bridge closed its pipes or `MAX_TIMEOUTS`
-    /// messages of one lane in a row got no reply within `wait`.
+    /// marked dead only when the bridge closed its pipes or a handler hangs
+    /// ([`HANGS_AFTER`]).
     fn exchange(
         &self,
         msg: serde_json::Value,
         wait: std::time::Duration,
     ) -> Result<serde_json::Value, SidecarError> {
-        self.exchange_with(msg, &[], wait, &mut |_, _| Err("no scan is running".into()))
+        let mut no_scan = |_: &str, _: &serde_json::Value| Err("no scan is running".into());
+        self.exchange_with(msg, &[], wait, &mut no_scan, &|| false)
     }
 
     /// [`JavaSidecar::exchange`] that also answers the bridge's "scan-"
     /// calls for this message with `on_call` on this thread, each answered
-    /// call restarting the deadline (a check that keeps working is not cut
+    /// call restarting the time (a check that keeps working is not cut
     /// off; one that hangs is, after `wait` of silence). No lock is held
     /// while waiting: the reader thread routes the replies (AR-08).
     /// `bodies` are more fields of the message, as in [`line_with`].
+    /// `wait` is for the handler's own time: a message may wait longer for
+    /// those before it, until `stopped` says that nobody wants it.
     fn exchange_with(
         &self,
         msg: serde_json::Value,
         bodies: &[(&str, &[u8])],
         wait: std::time::Duration,
         on_call: &mut dyn FnMut(&str, &serde_json::Value) -> Result<serde_json::Value, String>,
+        stopped: &dyn Fn() -> bool,
     ) -> Result<serde_json::Value, SidecarError> {
-        if self.dead.load(Ordering::Relaxed) {
+        use std::sync::mpsc::RecvTimeoutError;
+        if self.life.is_dead() {
             return Err(SidecarError::Dead);
         }
         let kind = msg["type"].as_str().unwrap_or("").to_string();
         let lane = Lane::of(&kind);
         let id = msg.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+        // The start-up ping has no handler and nothing before it.
+        let gated = lane != Lane::Ping;
+        // A person waits for a menu, and maybe a handler for the answer to a
+        // request that an extension sends, which may be what holds the lane
+        // up: for these the wait for the others counts too.
+        let limit = (lane == Lane::Ui || msg["tool"] == "Extensions")
+            .then(|| std::time::Instant::now() + wait);
+        let too_late = || limit.is_some_and(|l| std::time::Instant::now() >= l);
+        let gave_up = || stopped() || self.life.is_dead() || too_late();
+        let refused = |refused: Refused| {
+            if refused == Refused::GaveUp && too_late() {
+                self.own_event(&format!(
+                    "{kind} message {id} waited {} s for its handlers and passed through unchanged",
+                    wait.as_secs()
+                ));
+                return SidecarError::Timeout;
+            }
+            self.refused(refused, &kind, id, wait)
+        };
+        if gated {
+            let waited = |since| self.report_wait(lane, since);
+            self.lanes
+                .enter(lane as usize, id, wait * HANGS_AFTER, &gave_up, &waited)
+                .map_err(refused)?;
+        }
         let line = line_with(&msg, bodies);
         // Registered before the line goes out, so a quick reply finds it.
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1192,91 +1267,165 @@ impl JavaSidecar {
             }
             r.closed
         };
-        if closed {
-            self.mark_dead("stdout closed");
-            return Err(SidecarError::StdoutClosed);
-        }
-        let sent = self
-            .to_bridge
-            .lock()
-            .as_ref()
-            .is_some_and(|tx| tx.send(line).is_ok());
+        let place = || {
+            if gated {
+                self.lanes.sent(lane as usize, id);
+            }
+        };
+        let sent = !closed
+            && self
+                .to_bridge
+                .lock()
+                .as_ref()
+                .is_some_and(|tx| tx.send_noting(line, place).is_ok());
         if !sent {
             self.router.lock().pending.remove(&id);
-            self.mark_dead("stdin closed");
-            return Err(SidecarError::StdinClosed);
+            if gated {
+                self.lanes.not_sent(lane as usize, id);
+            }
+            let (why, error) = if closed {
+                ("stdout closed", SidecarError::StdoutClosed)
+            } else {
+                ("stdin closed", SidecarError::StdinClosed)
+            };
+            self.mark_dead(why);
+            return Err(error);
         }
-        let mut deadline = std::time::Instant::now() + wait;
+        let started = std::time::Instant::now();
+        let mut look = if gated { wait.min(crate::ext_lane::LOOK) } else { wait };
         let outcome = loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            match rx.recv_timeout(left) {
+            match rx.recv_timeout(look) {
                 Ok(reply) if reply.get("type").and_then(|t| t.as_str()) == Some("call") => {
                     let sid = reply["sid"].as_u64().unwrap_or(0);
+                    let working = self.lanes.called(id);
                     let answer = match on_call(reply["op"].as_str().unwrap_or(""), &reply["args"]) {
                         Ok(v) => serde_json::json!({"type": "sent", "sid": sid, "result": v}),
                         Err(e) => serde_json::json!({"type": "sent", "sid": sid, "error": e}),
                     };
                     self.tell(answer.to_string());
-                    deadline = std::time::Instant::now() + wait;
+                    drop(working);
+                    self.lanes.restart(id);
                 }
-                other => break other,
-            }
-        };
-        // Gone already when the reply came; a timed-out caller leaves, so a
-        // late reply is logged as unmatched (and a late call refused).
-        self.router.lock().pending.remove(&id);
-        let strikes = &self.timeouts[lane as usize];
-        match outcome {
-            Ok(reply) => {
-                strikes.store(0, Ordering::Relaxed);
-                Ok(reply)
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                let n = strikes.fetch_add(1, Ordering::Relaxed) + 1;
-                // The start-up ping has no second chance.
-                if lane == Lane::Ping || n >= MAX_TIMEOUTS {
-                    self.mark_dead(&format!(
-                        "no reply within {} s{}",
-                        wait.as_secs(),
-                        if n > 1 {
-                            format!(", {n} times in a row")
-                        } else {
-                            String::new()
-                        }
-                    ));
-                } else {
-                    push_line(
-                        &self.errors,
-                        format!(
+                Ok(reply) => break Ok(reply),
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.mark_dead("stdout closed");
+                    break Err(SidecarError::StdoutClosed);
+                }
+                Err(RecvTimeoutError::Timeout) if !gated => {
+                    // It has no second chance.
+                    self.mark_dead(&format!("no reply within {} s", wait.as_secs()));
+                    break Err(SidecarError::Timeout);
+                }
+                Err(RecvTimeoutError::Timeout) => match self.lanes.progress(id) {
+                    Progress::Running(time) if time >= wait => {
+                        self.own_event(&format!(
                             "no reply within {} s to {kind} message {id}; it passed through unchanged",
                             wait.as_secs()
-                        ),
-                    );
-                }
-                Err(SidecarError::Timeout)
+                        ));
+                        break Err(SidecarError::Timeout);
+                    }
+                    Progress::Running(time) => look = crate::ext_lane::LOOK.min(wait - time),
+                    // The reply is on its way from the reader thread.
+                    Progress::Answered => {}
+                    Progress::Queued => {
+                        self.report_wait(lane, started);
+                        let why = if self.lanes.longest(lane as usize) >= wait * HANGS_AFTER {
+                            Refused::Stuck
+                        } else if gave_up() {
+                            Refused::GaveUp
+                        } else {
+                            continue;
+                        };
+                        break Err(refused(why));
+                    }
+                },
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+        };
+        if outcome.is_err() && gated {
+            self.lanes.leave(id);
+        }
+        // Gone already when the reply came; a timed-out caller leaves, so a
+        // late reply is logged as such (and a late call refused).
+        self.router.lock().pending.remove(&id);
+        outcome
+    }
+
+    /// Why a message goes on without its handler having had it.
+    fn refused(
+        &self,
+        refused: Refused,
+        kind: &str,
+        id: u64,
+        wait: std::time::Duration,
+    ) -> SidecarError {
+        match refused {
+            Refused::Closed => {
                 self.mark_dead("stdout closed");
-                Err(SidecarError::StdoutClosed)
+                SidecarError::StdoutClosed
             }
+            Refused::GaveUp => SidecarError::GaveUp,
+            Refused::Stuck => {
+                self.end_hanging(&format!(
+                    "a handler has not returned for {} s",
+                    (wait * HANGS_AFTER).as_secs()
+                ));
+                SidecarError::Timeout
+            }
+            Refused::OwnCall => {
+                push_line(
+                    &self.errors,
+                    format!(
+                        "{kind} message {id} comes from a call of the handler that would get it, \
+                         and passed through unchanged"
+                    ),
+                );
+                SidecarError::GaveUp
+            }
+        }
+    }
+
+    /// Say once that messages wait for this extension, when one has since
+    /// `since` and that is long.
+    fn report_wait(&self, lane: Lane, since: std::time::Instant) {
+        if since.elapsed() < self.long_wait {
+            return;
+        }
+        if let Some(n) = self.lanes.report(lane as usize) {
+            let messages = if n == 1 { "message is" } else { "messages are" };
+            let text = format!(
+                "{n} {messages} waiting for its handlers, which run one at a time"
+            );
+            self.own_event(&text);
+            webprobe_support::notice::on_console(&format!("Extension {}: {text}", self.name));
+        }
+    }
+
+    /// Something WebProbe has to say about this extension: in its errors and
+    /// in the event log.
+    fn own_event(&self, text: &str) {
+        push_line(&self.errors, text.to_string());
+        if let Some(link) = &self.link {
+            (link.event)(OWN_EVENT, &format!("Extension {}: {text}", self.name));
         }
     }
 
     /// Stop the bridge: its hooks let everything through from now on.
     fn mark_dead(&self, why: &str) {
-        if !self.dead.swap(true, Ordering::Relaxed) {
-            push_line(
-                &self.errors,
-                format!("sidecar stopped ({why}); its hooks now let everything through"),
-            );
+        if self.life.stop(why) {
+            note_stop(&self.errors, why);
         }
-        self.kill();
     }
 
-    fn kill(&self) {
-        if let Some(mut c) = self.child.lock().take() {
-            let _ = c.kill();
-            let _ = c.wait();
+    /// Stop a bridge in which a handler hangs, as [`Life::end`] says.
+    fn end_hanging(&self, why: &str) {
+        let shutdown = || {
+            // Nothing more is written to it.
+            if let Some(tx) = self.to_bridge.lock().take() {
+                let _ = tx.send(r#"{"type":"shutdown"}"#.into());
+            }
+        };
+        if self.life.end(why, self.unload_time, shutdown) {
+            note_stop(&self.errors, why);
         }
     }
 
@@ -1294,7 +1443,7 @@ impl JavaSidecar {
         req: Option<&[u8]>,
         ann: &mut Annotations,
     ) -> ProxyAction {
-        if self.dead.load(Ordering::Relaxed) {
+        if self.life.is_dead() {
             return ProxyAction::Continue;
         }
         let (kind, stage) = call;
@@ -1331,7 +1480,7 @@ impl JavaSidecar {
         let mut bodies = vec![("raw", msg.as_slice())];
         bodies.extend(req.map(|r| ("request", r)));
         let mut no_scan = |_: &str, _: &serde_json::Value| Err("no scan is running".into());
-        match self.exchange_with(line, &bodies, HOOK_TIMEOUT, &mut no_scan) {
+        match self.exchange_with(line, &bodies, self.hook_timeout, &mut no_scan, &|| false) {
             Ok(reply) => {
                 if let Some(n) = reply.get("notes").and_then(|n| n.as_str()) {
                     ann.notes = n.to_string();
@@ -1359,7 +1508,13 @@ impl JavaSidecar {
                 }
                 ProxyAction::Continue
             }
-            Err(_) => ProxyAction::Continue, // degrade to pass-through
+            // Degrade to pass-through; the history entry says so.
+            Err(e) => {
+                if e == SidecarError::Timeout && !ann.unanswered.contains(&self.name) {
+                    ann.unanswered.push(self.name.clone());
+                }
+                ProxyAction::Continue
+            }
         }
     }
 }
@@ -1374,12 +1529,12 @@ impl JavaSidecar {
 
     /// A request/reply on the bridge's id sequence (menus, editors).
     fn ask(&self, mut line: serde_json::Value) -> Option<serde_json::Value> {
-        if self.dead.load(Ordering::Relaxed) {
+        if self.life.is_dead() {
             return None;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         line["id"] = id.into();
-        self.exchange(line, HOOK_TIMEOUT).ok()
+        self.exchange(line, self.hook_timeout).ok()
     }
 
     /// Fire-and-forget: tell the bridge whether the reply to scan message
@@ -1558,6 +1713,7 @@ fn b64_field(v: &serde_json::Value, k: &str) -> Option<Vec<u8>> {
 /// message whose caller gave up, is logged.
 fn route_reply(
     router: &Mutex<Router>,
+    lanes: &Lanes,
     errors: &Mutex<std::collections::VecDeque<String>>,
     msg: serde_json::Value,
     line: String,
@@ -1571,9 +1727,19 @@ fn route_reply(
     } else {
         msg.get("id").and_then(|v| v.as_u64())
     };
+    // The handler is done, whether or not anybody still waits for it.
+    let caller_left = key.and_then(|k| lanes.answered(k)).unwrap_or(false);
     let waiter = key.and_then(|k| router.lock().pending.remove(&k));
     if waiter.is_none_or(|tx| tx.send(msg).is_err()) {
-        push_line(errors, format!("skipped unmatched reply: {line}"));
+        push_line(
+            errors,
+            match key {
+                Some(id) if caller_left => {
+                    format!("message {id} was answered after it had gone on without the answer")
+                }
+                _ => format!("skipped unmatched reply: {line}"),
+            },
+        );
     }
 }
 
@@ -1600,7 +1766,7 @@ fn serve_call(
     calls: &crate::ext_send_pool::SendPool,
     mut msg: serde_json::Value,
     link: Option<Arc<HostLink>>,
-    back: BridgeLink,
+    (back, caller): (BridgeLink, Option<Caller>),
     ext: String,
 ) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -1609,6 +1775,8 @@ fn serve_call(
     let args = msg["args"].take();
     let refused = back.clone();
     let started = calls.submit_sid(0, move |_| {
+        // To the end: the handler waits until the answer is written.
+        let _caller = caller.map(Caller::here);
         let result = match &link {
             Some(l) => (l.call)(&ext, &op, &args),
             None => Err(format!(
@@ -1640,6 +1808,7 @@ fn serve_send(
     msg: &serde_json::Value,
     link: Option<Arc<HostLink>>,
     back: BridgeLink,
+    caller: Option<Caller>,
 ) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
     let svc = HttpService::new(
@@ -1654,6 +1823,8 @@ fn serve_send(
     let send_opts = SendOpts::from_wire(msg);
     let refused = back.clone();
     let accepted = sends.submit_sid(sid, move |expired| {
+        // To the end: the handler waits until the answer is written.
+        let _caller = caller.map(Caller::here);
         // A send that panics still answers: the bridge would otherwise wait
         // its full 120 s. The panic is raised again after the reply so the
         // pool contains it and tells the user as before (#732 F4).
@@ -1695,14 +1866,22 @@ fn serve_send(
     }
 }
 
+/// Note in the extension's errors that its JVM stopped, and why.
+fn note_stop(errors: &Mutex<std::collections::VecDeque<String>>, why: &str) {
+    push_line(
+        errors,
+        format!("sidecar stopped ({why}); its hooks now let everything through"),
+    );
+}
+
 impl Drop for JavaSidecar {
     /// Unloading runs the extension's unloading handlers and closes its
     /// window (the JVM is killed if it does not exit in time).
     fn drop(&mut self) {
-        if !self.dead.load(Ordering::Relaxed) {
+        if !self.life.is_dead() {
             self.unload();
         }
-        self.kill();
+        self.life.kill();
     }
 }
 
@@ -1712,7 +1891,7 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn unload(&self) {
-        if !self.dead.load(Ordering::Relaxed) {
+        if !self.life.is_dead() {
             JavaSidecar::unload(self);
         }
     }
@@ -1726,7 +1905,11 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn healthy(&self) -> bool {
-        !self.dead.load(Ordering::Relaxed)
+        !self.life.is_dead()
+    }
+
+    fn ended_as_asked(&self) -> bool {
+        self.life.was_asked()
     }
 
     fn handle_request_received(
@@ -1790,7 +1973,7 @@ impl ProxyHooks for JavaSidecar {
 
     /// Fire-and-forget: the UI thread must not wait for extension code.
     fn scope_changed(&self) {
-        if !self.dead.load(Ordering::Relaxed) {
+        if !self.life.is_dead() {
             self.tell(serde_json::json!({"type": "scope-change", "id": 0}).to_string());
         }
     }
@@ -1861,7 +2044,7 @@ impl ProxyHooks for JavaSidecar {
         msg: &ScanMessage,
         helper: &dyn ScanHelper,
     ) -> Vec<webprobe_support::issues::ScanIssue> {
-        if self.ui.lock().active_checks == 0 || self.dead.load(Ordering::Relaxed) {
+        if self.ui.lock().active_checks == 0 || self.life.is_dead() {
             return Vec::new();
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -1910,7 +2093,9 @@ impl ProxyHooks for JavaSidecar {
                     _ => Err(format!("{op} is not supported by WebProbe")),
                 }
             };
-        let reply = self.exchange_with(line, &[], HOOK_TIMEOUT, &mut on_call);
+        let reply = self.exchange_with(line, &[], self.hook_timeout, &mut on_call, &|| {
+            helper.stopped()
+        });
         // #962 review: the bridge remembers a legacy check's issues only
         // once WebProbe says it has the reply; a reply that came too late is
         // dropped here, so its issues must not hold back later findings.
@@ -1930,13 +2115,13 @@ impl ProxyHooks for JavaSidecar {
             response: msg.response.clone(),
             service: msg.service.clone(),
         });
-        if self.dead.load(Ordering::Relaxed) {
+        if self.life.is_dead() {
             return Vec::new();
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         line["type"] = "scan-passive".into();
         line["id"] = id.into();
-        let reply = self.exchange(line, HOOK_TIMEOUT);
+        let reply = self.exchange(line, self.hook_timeout);
         self.tell_scan_received("scan-passive-received", id, reply.is_ok());
         reply.map(|r| issues_of(&r, &self.name)).unwrap_or_default()
     }
@@ -2153,6 +2338,8 @@ mod tests {
 
     /// The order of messages, and the shutdown (MX-5).
     mod bridge_tests;
+    /// Handlers that are slow or hang (#1847).
+    mod lane_tests;
     /// What a proxied exchange costs with an extension loaded (MX-5).
     mod latency_tests;
     /// Stages without a handler are not sent (MX-5).
@@ -7768,6 +7955,31 @@ mod tests {
     }
 
     #[test]
+    fn montoya_requests_behind_a_slow_handler_all_go_through() {
+        lane_tests::requests_behind_a_slow_handler_all_go_through();
+    }
+
+    #[test]
+    fn montoya_only_a_handler_that_does_not_return_stops_the_extension() {
+        lane_tests::only_a_handler_that_does_not_return_stops_the_extension();
+    }
+
+    #[test]
+    fn montoya_an_extensions_request_that_waits_too_long_goes_on_and_says_so() {
+        lane_tests::an_extensions_request_that_waits_too_long_goes_on_and_says_so();
+    }
+
+    #[test]
+    fn montoya_the_time_of_a_handlers_own_request_is_not_its_own() {
+        lane_tests::the_time_of_a_handlers_own_request_is_not_its_own();
+    }
+
+    #[test]
+    fn montoya_a_stopped_extension_is_reported_once_and_an_unloaded_one_is_not() {
+        lane_tests::a_stopped_extension_is_reported_once_and_an_unloaded_one_is_not();
+    }
+
+    #[test]
     fn montoya_messages_of_a_lane_keep_their_order() {
         bridge_tests::messages_of_a_lane_keep_their_order();
     }
@@ -8601,6 +8813,7 @@ mod tests {
         let router = Mutex::new(Router::default());
         let errors = Mutex::new(std::collections::VecDeque::new());
         let (back, from_host) = BridgeLink::to_channel();
+        let lanes = Lanes::default();
         let (seven, seven_rx) = std::sync::mpsc::channel();
         let (ping, ping_rx) = std::sync::mpsc::channel();
         router.lock().pending.insert(7, seven);
@@ -8612,12 +8825,14 @@ mod tests {
         );
         route_reply(
             &router,
+            &lanes,
             &errors,
             serde_json::json!({"id": 7, "issues": []}),
             String::new(),
         );
         route_reply(
             &router,
+            &lanes,
             &errors,
             serde_json::json!({"type": "pong", "name": "x"}),
             String::new(),
@@ -8640,11 +8855,18 @@ mod tests {
         );
         route_reply(
             &router,
+            &lanes,
             &errors,
             serde_json::json!({"id": 7}),
             "{\"id\":7}".into(),
         );
-        route_reply(&router, &errors, serde_json::Value::Null, "hello".into());
+        route_reply(
+            &router,
+            &lanes,
+            &errors,
+            serde_json::Value::Null,
+            "hello".into(),
+        );
         assert_eq!(
             errors.lock().iter().cloned().collect::<Vec<_>>(),
             ["skipped unmatched reply: {\"id\":7}", "stdout: hello"]
@@ -9099,7 +9321,7 @@ mod send_panic_reply_tests {
         let (tx, rx) = BridgeLink::to_channel();
         let msg =
             serde_json::json!({"sid": 7, "host": "h", "port": 80, "secure": false, "raw": ""});
-        serve_send(&pool, &msg, Some(link), tx);
+        serve_send(&pool, &msg, Some(link), tx, None);
         let reply = rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the bridge gets a reply");
