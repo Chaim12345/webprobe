@@ -3431,9 +3431,7 @@ impl webprobe_support::ext::ProxyHooks for WsCreationWatcher {
 
 /// A WebSocket handshake through the proxy, to a server that gives `answer`:
 /// what the creation hook found, what the client got, and the proxy.
-fn ws_handshake_watched(
-    answer: &'static [u8],
-) -> (Option<WsAtCreation>, Vec<u8>, Arc<Shared>) {
+fn ws_handshake_watched(answer: &'static [u8]) -> (Option<WsAtCreation>, Vec<u8>, Arc<Shared>) {
     struct Src(Vec<Arc<dyn webprobe_support::ext::ProxyHooks>>);
     impl ext_source::ExtHookSource for Src {
         fn active_hooks(&self) -> Vec<Arc<dyn webprobe_support::ext::ProxyHooks>> {

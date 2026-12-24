@@ -126,7 +126,10 @@ fn finish(app: &mut App) {
         app.proj.status = format!("conversion failed: {e}");
         feedback::toast(
             Level::Error,
-            format!("The project was not converted, and goes on in {}: {e}", done.from),
+            format!(
+                "The project was not converted, and goes on in {}: {e}",
+                done.from
+            ),
         );
         return;
     }
@@ -149,7 +152,10 @@ fn finish(app: &mut App) {
     app.proj.status = format!("converted to {to}");
     feedback::toast(
         Level::Success,
-        format!("The project is now {to}. {} stays as it was last saved.", done.from),
+        format!(
+            "The project is now {to}. {} stays as it was last saved.",
+            done.from
+        ),
     );
 }
 

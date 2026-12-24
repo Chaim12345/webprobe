@@ -868,8 +868,11 @@ fn finish_handshake<C: ProxyIo>(
         &Default::default(),
         handshake_originals(h.response, h.delivered),
     );
-    let setup = both_upgraded(h.response, h.delivered)
-        .then(|| ws_setup(shared, socket, h.host, h.port, h.secure, h.req_out, h.response));
+    let setup = both_upgraded(h.response, h.delivered).then(|| {
+        ws_setup(
+            shared, socket, h.host, h.port, h.secure, h.req_out, h.response,
+        )
+    });
     if client.write_all(&server_answer(h.delivered)).is_err() {
         if setup.is_some() {
             shared.ws.connection_ended(socket);
