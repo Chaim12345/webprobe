@@ -1654,8 +1654,9 @@ pub fn ws_intercept_from_options(
 
 /// `proxy.ws_match_replace_rules` in an options tree (top level or under
 /// `project_options`): `None` when the key is absent. An entry that is not
-/// a rule, or whose `rule_type` is not `client_to_server` or
-/// `server_to_client`, is reported and skipped (#633 row 2).
+/// a rule, or whose `rule_type` is not `client_to_server`,
+/// `server_to_client` or WebProbe's `both`, is reported and skipped (#633
+/// row 2). A rule with a regex that does not compile is kept and reported.
 pub fn ws_rules_from_options(
     json: &Value,
     notes: &mut Vec<String>,
@@ -1670,12 +1671,13 @@ pub fn ws_rules_from_options(
     let mut out = Vec::new();
     for (i, item) in items.iter().enumerate() {
         match serde_json::from_value::<webprobe_session::ws_rules::WsRule>(item.clone()) {
-            Ok(rule)
-                if matches!(
-                    rule.rule_type.as_str(),
-                    "client_to_server" | "server_to_client"
-                ) =>
-            {
+            Ok(rule) if rule.type_is_known() => {
+                if !rule.pattern_is_valid() {
+                    notes.push(format!(
+                        "WebSocket match and replace rule {} has an invalid regex; kept, it does not apply until fixed",
+                        i + 1
+                    ));
+                }
                 out.push(rule);
             }
             Ok(rule) => notes.push(format!(

@@ -966,7 +966,13 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
             .rules_in_scope_only
             .store(in_scope, std::sync::atomic::Ordering::SeqCst);
     }
-    let mut rules = app.shared.ws.rules.lock().rules().to_vec();
+    let (mut rules, valid) = {
+        let held = app.shared.ws.rules.lock();
+        let valid: Vec<bool> = (0..held.rules().len())
+            .map(|i| held.pattern_is_valid(i))
+            .collect();
+        (held.rules().to_vec(), valid)
+    };
     let before = rules.clone();
     let mut action: Option<(usize, i32)> = None;
     let edit_id = egui::Id::unique("ws_mr_edit");
@@ -1004,16 +1010,21 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
                 r.rule_type = kind;
                 ui.add(egui::TextEdit::singleline(&mut r.string_match).desired_width(160.0));
                 ui.add(egui::TextEdit::singleline(&mut r.string_replace).desired_width(160.0));
-                egui::ComboBox::from_id_salt(("ws_mr_match_type", i))
-                    .selected_text(if r.is_simple_match {
-                        "Literal"
-                    } else {
-                        "Regex"
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut r.is_simple_match, true, "Literal");
-                        ui.selectable_value(&mut r.is_simple_match, false, "Regex");
-                    });
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt(("ws_mr_match_type", i))
+                        .selected_text(if r.is_simple_match {
+                            "Literal"
+                        } else {
+                            "Regex"
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut r.is_simple_match, true, "Literal");
+                            ui.selectable_value(&mut r.is_simple_match, false, "Regex");
+                        });
+                    if !valid[i] {
+                        invalid_regex(ui);
+                    }
+                });
                 ui.add(egui::TextEdit::singleline(&mut r.comment).desired_width(140.0));
                 ui.horizontal(|ui| {
                     // #941 review: Burp's Edit opens the rule in a dialog.
@@ -1078,6 +1089,16 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Next to a rule whose regex does not compile: it changes no message.
+fn invalid_regex(ui: &mut Ui) {
+    ui.label(
+        RichText::new("invalid regex")
+            .size(12.0)
+            .color(theme::bad()),
+    )
+    .on_hover_text("The rule does not apply until its match is a valid regular expression.");
+}
+
 /// What the WebSocket rule dialog did this frame.
 pub(crate) enum WsEdit {
     Open(webprobe_core::ws_rules::WsRule),
@@ -1092,6 +1113,7 @@ pub(crate) fn ws_rule_dialog(
 ) -> WsEdit {
     let mut out = None;
     let mut open = true;
+    let valid = rule.pattern_is_valid();
     crate::dialog::window("Edit WebSocket match/replace rule")
         .id(egui::Id::unique("ws_mr_edit_window"))
         .resizable(false)
@@ -1128,6 +1150,9 @@ pub(crate) fn ws_rule_dialog(
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut rule.is_simple_match, true, "Literal");
                         ui.radio_value(&mut rule.is_simple_match, false, "Regex");
+                        if !valid {
+                            invalid_regex(ui);
+                        }
                     });
                     ui.end_row();
                     ui.label("Comment:");
@@ -1135,7 +1160,7 @@ pub(crate) fn ws_rule_dialog(
                     ui.end_row();
                 });
             ui.horizontal(|ui| {
-                if ui.button("OK").clicked() {
+                if ui.add_enabled(valid, egui::Button::new("OK")).clicked() {
                     out = Some(true);
                 }
                 if ui.button("Cancel").clicked() {
