@@ -39,12 +39,11 @@ pub fn copy_path(project_path: &str) -> String {
 /// Project > Save copy: write the current state next to the project file
 /// without changing which file the project is saved to.
 pub fn save_project_copy(app: &mut App) {
-    let (original, edited) = (app.proj.path.clone(), app.proj.path_edited);
+    let original = app.proj.path.clone();
     app.proj.path = copy_path(&original);
     let target = app.proj.path.clone();
     let _ = crate::project_io::save_project(app, true);
     app.proj.path = original;
-    app.proj.path_edited = edited;
     if std::path::Path::new(&target).exists() {
         feedback::toast(Level::Success, format!("Project copy saved to {target}"));
     } else {
@@ -66,6 +65,7 @@ pub fn project_window(app: &mut App, ctx: &egui::Context) {
     crate::dialog::window("Project file").default_pos(crate::theme::window_pos(ctx)).resizable(false).show_dialog(ctx, &mut open, |ui| {
         ui.label(RichText::new("Save the project to a file, or load (import) a project file into this session.").size(12.5).color(theme::ink_dim()));
         ui.add_space(4.0);
+        crate::project_start::project_file_box(app, ui);
         crate::project_io::project_controls(app, ui);
     });
     ctx.data_mut(|d| d.insert_temp(id, open));

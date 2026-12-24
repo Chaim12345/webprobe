@@ -272,22 +272,42 @@ fn traffic_since_the_last_save_survives_a_crash() {
     clear_notices();
 }
 
-/// Typing another path in the "Project file" field leaves the recovery log
-/// where it is; it moves once the project is saved there.
+/// #1865: a path being typed is nobody's file yet. Every save goes to the
+/// session's own project and its recovery log stays, until Save takes the
+/// new path.
 #[test]
-fn a_path_being_typed_does_not_move_the_recovery_log() {
-    use webprobe_core::project::recovery_log;
+fn a_path_being_typed_is_not_written_to() {
+    use webprobe_core::project::{load, recovery_log};
     let dir = std::env::temp_dir().join(format!("wp-ag-typed-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (first, second) = (dir.join("a.json"), dir.join("b.json"));
+    std::fs::write(&second, "another project").unwrap();
     let mut app = App::new(net::Shared::in_memory());
     app.proj.path = first.display().to_string();
     project_io::keep_recovery_log(&mut app);
     push_history(&mut app);
+    let note = |app: &App, text: &str| {
+        app.shared.history.update(1, |e| e.note = Some(text.into()));
+    };
+    let saved_note = || load(&first).unwrap().history.last().unwrap().note.clone();
     for typed in ["b", "b.js", "b.json"] {
-        app.proj.path = dir.join(typed).display().to_string();
-        app.proj.path_edited = true;
+        app.proj.path_draft = Some(dir.join(typed).display().to_string());
+
+        // The minute's autosave, the save on exit and the one before Open.
+        push_history(&mut app);
+        note(&app, &format!("{typed} minute"));
+        app.proj.autosave_at = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(61))
+            .unwrap();
+        tick_minute_autosave(&mut app);
+        webprobe_core::project::wait_for_saves();
+        assert_eq!(saved_note(), Some(format!("{typed} minute")));
+        note(&app, &format!("{typed} exit"));
+        assert!(should_save_on_exit(true, &app));
+        project_io::save_project(&mut app, true).unwrap();
+        assert_eq!(saved_note(), Some(format!("{typed} exit")));
+
         project_io::keep_recovery_log(&mut app);
         assert_eq!(
             recovery_log::project(&app.shared).as_deref(),
@@ -295,13 +315,69 @@ fn a_path_being_typed_does_not_move_the_recovery_log() {
             "typed {typed}"
         );
     }
-    project_io::save_project(&mut app, true).unwrap();
+    assert!(!dir.join("b").exists() && !dir.join("b.js").exists());
+
+    // Save asks before it replaces the other file, then moves there.
+    let ctx = egui::Context::default();
+    let path = second.display().to_string();
+    project_start::save_project_at(&mut app, &ctx, &path);
+    assert_eq!(std::fs::read(&second).unwrap(), b"another project");
+    assert_eq!(app.proj.path, first.display().to_string());
+    project_start::save_project_at(&mut app, &ctx, &path);
+    assert_eq!(load(&second).unwrap().history.len(), 4);
+    assert_eq!((&app.proj.path, &app.proj.path_draft), (&path, &None));
     project_io::keep_recovery_log(&mut app);
     assert_eq!(
         recovery_log::project(&app.shared).as_deref(),
         Some(second.as_path())
     );
+
+    // The session's own file is saved at once, and a save that fails leaves
+    // the session where it is.
+    note(&app, "own");
+    project_start::save_project_at(&mut app, &ctx, &dir.join("./b.json").display().to_string());
+    assert_eq!(
+        load(&second)
+            .unwrap()
+            .history
+            .last()
+            .unwrap()
+            .note
+            .as_deref(),
+        Some("own")
+    );
+    let nowhere = second.join("c.json").display().to_string();
+    project_start::save_project_at(&mut app, &ctx, &nowhere);
+    assert_eq!(app.proj.path, path);
     recovery_log::stop(&app.shared);
+    let _ = std::fs::remove_dir_all(&dir);
+    clear_notices();
+}
+
+/// #1865: Restore with another path in the box saves the session to its own
+/// file and then opens the other one, or changes nothing.
+#[test]
+fn restore_from_a_typed_path_keeps_the_session_it_leaves() {
+    use webprobe_core::project::load;
+    let dir = std::env::temp_dir().join(format!("wp-ag-typed-restore-{}", std::process::id()));
+    let broken = broken_project(&dir);
+    let (first, second) = (dir.join("a.json"), dir.join("b.json"));
+    let blank = webprobe_core::project::ProjectData::new_project();
+    webprobe_core::project::save(&second, &blank).unwrap();
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.path = first.display().to_string();
+    push_history(&mut app);
+
+    app.proj.path_draft = Some(broken.display().to_string());
+    project_start::restore_project_from(&mut app, &broken.display().to_string());
+    assert_eq!(app.proj.path, first.display().to_string());
+    assert!(!app.proj.load_failed && app.shared.history.len() == 1);
+    assert!(app.proj.status.contains("restore failed"));
+
+    project_start::restore_project_from(&mut app, &second.display().to_string());
+    assert_eq!(app.proj.path, second.display().to_string());
+    assert_eq!((app.shared.history.len(), &app.proj.path_draft), (0, &None));
+    assert_eq!(load(&first).unwrap().history.len(), 1, "saved on leaving");
     let _ = std::fs::remove_dir_all(&dir);
     clear_notices();
 }
