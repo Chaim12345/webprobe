@@ -629,16 +629,12 @@ fn offering_only(config: &rustls::ClientConfig, h2: bool) -> std::sync::Arc<rust
     std::sync::Arc::new(config)
 }
 
-/// The TLS config of a tunnel that goes on in HTTP/1.1 (the proxy's
-/// WebSocket upgrade): the fallback config, without its `h2` offer when
-/// the HTTP/2 switch is off.
-pub fn upgrade_tls_config(shared: &Shared) -> std::sync::Arc<rustls::ClientConfig> {
-    let config = fallback_tls_config(shared);
-    if shared.conn.http2.load(Ordering::SeqCst) {
-        config
-    } else {
-        offering_only(&config, false)
-    }
+/// The TLS config of a connection to `host` that goes on in HTTP/1.1 (the
+/// proxy's WebSocket upgrade): the host's own policy, client certificate
+/// included, never offering `h2`. A server that may choose `h2` does, and
+/// cannot read the HTTP/1.1 upgrade request then (#1823).
+pub fn upgrade_tls_config(shared: &Shared, host: &str) -> std::sync::Arc<rustls::ClientConfig> {
+    offering_only(&EffectiveTlsPolicy::capture(shared, host).config, false)
 }
 
 /// The client-certificate rule a connection to `host` presents: the first
