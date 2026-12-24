@@ -211,15 +211,20 @@ impl IdleConns {
     }
 }
 
-/// Idle HTTP/2 connections keyed the same way as [`super::conn_reuse::h2_pool_key`].
+/// Idle HTTP/2 connections, several for each key of
+/// [`super::conn_reuse::h2_pool_key`]: a connection carries one request at a
+/// time, so requests sent together each open one, and with one slot a key
+/// all but one of those were closed again (#1803).
 /// Each entry remembers when it was last returned to the pool. Acquire and
 /// insert drop entries idle longer than [`IdleConns::MAX_IDLE`], then insert
-/// evicts the oldest entry so the map cannot grow past [`H2Pool::MAX_ENTRIES`].
+/// evicts the oldest entry so the pool cannot grow past [`H2Pool::MAX_ENTRIES`].
 #[derive(Default)]
 pub(crate) struct H2Pool {
+    /// Each key's connections, the most recently used one last; no key
+    /// without any.
     entries: std::collections::HashMap<
         super::conn_reuse::H2PoolKey,
-        (webprobe_h2::h2::Conn<UpstreamConn>, std::time::Instant),
+        Vec<(webprobe_h2::h2::Conn<UpstreamConn>, std::time::Instant)>,
     >,
 }
 
@@ -227,9 +232,8 @@ impl H2Pool {
     /// Connections kept in the pool at once, across every origin.
     pub(crate) const MAX_ENTRIES: usize = 256;
 
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.values().map(Vec::len).sum()
     }
 
     #[cfg(test)]
@@ -237,8 +241,10 @@ impl H2Pool {
         self.entries.is_empty()
     }
 
-    /// Take the pooled connection for `key`, dropping entries that have
-    /// been idle too long first.
+    /// Take the most recently used connection to `key` that can still carry
+    /// a request: no GOAWAY, and the peer has neither closed it nor sent
+    /// anything unasked. Entries that have been idle too long are dropped
+    /// first.
     pub(crate) fn remove(
         &mut self,
         key: &super::conn_reuse::H2PoolKey,
@@ -252,7 +258,18 @@ impl H2Pool {
         max_idle: std::time::Duration,
     ) -> Option<webprobe_h2::h2::Conn<UpstreamConn>> {
         self.prune(max_idle);
-        self.entries.remove(key).map(|(conn, _)| conn)
+        let idle = self.entries.get_mut(key)?;
+        let mut found = None;
+        while let Some((mut conn, _)) = idle.pop() {
+            if conn.idle() && conn.get_mut().writable() {
+                found = Some(conn);
+                break;
+            }
+        }
+        if idle.is_empty() {
+            self.entries.remove(key);
+        }
+        found
     }
 
     /// Return `conn` to the pool under `key`.
@@ -271,35 +288,49 @@ impl H2Pool {
         max_entries: usize,
         max_idle: std::time::Duration,
     ) {
-        self.prune(max_idle);
-        let replacing = self.entries.contains_key(&key);
-        if !replacing {
-            while self.entries.len() >= max_entries && max_entries > 0 {
-                if !self.evict_oldest() {
-                    break;
-                }
-            }
-            // A zero cap keeps nothing: the caller asked for a bound of zero.
-            if max_entries == 0 {
-                return;
-            }
+        // A zero cap keeps nothing: the caller asked for a bound of zero.
+        if max_entries == 0 {
+            return;
         }
-        self.entries.insert(key, (conn, std::time::Instant::now()));
+        self.prune(max_idle);
+        // The key's own oldest makes room before another key's does, so a
+        // burst to one host does not empty the pool of the others.
+        let full = self.len() >= max_entries;
+        if let Some(idle) = self.entries.get_mut(&key)
+            && (full || idle.len() >= IdleConns::PER_HOST)
+        {
+            idle.remove(0);
+        }
+        while self.len() >= max_entries && self.evict_oldest() {}
+        self.entries
+            .entry(key)
+            .or_default()
+            .push((conn, std::time::Instant::now()));
     }
 
     fn prune(&mut self, max_idle: std::time::Duration) {
-        self.entries
-            .retain(|_, (_, since)| since.elapsed() <= max_idle);
+        self.entries.retain(|_, idle| {
+            idle.retain(|(_, since)| since.elapsed() <= max_idle);
+            !idle.is_empty()
+        });
     }
 
+    /// Drop the connection that has been idle longest; false when there is
+    /// none.
     fn evict_oldest(&mut self) -> bool {
         let oldest = self
             .entries
             .iter()
-            .min_by_key(|(_, (_, since))| *since)
-            .map(|(key, _)| key.clone());
+            .filter_map(|(key, idle)| Some((idle.first()?.1, key)))
+            .min_by_key(|(since, _)| *since)
+            .map(|(_, key)| key.clone());
         let Some(oldest) = oldest else { return false };
-        self.entries.remove(&oldest);
+        if let Some(idle) = self.entries.get_mut(&oldest) {
+            idle.remove(0);
+            if idle.is_empty() {
+                self.entries.remove(&oldest);
+            }
+        }
         true
     }
 
@@ -308,14 +339,14 @@ impl H2Pool {
         self.entries.contains_key(key)
     }
 
-    /// Move one entry's timestamp backward so eviction tests do not depend
-    /// on the scheduler.
+    /// Move a key's timestamps backward so eviction tests do not depend on
+    /// the scheduler.
     #[cfg(test)]
     fn age(&mut self, key: &super::conn_reuse::H2PoolKey, by: std::time::Duration) {
-        if let Some((_, since)) = self.entries.get_mut(key)
-            && let Some(earlier) = since.checked_sub(by)
-        {
-            *since = earlier;
+        for (_, since) in self.entries.get_mut(key).into_iter().flatten() {
+            if let Some(earlier) = since.checked_sub(by) {
+                *since = earlier;
+            }
         }
     }
 }
@@ -548,6 +579,30 @@ mod h2_pool_tests {
         let (server, _) = listener.accept().unwrap();
         peers.push(server);
         webprobe_h2::h2::Conn::new(UpstreamConn::Plain(client))
+    }
+
+    /// #1803: requests sent together each open a connection, and the next
+    /// ones find them all again. One the server has closed meanwhile is
+    /// passed over, and a host keeps no more than HTTP/1 hosts do.
+    #[test]
+    fn several_idle_connections_are_kept_for_one_key() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peers = Vec::new();
+        let shop = key("shop.example");
+        let mut pool = H2Pool::default();
+        for _ in 0..3 {
+            pool.insert(shop.clone(), conn(&listener, &mut peers));
+        }
+        drop(peers.remove(2));
+        assert!(pool.remove(&shop).is_some());
+        assert!(pool.remove(&shop).is_some());
+        assert!(pool.remove(&shop).is_none(), "the third one is closed");
+        assert!(pool.is_empty());
+
+        for _ in 0..IdleConns::PER_HOST + 2 {
+            pool.insert(shop.clone(), conn(&listener, &mut peers));
+        }
+        assert_eq!(pool.len(), IdleConns::PER_HOST);
     }
 
     /// Idle entries older than the HTTP/1 limit are dropped on acquire and
