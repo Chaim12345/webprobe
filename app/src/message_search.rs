@@ -246,7 +246,7 @@ mod tests {
         assert!(!is_long(&history, &Cursor::default()));
         let mut after = Cursor::default();
         history.read_new(&mut after, |_| None::<()>);
-        history.push(row(2, FRAME_BYTES));
+        history.push(row(2, FRAME_BYTES + 1));
         assert!(is_long(&history, &Cursor::default()));
         assert!(is_long(&history, &after));
         history.read_new(&mut after, |_| None::<()>);
