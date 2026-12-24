@@ -259,7 +259,7 @@ pub fn send_inner(
     host: &str,
     port: u16,
     req: &[u8],
-    sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+    mut sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> Result<Answered, String> {
     #[cfg(test)]
     scanner_send_admission(shared)?;
@@ -276,6 +276,11 @@ pub fn send_inner(
     }
     let config = shared.upstream_for(host);
     let req = util::origin_form(req);
+    // A proxy known to want NTLM: no request goes there without a login.
+    if super::proxy_ntlm::known(shared, &config) {
+        return super::proxy_ntlm::send(shared, ctx, &config, (host, port), &req, sink)
+            .map_err(|e| e.to_string());
+    }
     let routed = webprobe_upstream::upstream::absolute_form_request(&config, &req, host, port);
     let keep_alive = ctx_choice(ctx)
         .and_then(|c| c.reuse.h1)
@@ -376,7 +381,15 @@ pub fn send_inner(
         interim,
         reusable,
         timing,
-    } = exchange_noting(&mut conn, &routed, sink)?;
+    } = exchange_noting(
+        &mut conn,
+        &routed,
+        super::ntlm_auth::reborrow(&mut sink),
+    )?;
+    if super::proxy_ntlm::wanted(&config, &resp) && !sink.as_ref().is_some_and(|s| s.streamed()) {
+        return super::proxy_ntlm::send(shared, ctx, &config, (host, port), &req, sink)
+            .map_err(|e| e.to_string());
+    }
     if keep_alive && reusable && response_headers_allow_reuse(&resp) {
         restore_read_timeout(&stream, ctx);
         shared.egress.pool.lock().put(key, stream);
