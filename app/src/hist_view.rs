@@ -53,6 +53,8 @@ pub struct HistView {
     pub multi: table::MultiSelect,
     /// The Proxy tab's selected sub-tab.
     pub proxy_sub: usize,
+    /// Row menu commands whose items are being read.
+    pub commands: crate::item_commands::Commands,
 }
 
 /// The filtered and sorted history, and where the history was read to.
@@ -102,6 +104,7 @@ impl Default for HistView {
                 .ok()
                 .and_then(|v| v.trim().parse().ok()),
             multi: table::MultiSelect::default(),
+            commands: Default::default(),
             proxy_sub: std::env::var("WEBPROBE_PROXY_SUB")
                 .ok()
                 .and_then(|v| v.trim().parse::<usize>().ok())

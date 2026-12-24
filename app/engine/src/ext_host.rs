@@ -165,19 +165,21 @@ pub fn issues_removed(
         let url = issue.base_url.as_deref()?;
         Some((url.split(['?', '#']).next().unwrap_or(url), &issue.name))
     }
-    let mut gone: std::collections::BTreeSet<(&str, &str)> =
-        removed.iter().filter_map(at).collect();
+    let gone: std::collections::BTreeSet<(&str, &str)> = removed.iter().filter_map(at).collect();
     if gone.is_empty() {
         return;
     }
-    for issue in shared.issues.lock().iter() {
-        if let Some(still_there) = at(issue) {
-            gone.remove(&still_there);
-        }
-    }
-    let gone: Vec<(String, String)> = (gone.into_iter())
-        .map(|(url, name)| (url.to_string(), name.to_string()))
-        .collect();
+    let gone: Vec<(String, String)> = {
+        let listed = shared.issues.lock();
+        let still_there: std::collections::BTreeSet<(&str, &str)> = (listed.iter())
+            .filter_map(at)
+            .filter(|key| gone.contains(key))
+            .collect();
+        (gone.iter())
+            .filter(|key| !still_there.contains(*key))
+            .map(|(url, name)| (url.to_string(), name.to_string()))
+            .collect()
+    };
     if !gone.is_empty() {
         for hooks in active_hooks(shared) {
             hooks.issues_removed(&gone);

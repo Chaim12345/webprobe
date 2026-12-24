@@ -1417,8 +1417,16 @@ crate::table::copy_menu(ui);
                     let entry = row
                         .and_then(|r| log_row_entry(&app.shared, &r));
                     match entry {
-                        Some(en) if cmd == "copy_url" => ui.ctx().copy_text(history_url(&en)),
-                        Some(en) if cmd == "copy_curl" => ui.ctx().copy_text(curl_command_of(&en)),
+                        Some(en) if matches!(cmd, "copy_url" | "copy_curl") => {
+                            let ctx = ui.ctx().clone();
+                            let text = match cmd {
+                                "copy_url" => history_url,
+                                _ => curl_command_of,
+                            };
+                            crate::item_commands::with_messages(app, vec![en], move |_, entry| {
+                                entry.iter().for_each(|e| ctx.copy_text(text(e)));
+                            });
+                        }
                         Some(en) => logger_command(app, &en, cmd),
                         None => feedback::toast(
                             feedback::Level::Warn,

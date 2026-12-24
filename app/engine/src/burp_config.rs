@@ -4609,9 +4609,9 @@ mod tests {
         assert!(scope_from_options(&json!({"proxy": {}}), &mut notes).is_none());
         let advanced = json!({"target": {"scope": {
             "advanced_mode": true,
-            "include": [{"enabled": true, "protocol": "https", "host": "^a\\.test$", "port": "^8443$", "file": "^/app.*"}],
+            "include": [{"enabled": true, "protocol": "https", "host": "^a\\.test$", "port": "^8443$", "file": "^/app.*"}, 7],
             "exclude": [{"enabled": true, "protocol": "any", "host": "", "port": "", "file": "logout"},
-                        {"enabled": true, "protocol": "gopher", "host": "x"}, 7],
+                        {"enabled": true, "protocol": "gopher", "host": "x"}],
         }}});
         let scope = scope_from_options(&advanced, &mut notes).unwrap();
         assert!(scope.advanced_mode());

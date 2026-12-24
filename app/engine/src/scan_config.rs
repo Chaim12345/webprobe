@@ -1598,6 +1598,7 @@ mod tests {
             max_requests: 500,
             engine: "Lightpanda".into(),
             exclude: Vec::new(),
+            within: Vec::new(),
             login: None,
             session_cookies: None,
             timeouts: TimeoutOverrides {
