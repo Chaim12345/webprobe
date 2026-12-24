@@ -46,6 +46,12 @@ pub struct IssueKey {
     pub sort: (usize, bool),
 }
 
+/// The rows that were grouped, and by what.
+pub type GroupsKey = (
+    crate::row_cache::Same<Vec<scan::ScanIssue>>,
+    issue_view::Grouping,
+);
+
 /// What the Audit items rows were built from.
 #[derive(Clone, PartialEq)]
 pub struct ItemsKey {
@@ -128,6 +134,8 @@ pub struct DashView {
     /// (see `ui::scanner::issue_rows`).
     pub scan_rows: RowCache<IssueKey, Vec<scan::ScanIssue>>,
     pub scan_issues: std::sync::Arc<Vec<scan::ScanIssue>>,
+    /// `scan_rows` in the groups of the "Group by" choice.
+    pub scan_groups: RowCache<GroupsKey, Vec<(String, Vec<scan::ScanIssue>)>>,
     pub scan_sel: Option<u64>,
     /// #1028: the New live task dialog: open, its task, URL scope choice
     /// (0 everything, 1 suite, 2 custom) and custom prefixes.
@@ -190,6 +198,7 @@ impl Default for DashView {
             scan_lib: Default::default(),
             scan_table: table::TableState::sorted(),
             scan_rows: Default::default(),
+            scan_groups: Default::default(),
             scan_issues: Default::default(),
             scan_sel: None,
             new_live_open: false,

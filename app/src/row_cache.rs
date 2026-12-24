@@ -9,6 +9,17 @@
 
 use std::sync::Arc;
 
+/// Rows shared by a handle, as a key: two are equal when they are the same
+/// ones, not when they have the same in them.
+#[derive(Clone, Debug)]
+pub struct Same<T>(pub Arc<T>);
+
+impl<T> PartialEq for Same<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// The rows built for a key of type `K`. `V` is what the screen draws from,
 /// a `Vec` of rows as a rule; it is shared, so handing it to a frame or a
 /// worker never copies it. Dereferences to `V`.

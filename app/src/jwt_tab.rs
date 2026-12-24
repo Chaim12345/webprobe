@@ -178,6 +178,11 @@ impl Pane {
             let shown = &text[..text.len().min(limit)];
             self.tokens = Arc::new(tokens(shown, text.len() > limit));
         }
+        self.has_tokens()
+    }
+
+    /// Whether the text looked at last holds a token.
+    pub fn has_tokens(&self) -> bool {
         !self.tokens.is_empty()
     }
 

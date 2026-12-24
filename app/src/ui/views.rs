@@ -332,23 +332,6 @@ if row.clicked() {
                     });
                 });
                 ui.add_space(6.0);
-                // Byte compares show unprintable bytes as dots so the
-                // highlighted runs keep their position.
-                let shown = |t: &str| -> String {
-                    if bytes {
-                        t.chars()
-                            .map(|ch| {
-                                if ch == '\n' || ch == '\r' || ch == '\t' || !ch.is_control() {
-                                    ch
-                                } else {
-                                    '\u{b7}'
-                                }
-                            })
-                            .collect()
-                    } else {
-                        t.to_string()
-                    }
-                };
                 let (hex, sync) = (app.comparer.hex, app.comparer.sync);
                 let mut scroll = app.comparer.scroll;
                 let mut cursor = app.comparer.diff_cursor;
@@ -356,33 +339,15 @@ if row.clicked() {
                 let mut new_pending: [Option<f32>; 2] = [None; 2];
                 ui.columns(2, |cols2| {
                     for (side, col) in cols2.iter_mut().enumerate() {
-                        let raw = if side == 0 {
-                            &result.left
-                        } else {
-                            &result.right
+                        // Byte compares show unprintable bytes as dots so the
+                        // highlighted runs keep their position.
+                        let look = crate::compare_view::Look {
+                            hex,
+                            dots: bytes,
+                            font_size: 12.5,
                         };
-                        let len: usize = raw.iter().map(|s| s.raw.len()).sum();
-                        let hexed;
-                        let spans = if hex {
-                            hexed = crate::compare::hex_spans(raw);
-                            &hexed
-                        } else {
-                            raw
-                        };
-                        // Where each difference starts, in shown characters
-                        // (adjacent changed spans are one difference).
-                        let starts: Vec<usize> = {
-                            let (mut v, mut at, mut in_diff) = (Vec::new(), 0usize, false);
-                            for sp in spans.iter() {
-                                let diff = sp.kind != crate::compare::Kind::Same;
-                                if diff && !in_diff {
-                                    v.push(at);
-                                }
-                                in_diff = diff;
-                                at += sp.text.chars().count();
-                            }
-                            v
-                        };
+                        let drawn = app.comparer.drawn.side(side, &result, look);
+                        let (len, starts) = (drawn.len, &drawn.starts);
                         // Burp's previous/next difference arrows for each pane.
                         let mut moved = false;
                         col.horizontal(|ui| {
@@ -434,57 +399,12 @@ if row.clicked() {
                             }
                         }
                         let shown_area = area.show(col, |ui| {
-                            let font = egui::FontId::monospace(12.5);
-                            let mut job = egui::text::LayoutJob::default();
-                            let mut ordinal: Option<usize> = None;
-                            let mut in_diff = false;
-                            for sp in spans {
-                                let diff = sp.kind != crate::compare::Kind::Same;
-                                if diff && !in_diff {
-                                    ordinal = Some(ordinal.map_or(0, |o| o + 1));
-                                }
-                                in_diff = diff;
-                                // The difference the arrows are on is underlined.
-                                let underline =
-                                    if diff && ordinal.is_some() && ordinal == cursor[side] {
-                                        egui::Stroke::new(2.0, egui::Color32::BLACK)
-                                    } else {
-                                        egui::Stroke::NONE
-                                    };
-                                let bg = match sp.kind {
-                                    crate::compare::Kind::Same => egui::Color32::TRANSPARENT,
-                                    crate::compare::Kind::Modified => c(0x9FBBD4),
-                                    crate::compare::Kind::Deleted => c(0xEE95A1),
-                                    crate::compare::Kind::Added => c(0x9BCF88),
-                                };
-                                let fg = if sp.kind == crate::compare::Kind::Same {
-                                    theme::editor_colours().text
-                                } else {
-                                    egui::Color32::BLACK
-                                };
-                                let text = if hex {
-                                    sp.text.clone()
-                                } else {
-                                    shown(&sp.text)
-                                };
-                                job.append(
-                                    &text,
-                                    0.0,
-                                    egui::TextFormat {
-                                        font_id: font.clone(),
-                                        color: fg,
-                                        background: bg,
-                                        underline,
-                                        ..Default::default()
-                                    },
-                                );
-                            }
-                            job.wrap.max_width = if hex {
+                            let width = if hex {
                                 f32::INFINITY
                             } else {
                                 ui.available_width()
                             };
-                            let galley = ui.painter().layout_job(job);
+                            let galley = drawn.laid_out(ui, width, cursor[side]);
                             let target = cursor[side]
                                 .filter(|_| moved)
                                 .and_then(|k| starts.get(k))
@@ -2402,44 +2322,12 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
     }
     if let Some(id) = app.org.share_modal {
         let mut cancel = false;
-        let export = {
-            let organizer_slot = app.shared.organizer();
-            let org = organizer_slot.lock();
-            let c = org.collections.iter().find(|c| c.id == id);
-            let items: Vec<serde_json::Value> = org
-                .items
-                .iter()
-                .filter(|i| Some(i.collection) == c.map(|c| c.id))
-                .map(|i| {
-                    let mut shared = serde_json::json!({
-                        "name": i.name,
-                        "note": i.note,
-                        "request": i.request,
-                        "response": i.response,
-                        "created": i.created,
-                    });
-                    // The exact bytes of a message that is not text.
-                    for (key, raw) in [
-                        ("request_b64", &i.request_raw),
-                        ("response_b64", &i.response_raw),
-                    ] {
-                        if let Some(raw) = raw {
-                            shared[key] = util::b64_encode(raw).into();
-                        }
-                    }
-                    shared
-                })
-                .collect();
-            c.map(|c| {
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "name": c.name,
-                    "description": c.description,
-                    "items": items,
-                }))
-                .unwrap_or_default()
-            })
-        };
-        let Some(export) = export else {
+        let organizer = app.shared.organizer();
+        let organizer = organizer.lock();
+        let key = (id, organizer.rev());
+        let export = (app.org.shared).rows_for(key, || collection_json(&organizer, id));
+        drop(organizer);
+        let Some(export) = export.as_deref() else {
             app.org.share_modal = None;
             return;
         };
@@ -2458,9 +2346,9 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                 egui::ScrollArea::vertical()
                     .max_height(avail)
                     .show(ui, |ui| {
-                        let mut t = export.clone();
+                        let mut text = export;
                         ui.add(
-                            egui::TextEdit::multiline(&mut t)
+                            egui::TextEdit::multiline(&mut text)
                                 .desired_width(f32::INFINITY)
                                 .font(egui::TextStyle::Monospace),
                         );
@@ -2469,7 +2357,7 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Copy to clipboard").clicked() {
-                            ctx.copy_text(export.clone());
+                            ctx.copy_text(export.to_string());
                             feedback::toast(
                                 feedback::Level::Success,
                                 "Collection copied to the clipboard".to_string(),
@@ -2485,6 +2373,43 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
             app.org.share_modal = None;
         }
     }
+}
+
+/// Collection `id` as the JSON that is shared; `None` when it is gone.
+fn collection_json(org: &crate::organizer::Organizer, id: u64) -> Option<String> {
+    let c = org.collections.iter().find(|c| c.id == id);
+    let items: Vec<serde_json::Value> = org
+        .items
+        .iter()
+        .filter(|i| Some(i.collection) == c.map(|c| c.id))
+        .map(|i| {
+            let mut shared = serde_json::json!({
+                "name": i.name,
+                "note": i.note,
+                "request": i.request,
+                "response": i.response,
+                "created": i.created,
+            });
+            // The exact bytes of a message that is not text.
+            for (key, raw) in [
+                ("request_b64", &i.request_raw),
+                ("response_b64", &i.response_raw),
+            ] {
+                if let Some(raw) = raw {
+                    shared[key] = util::b64_encode(raw).into();
+                }
+            }
+            shared
+        })
+        .collect();
+    c.map(|c| {
+        serde_json::to_string_pretty(&serde_json::json!({
+            "name": c.name,
+            "description": c.description,
+            "items": items,
+        }))
+        .unwrap_or_default()
+    })
 }
 
 /// What the Share collection dialog says (#930): sharing is a local JSON

@@ -225,7 +225,10 @@ pub(crate) struct Recorded {
     intruder_attacks: Vec<AttackRun>,
 }
 
-type RepeaterMessages = (Option<Vec<u8>>, Vec<std::sync::Arc<net::RepHistoryEntry>>);
+type RepeaterMessages = (
+    Option<net::TabResponse>,
+    Vec<std::sync::Arc<net::RepHistoryEntry>>,
+);
 type AttackRun = std::sync::Arc<webprobe_core::intruder_run::RunState>;
 
 impl Recorded {
@@ -1152,7 +1155,7 @@ pub(crate) fn apply_project_with(
                 port: r.port,
                 https: r.https,
                 request: r.request.clone(),
-                response: r.response_bytes(),
+                response: r.response_bytes().map(Into::into),
                 result_line: r.result_line.clone(),
                 // Issue #508: the tab's < > history comes back; the tab
                 // shows the live item, and where a redirect was followed
@@ -1940,11 +1943,8 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
     };
     let unit = crate::tool_state::compare_unit(app.comparer.unit_label);
     app.comparer.diff_cursor = [None; 2];
-    app.comparer.result = Some(crate::compare::compare(
-        &app.comparer.bytes_of(a),
-        &app.comparer.bytes_of(b),
-        unit,
-    ));
+    let made = crate::compare::compare(&app.comparer.bytes_of(a), &app.comparer.bytes_of(b), unit);
+    app.comparer.result = Some(made.into());
     app.comparer.window = Some((a, b, view.bytes));
 }
 

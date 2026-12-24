@@ -193,7 +193,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                 };
                 let e = r.history[r.hist_pos].clone();
                 r.request = e.request.clone();
-                r.response = e.response.as_ref().map(|b| b.to_vec());
+                r.response = e.response.as_ref().map(|b| b.to_vec().into());
                 r.result_line = e.status.clone();
                 (r.id, r.request.clone(), e.request_body.clone())
             };
@@ -300,15 +300,12 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                     // E-03: Burp's request-editor context menu.
                     let rops = &mut app.rops;
                     let ext_shared = app.shared.clone();
-                    let (rep_service, rep_text) = {
+                    let rep_service = {
                         let reps = app.shared.repeaters.lock();
-                        (
-                            webprobe_core::ext_host::HttpService::new(
-                                &reps[i].host,
-                                reps[i].port,
-                                reps[i].https,
-                            ),
-                            reps[i].request.clone(),
+                        webprobe_core::ext_host::HttpService::new(
+                            &reps[i].host,
+                            reps[i].port,
+                            reps[i].https,
                         )
                     };
                     // Requests extension actions/editors gave back for this tab
@@ -322,7 +319,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                     // The selection is located as for the menu: by its
                     // first occurrence in the request.
                     if app.repeater.req_pane.focused {
-                        let current = text.clone();
+                        let current = &text;
                         let sel = app.repeater.req_pane.sel.and_then(|(a, b)| {
                             (a < b).then(|| current.chars().skip(a).take(b - a).collect::<String>())
                         });
@@ -333,7 +330,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                             Some(&ext_target),
                             || {
                                 let crlf = |s: &str| s.replace("\r\n", "\n").replace('\n', "\r\n");
-                                let raw = crlf(&current);
+                                let raw = crlf(current);
                                 let (start, end) = sel
                                     .as_deref()
                                     .map(crlf)
@@ -365,7 +362,8 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         }
                         // Montoya extensions' items, with the editor's selection
                         // (located by its first occurrence in the request).
-                        let raw = rep_text
+                        let raw = ext_shared.repeaters.lock()[i]
+                            .request
                             .replace("\r\n", "\n")
                             .replace('\n', "\r\n")
                             .into_bytes();
@@ -423,6 +421,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         egui::Stroke::new(1.0, theme::line()),
                     );
                     let used = interim_line(ui, "rep_interim", interim.as_ref());
+                    app.repeater.resp_pane.stable = resp.as_ref().map(net::TabResponse::identity);
                     let shared = &app.shared;
                     let sel = app.repeater.sel;
                     app.repeater.resp_pane.for_page(|| {
@@ -454,42 +453,29 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                             egui::Frame::NONE
                                 .inner_margin(egui::Margin::symmetric(8, 0))
                                 .show(ui, |ui| {
+                                    use crate::custom_actions::{self, Intent};
+                                    let has_message = crate::repeater_ops::has_message(app);
                                     let actions = app.bambdas.custom_actions();
-                                    let exchange = crate::repeater_ops::tab_entry(app)
-                                        .map(|e| webprobe_core::bambda::Exchange {
-                                            id: 1,
-                                            host: e.host.clone(),
-                                            port: e.port,
-                                            secure: e.https,
-                                            request: e.req_raw.to_vec(),
-                                            response: e.resp_raw.as_ref().map(|b| b.to_vec()),
-                                            item: None,
-                                        })
-                                        .or_else(|| {
-                                            // No target set: an action still runs
-                                            // on the message, its service taken
-                                            // from the Host header.
-                                            let reps = app.shared.repeaters.lock();
-                                            let i =
-                                                app.repeater.sel.min(reps.len().checked_sub(1)?);
-                                            crate::custom_actions::exchange_from_text(
-                                                &reps[i].request,
-                                                reps[i].response.as_deref(),
-                                                reps[i].https,
-                                            )
-                                        });
-                                    match crate::custom_actions::panel(
-                                        ui,
-                                        &mut app.rops.actions,
-                                        &actions,
-                                        exchange,
-                                    ) {
-                                        Some(crate::custom_actions::Intent::NewAction) => {
+                                    let state = &mut app.rops.actions;
+                                    let asked =
+                                        custom_actions::panel(ui, state, &actions, has_message);
+                                    match asked {
+                                        Some(Intent::Run(n)) => {
+                                            let script = actions[n].clone();
+                                            match crate::repeater_ops::tab_exchange(app) {
+                                                Some(e) => app.rops.actions.start(&script, e),
+                                                None => feedback::toast(
+                                                    feedback::Level::Warn,
+                                                    "The Repeater tab has no request to run the action on",
+                                                ),
+                                            }
+                                        }
+                                        Some(Intent::NewAction) => {
                                             app.bambdas.new_action();
                                             app.tab = crate::ui::Tab::Extensions;
                                             app.ext.sub = 4;
                                         }
-                                        Some(crate::custom_actions::Intent::Reload) => {
+                                        Some(Intent::Reload) => {
                                             app.bambdas.refresh();
                                         }
                                         None => {}
@@ -901,11 +887,11 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
         let progress = |bytes: &[u8], restart: bool| {
             sh.rep.finish_partial(r#gen, || {
                 if let Some(r) = sh.repeaters.lock().iter_mut().find(|r| r.id == tab_id) {
-                    let shown = r.response.get_or_insert_with(Vec::new);
                     if restart {
-                        shown.clear();
+                        r.response = None;
                     }
-                    shown.extend_from_slice(bytes);
+                    let shown = r.response.get_or_insert_default();
+                    shown.append(bytes);
                     r.result_line = format!("Streaming...\t{} bytes", shown.len());
                 }
             });
@@ -955,11 +941,12 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
         // check and the tab write happen under one lock (finish_with), so a
         // Cancel cannot slip in between.
         let mut line = String::new();
+        let shown: Option<net::TabResponse> = up.resp.clone().map(Into::into);
         let finished = sh.rep.finish_with(r#gen, || {
             let mut reps = sh.repeaters.lock();
             let target = reps.iter_mut().find(|r| r.id == tab_id);
             if let Some(r) = target {
-                r.response = up.resp.clone();
+                r.response = shown;
                 let (sent_req, sent_body) = match &expanded {
                     Some(out) => (
                         String::from_utf8_lossy(out).into_owned(),
