@@ -1626,7 +1626,14 @@ mod tests {
             client.write_all(asked.as_bytes()).unwrap();
             // The answer has begun, and its end cannot have been written.
             assert_eq!(client.peek(&mut [0u8; 1]).unwrap(), 1, "{route}");
-            assert!(shared.issues.try_lock().is_some(), "{route}");
+            let (free, seen) = std::sync::mpsc::channel();
+            let issues = shared.clone();
+            std::thread::spawn(move || {
+                drop(issues.issues.lock());
+                let _ = free.send(());
+            });
+            let wait = std::time::Duration::from_secs(10);
+            assert!(seen.recv_timeout(wait).is_ok(), "{route}: the list is held");
             drop(client);
         }
     }
