@@ -36,21 +36,53 @@ mod repeater_fix_tests {
         let sh = net::Shared::in_memory();
         let tab = sh.repeaters.lock()[0].id;
         let r#gen = sh.rep.begin(tab);
-        cancel_repeater_send(&sh);
+        cancel_repeater_send(&sh, tab);
         assert_eq!(
             sh.repeaters.lock()[0].result_line,
             "Request cancelled",
             "shown in the tab's status line"
         );
         assert!(!sh.rep.is_busy());
-        assert_eq!(sh.rep.result(), "Request cancelled");
         assert!(
             !sh.rep.is_current(r#gen),
             "the worker sees a stale generation"
         );
         // Cancel with nothing in flight changes nothing.
-        cancel_repeater_send(&sh);
-        assert_eq!(sh.rep.result(), "Request cancelled");
+        sh.repeaters.lock()[0].result_line = "Done".into();
+        cancel_repeater_send(&sh, tab);
+        assert_eq!(sh.repeaters.lock()[0].result_line, "Done");
+    }
+
+    /// #1871: Ctrl+Space while a tab waits does not start a second send,
+    /// which lost the first answer; another tab can send meanwhile.
+    #[test]
+    fn a_tab_that_waits_does_not_send_again_and_holds_no_other_up() {
+        let mut app = App::new(net::Shared::in_memory());
+        let first = app.shared.repeaters.lock()[0].id;
+        let second = app.shared.rep.new_tab_id();
+        {
+            let mut reps = app.shared.repeaters.lock();
+            let request = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+            reps[0].host = "127.0.0.1".into();
+            reps[0].request = request.into();
+            // Port 1 refuses: the send begins and ends at once.
+            let tab = crate::repeater_ops::new_tab(second, "127.0.0.1", 1, false, request.into());
+            reps.push(tab);
+        }
+        let waiting = app.shared.rep.begin(first);
+        app.repeater.sel = 0;
+        repeater_send(&mut app);
+        assert!(app.shared.rep.is_current(waiting), "still the first send");
+        assert_eq!(app.shared.rep.generation(), waiting);
+        app.repeater.sel = 1;
+        repeater_send(&mut app);
+        assert_eq!(
+            app.shared.rep.generation(),
+            waiting + 1,
+            "the other tab sent"
+        );
+        assert!(app.shared.rep.is_current(waiting));
+        cancel_repeater_send(&app.shared, first);
     }
 
     fn install_probe_header(sh: &std::sync::Arc<net::Shared>) {
@@ -1882,7 +1914,8 @@ fn an_untargeted_send_asks_for_the_target_and_the_host_header_never_moves_it() {
         sends_before + 1,
         "OK sent the request"
     );
-    cancel_repeater_send(&app.shared);
+    let first = app.shared.repeaters.lock()[0].id;
+    cancel_repeater_send(&app.shared, first);
     assert!(
         app.shared.repeaters.lock()[1].host.is_empty(),
         "the other tab is untouched"

@@ -591,7 +591,7 @@ fn send_once(
     shared: &net::Shared,
     service: &Service,
     ctx: net::SendContext,
-    req: &mut String,
+    bytes: &mut Vec<u8>,
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
 ) -> net::Upstream {
@@ -600,8 +600,9 @@ fn send_once(
     let exts = ext_host::active_hooks(shared);
     let svc = HttpService::new(&service.host, service.port, service.https);
     let mut ann = Annotations::default();
-    let mut bytes = webprobe_core::util::restore_binary_body(req.as_bytes());
-    if !ext_host::run_http_request_hooks(&exts, "Repeater", &svc, &mut bytes, &mut ann) {
+    // The exact bytes, also of what an extension made of them, go out and to
+    // the response handlers; only the editor is text.
+    if !ext_host::run_http_request_hooks(&exts, "Repeater", &svc, bytes, &mut ann) {
         // A handler's spoof answers the send: nothing goes out and no
         // response handler runs (Burp 2026.7).
         if let Some(resp) = ann.spoofed_response.take() {
@@ -617,14 +618,10 @@ fn send_once(
             ..net::Upstream::default()
         };
     }
-    // Keep the exact bytes for transport and initiatingRequest, including
-    // binary bodies an extension might produce. The editor is text-based.
-    *req = String::from_utf8_lossy(&bytes).into_owned();
-    let url = format!(
-        "{}{}",
-        service.origin(),
-        req.split_whitespace().nth(1).unwrap_or("/")
-    );
+    let line = bytes.split(|b| *b == b'\n').next().unwrap_or_default();
+    let line = String::from_utf8_lossy(line);
+    let target = line.split_whitespace().nth(1).unwrap_or("/");
+    let url = format!("{}{target}", service.origin());
     let settings = shared.streaming().lock().clone();
     let mut sink = webprobe_core::streaming::LiveSink::new(&url, settings, cancelled, progress);
     let mut up = if service.https {
@@ -633,7 +630,7 @@ fn send_once(
             &ctx,
             &service.host,
             service.port,
-            &bytes,
+            bytes,
             Some(&mut sink),
         )
     } else {
@@ -642,7 +639,7 @@ fn send_once(
             &ctx,
             &service.host,
             service.port,
-            &bytes,
+            bytes,
             Some(&mut sink),
         )
     };
@@ -657,7 +654,7 @@ fn send_once(
         up.error = None;
     }
     if let Some(resp) = up.resp.as_mut()
-        && !ext_host::run_http_response_hooks(&exts, "Repeater", &svc, &bytes, resp, &mut ann)
+        && !ext_host::run_http_response_hooks(&exts, "Repeater", &svc, bytes, resp, &mut ann)
     {
         up.resp = None;
         up.error = Some("response dropped by extension".into());
@@ -701,7 +698,7 @@ pub fn send_following(
 ) -> FollowResult {
     send_following_with(
         shared,
-        req,
+        &webprobe_core::util::restore_binary_body(req.as_bytes()),
         service,
         None,
         None,
@@ -725,7 +722,7 @@ pub fn send_following(
 )]
 pub fn send_following_with(
     shared: &net::Shared,
-    req: &str,
+    req: &[u8],
     service: &Service,
     tab_choice: Option<net::Http2Choice>,
     sni: Option<String>,
@@ -736,7 +733,9 @@ pub fn send_following_with(
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
 ) -> FollowResult {
-    let mut request = req.to_string();
+    // The bytes of this hop. They are not looked up by their text: another
+    // tab may send the same text with other bytes at this moment (#1871).
+    let mut wire = req.to_vec();
     let mut current = service.clone();
     let mut followed = 0;
     // Whether this hop is a redirection to another service than the one
@@ -744,11 +743,10 @@ pub fn send_following_with(
     let mut cross_domain = false;
     // Only what the user wrote is read for tags: a redirection's request is
     // made from the expanded one and is not read again.
-    let bytes = webprobe_core::util::restore_binary_body(req.as_bytes());
     let expanded = match webprobe_core::conversion_tags::prepare(
         shared,
         webprobe_core::conversion_tags::TagTool::Repeater,
-        &bytes,
+        req,
         update_content_length,
     )
     .map(webprobe_core::conversion_tags::changed)
@@ -756,7 +754,7 @@ pub fn send_following_with(
         Ok(expanded) => expanded,
         Err(e) => {
             return FollowResult {
-                request,
+                request: String::from_utf8_lossy(&wire).into_owned(),
                 service: current,
                 response: None,
                 error: Some(e.to_string()),
@@ -768,9 +766,7 @@ pub fn send_following_with(
         }
     };
     if let Some(out) = &expanded {
-        // A decode can give a body that is not text (AR-09).
-        webprobe_core::util::remember_binary_body(out);
-        request = String::from_utf8_lossy(out).into_owned();
+        wire = out.clone();
     }
     loop {
         let choice = hop_choice(tab_choice, cross_domain, enforce_protocol);
@@ -779,7 +775,11 @@ pub fn send_following_with(
             .with_http2(choice)
             .with_sni(sni.clone())
             .with_expanded_tags(followed == 0 && expanded.is_some());
-        let up = send_once(shared, &current, ctx, &mut request, cancelled, progress);
+        let up = send_once(shared, &current, ctx, &mut wire, cancelled, progress);
+        let request = String::from_utf8_lossy(&wire).into_owned();
+        // For the copy in the history, and for a redirection that repeats
+        // the body (AR-09).
+        webprobe_core::util::remember_binary_body(&wire);
         let Some(resp) = up.resp else {
             return FollowResult {
                 request,
@@ -811,7 +811,7 @@ pub fn send_following_with(
             if should_follow(mode, followed, service, &next, in_scope) {
                 followed += 1;
                 cross_domain = next != current;
-                request = next_req;
+                wire = webprobe_core::util::restore_binary_body(next_req.as_bytes());
                 current = next;
                 continue;
             }
@@ -2523,9 +2523,16 @@ pub fn apply_tab_command(
             for id in &gone {
                 sni.remove(id);
             }
-            sel_id
+            let at = sel_id
                 .and_then(|id| reps.iter().position(|t| t.id == id))
-                .unwrap_or(fallback)
+                .unwrap_or(fallback);
+            // A request still waiting for its answer has no tab to show it.
+            // Its worker takes this lock second, so it is free by now.
+            drop(reps);
+            for id in &gone {
+                shared.rep.cancel(*id);
+            }
+            at
         }
         TabCommand::Duplicate => {
             let id = shared.rep.new_tab_id();
