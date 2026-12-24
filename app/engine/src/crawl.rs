@@ -2090,6 +2090,9 @@ pub fn dom_complete_navigation_response(response: &[u8]) -> bool {
         )
 }
 
+/// The most hits one page load keeps.
+const MAX_DOM_HITS: usize = 300;
+
 /// Monotonic bounded evidence union: later successful empty/reset snapshots
 /// cannot erase independently confirmed evidence. Stable fields form the key.
 pub fn dom_merge_confirmed_hits(
@@ -2100,8 +2103,8 @@ pub fn dom_merge_confirmed_hits(
     query: &str,
     stored: &str,
 ) {
-    for hit in snapshot.into_iter().take(50) {
-        if hits.len() >= 50 {
+    for hit in snapshot.into_iter().take(MAX_DOM_HITS) {
+        if hits.len() >= MAX_DOM_HITS {
             break;
         }
         if !dom_confirmed_hit(&hit, origin, hash, query, stored) {
@@ -2565,7 +2568,6 @@ const EVENTS_JS: &str = r#"(() => {
   return JSON.stringify(urls);
 })()"#;
 
-/// Evaluate a script that returns a JSON string and decode it.
 /// Tell the live view (#1665) where the browser is after `action`, and
 /// take a picture of the page when someone is watching. The picture is the
 /// only cost that matters (a render and a round trip), so an unwatched
@@ -2599,7 +2601,22 @@ fn live_update(
     }
 }
 
+/// Evaluate a script that returns a JSON string and decode it.
+///
+/// Some pages give built-in types a `toJSON` of their own (Prototype.js 1.6),
+/// with which `JSON.stringify` writes a list as a string. It is off while the
+/// script runs.
 fn eval_json<T: serde::de::DeserializeOwned>(cdp: &mut Cdp, js: &str) -> Option<T> {
+    let js = format!(
+        r#"(() => {{
+  const kept = [Object, Array, String, Number].map(c => {{
+    const own = Object.getOwnPropertyDescriptor(c.prototype, 'toJSON');
+    return own && own.configurable && delete c.prototype.toJSON ? [c.prototype, own] : null;
+  }});
+  try {{ return {js}; }}
+  finally {{ kept.forEach(k => k && Object.defineProperty(k[0], 'toJSON', k[1])); }}
+}})()"#
+    );
     let v = cdp
         .call(
             "Runtime.evaluate",
@@ -3745,6 +3762,17 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
     if (h && q) { return "location.hash+location.search"; }
     return h ? "location.hash" : "location.search";
   }
+  // At most 300 characters of a sink value, with every token its source is
+  // known by: a value written into a template can sit deep in it.
+  function excerpt(s, src) {
+    var tokens = src === "window.name" ? [NTOKEN] : src === "document.referrer" ? [RTOKEN] : src === "location.search" ? [QTOKEN] : src === "location.hash+location.search" ? [TOKEN, QTOKEN] : [TOKEN];
+    var at = tokens.map(function (t) { return s.indexOf(t); });
+    if (Math.max.apply(null, at) <= 250) { return s.slice(0, 300); }
+    var room = Math.floor(230 / at.length);
+    var parts = at.sort(function (a, b) { return a - b; }).map(function (i) { return s.slice(Math.max(0, i - 40), i - 40 + room); });
+    return [s.slice(0, 60)].concat(parts).join(" ... ");
+  }
+  var seen = Object.create(null);
   // The native sink a running jQuery parse static delegates to (jQuery 3's
   // parseJSON is JSON.parse itself): that one sink must not add a second,
   // Firm hit for the same jQuery-dependent call. Every other sink reached
@@ -3756,17 +3784,21 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
     try {
       var s = String(value);
       var src = provenance(s);
-      if (src !== null && window.__wpDomHits.length < 50) {
+      if (src !== null && window.__wpDomHits.length < %MAX_HITS%) {
+        // Ten different values of one sink from one source are enough: a
+        // page that writes its address into every link must not use up the
+        // room of the sinks after it.
+        var known = seen[sink + " " + src] || (seen[sink + " " + src] = []);
+        if (known.length >= 10 || known.indexOf(s) >= 0) { return; }
+        known.push(s);
         // Evidence caps: values and the page URL are bounded so a hostile
         // page cannot grow a run's stored hits without limit.
         var sv = src === "window.name" ? NTOKEN : src === "document.referrer" ? String(document.referrer) : src === "location.hash" ? String(location.hash) : src === "location.search" ? String(location.search) : src === "stored" ? s : String(location.search) + " " + String(location.hash);
         // A stored value can sit deep in a long sink value (a list built up
-        // with +=): keep the text around its newest occurrence. So can a
-        // query value written into a template.
+        // with +=): keep the text around its newest occurrence.
         var at = src === "stored" ? s.lastIndexOf(STOKEN) : 0;
         var from = at > 100 ? at - 100 : 0;
-        if (src === "location.search" && s.indexOf(QTOKEN) > 250) { from = s.indexOf(QTOKEN) - 100; }
-        window.__wpDomHits.push({ source: src, sink: sink, sourceValue: src === "stored" ? sv.slice(from, from + 300) : sv.slice(0, 300), sinkValue: s.slice(from, from + 300), pageUrl: String(location.href).slice(0, 500) });
+        window.__wpDomHits.push({ source: src, sink: sink, sourceValue: src === "stored" ? sv.slice(from, from + 300) : sv.slice(0, 300), sinkValue: src === "stored" ? s.slice(from, from + 300) : excerpt(s, src), pageUrl: String(location.href).slice(0, 500) });
       }
     } catch (e) {}
   }
@@ -4260,6 +4292,7 @@ pub fn dom_instrument_js(url: &str, canary: &str, stored: &str) -> String {
     let fragment_token = bracket_token(canary).unwrap_or(canary).to_string();
     let query_token = query_token(url).unwrap_or(&fragment_token).to_string();
     DOM_INSTRUMENT_JS
+        .replace("%MAX_HITS%", &MAX_DOM_HITS.to_string())
         .replace("%CANARY%", canary)
         .replace("%CANARY2%", &query_token)
         .replace("%CANARY3%", stored)
@@ -4874,7 +4907,7 @@ mod dom_route_tests {
             );
         }
         assert_eq!(hits.len(), 2, "stable-field dedup");
-        for n in 0..60 {
+        for n in 0..MAX_DOM_HITS + 10 {
             dom_merge_confirmed_hits(
                 &mut hits,
                 [make(&format!("sink{n}"))],
@@ -4884,7 +4917,7 @@ mod dom_route_tests {
                 "stored",
             );
         }
-        assert_eq!(hits.len(), 50, "bounded union");
+        assert_eq!(hits.len(), MAX_DOM_HITS, "bounded union");
     }
 
     #[test]
