@@ -6,6 +6,11 @@
 //! body cannot, so then the request is refused with an answer the client can
 //! read, never cut. (A response over the limit streams through the proxy's
 //! sink, see [`super::engine::ProxySink`].)
+//!
+//! A known limit: the answer is read once the upload has been passed on. A
+//! server that sends a large answer while it still reads the request (an echo)
+//! can fill both directions; the write then times out, and what the server
+//! answered so far is read and passed on.
 
 use std::io::ErrorKind;
 

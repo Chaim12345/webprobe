@@ -182,6 +182,13 @@ pub trait ResponseSink {
     fn send_body(&mut self, _server: &mut dyn std::io::Write) -> Result<bool, BodyError> {
         Ok(true)
     }
+    /// Whether [`Self::send_body`] has a body to pass on. It can be read once
+    /// only, so the request goes over a new connection: on a pooled one that
+    /// the server has closed meanwhile it would be lost, and could not be
+    /// sent again.
+    fn sends_body(&self) -> bool {
+        false
+    }
     /// The response head is in (after interim 1xx responses): how to read
     /// the body.
     fn head(&mut self, head: &[u8]) -> BodyMode;

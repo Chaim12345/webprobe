@@ -171,6 +171,28 @@ fn an_upload_over_the_limit_arrives_whole_and_as_it_comes() {
     }
 }
 
+/// A pooled connection may have been closed by the server, and an upload
+/// cannot be sent twice: it gets a new one.
+#[test]
+fn an_upload_does_not_take_a_pooled_connection() {
+    let shared = proxy_with_limit();
+    let (port, _server) = upload_server(false);
+    let mut c = upload_client(&shared, port, "/first", "Content-Length: 0\r\n");
+    let answer = |c: &mut TcpStream| {
+        assert!(read_head(c).starts_with("HTTP/1.1 200 "));
+        c.read_exact(&mut [0u8; 4]).unwrap();
+    };
+    answer(&mut c);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
+    let body = pieces(3).concat();
+    let length = format!("Content-Length: {}\r\n", body.len());
+    let mut c = upload_client(&shared, port, "/up", &length);
+    c.write_all(&body).unwrap();
+    answer(&mut c);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 2);
+    assert_eq!(shared.conn.pool_hits.load(Ordering::SeqCst), 0);
+}
+
 /// A client that asks first is told to go on, and one that leaves in the
 /// middle ends the upload at the server too.
 #[test]

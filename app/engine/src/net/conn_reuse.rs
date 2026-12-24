@@ -328,7 +328,8 @@ pub fn send_inner(
         set_connection(&routed, "close")
     };
     let key = (host.to_string(), port, config.clone(), 0);
-    let pooled = if keep_alive {
+    let fresh = sink.as_ref().is_some_and(|s| s.sends_body());
+    let pooled = if keep_alive && !fresh {
         shared.egress.pool.lock().take(&key)
     } else {
         None
@@ -814,7 +815,8 @@ pub fn send_tls_inner(
     }
     // Pooled HTTP/1 connections are HTTP/1.x: an HTTP/2 demand without a
     // pooled h2 connection needs a fresh one.
-    let pooled = if want_h2 == Some(true) || custom_sni || force_h2 || !keep_alive {
+    let fresh = sink.as_ref().is_some_and(|s| s.sends_body());
+    let pooled = if want_h2 == Some(true) || custom_sni || force_h2 || !keep_alive || fresh {
         None
     } else {
         shared.egress.tls_pool.lock().take(&key)

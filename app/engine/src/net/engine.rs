@@ -1326,6 +1326,10 @@ impl<W: Read + Write> webprobe_support::streaming::ResponseSink for ProxySink<'_
         }
     }
 
+    fn sends_body(&self) -> bool {
+        self.upload.is_some()
+    }
+
     fn head(&mut self, head: &[u8]) -> webprobe_support::streaming::BodyMode {
         if webprobe_support::streaming::decide(&self.url, head, &self.settings)
             == webprobe_support::streaming::Decision::Buffered
