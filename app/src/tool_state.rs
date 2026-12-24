@@ -468,12 +468,27 @@ impl RepeaterState {
 
     /// Take the bytes now remembered for `request` as this tab's: after the
     /// tab was made, or its editor changed the message (a hex edit can
-    /// change a byte without changing the text).
+    /// change a byte without changing the text). For a body the user edited
+    /// nothing is remembered: the edit is applied to the tab's bytes.
     pub fn capture_body(&mut self, tab: u64, request: &str) {
-        match crate::util::binary_body_of(request.as_bytes()) {
+        let body = crate::util::binary_body_of(request.as_bytes())
+            .or_else(|| self.edited_body(tab, request));
+        match body {
             Some(body) => self.bodies.insert(tab, body),
             None => self.bodies.remove(&tab),
         };
+    }
+
+    /// This tab's bytes with the change that makes them read as the body of
+    /// `request`, remembered for the tools that have only the text. None when
+    /// no byte needs it, or the text may be another message's.
+    fn edited_body(&self, tab: u64, request: &str) -> Option<Vec<u8>> {
+        let (head, text) = request.split_at(body_at(request)?);
+        let body = webprobe_core::text_edit::apply_around(self.bodies.get(&tab)?, text)?;
+        std::str::from_utf8(&body).is_err().then(|| {
+            crate::util::remember_edited_body(&[head.as_bytes(), &body].concat());
+            body
+        })
     }
 
     /// Before a tab's request is shown or sent: make its own bytes the ones
@@ -634,6 +649,44 @@ mod repeater_body_tests {
         // newest, which is tab 1's hex edit.
         st.sync_body(3, &text);
         assert_eq!(st.wire(3, &text), raw(0xfd));
+    }
+
+    /// The file name in an upload is typed over, one key at a time: the file
+    /// is sent and saved as it was, also by a tool that has only the text.
+    #[test]
+    fn typing_in_a_body_keeps_the_binary_data_beside_it() {
+        let head = "POST /typed-upload HTTP/1.1\r\nHost: h\r\n\r\n";
+        let raw = |name: &str| {
+            let part = format!("{head}--b\r\nfilename=\"{name}\"\r\n\r\n");
+            [part.as_bytes(), b"\x89PNG\xff\xd8\r\n--b--"].concat()
+        };
+        let text = |name: &str| String::from_utf8_lossy(&raw(name)).into_owned();
+        let mut st = RepeaterState::default();
+        util::remember_binary_body(&raw("a.png"));
+        st.capture_body(1, &text("a.png"));
+        for name in ["a.pn", "a.p", "a.ph", "a.php"] {
+            st.capture_body(1, &text(name));
+            st.sync_body(1, &text(name));
+        }
+        assert_eq!(st.wire(1, &text("a.php")), raw("a.php"));
+        assert_eq!(
+            st.body_of(1, &text("a.php")).unwrap(),
+            raw("a.php")[head.len()..]
+        );
+        assert_eq!(
+            util::restore_binary_body(text("a.php").as_bytes()),
+            raw("a.php")
+        );
+        // The steps on the way are not kept, what was captured is.
+        assert_eq!(util::binary_body_of(text("a.ph").as_bytes()), None);
+        assert_eq!(
+            util::restore_binary_body(text("a.png").as_bytes()),
+            raw("a.png")
+        );
+        // Another message in the same tab does not take these bytes.
+        let other = format!("{head}\u{fffd} of its own \u{fffd}");
+        st.capture_body(1, &other);
+        assert_eq!(st.wire(1, &other), other.as_bytes());
     }
 
     /// "Normalize HTTP/1 line endings" rewrites only the head: a tab keeps

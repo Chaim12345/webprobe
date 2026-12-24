@@ -1694,7 +1694,9 @@ pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()
 /// such a body is not the body. A send looks its body text up here and puts
 /// the captured bytes back, so an unedited binary body reaches the wire
 /// exactly, whatever was edited in the head. An edited body no longer
-/// matches and is sent as typed.
+/// matches: the tool that shows it applies the edit to the bytes
+/// ([`crate::text_edit`]) and has the result remembered
+/// ([`remember_edited_body`]), else it is sent as typed.
 ///
 /// Two different binary bodies can have the same lossy text (`ff` and `fe`
 /// both read "\u{fffd}"), so an entry also keeps the head of the request it
@@ -1705,6 +1707,9 @@ struct BinaryBody {
     head: Vec<u8>,
     text: String,
     body: Vec<u8>,
+    /// Made by an edit: one for each head, or typing in an upload would push
+    /// every other body out.
+    edited: bool,
 }
 
 impl BinaryBody {
@@ -1776,6 +1781,16 @@ pub fn binary_body_of_raw(raw: &[u8]) -> Option<Vec<u8>> {
 
 /// Remember `raw`'s body when its text form would lose bytes.
 pub fn remember_binary_body(raw: &[u8]) {
+    remember_body(raw, false);
+}
+
+/// As [`remember_binary_body`], for a body the user is editing: it takes the
+/// place of the one before the last change.
+pub fn remember_edited_body(raw: &[u8]) {
+    remember_body(raw, true);
+}
+
+fn remember_body(raw: &[u8], edited: bool) {
     let Some(start) = body_start(raw) else { return };
     let body = &raw[start..];
     // Text that itself holds U+FFFD is remembered too: without an entry of
@@ -1790,11 +1805,12 @@ pub fn remember_binary_body(raw: &[u8]) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // The same head and text: this capture replaces the earlier one.
-    known.retain(|k| !(k.text == text && k.head == head));
+    known.retain(|k| !(k.head == head && (k.text == text || edited && k.edited)));
     known.push_back(BinaryBody {
         head,
         text,
         body: body.to_vec(),
+        edited,
     });
     let mut bytes: usize = known.iter().map(BinaryBody::size).sum();
     while known.len() > BINARY_BODIES_MAX_ENTRIES

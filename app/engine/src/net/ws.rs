@@ -750,10 +750,11 @@ fn ws_release(
         ));
         return Vec::new();
     };
-    // Binary payloads shown lossily stay untouched unless the user really
-    // changed the text.
-    if edited.as_bytes() != String::from_utf8_lossy(&message.payload).as_bytes() {
-        message.payload = edited.into_bytes();
+    // Binary payloads shown lossily stay untouched but for what the user
+    // changed in the text.
+    let payload = webprobe_support::text_edit::apply(&message.payload, &edited);
+    if payload != message.payload {
+        message.payload = payload;
         message.changed = true;
     }
     ws_deliver(shared, host, st, message, client_to_server)
