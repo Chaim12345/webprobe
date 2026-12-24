@@ -15,6 +15,9 @@ tracing.workspace = true
 signal-hook.workspace = true
 webprobe-browser = { path = "browser" }
 webprobe-core = { path = "core" }
+# The scan checks sit above the engine and are registered at start-up.
+webprobe-active-checks = { path = "active_checks" }
+webprobe-passive-checks = { path = "passive_checks" }
 webprobe-glenv = { path = "glenv" }
 webprobe-report = { path = "report" }
 webprobe-sdk = { path = "sdk" }

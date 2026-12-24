@@ -1122,6 +1122,8 @@ fn main() {
     // One registration call for every seam between the engine and this
     // front end (AR-10): scanner hooks, task operations, check catalogue and
     // the browser crawl driver.
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     webprobe_core::register_runtime();
     #[cfg(feature = "agent")]
     webprobe_report::agent_tools::register();

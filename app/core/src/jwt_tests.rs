@@ -601,9 +601,9 @@ fn weak(req: &str, candidates: &[&str], dedupe: bool) -> Vec<ScanIssue> {
     let e = entry(req, OK_RESP);
     let resp = e.resp_raw.clone().unwrap();
     let all = |_: &str| true;
-    let cx = crate::scan::passive_checks::PassiveCtx::new(&e, &resp, None, &all);
+    let cx = webprobe_passive_checks::passive_checks::PassiveCtx::new(&e, &resp, None, &all);
     let mut v = Vec::new();
-    crate::scan::passive_checks::jwt_weak_secret_with(
+    webprobe_passive_checks::passive_checks::jwt_weak_secret_with(
         &cx,
         &mut v,
         candidates.iter().copied(),
@@ -692,7 +692,7 @@ fn passive_weak_secret_dedupe_skips_a_token_already_tried() {
 
 #[test]
 fn passive_checks_are_registered_and_switchable() {
-    use crate::scan::passive_checks::{PASSIVE_CHECKS, run_passive};
+    use webprobe_passive_checks::passive_checks::{PASSIVE_CHECKS, run_passive};
     for id in [
         "passive.jwt-weak-hmac-secret",
         "passive.jwt-private-key-disclosed",
@@ -751,7 +751,7 @@ fn passive_checks_are_registered_and_switchable() {
 
 #[test]
 fn passive_private_key_needs_the_token_echoed_and_a_private_jwk() {
-    use crate::scan::passive_checks::run_passive;
+    use webprobe_passive_checks::passive_checks::run_passive;
     let only = |id: &str| id == "passive.jwt-private-key-disclosed";
     let mk = |jwk: &str| {
         let h = b64(format!(r#"{{"alg":"HS256","jwk":{jwk}}}"#));
@@ -1183,8 +1183,8 @@ fn active_jwt_attacks_a_bearer_token_in_an_x_header() {
 fn active_jwt_applies_only_to_points_holding_a_token() {
     let t = app_token();
     let cfg = crate::scan_config::ScanConfig::default();
-    let check = crate::scan::checks::JwtAttacks;
-    use crate::scan::checks::PointCheck;
+    let check = webprobe_active_checks::checks::JwtAttacks;
+    use crate::scan::PointCheck;
     let applies = |req: &str| -> Vec<bool> {
         crate::scan::insertion::audit_points(req, &cfg)
             .iter()

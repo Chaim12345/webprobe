@@ -3,6 +3,8 @@
 //! binary's `mcp` subcommand and this binary serve the same tools.
 
 fn main() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     webprobe_core::register_runtime();
     webprobe_report::agent_tools::register();
     // extension_load starts code from a path its caller names: off unless
