@@ -540,13 +540,58 @@ fn sweep_bodies(
     .map_err(&err)
 }
 
-/// Remove those of the bodies `dropped` that no history row names any more.
-/// The rows are gone through only when there are any, so a save that adds
-/// items or notes does not pay for it.
+/// Take out of `dropped` the bodies that items of the index name. `blocks` are
+/// all of it, as this save left them. False when a block is missing, damaged or
+/// lists another number of items: it then says nothing about what is unused.
+fn keep_indexed(
+    conn: &rusqlite::Connection,
+    blocks: &[IndexBlock],
+    dropped: &mut HashSet<BodyHash>,
+) -> Result<bool, rusqlite::Error> {
+    use rusqlite::OptionalExtension as _;
+    let mut read = conn.prepare("SELECT crc, data FROM history_texts WHERE key = ?1")?;
+    for some in blocks.chunks(INDEX_BLOCKS) {
+        let mut stored: Vec<(usize, u32, Vec<u8>)> = Vec::with_capacity(some.len());
+        for block in some {
+            let row = read
+                .query_row([block.0], |r| Ok((block.1, r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let Some(row) = row else { return Ok(false) };
+            stored.push(row);
+        }
+        let looking_for = &*dropped;
+        let used = par_map_all(stored, |(items, sum, records)| {
+            let whole =
+                crc(&records) == sum && webprobe_session::history::are_records(&records, items);
+            whole.then(|| {
+                let named = webprobe_session::history::messages_in(&records).into_iter();
+                (named.map(|named| BodyHash(named.hash)))
+                    .filter(|hash| looking_for.contains(hash))
+                    .collect::<Vec<_>>()
+            })
+        });
+        for used in used {
+            let Some(used) = used else { return Ok(false) };
+            for hash in used {
+                dropped.remove(&hash);
+            }
+        }
+        if dropped.is_empty() {
+            break;
+        }
+    }
+    Ok(true)
+}
+
+/// Remove those of the bodies `dropped` that no history item names any more.
+/// The items are gone through only when there are any, so a save that adds
+/// items or notes does not pay for it. `blocks` are the index of all items when
+/// this save has one: it has the names in a tenth of the bytes of the rows.
 fn drop_bodies(
     conn: &rusqlite::Connection,
     path: &Path,
     mut dropped: HashSet<BodyHash>,
+    blocks: Option<&[IndexBlock]>,
     readers: &[Arc<filed::ProjectFile>],
 ) -> Result<(), ProjectError> {
     // An empty body has no row.
@@ -554,23 +599,29 @@ fn drop_bodies(
     if dropped.is_empty() {
         return Ok(());
     }
-    let looked = for_bodies_named(conn, path, |named| {
-        for hash in named {
-            dropped.remove(&hash);
-        }
-        Ok(if dropped.is_empty() {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        })
-    });
-    match looked {
-        // A damaged row may name any of them. They stay: a body too many is
-        // better than a save that fails.
-        Err(ProjectError::Parse { .. }) => return Ok(()),
-        looked => looked?,
-    }
     let err = db_error(path);
+    let indexed = match blocks {
+        Some(blocks) => keep_indexed(conn, blocks, &mut dropped).map_err(&err)?,
+        None => false,
+    };
+    if !indexed {
+        let looked = for_bodies_named(conn, path, |named| {
+            for hash in named {
+                dropped.remove(&hash);
+            }
+            Ok(if dropped.is_empty() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        });
+        match looked {
+            // A damaged row may name any of them. They stay: a body too many is
+            // better than a save that fails.
+            Err(ProjectError::Parse { .. }) => return Ok(()),
+            looked => looked?,
+        }
+    }
     let mut delete = conn
         .prepare("DELETE FROM body WHERE hash = ?1")
         .map_err(&err)?;
@@ -1819,7 +1870,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         // (every row was just written again) is always swept, unless it had
         // none.
         if !fresh {
-            drop_bodies(&tx, path, dropped, &readers)?;
+            drop_bodies(&tx, path, dropped, by_id.then_some(&blocks[..]), &readers)?;
         } else if !bodies.starts_empty {
             sweep_bodies(&tx, path, &readers)?;
         }
@@ -3659,8 +3710,8 @@ mod tests {
     }
 
     /// Which bodies a deleted item leaves behind is read from the file; a
-    /// row there that cannot be read does not make the save fail, and no
-    /// body it may name goes.
+    /// row there that cannot be read does not make the save fail, and the
+    /// bodies it names, which the index still knows, stay.
     #[test]
     fn a_damaged_row_does_not_stop_a_save_that_deletes_another() {
         let dir = TestDir::new();
@@ -3677,7 +3728,19 @@ mod tests {
         data.history.remove(0);
         save(&path, &data, false).unwrap();
         assert_eq!(row_count(&path), 2);
-        assert_eq!(body_rows(&path), 6);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        for e in &data.history {
+            for body in [Some(&e.request), e.response.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                let there = "SELECT count(*) FROM body WHERE hash = ?1";
+                let hash = BodyHash::of(body);
+                let count: i64 = conn.query_row(there, [hash.0], |r| r.get(0)).unwrap();
+                assert_eq!(count, 1, "a message of item {}", e.id);
+            }
+        }
+        assert_eq!(body_rows(&path), 4, "those of the deleted item went");
     }
 
     /// The ids the stored index lists, and whether each of its lines says
@@ -3811,6 +3874,43 @@ mod tests {
         save(&path, &data, false).unwrap();
         assert_eq!(indexed(&path), None);
         assert!(block_keys(&path).is_empty());
+    }
+
+    /// A deletion asks the index which messages others use (DL-11). An item of
+    /// another block has one of them, and that block is whole, damaged or gone:
+    /// the message stays each time, and one that nobody uses
+    /// goes.
+    #[test]
+    fn a_deletion_asks_the_index_and_trusts_only_a_whole_one() {
+        let last = index::ROWS as u64 + 5;
+        let harm = [
+            None,
+            Some("UPDATE history_texts SET data = zeroblob(64) WHERE key = 2"),
+            Some("DELETE FROM history_texts WHERE key = 2"),
+        ];
+        for harm in harm {
+            let dir = TestDir::new();
+            let path = dir.0.join("p.wpdb");
+            let mut data = ProjectData {
+                history: (1..=last).map(|n| entry(n, "")).collect::<Vec<_>>().into(),
+                ..Default::default()
+            };
+            for at in [0, last as usize - 1] {
+                data.history[at].response = Some(page().into());
+            }
+            save(&path, &data, false).unwrap();
+            let before = body_rows(&path);
+            if let Some(harm) = harm {
+                let conn = rusqlite::Connection::open(&path).unwrap();
+                assert_eq!(conn.execute(harm, []).unwrap(), 1, "{harm}");
+            }
+            data.history.remove(0);
+            save(&path, &data, false).unwrap();
+            assert_eq!(body_rows(&path), before - 1, "{harm:?}: its request alone");
+            let back = load(&path).unwrap().history;
+            let kept = back[last as usize - 2].response.as_ref().unwrap();
+            assert_eq!(&kept[..], &page()[..], "{harm:?}");
+        }
     }
 
     fn a_shared_body_is_kept_until_the_last_row_that_names_it_goes(begin: Begin) {
