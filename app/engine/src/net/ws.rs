@@ -1257,6 +1257,18 @@ fn ws_takes_more(st: &WsStream) -> bool {
     st.held.is_none() || st.buf.len() <= MAX_WS_MESSAGE
 }
 
+/// Take a held message whose receiver is gone out of the intercept.
+fn ws_let_go(shared: &Shared, st: &mut WsStream) {
+    if let Some(held) = st.held.take() {
+        shared.intercept.queue.lock().retain(|i| i.id != held.id);
+        shared.log(&format!(
+            "Intercepted WebSocket message dropped (id {})",
+            held.id
+        ));
+        shared.wake();
+    }
+}
+
 pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
     shared: &Shared,
     client: &mut C,
@@ -1284,9 +1296,15 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
     let mut backoff = IdleBackoff::standard();
     // Until either side closes: a WebSocket has no half-open state worth
     // relaying, and waiting for the other side as well kept this thread and
-    // the upstream connection for as long as an idle server stayed.
+    // the upstream connection for as long as an idle server stayed. One
+    // exception: what the server sent before it closed, and the user still
+    // has in the intercept, goes to the client when it is let go.
+    let mut server_gone = false;
     'relay: loop {
         let mut progressed = false;
+        // A write that failed says the server is gone, but what it sent before
+        // may still be unread: this round reads it.
+        let read_server = !server_gone;
         // Messages WebSocket Repeater sends over this connection.
         if let Some(rx) = &inject {
             while let Ok((to_server, frame)) = rx.try_recv() {
@@ -1306,10 +1324,16 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
         if let Some(rx) = &ext_inject {
             while let Ok((to_server, frame)) = rx.try_recv() {
                 progressed = true;
+                if to_server && server_gone {
+                    continue;
+                }
                 let st = &mut streams[if to_server { 2 } else { 3 }].1;
                 let out = ws_relay_on(shared, &host, &frame, st, to_server);
                 if !ends.write(&out, to_server) {
-                    break 'relay;
+                    if out.closed || !to_server {
+                        break 'relay;
+                    }
+                    server_gone = true;
                 }
             }
         }
@@ -1320,13 +1344,16 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
                 let out = ws_relay_on(shared, &host, &[], st, *to_server);
                 progressed |= st.held.is_none();
                 if !ends.write(&out, *to_server) {
-                    break 'relay;
+                    if out.closed || !*to_server {
+                        break 'relay;
+                    }
+                    server_gone = true;
                 }
             }
         }
-        let mut open = true;
+        let mut client_gone = false;
         for (to_server, st) in &mut streams[..2] {
-            if !ws_takes_more(st) {
+            if !ws_takes_more(st) || (!read_server && !*to_server) {
                 continue;
             }
             let read = if *to_server {
@@ -1335,20 +1362,37 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
                 ends.upstream.read(&mut chunk)
             };
             match read {
-                Ok(0) => open = false,
+                Ok(0) if *to_server => client_gone = true,
+                Ok(0) => server_gone = true,
+                // Read only to notice when the client leaves.
+                Ok(_) if *to_server && server_gone => progressed = true,
                 Ok(n) => {
                     progressed = true;
                     let out = ws_relay_on(shared, &host, &chunk[..n], st, *to_server);
                     if !ends.write(&out, *to_server) {
-                        break 'relay;
+                        if out.closed || !*to_server {
+                            break 'relay;
+                        }
+                        server_gone = true;
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(_) => open = false,
+                Err(_) if *to_server => client_gone = true,
+                Err(_) => server_gone = true,
             }
         }
-        if !open {
+        if client_gone {
             break;
+        }
+        if server_gone {
+            for (to_server, st) in &mut streams {
+                if *to_server {
+                    ws_let_go(shared, st);
+                }
+            }
+            if streams.iter().all(|(_, st)| st.held.is_none()) {
+                break;
+            }
         }
         if progressed {
             backoff.reset();
@@ -1368,7 +1412,8 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
         let sockets: Vec<_> = sides
             .into_iter()
             .zip(&streams)
-            .filter(|(_, (_, st))| ws_takes_more(st))
+            // A closed socket is always readable.
+            .filter(|(_, (to_server, st))| ws_takes_more(st) && (*to_server || !server_gone))
             .filter_map(|(socket, _)| socket)
             .collect();
         let looks = inject.is_some() || streams.iter().any(|(_, st)| st.held.is_some());
@@ -1377,14 +1422,7 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
     }
     // Nobody is left to send a held message to.
     for (_, st) in &mut streams {
-        if let Some(held) = st.held.take() {
-            shared.intercept.queue.lock().retain(|i| i.id != held.id);
-            shared.log(&format!(
-                "Intercepted WebSocket message dropped (id {})",
-                held.id
-            ));
-            shared.wake();
-        }
+        ws_let_go(shared, st);
     }
     // The service is recorded before the live entry goes: a lookup during
     // teardown finds it in one place or the other (#998).

@@ -1507,7 +1507,13 @@ fn a_tool_can_send_lengths_that_differ() {
         let server = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            let head = read_request_head(&mut s);
+            // The head only: these bodies have no end a reader could wait for.
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0u8; 1];
+                s.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
                 .unwrap();
             // Unread bytes would turn the close into a reset.
@@ -1519,7 +1525,12 @@ fn a_tool_can_send_lengths_that_differ() {
         );
         let shared = Shared::in_memory();
         let answer = send_raw(&shared, "127.0.0.1", port, request.as_bytes());
-        assert!(answer.resp.is_some(), "{lengths}: {:?}", answer.error);
+        let resp = answer.resp.unwrap_or_default();
+        assert!(
+            resp.starts_with(b"HTTP/1.1 200"),
+            "{lengths}: {:?}",
+            answer.error
+        );
         let sent = server.join().unwrap();
         assert!(sent.contains(&format!("\r\n{lengths}\r\n")), "{sent}");
     }
