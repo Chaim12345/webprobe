@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::{Buf, Bytes};
+use webprobe_support::streaming::{BodyMode, ResponseSink};
 
 /// The longest the QUIC handshake may take, over all of the endpoint's
 /// addresses. Kept short: where UDP is blocked the handshake gets no answer
@@ -131,6 +132,13 @@ fn parse_request(raw: &[u8]) -> Result<Parsed, H3Error> {
 /// framing or connection headers, then `Content-Length` and the body. The
 /// caller records the protocol (`HTTP/3`) beside it.
 pub fn render_response(head: &http::Response<()>, body: &[u8]) -> Vec<u8> {
+    let mut out = render_head(head, &format!("Content-Length: {}\r\n", body.len()));
+    out.extend_from_slice(body);
+    out
+}
+
+/// The head of [`render_response`], with `framing` as its framing header.
+fn render_head(head: &http::Response<()>, framing: &str) -> Vec<u8> {
     let mut out = format!("HTTP/1.1 {}\r\n", head.status().as_u16()).into_bytes();
     for (name, value) in head.headers() {
         let lower = name.as_str();
@@ -142,8 +150,8 @@ pub fn render_response(head: &http::Response<()>, body: &[u8]) -> Vec<u8> {
         out.extend_from_slice(value.as_bytes());
         out.extend_from_slice(b"\r\n");
     }
-    out.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
-    out.extend_from_slice(body);
+    out.extend_from_slice(framing.as_bytes());
+    out.extend_from_slice(b"\r\n");
     out
 }
 
@@ -153,6 +161,8 @@ pub fn render_response(head: &http::Response<()>, body: &[u8]) -> Vec<u8> {
 /// body.
 #[derive(Debug)]
 pub struct Timed {
+    /// The response; its head alone, without a framing header, when a sink
+    /// took the body as a stream or did not want it.
     pub raw: Vec<u8>,
     pub to_first_byte: Duration,
     pub to_end: Duration,
@@ -183,11 +193,38 @@ pub fn send_timed(
     tls: &rustls::ClientConfig,
     deadline: Duration,
 ) -> Result<Timed, H3Error> {
+    send_to(host, port, server_name, raw, tls, deadline, None)
+}
+
+/// [`send_timed`] that asks `sink`, once the response head is in, how to read
+/// the body (#1805). `deadline` holds up to the head, and for a body read
+/// whole; a streamed one may take as long as it likes, with `deadline` (or the
+/// sink's own idle limit) as the longest wait for more of it. After a sink has
+/// chosen to stream, the result is `Ok` whatever happens to the body: part of
+/// it is with the client, and [`ResponseSink::end`] says how it ended.
+pub fn send_to(
+    host: &str,
+    port: u16,
+    server_name: &str,
+    raw: &[u8],
+    tls: &rustls::ClientConfig,
+    deadline: Duration,
+    sink: Option<&mut (dyn ResponseSink + '_)>,
+) -> Result<Timed, H3Error> {
     let started = std::time::Instant::now();
     let req = parse_request(raw)?;
     let addrs = resolve(host, port, deadline)?;
     let quic = quic_config(tls)?;
-    let rt = tokio::runtime::Builder::new_current_thread()
+    // A sink writes to its client and may block there. The tasks that drive
+    // the QUIC connection then need a thread of their own.
+    let mut builder = if sink.is_some() {
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder.worker_threads(1);
+        builder
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+    };
+    let rt = builder
         .enable_all()
         .build()
         .map_err(|e| H3Error::Quic(e.to_string()))?;
@@ -198,11 +235,15 @@ pub fn send_timed(
     let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = sent.clone();
     let left = deadline.saturating_sub(started.elapsed());
-    let result = rt.block_on(async move {
-        tokio::time::timeout(left, exchange(&addrs, &server_name, quic, req, &flag))
-            .await
-            .map_err(|_| H3Error::Timeout)?
-    });
+    let limits = Limits::new(left, deadline);
+    let result = rt.block_on(exchange(
+        &addrs,
+        &server_name,
+        quic,
+        req,
+        (&flag, limits),
+        sink,
+    ));
     match result {
         Err(e) if sent.load(std::sync::atomic::Ordering::SeqCst) => {
             Err(H3Error::AfterSend(e.to_string()))
@@ -216,11 +257,14 @@ async fn exchange(
     server_name: &str,
     quic: quinn::crypto::rustls::QuicClientConfig,
     req: Parsed,
-    sent: &std::sync::atomic::AtomicBool,
+    (sent, limits): (&std::sync::atomic::AtomicBool, Limits),
+    sink: Option<&mut (dyn ResponseSink + '_)>,
 ) -> Result<Timed, H3Error> {
-    let (_, open) = connect_any(addrs, server_name, quic).await?;
+    let (_, open) = limits
+        .within(connect_any(addrs, server_name, quic))
+        .await??;
     let mut sender = open.sender.clone();
-    let result = request(&mut sender, server_name, req, sent).await;
+    let result = request(&mut sender, server_name, req, (sent, limits), sink).await;
     drop(sender);
     open.close();
     result
@@ -320,15 +364,48 @@ async fn connect(
     })
 }
 
+/// How long an exchange may take.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// For everything up to the response head, and a body read whole.
+    until: Option<tokio::time::Instant>,
+    /// Between two pieces of a streamed body.
+    idle: Duration,
+}
+
+impl Limits {
+    fn new(left: Duration, idle: Duration) -> Self {
+        Limits {
+            until: tokio::time::Instant::now().checked_add(left),
+            idle,
+        }
+    }
+
+    async fn within<F: Future>(self, work: F) -> Result<F::Output, H3Error> {
+        match self.until {
+            Some(until) => tokio::time::timeout_at(until, work)
+                .await
+                .map_err(|_| H3Error::Timeout),
+            None => Ok(work.await),
+        }
+    }
+}
+
+/// How often a wait for more of a streamed body looks whether the sink has
+/// been cancelled.
+const CANCEL_CHECK: Duration = Duration::from_millis(100);
+
 async fn request(
     sender: &mut h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
     server_name: &str,
     req: Parsed,
-    sent: &std::sync::atomic::AtomicBool,
+    (sent, limits): (&std::sync::atomic::AtomicBool, Limits),
+    sink: Option<&mut (dyn ResponseSink + '_)>,
 ) -> Result<Timed, H3Error> {
     let h = |e: &dyn std::fmt::Display| H3Error::H3(e.to_string());
     let authority = req.host.clone().unwrap_or_else(|| server_name.to_string());
     let uri = format!("https://{authority}{}", req.path);
+    let is_head = req.method == http::Method::HEAD;
     let mut builder = http::Request::builder().method(req.method).uri(uri);
     for (name, value) in &req.headers {
         builder = builder.header(name.as_str(), value.as_str());
@@ -338,34 +415,105 @@ async fn request(
         .map_err(|e| H3Error::Request(e.to_string()))?;
     sent.store(true, std::sync::atomic::Ordering::SeqCst);
     let sent_at = std::time::Instant::now();
-    let mut stream = sender.send_request(request).await.map_err(|e| h(&e))?;
-    if !req.body.is_empty() {
-        stream
-            .send_data(Bytes::from(req.body))
-            .await
-            .map_err(|e| h(&e))?;
-    }
-    stream.finish().await.map_err(|e| h(&e))?;
-    let head = stream.recv_response().await.map_err(|e| h(&e))?;
+    let start = async {
+        let mut stream = sender.send_request(request).await.map_err(|e| h(&e))?;
+        if !req.body.is_empty() {
+            stream
+                .send_data(Bytes::from(req.body))
+                .await
+                .map_err(|e| h(&e))?;
+        }
+        stream.finish().await.map_err(|e| h(&e))?;
+        let head = stream.recv_response().await.map_err(|e| h(&e))?;
+        Ok::<_, H3Error>((stream, head))
+    };
+    let (mut stream, head) = limits.within(start).await??;
     let to_first_byte = sent_at.elapsed();
-    let mut body = Vec::new();
-    while let Some(mut chunk) = stream.recv_data().await.map_err(|e| h(&e))? {
-        if body.len() + chunk.remaining() > MAX_BODY {
-            return Err(H3Error::TooLarge);
-        }
-        while chunk.has_remaining() {
-            let part = chunk.chunk();
-            body.extend_from_slice(part);
-            let n = part.len();
-            chunk.advance(n);
+    let timed = |raw| Timed {
+        raw,
+        to_first_byte,
+        to_end: sent_at.elapsed(),
+    };
+    let bare = render_head(&head, "");
+    if let Some(sink) = sink {
+        match sink.head(&bare) {
+            BodyMode::Buffer => {}
+            BodyMode::HeadOnly => {
+                stream.stop_sending(h3::error::Code::H3_REQUEST_CANCELLED);
+                return Ok(timed(bare));
+            }
+            BodyMode::Stream if is_head || matches!(head.status().as_u16(), 204 | 304) => {
+                let sent = sink.wire(&render_head(&head, "Content-Length: 0\r\n"));
+                sink.end(sent.is_ok());
+                return Ok(timed(bare));
+            }
+            BodyMode::Stream => {
+                // As from HTTP/2: chunks for the client, whose protocol is
+                // HTTP/1.1 here, and the bare bytes for the stored copy.
+                let idle = sink
+                    .idle_timeout_ms()
+                    .map_or(limits.idle, webprobe_support::dns::wait);
+                let mut taken = sink
+                    .wire(&render_head(&head, "Transfer-Encoding: chunked\r\n"))
+                    .is_ok();
+                let mut complete = false;
+                while taken {
+                    sink.flush();
+                    let quiet = tokio::time::Instant::now();
+                    // A wait cut short loses nothing: what has arrived stays
+                    // with the stream.
+                    let next = loop {
+                        if sink.cancelled() || quiet.elapsed() >= idle {
+                            break None;
+                        }
+                        let wait = CANCEL_CHECK.min(idle.saturating_sub(quiet.elapsed()));
+                        if let Ok(next) = tokio::time::timeout(wait, stream.recv_data()).await {
+                            break Some(next);
+                        }
+                    };
+                    match next {
+                        Some(Ok(Some(mut chunk))) if chunk.has_remaining() => {
+                            let bytes = chunk.copy_to_bytes(chunk.remaining());
+                            sink.payload(&bytes);
+                            let mut framed = format!("{:x}\r\n", bytes.len()).into_bytes();
+                            framed.extend_from_slice(&bytes);
+                            framed.extend_from_slice(b"\r\n");
+                            taken = sink.wire(&framed).is_ok();
+                        }
+                        Some(Ok(Some(_))) => {}
+                        Some(Ok(None)) => {
+                            complete = sink.wire(b"0\r\n\r\n").is_ok();
+                            break;
+                        }
+                        // Reset by the server, gone quiet, or cancelled.
+                        Some(Err(_)) | None => break,
+                    }
+                }
+                if !complete {
+                    stream.stop_sending(h3::error::Code::H3_REQUEST_CANCELLED);
+                }
+                sink.end(complete);
+                return Ok(timed(bare));
+            }
         }
     }
-    let to_end = sent_at.elapsed();
-    Ok(Timed {
-        raw: render_response(&head, &body),
-        to_first_byte,
-        to_end,
-    })
+    let read = async {
+        let mut body = Vec::new();
+        while let Some(mut chunk) = stream.recv_data().await.map_err(|e| h(&e))? {
+            if body.len() + chunk.remaining() > MAX_BODY {
+                return Err(H3Error::TooLarge);
+            }
+            while chunk.has_remaining() {
+                let part = chunk.chunk();
+                body.extend_from_slice(part);
+                let n = part.len();
+                chunk.advance(n);
+            }
+        }
+        Ok::<_, H3Error>(body)
+    };
+    let body = limits.within(read).await??;
+    Ok(timed(render_response(&head, &body)))
 }
 
 /// Where a pooled send goes: the Alt-Svc endpoint `host:port`, the name
@@ -434,8 +582,21 @@ impl Pool {
         tls: &rustls::ClientConfig,
         deadline: Duration,
     ) -> Result<Timed, H3Error> {
+        self.send_to(to, raw, tls, deadline, None)
+    }
+
+    /// [`Pool::send_timed`] with a sink for the response, as [`send_to`].
+    /// A response that has begun to stream is `Ok`, so it is never sent again.
+    pub fn send_to(
+        &self,
+        to: &Target<'_>,
+        raw: &[u8],
+        tls: &rustls::ClientConfig,
+        deadline: Duration,
+        mut sink: Option<&mut (dyn ResponseSink + '_)>,
+    ) -> Result<Timed, H3Error> {
         let started = std::time::Instant::now();
-        match self.send_once(to, raw, tls, deadline) {
+        match self.send_once(to, raw, tls, deadline, sink.as_deref_mut()) {
             Err((reused, _))
                 if reused
                     && parse_request(raw).is_ok_and(|r| {
@@ -443,7 +604,7 @@ impl Pool {
                     }) =>
             {
                 let left = deadline.saturating_sub(started.elapsed());
-                self.send_once(to, raw, tls, left).map_err(|(_, e)| e)
+                self.send_once(to, raw, tls, left, sink).map_err(|(_, e)| e)
             }
             other => other.map_err(|(_, e)| e),
         }
@@ -456,6 +617,7 @@ impl Pool {
         raw: &[u8],
         tls: &rustls::ClientConfig,
         deadline: Duration,
+        sink: Option<&mut (dyn ResponseSink + '_)>,
     ) -> Result<Timed, (bool, H3Error)> {
         let Target {
             host,
@@ -508,11 +670,8 @@ impl Pool {
         let mut sender = conn.sender.clone();
         let name = server_name.to_string();
         let left = deadline.saturating_sub(started.elapsed());
-        let result = rt.block_on(async move {
-            tokio::time::timeout(left, request(&mut sender, &name, req, &flag))
-                .await
-                .map_err(|_| H3Error::Timeout)?
-        });
+        let limits = Limits::new(left, deadline);
+        let result = rt.block_on(request(&mut sender, &name, req, (&flag, limits), sink));
         if result.is_err() {
             let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
             if open.get(&key).is_some_and(|o| Arc::ptr_eq(o, &conn)) {
