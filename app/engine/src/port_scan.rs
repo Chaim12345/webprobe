@@ -215,6 +215,11 @@ fn http_summary(resp: &[u8]) -> Option<String> {
     })
 }
 
+/// Whether an HTTP answer has the status 400.
+fn is_bad_request(resp: &[u8]) -> bool {
+    resp.split(|b| b.is_ascii_whitespace()).nth(1) == Some(b"400")
+}
+
 /// Sends `GET /` in the clear on a fresh connection.
 fn http_probe(addr: SocketAddr, host: &str, timeout: Duration) -> Option<Vec<u8>> {
     let mut s = TcpStream::connect_timeout(&addr, timeout).ok()?;
@@ -279,11 +284,14 @@ fn identify(addr: SocketAddr, host: &str, timeout: Duration, tls: &TlsProbe) -> 
             out.service = "http".into();
             out.banner = sum;
             out.url = Some(url_for("http", host, port));
-            return out;
-        }
-        // A TLS server answers cleartext with an alert record (0x15) or
-        // closes; anything else is kept as the banner.
-        if resp.first() != Some(&0x15) && out.banner.is_empty() {
+            // nginx, Apache and Go answer 400 in the clear on an HTTPS port,
+            // so TLS is tried too (#1851). Another answer is the service's.
+            if !is_bad_request(&resp) {
+                return out;
+            }
+        } else if resp.first() != Some(&0x15) && out.banner.is_empty() {
+            // A TLS server answers cleartext with an alert record (0x15) or
+            // closes; anything else is kept as the banner.
             out.banner = first_line(&resp);
         }
     }
@@ -413,6 +421,13 @@ mod tests {
                             b"HTTP/1.1 200 OK\r\nServer: tiny/1.0\r\nContent-Length: 2\r\n\r\nok",
                         );
                     }
+                    "bad request" => {
+                        let mut buf = [0u8; 1024];
+                        let _ = s.read(&mut buf);
+                        let _ = s.write_all(
+                            b"HTTP/1.1 400 Bad Request\r\nServer: nginx\r\nContent-Length: 0\r\n\r\n",
+                        );
+                    }
                     _ => {
                         let mut buf = [0u8; 1024];
                         let _ = s.read(&mut buf);
@@ -464,6 +479,31 @@ mod tests {
             got.open[0].url.as_deref(),
             Some(format!("https://127.0.0.1:{quiet}/").as_str())
         );
+    }
+
+    /// #1851: a 400 in the clear is what an HTTPS port gives, and also what a
+    /// plain HTTP service may give.
+    #[test]
+    fn a_plain_400_is_https_only_when_tls_answers() {
+        let (secure, plain) = (serve("bad request"), serve("bad request"));
+        let tls = move |port: u16, _: &[u8]| {
+            (port == secure).then(|| b"HTTP/1.1 200 OK\r\nServer: nginx\r\n\r\n".to_vec())
+        };
+        let cfg = PortScanConfig {
+            ports: vec![secure, plain],
+            connect_timeout: Duration::from_millis(500),
+            ..Default::default()
+        };
+        let got = run("127.0.0.1", &cfg, &AtomicBool::new(false), &tls).unwrap();
+        let by = |p: u16| got.open.iter().find(|o| o.port == p).cloned().unwrap();
+        let found = by(secure);
+        assert_eq!(found.service, "https");
+        assert_eq!(found.banner, "HTTP/1.1 200 OK (nginx)");
+        assert_eq!(found.url.unwrap(), format!("https://127.0.0.1:{secure}/"));
+        let found = by(plain);
+        assert_eq!(found.service, "http");
+        assert_eq!(found.banner, "HTTP/1.1 400 Bad Request (nginx)");
+        assert_eq!(found.url.unwrap(), format!("http://127.0.0.1:{plain}/"));
     }
 
     #[test]
