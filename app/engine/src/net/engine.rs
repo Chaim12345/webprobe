@@ -435,6 +435,30 @@ pub fn upstream_target(shared: &Shared, listener: u16, host: &str, port: u16) ->
         .unwrap_or_else(|| (host.to_string(), port))
 }
 
+/// Whether a request for `host:port` that came in on `stream` would be sent
+/// to the very listener it came from, and so go round until the connections
+/// run out.
+fn leads_here<S: ProxyIo>(shared: &Shared, stream: &S, host: &str, port: u16) -> bool {
+    let Some((local, _)) = stream.conn_addrs() else {
+        return false;
+    };
+    let (host, port) = upstream_target(shared, local.port(), host, port);
+    if port != local.port()
+        || shared.upstream_for(&host).kind != webprobe_upstream::upstream::UpstreamKind::None
+    {
+        return false;
+    }
+    let name = host.trim_start_matches('[').trim_end_matches(']');
+    let wait = webprobe_support::dns::connect_timeout_ms();
+    let here = local.ip().to_canonical();
+    webprobe_support::dns::resolve(name, port, wait).is_ok_and(|addresses| {
+        addresses.iter().any(|to| {
+            let to = to.ip().to_canonical();
+            to == here || to.is_unspecified()
+        })
+    })
+}
+
 /// The send context of a proxied request: the thread's own, with the
 /// Proxy's keep-alive switch (Burp's `proxy.miscellaneous.use_http1_keep_alive`,
 /// on by default) deciding connection reuse unless the context already
@@ -635,7 +659,8 @@ fn serve_plain(shared: Arc<Shared>, mut stream: TcpStream, mut pending: Vec<u8>,
         let is_ws = util::get_header(&parts.headers, "Upgrade")
             .map(|v| v.eq_ignore_ascii_case("websocket"))
             .unwrap_or(false);
-        if is_ws {
+        let (ws_host, ws_port) = host_of(&parts, port);
+        if is_ws && !leads_here(&shared, &stream, &ws_host, ws_port) {
             // Early frames read past the upgrade head replay before the relay.
             handle_websocket(shared, Preloaded::new(pending, stream), req, port);
             return;
@@ -922,7 +947,7 @@ fn serve_mitm_conn<S: ProxyIo>(
         let is_ws = util::get_header(&ws_parts.headers, "Upgrade")
             .map(|v| v.eq_ignore_ascii_case("websocket"))
             .unwrap_or(false);
-        if is_ws {
+        if is_ws && !leads_here(&shared, &tls, host, port) {
             // Frames read past the upgrade head replay before the relay.
             let mut client = Preloaded::new(std::mem::take(&mut pending), tls);
             handle_tls_websocket(&shared, &mut client, req, host.to_string(), port);
@@ -1362,12 +1387,26 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         shared.log("Served a stored message for the browser");
         return true;
     }
+    // The proxy's own address is answered as its name is.
+    let own_address = leads_here(shared, stream, &host, port);
+    if own_address && !web_interface {
+        let page = super::error_page::error_response(
+            super::error_page::NO_RESPONSE,
+            !parts.method.eq_ignore_ascii_case("HEAD"),
+        );
+        let _ = stream.write_all(&page);
+        let _ = stream.flush();
+        shared.log(&format!(
+            "{host}:{port} is this proxy's own address: the request was not sent"
+        ));
+        return true;
+    }
     // Burp answers `http://burpsuite` itself: the browser must already be
     // proxying through the listener, and the page it returns is where the CA
     // certificate is downloaded. WebProbe does the same at http://webprobe.
     if web_interface
         && let Some(resp) = webprobe_setup_page::setup_page::local_response(
-            &host,
+            if own_address { "webprobe" } else { &host },
             &path_of(&parts),
             shared.listen.proxy_port.load(Ordering::SeqCst),
             shared.mitm.ca_pem(),

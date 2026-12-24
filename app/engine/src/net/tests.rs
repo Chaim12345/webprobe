@@ -3880,6 +3880,47 @@ fn setup_host_is_served_locally_instead_of_upstream() {
     t.join().unwrap();
 }
 
+/// A request for the proxy's own address is answered here, once: sent on, it
+/// would come back in until no connection is left.
+#[test]
+fn a_request_for_the_proxys_own_address_does_not_go_round() {
+    for (web_interface, upgrade) in [(true, ""), (true, "Upgrade: websocket\r\n"), (false, "")] {
+        let shared = Shared::in_memory();
+        let mut edits = incoming_request_edits(&shared);
+        edits.disable_web_interface = !web_interface;
+        set_incoming_request_edits(&shared, edits);
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        for host in ["127.0.0.1", "0.0.0.0"] {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                client,
+                "GET http://{host}:{port}/ HTTP/1.1\r\nHost: {host}:{port}\r\n{upgrade}Connection: close\r\n\r\n"
+            )
+            .unwrap();
+            // Only this one connection is served: a second would wait.
+            let (stream, _) = proxy.accept().unwrap();
+            let proxy_shared = shared.clone();
+            let t = std::thread::spawn(move || handle_conn(proxy_shared, stream));
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).unwrap();
+            t.join().unwrap();
+            let text = String::from_utf8_lossy(&response);
+            assert!(text.starts_with("HTTP/1.1 200"), "{host}: {text}");
+            let page = if web_interface {
+                "WebProbe proxy"
+            } else {
+                "No response received"
+            };
+            assert!(text.contains(page), "{host}: {text}");
+        }
+        assert_eq!(shared.history.len(), 0);
+    }
+}
+
 /// A stored message is answered through the proxy by the link the user was
 /// given, and by nothing that a page could count up to.
 #[test]
