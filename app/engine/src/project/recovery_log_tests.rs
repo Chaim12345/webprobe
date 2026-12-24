@@ -356,3 +356,38 @@ fn a_log_applied_to_an_index_is_in_the_save_that_deletes_it(begin: Begin) {
         assert_eq!(back.history[2].response, row(4).resp_raw);
     }
 }
+
+/// #1782: the log belongs to the file that was replaced. Kept, it would mix
+/// the old copy's rows into the save, since both have the same project id.
+#[test]
+fn a_save_over_a_copy_of_the_project_never_opened_here_deletes_the_copys_log() {
+    for name in ["copy.json", "copy.wpdb"] {
+        let dir = Dir::new("copy");
+        let path = dir.0.join(name);
+        let killed = Shared::in_memory();
+        crate::ext_calls::open_project_identity(&killed, "p.wpdb", None);
+        let id = crate::ext_calls::project_id(&killed);
+        let captured = |shared: &Shared| ProjectData {
+            project_id: id.clone(),
+            ..project::capture_engine(shared)
+        };
+        killed.history.push(row(1));
+        project::save(&path, &captured(&killed)).unwrap();
+        let known = Known {
+            history: 1,
+            ..Default::default()
+        };
+        start(&killed, &path, known).unwrap();
+        killed.history.push(row(2));
+        stop(&killed);
+        assert!(exists(&path), "the copy's session left a log");
+
+        let session = Shared::in_memory();
+        session.history.push(row(7));
+        project::save(&path, &captured(&session)).unwrap();
+        saved_unlogged(&session, &path, &id);
+        assert!(files(&path).is_empty(), "the log is gone");
+        let back = project::load(&path).unwrap();
+        assert_eq!((ids(&back), back.recovered), (vec![7], 0));
+    }
+}
