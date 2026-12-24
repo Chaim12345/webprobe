@@ -314,6 +314,25 @@ fn an_identity_replaces_the_session_of_the_recorded_request() {
 }
 
 #[test]
+fn long_answers_that_end_differently_are_not_the_same() {
+    let start = "the same line for everyone\n".repeat(3_000);
+    assert!(start.len() > 64 * 1024);
+    let answer = |who: &str| {
+        let end: String = (0..8_000).map(|n| format!("{who}{n} ")).collect();
+        format!("HTTP/1.1 200 OK\r\n\r\n{start}{end}").into_bytes()
+    };
+    let alice = answer("alice");
+    let (verdict, alike, _) = message::verdict(&alice, &answer("brian"));
+    assert_eq!(verdict, Verdict::Different, "{alike}%");
+
+    // One word near the end, such as the time, does not make another answer.
+    let mut later = alice.clone();
+    later.extend_from_slice(b"at 10:31");
+    let (verdict, alike, _) = message::verdict(&alice, &later);
+    assert_eq!((verdict, alike), (Verdict::Same, 99));
+}
+
+#[test]
 fn identity_names_are_unique_and_headers_cannot_hold_line_breaks() {
     for bad in [
         json!([{"name": ""}]),
