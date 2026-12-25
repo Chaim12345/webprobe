@@ -49,6 +49,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "operation": {"type": "string", "description": "the operation's name (default: all of them)"},
                     "kind": {"type": "string", "enum": ["query", "mutation", "subscription"], "description": "only operations of this kind"},
                     "depth": {"type": "integer", "description": "levels of nested selection sets, 1 to 6 (default 3)"},
+                    "connection_init": {"type": "object", "description": "for a subscription: the payload of the WebSocket's first message, where many servers take the token, such as {\"Authorization\": \"Bearer ...\"} (default: an empty object)"},
                     "save": {"type": "string", "enum": ["api_collection", "site_map", "scan"]},
                 }),
             ),
@@ -160,6 +161,11 @@ fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
         .map_or(DEFAULT_DEPTH, |d| {
             usize::try_from(d).unwrap_or(DEFAULT_DEPTH)
         });
+    let init = match args.get("connection_init") {
+        None | Some(Value::Null) => json!({}),
+        Some(payload) if payload.is_object() => payload.clone(),
+        Some(_) => return Err(failed(GraphqlError::InitPayload)),
+    };
     let wanted = text(args, "operation");
     let built: Vec<Built> = schema
         .operations()
@@ -192,14 +198,14 @@ fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
                         // the connection, sends both and collects events.
                         json!({
                             "subprotocol": p.subprotocol(),
-                            "messages": b.websocket_messages(p),
+                            "messages": b.websocket_messages_with(p, &init),
                             "websocket_send": {
                                 "https": endpoint.https,
                                 "host": endpoint.host,
                                 "port": endpoint.port,
                                 "path": endpoint.target,
                                 "headers": {"Sec-WebSocket-Protocol": p.subprotocol()},
-                                "messages": b.websocket_messages(p),
+                                "messages": b.websocket_messages_with(p, &init),
                                 "wait_ms": 5000,
                             },
                         })
@@ -363,5 +369,29 @@ mod tests {
         assert!(open["wait_ms"].as_u64().unwrap() <= 5000);
         let legacy = &built["requests"][0]["websocket"][1]["websocket_send"];
         assert_eq!(legacy["headers"]["Sec-WebSocket-Protocol"], "graphql-ws");
+        // A payload for the first message is put into it, and only an
+        // object is taken.
+        let with = |payload: Value| {
+            call(
+                &shared,
+                &[],
+                "graphql_build_request",
+                json!({
+                    "schema": "type Query { v: String } type Subscription { ticks: Int }",
+                    "url": "https://api.test/graphql",
+                    "operation": "ticks",
+                    "connection_init": payload,
+                }),
+            )
+        };
+        let (ok, built) = with(json!({"Authorization": "Bearer t0k"}));
+        assert!(ok, "{built}");
+        let first = built["requests"][0]["websocket"][0]["websocket_send"]["messages"][0]
+            .as_str()
+            .unwrap();
+        let first: Value = serde_json::from_str(first).unwrap();
+        assert_eq!(first["payload"]["Authorization"], "Bearer t0k");
+        let (ok, refused) = with(json!("Bearer t0k"));
+        assert!(!ok, "{refused}");
     }
 }

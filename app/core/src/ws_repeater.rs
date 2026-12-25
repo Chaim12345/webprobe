@@ -234,12 +234,17 @@ pub fn from_history(shared: &Shared, socket: u64, host: &str, tls_hint: bool) ->
 /// endpoint's headers, the connection's first message is sent when it opens,
 /// the operation when the server accepts the connection, and a ping is
 /// answered. The events then arrive as messages of the session. Each
-/// reconnect does the same again.
+/// reconnect does the same again. `init` is the payload of the connection's
+/// first message: an empty object, or what the server wants there (a
+/// token). It is sent and shown in the session's messages, and kept nowhere
+/// else: a saved project holds a session's upgrade request, not its
+/// messages.
 pub fn subscription(
     shared: &Shared,
     endpoint: &crate::graphql::Endpoint,
     built: &crate::graphql::Built,
     protocol: crate::graphql::WsProtocol,
+    init: &serde_json::Value,
 ) -> Arc<WsSession> {
     use crate::graphql::WsStep;
     let s = new_session(
@@ -250,7 +255,7 @@ pub fn subscription(
         &endpoint.websocket_handshake(protocol),
         None,
     );
-    let [init, start] = built.websocket_messages(protocol);
+    let [init, start] = built.websocket_messages_with(protocol, init);
     // The operation is started once on a connection: a server closes one
     // that sends the same id twice. A new connection starts it again.
     let started = Arc::new(AtomicBool::new(false));

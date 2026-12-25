@@ -87,6 +87,9 @@ pub struct Window {
     /// The one selected operation written out, and for a subscription its
     /// WebSocket messages.
     preview: Option<((u64, usize), String, Option<String>)>,
+    /// The payload of a subscription's first message, as typed: often a
+    /// token. It lives in this window only and is saved with no project.
+    init_payload: String,
 }
 
 /// Whether `resp` is worth parsing as an introspection answer.
@@ -114,6 +117,8 @@ impl State {
             selected: Default::default(),
             table: Default::default(),
             preview: None,
+            // A token for one endpoint is not offered to the next.
+            init_payload: String::new(),
         };
         if let Some(resp) = entry
             .and_then(|e| e.resp_raw.as_deref())
@@ -370,12 +375,20 @@ fn run(app: &mut App, window: &Window, action: Action) -> Option<TabRequest> {
             }
             let subscription =
                 (built.iter()).find(|b| b.kind == graphql::OperationKind::Subscription)?;
+            let init = match graphql::init_payload(&window.init_payload) {
+                Ok(init) => init,
+                Err(e) => {
+                    feedback::toast(Level::Error, e.to_string());
+                    return None;
+                }
+            };
             return Some(TabRequest::Subscription(
                 webprobe_core::ws_repeater::subscription(
                     &app.shared,
                     &endpoint,
                     subscription,
                     protocol,
+                    &init,
                 ),
             ));
         }
@@ -537,6 +550,21 @@ fn body(ui: &mut Ui, app_shared: &Arc<crate::net::Shared>, w: &mut Window) -> Op
     });
     w.update_preview();
     if let Some((_, text, websocket)) = &w.preview {
+        if websocket.is_some() {
+            ui.horizontal(|ui| {
+                ui.label("connection_init payload");
+                ui.add(
+                    egui::TextEdit::singleline(&mut w.init_payload)
+                        .hint_text(r#"{"Authorization": "Bearer ..."}"#)
+                        .desired_width(420.0),
+                )
+                .on_hover_text(
+                    "A JSON object sent in the connection's first message. Many servers \
+                     take the token there and not from a header. Leave it empty for none. \
+                     It is not saved with the project",
+                );
+            });
+        }
         if let Some(websocket) = websocket {
             ui.horizontal_wrapped(|ui| {
                 for protocol in graphql::WsProtocol::ALL {
@@ -759,6 +787,18 @@ mod tests {
         let mut w = app.eng.graphql.open.take().unwrap();
         w.load(schema, "the file");
         w.selected.ids = [1].into_iter().collect();
+        // A payload that is not a JSON object opens nothing.
+        w.init_payload = "Bearer t0k".into();
+        assert!(
+            run(
+                &mut app,
+                &w,
+                Action::Subscribe(graphql::WsProtocol::TransportWs)
+            )
+            .is_none()
+        );
+        assert!(webprobe_core::ws_repeater::sessions(&app.shared).is_empty());
+        w.init_payload = r#"{"Authorization": "Bearer t0k"}"#.into();
         let request = run(
             &mut app,
             &w,
@@ -783,6 +823,10 @@ mod tests {
             "{head}"
         );
         assert!(first.contains(r#""type":"connection_init""#), "{first}");
+        assert!(
+            first.contains(r#""payload":{"Authorization":"Bearer t0k"}"#),
+            "{first}"
+        );
         webprobe_core::ws_repeater::close(&session);
 
         // A query is not a subscription: nothing to open.

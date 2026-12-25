@@ -322,7 +322,9 @@ editor, and attacks them.
   the answers to pings; events arrive as messages (`core/src/ws_repeater.rs` `subscription`,
   `graphql::WsProtocol::step`; tests `a_subscription_starts_by_itself_and_its_events_arrive`,
   `subscribe_opens_a_websocket_tab_that_starts_the_subscription`). For agents,
-  `graphql_build_request` returns the arguments that make `websocket_send` open it.
+  `graphql_build_request` returns the arguments that make `websocket_send` open it. The
+  connection's first message can carry a payload (a token), from a field of the window or the
+  tool's `connection_init`; the window's is saved with no project.
 - **Missing:** InQL's attacks beyond what the scan checks do (a generated batch of aliases to
   get round rate limits, cycle detection in the schema, the points-of-interest report).
 

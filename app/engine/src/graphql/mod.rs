@@ -48,6 +48,10 @@ pub enum GraphqlError {
     #[error("the file defines no type: it is not a schema")]
     NoTypes,
     #[error(
+        "the connection_init payload is not a JSON object, such as {{\"Authorization\": \"Bearer ...\"}}"
+    )]
+    InitPayload,
+    #[error(
         "the schema has no Query, Mutation or Subscription type and no schema block that names one"
     )]
     NoRoots,
@@ -671,12 +675,20 @@ impl Built {
     /// a subscription with a message for each event. Queries and mutations
     /// travel the same way.
     pub fn websocket_messages(&self, protocol: WsProtocol) -> [String; 2] {
+        self.websocket_messages_with(protocol, &json!({}))
+    }
+
+    /// [`websocket_messages`](Self::websocket_messages) with a payload for
+    /// the connection's first message. Many servers take the session there
+    /// (a token, as `{"Authorization": "Bearer ..."}` or whatever the
+    /// server reads) and not from a header of the upgrade.
+    pub fn websocket_messages_with(&self, protocol: WsProtocol, init: &Value) -> [String; 2] {
         let start = match protocol {
             WsProtocol::TransportWs => "subscribe",
             WsProtocol::LegacyWs => "start",
         };
         [
-            json!({"type": "connection_init", "payload": {}}).to_string(),
+            json!({"type": "connection_init", "payload": init}).to_string(),
             json!({
                 "id": "1",
                 "type": start,
@@ -688,6 +700,18 @@ impl Built {
             })
             .to_string(),
         ]
+    }
+}
+
+/// The payload of a subscription's `connection_init` as the user wrote it:
+/// empty for none, else a JSON object (both protocols say "object").
+pub fn init_payload(text: &str) -> Result<Value, GraphqlError> {
+    if text.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(payload) if payload.is_object() => Ok(payload),
+        _ => Err(GraphqlError::InitPayload),
     }
 }
 
