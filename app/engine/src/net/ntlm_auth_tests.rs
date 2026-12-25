@@ -115,6 +115,7 @@ fn log_in(shared: &Shared, host: &str, kind: &str, password: &str) {
         shared,
         PlatformAuth {
             do_platform_authentication: true,
+            prompt_on_authentication_failure: false,
             credentials: vec![Credential {
                 destination_host: host.into(),
                 auth_type: kind.into(),

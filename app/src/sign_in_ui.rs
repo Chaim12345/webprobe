@@ -4,6 +4,7 @@
 use webprobe_core::net::platform_auth::{self, Credential, SignIn};
 
 use crate::App;
+use crate::dialog::WindowExt as _;
 
 /// What the user has typed for one server.
 #[derive(Clone)]
