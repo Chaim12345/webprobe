@@ -10,7 +10,9 @@ proved it.
 
 **Rows 2 and 4 were checked again** for NX-3 and NX-4 against the code that added the user's key
 store and JWE (`docs/JWT-EDITOR.md`). For these two the tests named were run. Rows 12, 13 and 14
-were read against the code at `71a7978d` and are right as they stand.
+were read against the code at `71a7978d` and are right as they stand. Rows 14 and 24 were checked
+against the code at `53b5e897` by running the scanner's insertion points over seven shapes of
+GraphQL request: row 14 is right, row 24 named nothing missing and now does.
 
 **About the BApp descriptions.** They are written from general knowledge of each extension, not
 copied from the BApp Store, and no store page was read for them. Where the knowledge is thin the
@@ -500,8 +502,20 @@ limited.
 
 A message editor tab for GraphQL queries and variables, and scan insertion points inside them.
 
-- **Exists:** the insertion points (see InQL).
+- **Exists:** the insertion points (see InQL): quoted string arguments, also inside input
+  objects, in batched bodies and in a GET `query` parameter, and every value of `variables`.
 - **Exists too:** the editor tab (NX-17).
+- **Added (#1752):** a number written into a query is an insertion point (`user(id: 5)` had none
+  inside the query), and so are the strings and numbers of a list (`tags: ["a", "b"]`). A payload
+  that is a number takes a number's place as it is; any other goes in as a quoted string, which
+  an `ID` and many scalars take, so the server can still read the query
+  (`engine/src/insertion.rs` `graphql_value_args`, `graphql_written`; tests
+  `a_number_in_a_graphql_query_is_a_point`,
+  `the_items_of_a_list_are_points_of_the_argument_that_holds_it`,
+  `what_a_server_takes_nothing_else_for_is_not_a_point`). These tests were run.
+- **Missing:** a query sent as the whole body with `Content-Type: application/graphql` gets no
+  point inside it. Enum values and booleans are not points, by choice: a server takes nothing
+  else in their place.
 
 ### 25. Bypass WAF: partly
 
