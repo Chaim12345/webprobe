@@ -95,10 +95,10 @@ Verdicts: match, partial, gap, better, code only, not checked. match or better n
 
 | Function | Verdict | Evidence and difference |
 |---|---|---|
-| F4.1 Cookie jar updated by chosen tools | partial | Burp's export can give the cookie jar to Extensions. WebProbe's jar takes cookies from Proxy, Scanner, Repeater, Intruder, Sequencer and Target, not from extension traffic (source) |
+| F4.1 Cookie jar updated by chosen tools | partial | Burp's export has an option to feed the cookie jar from extension traffic (`monitor_extender`). WebProbe's jar takes cookies from Proxy, Scanner, Repeater, Intruder, Sequencer and Target, not from extension traffic (source) |
 | F4.2 Cookie jar editor | not checked |  |
 | F4.3 Session rule: use cookies from the jar | not checked |  |
-| F4.4 Session rule: set a header or parameter | partial | Source: no match-and-replace session action (capture burp-captures-2026-12-24/macro-custom-params, 2026.11.3: import skips it). "Set header" adds a missing header even where Burp's "add if not present" is off; "set parameter" does not add a missing parameter where it is on (a cookie can be chosen instead) |
+| F4.4 Session rule: set a header or parameter | partial | Source: no match-and-replace session action, so importing one skips it (capture burp-captures-2026-12-24/macro-custom-params, 2026.11.3). Import reads `add_if_not_present` and notes where WebProbe differs: "set header" also adds a header that is off in Burp; "set parameter" never adds a parameter the request lacks (only "set cookie" adds) |
 | F4.5 Session rule: check session and run macro | not checked |  |
 | F4.6 Session rule: prompt or browser re-login | not checked |  |
 | F4.7 Session rule: tool and URL scope | partial | Burp's export has Extensions in a rule's tool scope. WebProbe's rule tools do not include Extensions, and an extension's own send skips session rules (source) |

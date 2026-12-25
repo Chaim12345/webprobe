@@ -15,7 +15,7 @@ WebProbe evidence is in `tabs-webprobe.md`.
 | DB-6 | not checked | seen | Burp New live task: live audit or passive crawl; tools Proxy, Repeater, Intruder; URL scope; deduplication. |
 | DB-7 | not checked | driven | Burp offers resource pool settings on a running task. |
 | TG-1 | not checked | driven | The Burp site map was looked at while the discarded scan filled it, so it is not used and the input was not the same. |
-| TG-2 | partial | seen | Burp site map filter has a search term (regex, case, negative); WebProbe has no content search term in this filter (#954, closed as keep). |
+| TG-2 | partial | seen | Burp site map filter has a search term (regex, case, negative); WebProbe has no content search term in this filter (#954, closed as keep); a Bambda site map filter can match content instead (source; not run). |
 | TG-3 | not checked | seen | Burp control seen only, behaviour not run: Burp Scope tab has include and exclude lists (seen; matching not compared). |
 | TG-4 | not checked | seen | Burp control seen only, behaviour not run: Burp has Use advanced scope control (seen, not switched on while the scan ran). |
 | TG-5 | not checked | seen | Burp control seen only, behaviour not run: Burp has Compare site maps in the branch menu (wizard not run). WebProbe ran both sources. |

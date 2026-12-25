@@ -12,8 +12,8 @@ WebProbe 68e59241. No issue was filed from this list.
 | F1.17 Response modification: remove JavaScript and object tags, https to http, secure flag | partial | capture burp-captures-2026-12-25/proxy-session (2026.11.3), same client bytes: WebProbe removes what Burp overwrites with spaces, so the result differs (on purpose) |
 | F1.22 Interim 100 and 103 responses | partial | capture burp-captures-2026-12-25/proxy-session (2026.11.3), same client bytes sent to WebProbe: WebProbe does not pass a 100 Continue to the client; its handling of 103 is better (the answer is not held up) |
 | F3.16 Issue definition coverage | partial | issue definition lists of both (Burp 2026.11.3 export, this run): 183 names in common; in Burp only: 7 (excluding 5 retired), among them HTTP request header injection and PHP remote code execution. Lists only: not evidence that a check raises each |
-| F4.1 Cookie jar updated by chosen tools | partial | Burp's export can give the cookie jar to Extensions. WebProbe's jar takes cookies from Proxy, Scanner, Repeater, Intruder, Sequencer and Target, not from extension traffic (source) |
-| F4.4 Session rule: set a header or parameter | partial | Source: no match-and-replace session action (capture burp-captures-2026-12-24/macro-custom-params, 2026.11.3: import skips it). "Set header" adds a missing header even where Burp's "add if not present" is off; "set parameter" does not add a missing parameter where it is on (a cookie can be chosen instead) |
+| F4.1 Cookie jar updated by chosen tools | partial | Burp's export has an option to feed the cookie jar from extension traffic (`monitor_extender`). WebProbe's jar takes cookies from Proxy, Scanner, Repeater, Intruder, Sequencer and Target, not from extension traffic (source) |
+| F4.4 Session rule: set a header or parameter | partial | Source: no match-and-replace session action, so importing one skips it (capture burp-captures-2026-12-24/macro-custom-params, 2026.11.3). Import reads `add_if_not_present` and notes where WebProbe differs: "set header" also adds a header that is off in Burp; "set parameter" never adds a parameter the request lacks (only "set cookie" adds) |
 | F4.7 Session rule: tool and URL scope | partial | Burp's export has Extensions in a rule's tool scope. WebProbe's rule tools do not include Extensions, and an extension's own send skips session rules (source) |
 | F5.9 Attack resource pool, pause and resume | partial | driven in both this run (Burp 2026.11.3) (Burp panel): Burp attacks share named resource pools with automatic throttling; WebProbe has a pool per attack |
 | F5.13 Decoder: same input, same output (URL, HTML, base64, hex, octal, binary, gzip) | partial | driven in both this run (Burp 2026.11.3): URL and Base64 identical; HTML encode differs (Burp encodes every character). Hex, octal, binary, gzip not compared |
@@ -30,7 +30,7 @@ WebProbe 68e59241. No issue was filed from this list.
 
 | Workflow | Verdict | Burp side | Evidence and difference |
 |---|---|---|---|
-| TG-2 | partial | seen | Burp site map filter has a search term (regex, case, negative); WebProbe has no content search term in this filter (#954, closed as keep). |
+| TG-2 | partial | seen | Burp site map filter has a search term (regex, case, negative); WebProbe has no content search term in this filter (#954, closed as keep); a Bambda site map filter can match content instead (source; not run). |
 | IN-6 | partial | seen | Burp driven (panel): attack runs in a shared, named resource pool (existing or new, with automatic throttling on 429/503). WebProbe has a per-attack pool only. Burp retries 3 times on network failure by default; WebProbe has automatic retries off. |
 | DE-1 | partial | driven | Burp 2026.11.3 driven: URL and Base64 output identical to WebProbe on "<a b>&x=1"; Burp HTML-encodes every character, WebProbe only the markup characters. Decoding back was not run in Burp; hex was not compared. |
 | DE-5 | partial | driven | WebProbe defect: send-to Decoder while the pane is in Hex shows the old bytes until the view is switched to Text. Burp side only partly run: hex view seen, the edit did not take and send-to was not run. |
@@ -53,7 +53,7 @@ An invisible TLS client timed out; platform Digest and NTLM authentication sent 
 
 ## Burp 2026.12 features missing or partial (from `docs/parity/BURP-2026.12.md`)
 
-A snapshot of that file at commit 68e59241, the build scored here. It is not current: by 2026-12-25, after this run started, the issues #2092, #2093, #2094, #2095, #2096, #2097, #2098, #2099, #2101, #2103 and #2104 had been closed (not checked in a build). #2100, #2102, #2105 and #1710 were still open.
+A snapshot of that file at commit 68e59241, the build scored here. It is not current: after that commit, on 2026-12-25, the issues #2092, #2093, #2094, #2095, #2096, #2097, #2098, #2099, #2101, #2103 and #2104 had been closed (not checked in a build). #2100, #2102, #2105 and #1710 were still open.
 
 | Feature | Since | WebProbe | Issue |
 |---|---|---|---|
