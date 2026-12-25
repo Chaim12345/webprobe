@@ -204,6 +204,33 @@ impl Signing {
         true
     }
 
+    /// Whether replacing `old` with this would lose a secret: one that
+    /// `old` has and that is empty here. For another scheme than `old`'s
+    /// there is nothing of it to lose, and what counts is whether this
+    /// one has what it needs.
+    pub fn would_lose(&self, old: &Signing) -> bool {
+        let lost = |new: &str, old: &str| new.is_empty() && !old.is_empty();
+        match (self, old) {
+            (Signing::AwsSigV4(n), Signing::AwsSigV4(o)) => {
+                lost(&n.access_key, &o.access_key)
+                    || lost(&n.secret_key, &o.secret_key)
+                    || lost(&n.session_token, &o.session_token)
+            }
+            (Signing::OAuth1(n), Signing::OAuth1(o)) => {
+                lost(&n.consumer_secret, &o.consumer_secret)
+                    || lost(&n.token_secret, &o.token_secret)
+                    || lost(&n.private_key, &o.private_key)
+            }
+            (Signing::Hawk(n), Signing::Hawk(o)) => lost(&n.key, &o.key),
+            (Signing::EdgeGrid(n), Signing::EdgeGrid(o)) => {
+                lost(&n.client_secret, &o.client_secret)
+                    || lost(&n.access_token, &o.access_token)
+                    || lost(&n.client_token, &o.client_token)
+            }
+            _ => self.lacks_secrets(),
+        }
+    }
+
     /// Whether a secret this scheme needs is empty.
     pub fn lacks_secrets(&self) -> bool {
         match self {

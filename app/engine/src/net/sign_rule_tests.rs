@@ -569,3 +569,62 @@ fn a_settings_file_sets_the_rule_and_an_export_leaves_the_secrets_out() {
     assert_eq!(shared.session.rules.lock().len(), 1);
     assert!(notes.iter().any(|n| n.contains("signing")), "{notes:?}");
 }
+
+/// A rule with one secret as a `{{reference}}` and another as a value: the
+/// export has the first and not the second, and read back it keeps the
+/// second, or says that it could not.
+#[test]
+fn an_export_with_a_reference_and_a_value_keeps_the_value() {
+    use crate::burp_config::session_rules::{add_session_rules, apply_session_rules};
+    use crate::signing::AwsSigV4;
+    let aws = Signing::AwsSigV4(AwsSigV4 {
+        access_key: "{{aws_id}}".into(),
+        secret_key: "{{aws}}".into(),
+        session_token: "session-value-of-the-test".into(),
+        region: "eu-west-1".into(),
+        service: "execute-api".into(),
+    });
+    let oauth = Signing::OAuth1(OAuth1 {
+        consumer_key: "client".into(),
+        consumer_secret: "{{c}}".into(),
+        token: "token".into(),
+        token_secret: "token-value-of-the-test".into(),
+        ..OAuth1::default()
+    });
+    for scheme in [aws, oauth] {
+        let name = scheme.label();
+        let shared = Shared::in_memory();
+        (shared.session.rules.lock()).push(sign_rule("sign", &scheme, &["Repeater"]));
+        let rules = shared.session.rules.lock().clone();
+        let mut exported = serde_json::json!({});
+        add_session_rules(&mut exported, &[], &rules);
+        let text = exported.to_string();
+        assert!(text.contains("{{"), "{name}: the reference stays: {text}");
+        assert!(!text.contains("-value-of-the-test"), "{name}: {text}");
+
+        // Read back as it is: nothing is lost and nothing needs saying.
+        let mut notes = Vec::new();
+        assert_eq!(apply_session_rules(&exported, &shared, &mut notes), Some(1));
+        assert!(notes.is_empty(), "{name}: {notes:?}");
+        assert!(
+            shared.session.rules.lock()[0].sign == Some(scheme.clone()),
+            "{name}: the value was lost"
+        );
+
+        // With a wider scope the value is not kept, and a note says so.
+        exported["sessions"]["session_handling_rules"]["rules"][0]["tools_scope"] =
+            serde_json::json!(["Repeater", "Proxy"]);
+        let mut notes = Vec::new();
+        apply_session_rules(&exported, &shared, &mut notes);
+        assert!(
+            notes.iter().any(|n| n.contains("were not kept")),
+            "{name}: {notes:?}"
+        );
+        let rules = shared.session.rules.lock();
+        let kept = rules[0].sign.as_ref().unwrap().secrets().join(" ");
+        assert!(
+            kept.contains("{{") && !kept.contains("-value-of-the-test"),
+            "{name}: {kept}"
+        );
+    }
+}

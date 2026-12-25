@@ -485,7 +485,10 @@ pub fn put_session_rules(
         let (Some(signing), Some(before)) = (new.sign.as_mut(), &old.sign) else {
             continue;
         };
-        if !signing.lacks_secrets() {
+        // Decided on what would be lost, not on what the scheme needs: a
+        // rule can have one secret as a `{{reference}}`, which an export
+        // keeps, and another as a value, which it leaves out.
+        if !signing.would_lose(before) {
             continue;
         }
         if !(same_use && signing.keep_secrets_of(before)) {
