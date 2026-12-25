@@ -181,7 +181,7 @@ hold tags. The Proxy expands them each time the rule matches:
   message. The event log says why, once for each problem. It names the rule
   by its place in the list and its comment or match text, and never quotes
   the replacement, which may hold a key. The rule dialog's Test shows the
-  same result as the Proxy.
+  same result as the Proxy, and says the reason in the dialog.
 - A replacement is read once for a message and made for each match. All that
   one message converts is within the 16 MiB limit.
 - Rules for responses, Script-mode rules and WebSocket rules do not expand

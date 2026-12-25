@@ -55,7 +55,7 @@ fn rule_name(at: usize, rule: &MrRule) -> String {
     }
 }
 
-/// Say once why a rule changed nothing.
+/// Say once in the event log why a rule changed nothing.
 fn report(shared: &Shared, at: usize, rule: &MrRule, why: &str) {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (at, &rule.match_, &rule.replacement, why).hash(&mut hasher);
@@ -76,6 +76,32 @@ pub struct RuleTags<'a> {
     shared: &'a Shared,
     library: Arc<Library>,
     budget: RefCell<Budget>,
+    /// Set for a rule that is only tried: why it changed nothing.
+    tried: Option<RefCell<Option<String>>>,
+}
+
+impl RuleTags<'_> {
+    /// For the rule dialog's Test: why the rule changed nothing is kept for
+    /// [`problem`](Self::problem) and not written to the event log, which
+    /// says it once and is to say it when the Proxy meets it.
+    pub fn for_a_try(mut self) -> Self {
+        self.tried = Some(RefCell::default());
+        self
+    }
+
+    /// Why the rule that was tried changed nothing, if it could not be used.
+    pub fn problem(&self) -> Option<String> {
+        self.tried.as_ref().and_then(|why| why.borrow().clone())
+    }
+
+    fn report(&self, at: usize, rule: &MrRule, why: &str) {
+        match &self.tried {
+            Some(kept) => {
+                kept.borrow_mut().get_or_insert_with(|| why.to_string());
+            }
+            None => report(self.shared, at, rule, why),
+        }
+    }
 }
 
 /// A rule's replacement with its tags read.
@@ -100,7 +126,7 @@ impl Replacements for RuleTags<'_> {
                 rule,
             })),
             Err(why) => {
-                report(self.shared, at, rule, &why.to_string());
+                self.report(at, rule, &why.to_string());
                 None
             }
         }
@@ -127,7 +153,7 @@ impl Made for Read<'_> {
                     Ok(made)
                 }
             });
-        made.map_err(|why| report(self.tags.shared, self.at, self.rule, &why))
+        made.map_err(|why| self.tags.report(self.at, self.rule, &why))
             .ok()
     }
 }
@@ -139,6 +165,7 @@ pub fn rule_tags(shared: &Shared) -> Option<RuleTags<'_>> {
         shared,
         library: library(shared),
         budget: RefCell::new(Budget::new()),
+        tried: None,
     })
 }
 
