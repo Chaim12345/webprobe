@@ -1936,7 +1936,11 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
                     "capture_requests_up_to": crate::logger::size_label(l.request_cap),
                     "capture_responses_up_to": crate::logger::size_label(l.response_cap)
                 }
-            }}),
+            }, "display_filter": by_method(&app.log.filter.methods) }),
+        );
+        root.insert(
+            "organiser".to_string(),
+            serde_json::json!({ "display_filter": by_method(&app.org.by_method) }),
         );
         // The capture rules, in Burp's key names, beside the limits.
         if let (Some(section), Ok(serde_json::Value::Object(rules))) = (
@@ -2315,6 +2319,33 @@ fn apply_display_filters(app: &mut App, json: &serde_json::Value, notes: &mut Ve
     if let Some(f) = find("/target/filter") {
         app.target.site_filter.apply_burp_options(f, notes);
     }
+    if let Some(f) = find("/logger/display_filter") {
+        app.log.filter.methods.apply_burp_options(f);
+        note_other_than_methods("logger", f, notes);
+    }
+    if let Some(f) = find("/organiser/display_filter") {
+        app.org.by_method.apply_burp_options(f);
+        note_other_than_methods("organiser", f, notes);
+    }
+}
+
+/// Say that of the Logger's and the Organizer's display filter only the
+/// methods are read, when a file holds more.
+fn note_other_than_methods(section: &str, filter: &serde_json::Value, notes: &mut Vec<String>) {
+    if filter
+        .as_object()
+        .is_some_and(|f| f.keys().any(|k| k != "by_method"))
+    {
+        notes.push(format!(
+            "{section}.display_filter: only by_method is supported; the rest is ignored"
+        ));
+    }
+}
+
+/// The part of Burp's Logger and Organizer display filters that is written:
+/// the methods.
+fn by_method(filter: &webprobe_core::method_filter::MethodFilter) -> serde_json::Value {
+    serde_json::json!({ "by_method": filter.to_burp_options() })
 }
 
 /// Once a frame: apply the display filters an extension imported, then show
@@ -2334,6 +2365,8 @@ pub(crate) fn sync_display_filters(app: &mut App) {
         http_history: app.hist.filter.to_burp_options(),
         web_sockets_history: app.rops.ws_filter.to_burp_options(),
         site_map: app.target.site_filter.to_burp_options(),
+        logger: by_method(&app.log.filter.methods),
+        organizer: by_method(&app.org.by_method),
     };
     let mut current = slot.current.lock();
     if current.as_ref() != Some(&mirrored) {
@@ -2362,14 +2395,27 @@ mod tests {
             "../../qa/burp-comparison-2026-12-07/mcp/project-options.json"
         ))
         .unwrap();
+        // What Burp 2026.12.4 added: the methods, in four filters.
+        let added: serde_json::Value = serde_json::from_str(include_str!(
+            "../../qa/burp-captures-2026-12-25/burp-2026.12.4/project-options-new.json"
+        ))
+        .unwrap();
+        let mut burp = burp;
+        merge_json(&mut burp, &added);
         for path in [
             "/proxy/http_history_display_filter",
             "/proxy/web_sockets_history_display_filter",
             "/target/filter",
+            "/logger/display_filter/by_method",
+            "/organiser/display_filter/by_method",
         ] {
             assert!(burp.pointer(path).is_some(), "{path}");
             assert_eq!(export(&app).pointer(path), burp.pointer(path), "{path}");
         }
+        let mut notes = Vec::new();
+        apply_view_options(&mut app, &added, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        let no_options = serde_json::json!({"by_method": {"show_options": false}});
         let search = |term: &str| serde_json::json!({"by_search": {"term": term}});
         let text = serde_json::json!({
             "proxy": {
@@ -2377,6 +2423,8 @@ mod tests {
                 "web_sockets_history_display_filter": search("two"),
             },
             "target": {"filter": search("three")},
+            "logger": {"display_filter": no_options},
+            "organiser": {"display_filter": no_options},
             "repeater": {
                 "update_content_length": false,
                 "streaming_response_timeout_millis": 2500
@@ -2389,6 +2437,15 @@ mod tests {
         assert_eq!(app.hist.filter.text, "one");
         assert_eq!(app.rops.ws_filter.term, "two");
         assert_eq!(app.target.site_filter.text, "three");
+        assert!(app.target.site_filter.rules.by_method.is_all());
+        for methods in [&app.log.filter.methods, &app.org.by_method] {
+            assert!(!methods.show_options && methods.show_get && methods.show_other);
+        }
+        let mut notes = Vec::new();
+        let more = serde_json::json!({"organiser": {"display_filter": search("four")}});
+        apply_view_options(&mut app, &more, &mut notes);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].starts_with("organiser.display_filter: only by_method"));
         assert_eq!(
             export(&app).pointer("/target/filter/by_search/term"),
             Some(&serde_json::json!("three"))
@@ -4222,7 +4279,11 @@ mod save_restore_tests {
         f.show_status = [false, true, false, true];
         // #1666: the source boxes (Proxy, Scanner, Crawler).
         f.show_sources = [true, false, true];
+        f.by_method.show_options = false;
         f.open = true;
+        app.log.filter.methods.show_head = false;
+        app.target.site_filter.rules.by_method.show_put = false;
+        app.org.by_method.show_other = false;
         app.log.filter.text = "api".into();
         app.log.filter.tool = Some("Repeater".into());
         app.log.filter.status_class = Some(4);
@@ -4270,6 +4331,10 @@ mod save_restore_tests {
         assert!(g.hide_without_response && g.only_parameterized);
         assert_eq!(g.show_status, [false, true, false, true]);
         assert_eq!(g.show_sources, [true, false, true]);
+        assert!(!g.by_method.show_options && g.by_method.show_get);
+        assert_eq!(fresh.log.filter.methods, app.log.filter.methods);
+        assert_eq!(fresh.target.site_filter.rules, app.target.site_filter.rules);
+        assert_eq!(fresh.org.by_method, app.org.by_method);
         assert!(!g.open, "the settings popup is not a saved view");
         assert_eq!(fresh.log.filter.text, "api");
         assert_eq!(fresh.log.filter.tool.as_deref(), Some("Repeater"));

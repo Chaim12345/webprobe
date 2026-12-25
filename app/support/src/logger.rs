@@ -415,6 +415,8 @@ pub struct LogQuery {
     pub status_class: Option<u8>,
     /// Case-insensitive substring of the MIME type.
     pub mime: String,
+    /// Burp's `by_method` ticks.
+    pub methods: crate::method_filter::MethodFilter,
 }
 
 impl LogQuery {
@@ -424,9 +426,13 @@ impl LogQuery {
             && self.tool.as_deref().is_none_or(|t| t.trim().is_empty())
             && self.status_class.is_none()
             && self.mime.trim().is_empty()
+            && self.methods.is_all()
     }
 
     fn matches(&self, e: &LogEntry) -> bool {
+        if !self.methods.shows(&e.method) {
+            return false;
+        }
         let text = self.text.trim();
         if !text.is_empty() {
             let needle = text.to_lowercase();
@@ -1685,8 +1691,30 @@ mod tests {
             status_class: Some(2),
             mime: "html".into(),
             text: "a.com".into(),
+            ..Default::default()
         };
         assert_eq!(log.filter(&q, &()).len(), 1);
+    }
+
+    /// #2104: a query of nothing but methods is a filter.
+    #[test]
+    fn a_method_that_is_not_ticked_is_hidden() {
+        let mut log = Logger::new(10);
+        for method in ["GET", "OPTIONS", "PROPFIND"] {
+            log.push(LogEntry {
+                method: method.into(),
+                ..Default::default()
+            });
+        }
+        let mut q = LogQuery::default();
+        q.methods.show_options = false;
+        assert!(!q.is_empty());
+        let methods = |q: &LogQuery| -> Vec<String> {
+            log.filter(q, &()).into_iter().map(|e| e.method).collect()
+        };
+        assert_eq!(methods(&q), ["GET", "PROPFIND"]);
+        q.methods.show_other = false;
+        assert_eq!(methods(&q), ["GET"]);
     }
 
     #[test]
