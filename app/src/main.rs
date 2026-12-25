@@ -150,6 +150,8 @@ mod save_dir;
 use webprobe_core::scan;
 use webprobe_core::scan_config;
 use webprobe_core::seq_bits;
+#[cfg(feature = "agent")]
+mod agent_access_ui;
 mod cve_list_ui;
 mod scan_config_ui;
 mod scan_library_ui;
@@ -1175,6 +1177,9 @@ fn main() {
     webprobe_report::agent_tools::register();
     // The user's JWT keys live in a file of their own, not in a project.
     webprobe_core::jwt_keys::use_user_file(webprobe_core::jwt_keys::default_user_file());
+    // What the user allows a connected agent (#2105).
+    #[cfg(feature = "agent")]
+    webprobe_core::agent_access::use_user_file(webprobe_core::agent_access::default_user_file());
     let shared = net::Shared::new();
     // Upstream and SOCKS proxies from `--user-config-file` need `shared`.
     for f in &user_config_files {

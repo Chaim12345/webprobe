@@ -762,8 +762,11 @@ pub fn rest_api_page(app: &mut App, ui: &mut Ui) {
         }
     });
     if api != before {
-        *state.config.lock() = api;
+        *state.config.lock() = api.clone();
     }
+    // Not only while the service is stopped: a pause is for one that runs.
+    #[cfg(feature = "agent")]
+    crate::agent_access_ui::show(&app.shared, ui, &api);
     ui.add_space(8.0);
     let mut run = running;
     if ui.checkbox(&mut run, "Service running").changed() {

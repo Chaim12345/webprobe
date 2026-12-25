@@ -17,6 +17,8 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use crate::agent::artex::catalog::Caller;
+use crate::agent_access::{self, Connection};
 use crate::net::Shared;
 
 /// Where an MCP session's tools run.
@@ -32,18 +34,17 @@ pub struct Local<'a>(pub &'a Arc<Shared>);
 
 impl Backend for Local<'_> {
     fn list(&self) -> Value {
-        crate::agent::artex::catalog::list()
+        agent_access::list(self.0, &Connection::Local)
     }
     fn call(&self, name: &str, arguments: Value, origins: &[String], project: &str) -> Value {
-        crate::agent::artex::catalog::call(
-            self.0,
-            0,
+        let caller = Caller {
+            task: 0,
             project,
-            "mcp tool call",
+            goal: "mcp tool call",
             origins,
-            name,
-            arguments,
-        )
+            cancel: Arc::default(),
+        };
+        agent_access::run(self.0, &Connection::Local, &caller, name, arguments)
     }
 }
 

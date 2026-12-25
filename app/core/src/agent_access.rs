@@ -1,0 +1,650 @@
+//! What a connected agent may do (#2105): the user's control over the tools
+//! that are called from outside, through the REST API and the MCP server.
+//!
+//! A connection is the API key a request was signed in with. What a client
+//! says about itself, such as the name an MCP client sends, is no proof of
+//! who it is and decides nothing here. For each connection the user can
+//! choose the tools, pause it, and look at its calls.
+//!
+//! [`run`] is the one place where a call from outside reaches the catalog,
+//! so there is no way in around the check. A connection nobody has set up
+//! may use every tool, as before.
+//!
+//! This keeps a connected agent within bounds. It does not hold back a
+//! program that runs as the same user and can read files by itself, nor an
+//! agent that may use a tool that runs code (`extension_load`).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::agent::artex::catalog;
+use crate::agent::artex::model::ToolSpec;
+use crate::net::Shared;
+use webprobe_support::sync::Mutex;
+
+/// The calls kept for the list, over all connections.
+pub const MAX_CALLS: usize = 500;
+/// The arguments shown of one call, and the longest value.
+const MAX_ARGS: usize = 24;
+const MAX_VALUE: usize = 160;
+
+/// Who calls.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Connection {
+    /// The holder of an API key, by [`key_id`].
+    Key(String),
+    /// Everybody who calls without a key while the API needs none.
+    Keyless,
+    /// The MCP server on this process's own standard input.
+    Local,
+}
+
+impl Connection {
+    /// The connection of the API key `key`.
+    pub fn of_key(key: &str) -> Connection {
+        Connection::Key(key_id(key))
+    }
+
+    /// Its name in the settings file.
+    fn id(&self) -> &str {
+        match self {
+            Connection::Key(id) => id,
+            Connection::Keyless => "keyless",
+            Connection::Local => "local",
+        }
+    }
+}
+
+/// What stands for an API key where the key itself has no place.
+pub fn key_id(key: &str) -> String {
+    let digest = Sha256::digest(key.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sha256:{hex}")
+}
+
+/// What the user set up for a connection.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setup {
+    #[serde(default)]
+    pub name: String,
+    /// The tools it may call, by name; `None` is every tool. A tool that a
+    /// later version adds is not on a list until the user puts it there.
+    #[serde(default)]
+    pub tools: Option<BTreeSet<String>>,
+    #[serde(default)]
+    pub paused: bool,
+}
+
+/// Why the setups cannot be read or saved.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{file} cannot be {what}: {reason}")]
+pub struct FileError {
+    file: String,
+    what: &'static str,
+    reason: String,
+}
+
+impl FileError {
+    fn new(file: &Path, what: &'static str, reason: impl ToString) -> FileError {
+        FileError {
+            file: file.display().to_string(),
+            what,
+            reason: reason.to_string(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UserFile {
+    version: u32,
+    connections: BTreeMap<String, Setup>,
+}
+
+const VERSION: u32 = 1;
+
+fn read(file: &Path) -> Result<BTreeMap<String, Setup>, FileError> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(FileError::new(file, "read", e)),
+    };
+    let read: UserFile =
+        serde_json::from_str(&text).map_err(|e| FileError::new(file, "read", e))?;
+    if read.version != VERSION {
+        let why = format!("version {} is not known here", read.version);
+        return Err(FileError::new(file, "read", why));
+    }
+    Ok(read.connections)
+}
+
+fn write(file: &Path, connections: &BTreeMap<String, Setup>) -> Result<(), FileError> {
+    let failed = |e: std::io::Error| FileError::new(file, "written", e);
+    let text = serde_json::to_string_pretty(&UserFile {
+        version: VERSION,
+        connections: connections.clone(),
+    })
+    .map_err(|e| FileError::new(file, "written", e))?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(failed)?;
+    }
+    webprobe_support::files::write_private_atomic(file, text.as_bytes()).map_err(failed)
+}
+
+static USER_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Where this process keeps the setups. The desktop app and the headless
+/// programs call this once at their start; without the call (tests) they
+/// live in memory only.
+pub fn use_user_file(file: Option<PathBuf>) {
+    *USER_FILE.lock() = file;
+}
+
+/// `agent-connections.json` in the settings folder. Not in a project: one
+/// that is opened, by an agent too, must not bring other rights along.
+pub fn default_user_file() -> Option<PathBuf> {
+    webprobe_support::paths::config_dir().map(|dir| dir.join("agent-connections.json"))
+}
+
+#[derive(Default)]
+struct Setups {
+    file: Option<PathBuf>,
+    /// Why the file could not be read. Nobody may call a tool then: "not
+    /// set up" would mean every tool.
+    unreadable: Option<FileError>,
+    /// The last change is not in the file: reading it again would undo it.
+    unsaved: bool,
+    by_id: BTreeMap<String, Setup>,
+}
+
+impl Setups {
+    fn open(file: Option<PathBuf>) -> Setups {
+        let mut setups = Setups {
+            file,
+            ..Setups::default()
+        };
+        setups.reload();
+        setups
+    }
+
+    fn reload(&mut self) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        match read(file) {
+            Ok(by_id) => {
+                self.by_id = by_id;
+                self.unreadable = None;
+            }
+            Err(e) => {
+                tracing::warn!("{e}");
+                self.unreadable = Some(e);
+            }
+        }
+    }
+}
+
+/// How a call ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Running,
+    Ok,
+    /// The tool said no or failed.
+    Failed,
+    /// It was not carried out.
+    Refused(Refusal),
+}
+
+/// A call as the list shows it, without secrets: see [`shown`].
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub id: u64,
+    /// Seconds since 1970.
+    pub at: u64,
+    pub connection: Connection,
+    pub tool: String,
+    pub args: Vec<(String, String)>,
+    pub ended: Ended,
+    pub ms: u64,
+}
+
+struct Running {
+    id: u64,
+    connection: Connection,
+    cancel: Arc<AtomicBool>,
+}
+
+/// What the slot holds. Public only because the slot derefs to it.
+pub struct AccessState {
+    setups: Mutex<Setups>,
+    calls: Mutex<VecDeque<Call>>,
+    running: Mutex<Vec<Running>>,
+    last_id: AtomicU64,
+}
+
+impl Default for AccessState {
+    fn default() -> Self {
+        AccessState::with(USER_FILE.lock().clone())
+    }
+}
+
+impl AccessState {
+    fn with(file: Option<PathBuf>) -> AccessState {
+        AccessState {
+            setups: Mutex::new(Setups::open(file)),
+            calls: Mutex::default(),
+            running: Mutex::default(),
+            last_id: AtomicU64::new(0),
+        }
+    }
+}
+
+crate::net::tool_slot!(
+    /// The connections of `Shared`, as a tool-state slot.
+    pub AgentAccess(AccessState)
+);
+
+/// The connections of `shared`.
+pub fn access(shared: &Shared) -> AgentAccess {
+    shared.tool_state.get_or_insert()
+}
+
+/// Why a call is not carried out, in words for the agent.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    #[error(
+        "the user has paused this connection in WebProbe; nothing was done. Wait until they let it go on"
+    )]
+    Paused,
+    #[error("the user does not allow this connection the tool {0}; nothing was done")]
+    NotAllowed(String),
+    #[error("WebProbe cannot read which tools this connection may use, so it may use none: {0}")]
+    Unreadable(FileError),
+}
+
+impl AgentAccess {
+    /// The state with its setups in `file`, or in memory.
+    #[cfg(test)]
+    fn with_file(file: Option<PathBuf>) -> AgentAccess {
+        AgentAccess(Arc::new(AccessState::with(file)))
+    }
+
+    /// What is set up for `connection`; `None` for one nobody has set up.
+    pub fn setup(&self, connection: &Connection) -> Option<Setup> {
+        self.setups.lock().by_id.get(connection.id()).cloned()
+    }
+
+    /// Why the setups cannot be read, when that is so.
+    pub fn problem(&self) -> Option<String> {
+        self.setups
+            .lock()
+            .unreadable
+            .as_ref()
+            .map(ToString::to_string)
+    }
+
+    /// Set `connection` up, or with `None` forget what was. It holds from the
+    /// next call on; a pause also stops the calls that are running. The file
+    /// is read again first, so what another WebProbe saved is kept. Should
+    /// saving fail, the change holds in this process all the same: a pause
+    /// must not depend on the disk.
+    pub fn set(&self, connection: &Connection, setup: Option<Setup>) -> Result<(), FileError> {
+        let paused = setup.as_ref().is_some_and(|s| s.paused);
+        let saved = {
+            let mut setups = self.setups.lock();
+            if !setups.unsaved {
+                setups.reload();
+            }
+            match setup {
+                Some(setup) => setups.by_id.insert(connection.id().to_string(), setup),
+                None => setups.by_id.remove(connection.id()),
+            };
+            let saved = match (&setups.unreadable, &setups.file) {
+                (Some(e), _) => Err(e.clone()),
+                (None, Some(file)) => write(file, &setups.by_id),
+                (None, None) => Ok(()),
+            };
+            setups.unsaved = setups.unreadable.is_none() && saved.is_err();
+            saved
+        };
+        if paused {
+            for call in self.running.lock().iter() {
+                if call.connection == *connection {
+                    call.cancel.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+        saved
+    }
+
+    /// Whether `connection` may call `tool` now.
+    pub fn check(&self, connection: &Connection, tool: &str) -> Result<(), Refusal> {
+        let setups = self.setups.lock();
+        if let Some(e) = &setups.unreadable {
+            return Err(Refusal::Unreadable(e.clone()));
+        }
+        let Some(setup) = setups.by_id.get(connection.id()) else {
+            return Ok(());
+        };
+        if setup.paused {
+            return Err(Refusal::Paused);
+        }
+        match &setup.tools {
+            Some(tools) if !tools.contains(tool) => Err(Refusal::NotAllowed(tool.to_string())),
+            _ => Ok(()),
+        }
+    }
+
+    /// The newest calls, at most `most`, newest first.
+    pub fn calls(&self, most: usize) -> Vec<Call> {
+        self.calls.lock().iter().rev().take(most).cloned().collect()
+    }
+
+    pub fn clear_calls(&self) {
+        // One that is running stays, so that its end is seen.
+        self.calls.lock().retain(|c| c.ended == Ended::Running);
+    }
+
+    /// Put a call on the list, and on the one a pause stops.
+    fn begin(
+        &self,
+        connection: &Connection,
+        tool: &str,
+        args: Vec<(String, String)>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Begun<'_> {
+        let id = self.last_id.fetch_add(1, Ordering::Relaxed) + 1;
+        self.running.lock().push(Running {
+            id,
+            connection: connection.clone(),
+            cancel: cancel.clone(),
+        });
+        let mut calls = self.calls.lock();
+        if calls.len() >= MAX_CALLS {
+            calls.pop_front();
+        }
+        calls.push_back(Call {
+            id,
+            at: crate::util::now_secs(),
+            connection: connection.clone(),
+            tool: tool.to_string(),
+            args,
+            ended: Ended::Running,
+            ms: 0,
+        });
+        Begun {
+            access: self,
+            id,
+            started: Instant::now(),
+            // What stands if the tool does not come back.
+            ended: Ended::Failed,
+        }
+    }
+}
+
+/// A call that has begun; its end is noted when this is dropped.
+struct Begun<'a> {
+    access: &'a AgentAccess,
+    id: u64,
+    started: Instant,
+    ended: Ended,
+}
+
+impl Drop for Begun<'_> {
+    fn drop(&mut self) {
+        self.access.running.lock().retain(|r| r.id != self.id);
+        let mut calls = self.access.calls.lock();
+        if let Some(call) = calls.iter_mut().rev().find(|c| c.id == self.id) {
+            call.ended = self.ended.clone();
+            call.ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        }
+    }
+}
+
+/// The catalog as `connection` sees it: the tools it may use. A paused one
+/// sees them too; each call says that it is paused.
+pub fn list(shared: &Shared, connection: &Connection) -> Value {
+    let mut listed = catalog::list();
+    let setup = access(shared).setup(connection);
+    if let Some(allowed) = setup.and_then(|s| s.tools)
+        && let Some(tools) = listed["tools"].as_array_mut()
+    {
+        tools.retain(|t| {
+            t["name"]
+                .as_str()
+                .is_some_and(|name| allowed.contains(name))
+        });
+    }
+    listed
+}
+
+/// Carry out one call from outside, when the user lets `connection` make it.
+/// The answer has the catalog's form, a refusal too, so that an agent reads
+/// the reason.
+pub fn run(
+    shared: &Arc<Shared>,
+    connection: &Connection,
+    caller: &catalog::Caller<'_>,
+    name: &str,
+    args: Value,
+) -> Value {
+    through(
+        &access(shared),
+        connection,
+        name,
+        &args,
+        &caller.cancel,
+        |args| catalog::run(shared, caller, name, args),
+    )
+}
+
+/// The same for what a REST route does without a tool's help: `tool` is the
+/// one that would do it. The list has what is refused and what starts
+/// something, not each look at a page that asks again every few seconds.
+pub fn gate(shared: &Shared, connection: &Connection, tool: &str) -> Result<(), Refusal> {
+    let access = access(shared);
+    let answer = access.check(connection, tool);
+    let ended = match &answer {
+        Err(refusal) => Ended::Refused(refusal.clone()),
+        Ok(()) if tool == "scan_start" => Ended::Ok,
+        Ok(()) => return answer,
+    };
+    access
+        .begin(connection, tool, Vec::new(), &Arc::default())
+        .ended = ended;
+    answer
+}
+
+fn through(
+    access: &AgentAccess,
+    connection: &Connection,
+    name: &str,
+    args: &Value,
+    cancel: &Arc<AtomicBool>,
+    act: impl FnOnce(Value) -> Value,
+) -> Value {
+    let known = tools().iter().any(|s| s.name == name);
+    // Not a name the client made up: it could hold anything.
+    let tool = if known { name } else { "(no such tool)" };
+    // Listed first and checked then: a pause that comes in between finds
+    // the call and stops it, and one that came before is seen here.
+    let mut begun = access.begin(connection, tool, shown(args), cancel);
+    if let Err(refusal) = access.check(connection, name) {
+        let said = refusal.to_string();
+        begun.ended = Ended::Refused(refusal);
+        return json!({
+            "ok": false,
+            "tool": name,
+            "content": said,
+            "sends": 0,
+            "history": [],
+        });
+    }
+    let answer = act(args.clone());
+    begun.ended = if answer["ok"] == true {
+        Ended::Ok
+    } else {
+        Ended::Failed
+    };
+    answer
+}
+
+/// Arguments whose text says what a call does and is no place for a secret.
+const PLAIN_ARGS: &[&str] = &[
+    "action",
+    "attack_type",
+    "colour",
+    "confidence",
+    "direction",
+    "format",
+    "highlight",
+    "kind",
+    "language",
+    "location",
+    "method",
+    "mode",
+    "severity",
+    "sort",
+    "speed",
+    "state",
+    "status",
+];
+
+/// The arguments of a call as the list shows them. Secrets can stand in any
+/// text (a raw request, a cookie, a key, a word list), so this names what is
+/// shown and leaves out the rest: numbers and switches, a few short words
+/// ([`PLAIN_ARGS`]), and of an address the server and the plain part of its
+/// path. Of any other text only its length.
+pub fn shown(args: &Value) -> Vec<(String, String)> {
+    let Some(args) = args.as_object() else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = args
+        .iter()
+        .take(MAX_ARGS)
+        .map(|(name, value)| (arg_name(name), shown_value(name, value)))
+        .collect();
+    if args.len() > MAX_ARGS {
+        out.push(("...".into(), format!("{} more", args.len() - MAX_ARGS)));
+    }
+    out
+}
+
+/// A name of an argument, unless it is none: a client can send any text.
+fn arg_name(name: &str) -> String {
+    if name.len() <= 40 && word(name) {
+        name.to_string()
+    } else {
+        "(another name)".into()
+    }
+}
+
+fn word(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn shown_value(name: &str, value: &Value) -> String {
+    match value {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(text) => shown_text(name, text),
+        Value::Array(items) => {
+            let few: Vec<String> = items.iter().take(3).map(|v| shown_value(name, v)).collect();
+            let more = items.len().saturating_sub(few.len());
+            let mut out = few.join(", ");
+            if more > 0 {
+                out.push_str(&format!(", and {more} more"));
+            }
+            cut(&format!("[{out}]"))
+        }
+        // Its names can be anything too: headers, variables.
+        Value::Object(fields) => format!("{} fields", fields.len()),
+    }
+}
+
+fn shown_text(name: &str, text: &str) -> String {
+    let plain = PLAIN_ARGS.contains(&name)
+        && text.len() <= 24
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'-' | b' '));
+    if plain {
+        return text.to_string();
+    }
+    if let Some(address) = shown_url(text) {
+        return address;
+    }
+    match text.chars().count() {
+        1 => "text, 1 character".into(),
+        n => format!("text, {n} characters"),
+    }
+}
+
+/// `text` when it is an address: without user, password, query and fragment,
+/// and without a part of the path that could be a key or a token.
+fn shown_url(text: &str) -> Option<String> {
+    let url = url::Url::parse(text).ok()?;
+    if !matches!(url.scheme(), "http" | "https" | "ws" | "wss") {
+        return None;
+    }
+    let mut out = format!("{}://{}", url.scheme(), url.host_str()?);
+    if let Some(port) = url.port() {
+        out.push_str(&format!(":{port}"));
+    }
+    for part in url.path_segments()? {
+        let plain = part.len() <= 20
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphabetic() || matches!(b, b'.' | b'-' | b'_'));
+        // A short number is an id or a version.
+        let short = part.len() <= 6 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.');
+        out.push('/');
+        out.push_str(if plain || short { part } else { "..." });
+    }
+    if url.query().is_some() {
+        out.push_str("?...");
+    }
+    Some(cut(&out))
+}
+
+fn cut(text: &str) -> String {
+    if text.chars().count() <= MAX_VALUE {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(MAX_VALUE).collect();
+    out.push_str("...");
+    out
+}
+
+/// The names of the tools that only read, for a connection that may look
+/// and not act.
+pub fn read_only_tools() -> &'static BTreeSet<String> {
+    static READ_ONLY: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+        let reads = |s: &&ToolSpec| s.hints.is_some_and(|h| h.read_only && !h.open_world);
+        let names = tools().iter().filter(reads);
+        names.map(|s| s.name.clone()).collect()
+    });
+    &READ_ONLY
+}
+
+/// Every tool there is, made once: a page asks for them on each frame.
+pub fn tools() -> &'static [ToolSpec] {
+    static TOOLS: LazyLock<Vec<ToolSpec>> = LazyLock::new(catalog::specs);
+    &TOOLS
+}
+
+#[cfg(test)]
+#[path = "agent_access_tests.rs"]
+mod tests;
