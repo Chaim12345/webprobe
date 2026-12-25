@@ -21,6 +21,19 @@ struct PointSender<'a> {
     ip: &'a InsertionPoint,
     /// The longest answer seen, in milliseconds.
     slowest_ms: u64,
+    /// The original request's time that probes are compared with.
+    reference_ms: u64,
+}
+
+impl<'a> PointSender<'a> {
+    fn new(cx: &'a ScanCtx, ip: &'a InsertionPoint, cfg: &TimingConfig) -> Self {
+        PointSender {
+            cx,
+            ip,
+            slowest_ms: 0,
+            reference_ms: cfg.baseline_ms,
+        }
+    }
 }
 
 /// A 20 s attack answered at least this much slower than the original
@@ -59,6 +72,18 @@ impl TimedSend for PointSender<'_> {
         }
         Some(again)
     }
+    fn reference(&mut self, baseline_ms: u64, timeout: Duration) -> Outcome<u64> {
+        if self.cx.stopped() {
+            return Outcome::Stopped;
+        }
+        match self.cx.reference(baseline_ms, timeout) {
+            Some(reference_ms) => {
+                self.reference_ms = reference_ms;
+                Outcome::Hit(reference_ms)
+            }
+            None => Outcome::Miss,
+        }
+    }
 }
 
 /// Run after the error and boolean checks, and skipped (one progress unit)
@@ -87,11 +112,7 @@ impl PointCheck for SqlTimeInjection {
         }
         let ip = pt.ip;
         let (speed, cfg) = timing_setup(cx, ip);
-        let mut sender = PointSender {
-            cx,
-            ip,
-            slowest_ms: 0,
-        };
+        let mut sender = PointSender::new(cx, ip, &cfg);
         let mut found =
             run_sql_time_check(&mut sender, &ip.value, speed, &Schedule::STANDARD, &cfg);
         let mut short = false;
@@ -100,7 +121,7 @@ impl PointCheck for SqlTimeInjection {
         if matches!(found, Outcome::Miss)
             && crate::scan_config::run_extra_checks(&cx.shared)
             && !cx.stopped()
-            && sender.slowest_ms.saturating_sub(cfg.baseline_ms) >= PARTIAL_DELAY_MS
+            && sender.slowest_ms.saturating_sub(sender.reference_ms) >= PARTIAL_DELAY_MS
         {
             found = run_sql_time_check(&mut sender, &ip.value, speed, &Schedule::SHORT, &cfg);
             short = true;
@@ -112,7 +133,7 @@ impl PointCheck for SqlTimeInjection {
                 let timeout = Schedule::SHORT.timeout(&Schedule::SHORT.attack, cfg.baseline_ms);
                 match sender.send(&broken, timeout) {
                     None => found = Outcome::Stopped,
-                    Some(b) if Schedule::SHORT.delayed(&b.probe, cfg.baseline_ms) => {
+                    Some(b) if Schedule::SHORT.delayed(&b.probe, sender.reference_ms) => {
                         found = Outcome::Miss;
                     }
                     Some(_) => {}
@@ -128,7 +149,7 @@ impl PointCheck for SqlTimeInjection {
                 timing_sentence(
                     hit.sent.probe.elapsed_ms,
                     hit.sent.probe.timed_out,
-                    cfg.baseline_ms,
+                    sender.reference_ms,
                     "SQL command"
                 ),
                 hit.db.name(),
@@ -157,7 +178,7 @@ impl PointCheck for SqlTimeInjection {
                 &hit,
                 &ip.describe_short(true),
                 &ip.describe_short(false),
-                cfg.baseline_ms,
+                sender.reference_ms,
             );
             let mut i = mk("high", "SQL injection", &cx.entry, text);
             i.confidence = "Firm".into();
@@ -210,11 +231,7 @@ impl PointCheck for OsCommandTimeInjection {
         }
         let ip = pt.ip;
         let (speed, cfg) = timing_setup(cx, ip);
-        let mut sender = PointSender {
-            cx,
-            ip,
-            slowest_ms: 0,
-        };
+        let mut sender = PointSender::new(cx, ip, &cfg);
         if let Outcome::Hit(hit) =
             run_os_time_check(&mut sender, &ip.value, speed, &Schedule::OS_PING, &cfg)
         {
@@ -226,7 +243,7 @@ impl PointCheck for OsCommandTimeInjection {
                 &timing_sentence(
                     hit.sent.probe.elapsed_ms,
                     hit.sent.probe.timed_out,
-                    cfg.baseline_ms,
+                    sender.reference_ms,
                     "command",
                 ),
             );
@@ -265,11 +282,7 @@ impl PointCheck for CodeInjectionTime {
         }
         let ip = pt.ip;
         let (speed, cfg) = timing_setup(cx, ip);
-        let mut sender = PointSender {
-            cx,
-            ip,
-            slowest_ms: 0,
-        };
+        let mut sender = PointSender::new(cx, ip, &cfg);
         if let Outcome::Hit(hit) = run_code_time_check(
             &mut sender,
             &ip.value,
@@ -292,7 +305,7 @@ impl PointCheck for CodeInjectionTime {
                 &timing_sentence(
                     hit.sent.probe.elapsed_ms,
                     hit.sent.probe.timed_out,
-                    cfg.baseline_ms,
+                    sender.reference_ms,
                     lang.noun(),
                 ),
             );
@@ -337,11 +350,7 @@ impl PointCheck for ServerSideJsInjection {
         };
         let kind = ValueKind::of(&ip.value, crate::scan::insertion::value_is_json);
         let list = ssjs::payloads(&ip.value, speed, kind);
-        let mut sender = PointSender {
-            cx,
-            ip,
-            slowest_ms: 0,
-        };
+        let mut sender = PointSender::new(cx, ip, &cfg);
         let mut canary = || crate::scan::active_checks::rnd_alnum(5);
         if let Outcome::Hit(hit) = run_ssjs_check(
             &mut sender,
@@ -360,7 +369,7 @@ impl PointCheck for ServerSideJsInjection {
                 &timing_sentence(
                     hit.sent.probe.elapsed_ms,
                     hit.sent.probe.timed_out,
-                    cfg.baseline_ms,
+                    sender.reference_ms,
                     "JavaScript code",
                 ),
                 &hit.canary,
@@ -667,18 +676,19 @@ mod look_tests {
     }
 
     fn test(cx: &ScanCtx) -> Outcome<Sent<ScanEvidence>> {
+        test_from(cx, 1)
+    }
+
+    /// The original request took `baseline_ms`.
+    fn test_from(cx: &ScanCtx, baseline_ms: u64) -> Outcome<Sent<ScanEvidence>> {
         let points = insertion_points(&cx.req);
         let ip = points.iter().find(|p| p.name == "id").unwrap();
-        let mut sender = PointSender {
-            cx,
-            ip,
-            slowest_ms: 0,
-        };
         let cfg = TimingConfig {
-            baseline_ms: 1,
+            baseline_ms,
             repeats: 2,
             encode_flags: 0,
         };
+        let mut sender = PointSender::new(cx, ip, &cfg);
         let schedule = Schedule::STANDARD.with_unit(UNIT);
         test_payload(&mut sender, "sleep-%%-", &schedule, &cfg)
     }
@@ -715,7 +725,8 @@ mod look_tests {
         };
         let mut timed: Vec<&Seen> = seen.iter().filter(|s| s.timed()).collect();
         timed.sort_by_key(|s| s.came);
-        // The look, the attack, and two pairs of a control and an attack.
+        // The look, the attack, and two pairs of a control and an attack. The
+        // original request was sent alone too.
         assert_eq!(timed.len(), 6);
         assert!(beside(timed[0]) > 5, "the look held up the others");
         for probe in &timed[1..] {
@@ -724,7 +735,7 @@ mod look_tests {
         let waits = crate::net::check_stats::report(&shared).waits;
         assert_eq!(
             (waits.timed_beside, waits.timed_alone, waits.timed_again),
-            (1, 5, 1)
+            (1, 6, 1)
         );
         assert!(waits.host_held_millis >= 1_200, "{waits:?}");
     }
@@ -789,5 +800,60 @@ mod look_tests {
             crate::net::check_stats::report(&shared).waits.pool_millis >= 500,
             "the wait is reported"
         );
+    }
+
+    /// A server that works on one request at a time, as one with a lock on
+    /// the session does: who waits is late without a delay of its own.
+    /// Every request takes a moment.
+    fn one_at_a_time() -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let busy = Arc::new(Mutex::new(()));
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let busy = busy.clone();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let turn = busy.lock().unwrap();
+                    if let Some((_, rest)) = head.split_once("sleep-") {
+                        let digits: String =
+                            rest.chars().take_while(char::is_ascii_digit).collect();
+                        std::thread::sleep(UNIT * digits.parse().unwrap_or(0));
+                    }
+                    drop(turn);
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                });
+            }
+        });
+        port
+    }
+
+    /// Points that sleep at the same time leave the server work to do after
+    /// their answers were given up.
+    #[test]
+    fn points_that_sleep_together_are_all_found() {
+        let port = one_at_a_time();
+        let shared = crate::net::Shared::in_memory();
+        let cx = context(&shared, port);
+        std::thread::scope(|scope| {
+            let points: Vec<_> = (0..4).map(|_| scope.spawn(|| test(&cx))).collect();
+            for (n, point) in points.into_iter().enumerate() {
+                assert!(matches!(point.join().unwrap(), Outcome::Hit(_)), "{n}");
+            }
+        });
+    }
+
+    /// The original request was timed while the server slept for another
+    /// point: a delay is not measured against that.
+    #[test]
+    fn a_delay_is_found_when_the_original_request_was_held_up() {
+        let port = one_at_a_time();
+        let shared = crate::net::Shared::in_memory();
+        let cx = context(&shared, port);
+        assert!(matches!(test_from(&cx, 380), Outcome::Hit(_)));
     }
 }

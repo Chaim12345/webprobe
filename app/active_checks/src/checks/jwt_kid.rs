@@ -71,6 +71,8 @@ struct KidSender<'a> {
     ip: &'a InsertionPoint,
     token: &'a Jwt,
     bearer: bool,
+    /// The original request's time that probes are compared with.
+    reference_ms: u64,
 }
 
 impl KidSender<'_> {
@@ -110,6 +112,18 @@ impl TimedSend for KidSender<'_> {
         let raw = self.request(payload);
         Some(self.cx.may_delay(raw.as_bytes(), timeout, late).0)
     }
+    fn reference(&mut self, baseline_ms: u64, timeout: Duration) -> Outcome<u64> {
+        if self.cx.stopped() {
+            return Outcome::Stopped;
+        }
+        match self.cx.reference(baseline_ms, timeout) {
+            Some(reference_ms) => {
+                self.reference_ms = reference_ms;
+                Outcome::Hit(reference_ms)
+            }
+            None => Outcome::Miss,
+        }
+    }
 }
 
 /// Both ways, for a point that holds a token with a "kid". `schedule` says
@@ -132,6 +146,7 @@ pub(super) fn probe(cx: &ScanCtx, st: &mut ScanState, pt: &mut PointRun, schedul
         ip,
         token: &token,
         bearer,
+        reference_ms: cx.baseline.elapsed_ms,
     };
     let place = format!(
         "\"kid\" header of the JWT within the {}",
@@ -186,7 +201,7 @@ pub(super) fn probe(cx: &ScanCtx, st: &mut ScanState, pt: &mut PointRun, schedul
         let timing = timing_sentence(
             hit.sent.probe.elapsed_ms,
             hit.sent.probe.timed_out,
-            cfg.baseline_ms,
+            sender.reference_ms,
             "command",
         );
         let text = os_time_detail(&place, &place, hit.payload.meta, &hit.text, &timing);

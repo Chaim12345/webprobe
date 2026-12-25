@@ -220,7 +220,8 @@ pub fn run_ssjs_check<S: TimedSend>(
             s,
             &format!("{prefix}{text}"),
             first.timeout(&first.attack, cfg.baseline_ms),
-            &|probe| first.delayed(probe, cfg.baseline_ms),
+            cfg.baseline_ms,
+            &|probe, reference_ms| first.delayed(probe, reference_ms),
         ) {
             Outcome::Hit(sent) => sent,
             Outcome::Miss => continue,

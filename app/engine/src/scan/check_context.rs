@@ -232,9 +232,11 @@ impl ScanCtx {
 
     /// The first look at a time-based probe, beside the host's other requests
     /// (#2162): whether it has to be measured with [`Self::exchange_timed`].
-    /// Load makes an answer later and not earlier, so one that is not `late`
-    /// is not a delay. Without an answer, or with one that says the target
-    /// had no room for the request, it is not known.
+    /// Load makes an answer later and not earlier, so one that came sooner
+    /// than the delay had none. `late` must judge the time by itself: the
+    /// original request may have been held up by other probes, and is no
+    /// reference before [`Self::reference`]. Without an answer, or with one
+    /// that says the target had no room for the request, it is not known.
     pub fn may_delay(
         &self,
         raw: &[u8],
@@ -248,12 +250,42 @@ impl ScanCtx {
         let (up, probe) = self.timed(raw, timeout, Turn::TimedBeside);
         let answered = (up.resp.as_deref())
             .and_then(crate::resource_pool::status_of)
-            .is_some_and(|status| !matches!(status, 429 | 503));
+            .is_some_and(|status| !matches!(status, 429 | 502..=504));
         let again = !answered || late(&probe);
         if again {
             crate::net::check_stats::waits(&self.shared).add_again();
         }
         (again, Some(probe))
+    }
+
+    /// How long the original request takes with the host to itself, at most
+    /// `baseline_ms`, which was taken beside other requests. `None` when it is
+    /// not answered in `timeout`: no delay can be measured then.
+    pub fn reference(&self, baseline_ms: u64, timeout: std::time::Duration) -> Option<u64> {
+        if self.timed_beside() {
+            return Some(baseline_ms);
+        }
+        let (up, probe) = self.exchange_timed(self.req.as_bytes(), timeout);
+        match up.resp {
+            Some(_) => Some(probe.elapsed_ms.min(baseline_ms)),
+            None => (!probe.timed_out).then_some(baseline_ms),
+        }
+    }
+
+    /// Wait until the target is done with the timed probes that were given
+    /// up. One that works on one request at a time still serves them, and
+    /// would answer what comes next as late as if it were a delay.
+    fn let_it_catch_up(&self, timeout: std::time::Duration) {
+        let given_up = self.shared.scan.timing_gate.take_given_up(&self.gate_key());
+        if given_up == 0 || self.stopped() {
+            return;
+        }
+        let wait = timeout.saturating_mul(given_up.saturating_add(1));
+        let ctx = crate::net::SendContext {
+            response_timeout_ms: Some((wait.as_millis() as u64).max(1)),
+            ..crate::net::SendContext::capture()
+        };
+        self.exchange_ungated(self.req.as_bytes(), &ctx);
     }
 
     /// The WebProbe setting "Time-based probes beside other requests".
@@ -275,11 +307,18 @@ impl ScanCtx {
         };
         let gate = self.take_gate(turn);
         let held = std::time::Instant::now();
+        if turn == Turn::TimedAlone {
+            self.let_it_catch_up(timeout);
+        }
         let (up, elapsed) = self.exchange_ungated(raw, &ctx);
+        let timed_out = up.resp.is_none() && elapsed >= timeout.mul_f64(0.9);
+        if timed_out {
+            self.shared.scan.timing_gate.gave_up(&self.gate_key());
+        }
+        // Not before that: who has the host next must know of it.
         drop(gate);
         crate::net::check_stats::waits(&self.shared)
             .add_timed(turn == Turn::TimedAlone, held.elapsed());
-        let timed_out = up.resp.is_none() && elapsed >= timeout.mul_f64(0.9);
         let probe = crate::scan::timing::Probe {
             elapsed_ms: if timed_out {
                 0

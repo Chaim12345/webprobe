@@ -23,7 +23,10 @@
 //! task paused at the wrong moment can hold its share for as long as the
 //! pause lasts, and a probe of another task must not wait on that forever.
 //! Timed probes sent beside it are always waited for: each may keep the target
-//! busy for as long as its own timeout, which also ends it.
+//! busy for as long as its own timeout, which also ends it. Ordinary requests
+//! go on until then. A target that works on one request at a time may still be
+//! busy with probes whose answers were given up: [`TimingGate::take_given_up`]
+//! says how many there can be.
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
@@ -55,6 +58,9 @@ impl Host {
 pub struct TimingGate {
     hosts: Mutex<HashMap<String, Host>>,
     changed: Condvar,
+    /// Timed probes of a host that got no answer in their time, since it was
+    /// last seen to answer.
+    given_up: Mutex<HashMap<String, u32>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,7 +94,10 @@ impl TimingGate {
         let mut hosts = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
         loop {
             let h = hosts.entry(key.to_string()).or_default();
-            if !h.exclusive && h.waiting == 0 {
+            // A probe that waits for others beside it does not wait for the
+            // ordinary requests yet.
+            let held = h.waiting > 0 && (hold == Hold::Beside || h.beside == 0);
+            if !h.exclusive && !held {
                 match hold {
                     Hold::Beside => h.beside += 1,
                     _ => h.shared += 1,
@@ -114,19 +123,24 @@ impl TimingGate {
     /// requests. Another timed probe is always waited for: probes never
     /// overlap.
     pub fn exclusive_within(&self, key: &str, max_wait: Duration) -> GateGuard<'_> {
-        let deadline = Instant::now() + max_wait;
         let mut hosts = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
         hosts.entry(key.to_string()).or_default().waiting += 1;
+        // Ordinary requests are held back from here on, and so end.
+        let mut deadline = None;
         loop {
             let h = hosts.entry(key.to_string()).or_default();
-            let ordinary_done = h.shared == 0 || Instant::now() >= deadline;
             let probing = h.exclusive || h.beside > 0;
+            if probing {
+                deadline = None;
+            }
+            let until = *deadline.get_or_insert_with(|| Instant::now() + max_wait);
+            let ordinary_done = h.shared == 0 || Instant::now() >= until;
             if !probing && ordinary_done {
                 h.waiting -= 1;
                 h.exclusive = true;
                 break;
             }
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = until.saturating_duration_since(Instant::now());
             hosts = if probing || left.is_zero() {
                 self.changed.wait(hosts).unwrap_or_else(|p| p.into_inner())
             } else {
@@ -141,6 +155,19 @@ impl TimingGate {
             key: key.to_string(),
             hold: Hold::Exclusive,
         }
+    }
+
+    /// A timed probe to `key` got no answer in its time.
+    pub fn gave_up(&self, key: &str) {
+        let mut given_up = self.given_up.lock().unwrap_or_else(|p| p.into_inner());
+        *given_up.entry(key.to_string()).or_default() += 1;
+    }
+
+    /// How many timed probes `key` may still be busy with. The caller sees to
+    /// it that the target catches up, so the count starts again.
+    pub fn take_given_up(&self, key: &str) -> u32 {
+        let mut given_up = self.given_up.lock().unwrap_or_else(|p| p.into_inner());
+        given_up.remove(key).unwrap_or(0)
     }
 
     /// Hosts with requests in flight or waiting (for tests and diagnostics).
@@ -185,6 +212,8 @@ mod tests {
                 tx.send(()).unwrap();
             });
             assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+            // Ordinary requests go on meanwhile.
+            drop(gate.shared("h:80"));
             drop(beside);
             rx.recv_timeout(Duration::from_secs(10)).unwrap();
         });

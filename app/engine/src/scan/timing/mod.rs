@@ -34,7 +34,8 @@ pub trait TimedSend {
     /// Whether `payload` may delay the answer and is worth a measurement with
     /// [`TimedSend::send`]; `None` when the scan was stopped. A transport
     /// that can look without holding up other requests does so here, and says
-    /// no only when the answer came and was not `late`.
+    /// no only when the answer came and was not `late`, which judges the time
+    /// by itself and not against the original request's.
     fn may_delay(
         &mut self,
         _payload: &str,
@@ -42,6 +43,28 @@ pub trait TimedSend {
         _late: &dyn Fn(&Probe) -> bool,
     ) -> Option<bool> {
         Some(true)
+    }
+
+    /// The original request's time to measure a delay against, when it took
+    /// `baseline_ms` at first. `Miss` when it is not answered in `timeout`.
+    fn reference(&mut self, baseline_ms: u64, _timeout: Duration) -> Outcome<u64> {
+        Outcome::Hit(baseline_ms)
+    }
+}
+
+/// A look at `payload`, and when it may delay the answer the time to measure
+/// that against. `late` judges a probe against a reference.
+pub(super) fn look<S: TimedSend>(
+    s: &mut S,
+    payload: &str,
+    timeout: Duration,
+    baseline_ms: u64,
+    late: &dyn Fn(&Probe, u64) -> bool,
+) -> Outcome<u64> {
+    match s.may_delay(payload, timeout, &|probe| late(probe, 0)) {
+        None => Outcome::Stopped,
+        Some(false) => Outcome::Miss,
+        Some(true) => s.reference(baseline_ms, timeout),
     }
 }
 
@@ -51,16 +74,17 @@ pub(super) fn first_attack<S: TimedSend>(
     s: &mut S,
     payload: &str,
     timeout: Duration,
-    late: &dyn Fn(&Probe) -> bool,
+    baseline_ms: u64,
+    late: &dyn Fn(&Probe, u64) -> bool,
 ) -> Outcome<Sent<S::Evidence>> {
-    match s.may_delay(payload, timeout, late) {
-        None => return Outcome::Stopped,
-        Some(false) => return Outcome::Miss,
-        Some(true) => {}
-    }
+    let reference_ms = match look(s, payload, timeout, baseline_ms, late) {
+        Outcome::Hit(reference_ms) => reference_ms,
+        Outcome::Miss => return Outcome::Miss,
+        Outcome::Stopped => return Outcome::Stopped,
+    };
     match s.send(payload, timeout) {
         None => Outcome::Stopped,
-        Some(sent) if late(&sent.probe) => Outcome::Hit(sent),
+        Some(sent) if late(&sent.probe, reference_ms) => Outcome::Hit(sent),
         Some(_) => Outcome::Miss,
     }
 }
@@ -242,6 +266,9 @@ impl<S: TimedSend> TimedSend for Placed<'_, S> {
         self.inner
             .may_delay(&format!("{}{payload}", self.prefix), timeout, late)
     }
+    fn reference(&mut self, baseline_ms: u64, timeout: Duration) -> Outcome<u64> {
+        self.inner.reference(baseline_ms, timeout)
+    }
 }
 
 /// The outcome of a payload or list test.
@@ -264,8 +291,8 @@ pub fn test_payload<S: TimedSend>(
     let control = render(template, sched.control.delay_s, cfg.encode_flags);
     let attack_timeout = sched.timeout(&sched.attack, cfg.baseline_ms);
     let control_timeout = sched.timeout(&sched.control, cfg.baseline_ms);
-    let late = |probe: &Probe| sched.delayed(probe, cfg.baseline_ms);
-    let first = match first_attack(s, &attack, attack_timeout, &late) {
+    let late = |probe: &Probe, reference_ms| sched.delayed(probe, reference_ms);
+    let first = match first_attack(s, &attack, attack_timeout, cfg.baseline_ms, &late) {
         Outcome::Hit(first) => first,
         other => return other,
     };

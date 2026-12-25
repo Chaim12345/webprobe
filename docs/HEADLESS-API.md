@@ -900,11 +900,13 @@ the scan went from 66 s to 0.6 s, with the same issues.
 A time-based probe (SQL, OS command or code injection by delay) is sent
 twice when it may have found something. The first time it goes beside the
 host's other scan requests. Most answers are not late, and that is the end of
-it. When the answer is late, or does not come, or is a 429 or 503, the probe
-is sent again with the host to itself, and so are the control and attack pairs
-that confirm a finding: load can then neither hide nor fake a delay. The time
-of an answer is counted from when the request got its place in the resource
-pool.
+it. When the answer is late, or does not come, or is a 429, 502, 503 or 504,
+the original request is sent with the host to itself, to compare with, then
+the probe again, and so are the control and attack pairs that confirm a
+finding: load can then neither hide nor fake a delay. A target that works on
+one request at a time is first given time to finish the probes whose answers
+were given up. The time of an answer is counted from when the request got its
+place in the resource pool.
 
 Burp sends nothing else to a host while any timed probe waits, the first one
 included. The number of requests in flight stays within the resource pool's
