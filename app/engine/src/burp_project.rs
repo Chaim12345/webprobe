@@ -28,8 +28,10 @@ use crate::project::{
 const MAGIC: [u8; 4] = [0x66, 0x85, 0x82, 0x80];
 const HEADER_LEN: usize = 72;
 /// Schema versions the field ids were taken from: the 2026.7.1 build and a
-/// file written by 2026.11.3.
-const KNOWN_SCHEMAS: [u16; 2] = [226, 231];
+/// file written by 2026.11.3. 235 is that of 2026.12.4: a file of version 231
+/// it had upgraded read the same as before
+/// (`qa/burp-captures-2026-12-25/burp-2026.12.4`).
+const KNOWN_SCHEMAS: [u16; 3] = [226, 231, 235];
 const MAX_FORWARDS: usize = 64;
 /// Longest name, comment or other text read from one record, in characters.
 const MAX_TEXT: usize = 1 << 20;

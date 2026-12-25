@@ -35,8 +35,13 @@ fn answer_to(request: &[u8]) -> Vec<u8> {
     if let Some(ms) = path.split("wait=").nth(1) {
         std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
     }
+    let kind = if path.starts_with("/events") {
+        "Content-Type: text/event-stream\r\n"
+    } else {
+        ""
+    };
     format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{path}",
+        "HTTP/1.1 200 OK\r\n{kind}Content-Length: {}\r\n\r\n{path}",
         path.len()
     )
     .into_bytes()
@@ -368,4 +373,38 @@ fn a_request_times_out_alone() {
             .ends_with(b"wait=1500")
     );
     assert_eq!(accepted.load(Ordering::SeqCst), 1);
+}
+
+/// #2077: a streamed answer is kept as HTTP/2 too. The client gets HTTP/1.1.
+#[test]
+fn a_streamed_http2_answer_is_kept_as_http2_and_sent_as_http1() {
+    let shared = Shared::in_memory();
+    crate::scan_config::set_keep_alive(&shared, true);
+    let (port, _) = lab(&shared, &["h2"]);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut accepted, _) = listener.accept().unwrap();
+    let request = format!("GET /events HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n");
+    engine::upstream_and_deliver(
+        &shared,
+        &mut accepted,
+        request.into_bytes(),
+        port,
+        true,
+        ReqState::default(),
+        None,
+    );
+    drop(accepted);
+    let mut seen = Vec::new();
+    client.read_to_end(&mut seen).unwrap();
+    let seen = String::from_utf8(seen).unwrap();
+    assert!(seen.starts_with("HTTP/1.1 200 OK\r\n"), "{seen}");
+    assert!(
+        seen.contains("\r\nTransfer-Encoding: chunked\r\n"),
+        "{seen}"
+    );
+    let kept = shared.history.snapshot();
+    let raw = kept[0].resp_raw.as_ref().expect("a stored response");
+    assert!(raw.starts_with(b"HTTP/2 200 OK\r\n"));
+    assert!(raw.ends_with(b"\r\n\r\n/events"));
 }

@@ -1269,6 +1269,10 @@ pub struct ProjectSessionRule {
     /// a build from before leaves the rule without effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign: Option<crate::signing::Signing>,
+    /// #2098: the method of an "apply authentication" rule with its
+    /// settings, kept as `sign` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<crate::authn::Authentication>,
 }
 
 impl ProjectSessionRule {
@@ -1294,6 +1298,7 @@ impl ProjectSessionRule {
             cookies: rule.cookies.clone(),
             params: rule.params.clone(),
             sign: rule.sign.clone(),
+            auth: rule.auth.clone(),
         }
     }
 
@@ -1316,6 +1321,7 @@ impl ProjectSessionRule {
             cookies: self.cookies.clone(),
             params: self.params.clone(),
             sign: self.sign.clone(),
+            auth: self.auth.clone(),
         }
     }
 }
@@ -5770,6 +5776,7 @@ mod tests {
                 },
                 params: Default::default(),
                 sign: None,
+                auth: None,
             }],
             cookie_jar: Some(ProjectCookieJar {
                 cookies: vec![

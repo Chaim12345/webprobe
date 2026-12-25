@@ -2127,11 +2127,13 @@ pub(super) fn deliver<S: ProxyIo>(
         None => (arrived, &req_hist[..]),
     };
     if let Some(done) = streamed {
+        // Whether the client's connection stays: by the head it was given.
+        let given = super::tool_log::response_as_http1(&done.head);
         let reusable = client_keeps
             && done.clean
             && exchange_reusable
-            && super::conn_reuse::response_headers_allow_reuse(&done.head)
-            && stream_head_reusable(&done.head, &parts.method);
+            && super::conn_reuse::response_headers_allow_reuse(&given)
+            && stream_head_reusable(&given, &parts.method);
         report_stream_skips(
             shared,
             &host,
@@ -2201,6 +2203,7 @@ pub(super) fn deliver<S: ProxyIo>(
             // Rules, hooks and interception may edit what the client gets;
             // the incomplete record keeps the bytes as received.
             let received = incomplete_note.is_some().then(|| resp.clone());
+            super::rule_auth::proxied(shared, &req_out, &resp);
             // Proxy > Miscellaneous "Unpack gzip / deflate in responses":
             // a complete response is unpacked before anything reads it.
             let resp = if incomplete_note.is_none()

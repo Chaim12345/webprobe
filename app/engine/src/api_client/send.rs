@@ -258,7 +258,7 @@ pub fn send_with(
             }
         }
         Some(SendAuth::OAuth2(cfg)) => {
-            match access_token(shared, cfg, &p.environment, false, allow) {
+            match access_token(shared, cfg, &p.environment, None, allow) {
                 Err(e) => Upstream {
                     error: Some(e.to_string()),
                     ..Upstream::default()
@@ -266,7 +266,9 @@ pub fn send_with(
                 Ok(token) => {
                     let first = wire(shared, &bearer(p, &token));
                     let renewed = (status_of(&first) == 401)
-                        .then(|| access_token(shared, cfg, &p.environment, true, allow).ok())
+                        .then(|| {
+                            access_token(shared, cfg, &p.environment, Some(&token), allow).ok()
+                        })
                         .flatten()
                         .filter(|new| *new != token)
                         .map(|new| bearer(p, &new));
@@ -291,7 +293,7 @@ pub fn authorize(
 ) -> Result<Prepared, OAuthError> {
     match &p.signing {
         Some(SendAuth::OAuth2(cfg)) => {
-            let token = access_token(shared, cfg, &p.environment, false, allow)?;
+            let token = access_token(shared, cfg, &p.environment, None, allow)?;
             Ok(bearer(p, &token))
         }
         _ => Ok(p.clone()),

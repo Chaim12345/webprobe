@@ -11,7 +11,7 @@
 #[cfg(feature = "agent")]
 pub use webprobe_agent::agent;
 pub use webprobe_engine_base::{
-    ai, api_client, api_defs, api_workbench, audit_plan, authz, body_convert, burp_config,
+    ai, api_client, api_defs, api_workbench, audit_plan, authn, authz, body_convert, burp_config,
     burp_items, burp_project, ca_export, collection_security, conversion_tag_defs, conversion_tags,
     crawl, crawl_confine, crawl_extended, crawl_live, crawl_login, discovery, ext_ai, ext_calls,
     ext_host, fast_send, forbidden_bypass, fuzz, graphql, host_probe_state, iis_short_names,
