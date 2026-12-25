@@ -94,7 +94,7 @@ impl TimedSend for KidSender<'_> {
             return None;
         }
         let raw = self.request(payload);
-        let (up, probe) = self.cx.exchange_timed(raw.as_bytes(), timeout);
+        let (up, probe) = self.cx.exchange_timed(raw.as_bytes(), timeout)?;
         Some(Sent {
             probe,
             evidence: ScanEvidence::new(raw.as_bytes(), up.resp.as_deref()),

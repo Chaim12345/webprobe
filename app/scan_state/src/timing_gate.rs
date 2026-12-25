@@ -25,7 +25,7 @@
 //! Timed probes sent beside it are always waited for: each may keep the target
 //! busy for as long as its own timeout, which also ends it. Ordinary requests
 //! go on until then. A target that works on one request at a time may still be
-//! busy with probes whose answers were given up: [`TimingGate::take_given_up`]
+//! busy with probes whose answers were given up: [`TimingGate::given_up`]
 //! says how many there can be.
 
 use std::collections::HashMap;
@@ -163,11 +163,16 @@ impl TimingGate {
         *given_up.entry(key.to_string()).or_default() += 1;
     }
 
-    /// How many timed probes `key` may still be busy with. The caller sees to
-    /// it that the target catches up, so the count starts again.
-    pub fn take_given_up(&self, key: &str) -> u32 {
+    /// How many timed probes `key` may still be busy with.
+    pub fn given_up(&self, key: &str) -> u32 {
+        let given_up = self.given_up.lock().unwrap_or_else(|p| p.into_inner());
+        given_up.get(key).copied().unwrap_or(0)
+    }
+
+    /// `key` answered with nothing else sent to it: it is done with them.
+    pub fn caught_up(&self, key: &str) {
         let mut given_up = self.given_up.lock().unwrap_or_else(|p| p.into_inner());
-        given_up.remove(key).unwrap_or(0)
+        given_up.remove(key);
     }
 
     /// Hosts with requests in flight or waiting (for tests and diagnostics).

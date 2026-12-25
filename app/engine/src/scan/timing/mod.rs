@@ -26,7 +26,8 @@ pub struct Sent<E> {
     pub evidence: E,
 }
 
-/// Sends one probe. `None` means the scan was stopped.
+/// Sends one probe. `None` means the scan was stopped, or that nothing can be
+/// measured on the target now, which ends the check as a stop does.
 pub trait TimedSend {
     type Evidence;
     fn send(&mut self, payload: &str, timeout: Duration) -> Option<Sent<Self::Evidence>>;

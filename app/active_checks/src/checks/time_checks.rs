@@ -47,7 +47,7 @@ impl TimedSend for PointSender<'_> {
             return None;
         }
         let raw = inject_payload(&self.cx.req, self.ip, payload);
-        let (up, probe): (_, Probe) = self.cx.exchange_timed(raw.as_bytes(), timeout);
+        let (up, probe): (_, Probe) = self.cx.exchange_timed(raw.as_bytes(), timeout)?;
         if !probe.timed_out {
             self.slowest_ms = self.slowest_ms.max(probe.elapsed_ms);
         }
@@ -789,7 +789,7 @@ mod look_tests {
         std::thread::scope(|scope| {
             let probe = scope.spawn(|| {
                 let raw = b"GET /quick HTTP/1.1\r\nHost: a\r\n\r\n";
-                cx.exchange_timed(raw, Duration::from_secs(5)).1
+                cx.exchange_timed(raw, Duration::from_secs(5)).unwrap().1
             });
             std::thread::sleep(Duration::from_millis(600));
             drop(held);
@@ -855,5 +855,63 @@ mod look_tests {
         let shared = crate::net::Shared::in_memory();
         let cx = context(&shared, port);
         assert!(matches!(test_from(&cx, 380), Outcome::Hit(_)));
+    }
+
+    /// A server that takes every request and never answers; how many came.
+    fn silent() -> (u16, Arc<AtomicUsize>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for mut s in l.incoming().flatten() {
+                let _ = s.read(&mut [0u8; 4096]);
+                seen.fetch_add(1, Ordering::SeqCst);
+                open.push(s);
+            }
+        });
+        (port, count)
+    }
+
+    /// No answer at all is no delay: the target cannot be measured.
+    #[test]
+    fn a_target_that_never_answers_has_no_finding() {
+        let (port, seen) = silent();
+        let shared = crate::net::Shared::in_memory();
+        let cx = context(&shared, port);
+        assert!(!matches!(test(&cx), Outcome::Hit(_)));
+        // The look, and the original request it was given time with.
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+        // It is still not known to have caught up.
+        assert!(cx.exchange_timed(cx.req.as_bytes(), UNIT).is_none());
+    }
+
+    /// Stop does not wait for a target to catch up.
+    #[test]
+    fn a_stop_ends_the_wait_for_a_busy_target() {
+        let (port, seen) = silent();
+        let shared = crate::net::Shared::in_memory();
+        let cx = context(&shared, port);
+        shared
+            .scan
+            .timing_gate
+            .gave_up(&format!("127.0.0.1:{port}"));
+        std::thread::scope(|scope| {
+            let probe = scope.spawn(|| {
+                let _tool = crate::net::tool_scope("Scanner");
+                cx.exchange_timed(b"GET /x HTTP/1.1\r\n\r\n", Duration::from_secs(25))
+            });
+            while seen.load(Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let stopped = Instant::now();
+            // As `tasks::cancel` does.
+            shared.scan.run().stop.store(true, Ordering::SeqCst);
+            crate::net::abort_scanner_sends(&shared);
+            assert!(probe.join().unwrap().is_none());
+            assert!(stopped.elapsed() < Duration::from_secs(5), "{stopped:?}");
+        });
+        assert_eq!(seen.load(Ordering::SeqCst), 1, "the probe was not sent");
     }
 }

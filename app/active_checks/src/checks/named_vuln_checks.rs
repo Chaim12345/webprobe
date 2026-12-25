@@ -47,12 +47,13 @@ fn shellshock_probe(req: &str, command: &str) -> Vec<u8> {
 /// answer took (`None` when no response came).
 fn timed_sleep(cx: &ScanCtx, seconds: u64) -> (Vec<u8>, Option<(Vec<u8>, u64)>) {
     let probe = shellshock_probe(&cx.req, &format!("/bin/sleep {seconds}"));
-    let (up, timing) = cx.exchange_timed(&probe, Duration::from_secs(seconds + 15));
+    let timed = cx.exchange_timed(&probe, Duration::from_secs(seconds + 15));
     bump_progress(&cx.shared);
-    let answer = up
-        .resp
-        .filter(|_| !timing.timed_out)
-        .map(|r| (r, timing.elapsed_ms));
+    let answer = timed.and_then(|(up, timing)| {
+        up.resp
+            .filter(|_| !timing.timed_out)
+            .map(|r| (r, timing.elapsed_ms))
+    });
     (probe, answer)
 }
 

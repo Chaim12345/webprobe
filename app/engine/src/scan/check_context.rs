@@ -26,6 +26,15 @@ pub struct Baseline {
     pub elapsed_ms: u64,
 }
 
+/// How long a target may take to finish `given_up` timed probes of `timeout`
+/// each. The host is held meanwhile, so there is a limit.
+fn catch_up_wait(timeout: std::time::Duration, given_up: u32) -> std::time::Duration {
+    let limit = std::time::Duration::from_secs(60).max(timeout.saturating_mul(2));
+    timeout
+        .saturating_mul(given_up.saturating_add(1))
+        .min(limit)
+}
+
 /// How a request shares its host with the others.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Turn {
@@ -215,12 +224,13 @@ impl ScanCtx {
     /// One time-based probe: `raw` with its own response timeout (HTTP/1;
     /// HTTP/2 keeps the pool's wait), timed on the wall clock. A send that
     /// got no response and waited out (nearly) the whole timeout is a
-    /// timeout, which Burp's timing engine counts separately.
+    /// timeout, which Burp's timing engine counts separately. `None` when
+    /// the target cannot be measured now: see [`Self::let_it_catch_up`].
     pub fn exchange_timed(
         &self,
         raw: &[u8],
         timeout: std::time::Duration,
-    ) -> (crate::net::Upstream, crate::scan::timing::Probe) {
+    ) -> Option<(crate::net::Upstream, crate::scan::timing::Probe)> {
         // Nothing else goes to this host while the probe is timed, as in Burp.
         let turn = if self.timed_beside() {
             Turn::TimedBeside
@@ -247,7 +257,9 @@ impl ScanCtx {
             // The measurement itself goes beside the others.
             return (true, None);
         }
-        let (up, probe) = self.timed(raw, timeout, Turn::TimedBeside);
+        let Some((up, probe)) = self.timed(raw, timeout, Turn::TimedBeside) else {
+            return (false, None);
+        };
         let answered = (up.resp.as_deref())
             .and_then(crate::resource_pool::status_of)
             .is_some_and(|status| !matches!(status, 429 | 502..=504));
@@ -265,7 +277,7 @@ impl ScanCtx {
         if self.timed_beside() {
             return Some(baseline_ms);
         }
-        let (up, probe) = self.exchange_timed(self.req.as_bytes(), timeout);
+        let (up, probe) = self.exchange_timed(self.req.as_bytes(), timeout)?;
         match up.resp {
             Some(_) => Some(probe.elapsed_ms.min(baseline_ms)),
             None => (!probe.timed_out).then_some(baseline_ms),
@@ -274,18 +286,28 @@ impl ScanCtx {
 
     /// Wait until the target is done with the timed probes that were given
     /// up. One that works on one request at a time still serves them, and
-    /// would answer what comes next as late as if it were a delay.
-    fn let_it_catch_up(&self, timeout: std::time::Duration) {
-        let given_up = self.shared.scan.timing_gate.take_given_up(&self.gate_key());
+    /// would answer what comes next as late as if it were a delay. False when
+    /// it did not answer in that time ([`catch_up_wait`]): a host that drops
+    /// requests looks the same, and must not be held for each of them.
+    fn let_it_catch_up(&self, timeout: std::time::Duration) -> bool {
+        let gate = &self.shared.scan.timing_gate;
+        let key = self.gate_key();
+        let given_up = gate.given_up(&key);
         if given_up == 0 || self.stopped() {
-            return;
+            return true;
         }
-        let wait = timeout.saturating_mul(given_up.saturating_add(1));
+        let wait = catch_up_wait(timeout, given_up);
         let ctx = crate::net::SendContext {
             response_timeout_ms: Some((wait.as_millis() as u64).max(1)),
             ..crate::net::SendContext::capture()
         };
-        self.exchange_ungated(self.req.as_bytes(), &ctx);
+        let (up, took) = self.exchange_ungated(self.req.as_bytes(), &ctx);
+        // A connection that was refused at once is not a busy target.
+        let caught_up = up.resp.is_some() || took < wait.mul_f64(0.9);
+        if caught_up {
+            gate.caught_up(&key);
+        }
+        caught_up && !self.stopped()
     }
 
     /// The WebProbe setting "Time-based probes beside other requests".
@@ -300,15 +322,17 @@ impl ScanCtx {
         raw: &[u8],
         timeout: std::time::Duration,
         turn: Turn,
-    ) -> (crate::net::Upstream, crate::scan::timing::Probe) {
+    ) -> Option<(crate::net::Upstream, crate::scan::timing::Probe)> {
         let ctx = crate::net::SendContext {
             response_timeout_ms: Some((timeout.as_millis() as u64).max(1)),
             ..crate::net::SendContext::capture()
         };
         let gate = self.take_gate(turn);
         let held = std::time::Instant::now();
-        if turn == Turn::TimedAlone {
-            self.let_it_catch_up(timeout);
+        if turn == Turn::TimedAlone && !self.let_it_catch_up(timeout) {
+            drop(gate);
+            crate::net::check_stats::waits(&self.shared).add_timed(true, held.elapsed());
+            return None;
         }
         let (up, elapsed) = self.exchange_ungated(raw, &ctx);
         let timed_out = up.resp.is_none() && elapsed >= timeout.mul_f64(0.9);
@@ -327,7 +351,7 @@ impl ScanCtx {
             },
             timed_out,
         };
-        (up, probe)
+        Some((up, probe))
     }
 
     /// [`ScanCtx::exchange`] under an explicit context (a probe that needs
@@ -519,4 +543,20 @@ pub struct PointRun<'a> {
     /// is not run (a shell rewrites its payloads, which reads as a
     /// difference).
     pub cmd_reported: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::catch_up_wait;
+    use std::time::Duration;
+
+    #[test]
+    fn a_target_is_not_held_longer_than_the_limit() {
+        let wait =
+            |timeout, given_up| catch_up_wait(Duration::from_secs(timeout), given_up).as_secs();
+        assert_eq!(wait(22, 1), 44);
+        assert_eq!(wait(24, 80), 60);
+        assert_eq!(wait(100, 80), 200, "two timeouts");
+        assert_eq!(wait(100, u32::MAX), 200);
+    }
 }
