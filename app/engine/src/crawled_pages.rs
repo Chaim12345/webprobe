@@ -261,6 +261,18 @@ impl Pages {
     }
 }
 
+impl CrawledPage {
+    /// Whether a site map row of the page's address with `method` is the
+    /// page's: a form can lead to one with POST, and the GET of that address
+    /// is another thing.
+    pub fn is_of(&self, method: &str) -> bool {
+        let here = address(&self.url);
+        let mut own = self.requests.iter().filter(|r| address(&r.url) == here);
+        // A place within a loaded page is reached without a request.
+        own.clone().next().is_none() && method == "GET" || own.any(|r| r.method == method)
+    }
+}
+
 /// Keep a page a crawl loaded. One of the same address, fragment included, is
 /// replaced, but not by one that knows less: the crawl without a browser has
 /// no DOM of the page that the browser's has.
@@ -292,15 +304,15 @@ pub fn revision(shared: &Shared) -> u64 {
     slot(shared).lock().revision
 }
 
-/// The pages at `address` ([`row_address`]): more than one when they differ in
-/// their fragment.
-pub fn at(shared: &Shared, wanted: &str) -> Vec<Arc<CrawledPage>> {
+/// The pages of the site map row with `method` and `wanted`
+/// ([`row_address`]): more than one when they differ in their fragment.
+pub fn at(shared: &Shared, method: &str, wanted: &str) -> Vec<Arc<CrawledPage>> {
     let slot = slot(shared);
     let pages = slot.lock();
     let here = pages
         .list
         .iter()
-        .filter(|page| address(&page.url) == wanted);
+        .filter(|page| address(&page.url) == wanted && page.is_of(method));
     here.cloned().collect()
 }
 
@@ -375,7 +387,10 @@ mod tests {
         }
         let urls = |https, host, port, path| -> Vec<String> {
             let row = row_address(https, host, port, path);
-            at(&shared, &row).iter().map(|p| p.url.clone()).collect()
+            at(&shared, "GET", &row)
+                .iter()
+                .map(|p| p.url.clone())
+                .collect()
         };
         assert_eq!(
             urls(false, "shop.test", 80, "/a?x=1"),
@@ -389,6 +404,17 @@ mod tests {
         assert_eq!(urls(true, "SHOP.test", 443, "/"), ["https://shop.test/"]);
         assert!(urls(false, "shop.test", 80, "/").is_empty());
         assert_eq!(urls(false, "::1", 81, "/v6"), ["http://[::1]:81/v6"]);
+        // What a posted form led to is not the page of a GET.
+        let mut posted = page("http://shop.test/order");
+        posted.set_requests([PageRequest {
+            method: "POST".into(),
+            url: posted.url.clone(),
+            ..Default::default()
+        }]);
+        keep(&shared, posted);
+        let order = row_address(false, "shop.test", 80, "/order");
+        assert_eq!(at(&shared, "POST", &order).len(), 1);
+        assert!(at(&shared, "GET", &order).is_empty());
     }
 
     #[test]

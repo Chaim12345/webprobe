@@ -2673,27 +2673,36 @@ const PAGE_JS: &str = r#"(() => {
   return JSON.stringify([location.href, whole(document.title || ''), whole(html.slice(0, LIMIT)), html.length]);
 })()"#;
 
-/// The browser has loaded `next`: tell the live view, and keep the page for
-/// the site map (#2099) with the requests since number `first` of `cdp.seen`.
-/// Returns the page's own address.
+/// The browser has loaded `next`, by `action`: tell the live view, and keep
+/// the page for the site map (#2099) with the requests since number `first` of
+/// `cdp.seen`. Returns the page's own address, when it is one of the crawl's.
+/// `next.at` is empty when nobody knew where a form would lead; what stays on
+/// the page it is on is no page of its own then.
 fn page_loaded(
     cdp: &mut Cdp,
     shared: &Shared,
     queue: &ToLoad<'_>,
     next: &Next,
     first: usize,
+    action: &'static str,
     (pages, queued): (usize, usize),
-) -> String {
+) -> Option<String> {
     use crate::crawled_pages::{self, CrawledPage, MAX_DOM, PageRequest};
     let js = PAGE_JS.replace("LIMIT", &MAX_DOM.to_string());
     let (url, title, html, length): (String, String, String, usize) =
         eval_json(cdp, &js).unwrap_or_default();
     let counts = (pages, queued, cdp.seen.len());
-    crate::crawl_live::page(shared, &url, &title, "Loaded the page", counts);
+    crate::crawl_live::page(shared, &url, &title, action, counts);
     // Led out of the crawl, or an error page of the browser's own: that is no
     // page of the site map.
-    if !same_origin(&url, queue.origin) || !queue.scope.follows(&url) {
-        return next.at.clone();
+    let of_the_crawl = same_origin(&url, queue.origin) && queue.scope.follows(&url);
+    let unknown = next.at.is_empty();
+    if !of_the_crawl || (unknown && crawled_pages::same_address(&url, &next.from)) {
+        let shown = crate::crawl_live::watched(shared).then(|| picture(cdp));
+        if let Some(jpeg) = shown.flatten() {
+            crate::crawl_live::frame(shared, jpeg);
+        }
+        return None;
     }
     let picture = picture(cdp);
     if let Some(jpeg) = picture
@@ -2703,7 +2712,7 @@ fn page_loaded(
         crate::crawl_live::frame(shared, jpeg.clone());
     }
     let mut page = CrawledPage::new(&url, &title);
-    if !crawled_pages::same_address(&url, &next.at) {
+    if !unknown && !crawled_pages::same_address(&url, &next.at) {
         page.asked = next.at.clone();
     }
     page.way = next.way;
@@ -2730,7 +2739,7 @@ fn page_loaded(
             }),
     );
     crawled_pages::keep(shared, page);
-    url
+    Some(url)
 }
 
 /// A picture of the page (JPEG). An engine without the method (Obscura has no
@@ -3182,7 +3191,16 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             let counts = (pages, queue.waiting.len());
             // Where the page's links are found: its own address, which a
             // redirect or a script can have changed.
-            let here = page_loaded(&mut cdp, shared, &queue, &next, first_request, counts);
+            let here = page_loaded(
+                &mut cdp,
+                shared,
+                &queue,
+                &next,
+                first_request,
+                "Loaded the page",
+                counts,
+            )
+            .unwrap_or_else(|| url.clone());
             if depth >= limits.max_depth {
                 continue;
             }
@@ -3301,26 +3319,41 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                         continue;
                     }
                     cdp.settle(1500, true);
+                    let first_request = cdp.seen.len();
                     let js = fill_and_submit_js(f.index, &form_plan(&f, filled, &origin));
                     let _ = cdp.call("Runtime.evaluate", serde_json::json!({"expression": js}));
                     cdp.settle(1500, false);
                     cdp.collect_bodies(&origin);
-                    live_update(
+                    let action = if filled {
+                        "Submitted a form, filled in"
+                    } else {
+                        "Submitted a form as it was"
+                    };
+                    let result = Next {
+                        at: String::new(),
+                        depth: depth + 1,
+                        way: Way::Form,
+                        from: here.clone(),
+                    };
+                    let counts = (pages, queue.waiting.len());
+                    let led_to = page_loaded(
                         &mut cdp,
                         shared,
-                        if filled {
-                            "Submitted a form, filled in"
-                        } else {
-                            "Submitted a form as it was"
-                        },
-                        (pages, queue.waiting.len()),
+                        &queue,
+                        &result,
+                        first_request,
+                        action,
+                        counts,
                     );
                     // The page the submission leads to: its links join the
                     // queue (a "thanks, see your comment" page is often the
                     // only way to the page that shows what was stored).
                     let revealed: Vec<String> = eval_json(&mut cdp, LINKS_JS).unwrap_or_default();
                     for l in revealed {
-                        queue.offer(&l, depth + 1, Way::Form, &here);
+                        match &led_to {
+                            Some(page) => queue.offer(&l, depth + 1, Way::Link, page),
+                            None => queue.offer(&l, depth + 1, Way::Form, &here),
+                        }
                     }
                 }
             }

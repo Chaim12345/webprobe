@@ -36,6 +36,7 @@ mod api_workbench_ui;
 mod authz_session_ui;
 mod authz_view;
 mod crawl_live_ui;
+mod crawled_page_ui;
 mod dash_view;
 mod event_log_view;
 use dash_view::DashView;

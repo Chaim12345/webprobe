@@ -128,15 +128,22 @@ fn the_browsers_crawl_keeps_dom_picture_requests_and_way() {
     assert_eq!(news.from, home.url);
 
     // Two places of one address are on one row.
-    let row = at(&shared, &row_address(false, "127.0.0.1", port, "/news"));
+    let row = at(
+        &shared,
+        "GET",
+        &row_address(false, "127.0.0.1", port, "/news"),
+    );
     let mut places: Vec<_> = row.iter().map(|p| &p.url[base.len()..]).collect();
     places.sort();
     assert_eq!(places, ["/news", "/news#later"]);
 
-    // Found on the page that a form led to.
+    // The page a form led to is one, and the link on it was found there.
     let item = titled(&shared, "Item");
     let way = way_to(&shared, &item);
     assert_eq!(way.first().map(|(w, _)| *w), Some(Way::Start), "{way:?}");
     assert_eq!(way.last().map(|(_, u)| u.as_str()), Some(item.url.as_str()));
-    assert!(way.len() >= 2, "{way:?}");
+    let ways: Vec<Way> = way.iter().map(|(way, _)| *way).collect();
+    assert_eq!(ways, [Way::Start, Way::Form, Way::Link], "{way:?}");
+    let found = titled(&shared, "Found");
+    assert!(found.url.contains("/found?q=") && found.has_dom());
 }
