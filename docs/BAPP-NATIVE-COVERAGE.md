@@ -36,7 +36,7 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 9 | Turbo Intruder | partly | NX-18, NX-19 |
 | 10 | HTTP Request Smuggler | partly | NX-13 |
 | 11 | Logger++ | partly | NX-14, NX-15 |
-| 12 | Content Type Converter | partly | NX-9 |
+| 12 | Content Type Converter | yes | NX-9 |
 | 13 | Hackvertor | partly | NX-10 |
 | 14 | InQL - GraphQL Scanner | partly | NX-16, NX-17 |
 | 15 | Auth Analyzer | partly | NX-7 |
@@ -240,7 +240,7 @@ taken from messages, and export to files or a search server.
 - **Missing:** filter expressions over headers and bodies, highlight rules and regex columns
   without Java (a Bambda is Java and needs a JVM), and continuous export.
 
-### 12. Content Type Converter: partly
+### 12. Content Type Converter: yes
 
 Converts a request body between form, JSON and XML so the same input can be tried against other
 parsers.
@@ -248,7 +248,17 @@ parsers.
 - **Exists:** "Change body encoding" swaps URL-encoded and multipart in Repeater
   (`src/repeater_ops.rs`), "Convert body" converts between URL-encoded, JSON and XML in Repeater
   and Intercept (`engine/src/body_convert.rs`), and the `request_convert_body` agent tool.
-- **Missing:** XML attributes and namespaces (such a body is refused).
+- **Added (NX-9):** XML attributes and namespaces. An attribute is a member whose name starts
+  with `@`, the text of an element with attributes is `#text`, and prefixes and `xmlns`
+  declarations stay as they are written, so SOAP, WebDAV and NETCONF bodies convert and come
+  back. Tests `namespaces_of_the_rfc_examples_stay_as_prefixes_and_declarations` (the examples
+  of RFC 4918 section 9.1.3 and RFC 6241 section 4.1),
+  `attributes_text_and_repeated_elements_convert_both_ways` and
+  `a_request_with_attributes_and_namespaces_converts_and_comes_back`
+  (`engine/src/body_convert.rs`).
+- **By design:** a conversion that would lose something is refused with the reason, where the
+  BApp converts and drops it: comments, DOCTYPE, processing instructions, text mixed with
+  elements, and an attribute written after an element's other members.
 
 ### 13. Hackvertor: partly
 
