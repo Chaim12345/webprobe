@@ -102,7 +102,7 @@ present | Settings | Service URL|Change\.\.\.|Created | Suite > REST API
 not planned | Settings | Check for updates | WebProbe is built from source; the Help menu entry is disabled
 not planned | Settings | Updates.*|Enable auto-updates.*|Channel|No Channel Selected | WebProbe is built from source and has no update channels
 not planned | Settings | Performance feedback|Automatically submit feedback.*|Email support to report a bug|Debug ID | nothing is sent to anyone
-missing | Settings | Performance|Log performance data to a local directory: | UG-19
+present | Settings | Performance|Log performance data to a local directory: | Suite > Performance: a CSV file of numbers
 not planned | Settings | Maximum memory usage|Set to half of system memory|Set custom value: | there is no Java heap to size
 present | Settings | Use default system temp directory | an empty "Temporary files location"
 present | Settings | Unrecognized project files|Always trust project files | Suite > Startup behavior: asks before a project this computer did not save

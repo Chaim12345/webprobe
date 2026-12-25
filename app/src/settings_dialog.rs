@@ -201,6 +201,13 @@ pub const PAGES: &[PageDef] = &[
     },
     PageDef {
         group: "Suite",
+        label: "Performance",
+        pane: SettingsPane::Performance,
+        kind: Kind::User,
+        keywords: "performance log speed memory frames slow",
+    },
+    PageDef {
+        group: "Suite",
         label: "REST API",
         pane: SettingsPane::RestApi,
         kind: Kind::User,
@@ -438,6 +445,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
         SettingsPane::Startup => crate::settings_pages::startup_page(app, ui),
         SettingsPane::Shutdown => crate::settings_pages::shutdown_page(app, ui),
         SettingsPane::TempFiles => crate::settings_pages::temp_files_page(app, ui),
+        SettingsPane::Performance => crate::settings_pages::performance_page(app, ui),
         SettingsPane::Backup => crate::settings_pages::backup_page(app, ui),
         SettingsPane::RestApi => crate::settings_pages::rest_api_page(app, ui),
         SettingsPane::Suite => {

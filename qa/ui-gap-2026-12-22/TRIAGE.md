@@ -4,8 +4,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 369 |
-| missing | 11 |
+| present | 371 |
+| missing | 9 |
 | not planned | 46 |
 | not a control | 15 |
 
@@ -423,6 +423,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | radio | Ungrouped evidence | Settings [Settings] > Settings > User interface > Display | Appearance, "Evidence groups" |
 | present | label | Evidence groups | Settings [Settings] > Settings > User interface > Display | Appearance, "Evidence groups" |
 | present | radio | Expanded | Settings [Settings] > Settings > User interface > Display | Appearance, "Evidence groups" |
+| present | label | Performance | Settings [Settings] > Settings > Suite > Performance | Suite > Performance: a CSV file of numbers |
+| present | check box | Log performance data to a local directory: | Settings [Settings] > Settings > Suite > Performance | Suite > Performance: a CSV file of numbers |
 | present | button | Choose folder ... | Settings [Settings] > Settings > Suite > Performance | the browse button beside the path |
 | present | radio | Use default system temp directory | Settings [Settings] > Settings > Suite > Temporary files location | an empty "Temporary files location" |
 | present | label | Unrecognized project files | Settings [Settings] > Settings > Suite > Startup behavior | Suite > Startup behavior: asks before a project this computer did not save |
@@ -496,8 +498,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | missing | check box | Make additional HTTP requests if required to render the page | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | label | Title bar actions | Settings [Settings] > Settings > User interface > Display | UG-19 |
 | missing | button | Add action or separator | Settings [Settings] > Settings > User interface > Display | UG-19 |
-| missing | label | Performance | Settings [Settings] > Settings > Suite > Performance | UG-19 |
-| missing | check box | Log performance data to a local directory: | Settings [Settings] > Settings > Suite > Performance | UG-19 |
 | missing | label | Ruby environment | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | missing | label | Location of JRuby JAR file | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | not planned | button | Expand all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |

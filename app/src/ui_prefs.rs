@@ -532,6 +532,8 @@ pub struct Suite {
     /// Where temporary files go; empty is the default directory. Read at
     /// start.
     pub temp_dir: String,
+    /// Where the performance log goes; empty is no log.
+    pub perf_dir: String,
     pub backup_enabled: bool,
     pub backup_minutes: u32,
     pub backup_in_scope_only: bool,
@@ -545,6 +547,7 @@ impl Default for Suite {
             trust_projects: false,
             confirm_close: true,
             temp_dir: String::new(),
+            perf_dir: String::new(),
             backup_enabled: false,
             backup_minutes: 30,
             backup_in_scope_only: false,
@@ -1312,6 +1315,7 @@ mod tests {
             },
             suite: Suite {
                 temp_dir: "/var/tmp/wp".into(),
+                perf_dir: "/var/tmp/wp-perf".into(),
                 ..Default::default()
             },
             tables: Tables {

@@ -54,6 +54,7 @@ pub enum SettingsPane {
     Startup,
     Shutdown,
     TempFiles,
+    Performance,
     Backup,
     RestApi,
     Extensions,
