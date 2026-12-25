@@ -1,0 +1,1 @@
+{"proxy":{"request_listeners":[{"certificate_mode":"per_host","listen_mode":"loopback_only","listener_port":18490,"running":true}]},"project_options":{"misc":{"collaborator_server":{"type":"none","use_user_config":false},"embedded_browser":{"allow_running_without_sandbox":true}},"resource_pools":{"default_resource_pool":{"auto_backoff_after_429_status_returned":false}}}}
