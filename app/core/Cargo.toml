@@ -53,7 +53,6 @@ webprobe-stored = { path = "../stored" }
 webprobe-bambda = { path = "../bambda" }
 webprobe-ext-process = { path = "../ext_process" }
 webprobe-wasmext = { path = "../wasmext", optional = true }
-webprobe-url-payloads = { path = "../url_payloads" }
 webprobe-bcheck = { path = "../bcheck" }
 webprobe-h2 = { path = "../h2" }
 webprobe-primitives = { path = "../primitives" }
@@ -105,10 +104,6 @@ oxc_ast_visit = "=0.146.0"
 oxc_syntax = "=0.146.0"
 
 [dev-dependencies]
-# Tests that audit register the real checks (core itself does not depend on
-# them, so that a change in a check does not compile it again).
-webprobe-active-checks = { path = "../active_checks" }
-webprobe-passive-checks = { path = "../passive_checks" }
 # Core's own tests call engine's Shared::new(), which picks the in-memory CA
 # only under engine's cfg(test) or test-ca feature; core test builds link the
 # normal engine copy, so enable test-ca here or plain

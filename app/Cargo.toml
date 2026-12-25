@@ -135,6 +135,7 @@ members = [
     "bambda",
     "bcheck",
     "browser",
+    "check_tests",
     "codec",
     "collab",
     "core",

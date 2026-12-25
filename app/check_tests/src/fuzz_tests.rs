@@ -173,6 +173,8 @@ fn parsers_survive_random_and_mutated_input() {
 #[test]
 #[ignore = "wall-clock bound; meaningless under suite load"]
 fn fuzzing_stays_fast() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     let started = Instant::now();
     let cases = fuzz_rounds(3000);
     assert!(
@@ -454,6 +456,8 @@ fn h2_server_rounds(rounds: usize, seed: u64) {
 #[test]
 #[ignore = "nightly time-boxed sweep; the fuzz-nightly workflow runs it"]
 fn nightly_fuzz_sweep() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     fn env_u64(name: &str, default: u64) -> u64 {
         std::env::var(name)
             .ok()

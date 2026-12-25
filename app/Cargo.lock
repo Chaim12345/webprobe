@@ -7249,6 +7249,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "webprobe-check-tests"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "flate2",
+ "hpack-patched",
+ "ring",
+ "serde_json",
+ "webprobe-active-checks",
+ "webprobe-core",
+ "webprobe-passive-checks",
+ "webprobe-report",
+]
+
+[[package]]
 name = "webprobe-codec"
 version = "0.1.0"
 dependencies = [
@@ -7324,7 +7339,6 @@ dependencies = [
  "url",
  "wat",
  "webpki-roots 0.26.11",
- "webprobe-active-checks",
  "webprobe-analysis",
  "webprobe-bambda",
  "webprobe-bcheck",
@@ -7337,7 +7351,6 @@ dependencies = [
  "webprobe-inspector",
  "webprobe-intruder",
  "webprobe-js-static",
- "webprobe-passive-checks",
  "webprobe-primitives",
  "webprobe-repeater-run",
  "webprobe-rt",
@@ -7348,7 +7361,6 @@ dependencies = [
  "webprobe-support",
  "webprobe-tls-cert",
  "webprobe-upstream",
- "webprobe-url-payloads",
  "webprobe-variations",
  "webprobe-wasmext",
  "webprobe-xss",
@@ -7546,9 +7558,7 @@ dependencies = [
  "serde-sarif",
  "serde_json",
  "time",
- "webprobe-active-checks",
  "webprobe-core",
- "webprobe-passive-checks",
 ]
 
 [[package]]
