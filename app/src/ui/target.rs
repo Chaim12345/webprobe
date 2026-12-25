@@ -65,7 +65,7 @@ fn discover_body(app: &mut App, ui: &mut Ui) {
                     "Keyboard shortcuts",
                     "Settings > Hotkeys",
                 ),
-                (theme::icon::TERMINAL, "Command palette", "Ctrl+K"),
+                (theme::icon::TERMINAL, "Command palette", "Ctrl+Shift+K"),
             ]
             .into_iter()
             .enumerate()

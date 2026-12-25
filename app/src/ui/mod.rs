@@ -153,7 +153,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             run_shortcut(app, idx);
         }
     }
-    // Command palette (Ctrl+K) and the Settings window are drawn above every tab.
+    // Quick search, the command palette and the Settings window are drawn
+    // above every tab.
+    crate::quick_search::window(app, ctx);
     if let Some(idx) =
         crate::shortcuts::palette_ui(&mut app.shell.palette, &mut app.shell.shortcuts, ctx)
     {
@@ -343,7 +345,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 // one hides the title.
                 let title =
                     crate::ui_prefs::title(&crate::ui::title_bar::project_display_name(&app.proj));
-                let full = ui.max_rect();
+                let mut full = ui.max_rect();
                 let help = ui.menu_button("Help", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().button_padding.y = 4.0;
@@ -352,13 +354,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 // The project title sits in the middle of the bar, and is
                 // only painted when it clears the menus on its left (#379).
                 // Clicking it opens the project switcher (F-19).
+                let (search_left, search) = crate::ui::title_bar::search_box(
+                    ui,
+                    &app.shell.shortcuts,
+                    full,
+                    help.response.rect.right(),
+                );
+                let middle = full.center().x;
+                full.max.x = search_left;
                 let (actions_left, action) = crate::ui::title_bar::actions(
                     ui,
                     &app.shell.shortcuts,
                     full,
                     help.response.rect.right(),
                 );
-                title_action = action;
+                title_action = action.or(search);
+                // The title stays in the middle of the whole bar.
+                full.max.x = 2.0 * middle - full.min.x;
                 let galley = title.map(|title| {
                     ui.painter().layout_no_wrap(
                         title,

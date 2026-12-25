@@ -97,7 +97,7 @@ fn utility_buttons(app: &mut App, ui: &mut Ui) {
         app.search.open = true;
     }
     if toolbar("Command palette")
-        && icon_button(ui, theme::icon::TERMINAL, "Command palette (Ctrl+K)")
+        && icon_button(ui, theme::icon::TERMINAL, "Command palette (Ctrl+Shift+K)")
     {
         app.shell.palette.open = true;
     }
