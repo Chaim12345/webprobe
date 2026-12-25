@@ -353,6 +353,44 @@ impl Default for Toasts {
     }
 }
 
+/// How the tabs of an issue with several pieces of evidence show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceTabs {
+    /// One tab for each piece; the open one shows its request and response.
+    Collapsed,
+    /// Every request and response while there are two pieces or fewer. Also
+    /// what an unknown name reads as.
+    #[default]
+    #[serde(other)]
+    Auto,
+    Expanded,
+}
+
+impl EvidenceTabs {
+    pub const ALL: [EvidenceTabs; 3] = [
+        EvidenceTabs::Collapsed,
+        EvidenceTabs::Auto,
+        EvidenceTabs::Expanded,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EvidenceTabs::Collapsed => "Collapsed",
+            EvidenceTabs::Auto => "Auto (expanded for two or fewer)",
+            EvidenceTabs::Expanded => "Expanded",
+        }
+    }
+
+    pub fn expanded(self, evidence: usize) -> bool {
+        match self {
+            EvidenceTabs::Collapsed => evidence < 2,
+            EvidenceTabs::Auto => evidence <= 2,
+            EvidenceTabs::Expanded => true,
+        }
+    }
+}
+
 /// The view a message editor opens in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -396,6 +434,8 @@ pub struct Editor {
     pub case_sensitive_search: bool,
     pub highlight_requests: bool,
     pub highlight_responses: bool,
+    /// Resting on encoded text shows what it says.
+    pub decode_on_hover: bool,
     /// `auto` (from the headers), `default` (UTF-8), `raw` (bytes), or a
     /// character set's name.
     pub charset: String,
@@ -417,6 +457,7 @@ impl Default for Editor {
             case_sensitive_search: false,
             highlight_requests: true,
             highlight_responses: true,
+            decode_on_hover: true,
             charset: CHARSET_AUTO.to_string(),
             scroll_to_match: false,
             hide_request_headers: false,
@@ -781,6 +822,7 @@ pub struct UiPrefs {
     pub side_panel: SidePanel,
     pub suite: Suite,
     pub tables: Tables,
+    pub evidence_tabs: EvidenceTabs,
     /// The folder a save or export last went to (#1702): where the next
     /// one starts. Absolute; see `save_dir`.
     pub last_save_dir: Option<String>,
@@ -816,6 +858,7 @@ impl Default for UiPrefs {
             side_panel: SidePanel::default(),
             suite: Suite::default(),
             tables: Tables::default(),
+            evidence_tabs: EvidenceTabs::default(),
             last_save_dir: None,
             tools: ToolPrefs::default(),
         }
@@ -1244,6 +1287,7 @@ mod tests {
                 time_format: TimeFormat::Iso,
                 ..Default::default()
             },
+            evidence_tabs: EvidenceTabs::Expanded,
             last_save_dir: Some("/home/u/exports".into()),
         };
         let json = serde_json::to_string(&p).expect("json");

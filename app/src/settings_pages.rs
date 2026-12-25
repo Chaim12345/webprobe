@@ -309,6 +309,9 @@ pub fn message_editor_page(ui: &mut Ui) {
             EditorView::Raw
         };
     }
+    let mut hide = !e.decode_on_hover;
+    ui.checkbox(&mut hide, "Hide decoded text on hover");
+    e.decode_on_hover = !hide;
     section(ui, "Character sets");
     let named = ![CHARSET_AUTO, CHARSET_DEFAULT, CHARSET_RAW].contains(&e.charset.as_str());
     for (value, label) in [

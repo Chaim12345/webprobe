@@ -1017,6 +1017,32 @@ impl ScopeRules {
         }
     }
 
+    /// Whether some URL of `host:port` can be in scope, looking at the include
+    /// rules alone. A text or expression rule that is no whole URL can match
+    /// any host, so with one of those the answer is yes.
+    pub fn may_include_host(&self, host: &str, port: u16) -> bool {
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        if self.advanced_mode {
+            let port = port.to_string();
+            let named = |m: &FieldMatcher| m.is_match(host) || m.is_match(&format!("[{host}]"));
+            return (self.advanced_compiled.iter())
+                .any(|r| r.include && r.port.is_match(&port) && named(&r.host));
+        }
+        let same = |p: &UrlParts| {
+            let own = p.host.trim_start_matches('[').trim_end_matches(']');
+            own.eq_ignore_ascii_case(host)
+        };
+        self.compiled.iter().any(|r| {
+            r.include
+                && match &r.matcher {
+                    PatternMatcher::Literal(_) | PatternMatcher::Regex(_) => true,
+                    PatternMatcher::UrlPrefix(p) => p.port == port && same(p),
+                    PatternMatcher::Origin(p) | PatternMatcher::PathOnAnyPort(p) => same(p),
+                    PatternMatcher::Never => false,
+                }
+        })
+    }
+
     /// An enabled exclude rule exists in the list that decides.
     pub fn has_excludes(&self) -> bool {
         if self.advanced_mode {
@@ -1282,6 +1308,25 @@ impl From<Vec<ScopeRule>> for ScopeRules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_host_may_be_included_by_any_rule_that_can_match_it() {
+        let simple = |p: &str| ScopeRules::new(vec![ScopeRule::include(p, false)]);
+        let url = simple("https://app.example:8443/admin");
+        assert!(url.may_include_host("APP.example", 8443));
+        assert!(!url.may_include_host("app.example", 443));
+        assert!(!url.may_include_host("other.example", 8443));
+        assert!(simple("https://app.example").may_include_host("app.example", 3000));
+        assert!(simple("https://[::1]:8443/").may_include_host("::1", 8443));
+        assert!(simple("/admin").may_include_host("other.example", 443));
+        assert!(!ScopeRules::new(Vec::new()).may_include_host("app.example", 443));
+        let rule = |include| AdvancedScopeRule::from_url("https://app.example/x", include).unwrap();
+        let advanced = ScopeRules::with_advanced(Vec::new(), vec![rule(true)], true);
+        assert!(advanced.may_include_host("app.example", 443));
+        assert!(!advanced.may_include_host("app.example", 444));
+        let excluded = ScopeRules::with_advanced(Vec::new(), vec![rule(false)], true);
+        assert!(!excluded.may_include_host("app.example", 443));
+    }
+
     #[test]
     fn duplicates_are_named_as_burp_names_them() {
         assert_eq!(super::duplicate_name("Login"), "Login - copy");
