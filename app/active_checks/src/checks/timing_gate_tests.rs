@@ -90,7 +90,9 @@ fn an_ordinary_request_waits_while_a_timed_probe_is_in_flight() {
     let other_cx = ctx(&shared, port);
     let timed = std::thread::spawn(move || {
         let raw = format!("GET /slow HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-        let (up, probe) = timed_cx.exchange_timed(raw.as_bytes(), Duration::from_secs(5));
+        let (up, probe) = timed_cx
+            .exchange_timed(raw.as_bytes(), Duration::from_secs(5))
+            .unwrap();
         assert!(up.resp.is_some());
         assert!(probe.elapsed_ms >= 400, "{probe:?}");
     });
@@ -194,7 +196,9 @@ fn with_parallel_timing_an_ordinary_request_goes_beside_a_timed_probe() {
     let other_cx = ctx(&shared, port);
     let timed = std::thread::spawn(move || {
         let raw = format!("GET /slow HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-        let (up, probe) = timed_cx.exchange_timed(raw.as_bytes(), Duration::from_secs(5));
+        let (up, probe) = timed_cx
+            .exchange_timed(raw.as_bytes(), Duration::from_secs(5))
+            .unwrap();
         assert!(up.resp.is_some());
         assert!(probe.elapsed_ms >= 400, "{probe:?}");
     });

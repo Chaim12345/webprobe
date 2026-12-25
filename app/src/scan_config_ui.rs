@@ -203,7 +203,7 @@ pub(crate) fn scan_config_editor(
         &mut config.parallel_timing,
         "Time-based probes beside other requests (WebProbe)",
     )
-    .on_hover_text("Burp sends nothing else to a host while a time-based probe waits for its answer, so the measurement is not skewed by load. With this on, the host's other scan requests keep going beside the probe: on 40 BurpSy URLs with extra checks the scan took 48 s instead of 113 s with the same issues. Leave it off for a slow or fragile target. To an HTTP/2 server those requests are then streams on the probe's own connection; an Intruder attack on the same host shares that connection too.");
+    .on_hover_text("A time-based probe whose answer is late is sent again with the host to itself, and so are the probes that confirm it, so that load does not skew the measurement. With this on, those too go beside the host's other scan requests. Leave it off for a slow or fragile target. To an HTTP/2 server those requests are then streams on the probe's own connection; an Intruder attack on the same host shares that connection too.");
     ui.checkbox(
         &mut config.desync_checks,
         "Request smuggling and desync checks (can disturb other users)",

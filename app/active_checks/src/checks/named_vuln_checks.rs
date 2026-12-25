@@ -47,12 +47,13 @@ fn shellshock_probe(req: &str, command: &str) -> Vec<u8> {
 /// answer took (`None` when no response came).
 fn timed_sleep(cx: &ScanCtx, seconds: u64) -> (Vec<u8>, Option<(Vec<u8>, u64)>) {
     let probe = shellshock_probe(&cx.req, &format!("/bin/sleep {seconds}"));
-    let (up, timing) = cx.exchange_timed(&probe, Duration::from_secs(seconds + 15));
+    let timed = cx.exchange_timed(&probe, Duration::from_secs(seconds + 15));
     bump_progress(&cx.shared);
-    let answer = up
-        .resp
-        .filter(|_| !timing.timed_out)
-        .map(|r| (r, timing.elapsed_ms));
+    let answer = timed.and_then(|(up, timing)| {
+        up.resp
+            .filter(|_| !timing.timed_out)
+            .map(|r| (r, timing.elapsed_ms))
+    });
     (probe, answer)
 }
 
@@ -60,16 +61,22 @@ fn timed_sleep(cx: &ScanCtx, seconds: u64) -> (Vec<u8>, Option<(Vec<u8>, u64)>) 
 /// as asked, and the same request without a sleep does not.
 fn shellshock_delay(cx: &ScanCtx) -> Option<(Vec<u8>, Vec<u8>)> {
     let [short, long] = SHELLSHOCK_DELAYS;
-    // A target that is already this slow cannot be judged by time.
-    if cx.baseline.elapsed_ms >= short * 500 {
+    // Beside the other requests first: most targets do not sleep.
+    let look = shellshock_probe(&cx.req, &format!("/bin/sleep {short}"));
+    let late = |p: &crate::scan::timing::Probe| p.timed_out || p.elapsed_ms >= short * 1000;
+    if !(cx.may_delay(&look, Duration::from_secs(short + 15), &late)).0 || cx.stopped() {
         return None;
     }
+    // A target that is already this slow cannot be judged by time.
+    let reference_ms = cx
+        .reference(cx.baseline.elapsed_ms, Duration::from_secs(short + 15))
+        .filter(|ms| *ms < short * 500)?;
     let (_, first) = timed_sleep(cx, short);
     if first?.1 < short * 1000 || cx.stopped() {
         return None;
     }
     let (_, control) = timed_sleep(cx, 0);
-    if control?.1 >= short * 500 + cx.baseline.elapsed_ms || cx.stopped() {
+    if control?.1 >= short * 500 + reference_ms || cx.stopped() {
         return None;
     }
     let (probe, second) = timed_sleep(cx, long);

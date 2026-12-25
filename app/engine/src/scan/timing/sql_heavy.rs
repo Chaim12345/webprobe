@@ -147,11 +147,19 @@ fn test_one<S: TimedSend>(
 ) -> Outcome<HeavyHit<S::Evidence>> {
     let unit_ms = unit.as_millis() as u64;
     let timeout = unit * (LONG_S as u32 * 3) + Duration::from_millis(baseline_ms);
+    let late = |probe: &Probe, reference_ms| slow(probe, reference_ms, LONG_S * unit_ms * 3 / 4);
+    let first_look = r.render(p, form, value, LONG_S);
+    let baseline_ms = match super::look(s, &first_look, timeout, baseline_ms, &late) {
+        Outcome::Hit(reference_ms) => reference_ms,
+        Outcome::Miss => return Outcome::Miss,
+        Outcome::Stopped => return Outcome::Stopped,
+    };
+    // Rendered again: the look may have left its answer in a result cache.
     let long = r.render(p, form, value, LONG_S);
     let Some(first) = s.send(&long, timeout) else {
         return Outcome::Stopped;
     };
-    if !slow(&first.probe, baseline_ms, LONG_S * unit_ms * 3 / 4) {
+    if !late(&first.probe, baseline_ms) {
         return Outcome::Miss;
     }
     let control = r.render(p, form, value, 0);
@@ -271,6 +279,14 @@ mod tests {
                 },
                 evidence: payload.to_string(),
             })
+        }
+        fn may_delay(
+            &mut self,
+            payload: &str,
+            timeout: Duration,
+            late: &dyn Fn(&Probe) -> bool,
+        ) -> Option<bool> {
+            self.send(payload, timeout).map(|sent| late(&sent.probe))
         }
     }
 

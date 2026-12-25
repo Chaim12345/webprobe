@@ -1405,7 +1405,7 @@ mod tests {
         let (port, hits) = origin();
         shared.scan.engine_paused.store(true, Ordering::SeqCst);
         assert!(shared.scan.held());
-        let up = crate::scan_send::exchange_one_gated_with(
+        let (up, _) = crate::scan_send::exchange_one_gated_with(
             &shared,
             &crate::net::SendContext::capture(),
             false,
