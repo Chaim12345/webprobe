@@ -1453,7 +1453,7 @@ pub(crate) fn mark_line_ranges(
 /// The background of a highlighted part of a message (#1398): the payload
 /// position colour the Intruder editor uses.
 fn mark_bg() -> Color32 {
-    if theme::appearance().0 == theme::Palette::Light {
+    if theme::is_light() {
         c(0xFFD9C7)
     } else {
         c(0x6B3A22)
@@ -1539,6 +1539,7 @@ fn decoded_tooltip(ui: &Ui, view: &egui::Response, line: &str, at: usize) {
         return;
     };
     let anchor = egui::PopupAnchor::Pointer;
+    let _window = theme::as_window();
     egui::Tooltip::always_open(ui.ctx().clone(), view.layer_id, view.id, anchor).show(|ui| {
         ui.label(RichText::new(how).size(11.5).color(theme::ink_faint()));
         ui.label(RichText::new(text).monospace());
@@ -2045,7 +2046,7 @@ fn spans_job(
         }
         if hit {
             fmt.background = ec.search_highlight;
-            if theme::appearance().0 == theme::Palette::Light {
+            if theme::is_light() {
                 fmt.color = Color32::BLACK;
             }
         }
@@ -2057,11 +2058,7 @@ fn spans_job(
 /// A line holding Intruder payload markers: the markers and the text between
 /// each pair are painted with Burp's payload-position highlight.
 fn marker_line_job(line: &str, font: &FontId, mut spans: &[(usize, usize, Color32)]) -> LayoutJob {
-    let hl = if theme::appearance().0 == theme::Palette::Light {
-        c(0xFFD9C7)
-    } else {
-        c(0x6B3A22)
-    };
+    let hl = mark_bg();
     let mut job = LayoutJob::default();
     let mut inside = false;
     let mut at = 0;
@@ -2269,161 +2266,163 @@ pub fn message_pane_ex(
                 st.reflections
                     .found(ui.ctx(), "none", None::<&Lines>);
             }
+            let body = body_rect(ui, body_h);
             let scroll = egui::ScrollArea::both()
-                .id_salt(id)
-                .max_height(body_h)
-                .min_scrolled_height(body_h)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    // The page's note comes first: a picture is drawn from
-                    // the whole response, not from the preview.
-                    let render = st.view == 3 && response;
-                    let picture = render && cache.body(bytes).1.is_some();
-                    let page_note = if render && !picture {
-                        let note = crate::render_tab::show(
-                            ui,
-                            id,
-                            full_bytes,
-                            page_from,
-                            &mut st.render_as_text,
-                            &mut cache.page,
-                        );
-                        if note.is_none() {
-                            return;
+            .id_salt(id)
+            .max_height(body_h)
+            .min_scrolled_height(body_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let _theme = (st.view <= 2).then(|| theme::as_editor(ui, body));
+                // The page's note comes first: a picture is drawn from
+                // the whole response, not from the preview.
+                let render = st.view == 3 && response;
+                let picture = render && cache.body(bytes).1.is_some();
+                let page_note = if render && !picture {
+                    let note = crate::render_tab::show(
+                        ui,
+                        id,
+                        full_bytes,
+                        page_from,
+                        &mut st.render_as_text,
+                        &mut cache.page,
+                    );
+                    if note.is_none() {
+                        return;
+                    }
+                    note
+                } else {
+                    None
+                };
+                if clipped {
+                    ui.label(
+                        RichText::new(format!(
+                            "Preview only: the first {} of {} are shown. The stored capture is complete; Save item exports all of it.",
+                            crate::feedback::byte_size(bytes.len()),
+                            crate::feedback::byte_size(total_len)
+                        ))
+                        .size(12.0)
+                        .color(c(theme::ORANGE_1)),
+                    );
+                }
+                match st.view {
+                // A body alone is dumped without the blank line that
+                // stands for its head.
+                2 => {
+                    let shown = bytes.strip_prefix(b"\r\n\r\n").unwrap_or(bytes);
+                    highlights = hex_view(ui, st, &mut cache, shown, &font);
+                }
+                3 if !response => {
+                    if let Some(gql) = &gql {
+                        gql.show_read_only(ui, id);
+                    }
+                }
+                3 if clipped && picture => {
+                    ui.label(
+                        RichText::new("Render is not available for a truncated preview; use Raw or Hex.")
+                            .size(12.5)
+                            .color(theme::ink_dim()),
+                    );
+                }
+                3 if picture => {
+                    // Burp's Render tab shows an image response as the picture.
+                    let (body, kind) = cache.body(bytes);
+                    let kind = kind.unwrap_or("image");
+                    // Decode once per message: the texture is kept with the
+                    // pane's caches and freed with them (it used to stay in
+                    // egui's memory, found by a checksum of the body taken
+                    // on every frame).
+                    let texture = match &cache.render_image {
+                        Some(t) => t.clone(),
+                        None => {
+                            st.work.built += body.len();
+                            let t = decode_image(body).map(|(w, h, rgba)| {
+                                ui.ctx().load_texture(
+                                    "render-image",
+                                    egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba),
+                                    egui::TextureOptions::LINEAR,
+                                )
+                            });
+                            cache.render_image = Some(t.clone());
+                            t
                         }
-                        note
-                    } else {
-                        None
                     };
-                    if clipped {
-                        ui.label(
-                            RichText::new(format!(
-                                "Preview only: the first {} of {} are shown. The stored capture is complete; Save item exports all of it.",
-                                crate::feedback::byte_size(bytes.len()),
-                                crate::feedback::byte_size(total_len)
-                            ))
-                            .size(12.0)
-                            .color(c(theme::ORANGE_1)),
-                        );
-                    }
-                    match st.view {
-                    // A body alone is dumped without the blank line that
-                    // stands for its head.
-                    2 => {
-                        let shown = bytes.strip_prefix(b"\r\n\r\n").unwrap_or(bytes);
-                        highlights = hex_view(ui, st, &mut cache, shown, &font);
-                    }
-                    3 if !response => {
-                        if let Some(gql) = &gql {
-                            gql.show_read_only(ui, id);
-                        }
-                    }
-                    3 if clipped && picture => {
-                        ui.label(
-                            RichText::new("Render is not available for a truncated preview; use Raw or Hex.")
+                    match texture {
+                        Some(tex) => {
+                            let [w, h] = tex.resolution();
+                            ui.label(
+                                RichText::new(format!(
+                                    "{kind} image, {w} x {h} pixels, {} bytes",
+                                    body.len()
+                                ))
                                 .size(12.5)
                                 .color(theme::ink_dim()),
-                        );
-                    }
-                    3 if picture => {
-                        // Burp's Render tab shows an image response as the picture.
-                        let (body, kind) = cache.body(bytes);
-                        let kind = kind.unwrap_or("image");
-                        // Decode once per message: the texture is kept with the
-                        // pane's caches and freed with them (it used to stay in
-                        // egui's memory, found by a checksum of the body taken
-                        // on every frame).
-                        let texture = match &cache.render_image {
-                            Some(t) => t.clone(),
-                            None => {
-                                st.work.built += body.len();
-                                let t = decode_image(body).map(|(w, h, rgba)| {
-                                    ui.ctx().load_texture(
-                                        "render-image",
-                                        egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba),
-                                        egui::TextureOptions::LINEAR,
-                                    )
-                                });
-                                cache.render_image = Some(t.clone());
-                                t
-                            }
-                        };
-                        match texture {
-                            Some(tex) => {
-                                let [w, h] = tex.resolution();
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{kind} image, {w} x {h} pixels, {} bytes",
-                                        body.len()
-                                    ))
-                                    .size(12.5)
-                                    .color(theme::ink_dim()),
-                                );
-                                // Natural size, shrunk to the pane when larger.
-                                let scale = (ui.available_width() / w as f32).min(1.0);
-                                ui.add(egui::Image::new((
-                                    tex.id(),
-                                    egui::vec2(w as f32 * scale, h as f32 * scale),
-                                )));
-                            }
-                            None => {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{kind} image, {} bytes: it could not be decoded",
-                                        body.len()
-                                    ))
-                                    .size(12.5)
-                                    .color(theme::ink_dim()),
-                                );
-                            }
+                            );
+                            // Natural size, shrunk to the pane when larger.
+                            let scale = (ui.available_width() / w as f32).min(1.0);
+                            ui.add(egui::Image::new((
+                                tex.id(),
+                                egui::vec2(w as f32 * scale, h as f32 * scale),
+                            )));
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{kind} image, {} bytes: it could not be decoded",
+                                    body.len()
+                                ))
+                                .size(12.5)
+                                .color(theme::ink_dim()),
+                            );
                         }
                     }
-                    3 => {
-                        // #1707: say what this is, and why it is not the
-                        // picture this tab is for.
-                        ui.label(
-                            RichText::new(page_note.unwrap_or_default())
-                                .size(11.5)
-                                .color(theme::ink_faint()),
-                        );
-                        let shown = cache.render(bytes, &mut st.work);
-                        highlights = cache.render_hits(
-                            &shown,
-                            &st.search,
-                            st.case_sensitive,
-                            &mut st.work,
-                        );
-                        // The galley is kept for this width and colour: the
-                        // label (selectable, as before) is not laid out, or
-                        // its text hashed, again on every frame.
-                        let colour = theme::ink_dim();
-                        let params: RenderParams =
-                            (ui.available_width(), colour, ui.ctx().pixels_per_point());
-                        let galley = match &cache.render_galley {
-                            Some((p, galley)) if *p == params => galley.clone(),
-                            _ => {
-                                st.work.jobs += 1;
-                                st.work.job_bytes += shown.len();
-                                let galley = egui::WidgetText::from(
-                                    RichText::new(&*shown).size(13.0).color(colour),
-                                )
-                                .into_galley(
-                                    ui,
-                                    Some(egui::TextWrapMode::Wrap),
-                                    params.0,
-                                    egui::TextStyle::Body,
-                                );
-                                cache.render_galley = Some((params, galley.clone()));
-                                galley
-                            }
-                        };
-                        ui.add(egui::Label::new(galley));
-                    }
-                    crate::jwt_tab::VIEW => st.jwt.read_only(ui, id),
-                    crate::viewstate_tab::VIEW => st.viewstate.read_only(ui, id),
-                    v => highlights = text_view(ui, st, &mut cache, bytes, v == 0, &font),
-                    }
-                });
+                }
+                3 => {
+                    // #1707: say what this is, and why it is not the
+                    // picture this tab is for.
+                    ui.label(
+                        RichText::new(page_note.unwrap_or_default())
+                            .size(11.5)
+                            .color(theme::ink_faint()),
+                    );
+                    let shown = cache.render(bytes, &mut st.work);
+                    highlights = cache.render_hits(
+                        &shown,
+                        &st.search,
+                        st.case_sensitive,
+                        &mut st.work,
+                    );
+                    // The galley is kept for this width and colour: the
+                    // label (selectable, as before) is not laid out, or
+                    // its text hashed, again on every frame.
+                    let colour = theme::ink_dim();
+                    let params: RenderParams =
+                        (ui.available_width(), colour, ui.ctx().pixels_per_point());
+                    let galley = match &cache.render_galley {
+                        Some((p, galley)) if *p == params => galley.clone(),
+                        _ => {
+                            st.work.jobs += 1;
+                            st.work.job_bytes += shown.len();
+                            let galley = egui::WidgetText::from(
+                                RichText::new(&*shown).size(13.0).color(colour),
+                            )
+                            .into_galley(
+                                ui,
+                                Some(egui::TextWrapMode::Wrap),
+                                params.0,
+                                egui::TextStyle::Body,
+                            );
+                            cache.render_galley = Some((params, galley.clone()));
+                            galley
+                        }
+                    };
+                    ui.add(egui::Label::new(galley));
+                }
+                crate::jwt_tab::VIEW => st.jwt.read_only(ui, id),
+                crate::viewstate_tab::VIEW => st.viewstate.read_only(ui, id),
+                v => highlights = text_view(ui, st, &mut cache, bytes, v == 0, &font),
+                }
+            });
             // The right-click menu: Copy and Select all in the text views,
             // then the caller's items (which get the selected text).
             let crlf = bytes.windows(2).any(|w| w == b"\r\n");
@@ -2489,6 +2488,12 @@ pub fn message_pane_ex(
             search_row(ui, id, st, highlights);
         },
     );
+}
+
+/// Where the text of a pane goes: the next `height` points.
+fn body_rect(ui: &Ui, height: f32) -> egui::Rect {
+    let size = egui::vec2(ui.available_width(), height);
+    egui::Rect::from_min_size(ui.cursor().min, size)
 }
 
 fn search_row(ui: &mut Ui, id: &str, st: &mut PaneState, highlights: usize) {
@@ -2624,12 +2629,14 @@ pub fn editable_pane_ex(
                     n
                 }
             };
+            let body = body_rect(ui, body_h);
             egui::ScrollArea::both()
                 .id_salt((id, "edit"))
                 .max_height(body_h)
                 .min_scrolled_height(body_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    let _theme = (st.view <= 2).then(|| theme::as_editor(ui, body));
                     if st.view == 3 {
                         if let Some(slot) = &mut st.gql {
                             changed |= slot.show(ui, id, text);
@@ -2677,7 +2684,7 @@ pub fn editable_pane_ex(
                         let search = st.search.clone();
                         let cs = st.case_sensitive;
                         let font2 = font.clone();
-                        let palette = theme::appearance().0;
+                        let palette = theme::drawn_palette();
                         let mut laid = st.edit.laid.take();
                         let mut built = 0;
                         let (laid_now, built_now) = (&mut laid, &mut built);
@@ -2877,6 +2884,7 @@ pub fn editable_pane_ex(
                         if let Some(menu) = menu.as_mut() {
                             let picked = st.sel.filter(|(a, b)| a < b);
                             out.response.context_menu(|ui| {
+                                let _window = theme::as_window();
                                 let sel =
                                     picked.map(|(a, b)| text.chars().skip(a).take(b - a).collect());
                                 menu(ui, sel);
