@@ -3180,7 +3180,6 @@ mod tests {
     }
 }
 
-#[path = "h2_mux.rs"]
 pub mod mux;
 
 #[cfg(test)]

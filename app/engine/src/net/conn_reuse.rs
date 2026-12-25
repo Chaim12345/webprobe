@@ -728,7 +728,7 @@ fn send_on_shared<'a>(
     key: &H2PoolKey,
     h2req: &webprobe_h2::h2::H2Request,
     mut sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
-) -> Result<Shared2<'a>, String> {
+) -> Result<Shared2<'a>, webprobe_h2::h2::StreamError> {
     use webprobe_h2::h2::mux::Standing;
     let started = std::time::Instant::now();
     // A request the server certainly did not process is sent again, once.
@@ -745,14 +745,15 @@ fn send_on_shared<'a>(
                 }
             }
             #[cfg(test)]
-            scanner_send_admission(shared)?;
+            scanner_send_admission(shared)
+                .map_err(|e| webprobe_h2::h2::StreamError::Failed(e.to_string()))?;
             match exchange_shared(shared, ctx, host, &conn, h2req, sink.as_deref_mut()) {
                 Ok((response, timing)) => return Ok(Shared2::Answered(response, timing)),
                 // Nothing was written: the connection filled up or ended
                 // between the look and the send.
                 Err(failure) if !failure.sent => {}
                 Err(failure) if failure.replayable() && !replayed => replayed = true,
-                Err(failure) => return Err(failure.error.message()),
+                Err(failure) => return Err(failure.error),
             }
             if conn.over() {
                 shared.egress.h2_pool.lock().forget(key, &conn);
@@ -917,20 +918,21 @@ pub fn send_tls_inner(
     // when keep-alive is off, the sender pinned HTTP/1 or forces HTTP/2 on a
     // connection of its own, or the name in the handshake is another.
     let share_h2 = keep_h2 && want_h2 != Some(false) && !custom_sni && !force_h2;
-    let h2_request = || -> Result<webprobe_h2::h2::H2Request, String> {
-        let mut h2req = webprobe_h2::h2::request_from_raw(&req, "https")
-            .ok_or("h2: request without Host header")?;
+    const NO_HOST: &str = "h2: request without Host header";
+    let h2_request = || {
+        let mut h2req = webprobe_h2::h2::request_from_raw(&req, "https")?;
         if choice.is_some_and(|c| !c.strip_connection) {
             // Repeater's "Strip Connection header over HTTP/2" off: send it.
             let parts = util::parse_http(&req);
             h2req.connection = util::get_header(&parts.headers, "Connection");
         }
-        Ok(h2req)
+        Some(h2req)
     };
     let mut opening = None;
     if share_h2 {
-        let h2req = h2_request()?;
-        match send_on_shared(shared, ctx, host, &h2key, &h2req, sink.as_deref_mut())? {
+        let h2req = h2_request().ok_or(NO_HOST)?;
+        let sent = send_on_shared(shared, ctx, host, &h2key, &h2req, sink.as_deref_mut());
+        match sent.map_err(|e| e.message())? {
             Shared2::Answered(response, timing) => {
                 shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
                 return Ok((response, "HTTP/2", timing, true, Vec::new()));
@@ -1013,7 +1015,7 @@ pub fn send_tls_inner(
         turn.http1();
     }
     if use_h2 && share_h2 {
-        let h2req = h2_request()?;
+        let h2req = h2_request().ok_or(NO_HOST)?;
         // The socket is no longer this send's alone: a stop ends its stream.
         drop(in_flight);
         let conn: SharedH2 = Arc::new(webprobe_h2::h2::mux::Mux::new(stream));
@@ -1051,7 +1053,7 @@ pub fn send_tls_inner(
     }
     let _in_flight = in_flight;
     if use_h2 {
-        let h2req = h2_request()?;
+        let h2req = h2_request().ok_or(NO_HOST)?;
         let mut conn = webprobe_h2::h2::Conn::new(stream).on_stream_idle(stream_idle);
         #[cfg(test)]
         scanner_send_admission(shared)?;

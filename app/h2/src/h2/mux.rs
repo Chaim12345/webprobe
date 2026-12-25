@@ -704,5 +704,4 @@ impl<S: Read + Write + ProxyIo> State<S> {
 }
 
 #[cfg(test)]
-#[path = "h2_mux_tests.rs"]
 mod tests;
