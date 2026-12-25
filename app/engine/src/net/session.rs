@@ -610,6 +610,12 @@ fn apply_rules(
     let own = std::cell::RefCell::new(None::<crate::macros::Answer>);
     // What it sent and got, for an extension action that comes after it.
     let sent = std::cell::RefCell::new(Vec::<MenuMessage>::new());
+    // A `{name}` in the settings of a signing rule. Conversion tags are not
+    // read there: the settings hold keys, which must stay as they are.
+    let fill_signing = |value: &str| match own.borrow().as_ref() {
+        Some(answer) => expand_from(answer, value),
+        None => expand_placeholders(shared, value),
+    };
     // The value a rule sets. With conversion tags on for session rules it
     // is made by them, and a value that cannot be made sets nothing.
     let fill = |rule: &SessionRule, out: &[u8]| {
@@ -887,7 +893,8 @@ fn apply_rules(
     }
     if sign {
         let at = (host.as_str(), port, https);
-        out = sign_pass(shared, &trace, tool, at, out, &rules, &fill).map_err(|e| Refused(e.0))?;
+        out = sign_pass(shared, &trace, tool, at, out, &rules, &fill_signing)
+            .map_err(|e| Refused(e.0))?;
     }
     trace.done(&out);
     Ok(out)
