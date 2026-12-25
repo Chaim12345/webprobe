@@ -8,6 +8,51 @@ use crate::ui_prefs::{
     update, write_theme,
 };
 
+/// "Title bar actions": the user's own buttons in the menu bar, in order.
+fn title_actions(ui: &mut egui::Ui, list: &mut Vec<String>) {
+    use crate::shortcuts::{ACTIONS, runnable};
+    use crate::ui_prefs::{SEPARATOR, TITLE_ACTIONS_MAX};
+    let name = |id: &str| runnable(id).map_or("Separator", |i| ACTIONS[i].label);
+    ui.label("Title bar actions");
+    let last = list.len().saturating_sub(1);
+    let (mut up, mut remove) = (None, None);
+    for (i, id) in list.iter().enumerate() {
+        ui.horizontal(|ui| {
+            if (ui.add_enabled(i > 0, egui::Button::new("Up").small())).clicked() {
+                up = Some(i);
+            }
+            if (ui.add_enabled(i < last, egui::Button::new("Down").small())).clicked() {
+                up = Some(i + 1);
+            }
+            if ui.small_button("Remove").clicked() {
+                remove = Some(i);
+            }
+            ui.label(name(id));
+        });
+    }
+    if let Some(i) = up {
+        list.swap(i - 1, i);
+    }
+    if let Some(i) = remove {
+        list.remove(i);
+    }
+    ui.add_enabled_ui(list.len() < TITLE_ACTIONS_MAX, |ui| {
+        ui.menu_button("Add action or separator", |ui| {
+            if ui.button("Separator").clicked() {
+                list.push(SEPARATOR.to_string());
+                ui.close();
+            }
+            ui.separator();
+            for action in ACTIONS.iter().filter(|a| runnable(a.id).is_some()) {
+                if ui.button(action.label).clicked() {
+                    list.push(action.id.to_string());
+                    ui.close();
+                }
+            }
+        });
+    });
+}
+
 /// The font file for messages and code: typed, checked when "Use this font" is
 /// pressed, and only then put in force.
 fn editor_font(ui: &mut egui::Ui, font: &mut String) {
@@ -577,6 +622,7 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
         egui::RichText::new("{project} is replaced by the project's name.")
             .color(theme::ink_hint()),
     );
+    title_actions(ui, &mut lay.title_actions);
     slider(
         ui,
         "Margin around the tools",

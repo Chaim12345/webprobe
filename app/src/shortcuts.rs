@@ -661,6 +661,12 @@ pub fn index_of(id: &str) -> Option<usize> {
     ACTIONS.iter().position(|a| a.id == id)
 }
 
+/// The command `id`, if WebProbe can run it from a button. An editor's own
+/// commands need the cursor in it, which a click on a button takes away.
+pub fn runnable(id: &str) -> Option<usize> {
+    index_of(id).filter(|&i| ACTIONS[i].support == Support::Wired && !id.starts_with("editor_"))
+}
+
 /// The user's binding table, aligned with `ACTIONS`.
 #[derive(Clone, Debug)]
 pub struct Shortcuts {

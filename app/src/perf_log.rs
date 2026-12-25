@@ -186,7 +186,8 @@ mod tests {
     fn rows_of_numbers_are_written_until_the_log_is_dropped() {
         let dir = folder("rows");
         std::fs::create_dir_all(&dir).unwrap();
-        let shared = Arc::new(Shared::new());
+        let shared = Shared::in_memory();
+        let held = Arc::strong_count(&shared);
         let run = start(
             dir.to_string_lossy().into_owned(),
             &shared,
@@ -217,7 +218,7 @@ mod tests {
         assert_eq!(*run.problem.lock().unwrap(), None);
         // The thread holds no project, and ends with the log.
         drop(run);
-        until(|| (Arc::strong_count(&shared) == 1).then_some(()));
+        until(|| (Arc::strong_count(&shared) == held).then_some(()));
         assert!(webprobe_core::util::wait_for_workers(
             |name| name == "performance-log",
             Duration::from_secs(20)
@@ -227,7 +228,7 @@ mod tests {
 
     #[test]
     fn a_folder_that_is_not_there_is_reported() {
-        let shared = Arc::new(Shared::new());
+        let shared = Shared::in_memory();
         let dir = folder("missing").join("nowhere");
         let log = PerfLog {
             running: Some(start(
