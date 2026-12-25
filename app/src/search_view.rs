@@ -473,6 +473,12 @@ impl Locator {
         }
     }
 
+    /// There are matches the user has not seen, since `now`.
+    #[cfg(test)]
+    pub fn tell(&mut self, now: f64) {
+        self.news_at = Some(now);
+    }
+
     /// Whether a watch has matches the user has not seen.
     pub fn has_news(&self) -> bool {
         self.news_at.is_some()

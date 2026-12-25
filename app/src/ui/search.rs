@@ -15,7 +15,9 @@ pub(crate) fn news_mark(app: &App, ui: &Ui, tabs: &[Tab], rect: egui::Rect) {
         return;
     }
     let now = ui.input(|i| i.time);
-    if let Some((lit, next)) = app.search.flash(now) {
+    // Animations are switched off in Settings > Appearance: the mark is enough.
+    let still = ui.style().animation_time == 0.0;
+    if let Some((lit, next)) = app.search.flash(now).filter(|_| !still) {
         if lit {
             let glow = theme::accent().gamma_multiply(0.35);
             ui.painter().rect_filled(rect, 0.0, glow);
@@ -133,7 +135,7 @@ pub(crate) fn search_status(app: &App) -> String {
         Some(_) if s.watch && s.is_full() => {
             format!("The watch has the {MAX_RESULTS} results it can keep and looks no further")
         }
-        Some(_) if s.watch => format!("{results}, watching for new items"),
+        Some(_) if s.watch => format!("{results}, watching for new items until WebProbe is closed"),
         Some(sum) if sum.truncated => format!(
             "Stopped at the first {n} results (searched {} of {} items); narrow the search to see the rest",
             sum.searched, s.progress.1
@@ -337,7 +339,8 @@ fn one_search(app: &mut App, ui: &mut Ui) {
             .checkbox(&mut watch, "Watch")
             .on_hover_text(
                 "Keep searching new Proxy history items, WebSocket messages and site map items. \
-                 The Locator tab flashes when one matches.",
+                 The Locator tab flashes when one matches. A watch is not saved with the \
+                 project: it ends when WebProbe is closed.",
             )
             .changed()
         {
@@ -536,5 +539,60 @@ fn one_search(app: &mut App, ui: &mut Ui) {
     if app.search.is_running() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+
+    fn frame(app: &mut App, ctx: &egui::Context, time: f64) -> egui::FullOutput {
+        let raw = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| {
+            let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(60.0, 30.0));
+            news_mark(app, ui, &[Tab::Proxy, Tab::Search], rect);
+        })
+    }
+
+    /// The circles and filled boxes drawn, and the seconds to the next frame
+    /// asked for.
+    fn drawn(app: &mut App, still: bool, time: f64) -> (usize, usize, f64) {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.animation_time = if still { 0.0 } else { 0.1 });
+        // A new context asks for more frames of its own accord at first.
+        for _ in 0..4 {
+            frame(app, &ctx, time).drop_without_applying_deltas();
+        }
+        let out = frame(app, &ctx, time);
+        let count = |circle: bool| {
+            let shapes = out.shapes.iter();
+            shapes
+                .filter(|s| match &s.shape {
+                    egui::Shape::Circle(_) => circle,
+                    egui::Shape::Rect(_) => !circle,
+                    _ => false,
+                })
+                .count()
+        };
+        let delay = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        let found = (count(true), count(false), delay.as_secs_f64());
+        out.drop_without_applying_deltas();
+        found
+    }
+
+    #[test]
+    fn the_mark_flashes_unless_animations_are_off_and_then_stays_for_nothing() {
+        let mut app = App::new(net::Shared::in_memory());
+        assert_eq!(drawn(&mut app, false, 5.0).0, 0, "no news");
+        app.search.tell(5.0);
+        let (mark, lit, next) = drawn(&mut app, false, 5.0);
+        assert!(mark == 1 && lit == 1 && next < 1.0, "{mark} {lit} {next}");
+        let (mark, lit, next) = drawn(&mut app, true, 5.0);
+        assert!(mark == 1 && lit == 0 && next > 1.0, "{mark} {lit} {next}");
+        let (mark, lit, next) = drawn(&mut app, false, 60.0);
+        assert!(mark == 1 && lit == 0 && next > 1.0, "{mark} {lit} {next}");
     }
 }

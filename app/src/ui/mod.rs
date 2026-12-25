@@ -165,7 +165,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // Before the tabs are drawn: what the Locator's searches have found.
     let now = ctx.input(|i| i.time);
     let in_front = app.tab == Tab::Search;
+    let had_news = app.search.has_news();
     app.search.frame(&app.shared, in_front, now);
+    let nowhere =
+        crate::ui_prefs::tab_hidden("Locator") && !crate::ui_prefs::toolbar_shown("Search");
+    if app.search.has_news() && !had_news && nowhere {
+        // Neither the tab nor its button is there to be marked.
+        feedback::toast(
+            feedback::Level::Info,
+            "A watched search has new matches: WebProbe menu > Locator",
+        );
+    }
     // What the Settings pages' choices watch for, once a frame.
     crate::tool_pages::frame(app, ctx);
     settings_window(app, ctx);

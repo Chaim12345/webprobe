@@ -22,13 +22,13 @@ To go to a tab or an item by its name, use quick search. The Locator looks at wh
 
 ## Watch
 
-Switch on **Watch** and the search goes on with new Proxy history items, WebSocket messages and site map items. When one matches, the Locator tab's name flashes and keeps a dot until you open the tab. This takes up to two seconds while the window is quiet, and up to ten while it is minimised.
+Switch on **Watch** and the search goes on with new Proxy history items, WebSocket messages and site map items. When one matches, the Locator tab's name flashes and keeps a dot until you open the tab. When the tab is hidden, the magnifier has the dot. With *Animations* off in Settings > Appearance nothing flashes. This takes up to two seconds while the window is quiet, and up to ten while it is minimised.
 
 - "Clear history" removes the matches that were in it. The watch goes on.
 - When another project is opened, its items are searched and then watched.
 - A search keeps up to 50,000 results; a watch that has them looks no further and says so.
 - Repeater tabs and issues are searched but not watched, and an item that is changed later is not looked at again.
-- A watch is not saved with the project.
+- A watch is not saved with the project: it ends when WebProbe is closed.
 
 ## What is different from before
 

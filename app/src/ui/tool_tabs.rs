@@ -78,6 +78,10 @@ fn in_order(app: &App) -> (Vec<usize>, Vec<(&'static str, Tab)>) {
 
 /// A button that is only an icon, with the name `tip`.
 fn icon_button(ui: &mut Ui, glyph: &str, tip: &str) -> bool {
+    icon_response(ui, glyph, tip).clicked()
+}
+
+fn icon_response(ui: &mut Ui, glyph: &str, tip: &str) -> egui::Response {
     let resp = ui.add(
         egui::Button::new(RichText::new(glyph).size(17.0).color(theme::ink_dim()))
             .frame(false)
@@ -86,7 +90,7 @@ fn icon_button(ui: &mut Ui, glyph: &str, tip: &str) -> bool {
     // An icon is a private-use glyph: without a name a screen reader or an
     // automation client is told nothing (qa/ui-gap-2026-12-22).
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, tip));
-    resp.on_hover_text(tip).clicked()
+    resp.on_hover_text(tip)
 }
 
 fn utility_buttons(app: &mut App, ui: &mut Ui) {
@@ -94,8 +98,15 @@ fn utility_buttons(app: &mut App, ui: &mut Ui) {
     if toolbar("Settings") && icon_button(ui, theme::icon::GEAR, "Settings") {
         app.shell.settings_open = true;
     }
-    if toolbar("Search") && icon_button(ui, theme::icon::MAGNIFYING_GLASS, "Locator") {
-        app.tab = Tab::Search;
+    if toolbar("Search") {
+        let button = icon_response(ui, theme::icon::MAGNIFYING_GLASS, "Locator");
+        // The way to the Locator when its tab is hidden, so the mark is here.
+        if crate::ui_prefs::tab_hidden("Locator") {
+            super::news_mark(app, ui, &[Tab::Search], button.rect);
+        }
+        if button.clicked() {
+            app.tab = Tab::Search;
+        }
     }
     if toolbar("Command palette")
         && icon_button(ui, theme::icon::TERMINAL, "Command palette (Ctrl+Shift+K)")
