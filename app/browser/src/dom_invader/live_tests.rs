@@ -30,6 +30,21 @@ new Image().src = '/seen?page=' + encodeURIComponent(location.pathname) + '&watc
 if (location.pathname === '/out/forger') { setTimeout(function () { location = '/in/slow#canary77'; }, 300); }
 if (location.pathname === '/in/router') { history.pushState(null, '', '/in/route/2' + location.hash); document.getElementById('a').innerHTML = 'route ' + location.hash; }
 if (location.pathname === '/in/parent') { var f = document.createElement('iframe'); f.src = 'http://localhost:' + location.port + '/in/frame#canary77'; document.body.appendChild(f); }
+// A handler that trusts every sender, and a message of the page to itself.
+window.addEventListener('message', function (e) { document.getElementById('a').innerHTML = 'got ' + e.data; });
+if (location.pathname === '/in/messages') { window.postMessage('hello canary77', '*'); }
+// A page that copies its query into an object key by key, then reads an
+// option no object of its own has; and one that takes a name it did not
+// define for its own, which an element of the document has as its id.
+if (location.pathname === '/in/merge') {
+  new URLSearchParams(location.search).forEach(function (v, k) { var m = /^(\w+)\[(\w+)\]$/.exec(k); if (m) { ({})[m[1]][m[2]] = v; } });
+  var options = {};
+  if (options.html) { document.getElementById('a').innerHTML = options.html; }
+}
+if (location.pathname === '/in/clobber') {
+  document.body.insertAdjacentHTML('beforeend', '<a id=appConfig href=/x>');
+  document.getElementById('a').innerHTML = window.appConfig || 'none';
+}
 if (location.pathname === '/in/leaves') { setTimeout(function () { location = '/out/page?x=canary77#canary77'; }, 300); }
 setInterval(function () {
   Object.getOwnPropertyNames(window).forEach(function (n) {
@@ -158,6 +173,7 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     let on = Settings {
         on: true,
         canary: "canary77".into(),
+        clobbering: false,
     };
     set(&shared, on);
 
@@ -263,6 +279,112 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
             .flat_map(|v| &v.findings)
             .any(|f| f.name == "element.innerHTML" && f.frame_url.starts_with(&other_site))
     });
+
+    // A web message: what it carried, what the handler read of it, and
+    // where its data went. Then the same message again, changed, as if from
+    // another site.
+    open_tab(&shared, &format!("{origin}/in/messages"));
+    let messages = || {
+        (results(&shared).visits.into_iter())
+            .find(|v| v.url.contains("/in/messages"))
+            .unwrap_or_default()
+    };
+    wait_for("the message", || {
+        let v = messages();
+        v.messages.first().is_some_and(|m| m.read.is_some())
+            && (v.findings.iter()).any(|f| f.value == "got hello canary77")
+    });
+    let v = messages();
+    let first = v.messages[0].clone();
+    assert_eq!(
+        (first.data.as_str(), first.kind),
+        ("hello canary77", DataKind::Text)
+    );
+    assert_eq!(
+        (first.origin.as_str(), first.source.as_str()),
+        (origin.as_str(), "this window")
+    );
+    assert!(first.trusted && first.listeners == 1);
+    let read = first.read.unwrap();
+    assert!(read.data && !read.origin && !read.source, "{read:?}");
+    assert!(found(&v, Kind::Sink, "postMessage"));
+    resend(
+        &shared,
+        first.key,
+        "<u>again canary77</u>",
+        DataKind::Text,
+        "https://evil.test",
+    );
+    assert_eq!(resend_notice(&shared), "");
+    wait_for("the message sent again", || {
+        let v = messages();
+        v.messages.len() == 2 && (v.findings.iter()).any(|f| f.value == "got <u>again canary77</u>")
+    });
+    let second = messages().messages[1].clone();
+    assert_eq!(
+        (second.origin.as_str(), second.trusted),
+        ("https://evil.test", false)
+    );
+
+    // Prototype pollution: the address writes a property to the object all
+    // others inherit from. Then, on request, the page is loaded again with
+    // marked properties there, and a sink that takes one is a gadget.
+    open_tab(
+        &shared,
+        &format!("{origin}/in/merge?__proto__[canary77]=canary77"),
+    );
+    let merges = || {
+        (results(&shared).visits.into_iter())
+            .filter(|v| v.url.contains("/in/merge"))
+            .collect::<Vec<Visit>>()
+    };
+    wait_for("the polluted prototype", || {
+        (merges().iter()).any(|v| found(v, Kind::Pollution, "Object.prototype"))
+    });
+    let first = merges()[0].clone();
+    assert!(!found(&first, Kind::Gadget, "element.innerHTML"));
+    look_for_gadgets(&shared, first.id);
+    wait_for("the gadget", || {
+        (merges().iter()).any(|v| found(v, Kind::Gadget, "element.innerHTML"))
+    });
+    let gadget = (merges().into_iter())
+        .flat_map(|v| v.findings)
+        .find(|f| f.kind == Kind::Gadget)
+        .unwrap();
+    assert_eq!(gadget.value, "canary77-gadget-html-");
+    // The properties of the run itself are not listed as pollution.
+    assert!(
+        (merges().iter())
+            .flat_map(|v| &v.findings)
+            .all(|f| f.kind != Kind::Pollution || !f.value.contains("-gadget-"))
+    );
+
+    // DOM clobbering, when it is asked for: a sink that is given an element
+    // where it expects text. Not before.
+    open_tab(&shared, &format!("{origin}/in/clobber"));
+    wait_for("the page without clobbering", || seen("/in/clobber", true));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        (results(&shared).visits.iter())
+            .flat_map(|v| &v.findings)
+            .all(|f| f.kind != Kind::Clobber)
+    );
+    let mut with = settings(&shared);
+    with.clobbering = true;
+    set(&shared, with);
+    std::thread::sleep(Duration::from_millis(300));
+    open_tab(&shared, &format!("{origin}/in/clobber"));
+    let clobbered = || {
+        (results(&shared).visits.into_iter())
+            .flat_map(|v| v.findings)
+            .find(|f| f.kind == Kind::Clobber)
+    };
+    wait_for("the element that reached a sink", || clobbered().is_some());
+    let element = clobbered().unwrap();
+    assert_eq!(
+        (element.name.as_str(), element.value.as_str()),
+        ("element.innerHTML", "<a id=\"appConfig\">")
+    );
 
     // A page out of scope does the same and is not watched: nothing of it
     // is replaced, and it finds no way to report.

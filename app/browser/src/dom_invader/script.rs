@@ -38,6 +38,7 @@ pub const SINKS: &[&str] = &[
     "xhr.setRequestHeader.name",
     "xhr.setRequestHeader.value",
     "websocket",
+    "postMessage",
     "script.text",
     "input.value",
     "anchor.href",
@@ -85,7 +86,7 @@ pub(crate) struct Names {
 /// The script every new document gets. It watches nothing until [`allow`]
 /// names the document's address.
 #[cfg(unix)]
-pub(crate) fn build(names: &Names, canary: &str) -> String {
+pub(crate) fn build(names: &Names, canary: &str, clobbering: bool) -> String {
     let text = |value: &str| serde_json::Value::from(value).to_string();
     let attributes: Vec<&str> = (SINKS.iter())
         .filter_map(|sink| sink.strip_prefix(SET_ATTRIBUTE))
@@ -94,8 +95,23 @@ pub(crate) fn build(names: &Names, canary: &str) -> String {
         .replace("%BINDING%", &names.binding)
         .replace("%SIGNAL%", &names.signal)
         .replace("%SECRET%", &text(&names.secret))
+        .replace("%GADGET%", super::GADGET_MARK)
         .replace("%CANARY%", &text(canary))
+        .replace("%CLOBBERING%", if clobbering { "true" } else { "false" })
         .replace("%ATTRIBUTES%", &serde_json::json!(attributes).to_string())
+}
+
+/// The script of a gadget run: each of [`super::GADGET_NAMES`] becomes a
+/// property of `Object.prototype` that holds the canary and its own name,
+/// unless the page's world has the name already. Not enumerable, so that a
+/// page's loops over its objects do not change.
+#[cfg(unix)]
+pub(crate) fn gadgets(canary: &str) -> String {
+    format!(
+        "(function () {{ var names = {}; for (var i = 0; i < names.length; i++) {{ try {{ if (!(names[i] in Object.prototype)) {{ Object.defineProperty(Object.prototype, names[i], {{value: \"{canary}{}\" + names[i] + \"-\", writable: true, configurable: true, enumerable: false}}); }} }} catch (e) {{}} }} }})();",
+        serde_json::json!(super::GADGET_NAMES),
+        super::GADGET_MARK,
+    )
 }
 
 /// The small script that runs after [`build`]'s and tells it that the
@@ -135,7 +151,15 @@ mod tests {
             secret: "TOPSECRET".into(),
             signal: "wps".into(),
         };
-        let script = build(&names, "canary");
+        let script = build(&names, "canary", false);
+        assert!(script.contains("var CLOBBERING = false;"));
+        assert!(build(&names, "canary", true).contains("var CLOBBERING = true;"));
+        let run = gadgets("canary");
+        assert!(
+            run.contains(r#""canary-gadget-" + names[i] + "-""#),
+            "{run}"
+        );
+        assert!(run.contains(r#""transport_url""#));
         assert!(!script.contains('%'), "a mark was left in the script");
         assert!(
             script.contains(r#"["onclick","srcdoc","href","action","src","data","formaction"]"#)

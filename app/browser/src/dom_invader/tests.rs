@@ -54,6 +54,7 @@ impl Bench {
         let settings = Settings {
             on: true,
             canary: "canary77".into(),
+            clobbering: false,
         };
         set(&shared, settings);
         let (send, sent) = channel();
@@ -475,6 +476,162 @@ fn a_report_is_taken_only_from_a_document_that_was_checked() {
     bench.shared.scope.lock().add_url(page, false);
     bench.script_reports(&message("sink", "Function", "canary77", page));
     assert_eq!(taken(&bench), (1, 1));
+}
+
+#[test]
+fn a_web_message_is_recorded_and_can_be_sent_again_changed() {
+    let mut bench = Bench::new();
+    let page = "http://in.test/page";
+    bench.load(page);
+    let got = json!({"k": "message", "i": 1, "v": "{\"cmd\":\"go\"}", "l": 12, "t": "json",
+        "g": "http://other.test", "r": "another window", "w": 1, "h": 2, "u": page});
+    bench.script_reports(&got.to_string());
+    let message = bench.visit().messages[0].clone();
+    assert_eq!(message.data, "{\"cmd\":\"go\"}");
+    assert_eq!(message.kind, DataKind::Json);
+    assert_eq!(
+        (message.origin.as_str(), message.source.as_str()),
+        ("http://other.test", "another window")
+    );
+    assert!(message.trusted && message.listeners == 2 && message.read.is_none());
+    // The handlers used the data and never asked who sent it.
+    bench.script_reports(&json!({"k": "handled", "i": 1, "d": 1, "o": 0, "s": 0}).to_string());
+    let read = bench.visit().messages[0].read.unwrap();
+    assert_eq!((read.data, read.origin, read.source), (true, false, false));
+    // Without the secret it is the page's own call, not a message.
+    bench.report(&got.to_string());
+    assert_eq!((bench.visit().messages.len(), bench.visit().forged), (1, 1));
+
+    // Sent again, changed: in the script context that got it.
+    bench.sent();
+    bench.driver.resend(
+        message.key,
+        "{\"__proto__\":{\"x\":1}}",
+        DataKind::Json,
+        "https://evil.test",
+    );
+    let sent = bench.sent();
+    assert_eq!(sent[0]["method"], "Runtime.evaluate");
+    assert_eq!(sent[0]["params"]["contextId"], bench.context);
+    assert_eq!(
+        sent[0]["params"]["expression"],
+        r#"window.dispatchEvent(new MessageEvent("message", {data: JSON.parse("{\"__proto__\":{\"x\":1}}"), origin: "https://evil.test", source: window}))"#
+    );
+    bench
+        .driver
+        .resend(message.key, "a\"b\n", DataKind::Text, "null");
+    let sent = bench.sent();
+    assert!(
+        sent[0]["params"]["expression"]
+            .as_str()
+            .unwrap()
+            .contains(r#"{data: "a\"b\n", origin: "null","#)
+    );
+    // A key that is not known does nothing.
+    bench.driver.resend(999, "x", DataKind::Text, "null");
+    assert!(bench.sent().is_empty());
+    // The document is gone: nothing is sent, and the view is told why.
+    bench.load("http://in.test/next");
+    bench.sent();
+    bench
+        .driver
+        .resend(message.key, "x", DataKind::Text, "null");
+    assert!(bench.sent().is_empty());
+    assert!(resend_notice(&bench.shared).contains("gone"));
+    // What the caller is told before anything goes to a browser.
+    resend(
+        &bench.shared,
+        message.key,
+        "{not json",
+        DataKind::Json,
+        "null",
+    );
+    assert_eq!(resend_notice(&bench.shared), "The data is not JSON.");
+    resend(&bench.shared, message.key, "x", DataKind::Text, "null");
+    assert_eq!(resend_notice(&bench.shared), "Not connected to a browser.");
+}
+
+#[test]
+fn pollution_a_gadget_and_a_name_that_was_not_defined_are_kinds_of_their_own() {
+    let mut bench = Bench::new();
+    let page = "http://in.test/page";
+    bench.load(page);
+    bench.script_reports(&message(
+        "pollution",
+        "Object.prototype",
+        "canary77=canary77",
+        page,
+    ));
+    bench.script_reports(&message("pollution", "Array.prototype", "canary77=1", page));
+    bench.script_reports(&message(
+        "sink",
+        "element.innerHTML",
+        "canary77-gadget-html-",
+        page,
+    ));
+    // Clobbering was not asked for: such a report is not taken.
+    let element = "<a id=\"appConfig\">";
+    bench.script_reports(&message("clobber", "element.innerHTML", element, page));
+    let visit = bench.visit();
+    let kinds: Vec<Kind> = visit.findings.iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, [Kind::Pollution, Kind::Gadget]);
+    assert_eq!(visit.not_taken, 2);
+    let mut settings = settings(&bench.shared);
+    settings.clobbering = true;
+    set(&bench.shared, settings);
+    bench.driver.apply_settings();
+    let script = bench.sent();
+    let source = script.last().unwrap()["params"]["source"].as_str().unwrap();
+    assert!(source.contains("var CLOBBERING = true;"));
+    bench.script_reports(&message("clobber", "element.innerHTML", element, page));
+    bench.script_reports(&message("clobber", "window", "appConfig", page));
+    let visit = bench.visit();
+    assert_eq!(
+        (visit.findings.len(), visit.findings[2].kind),
+        (3, Kind::Clobber)
+    );
+}
+
+/// A gadget run loads the page once more with its script, and the script
+/// goes when that load is there.
+#[test]
+fn a_gadget_run_is_for_one_load_of_the_page() {
+    let mut bench = Bench::new();
+    let page = "http://in.test/page";
+    bench.load(page);
+    bench.script_reports(&message(
+        "pollution",
+        "Object.prototype",
+        "canary77=canary77",
+        page,
+    ));
+    let visit = bench.visit().id;
+    bench.sent();
+    bench.driver.look_for_gadgets(visit);
+    let sent = bench.sent();
+    assert_eq!(sent[0]["method"], "Page.addScriptToEvaluateOnNewDocument");
+    assert!(
+        sent[0]["params"]["source"]
+            .as_str()
+            .unwrap()
+            .contains("canary77-gadget-")
+    );
+    assert_eq!(sent[1]["method"], "Page.reload");
+    assert_eq!(sent.len(), 2);
+    let answer = json!({"id": sent[0]["id"], "sessionId": "S", "result": {"identifier": "9"}});
+    bench.driver.message(answer.to_string().as_bytes());
+    let sent = bench.load(page);
+    assert_eq!(sent.len(), 1, "nothing but the request going on");
+    let sent = bench.sent();
+    assert_eq!(
+        sent[0]["method"],
+        "Page.removeScriptToEvaluateOnNewDocument"
+    );
+    assert_eq!(sent[0]["params"]["identifier"], "9");
+    // The page of a visit that is no longer in its tab cannot be loaded again.
+    bench.driver.look_for_gadgets(visit);
+    assert!(bench.sent().is_empty());
+    assert!(resend_notice(&bench.shared).contains("no longer"));
 }
 
 #[test]

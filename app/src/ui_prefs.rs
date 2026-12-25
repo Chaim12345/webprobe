@@ -850,6 +850,8 @@ pub struct ToolPrefs {
     pub dom_invader: bool,
     /// The text DOM Invader follows. Empty: one is made when it is needed.
     pub dom_invader_canary: String,
+    /// DOM Invader also reports a sink that is given an element.
+    pub dom_invader_clobbering: bool,
 }
 
 impl ToolPrefs {

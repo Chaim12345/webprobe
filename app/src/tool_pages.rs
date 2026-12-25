@@ -564,6 +564,7 @@ mod tests {
             browser_log_folder: "/tmp/browser-logs".into(),
             dom_invader: true,
             dom_invader_canary: "canary-1".into(),
+            dom_invader_clobbering: true,
             last_intercept: false,
         };
         let mut json = serde_json::json!({"user_options": {}});
