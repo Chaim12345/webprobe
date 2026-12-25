@@ -47,6 +47,7 @@ mod schedule;
 use hist_view::HistView;
 mod target_view;
 use target_view::TargetView;
+mod ext_downloads;
 mod ext_view;
 use ext_view::ExtView;
 mod intruder_view;

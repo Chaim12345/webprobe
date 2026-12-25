@@ -4,8 +4,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 366 |
-| missing | 14 |
+| present | 369 |
+| missing | 11 |
 | not planned | 46 |
 | not a control | 15 |
 
@@ -311,6 +311,9 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | context menu item | Unload | Extensions > Installed [menu on table [Loaded, Type, Name, AI enabled...]] | the "Loaded" box of the row |
 | present | context menu item | Auto-reload when file changes [ ] | Extensions > Installed [menu on table [Loaded, Type, Name, AI enabled...]] | "Reload extension automatically when file changes" |
 | present | label | Burp Extender APIs | Extensions > APIs | the APIs tab |
+| present | button | Download starter project | Extensions > APIs | the APIs tab |
+| present | button | Download interface files | Extensions > APIs | the APIs tab |
+| present | button | Download Javadoc files | Extensions > APIs | the APIs tab |
 | present | column | Loaded | Extensions > Installed | the walk did not open it; the text is in the code of the interface |
 | present | column | Auto-reload | Extensions > Installed | the walk did not open it; the text is in the code of the interface |
 | present | check box | Extension loaded | Extensions > Installed > Details | the walk did not open it; the text is in the code of the interface |
@@ -329,9 +332,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | label | Updated | Extensions > BApp Store | the details of the selected BApp |
 | present | label | Showing all items | Extensions > Bambda library | the walk did not open it; the text is in the code of the interface |
 | present | button | New script | Extensions > Bambda library | the Bambda library's "New" button |
-| missing | button | Download starter project | Extensions > APIs | UG-19 |
-| missing | button | Download interface files | Extensions > APIs | UG-19 |
-| missing | button | Download Javadoc files | Extensions > APIs | UG-19 |
 | not planned | column | AI credits used | Extensions > Installed | WebProbe has no AI credits |
 | not planned | toggle | Featured | Extensions > BApp Store | the store's own editing and ratings |
 | not planned | toggle | Recently updated | Extensions > BApp Store | the store's own editing and ratings |

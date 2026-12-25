@@ -24,7 +24,7 @@ present | Extensions | Auto-reload when file changes.* | "Reload extension autom
 not planned | Extensions | Featured|Recently updated|Submit rating|Overall|CPU | the store's own editing and ratings
 not a control | Extensions | MCP Server|Daniel S, .* | the BApp that was selected
 present | Extensions | Burp Extender APIs | the APIs tab
-missing | Extensions | Download (starter project|interface files|Javadoc files) | UG-19
+present | Extensions | Download (starter project|interface files|Javadoc files) | the APIs tab
 not planned | Extensions | Browse scripts on GitHub|View GitHub repository | PortSwigger's script collection
 not planned | Academy|Discover | .* | PortSwigger's own service
 

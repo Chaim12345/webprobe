@@ -436,9 +436,12 @@ impl Lookup {
                 rd.flatten()
                     .map(|e| e.path())
                     .filter(|p| {
+                        // Not its sources or its documentation, which a user
+                        // can download too.
                         p.file_name()
                             .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with("montoya-api-") && n.ends_with(".jar"))
+                            .and_then(|n| n.strip_prefix("montoya-api-")?.strip_suffix(".jar"))
+                            .is_some_and(|v| v.bytes().all(|b| b == b'.' || b.is_ascii_digit()))
                     })
                     .collect()
             })
@@ -1308,9 +1311,14 @@ mod tests {
             stale_jar,
             "no capable jar: the first existing candidate stands; Burp's is ignored"
         );
-        // The pinned jar WebProbe downloaded wins over a stale .m2 jar.
+        // What WebProbe downloaded for the user to read is not the API.
         let maven = data.join("maven");
         std::fs::create_dir_all(&maven).unwrap();
+        for kind in ["sources", "javadoc"] {
+            std::fs::write(maven.join(format!("montoya-api-2026.7-{kind}.jar")), "x").unwrap();
+        }
+        assert_eq!(lk.montoya_jar().unwrap(), stale_jar);
+        // The pinned jar WebProbe downloaded wins over a stale .m2 jar.
         let fetched = maven.join("montoya-api-2026.7.jar");
         std::fs::write(&fetched, &capable).unwrap();
         assert_eq!(lk.montoya_jar().unwrap(), fetched);
