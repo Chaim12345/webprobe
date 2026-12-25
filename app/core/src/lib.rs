@@ -20,6 +20,7 @@ pub use webprobe_engine::api_client;
 pub use webprobe_engine::api_defs;
 pub use webprobe_engine::api_workbench;
 pub use webprobe_engine::audit_plan;
+pub use webprobe_engine::authn;
 pub use webprobe_engine::authz;
 pub use webprobe_engine::collection_security;
 #[cfg(feature = "agent")]
