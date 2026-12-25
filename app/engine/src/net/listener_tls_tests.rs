@@ -134,11 +134,14 @@ fn settings_that_cannot_be_used_are_refused_and_change_nothing() {
     };
     let fixed = |host: &str| with(CertificateMode::FixedHost { host: host.into() });
     let file = |file: &str| with(CertificateMode::Custom { file: file.into() });
+    // A full path on every system: "/nowhere" is not one on Windows.
+    let missing = std::env::temp_dir().join("wp-listener-no-such-folder/all.p12");
+    let missing = missing.to_str().unwrap().to_string();
     for (settings, why) in [
         (fixed("  "), ListenerTlsError::NoHost),
         (file(""), ListenerTlsError::NoFile),
         (file("relative.p12"), ListenerTlsError::NoFile),
-        (file("/nowhere/at/all.p12"), ListenerTlsError::Unreadable),
+        (file(&missing), ListenerTlsError::Unreadable),
     ] {
         assert_eq!(set_listener_tls(&shared, 8080, settings, ""), Err(why));
     }
