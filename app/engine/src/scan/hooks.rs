@@ -18,6 +18,11 @@ impl ScanHooks for LiveHooks {
     }
 
     fn passive_check_live(&self, shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
+        // The exchange itself must go through; the log says why it was not
+        // audited.
+        if !live_audit_can_run(shared) {
+            return Vec::new();
+        }
         passive_check_live(shared, e)
     }
 

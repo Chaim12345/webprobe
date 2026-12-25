@@ -771,6 +771,8 @@ mod tests {
     /// #1698: Escape closes the configuration editor and saves nothing.
     #[test]
     fn escape_closes_the_configuration_editor() {
+        webprobe_active_checks::register();
+        webprobe_passive_checks::register();
         let mut app = App::new(net::Shared::in_memory());
         let ctx = egui::Context::default();
         let (config, speed, accuracy) = current(&app);

@@ -61,6 +61,14 @@ similar = { version = "3.2.1", default-features = false, features = ["std"] }
 encoding_rs = "0.8"
 chardetng = "1"
 zeroize = "1"
+# JSON Web Encryption (jwe.rs): AES-GCM for the content and for A*GCMKW; its
+# `aes` block cipher also carries AES-CBC and AES key wrap. ECDH on the two
+# curves the JWT keys use. `sha1` 0.11 is the digest generation `rsa` 0.10
+# takes for RSA-OAEP.
+aes-gcm = "0.11"
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "alloc"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdh", "alloc"] }
+sha1-oaep = { package = "sha1", version = "0.11", default-features = false }
 png = "0.18"
 memchr = "2"
 # TCP keep-alive with a chosen idle time, on every platform.

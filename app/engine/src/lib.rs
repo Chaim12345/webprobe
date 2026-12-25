@@ -18,6 +18,7 @@ pub mod burp_project;
 pub mod ca_export;
 mod cdp;
 pub mod collection_security;
+pub mod conversion_tag_defs;
 pub mod conversion_tags;
 pub mod crawl;
 pub mod crawl_confine;

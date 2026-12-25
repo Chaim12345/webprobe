@@ -183,7 +183,7 @@ pub fn moved_requests(req: &str, moves: ParamMoves) -> Vec<Moved> {
 /// Collaborator payloads are not allocated for these requests. Returns
 /// whether any item failed (scanner error handling).
 pub fn run_moved_points(
-    cx: &crate::scan::checks::ScanCtx,
+    cx: &crate::scan::ScanCtx,
     config: &crate::scan_config::ScanConfig,
 ) -> bool {
     if !config.param_moves.any() {
@@ -210,7 +210,7 @@ pub fn run_moved_points(
         let mut entry = cx.entry.clone();
         entry.method = parts.method.clone();
         entry.req_raw = moved.req.as_str().into();
-        let variant = crate::scan::checks::ScanCtx::start(
+        let variant = crate::scan::ScanCtx::start(
             cx.shared.clone(),
             entry,
             moved.req,
@@ -224,7 +224,7 @@ pub fn run_moved_points(
             cx.host_scope.clone(),
             cx.collect_gen,
         );
-        failed |= crate::scan::checks::run_point_checks(&variant, &[point]);
+        failed |= (crate::scan::active_checks_registered().run_point_checks)(&variant, &[point]);
     }
     failed
 }

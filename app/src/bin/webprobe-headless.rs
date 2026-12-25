@@ -2326,7 +2326,7 @@ fn resolve_check_ids(names: &[String]) -> Result<Vec<&'static str>, String> {
 /// retire.js repository (roadmap review G-4): without it the check reports
 /// nothing, which would otherwise look like a clean result.
 fn vulnerable_js_note(shared: &net::Shared) {
-    let id = scan::retirejs::CH_VULNERABLE_JS.id;
+    let id = webprobe_passive_checks::retirejs::CH_VULNERABLE_JS.id;
     if !scan_config::run_config(shared).lock().check_enabled(id) {
         return;
     }
@@ -5087,7 +5087,11 @@ fn main() {
     webprobe_core::mr_script::install();
     webprobe_core::diagnostics::init_stderr();
     webprobe_core::notice::set_console(|line| eprintln!("webprobe-headless: {line}"));
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     webprobe_core::register_runtime();
+    // The user's JWT keys: one file for the desktop app and these programs.
+    webprobe_core::jwt_keys::use_user_file(webprobe_core::jwt_keys::default_user_file());
     #[cfg(feature = "agent")]
     webprobe_report::agent_tools::register();
     // #1026 (1): built with the `keychain` feature, a headless run uses the
@@ -5175,6 +5179,8 @@ mod tests {
 
     #[test]
     fn disable_check_names_resolve_with_or_without_their_prefix() {
+        webprobe_active_checks::register();
+        webprobe_passive_checks::register();
         let ids = super::resolve_check_ids(&[
             "active.client-side-desync".to_string(),
             "client-side-desync".to_string(),

@@ -2011,6 +2011,8 @@ mod tests {
     /// while they were being checked.
     #[test]
     fn a_passive_scan_adds_its_issues_and_ends_with_its_project() {
+        webprobe_active_checks::register();
+        webprobe_passive_checks::register();
         let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: session=abc\r\n\r\n<form><input type=password name=p></form>";
         let scan = |replaced: bool| {
             let shared = Shared::in_memory();
