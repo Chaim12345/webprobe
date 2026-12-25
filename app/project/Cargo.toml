@@ -1,0 +1,45 @@
+[package]
+name = "webprobe-project"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# F-26 (#1317): the item identity in a project file, as in the engine.
+f26 = ["webprobe-engine-base/f26"]
+# As in the engine: a test build keeps its files out of the user's folders.
+test-ca = ["webprobe-engine-base/test-ca"]
+# As in the engine: what the tests of the crates above need.
+test-support = []
+
+[dependencies]
+webprobe-analysis = { path = "../analysis" }
+webprobe-collab = { path = "../collab" }
+webprobe-engine-base = { path = "../engine" }
+webprobe-intruder = { path = "../intruder" }
+webprobe-session = { path = "../session" }
+webprobe-support = { path = "../support" }
+webprobe-upstream = { path = "../upstream" }
+base64.workspace = true
+flate2.workspace = true
+# Packs and unpacks the messages of a project file: raw deflate as before, two
+# to three times faster than zlib.
+libdeflater = "1.27"
+memmap2.workspace = true
+rand.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror = "2"
+time.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+webprobe-scan-state = { path = "../scan_state" }
+webprobe-engine-base = { path = "../engine", features = ["test-ca", "test-support"] }

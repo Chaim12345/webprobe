@@ -12,9 +12,9 @@ workspace = true
 # What each one does is written in engine/Cargo.toml.
 [features]
 default = []
-test-ca = ["webprobe-engine-base/test-ca"]
+test-ca = ["webprobe-engine-base/test-ca", "webprobe-project/test-ca"]
 keychain = ["webprobe-engine-base/keychain"]
-f26 = ["webprobe-engine-base/f26", "webprobe-agent?/f26"]
+f26 = ["webprobe-engine-base/f26", "webprobe-agent?/f26", "webprobe-project/f26"]
 legacy-tls = ["webprobe-engine-base/legacy-tls"]
 # F-22: the agentic task support, a crate of its own.
 agent = ["dep:webprobe-agent"]
@@ -22,3 +22,4 @@ agent = ["dep:webprobe-agent"]
 [dependencies]
 webprobe-agent = { path = "../agent", optional = true }
 webprobe-engine-base = { path = "../engine" }
+webprobe-project = { path = "../project" }
