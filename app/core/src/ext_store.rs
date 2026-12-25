@@ -311,7 +311,8 @@ pub fn start_with(
 ) -> Result<LoadedExtension, StartError> {
     let mut loaded = match item.kind {
         Kind::Java => {
-            crate::bapp_bundle::check_before_start(item.source.trim()).map_err(StartError::Bapp)?;
+            let file = crate::bapp_bundle::check_before_start(item.source.trim())
+                .map_err(StartError::Bapp)?;
             let data = crate::ext_host::with_host(shared, |h| {
                 h.saved_data.get(item.source.trim()).cloned()
             });
@@ -324,7 +325,7 @@ pub fn start_with(
             opts.headless |= headless;
             LoadedExtension::new(
                 crate::ext_host::JavaSidecar::spawn_opts(
-                    item.source.trim(),
+                    &file,
                     Some(crate::ext_calls::host_link(shared)),
                     opts,
                 )

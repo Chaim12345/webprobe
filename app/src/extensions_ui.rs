@@ -1288,7 +1288,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         st.empty_message = Some(if loading {
             String::new()
         } else if search.trim().is_empty() {
-            "No extensions installed. Add one with the Add button.".into()
+            "No extensions installed. Add one with the Add button, or drop its file here.".into()
         } else {
             "No extension matches the search.".into()
         });
@@ -1410,7 +1410,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                     drop(e);
                     save(app);
                     if let Some(source) = source {
-                        webprobe_core::bapp_store::removed_in_background(&app.shared, &source);
+                        webprobe_core::bapp_file::removed_in_background(&app.shared, &source);
                     }
                 }
             }
@@ -1567,12 +1567,18 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                         if let Some(t) = hooks.tab_title() {
                             rows.push(("Tab", t));
                         }
+                        if let Some(src) = source {
+                            rows.extend(crate::bapp_file_ui::details(&app.shared, src));
+                        }
                         for (k, v) in rows {
                             ui.label(RichText::new(k).size(12.5).color(theme::ink()));
                             ui.label(RichText::new(v).size(12.5).color(theme::ink_dim()));
                             ui.end_row();
                         }
                     });
+                if let Some(src) = source {
+                    crate::bapp_file_ui::description(app, ui, src);
+                }
                 if let Some(u) = hooks.ui() {
                     ext_ui_section(ui, hooks.as_ref(), &u);
                 }
@@ -1662,6 +1668,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
+    crate::bapp_file_ui::take_dropped(app, ui);
     add_dialog(app, ui.ctx());
 }
 
@@ -1743,6 +1750,29 @@ pub(crate) fn add_result_of(
             errors: e.split(" | ").map(str::to_string).collect(),
             ..AddResult::default()
         },
+    }
+}
+
+/// Puts how the install of a BApp's file ended on the dialog's result screen.
+fn bapp_done(app: &App) -> impl FnOnce(crate::bapp_file_ui::Ended) + Send + 'static {
+    let slot = std::sync::Arc::clone(&app.ext.add_result);
+    let loading = std::sync::Arc::clone(&app.ext.loading);
+    let shared = std::sync::Arc::clone(&app.shared);
+    move |result| {
+        let result = match result {
+            Ok((name, live)) => AddResult {
+                loaded: true,
+                name,
+                live,
+                ..Default::default()
+            },
+            Err(e) => add_result_of(Err(e.0)),
+        };
+        if let Ok(mut slot) = slot.lock() {
+            *slot = Some(result);
+        }
+        loading.store(false, std::sync::atomic::Ordering::SeqCst);
+        shared.wake();
     }
 }
 
@@ -1856,6 +1886,10 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                 }
                 return;
             }
+            if let Some(wanted) = crate::bapp_file_ui::question(app, ui, bapp_done(app)) {
+                close = !wanted;
+                return;
+            }
             ui.label(RichText::new("Extension details").strong().size(13.0));
             ui.horizontal(|ui| {
                 ui.label("Extension type:");
@@ -1882,7 +1916,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                         "python3 -I extensions/examples/marker_reflection.py",
                     ),
                     webprobe_core::ext_store::Kind::Java => {
-                        ("Extension file (.jar, .py or .rb):", "/path/to/extension.jar")
+                        ("Extension file (.jar, .bapp, .py or .rb):", "/path/to/extension.jar")
                     }
                     webprobe_core::ext_store::Kind::Wasm => (
                         "Extension manifest (extension.toml):",
@@ -1910,13 +1944,15 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                 ui.label(RichText::new(note).size(12.0).color(theme::ink_dim()));
                 ui.add_space(4.0);
             }
+            let bundle = webprobe_core::bapp_file::is_bundle(&app.ext.add_path);
             ui.add_enabled(
-                !loading,
+                !loading && !bundle,
                 egui::Checkbox::new(
                     &mut app.ext.add_auto_reload,
                     "Reload extension automatically when file changes",
                 ),
-            );
+            )
+            .on_disabled_hover_text("A BApp is loaded from a copy of its file");
             ui.add_space(6.0);
             let routing = &mut app.ext.add_routing;
             stream_choice(
@@ -1951,6 +1987,11 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                     .on_disabled_hover_text(problem.unwrap_or("Enter the extension first"))
                     .clicked()
                 {
+                    if webprobe_core::bapp_file::is_bundle(&app.ext.add_path) {
+                        let done = bapp_done(app);
+                        crate::bapp_file_ui::read(app, done);
+                        return;
+                    }
                     let item = webprobe_core::ext_store::Installed {
                         kind: app.ext.add_kind,
                         source: app.ext.add_path.trim().to_string(),
@@ -1993,6 +2034,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
         });
     if !open || close {
         app.ext.add_open = false;
+        app.ext.bapp_ask.clear();
         if let Ok(mut r) = app.ext.add_result.lock() {
             *r = None;
         }

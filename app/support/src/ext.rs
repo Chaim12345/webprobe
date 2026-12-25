@@ -336,9 +336,11 @@ pub trait ProxyHooks: Send + Sync {
     /// Run the extension's session handling action `name` on a request
     /// (session rule "invoke extension"); the request it returns is sent.
     /// `_ran`: what the macro sent and got that ran for this request before,
-    /// if one did.
+    /// if one did. `_tool`: the tool that sends the request; for the
+    /// extension's own requests, "Extensions".
     fn session_action(
         &self,
+        _tool: &str,
         name: &str,
         _svc: &HttpService,
         _req: &[u8],

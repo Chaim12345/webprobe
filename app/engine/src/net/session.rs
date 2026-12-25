@@ -3,6 +3,7 @@
 
 use webprobe_support::ext::MenuMessage;
 
+use super::rule_edits::{MATCH_REPLACE, SET_VALUES, UPDATE_HEADER};
 use super::*;
 
 tool_slot!(
@@ -16,10 +17,16 @@ tool_slot!(
 /// header, set a cookie value, use the cookie jar, run a macro, check the
 /// session is valid, run a post-request macro). "use cookie" is WebProbe's
 /// older "reuse the newest Set-Cookie value from history".
-pub const SESSION_ACTIONS: [&str; 11] = [
+pub const SESSION_ACTIONS: [&str; 17] = [
     "set header",
+    UPDATE_HEADER,
     "set cookie",
     "set parameter",
+    SET_VALUES[0].0,
+    SET_VALUES[1].0,
+    SET_VALUES[2].0,
+    SET_VALUES[3].0,
+    MATCH_REPLACE,
     "use cookie",
     "use cookie jar",
     "run macro",
@@ -361,12 +368,15 @@ pub fn apply_session_rules(
     default_port: u16,
     https: bool,
 ) -> Result<Vec<u8>, String> {
+    let ctx = SendContext::capture();
+    let (host, _) = host_of(&util::parse_http(req), default_port);
+    let with_cookies = super::tool_log::jar_cookies(shared, &ctx, "Proxy", (&host, https), req);
     // The Proxy signs later, after match and replace (`sign_proxied`).
     apply_rules(
         shared,
-        &SendContext::capture(),
+        &ctx,
         "Proxy",
-        req,
+        (req, &with_cookies),
         (default_port, https),
         false,
     )
@@ -503,7 +513,10 @@ fn rule_skipped(
     if !in_urls {
         return Some("the URL is not in the rule's scope");
     }
+    // Burp's documentation: that action works on the entire request and does
+    // not take the parameter scope into account.
     let named = rule.named_params.is_empty()
+        || rule.action == MATCH_REPLACE
         || (rule.named_params.iter())
             .any(|name| crate::macros::param_location(req, name).is_some());
     (!named).then_some("the request has none of the rule's parameters")
@@ -522,7 +535,7 @@ pub(super) fn rules_need_body(
     rules.into_iter().any(|mut rule| {
         let head_only = matches!(
             rule.action.as_str(),
-            "set header" | "set cookie" | "use cookie" | "use cookie jar"
+            "set header" | UPDATE_HEADER | "set cookie" | "use cookie" | "use cookie jar"
         ) && rule.named_params.is_empty()
             // A value made from the body (`conversion_tags::session_value`).
             && !["{request:body}", "{request:param:"]
@@ -540,6 +553,9 @@ pub(super) fn rules_need_body(
 /// * set header: `Name: value`
 /// * set cookie: `name=value`, replacing that cookie in the request
 /// * set parameter: `name=value`, where the request has that parameter
+/// * update header, update parameter or cookie: only what the request has;
+///   "update or add ..." adds it where the request has none
+/// * match and replace: every match in the request line, headers and body
 /// * use cookie: reuse the newest Set-Cookie value of that name from history
 /// * use cookie jar: put the jar's cookies for this URL on the request
 /// * run macro: run the named macro first, then update the request's
@@ -570,11 +586,24 @@ pub fn apply_session_rules_for(
     default_port: u16,
     https: bool,
 ) -> Result<Vec<u8>, String> {
-    apply_rules(shared, ctx, tool, req, (default_port, https), true).map_err(|e| e.0)
+    apply_rules_to(shared, ctx, tool, (req, req), (default_port, https)).map_err(|e| e.0)
+}
+
+/// [`apply_session_rules_for`] for a request the cookie jar has been through:
+/// `built` is the request as the tool made it. What an audit put in is found
+/// by that one, so that a cookie the jar refreshed is not taken for a payload.
+pub(super) fn apply_rules_to(
+    shared: &Shared,
+    ctx: &SendContext,
+    tool: &str,
+    (built, req): (&[u8], &[u8]),
+    at: (u16, bool),
+) -> Result<Vec<u8>, Refused> {
+    apply_rules(shared, ctx, tool, (built, req), at, true)
 }
 
 /// Why the rules stopped a request: what the caller reports in its place.
-struct Refused(String);
+pub(super) struct Refused(pub(super) String);
 
 /// [`apply_session_rules_for`]; `sign` is whether the "sign request" rules
 /// are done at the end, or left to the caller (the Proxy, which has match
@@ -583,7 +612,7 @@ fn apply_rules(
     shared: &Shared,
     ctx: &SendContext,
     tool: &str,
-    req: &[u8],
+    (built, req): (&[u8], &[u8]),
     (default_port, https): (u16, bool),
     sign: bool,
 ) -> Result<Vec<u8>, Refused> {
@@ -606,7 +635,7 @@ fn apply_rules(
     let from_jar = |rule: &SessionRule, out: &[u8]| {
         let jar = shared.session.cookie_jar.lock();
         jar.apply_some(out, &host, https, util::now_secs(), |name| {
-            rule.cookies.admits(name) && ctx.sets_cookie(out, name)
+            rule.cookies.admits(name) && ctx.sets_cookie(built, name)
         })
     };
     // What the last macro run for this request answered.
@@ -659,7 +688,7 @@ fn apply_rules(
         if let Some(last) = &last {
             let mut unfilled = Vec::new();
             for name in crate::macros::param_names(&out) {
-                if !rule.params.admits(&name) || !ctx.sets_param(&out, &name) {
+                if !rule.params.admits(&name) || !ctx.sets_param(built, &name) {
                     continue;
                 }
                 match last.value(&name) {
@@ -679,7 +708,7 @@ fn apply_rules(
                 };
                 // A line break would start another header.
                 if rule.params.admits(name)
-                    && ctx.sets_header(&out, header)
+                    && ctx.sets_header(built, header)
                     && !value.contains(['\r', '\n'])
                 {
                     out = util::replace_or_add_header(&out, header, value);
@@ -737,11 +766,20 @@ fn apply_rules(
             continue;
         }
         match rule.action.as_str() {
-            "set header" => {
+            action @ ("set header" | UPDATE_HEADER) => {
                 let Some(filled) = fill(&rule, &out) else {
                     continue;
                 };
                 if let Some((name, value)) = filled.split_once(':') {
+                    if !ctx.sets_header(built, name.trim()) {
+                        trace.note("The scan's payload is in that header: it was left as it is");
+                        continue;
+                    }
+                    if action == UPDATE_HEADER && !super::rule_edits::has_header(&out, name.trim())
+                    {
+                        trace.note("The request does not have that header");
+                        continue;
+                    }
                     out = webprobe_support::util::replace_or_add_header(
                         &out,
                         name.trim(),
@@ -759,7 +797,7 @@ fn apply_rules(
                     continue;
                 };
                 if let Some((name, value)) = filled.split_once('=')
-                    && ctx.sets_cookie(&out, name.trim())
+                    && ctx.sets_cookie(built, name.trim())
                 {
                     out = set_request_cookie(&out, name.trim(), value.trim());
                     say(format!(
@@ -774,7 +812,7 @@ fn apply_rules(
                     continue;
                 };
                 if let Some((name, value)) = filled.split_once('=')
-                    && ctx.sets_param(&out, name.trim())
+                    && ctx.sets_param(built, name.trim())
                 {
                     out = crate::macros::substitute_param(&out, name.trim(), value.trim());
                     say(format!(
@@ -784,8 +822,25 @@ fn apply_rules(
                     ));
                 }
             }
+            MATCH_REPLACE => {
+                let pattern = (rule.check.as_str(), rule.check_how.regex);
+                match super::rule_edits::match_and_replace(ctx, built, &out, pattern, &rule.value) {
+                    Ok(Some(replaced)) => {
+                        out = replaced;
+                        say(format!(
+                            "Session rule '{}' replaced what it matched",
+                            rule.name
+                        ));
+                    }
+                    Ok(None) => trace.note("Nothing in the request matches"),
+                    Err(why) => say(format!(
+                        "Session rule '{}' changed nothing: {why}",
+                        rule.name
+                    )),
+                }
+            }
             "use cookie" => {
-                if ctx.sets_cookie(&out, rule.value.trim())
+                if ctx.sets_cookie(built, rule.value.trim())
                     && let Some(value) = latest_cookie(shared, rule.value.trim())
                 {
                     out = append_cookie(&out, rule.value.trim(), &value);
@@ -838,19 +893,21 @@ fn apply_rules(
                     e.ui()
                         .is_some_and(|u| u.session_actions.contains(&rule.value))
                 }) {
-                    Some(e) => match e.session_action(&rule.value, &svc, &out, &sent.borrow()) {
-                        Ok(r) => {
-                            out = r;
-                            say(format!(
-                                "Session rule '{}' invoked the extension action {}",
+                    Some(e) => {
+                        match e.session_action(tool, &rule.value, &svc, &out, &sent.borrow()) {
+                            Ok(r) => {
+                                out = r;
+                                say(format!(
+                                    "Session rule '{}' invoked the extension action {}",
+                                    rule.name, rule.value
+                                ));
+                            }
+                            Err(why) => say(format!(
+                                "Session rule '{}': the extension action {} failed: {why}",
                                 rule.name, rule.value
-                            ));
+                            )),
                         }
-                        Err(why) => say(format!(
-                            "Session rule '{}': the extension action {} failed: {why}",
-                            rule.name, rule.value
-                        )),
-                    },
+                    }
                     None => say(format!(
                         "Session rule '{}': no loaded extension provides the action {}",
                         rule.name, rule.value
@@ -927,7 +984,25 @@ fn apply_rules(
                     None => {}
                 }
             }
-            _ => {}
+            action => {
+                let Some(add) = super::rule_edits::set_value_action(action) else {
+                    continue;
+                };
+                let Some(filled) = fill(&rule, &out) else {
+                    continue;
+                };
+                let Some((name, value)) = filled.split_once('=') else {
+                    continue;
+                };
+                let (name, value) = (name.trim(), value.trim());
+                match super::rule_edits::set_value(ctx, built, &out, (name, value), add) {
+                    Ok(set) => {
+                        out = set;
+                        say(format!("Session rule '{}' set {name}", rule.name));
+                    }
+                    Err(why) => trace.note(&format!("{name} was not set: {why}")),
+                }
+            }
         }
     }
     if sign {

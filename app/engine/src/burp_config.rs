@@ -2425,17 +2425,18 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
 /// defaults as a Burp 2026 export writes them,
 /// `qa/burp-comparison-2026-12-07/mcp/project-options.json`). WebProbe's own
 /// "Target" entry has no Burp key and is not exported.
-pub const COOKIE_JAR_MONITORS: [(&str, &str); 5] = [
+pub const COOKIE_JAR_MONITORS: [(&str, &str); 6] = [
     ("monitor_proxy", "Proxy"),
     ("monitor_scanner", "Scanner"),
     ("monitor_repeater", "Repeater"),
     ("monitor_intruder", "Intruder"),
     ("monitor_sequencer", "Sequencer"),
+    ("monitor_extender", "Extensions"),
 ];
 
-/// Burp keys for traffic WebProbe never feeds into the jar (extension and
-/// Burp AI requests): exported as false; importing true is reported.
-const COOKIE_JAR_UNMODELLED: [&str; 2] = ["monitor_extender", "monitor_burp_ai"];
+/// Burp keys for traffic WebProbe never feeds into the jar (Burp AI
+/// requests): exported as false; importing true is reported.
+const COOKIE_JAR_UNMODELLED: [&str; 1] = ["monitor_burp_ai"];
 
 /// `sessions.cookie_jar`: which tools' traffic updates the cookie jar.
 pub fn add_cookie_jar_options(options: &mut Value, update_from: &[String]) {
@@ -2463,8 +2464,15 @@ pub fn add_cookie_jar_options(options: &mut Value, update_from: &[String]) {
 
 /// The tools a Burp session handling rule may name that WebProbe's cookie
 /// jar can serve.
-pub(crate) const COOKIE_JAR_USERS: [&str; 5] =
-    ["Target", "Scanner", "Repeater", "Intruder", "Sequencer"];
+pub(crate) const COOKIE_JAR_USERS: [&str; 7] = [
+    "Target",
+    "Scanner",
+    "Repeater",
+    "Intruder",
+    "Sequencer",
+    "Extensions",
+    "Proxy",
+];
 
 /// The tools whose requests get the cookie jar's cookies, read from
 /// `sessions.session_handling_rules.rules` (top level or under
@@ -2472,8 +2480,7 @@ pub(crate) const COOKIE_JAR_USERS: [&str; 5] =
 /// has enabled rules and none of them could be read (the tools then stay
 /// as they are, not cleared). An enabled rule for all URLs whose only
 /// actions are `use_cookies` is the jar's; the others are session rules
-/// ([`session_rules`]). The jar is never applied to the Proxy's own traffic, so that
-/// tool is reported too.
+/// ([`session_rules`]). A tool the jar does not serve is reported.
 pub fn cookie_jar_users_from_options(json: &Value, notes: &mut Vec<String>) -> Option<Vec<String>> {
     const KEY: &str = "sessions.session_handling_rules";
     let section = json
@@ -6282,16 +6289,20 @@ mod intercept_rule_tests {
         };
         let tree = |rules: Value| json!({"project_options": {"sessions": {"session_handling_rules": {"rules": rules}}}});
         let mut notes = Vec::new();
-        // No `enabled` key reads as on; the Proxy is reported, not kept.
+        // No `enabled` key reads as on; a tool the jar does not serve is
+        // reported, not kept.
         assert_eq!(
             cookie_jar_users_from_options(
-                &tree(json!([rule("all", json!(["Repeater", "Proxy"]))])),
+                &tree(json!([rule(
+                    "all",
+                    json!(["Repeater", "Proxy", "Burp AI"])
+                )])),
                 &mut notes
             ),
-            Some(vec!["Repeater".to_string()])
+            Some(vec!["Repeater".to_string(), "Proxy".to_string()])
         );
         assert!(
-            notes.iter().any(|n| n.contains("does not serve Proxy")),
+            notes.iter().any(|n| n.contains("does not serve Burp AI")),
             "{notes:?}"
         );
         // An empty list, or only disabled rules: no tool uses the jar.
@@ -6308,7 +6319,7 @@ mod intercept_rule_tests {
         // A rule only for a tool the jar does not serve changes nothing.
         assert_eq!(
             cookie_jar_users_from_options(
-                &tree(json!([rule("all", json!(["Proxy"]))])),
+                &tree(json!([rule("all", json!(["Burp AI"]))])),
                 &mut notes
             ),
             None
