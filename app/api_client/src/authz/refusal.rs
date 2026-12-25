@@ -32,6 +32,30 @@ pub fn set_refused_if(shared: &Shared, text: &str) -> Result<(), AuthzError> {
     Ok(())
 }
 
+/// An exchange with the host of `e` as a row of the Logger, which is what an
+/// expression is asked of.
+pub(super) fn logger_entry(e: &HistEntry, tool: &str, request: &[u8], response: &[u8]) -> LogEntry {
+    let (method, target) = super::request_target(request);
+    let headers = util::parse_http(response).headers;
+    // As the Logger's rows have it: no charset, lower case.
+    let kind = util::get_header(&headers, "Content-Type").unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or_default();
+    LogEntry {
+        tool: tool.into(),
+        ts: util::now_secs(),
+        method,
+        host: e.host.clone(),
+        port: e.port,
+        https: e.https,
+        path: target,
+        status: message::status(response).to_string(),
+        req_len: request.len(),
+        resp_len: response.len(),
+        mime: kind.trim().to_ascii_lowercase(),
+        ..LogEntry::default()
+    }
+}
+
 pub(super) struct RefusalRule(Expr);
 
 impl RefusalRule {
@@ -44,25 +68,7 @@ impl RefusalRule {
     }
 
     fn is_true_of(&self, e: &HistEntry, request: &[u8], response: &[u8]) -> bool {
-        let (method, target) = super::request_target(request);
-        let headers = util::parse_http(response).headers;
-        // As the Logger's rows have it: no charset, lower case.
-        let kind = util::get_header(&headers, "Content-Type").unwrap_or_default();
-        let kind = kind.split(';').next().unwrap_or_default();
-        let entry = LogEntry {
-            tool: "Authorization".into(),
-            ts: util::now_secs(),
-            method,
-            host: e.host.clone(),
-            port: e.port,
-            https: e.https,
-            path: target,
-            status: message::status(response).to_string(),
-            req_len: request.len(),
-            resp_len: response.len(),
-            mime: kind.trim().to_ascii_lowercase(),
-            ..LogEntry::default()
-        };
+        let entry = logger_entry(e, "Authorization", request, response);
         let exchange = Exchange::new(&entry, e.https, Some(request), Some(response));
         self.0.matches(&exchange)
     }

@@ -30,10 +30,12 @@ use webprobe_support::util;
 use crate::net::{HistEntry, SendContext, Shared, Upstream, history_host, tool_slot};
 
 pub mod follow;
+mod live_filter;
 pub mod message;
 mod refusal;
 mod values;
 
+pub use live_filter::set_follow_if;
 pub use message::{REDACTED, redacted};
 use refusal::RefusalRule;
 pub use refusal::set_refused_if;
@@ -60,6 +62,8 @@ pub enum AuthzError {
     Identity(String),
     #[error("the refusal rule: {0}")]
     RefusalRule(#[from] crate::log_expr::ExprError),
+    #[error("the live replay filter: {0}")]
+    LiveFilter(crate::log_expr::ExprError),
     #[error("history item {0} does not exist")]
     NoItem(u64),
     #[error("not a URL: {0} (give scheme://host/path)")]
@@ -316,6 +320,10 @@ pub struct ProjectAuthz {
     /// empty for none.
     #[serde(default)]
     pub refused_if: String,
+    /// An expression true of the proxied requests live replay takes; empty
+    /// for all but the parts of a page (`live_filter`).
+    #[serde(default)]
+    pub follow_if: String,
     #[serde(default, deserialize_with = "shared_rows")]
     pub rows: Vec<Arc<Row>>,
 }
@@ -333,6 +341,8 @@ impl Serialize for ProjectAuthz {
         struct Saved<'a> {
             identities: Vec<Identity>,
             refused_if: &'a str,
+            #[serde(skip_serializing_if = "str::is_empty")]
+            follow_if: &'a str,
             rows: Vec<Row>,
         }
         let hide = |e: &mut Exchange, named: &BTreeSet<String>| {
@@ -364,6 +374,7 @@ impl Serialize for ProjectAuthz {
         Saved {
             identities,
             refused_if: &self.refused_if,
+            follow_if: &self.follow_if,
             rows,
         }
         .serialize(s)
@@ -372,7 +383,10 @@ impl Serialize for ProjectAuthz {
 
 impl ProjectAuthz {
     pub fn is_empty(&self) -> bool {
-        self.identities.is_empty() && self.refused_if.is_empty() && self.rows.is_empty()
+        self.identities.is_empty()
+            && self.refused_if.is_empty()
+            && self.follow_if.is_empty()
+            && self.rows.is_empty()
     }
 }
 
@@ -402,6 +416,8 @@ struct Follow {
     generation: u64,
     queue: VecDeque<HistEntry>,
     dropped: usize,
+    /// Requests the filter left out.
+    filtered: usize,
     cursor: webprobe_session::history::Cursor,
     /// History loads seen: a loaded project is not replayed.
     seen_id: u64,
