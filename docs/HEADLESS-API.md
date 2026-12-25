@@ -1078,6 +1078,20 @@ webprobe-headless tool jwt_sign '{"token": "eyJ...", "claims": "{\"admin\":true}
 webprobe-headless tool jwt_decrypt '{"token": "eyJ...", "secret": "password"}'
 ```
 
+## Conversion tags
+
+`tags_expand` converts the tags in a text and returns the result:
+`<@base64-encode>`, a tag with arguments such as `<@hmac-sha256('key')>` or
+`<@aes-encrypt('key','AES/CBC/PKCS5Padding','iv')>`, or one of the project's
+own tags. `conversion_tags_edit` lists, defines and removes the project's own
+tags; a tag is text built from other tags and never a program. Sends by
+`repeater_send` and `intruder_attack` expand tags only with their switch on
+(`settings_set`). `docs/CONVERSION-TAGS.md` has the syntax and the tags.
+
+```sh
+webprobe-headless tool tags_expand '{"text": "sig=<@hmac-sha256(s3cret)>user=alice</@hmac-sha256>"}'
+```
+
 ## GraphQL
 
 `graphql_operations` and `graphql_build_request` read a schema from an
@@ -1206,6 +1220,7 @@ optional `delay_ms` between them).
 | `collaborator_payload` | A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions. |
 | `compare` | Compare two history exchanges in task scope by status, length and body. first_diff is an offset in the bodies; same_response also compares the headers. |
 | `bypass_forbidden` | 401/403 bypass testing (403 Bypasser style): path tricks, override headers and methods on a forbidden URL. |
+| `conversion_tags_edit` | List, define or remove the project's own conversion tags (a name, argument names and tag text); also lists the tags with arguments. |
 | `cookie_jar_clear` | Remove every cookie from the jar. |
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
 | `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
@@ -1302,6 +1317,7 @@ optional `delay_ms` between them).
 | `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, and whether scanner and crawler requests are listed in HTTP history (`scanner_history`). |
 | `smuggling_probe` | Run only the request smuggling and desync checks on one request (URL, history item, Repeater tab or raw text); a row per technique with timing, verdict and messages. Other users of a shared server can be affected. |
 | `sitemap` | Unique host and path entries seen in proxy history. |
+| `tags_expand` | Expand conversion tags in a text and return the result, the project's own tags included. Sends nothing. |
 | `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
 | `task_engine` | Read the task execution engine's state, or pause or resume every scan task at once. |
 | `tasks_list` | Scan, crawl and agent tasks with progress. |
