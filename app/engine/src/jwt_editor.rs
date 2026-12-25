@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use base64::Engine;
-pub use webprobe_support::jose::{Key, parse_key};
+pub use webprobe_support::jose::{Key, is_encrypted, parse_key};
 pub use webprobe_support::jwe::{self, Jwe, With};
 pub use webprobe_support::jwt::Jwt;
 pub use webprobe_support::jwt::compact;

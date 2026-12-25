@@ -17,8 +17,44 @@ use aes_gcm::aes::{Aes128, Aes192, Aes256};
 use pkcs5::der::Decode;
 use pkcs5::pbes2::Kdf;
 
-use crate::jose::{Pem, tlv};
-use crate::jwt::SignError;
+use crate::jwt::{SignError, tlv};
+
+/// A PEM block: its label, the header lines some old files have between
+/// the label and the Base64 (RFC 1421), and what the Base64 holds.
+pub(crate) struct Pem<'a> {
+    pub label: &'a str,
+    pub headers: Vec<(&'a str, &'a str)>,
+    pub der: Vec<u8>,
+}
+
+/// The first PEM block that is not curve parameters.
+pub(crate) fn pem_block(text: &str) -> Option<Pem<'_>> {
+    let mut lines = text.lines().map(str::trim);
+    while let Some(line) = lines.next() {
+        let Some(label) = line
+            .strip_prefix("-----BEGIN ")
+            .and_then(|l| l.strip_suffix("-----"))
+        else {
+            continue;
+        };
+        let mut headers = Vec::new();
+        let mut body = String::new();
+        for line in lines.by_ref().take_while(|l| !l.starts_with("-----END ")) {
+            match line.split_once(':') {
+                Some((name, value)) => headers.push((name.trim(), value.trim())),
+                None => body.push_str(line),
+            }
+        }
+        if label != "EC PARAMETERS" {
+            return Some(Pem {
+                label,
+                headers,
+                der: crate::util::b64_decode(&body).ok()?,
+            });
+        }
+    }
+    None
+}
 
 /// The most PBKDF2 rounds a file may ask for: about ten seconds of work.
 pub const MAX_PBKDF2_ROUNDS: u32 = 10_000_000;

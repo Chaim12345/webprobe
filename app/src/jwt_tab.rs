@@ -79,9 +79,11 @@ enum KeyFrom {
 }
 
 /// The key types the Keys section generates, with their names in the list.
-const GENERATED: [(&str, &str); 4] = [
+const GENERATED: [(&str, &str); 6] = [
     ("EC P-256", "EC P-256"),
     ("EC P-384", "EC P-384"),
+    ("EC P-521", "EC P-521"),
+    ("Ed25519", "Ed25519"),
     ("RSA 2048", "RSA 2048"),
     (jwt_keys::SECRET, "HMAC secret (32 random bytes)"),
 ];
@@ -118,6 +120,8 @@ struct Form {
     jwe_base64: bool,
     jwe_alg: String,
     jwe_enc: String,
+    /// The password of the key to add, when it is an encrypted PEM block.
+    key_password: String,
     /// The type of key to generate, and a generation under way.
     generate: String,
     generating: Option<GenerateSlot>,
@@ -1121,23 +1125,46 @@ fn stored_keys(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, draft: &mut Draf
         }
         line_field(ui, "Name", &mut form.key_name, 200.0);
         json_field(ui, "Key (PEM, JWK or secret)", &mut form.key_text, width, 3);
+        // An encrypted PEM file is opened with its password and kept as the
+        // plain key, in the user's own store.
+        let encrypted = !form.key_is_secret && editor::is_encrypted(&form.key_text);
+        if encrypted {
+            ui.horizontal(|ui| {
+                ui.label("Password of the key");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.key_password)
+                        .password(true)
+                        .desired_width(200.0),
+                )
+                .on_hover_text(
+                    "The key is encrypted. It is opened with this password and kept \
+                     decrypted in your key store, a file only you can read",
+                );
+            });
+        }
         ui.horizontal(|ui| {
             ui.checkbox(&mut form.key_is_secret, "Secret, shared key or password");
             if form.key_is_secret {
                 ui.checkbox(&mut form.key_base64, "base64");
             }
             if ui.button("Add key").clicked() {
-                match store.add(
-                    &form.key_name,
-                    &form.key_text,
-                    form.key_is_secret,
-                    form.key_base64,
-                ) {
+                let added = if encrypted {
+                    store.add_key(&form.key_name, &form.key_text, Some(&form.key_password))
+                } else {
+                    store.add(
+                        &form.key_name,
+                        &form.key_text,
+                        form.key_is_secret,
+                        form.key_base64,
+                    )
+                };
+                match added {
                     Ok(id) => {
                         form.key_id.clone_from(&id);
                         form.jwe_key_id = id;
                         form.key_name.clear();
                         form.key_text.clear();
+                        form.key_password.clear();
                         draft.note = "Key added to your keys.".into();
                     }
                     Err(e) => draft.note = e.to_string(),

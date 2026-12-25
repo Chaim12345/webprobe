@@ -13,7 +13,8 @@ use base64::Engine;
 use ring::signature as sig;
 use serde_json::{Value, json};
 
-use crate::jwt::{SignError, der, der_uint, rsa_spki_der, spki_pem};
+use crate::jwt::{SignError, der, der_uint, rsa_spki_der, spki_pem, tlv};
+use crate::pem_decrypt::pem_block;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -113,29 +114,6 @@ impl std::fmt::Debug for Key {
 
 fn unreadable(what: &str) -> SignError {
     SignError(format!("the {what} could not be read"))
-}
-
-/// One DER element of tag `tag` at the start of `input`: (body, rest).
-pub(crate) fn tlv(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
-    let (&t, rest) = input.split_first()?;
-    if t != tag {
-        return None;
-    }
-    let (&first, mut rest) = rest.split_first()?;
-    let len = if first < 0x80 {
-        usize::from(first)
-    } else {
-        let count = usize::from(first & 0x7f);
-        if count == 0 || count > 3 || rest.len() < count {
-            return None;
-        }
-        let len = rest[..count]
-            .iter()
-            .fold(0usize, |n, &b| (n << 8) | usize::from(b));
-        rest = &rest[count..];
-        len
-    };
-    (rest.len() >= len).then(|| rest.split_at(len))
 }
 
 /// An unsigned integer without its leading zeros.
@@ -278,43 +256,6 @@ fn spki(der: &[u8]) -> Result<Key, SignError> {
         OID_ED25519 => ed25519(Some(key), None),
         _ => Err(KINDS.into()),
     }
-}
-
-/// A PEM block: its label, the header lines some old files have between
-/// the label and the Base64 (RFC 1421), and what the Base64 holds.
-pub(crate) struct Pem<'a> {
-    pub label: &'a str,
-    pub headers: Vec<(&'a str, &'a str)>,
-    pub der: Vec<u8>,
-}
-
-/// The first PEM block that is not curve parameters.
-fn pem_block(text: &str) -> Option<Pem<'_>> {
-    let mut lines = text.lines().map(str::trim);
-    while let Some(line) = lines.next() {
-        let Some(label) = line
-            .strip_prefix("-----BEGIN ")
-            .and_then(|l| l.strip_suffix("-----"))
-        else {
-            continue;
-        };
-        let mut headers = Vec::new();
-        let mut body = String::new();
-        for line in lines.by_ref().take_while(|l| !l.starts_with("-----END ")) {
-            match line.split_once(':') {
-                Some((name, value)) => headers.push((name.trim(), value.trim())),
-                None => body.push_str(line),
-            }
-        }
-        if label != "EC PARAMETERS" {
-            return Some(Pem {
-                label,
-                headers,
-                der: crate::util::b64_decode(&body).ok()?,
-            });
-        }
-    }
-    None
 }
 
 fn jwk_bytes(jwk: &Value, name: &str) -> Option<Vec<u8>> {

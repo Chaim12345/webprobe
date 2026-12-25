@@ -3,7 +3,7 @@
 //! answer: keys are named by id and described by their public half.
 
 use serde_json::{Value, json};
-use webprobe_support::jose::{Key, parse_key};
+use webprobe_support::jose::{Key, parse_key_with};
 
 use crate::jwt_editor::{self as editor, Attack, Found, Jwt, Signer};
 use crate::jwt_keys::{self, JwtKey};
@@ -54,9 +54,10 @@ fn key_props() -> Value {
         "secret": text("HMAC secret"),
         "secret_base64": {"type": "boolean", "description": "the secret is base64"},
         "key_id": text("the id or name of a stored key (jwt_keys_list)"),
-        "private_key": text("an RSA or EC private key as PEM or JWK, not stored"),
+        "private_key": text("an RSA, EC or Ed25519 private key as PEM or JWK, not stored"),
+        "key_password": text("the password of private_key, when it is an encrypted PEM block"),
         "private_key_path": text("or a file holding it, on the machine running WebProbe"),
-        "public_key": text("an RSA or EC public key as PEM, JWK or JWK set"),
+        "public_key": text("an RSA, EC or Ed25519 public key as PEM, JWK or JWK set"),
     })
 }
 
@@ -128,7 +129,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "jwt_keys_edit",
-            "Change the user's JWT key store, a file only the user can read that no project carries. add: store a secret or a PEM or JWK key under a name. generate: make a new key (RSA 2048, EC P-256, EC P-384 or secret). move_to_user: take a key out of the project file into the user's store. remove: delete a key.",
+            "Change the user's JWT key store, a file only the user can read that no project carries. add: store a secret or a PEM or JWK key (RSA, EC P-256/P-384/P-521, Ed25519) under a name; an encrypted PEM key is opened with key_password and kept decrypted. generate: make a new key (RSA 2048, EC P-256, EC P-384, EC P-521, Ed25519 or secret). move_to_user: take a key out of the project file into the user's store. remove: delete a key.",
             json!({
                 "type": "object",
                 "properties": {
@@ -136,9 +137,10 @@ pub fn specs() -> Vec<ToolSpec> {
                     "name": text("add, generate: the new key's name"),
                     "secret": text("add: an HMAC secret, shared key or password"),
                     "secret_base64": {"type": "boolean", "description": "add: the secret is base64"},
-                    "key": text("add: an RSA or EC key as PEM or JWK text"),
+                    "key": text("add: an RSA, EC or Ed25519 key as PEM or JWK text"),
+                    "key_password": text("add: the password of an encrypted PEM key"),
                     "key_path": text("add: a file with the PEM or JWK key"),
-                    "type": text("generate: RSA 2048, EC P-256, EC P-384 or secret"),
+                    "type": text("generate: RSA 2048, EC P-256, EC P-384, EC P-521, Ed25519 or secret"),
                     "key_id": text("move_to_user, remove: the key's id"),
                 },
                 "required": ["action"],
@@ -263,7 +265,9 @@ fn material(ctx: &ToolCtx<'_>, args: &Value) -> Result<Material, ToolError> {
         None => key_text(args, "public_key")?,
     };
     Ok(match text {
-        Some(t) => Material::Key(parse_key(&t).map_err(jwt_keys::JwtKeyError::from)?),
+        Some(t) => Material::Key(
+            parse_key_with(&t, arg(args, "key_password")).map_err(jwt_keys::JwtKeyError::from)?,
+        ),
         None => Material::Nothing,
     })
 }
@@ -567,11 +571,15 @@ fn encrypt(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, ToolError> {
                 _ => vec!["dir"],
             };
             let old_alg = old.map(editor::Jwe::alg).unwrap_or_default();
-            let alg = arg(args, "algorithm").unwrap_or(if old_alg.is_empty() {
-                fits[0]
-            } else {
-                &old_alg
-            });
+            let alg = match arg(args, "algorithm") {
+                Some(alg) => alg,
+                None if !old_alg.is_empty() => &old_alg,
+                // An Ed25519 key signs and does nothing else.
+                None => fits
+                    .first()
+                    .copied()
+                    .ok_or_else(|| bad("this key signs; it cannot encrypt a token"))?,
+            };
             let old_enc = old.map(editor::Jwe::enc).unwrap_or_default();
             let enc = arg(args, "encryption").unwrap_or(if old_enc.is_empty() {
                 "A256GCM"
@@ -622,7 +630,7 @@ fn keys_edit(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, ToolError> {
                 None => {
                     let text = key_text(args, "key")?
                         .ok_or_else(|| bad("add needs secret, key or key_path"))?;
-                    store.add(name()?, &text, false, false)?
+                    store.add_key(name()?, &text, arg(args, "key_password"))?
                 }
             };
             Ok(added(id))
@@ -961,6 +969,151 @@ mod tests {
             let text = answer.to_string();
             assert!(
                 !text.contains("private-secret") && !text.contains("project-secret"),
+                "{text}"
+            );
+        }
+    }
+
+    /// #1752: P-521 and Ed25519 keys are generated, sign, verify and, for
+    /// P-521, wrap a token; the RFCs' own keys work as stored keys.
+    #[test]
+    fn p521_and_ed25519_keys_sign_verify_and_wrap() {
+        let shared = Shared::in_memory();
+        for (kind, alg, wraps) in [("EC P-521", "ES512", true), ("Ed25519", "EdDSA", false)] {
+            let (ok, made) = call(
+                &shared,
+                &[],
+                "jwt_keys_edit",
+                json!({"action": "generate", "name": kind, "type": kind}),
+            );
+            assert!(ok, "{made}");
+            assert_eq!(made["added"]["type"], kind);
+            assert_eq!(made["added"]["algorithms"][0], alg);
+            assert!(!made.to_string().contains("PRIVATE KEY"), "{made}");
+            let (ok, signed) = call(
+                &shared,
+                &[],
+                "jwt_sign",
+                json!({"token": ALICE, "key_id": kind}),
+            );
+            assert!(ok, "{signed}");
+            let (ok, decoded) = call(
+                &shared,
+                &[],
+                "jwt_decode",
+                json!({"token": signed["token"], "key_id": kind}),
+            );
+            assert!(ok, "{decoded}");
+            assert_eq!(decoded["tokens"][0]["header"]["alg"], alg);
+            assert_eq!(decoded["tokens"][0]["signature_verified"], true);
+            let (ok, wrapped) = call(
+                &shared,
+                &[],
+                "jwt_encrypt",
+                json!({"plaintext": "hello", "key_id": kind, "encryption": "A256GCM"}),
+            );
+            assert_eq!(ok, wraps, "{wrapped}");
+            if wraps {
+                let (ok, read) = call(
+                    &shared,
+                    &[],
+                    "jwt_decrypt",
+                    json!({"token": wrapped["token"], "key_id": kind}),
+                );
+                assert!(ok, "{read}");
+                assert_eq!(read["plaintext"], "hello");
+            }
+        }
+        // RFC 8037, appendix A: the RFC's key gives the RFC's token.
+        let rfc: Value = serde_json::from_str(include_str!(
+            "../../../../support/src/jose_rfc_vectors.json"
+        ))
+        .unwrap();
+        let v = &rfc["rfc8037"];
+        let jws = v["a4_jws"].as_str().unwrap();
+        let (ok, decoded) = call(
+            &shared,
+            &[],
+            "jwt_decode",
+            json!({"token": jws, "public_key": v["a2_public_jwk"].to_string()}),
+        );
+        assert!(ok, "{decoded}");
+        assert_eq!(decoded["tokens"][0]["signature_verified"], true);
+        // RFC 7515, appendix A.4: the ES512 example verifies.
+        let v = &rfc["rfc7515_a4"];
+        let (ok, decoded) = call(
+            &shared,
+            &[],
+            "jwt_decode",
+            json!({"token": v["jws"], "public_key": v["jwk"].to_string()}),
+        );
+        assert!(ok, "{decoded}");
+        assert_eq!(decoded["tokens"][0]["signature_verified"], true);
+    }
+
+    /// #1752: an encrypted PEM key is added with its password and kept as a
+    /// plain key in the user's store. RFC 7914, section 13.
+    #[test]
+    fn an_encrypted_key_is_added_with_its_password() {
+        let shared = Shared::in_memory();
+        let rfc: Value = serde_json::from_str(include_str!(
+            "../../../../support/src/jose_rfc_vectors.json"
+        ))
+        .unwrap();
+        let v = &rfc["rfc7914_13"];
+        let pem = format!(
+            "-----BEGIN {0}-----\n{1}\n-----END {0}-----\n",
+            v["key"]["label"].as_str().unwrap(),
+            v["key"]["base64"].as_str().unwrap()
+        );
+        let (ok, refused) = call(
+            &shared,
+            &[],
+            "jwt_keys_edit",
+            json!({"action": "add", "name": "rfc", "key": pem}),
+        );
+        assert!(
+            !ok && refused.to_string().contains("give its password"),
+            "{refused}"
+        );
+        let (ok, wrong) = call(
+            &shared,
+            &[],
+            "jwt_keys_edit",
+            json!({"action": "add", "name": "rfc", "key": pem, "key_password": "Hare"}),
+        );
+        assert!(
+            !ok && wrong.to_string().contains("does not open the key"),
+            "{wrong}"
+        );
+        let (ok, added) = call(
+            &shared,
+            &[],
+            "jwt_keys_edit",
+            json!({"action": "add", "name": "rfc", "key": pem, "key_password": v["password"]}),
+        );
+        assert!(ok, "{added}");
+        assert_eq!(added["added"]["type"], "EC P-256");
+        assert_eq!(added["added"]["can_sign"], true);
+        let (ok, signed) = call(
+            &shared,
+            &[],
+            "jwt_sign",
+            json!({"token": ALICE, "key_id": "rfc"}),
+        );
+        assert!(ok, "{signed}");
+        // The key given for one call, still encrypted.
+        let (ok, once) = call(
+            &shared,
+            &[],
+            "jwt_sign",
+            json!({"token": ALICE, "private_key": pem, "key_password": v["password"]}),
+        );
+        assert!(ok, "{once}");
+        for answer in [&refused, &wrong, &added, &signed, &once] {
+            let text = answer.to_string();
+            assert!(
+                !text.contains("Rabbit") && !text.contains("PRIVATE KEY"),
                 "{text}"
             );
         }
