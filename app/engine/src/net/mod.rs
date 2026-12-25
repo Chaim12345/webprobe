@@ -93,7 +93,12 @@ impl Audited {
 
     /// Parameter `name` of `request` is as the audit found it.
     fn left_param(&self, request: &[u8], name: &str) -> bool {
-        crate::macros::param_location(request, name) == crate::macros::param_location(&self.0, name)
+        crate::macros::param_values(request, name) == crate::macros::param_values(&self.0, name)
+    }
+
+    /// The request the audit started from.
+    fn request(&self) -> &[u8] {
+        &self.0
     }
 
     /// Header `name` of `request` is as the audit found it.
@@ -215,7 +220,10 @@ pub mod interim;
 mod api_auth;
 mod ntlm_auth;
 mod rule_auth;
+mod rule_edits;
 pub use rule_auth::{AUTH_ACTION, OAuthTokens, oauth_tokens, send_token_request};
+pub(crate) use rule_edits::set_value_action;
+pub use rule_edits::{Add, MATCH_REPLACE, SET_VALUES, UPDATE_HEADER};
 pub mod platform_auth;
 mod proxy_ntlm;
 #[cfg(test)]

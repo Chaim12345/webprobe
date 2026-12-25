@@ -10,6 +10,7 @@
 //! (qa/burp-captures-2026-12-24/macro-custom-params).
 
 use super::{add_scope_options, macro_serial, scope_from_options};
+use crate::net::{Add, MATCH_REPLACE, SET_VALUES, UPDATE_HEADER, set_value_action};
 use crate::net::{AdvancedScopeRule, BROWSER_RECOVERY, Macro, NameFilter, ScopeProtocol};
 use crate::net::{ScopeRules, SessionCheck, SessionRule, Shared, UrlScope};
 use crate::saved_items::{Kind, Library, SavedAction};
@@ -228,6 +229,15 @@ fn check_from(
     Some(())
 }
 
+/// Burp's words for where a value the request does not have is added.
+const ADD_AS: [(Add, &str); 3] = [
+    (Add::Url, "url_parameter"),
+    (Add::Body, "body_parameter"),
+    (Add::Cookie, "cookie"),
+];
+/// Burp's word for its "Replace matching parts of the request".
+const MATCH_REPLACE_TYPE: &str = "match_and_replace";
+
 /// One action as WebProbe's action, its value, and the cookies and
 /// parameters it updates.
 fn action_from(
@@ -307,30 +317,38 @@ fn action_from(
         rule.value = text(action, "action_name").into();
     } else if has("name") && has("value") {
         let (name, value) = (text(action, "name"), text(action, "value"));
-        let added = flag(action, "add_if_not_present", false);
-        if added && text(action, "add_as") == "cookie" {
-            rule.action = "set cookie".into();
-            rule.value = format!("{name}={value}");
-        } else if has("add_as") {
-            rule.action = "set parameter".into();
-            rule.value = format!("{name}={value}");
-            notes.push(format!(
-                "{kind}: a parameter {name} is set where the request has one{}; a cookie of \
-                 that name is left alone",
-                if added {
-                    " and not added elsewhere"
-                } else {
-                    ""
+        if has("add_as") {
+            let place = text(action, "add_as");
+            let add = ADD_AS.iter().find(|(_, word)| *word == place);
+            let add = match (flag(action, "add_if_not_present", false), add) {
+                (false, _) => None,
+                (true, Some((add, _))) => Some(*add),
+                (true, None) => {
+                    notes.push(format!("{kind}: `add_as` {place:?} is not known; skipped"));
+                    return None;
                 }
-            ));
+            };
+            let known = SET_VALUES.iter().find(|(_, adds)| *adds == add);
+            rule.action = known?.0.into();
+            rule.value = format!("{name}={value}");
         } else {
-            rule.action = "set header".into();
+            let added = flag(action, "add_if_not_present", true);
+            let action = if added { "set header" } else { UPDATE_HEADER };
+            rule.action = action.into();
             rule.value = format!("{name}: {value}");
-            if !flag(action, "add_if_not_present", true) {
-                notes.push(format!(
-                    "{kind}: {name} is also added to a request without it"
-                ));
-            }
+        }
+    } else if kind == MATCH_REPLACE_TYPE {
+        rule.action = MATCH_REPLACE.into();
+        rule.check = text(action, "match").into();
+        rule.check_how.regex = flag(action, "is_regex_match", false);
+        rule.value = text(action, "replacement").into();
+        if let Err(why) = webprobe_analysis::rules::replace_in_message(
+            b"",
+            (&rule.check, rule.check_how.regex),
+            &rule.value,
+            &|_| true,
+        ) {
+            notes.push(format!("{kind}: {why}; the rule changes nothing"));
         }
     } else {
         notes.push(format!("the action `{kind}` is not supported; skipped"));
@@ -832,11 +850,17 @@ fn action_json(rule: &SessionRule) -> Result<Value, NoBurpForm> {
             action["action_name"] = json!(rule.value);
             "invoke_extension"
         }
-        "set header" => {
+        set @ ("set header" | UPDATE_HEADER) => {
             let (name, value) = pair(':')?;
             (action["name"], action["value"]) = (json!(name), json!(value));
-            action["add_if_not_present"] = json!(true);
+            action["add_if_not_present"] = json!(set != UPDATE_HEADER);
             "set_header"
+        }
+        MATCH_REPLACE => {
+            action["match"] = json!(rule.check);
+            action["is_regex_match"] = json!(rule.check_how.regex);
+            action["replacement"] = json!(rule.value);
+            MATCH_REPLACE_TYPE
         }
         set @ ("set cookie" | "set parameter") => {
             let (name, value) = pair('=')?;
@@ -871,7 +895,15 @@ fn action_json(rule: &SessionRule) -> Result<Value, NoBurpForm> {
             AUTH_TYPE
         }
         other => {
-            return Err(NoBurpForm(format!("Burp has no action like `{other}`")));
+            let Some(add) = set_value_action(other) else {
+                return Err(NoBurpForm(format!("Burp has no action like `{other}`")));
+            };
+            let (name, value) = pair('=')?;
+            (action["name"], action["value"]) = (json!(name), json!(value));
+            action["add_if_not_present"] = json!(add.is_some());
+            let place = ADD_AS.iter().find(|(place, _)| Some(*place) == add);
+            action["add_as"] = json!(place.map_or("url_parameter", |(_, word)| word));
+            "set_param"
         }
     };
     action["type"] = json!(kind);

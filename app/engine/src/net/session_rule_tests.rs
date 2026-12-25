@@ -484,6 +484,7 @@ fn a_placeholder_is_filled_from_the_requests_own_macro_run() {
         fn session_action(
             &self,
             _: &str,
+            _: &str,
             _: &webprobe_support::ext::HttpService,
             request: &[u8],
             ran: &[webprobe_support::ext::MenuMessage],
@@ -726,8 +727,9 @@ fn an_audits_payload_stays_and_the_rest_is_refreshed() {
             .join()
             .unwrap()
         });
-        let raw = jar_request(&shared, &ctx, "h", false, raw);
-        let raw = session_request(&shared, &ctx, 80, false, raw).unwrap();
+        let built = raw;
+        let raw = jar_request(&shared, &ctx, "h", false, built);
+        let raw = session_request(&shared, &ctx, built, 80, false, raw).unwrap();
         String::from_utf8(raw.into_owned()).unwrap()
     };
     let _tool = tool_scope("Scanner");

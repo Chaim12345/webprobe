@@ -168,9 +168,16 @@ final class Wire {
      *  call, and does not count the time of the call as the handler's. */
     static final ThreadLocal<Integer> HANDLED = new ThreadLocal<>();
 
+    /** The session handling action that this thread runs, or that started it.
+     *  A request such a thread sends must not wait for that action, which may
+     *  wait for the thread (#2158). WebProbe no longer knows the id once the
+     *  action has returned, so a thread that lives on is a free one then. */
+    static final InheritableThreadLocal<Integer> SESSION_ACTION = new InheritableThreadLocal<>();
+
     /** The field that says so; empty on a thread without a message. */
     private static String handled() {
         Integer id = HANDLED.get();
+        if (id == null) id = SESSION_ACTION.get();
         return id == null ? "" : ",\"for\":" + id;
     }
 

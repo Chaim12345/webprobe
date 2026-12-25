@@ -79,7 +79,9 @@ for its answer. A request that a handler sends is not given to the handlers of i
 wait for it.
 
 Session handling: extension actions are available as the rule action "invoke extension"; they receive
-an empty macro list.
+what the macro of an earlier rule sent and got. Rules and the cookie jar can serve the Extensions tool,
+the requests an extension sends itself (#2158, off by default). A request that a session handling action
+sends is not given to the actions of the same extension.
 
 Proxy WebSocket handlers run in Burp's order: "received" handlers before interception (their verdict
 can force or skip it), "to be sent" handlers after the user's edit. WebSockets match Burp 2026.7.1

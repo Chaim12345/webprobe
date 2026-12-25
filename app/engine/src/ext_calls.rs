@@ -3753,39 +3753,38 @@ mod tests {
                 &json!({ "json": text }),
             )
         };
-        import(r#"{"sessions":{"cookie_jar":{"monitor_repeater":true,"monitor_proxy":false,"monitor_extender":true,"monitor_scanner":"yes","made_up":true},"session_handling_rules":{"rules":[
-            {"enabled":true,"description":"jar","url_scope":"all","tools_scope":["Scanner","Repeater","Extender"],"actions":[{"enabled":true,"type":"use_cookies","match_cookies":"all_except"}]},
+        import(r#"{"sessions":{"cookie_jar":{"monitor_repeater":true,"monitor_proxy":false,"monitor_extender":true,"monitor_burp_ai":true,"monitor_scanner":"yes","made_up":true},"session_handling_rules":{"rules":[
+            {"enabled":true,"description":"jar","url_scope":"all","tools_scope":["Scanner","Repeater","Extensions","Proxy","Burp AI"],"actions":[{"enabled":true,"type":"use_cookies","match_cookies":"all_except"}]},
             {"enabled":true,"description":"login","url_scope":"all","tools_scope":["Intruder"],"actions":[{"enabled":true,"type":"run_macro"}]},
             {"enabled":false,"description":"off","url_scope":"all","tools_scope":["Proxy"],"actions":[{"enabled":true,"type":"use_cookies"}]}
         ]}}}"#).unwrap();
         assert_eq!(
             shared.session.cookie_jar.lock().apply_to,
-            vec!["Scanner".to_string(), "Repeater".to_string()]
+            ["Scanner", "Repeater", "Extensions", "Proxy"]
         );
         let rules =
             &export(&shared)["project_options"]["sessions"]["session_handling_rules"]["rules"];
-        assert_eq!(rules[0]["tools_scope"], json!(["Scanner", "Repeater"]));
+        assert_eq!(
+            rules[0]["tools_scope"],
+            json!(["Scanner", "Repeater", "Extensions", "Proxy"])
+        );
         assert_eq!(rules[0]["actions"][0]["type"], "use_cookies");
         let from = shared.session.cookie_jar.lock().update_from.clone();
-        assert_eq!(
-            from,
-            vec!["Repeater".to_string()],
-            "only keys present change"
-        );
+        assert_eq!(from, ["Extensions", "Repeater"], "only keys present change");
         assert_eq!(
             export(&shared)["project_options"]["sessions"]["cookie_jar"]["monitor_repeater"],
             true
         );
         let log = shared.events.lock().join("\n");
         assert!(
-            log.contains("cookie jar updated from: Repeater")
+            log.contains("cookie jar updated from: Extensions, Repeater")
                 && log.contains(
-                    "sessions.cookie_jar.monitor_extender: WebProbe does not feed that traffic"
+                    "sessions.cookie_jar.monitor_burp_ai: WebProbe does not feed that traffic"
                 )
                 && log.contains("sessions.cookie_jar.monitor_scanner is not true or false")
                 && log.contains("unsupported setting `sessions.cookie_jar.made_up` ignored")
-                && log.contains("cookie jar used by: Scanner, Repeater")
-                && log.contains("rules[0] (jar): WebProbe's cookie jar does not serve Extender")
+                && log.contains("cookie jar used by: Scanner, Repeater, Extensions, Proxy")
+                && log.contains("rules[0] (jar): WebProbe's cookie jar does not serve Burp AI")
                 && log
                     .contains("rules[1] (login): run_macro: its macro is not in the file; skipped")
                 && !log.contains("unsupported setting `sessions.session_handling_rules`")
