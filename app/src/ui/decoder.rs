@@ -97,20 +97,24 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                             }
                         }
                     });
-                    if let Some(step) = arguments_form(&mut app.decoder.form, app.decoder.keys.as_ref(), k, ui) {
-                        filled = Some((k, step));
-                    }
                     if ui.add_sized([200.0, 22.0], egui::Button::new(RichText::new("Smart decode").strong())).on_hover_text("Undo every encoding that is recognised, one panel for each").clicked() {
                         smart = Some(k);
                     }
                     if ui.add_sized([200.0, 22.0], egui::Button::new("Clear")).on_hover_text(if k == 0 { "Clear the input and every stage below it" } else { "Remove this stage and the ones below it" }).clicked() {
                         clear = Some(k);
                     }
+                    // Below the buttons, so that none of them moves when the
+                    // form opens or closes.
+                    if let Some(step) = arguments_form(&mut app.decoder.form, app.decoder.keys.as_ref(), &app.decoder.error, k, ui) {
+                        filled = Some((k, step));
+                    }
                 });
             });
             ui.add_space(8.0);
         }
-        if !app.decoder.error.is_empty() {
+        // With a form open the message is in the form, where the user looks.
+        let in_form = app.decoder.form.as_ref().is_some_and(|(stage, _)| *stage <= app.decoder.chain.len());
+        if !app.decoder.error.is_empty() && !in_form {
             ui.label(RichText::new(&app.decoder.error).size(12.5).color(theme::issue_colour("high")));
         }
     });
@@ -120,10 +124,13 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
     if let Some(k) = clear {
         clear_stage(&mut app.decoder, k);
     } else if let Some(k) = smart {
+        // Another operation was chosen: the form, and its message, go.
+        app.decoder.form = None;
         smart_decode(&mut app.decoder, k);
     } else if let Some((k, step)) = filled {
         push_filled(&mut app.decoder, k, step);
     } else if let Some((k, step)) = apply {
+        app.decoder.form = None;
         app.decoder.pending.clear();
         push_stage(&mut app.decoder, k, step);
     }
@@ -131,7 +138,7 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
 
 /// The saved recipes: run one on the input, or save the operations shown.
 fn recipes(state: &mut crate::tool_state::DecoderState, ui: &mut Ui) {
-    match state.saved.show(ui, Kind::Recipe, false) {
+    match state.saved.show(ui, Kind::Recipe, 0, false) {
         Some(Act::Use(name)) => match state.saved.library().load::<Recipe>(Kind::Recipe, &name) {
             Ok(recipe) => {
                 state.saved.status.clear();
@@ -223,6 +230,7 @@ fn push_filled(state: &mut crate::tool_state::DecoderState, stage: usize, step: 
 fn arguments_form(
     form: &mut Option<(usize, Step)>,
     keys: Option<&JwtKeyStore>,
+    message: &str,
     k: usize,
     ui: &mut Ui,
 ) -> Option<Step> {
@@ -238,10 +246,11 @@ fn arguments_form(
         ui.label(RichText::new(op.label).strong())
             .on_hover_text(op.about);
         for (i, (name, value)) in op.params.iter().zip(&mut step.args).enumerate() {
-            let title = if i < op.min {
-                (*name).to_string()
-            } else {
-                format!("{name}, optional")
+            let title = match *name {
+                // "Optional" would be wrong: the usual mode, CBC, needs one.
+                "Initialization vector" => "Initialization vector (CBC, GCM)".to_string(),
+                name if i < op.min => name.to_string(),
+                name => format!("{name}, optional"),
             };
             let label = ui.label(title);
             ui.add(egui::TextEdit::singleline(value).desired_width(176.0))
@@ -265,6 +274,14 @@ fn arguments_form(
             run = ui.button("Apply").clicked();
             close = ui.button("Close").clicked();
         });
+        // Why the last try failed, or what a recipe waits for.
+        if !message.is_empty() {
+            ui.label(
+                RichText::new(message)
+                    .size(12.5)
+                    .color(theme::issue_colour("high")),
+            );
+        }
     });
     let made = run.then(|| step.clone());
     if close {
@@ -667,6 +684,25 @@ mod tests {
             app.decoder.output,
             step(STORED_SECRET).run(b"second").unwrap()
         );
+    }
+
+    /// What the page said about one project is not shown in the next one.
+    #[test]
+    fn a_project_change_takes_the_messages_and_the_waiting_recipe_along() {
+        let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+        app.decoder.input = b"no base64!".to_vec();
+        push_stage(&mut app.decoder, 0, Step::plain("base64-decode"));
+        assert!(!app.decoder.error.is_empty());
+        app.decoder.pending = Recipe::of([&Step::plain("md5")]).unwrap().steps;
+        app.decoder.saved.status = "Saved \"one\".".into();
+        app.shell.saved_actions.status = "The rule has the action \"one\".".into();
+        let mut empty = crate::App::new(webprobe_core::net::Shared::in_memory());
+        let data = crate::project_io::project_snapshot(&mut empty);
+        crate::project_io::apply_project(&mut app, &data, true);
+        assert_eq!(app.decoder.error, "");
+        assert!(app.decoder.pending.is_empty());
+        assert_eq!(app.decoder.saved.status, "");
+        assert_eq!(app.shell.saved_actions.status, "");
     }
 
     /// #958: the lone byte survives a project save and load (through the

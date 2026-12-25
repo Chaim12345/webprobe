@@ -597,17 +597,18 @@ fn request_text(ui: &mut Ui, title: &str, request: &[u8]) {
 fn saved_actions_of(
     ui: &mut Ui,
     saved: &mut SavedItems,
+    at: usize,
     rule: &mut net::SessionRule,
     macros: &[String],
 ) {
     const KIND: Kind = Kind::SessionAction;
-    match saved.show(ui, KIND, has_fixed_value(rule)) {
+    match saved.show(ui, KIND, at, has_fixed_value(rule)) {
         Some(Act::Use(name)) => {
             saved.status = match saved.library().load::<SavedAction>(KIND, &name) {
                 Ok(action) => {
                     action.put_into(rule);
                     let mut lines = vec![format!("The rule has the action \"{name}\".")];
-                    lines.extend(action.to_do(macros));
+                    lines.extend(action.to_do(macros).iter().map(|line| sentence(line)));
                     lines.join("\n")
                 }
                 Err(e) => e.to_string(),
@@ -619,6 +620,15 @@ fn saved_actions_of(
             saved.saved(&name, &action.left_out, result);
         }
         None => {}
+    }
+}
+
+/// A line as a sentence: a capital first letter and a full stop.
+fn sentence(line: &str) -> String {
+    let mut letters = line.chars();
+    match letters.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), letters.as_str()),
+        None => String::new(),
     }
 }
 
@@ -850,7 +860,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     ui.add_space(24.0);
                     ui.collapsing("Saved actions", |ui| {
-                        saved_actions_of(ui, saved_actions, rule, &macro_names);
+                        saved_actions_of(ui, saved_actions, i, rule, &macro_names);
                     });
                 });
                 ui.add_space(4.0);
@@ -1171,7 +1181,7 @@ mod tracer_tests {
         assert!(
             shown
                 .iter()
-                .any(|(t, _)| t.contains("this project has no macro \"log in\"")),
+                .any(|(t, _)| t.contains("This project has no macro \"log in\".")),
             "{shown:?}"
         );
     }

@@ -1787,6 +1787,12 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         project::ProjectDecoder::decode(&data.decoder.output, data.decoder.output_b64.as_deref());
     app.decoder.hex_edit.clear();
     app.decoder.form = None;
+    // A message, a half-run recipe and what the saved lists said are about
+    // the project that was open before.
+    app.decoder.pending.clear();
+    app.decoder.error.clear();
+    app.decoder.saved.forget();
+    app.shell.saved_actions.forget();
     // Issue #508: the conversion stages below the input come back too.
     app.decoder.chain = data
         .decoder
