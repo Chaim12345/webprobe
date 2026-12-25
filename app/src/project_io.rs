@@ -490,6 +490,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             v.sort();
             v
         },
+        listener_tls: net::listeners_tls(&app.shared),
         response_rules: Some(app.shared.intercept.response_rules.lock().rules()),
         tls_pass_through: app.shared.egress.tls_bypass.lock().clone(),
         client_certificates: app
@@ -1587,6 +1588,13 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .iter()
         .map(|(lp, h, p)| (*lp, (h.clone(), *p)))
         .collect();
+    // #2157: the project has no password of a certificate file, so a
+    // listener with one waits and says so.
+    for port in net::restore_listeners_tls(&app.shared, data.proxy.listener_tls.clone()) {
+        app.shared.log(&format!(
+            "The certificate file of the listener on port {port} is not open, so TLS to it fails: give its password under Settings > Proxy"
+        ));
+    }
     let specs: Vec<net::ListenerSpec> = data
         .proxy
         .listeners

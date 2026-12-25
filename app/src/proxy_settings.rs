@@ -495,7 +495,7 @@ fn listener_tls_rows(app: &mut App, ui: &mut Ui, selected_port: Option<u16>) {
     }
     ui.label(faint("A listener offers TLS 1.2 and 1.3 only."));
     ui.label(faint(
-        "Both settings are kept until WebProbe closes: the project does not save them yet.",
+        "The project keeps both, and the path of a certificate file. It never keeps the password: give it again after the project is opened.",
     ));
     ui.data_mut(|d| d.insert_temp(id, draft));
 }
@@ -1572,6 +1572,50 @@ mod tests {
             protocols: vec![],
         };
         assert_eq!(super::certificate_cell(&waits, true), "File, not open");
+    }
+
+    /// #2157: the project keeps the TLS settings of a listener. A certificate
+    /// file comes back without its password and waits.
+    #[test]
+    fn the_tls_settings_of_a_listener_are_saved_with_the_project() {
+        use crate::net::{CertificateMode, ListenerTls};
+        let mut app = crate::App::new(crate::net::Shared::in_memory());
+        let fixed = ListenerTls {
+            certificate: CertificateMode::FixedHost {
+                host: "app.test".into(),
+            },
+            protocols: vec![webprobe_core::tls::ListenerProtocol::Tls13],
+        };
+        crate::net::set_listener_tls(&app.shared, 18_093, fixed.clone(), "").unwrap();
+        let mut data = crate::project_io::project_snapshot(&mut app);
+        assert_eq!(data.proxy.listener_tls, [(18_093, fixed.clone())]);
+        let file = ListenerTls {
+            certificate: CertificateMode::Custom {
+                file: "/nowhere/app.p12".into(),
+            },
+            protocols: Vec::new(),
+        };
+        data.proxy.listener_tls.push((18_094, file.clone()));
+        // An older project has no such list.
+        let mut json = serde_json::to_value(&data.proxy).unwrap();
+        json.as_object_mut().unwrap().remove("listener_tls");
+        let old: webprobe_core::project::ProjectProxy = serde_json::from_value(json).unwrap();
+        assert!(old.listener_tls.is_empty());
+
+        let mut other = crate::App::new(crate::net::Shared::in_memory());
+        crate::project_io::apply_project(&mut other, &data, true);
+        assert_eq!(
+            crate::net::listeners_tls(&other.shared),
+            [(18_093, fixed), (18_094, file)]
+        );
+        assert!(!crate::net::listener_certificate_waits(
+            &other.shared,
+            18_093
+        ));
+        assert!(crate::net::listener_certificate_waits(
+            &other.shared,
+            18_094
+        ));
     }
 
     /// #2157: the TLS settings of a listener that moves go with it.

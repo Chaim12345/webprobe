@@ -13,5 +13,10 @@ protocols it offers.
 - **TLS protocols:** TLS 1.2, TLS 1.3 or both. A listener cannot offer
   anything older.
 
-For now both settings last until WebProbe closes. Saving them with the
-project, and reading and writing them in a Burp settings file, come next.
+The project keeps both settings and the path of a certificate file, never its
+password: give the password again after the project is opened. Until then the
+listener says in the table that its file is not open. A project that another
+computer saved does not put these settings in force by itself; they are held
+back with its other settings of that kind until you allow them.
+
+Reading and writing them in a Burp settings file comes next.
