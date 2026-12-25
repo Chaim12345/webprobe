@@ -27,10 +27,14 @@ options calls of extensions.
 
 ## Address ranges are not resolved
 
-A range is compared with the address the client wrote in `CONNECT`. A host
-name is never resolved for it: `CONNECT bank.example:443` does not match
-`10.1.0.0/16`, whatever the name resolves to. Whether Burp resolves a name
-here was not measured.
+A range, or a single address, is compared with the address the client wrote in
+`CONNECT`. A host name is never resolved for it: `CONNECT bank.example:443`
+does not match `10.1.0.0/16`, whatever the name resolves to.
+
+Burp does resolve here. Measured with Burp Suite Professional 2026.11.3: the
+rule `127.0.0.0/8` also passes `CONNECT localhost:18496`. So a host that Burp
+passes through by a range can be intercepted in WebProbe. Add a line with the
+host's name to pass it through.
 
 ## Automatically add entries
 
@@ -50,9 +54,18 @@ stay read.
 | port `^(443|8443)$` | one line for each port or run of ports |
 | empty host, port `^8443$` | `*:8443` |
 
+**WebProbe keeps to the port of a rule; Burp does not.** Measured with Burp
+Suite Professional 2026.11.3: the port of a rule changes nothing there. The
+rule `^localhost$` with port `^1$` passes localhost on every port, and a rule
+with a port and no host passes every host. So a host that Burp passed through
+on another port is intercepted in WebProbe. The import says so once when a rule
+has a port.
+
 A rule is never read as more than it says. A rule whose host or port is a
 freer regex (`^(a|b)\.example$`, `^84.*$`), or whose protocol is `http`, is
-named in a note and left out whole. `file` is not used: a tunnel has no path.
+named in a note and left out whole. Burp applies the protocol too: a rule for
+`http` passed nothing there. `file` is not used, in Burp or here: a tunnel has
+no path.
 
 On export a host becomes an anchored regex, a range is written as it is, a port
 becomes `^8443$`, and a range of ports is written as every port of it. Ports 1 to

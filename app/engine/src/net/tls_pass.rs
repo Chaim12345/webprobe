@@ -16,6 +16,7 @@
 //! A range is compared with the address the client asked for in `CONNECT`.
 //! A host name is never resolved for it: `CONNECT bank.example:443` does
 //! not match `10.1.0.0/16`, whatever the name resolves to.
+//! Burp 2026.11.3 does resolve the name here (measured for #2069).
 //!
 //! A line that cannot be read matches nothing.
 

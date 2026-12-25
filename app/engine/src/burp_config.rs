@@ -2018,6 +2018,12 @@ pub fn add_tls_pass_through_options(
     notes
 }
 
+/// What the import says at the first rule that has a port. Measured with
+/// Burp Suite Professional 2026.11.3 (#2069): a rule's port changes
+/// nothing there, so `^localhost$` with port `^1$` passes localhost on
+/// every port, and a rule with a port alone passes every host.
+const PORT_APPLIED: &str = "WebProbe keeps to the port of a rule. Burp 2026.11.3 does not apply it, so a host that Burp passed through on another port is intercepted here";
+
 /// The most ports of one line that are written into a Burp port rule.
 pub const EXPORTED_PORTS: usize = 1000;
 
@@ -2087,6 +2093,9 @@ fn regex_ports(pattern: &str) -> Option<Vec<(u16, u16)>> {
 /// anything else, or for `http` alone, is named in `notes` and left out
 /// whole. Where a rule is read as less than its regex says (`plain.example`
 /// as that host alone, `8443` as that port alone), a note says so.
+///
+/// The port of a rule is applied here. Burp does not apply it (see
+/// `PORT_APPLIED`), and the first rule with a port gets a note that says so.
 pub fn tls_pass_through_from_options(json: &Value, notes: &mut Vec<String>) -> Option<Vec<String>> {
     use crate::net::tls_pass::{Entry, Who, range};
     let section = json
@@ -2101,6 +2110,8 @@ pub fn tls_pass_through_from_options(json: &Value, notes: &mut Vec<String>) -> O
         None => return None,
     };
     let mut hosts = Vec::new();
+    // Said once, at the first rule with a port.
+    let mut port_named = false;
     for (i, rule) in rules.iter().enumerate() {
         if rule.get("enabled").and_then(Value::as_bool) == Some(false) {
             continue;
@@ -2163,6 +2174,10 @@ pub fn tls_pass_through_from_options(json: &Value, notes: &mut Vec<String>) -> O
         };
         for note in less {
             notes.push(format!("{at}: {note}"));
+        }
+        if !port.is_empty() && !port_named {
+            port_named = true;
+            notes.push(format!("{at}: {PORT_APPLIED}"));
         }
         for ports in runs {
             let line = Entry {
@@ -4199,7 +4214,10 @@ mod tls_pass_through_tests {
         assert!(rules[8].get("host").is_none(), "every host has no host key");
         let mut notes = Vec::new();
         assert_eq!(tls_pass_through_from_options(&out, &mut notes), Some(hosts));
-        assert!(notes.is_empty(), "{notes:?}");
+        // Nothing is left out or read as less; only Burp's way with a
+        // port is named.
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("does not apply"));
         // A line that cannot be read tunnels nothing and is not written.
         let mut out = json!({});
         let notes =
@@ -4261,9 +4279,11 @@ mod tls_pass_through_tests {
         assert!(!passes(&hosts, "shop.example.test", 443));
         assert!(passes(&hosts, "10.1.9.9", 443));
         assert!(!passes(&hosts, "10.2.0.1", 443));
+        // The port is kept, which Burp does not do; said once.
         // `plain.example` is a regex in Burp and one host here.
-        assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("rules[2]") && notes[0].contains("alone"));
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("rules[0]") && notes[0].contains("does not apply"));
+        assert!(notes[1].contains("rules[2]") && notes[1].contains("alone"));
     }
 
     #[test]
@@ -4307,9 +4327,13 @@ mod tls_pass_through_tests {
                 named(6),
                 named(7)
             ],
-            [1, 0, 1, 1, 1, 1, 0, 1],
+            [1, 1, 1, 1, 1, 1, 0, 1],
             "{notes:?}"
         );
+        // Burp's way with a port is named once, at the first rule read.
+        let said = |n: &&String| n.contains("does not apply");
+        assert_eq!(notes.iter().filter(said).count(), 1, "{notes:?}");
+        assert!(notes.iter().find(said).unwrap().contains("rules[1]"));
         assert!(notes.iter().all(|n| !n.contains("every port")));
     }
 
@@ -4337,11 +4361,12 @@ mod tls_pass_through_tests {
             tls_pass_through_from_options(&burp, &mut notes),
             Some(lines(&["a.example:8443", "*.wide.example"]))
         );
-        assert_eq!(notes.len(), 4, "{notes:?}");
-        assert!(notes[0].contains("rules[2]"));
-        assert!(notes[1].contains("rules[4]"));
-        assert!(notes[2].contains("rules[5]"));
-        assert!(notes[3].contains("rules[6]"));
+        assert_eq!(notes.len(), 5, "{notes:?}");
+        assert!(notes[0].contains("rules[0]") && notes[0].contains("does not apply"));
+        assert!(notes[1].contains("rules[2]"));
+        assert!(notes[2].contains("rules[4]"));
+        assert!(notes[3].contains("rules[5]"));
+        assert!(notes[4].contains("rules[6]"));
     }
 }
 
