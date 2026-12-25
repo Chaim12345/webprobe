@@ -56,7 +56,8 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 29 | Java Deserialization Scanner | partly | |
 | 30 | ViewState Editor | yes | |
 
-8 yes, 22 partly, 0 no. In the top 15: 4 yes (MCP Server, JWT Editor, JSON Web Tokens, Retire.js)
+9 yes, 21 partly, 0 no. In the top 15: 5 yes (MCP Server, JWT Editor, JSON Web Tokens, Retire.js, Content Type Converter)
+and 10 partly, each with a task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
 and 11 partly, each with a task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
 
 ## The top 15
