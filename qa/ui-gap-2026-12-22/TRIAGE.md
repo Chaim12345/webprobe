@@ -4,8 +4,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 374 |
-| missing | 3 |
+| present | 376 |
+| missing | 1 |
 | not planned | 49 |
 | not a control | 15 |
 
@@ -434,6 +434,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | check box | Automatically update installed BApps on startup | Settings [Settings] > Settings > Extensions > Core extension settings | Extensions settings; off by default |
 | present | label | Load behavior | Settings [Settings] > Settings > Extensions > Core extension settings | "Automatically reload extensions on startup" |
 | present | check box | Hide dialog on reload | Settings [Settings] > Settings > Extensions > Core extension settings | "Hide the load dialog when an extension loads successfully" |
+| present | label | Ruby environment | Settings [Settings] > Settings > Extensions > Core extension settings | Extensions settings |
+| present | label | Location of JRuby JAR file | Settings [Settings] > Settings > Extensions > Core extension settings | Extensions settings |
 | present | column | Support HTTP/2 | Settings [Settings] > Settings > Tools | Tools > Proxy |
 | present | button | Import / export CA certificate | Settings [Settings] > Settings > Tools | Tools > Proxy |
 | present | column | Item | Settings [Settings] > Settings > Tools | Tools > Proxy |
@@ -496,8 +498,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | button | Change... | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | column | Created | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | button | Select file ... | Settings [Settings] > Settings > Extensions > Core extension settings | the browse button beside the path |
-| missing | label | Ruby environment | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
-| missing | label | Location of JRuby JAR file | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | not planned | button | Expand all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |
 | not planned | button | Collapse all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |
 | not planned | check box | Include agent browser traffic in Proxy history | Settings [Settings] > Settings > Tools | Burp's AI agent |

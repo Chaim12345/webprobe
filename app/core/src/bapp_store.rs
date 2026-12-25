@@ -132,16 +132,16 @@ impl Bapp {
         self.rating.min(500) as f32 / 100.0
     }
 
-    /// Whether WebProbe can load it: Java always; Python with a Jython JAR
-    /// (Extensions > Extension settings); Ruby not at all.
+    /// Whether WebProbe can load it: Java always; Python and Ruby with a
+    /// Jython or JRuby JAR (Extensions > Extension settings).
     pub fn can_load(&self) -> Result<(), StoreError> {
         if self.revoked {
             return Err("PortSwigger has withdrawn this BApp.".into());
         }
         match self.kind {
-            // With no Jython JAR set, Install fetches one first (ensure_jython).
-            BappKind::Java | BappKind::Python => Ok(()),
-            BappKind::Ruby => Err("Ruby (JRuby) BApps are not supported.".into()),
+            // With no Jython JAR set, Install fetches one first
+            // (ensure_jython); with no JRuby JAR it says where to set one.
+            BappKind::Java | BappKind::Python | BappKind::Ruby => Ok(()),
             BappKind::Other(code) => Err(format!("Unknown BApp type {code}.").into()),
         }
     }
@@ -551,7 +551,7 @@ pub fn is_from(source: &str, uuid: &str) -> bool {
 
 /// Download a BApp's bundle and work out what to load: the bundle itself
 /// for Java (the Montoya bridge unpacks its nested jars), the entry-point
-/// script unpacked from it for Python.
+/// script unpacked from it for Python and Ruby.
 fn download(
     shared: &Shared,
     b: &Bapp,
@@ -594,7 +594,7 @@ fn download(
         bundle.display()
     ));
     let source = match b.kind {
-        BappKind::Python => {
+        BappKind::Python | BappKind::Ruby => {
             // A file of an earlier unpacking that this bundle does not have
             // must not stay importable.
             let unpacked = dir.join("files");
@@ -603,13 +603,13 @@ fn download(
                     .map_err(|e| format!("{}: {e}", unpacked.display()))?;
             }
             let files = unzip(&bytes, &unpacked)?;
-            // The manifest's EntryPoint, else the one .py that defines
+            // The manifest's EntryPoint, else the one script that defines
             // BurpExtender; never a guess by zip order (#1679).
             let entry = entry_point(&bytes)
                 .and_then(|e| files.iter().find(|f| f.ends_with(&e)).cloned())
-                .or_else(|| python_entry(&files))
+                .or_else(|| script_entry(&files))
                 .ok_or(
-                    "the bundle names no Python entry point and no single .py file defines BurpExtender",
+                    "the bundle names no entry point and no single script defines BurpExtender",
                 )?;
             entry.to_string_lossy().into_owned()
         }
@@ -770,6 +770,12 @@ fn install(shared: &Arc<Shared>, b: &Bapp, with: &Install<'_>) -> Result<String,
     if b.kind == BappKind::Python {
         (with.jython)(shared)
             .map_err(|e| failed(format!("Jython is needed and could not be set up: {e}").into()))?;
+    }
+    let jruby = || crate::ext_store::load_ext_settings().jruby_jar();
+    if b.kind == BappKind::Ruby && !jruby().is_some_and(|p| p.is_file()) {
+        return Err(failed(
+            "a Ruby BApp needs a complete JRuby JAR: set its location under Extensions > Extensions settings, Ruby environment".into(),
+        ));
     }
     let mut item = download(shared, b, &with.store).map_err(failed)?;
     let old = take_installed(shared, &b.uuid, &item.source);
@@ -1101,9 +1107,9 @@ fn too_big(e: &ZipEntry) -> StoreError {
 
 /// The unpacked .py file that defines `class BurpExtender`, when exactly one
 /// does.
-fn python_entry(files: &[PathBuf]) -> Option<PathBuf> {
+fn script_entry(files: &[PathBuf]) -> Option<PathBuf> {
     let mut hits = files.iter().filter(|f| {
-        f.extension().is_some_and(|x| x == "py")
+        f.extension().is_some_and(|x| x == "py" || x == "rb")
             && std::fs::read_to_string(f).is_ok_and(|s| {
                 s.lines()
                     .any(|l| l.trim_start().starts_with("class BurpExtender"))
@@ -1333,17 +1339,17 @@ mod tests {
             ),
         ]);
         let files = unzip(&zip, &dir).unwrap();
-        assert_eq!(python_entry(&files), Some(dir.join("ext.py")));
+        assert_eq!(script_entry(&files), Some(dir.join("ext.py")));
         // Two candidates, or none: no guess.
         let two = zip_of(&[
             ("a.py", b"class BurpExtender: pass\n", false),
             ("b.py", b"class BurpExtender: pass\n", false),
         ]);
         let dir2 = dir.join("two");
-        assert_eq!(python_entry(&unzip(&two, &dir2).unwrap()), None);
+        assert_eq!(script_entry(&unzip(&two, &dir2).unwrap()), None);
         let none = zip_of(&[("a.py", b"x = 1\n", false)]);
         assert_eq!(
-            python_entry(&unzip(&none, &dir.join("none")).unwrap()),
+            script_entry(&unzip(&none, &dir.join("none")).unwrap()),
             None
         );
         let _ = std::fs::remove_dir_all(&dir);

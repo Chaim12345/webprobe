@@ -545,6 +545,9 @@ pub struct SidecarOptions {
     pub library_jars: Vec<std::path::PathBuf>,
     /// Burp's "Python environment", used for a `.py` extension.
     pub python: PythonEnv,
+    /// Burp's "Ruby environment", used for a `.rb` extension: the user's
+    /// complete JRuby JAR (never bundled or downloaded).
+    pub jruby_jar: Option<std::path::PathBuf>,
 }
 
 /// Burp's Settings > Extensions > Python environment: the user's Jython
@@ -566,13 +569,14 @@ impl SidecarOptions {
             headless: no_display,
             library_jars: settings.library_jars(),
             python: settings.python_env(),
+            jruby_jar: settings.jruby_jar(),
             ..Default::default()
         }
     }
 }
 
 /// Extensions > Extensions settings (#1009), saved per user beside the
-/// installed list: Burp's Java and Python items. Ruby is not here.
+/// installed list: Burp's Java, Python and Ruby items.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ExtSettings {
@@ -591,6 +595,20 @@ pub struct ExtSettings {
     pub jython_jar: String,
     /// Python environment: "Folder for loading modules (optional)".
     pub python_modules_dir: String,
+    /// Ruby environment: "Location of JRuby JAR file".
+    pub jruby_jar: String,
+}
+
+/// A path from a text field; a blank one is none.
+fn typed_path(text: &str) -> Option<std::path::PathBuf> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.into())
+}
+
+fn path_var(name: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
 }
 
 impl Default for ExtSettings {
@@ -602,6 +620,7 @@ impl Default for ExtSettings {
             java_library_dir: String::new(),
             jython_jar: String::new(),
             python_modules_dir: String::new(),
+            jruby_jar: String::new(),
         }
     }
 }
@@ -610,18 +629,16 @@ impl ExtSettings {
     /// The Python environment for a `.py` extension (blank fields: none).
     /// With no JAR set, `WEBPROBE_JYTHON_JAR` is used (batch runs and CI).
     pub fn python_env(&self) -> PythonEnv {
-        let path = |s: &str| {
-            let s = s.trim();
-            (!s.is_empty()).then(|| std::path::PathBuf::from(s))
-        };
         PythonEnv {
-            jython_jar: path(&self.jython_jar).or_else(|| {
-                std::env::var_os("WEBPROBE_JYTHON_JAR")
-                    .filter(|v| !v.is_empty())
-                    .map(std::path::PathBuf::from)
-            }),
-            modules_dir: path(&self.python_modules_dir),
+            jython_jar: typed_path(&self.jython_jar).or_else(|| path_var("WEBPROBE_JYTHON_JAR")),
+            modules_dir: typed_path(&self.python_modules_dir),
         }
+    }
+
+    /// The JRuby JAR for a `.rb` extension; with none set,
+    /// `WEBPROBE_JRUBY_JAR`.
+    pub fn jruby_jar(&self) -> Option<std::path::PathBuf> {
+        typed_path(&self.jruby_jar).or_else(|| path_var("WEBPROBE_JRUBY_JAR"))
     }
 
     /// The .jar files directly in the library folder, by name. None set,

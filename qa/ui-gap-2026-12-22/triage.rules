@@ -110,4 +110,4 @@ not planned | Settings | AI features|Disable AI features | AI is off until the u
 present | Settings | Automatically update installed BApps on startup | Extensions settings; off by default
 present | Settings | Load behavior | "Automatically reload extensions on startup"
 present | Settings | Hide dialog on reload | "Hide the load dialog when an extension loads successfully"
-missing | Settings | Ruby environment|Location of JRuby JAR file | UG-19: Ruby extensions do not load
+present | Settings | Ruby environment|Location of JRuby JAR file | Extensions settings

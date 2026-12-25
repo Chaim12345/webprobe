@@ -1010,6 +1010,7 @@ pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 25] = [
     ("Logs.java", include_str!("../../sidecar/Logs.java")),
     ("Legacy.java", include_str!("../../sidecar/Legacy.java")),
     ("Python.java", include_str!("../../sidecar/Python.java")),
+    ("Ruby.java", include_str!("../../sidecar/Ruby.java")),
     ("Messages.java", include_str!("../../sidecar/Messages.java")),
     ("BurpHttp.java", include_str!("../../sidecar/BurpHttp.java")),
     (
