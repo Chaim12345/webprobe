@@ -27,8 +27,8 @@
         "status": "load_failed",
         "unsupported": [],
         "note": "headless: its own Config.loadConfig NPEs on an IOException with a null cause during initialize()",
-        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7",
-        "failure_signature": "Config.loadConfig"
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7; failure text re-read from run 51779933415 on 65baf16f, 2026-12-25",
+        "failure_signature": "Could not create directory"
       }
     },
     {
@@ -43,8 +43,8 @@
         "status": "load_failed",
         "unsupported": [],
         "note": "headless: calls suiteFrame() at initialize; the headless bridge frame NPEs through the proxy (JWTEditorExtension.java:55)",
-        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7",
-        "failure_signature": "suiteFrame"
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7; failure text re-read from run 51779933415 on 65baf16f, 2026-12-25",
+        "failure_signature": "HeadlessException: no display"
       }
     },
     {
@@ -85,8 +85,8 @@
         "status": "load_failed",
         "unsupported": [],
         "note": "headless: builds Swing components in UI init (HeadlessException); loads in the GUI",
-        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7",
-        "failure_signature": "ReshaperComponent"
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7; failure text re-read from run 51779933415 on 65baf16f, 2026-12-25",
+        "failure_signature": "java.awt.HeadlessException"
       }
     },
     {
@@ -170,8 +170,8 @@
         "status": "load_failed",
         "unsupported": [],
         "note": "Headless startup: the extension unloaded itself; the sidecar closed stdout after AWT event-dispatch frames. No unsupported calls reported before unload; the survey does not establish the underlying exception or GUI compatibility.",
-        "measured": "2026-12-17, pin commit 7f9965ad on parity 6ba1accc, GitHub Codespaces Linux x86_64, Rust 1.100.0, Temurin JDK 21.0.13.1+2, Montoya 2026.7 and Extender 2.3 (both checksum-verified), bubblewrap 0.9.0 (network namespace isolated, /home and /root masked, no fallback)",
-        "failure_signature": "sidecar closed stdout (extension load failure?); \tat java.desktop/java.awt.EventDispatchThread.pumpEvents"
+        "measured": "2026-12-17, pin commit 7f9965ad on parity 6ba1accc, GitHub Codespaces Linux x86_64, Rust 1.100.0, Temurin JDK 21.0.13.1+2, Montoya 2026.7 and Extender 2.3 (both checksum-verified), bubblewrap 0.9.0 (network namespace isolated, /home and /root masked, no fallback); failure text re-read from run 51779933415 on 65baf16f, 2026-12-25",
+        "failure_signature": "java.awt.EventDispatchThread.pumpEvents"
       }
     },
     {
