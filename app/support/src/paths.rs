@@ -1470,35 +1470,49 @@ mod tests {
     #[test]
     fn no_developer_paths_outside_tests() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let mut offenders = Vec::new();
-        for dir in [root.join("core/src"), root.join("src")] {
-            let mut stack = vec![dir];
-            while let Some(d) = stack.pop() {
-                for e in std::fs::read_dir(&d).unwrap().flatten() {
-                    let p = e.path();
-                    if p.is_dir() {
-                        stack.push(p);
-                        continue;
-                    }
-                    if p.extension().is_none_or(|x| x != "rs") || p.ends_with("paths.rs") {
-                        continue;
-                    }
+        let mut sources = Vec::new();
+        let mut stack = vec![root.join("core/src"), root.join("src")];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("paths.rs") {
                     let text = std::fs::read_to_string(&p).unwrap();
-                    // Everything from the first test module on is test code.
-                    let code = text.split("#[cfg(test)]").next().unwrap_or("");
-                    for (n, line) in code.lines().enumerate() {
-                        let l = line.trim_start();
-                        if l.starts_with("//") {
-                            continue;
-                        }
-                        if l.contains("\"/root/")
-                            || l.contains("/opt/BurpSuite")
-                            || l.contains("CARGO_MANIFEST_DIR")
-                            || l.contains("\"/tmp/")
-                        {
-                            offenders.push(format!("{}:{}: {}", p.display(), n + 1, l));
-                        }
-                    }
+                    sources.push((p, text));
+                }
+            }
+        }
+        // A file that another one declares as a test module is test code too.
+        let mut test_files = std::collections::HashSet::new();
+        for (p, text) in &sources {
+            let lines: Vec<&str> = text.lines().map(str::trim).collect();
+            for two in lines.windows(2).filter(|two| two[0] == "#[cfg(test)]") {
+                let file = two[1].strip_prefix("#[path = \"");
+                if let Some(file) = file.and_then(|f| f.strip_suffix("\"]")) {
+                    test_files.insert(p.with_file_name(file));
+                }
+            }
+        }
+        assert!(!test_files.is_empty());
+        let mut offenders = Vec::new();
+        for (p, text) in &sources {
+            if test_files.contains(p) {
+                continue;
+            }
+            // Everything from the first test module on is test code.
+            let code = text.split("#[cfg(test)]").next().unwrap_or("");
+            for (n, line) in code.lines().enumerate() {
+                let l = line.trim_start();
+                if l.starts_with("//") {
+                    continue;
+                }
+                if l.contains("\"/root/")
+                    || l.contains("/opt/BurpSuite")
+                    || l.contains("CARGO_MANIFEST_DIR")
+                    || l.contains("\"/tmp/")
+                {
+                    offenders.push(format!("{}:{}: {}", p.display(), n + 1, l));
                 }
             }
         }
