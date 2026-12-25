@@ -1,153 +1,17 @@
-//! Runs against loopback servers that note every request they get.
+//! Runs against the loopback servers of `site_tests`.
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::Write;
+use std::net::TcpListener;
 use std::sync::Barrier;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use webprobe_support::sync::Mutex;
 
 use super::script::{Actions, Order, Reply};
+use super::site_tests::*;
 use super::*;
 
 const LONG: Duration = Duration::from_secs(30);
-
-/// One request as the server got it, whole.
-#[derive(Clone, Debug)]
-pub(crate) struct Seen {
-    pub(crate) path: String,
-    pub(crate) at: Instant,
-}
-
-/// When a connection is answered.
-#[derive(Clone)]
-enum Answers {
-    /// As soon as this many requests are in on it, all in order.
-    After(usize),
-    /// Once every party of the barrier has a request.
-    Together(Arc<Barrier>),
-    /// Never: the connection is closed instead.
-    Never,
-}
-
-/// A keep-alive server. `/found` exists; every other path is a 404 that names
-/// the path.
-pub(crate) struct Site {
-    port: u16,
-    seen: Arc<Mutex<Vec<Seen>>>,
-    connections: Arc<AtomicUsize>,
-}
-
-impl Site {
-    pub(crate) fn start() -> Site {
-        Self::answering(Answers::After(1))
-    }
-
-    fn answering(answers: Answers) -> Site {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let connections = Arc::new(AtomicUsize::new(0));
-        let site = Site {
-            port,
-            seen: seen.clone(),
-            connections: connections.clone(),
-        };
-        std::thread::spawn(move || {
-            for s in listener.incoming().flatten() {
-                connections.fetch_add(1, Ordering::SeqCst);
-                let (seen, answers) = (seen.clone(), answers.clone());
-                std::thread::spawn(move || serve(s, &seen, &answers));
-            }
-        });
-        site
-    }
-
-    pub(crate) fn url(&self) -> String {
-        format!("http://127.0.0.1:{}/", self.port)
-    }
-
-    pub(crate) fn seen(&self) -> Vec<Seen> {
-        self.seen.lock().clone()
-    }
-
-    fn paths(&self) -> Vec<String> {
-        self.seen().into_iter().map(|s| s.path).collect()
-    }
-
-    fn connections(&self) -> usize {
-        self.connections.load(Ordering::SeqCst)
-    }
-}
-
-fn serve(mut s: TcpStream, seen: &Mutex<Vec<Seen>>, answers: &Answers) {
-    let _ = s.set_nodelay(true);
-    let mut buf = Vec::new();
-    let mut waiting: Vec<String> = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        while let Some(end) = webprobe_support::util::find_sub(&buf, b"\r\n\r\n") {
-            let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
-            let length = head
-                .lines()
-                .find_map(|l| l.strip_prefix("content-length:"))
-                .map_or(0, |v| v.trim().parse().unwrap());
-            if buf.len() < end + 4 + length {
-                break;
-            }
-            let path = head.split(' ').nth(1).unwrap_or_default().to_string();
-            buf.drain(..end + 4 + length);
-            seen.lock().push(Seen {
-                path: path.clone(),
-                at: Instant::now(),
-            });
-            waiting.push(path);
-        }
-        let ready = match answers {
-            Answers::After(n) => waiting.len() >= *n,
-            Answers::Together(_) | Answers::Never => !waiting.is_empty(),
-        };
-        if ready {
-            match answers {
-                Answers::After(_) => {}
-                Answers::Together(barrier) => {
-                    barrier.wait();
-                }
-                Answers::Never => return,
-            }
-            for path in waiting.drain(..) {
-                let _ = s.write_all(answer(&path).as_bytes());
-            }
-        }
-        match s.read(&mut chunk) {
-            Ok(0) | Err(_) => return,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
-    }
-}
-
-fn answer(path: &str) -> String {
-    let (status, body) = if path == "/found" {
-        (
-            "200 OK",
-            "<h1>welcome</h1><p>this page exists</p>".to_string(),
-        )
-    } else {
-        ("404 Not Found", format!("<p>no page {path}</p>"))
-    };
-    format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    )
-}
-
-/// A session with the site, and nothing else, in scope.
-pub(crate) fn shared_for(site: &Site) -> Arc<Shared> {
-    let shared = Shared::in_memory();
-    assert!(shared.scope.lock().add_url(&site.url(), true));
-    shared
-}
 
 const REQUEST: &str = "GET /§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
 

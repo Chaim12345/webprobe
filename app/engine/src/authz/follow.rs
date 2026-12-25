@@ -200,7 +200,7 @@ fn replay_next(shared: &Arc<Shared>) -> Option<Summary> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{Site, proxied, shared_for};
+    use super::super::site_tests::{Site, proxied, shared_for};
     use super::super::{NONE_LABEL, Verdict, current};
     use super::*;
 
