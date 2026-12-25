@@ -777,7 +777,7 @@ fn send_on_shared<'a>(
         if waited && kept.is_empty() {
             return Ok(Shared2::Open(None));
         }
-        for conn in kept {
+        for conn in kept.iter().cloned() {
             match conn.standing() {
                 Standing::Open => {}
                 Standing::Full => continue,
@@ -804,7 +804,9 @@ fn send_on_shared<'a>(
             ));
         }
         let mut pool = shared.egress.h2_pool.lock();
-        match pool.open_turn(key) {
+        match pool.open_turn(key, &kept) {
+            // Opened by another request since the look above.
+            OpenTurn::Look => {}
             OpenTurn::Apart => return Ok(Shared2::Apart),
             OpenTurn::Alone => return Ok(Shared2::Open(None)),
             OpenTurn::Mine => {
