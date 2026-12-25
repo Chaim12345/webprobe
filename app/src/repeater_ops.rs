@@ -3270,7 +3270,7 @@ pub fn poll_paste_url(app: &mut crate::App, ui: &mut Ui) {
 /// A held message as the intercept table shows it, one cell per
 /// INTERCEPT_COLUMNS entry. Parses the message, so only the rows in view
 /// ask for it.
-fn held_cells(i: &net::InterceptItem, listener: u16) -> Vec<String> {
+fn held_cells(shared: &net::Shared, i: &net::InterceptItem, listener: u16) -> Vec<String> {
     // The message as a history row, for the columns history derives
     // the same way (Params, MIME type, Extension, Title, Cookies).
     let mut row = net::HistEntry {
@@ -3361,7 +3361,10 @@ fn held_cells(i: &net::InterceptItem, listener: u16) -> Vec<String> {
         // IP, the response timers, WebSocket ID and Notes: not known
         // for a held message yet.
         String::new(),
-        tick(tls),
+        // #1709: the protocol last agreed with this server, when a
+        // connection of this session has reached it.
+        (net::tls_seen::column(shared, tls, &i.host, i.port))
+            .map_or_else(|| tick(tls), |(protocol, _)| protocol),
         listener.to_string(),
         tick(http && params),
         mime,
@@ -3478,7 +3481,7 @@ pub fn intercept_table(
                         .get(n)
                         .filter(|i| i.id == id)
                         .or_else(|| queue.iter().find(|i| i.id == id))
-                        .map(|i| held_cells(i, listener))
+                        .map(|i| held_cells(shared, i, listener))
                         .unwrap_or_default()
                 };
                 let sel = *selected == Some(id);
@@ -4332,7 +4335,7 @@ mod tests {
             )
             .for_request("POST", "https://a.test/page.php?x=1"),
         );
-        let cells = super::held_cells(&shared.intercept.queue.lock()[0], 8080);
+        let cells = super::held_cells(&shared, &shared.intercept.queue.lock()[0], 8080);
         let cell = |name: &str| {
             let k = super::INTERCEPT_COLUMNS
                 .iter()
@@ -4351,6 +4354,14 @@ mod tests {
         assert_eq!(cell("Title"), "Hi");
         assert_eq!(cell("Cookies"), "s=1");
         assert_eq!(cells.len(), super::INTERCEPT_COLUMNS.len());
+        // #1709: once a connection has reached the server, the TLS cell
+        // has the protocol it agreed on in place of the tick.
+        webprobe_core::net::tls_seen::note(&shared, "a.test", 443, "TLS 1.1, DES-CBC3-SHA".into());
+        let cells = super::held_cells(&shared, &shared.intercept.queue.lock()[0], 8080);
+        let tls = (super::INTERCEPT_COLUMNS.iter())
+            .position(|c| c.0 == "TLS")
+            .unwrap();
+        assert_eq!(cells[tls], "TLS 1.1");
     }
 
     use super::*;

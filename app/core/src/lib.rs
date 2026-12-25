@@ -65,6 +65,7 @@ pub use webprobe_engine::subdomains;
 pub use webprobe_engine::tech_detect;
 pub use webprobe_engine::tool_settings;
 pub use webprobe_engine::vhost_discovery;
+pub use webprobe_engine::viewstate;
 pub use webprobe_ext_process::ext_process;
 pub use webprobe_session::cookie_jar;
 /// The online BApp Store: the list, downloads and installs.
@@ -99,8 +100,8 @@ pub use webprobe_analysis::analysis;
 pub use webprobe_codec::codec;
 pub use webprobe_codec::decoder_ops;
 pub use webprobe_support::{
-    body, browser_sandbox, charset, child_env, compare, diagnostics, dns, driven_browser, ext,
-    files, graphql_ws, grpc, hash_list, hist, intercept_rules, jdk, jwt, logger, maven, mime,
+    body, browser_sandbox, charset, child_env, compare, curl, diagnostics, dns, driven_browser,
+    ext, files, graphql_ws, grpc, hash_list, hist, intercept_rules, jdk, jwt, logger, maven, mime,
     notice, organizer, paths, payload_lists, redirect, sandbox, seq_bits, streaming, sync,
     text_edit, tls, util,
 };

@@ -64,6 +64,8 @@ mod authz_tests;
 mod frame_cost;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tls_column_tests;
 
 /// Burp's 13 top-level tools, in Burp's order (live 52685 window), and
 /// WebProbe's API client after them.

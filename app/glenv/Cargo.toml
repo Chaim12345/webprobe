@@ -10,7 +10,11 @@ rust-version.workspace = true
 workspace = true
 
 # Crate split phase 2: the renderer-environment chooser that runs before any
-# window or GL code, moved out of the desktop crate unchanged. A leaf: std and
-# the tracing macros only, no webprobe crate.
+# window or GL code, moved out of the desktop crate unchanged. A leaf: no
+# webprobe crate.
 [dependencies]
 tracing.workspace = true
+
+# The loader the window crates use themselves: whether their libraries are there.
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
