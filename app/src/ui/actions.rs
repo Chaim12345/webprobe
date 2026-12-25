@@ -133,6 +133,18 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
     }
 }
 
+/// Put the request or the response of a history item in the Comparer, which
+/// then knows the request and where it went.
+pub(crate) fn send_to_comparer(app: &mut App, e: &net::HistEntry, response: bool) {
+    let sent = crate::sent::Sent::of(e);
+    if response {
+        let raw = e.resp_raw.as_deref().unwrap_or_default();
+        app.comparer.push_sent(raw, sent);
+    } else {
+        app.comparer.push_sent(&sent.request.clone(), sent);
+    }
+}
+
 /// Burp's Ctrl+Minus / Ctrl+Equals walk the tab strip in its own order.
 pub(crate) fn cycle_tab(app: &mut App, delta: i32) {
     // Next and previous follow the bar as the user ordered it.
@@ -519,15 +531,12 @@ fn entry_command_now(app: &mut App, e: &net::HistEntry, cmd: &str, tool: &str) {
         }
         "cmp_req" => {
             {
-                let text = request_for_tools(&e.req_raw);
-                app.comparer
-                    .push_bytes(&util::restore_binary_body(text.as_bytes()));
+                send_to_comparer(app, e, false);
             }
             app.tab = Tab::Comparer;
         }
         "cmp_resp" => {
-            app.comparer
-                .push_bytes(e.resp_raw.as_deref().unwrap_or_default());
+            send_to_comparer(app, e, true);
             app.tab = Tab::Comparer;
         }
         _ => {}

@@ -72,6 +72,7 @@ mod scan_lifecycle;
 mod scan_resolver;
 pub mod scan_send;
 pub mod search;
+pub mod semantic_diff;
 pub mod sensitive;
 pub mod signing;
 pub mod steady;

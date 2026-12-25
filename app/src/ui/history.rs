@@ -720,12 +720,9 @@ fn bulk_command_now(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
         "cmp_req" | "cmp_resp" => {
             for e in entries {
                 if cmd == "cmp_req" {
-                    let text = request_for_tools(&e.req_raw);
-                    app.comparer
-                        .push_bytes(&util::restore_binary_body(text.as_bytes()));
+                    send_to_comparer(app, e, false);
                 } else {
-                    app.comparer
-                        .push_bytes(e.resp_raw.as_deref().unwrap_or_default());
+                    send_to_comparer(app, e, true);
                 }
             }
             app.tab = Tab::Comparer;
@@ -775,15 +772,12 @@ fn history_item_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
         "organizer" => send_entry_to_organizer(app, e, "Proxy"),
         "cmp_req" => {
             {
-                let text = request_for_tools(&e.req_raw);
-                app.comparer
-                    .push_bytes(&util::restore_binary_body(text.as_bytes()));
+                send_to_comparer(app, e, false);
             }
             app.tab = Tab::Comparer;
         }
         "cmp_resp" => {
-            app.comparer
-                .push_bytes(e.resp_raw.as_deref().unwrap_or_default());
+            send_to_comparer(app, e, true);
             app.tab = Tab::Comparer;
         }
         "passive" => {

@@ -27,6 +27,8 @@ pub enum Kind {
     Deleted,
     /// Present on the right side only.
     Added,
+    /// Another one each time the same request is sent ([`masked`]).
+    Varies,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -394,6 +396,143 @@ pub fn mark_against(
     }
 }
 
+/// Which bytes of `here` are not in each of `others` at their place.
+fn varying(here: &[u8], others: &[Vec<u8>], deadline: std::time::Instant) -> Vec<bool> {
+    let words = tokens(here, Unit::Words);
+    let mut varies = vec![false; words.len()];
+    for other in others {
+        let theirs = tokens(other, Unit::Words);
+        for step in myers_steps(&theirs, &words, deadline) {
+            if let Step::Ins(j) = step {
+                varies[j] = true;
+            }
+        }
+    }
+    let each = words.iter().zip(varies);
+    each.flat_map(|(word, varies)| std::iter::repeat_n(varies, word.len()))
+        .collect()
+}
+
+/// Compare the first of `left` with the first of `right`, word by word. The
+/// others on each side are further answers to the same request: what differs
+/// between those (a date, a token) is no difference, it only varies.
+pub fn masked(left: &[Vec<u8>], right: &[Vec<u8>]) -> Comparison {
+    let ([a, more_a @ ..], [b, more_b @ ..]) = (left, right) else {
+        return Comparison::default();
+    };
+    let mut made = compare(a, b, Unit::Words);
+    let deadline = std::time::Instant::now() + DIFF_BUDGET;
+    let sides = [
+        mask(&made.left, &varying(a, more_a, deadline)),
+        mask(&made.right, &varying(b, more_b, deadline)),
+    ];
+    [made.left, made.right] = sides;
+    made.differences = count_differences(&made);
+    made.capped |= std::time::Instant::now() >= deadline;
+    made
+}
+
+/// `spans` with the changed bytes that vary as runs of their own.
+fn mask(spans: &[Span], varies: &[bool]) -> Vec<Span> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for span in spans {
+        let here = &varies[at..at + span.raw.len()];
+        at += span.raw.len();
+        for (byte, varies) in span.raw.chunks(1).zip(here) {
+            let varies = *varies && span.kind != Kind::Same;
+            push(
+                &mut out,
+                byte,
+                if varies { Kind::Varies } else { span.kind },
+            );
+        }
+    }
+    decode(&mut out);
+    out
+}
+
+/// One place of a comparison in both items.
+enum Pair<'a> {
+    Same(&'a [u8]),
+    /// The runs of the left and of the right item between two equal ones.
+    Changed(&'a [Span], &'a [Span]),
+}
+
+/// The two sides walked together. An equal run is cut where the other side
+/// has a change in it.
+fn pairs(c: &Comparison) -> Vec<Pair<'_>> {
+    fn changed(spans: &[Span]) -> (&[Span], &[Span]) {
+        let end = spans.iter().position(|s| s.kind == Kind::Same);
+        spans.split_at(end.unwrap_or(spans.len()))
+    }
+    let (mut left, mut right) = (&c.left[..], &c.right[..]);
+    // How much of the first run of each is done, when it is an equal one.
+    let (mut l, mut r) = (0, 0);
+    let mut out = Vec::new();
+    loop {
+        let (mut a, mut b) = (&left[..0], &right[..0]);
+        if l == 0 {
+            (a, left) = changed(left);
+        }
+        if r == 0 {
+            (b, right) = changed(right);
+        }
+        if !a.is_empty() || !b.is_empty() {
+            out.push(Pair::Changed(a, b));
+        }
+        let (Some(x), Some(y)) = (left.first(), right.first()) else {
+            return out;
+        };
+        let n = (x.raw.len() - l).min(y.raw.len() - r);
+        out.push(Pair::Same(&x.raw[l..l + n]));
+        (l, r) = (l + n, r + n);
+        if l == x.raw.len() {
+            (left, l) = (&left[1..], 0);
+        }
+        if r == y.raw.len() {
+            (right, r) = (&right[1..], 0);
+        }
+    }
+}
+
+/// The changes that have something else than what varies.
+fn count_differences(c: &Comparison) -> usize {
+    let real = |spans: &[Span]| spans.iter().any(|s| s.kind != Kind::Varies);
+    let changed = |pair: &Pair<'_>| match pair {
+        Pair::Same(_) => false,
+        Pair::Changed(a, b) => real(a) || real(b),
+    };
+    pairs(c).iter().filter(|pair| changed(pair)).count()
+}
+
+/// The comparison as one text: at each change what the left item has, as
+/// deleted, and then what the right one has, as added. What varies is shown
+/// once, as the right item has it.
+pub fn inline(c: &Comparison) -> Vec<Span> {
+    let mut out = Vec::new();
+    for pair in pairs(c) {
+        match pair {
+            Pair::Same(bytes) => push(&mut out, bytes, Kind::Same),
+            Pair::Changed(a, b) => {
+                let varies = |s: &&Span| s.kind == Kind::Varies;
+                for span in a.iter().filter(|s| !varies(s)) {
+                    push(&mut out, &span.raw, Kind::Deleted);
+                }
+                let once = if b.iter().any(|s| varies(&s)) { b } else { a };
+                for span in once.iter().filter(varies) {
+                    push(&mut out, &span.raw, Kind::Varies);
+                }
+                for span in b.iter().filter(|s| !varies(s)) {
+                    push(&mut out, &span.raw, Kind::Added);
+                }
+            }
+        }
+    }
+    decode(&mut out);
+    out
+}
+
 /// Compare two items.
 pub fn compare(left: &[u8], right: &[u8], unit: Unit) -> Comparison {
     let a = tokens(left, unit);
@@ -462,13 +601,14 @@ pub fn export_html(c: &Comparison, title: &str) -> String {
                 Kind::Modified => " class=\"mod\"",
                 Kind::Deleted => " class=\"del\"",
                 Kind::Added => " class=\"add\"",
+                Kind::Varies => " class=\"var\"",
             };
             s.push_str(&format!("<span{class}>{}</span>", html_encode(&sp.text)));
         }
         s
     };
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{t}</title><style>body{{font-family:sans-serif}}pre{{white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;margin:0}}td{{vertical-align:top;width:50%;border:1px solid #ccc;padding:6px}}.mod{{background:#9FBBD4}}.del{{background:#EE95A1}}.add{{background:#9BCF88}}</style></head><body><h1>{t}</h1><p>{n} difference(s){cap}. Key: <span class=\"mod\">Modified</span> <span class=\"del\">Deleted</span> <span class=\"add\">Added</span></p><table><tr><td><pre>{l}</pre></td><td><pre>{r}</pre></td></tr></table></body></html>",
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{t}</title><style>body{{font-family:sans-serif}}pre{{white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:12px;margin:0}}td{{vertical-align:top;width:50%;border:1px solid #ccc;padding:6px}}.mod{{background:#9FBBD4}}.del{{background:#EE95A1}}.add{{background:#9BCF88}}.var{{color:#999}}</style></head><body><h1>{t}</h1><p>{n} difference(s){cap}. Key: <span class=\"mod\">Modified</span> <span class=\"del\">Deleted</span> <span class=\"add\">Added</span></p><table><tr><td><pre>{l}</pre></td><td><pre>{r}</pre></td></tr></table></body></html>",
         t = html_encode(title),
         n = c.differences,
         cap = if c.capped {
@@ -563,6 +703,75 @@ mod tests {
         assert!(t.contains("\n00000010  78"), "{t}");
     }
     use super::*;
+
+    fn runs(spans: &[Span]) -> Vec<(Kind, &str)> {
+        spans.iter().map(|s| (s.kind, s.text.as_str())).collect()
+    }
+
+    #[test]
+    fn inline_has_both_texts_in_their_order() {
+        use Kind::{Added, Deleted, Same};
+        let made = compare(b"one two three four", b"zero one 2 three", Unit::Words);
+        assert_eq!(
+            runs(&inline(&made)),
+            [
+                (Added, "zero "),
+                (Same, "one "),
+                (Deleted, "two"),
+                (Added, "2"),
+                (Same, " three"),
+                (Deleted, " four"),
+            ]
+        );
+        // Without what one side adds it is the other item, in every unit.
+        let pairs = [
+            ("a b c", "a x c"),
+            ("", "x"),
+            ("x", ""),
+            ("é1", "è1"),
+            ("", ""),
+        ];
+        for (a, b) in pairs {
+            for unit in [Unit::Words, Unit::Bytes, Unit::Chars] {
+                let spans = inline(&compare(a.as_bytes(), b.as_bytes(), unit));
+                let without = |kind| -> Vec<u8> {
+                    let kept = spans.iter().filter(|s| s.kind != kind);
+                    kept.flat_map(|s| s.raw.clone()).collect()
+                };
+                assert_eq!(without(Added), a.as_bytes(), "{unit:?}");
+                assert_eq!(without(Deleted), b.as_bytes(), "{unit:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn masked_answers_differ_only_where_they_always_do() {
+        use Kind::{Added, Deleted, Same, Varies};
+        let page = |date: &str, role: &str| format!("Date {date} role {role} end").into_bytes();
+        let left = [page("d1", "user"), page("d2", "user"), page("d3", "user")];
+        let right = [page("d4", "admin"), page("d5", "admin")];
+        let made = masked(&left, &right);
+        assert_eq!(made.differences, 1);
+        assert_eq!(runs(&made.left)[1], (Varies, "d1"));
+        assert_eq!(runs(&made.right)[1], (Varies, "d4"));
+        assert_eq!(
+            runs(&inline(&made)),
+            [
+                (Same, "Date "),
+                (Varies, "d4"),
+                (Same, " role "),
+                (Deleted, "user"),
+                (Added, "admin"),
+                (Same, " end"),
+            ]
+        );
+        // One answer each: nothing is known to vary.
+        assert_eq!(masked(&left[..1], &right[..1]).differences, 2);
+        assert_eq!(masked(&[], &right), Comparison::default());
+        // Bytes that are no text, and a side that has more.
+        let made = masked(&[b"\xff a".to_vec()], &[b"\xff a b".to_vec()]);
+        assert_eq!(made.differences, 1);
+    }
 
     /// Each mark as its kind, its text and what the others have.
     fn marks_of(here: &str, others: &[&str]) -> Vec<(Against, String, String)> {
