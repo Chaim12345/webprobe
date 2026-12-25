@@ -26,6 +26,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Only intercept in-scope messages",
             "Strip Sec-WebSocket-Extensions headers in incoming requests",
             "Upstream routing",
+            "Hosts to bypass SOCKS proxying",
             "Upstream proxy servers (per destination)",
             "Request interception rules",
             "Intercept requests based on the request interception rules",
@@ -260,6 +261,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
         SettingsPane::Network => &[
             "Prompt for credentials on platform authentication failure",
             "Upstream routing",
+            "Hosts to bypass SOCKS proxying",
             "Upstream proxy servers (per destination)",
             "Do platform authentication",
         ],

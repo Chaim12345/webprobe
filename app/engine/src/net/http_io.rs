@@ -93,8 +93,9 @@ pub fn read_request_outcome<R: Read>(
 /// guards. A client that sent `Expect: 100-continue` holds its body back
 /// until it is told to go on, and the server hears of the request only once
 /// it is whole, so the proxy says it itself. The server's own interim
-/// response comes too late to be the answer, and is not passed on. At most
-/// `limit` bytes of a body are held; past it the client is told nothing yet.
+/// `100 Continue` comes too late to be the answer, and is not passed on
+/// (`ProxySink::told`). At most `limit` bytes of a body are held; past it
+/// the client is told nothing yet.
 pub fn read_client_request<S: Read + Write>(
     stream: &mut S,
     pending: &mut Vec<u8>,

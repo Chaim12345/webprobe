@@ -479,11 +479,18 @@ mod idle_conns_tests {
                                 port: port.into(),
                                 username: username.into(),
                                 password: password.into(),
+                                bypass: Vec::new(),
                             });
                         }
                     }
                 }
             }
+        }
+        for bypass in [vec![""], vec!["a"], vec!["a", "b"], vec!["a\", \"b"]] {
+            all.push(UpstreamConfig {
+                bypass: bypass.into_iter().map(String::from).collect(),
+                ..route(true)
+            });
         }
         let hasher = RandomState::new();
         let texts: Vec<String> = all.iter().map(|c| format!("{c:?}")).collect();
@@ -495,7 +502,7 @@ mod idle_conns_tests {
                 }
             }
         }
-        // Every field takes part: the struct has exactly these five, so a
+        // Every field takes part: the struct has exactly these six, so a
         // field added later must be listed here (and is compared by the
         // derive).
         let UpstreamConfig {
@@ -504,6 +511,7 @@ mod idle_conns_tests {
             port: _,
             username: _,
             password: _,
+            bypass: _,
         } = route(true);
     }
 
