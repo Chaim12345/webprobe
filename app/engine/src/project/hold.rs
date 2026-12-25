@@ -348,10 +348,38 @@ mod tests {
         drop(data);
         let another = File::open(&lock).unwrap();
         assert!(matches!(another.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(another);
         // Its own saves go on.
         session.history.remove_where(|e| e.id == 2);
         project::save(&path, &captured(&session)).unwrap();
         session.history.clear();
         assert!(!lock.exists(), "given up with the last row");
+    }
+
+    /// Whoever looks at the open projects, such as a save of another one, must
+    /// not keep one of them open past its last user.
+    #[test]
+    fn a_look_at_the_open_projects_does_not_hold_them() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = Dir::new("looked-at");
+        let path = dir.0.join("p.wpdb");
+        project::save(&path, &captured(&with_items(1..=3))).unwrap();
+        let lock = lock_path(&key(&path));
+        let done = AtomicBool::new(false);
+        let held = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    project::db::loading();
+                }
+            });
+            let held = (0..200).filter(|_| {
+                drop(project::open(&path).unwrap());
+                lock.exists()
+            });
+            let held = held.count();
+            done.store(true, Ordering::SeqCst);
+            held
+        });
+        assert_eq!(held, 0, "times it was still held");
     }
 }
