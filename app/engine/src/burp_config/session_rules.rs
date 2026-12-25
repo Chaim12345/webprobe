@@ -282,6 +282,20 @@ fn action_from(
                 return None;
             }
         }
+    } else if kind == AUTH_TYPE {
+        match serde_json::from_value::<crate::authn::Authentication>(action.clone()) {
+            Ok(auth) => {
+                rule.action = crate::net::AUTH_ACTION.into();
+                rule.auth = Some(auth);
+            }
+            Err(why) => {
+                notes.push(format!(
+                    "{kind}: its settings could not be read ({}); skipped",
+                    why.to_string().split(" at line").next().unwrap_or_default()
+                ));
+                return None;
+            }
+        }
     } else if kind == "use_cookies" {
         rule.action = "use cookie jar".into();
         rule.cookies = name_filter(action, "cookies");
@@ -399,6 +413,7 @@ fn same_rule(a: &SessionRule, b: &SessionRule) -> bool {
         && a.cookies == b.cookies
         && a.params == b.params
         && a.sign == b.sign
+        && a.auth == b.auth
         && url_scope_json(&a.urls) == url_scope_json(&b.urls)
 }
 
@@ -406,6 +421,10 @@ fn same_rule(a: &SessionRule, b: &SessionRule) -> bool {
 /// `signing` object is the scheme with its settings, as
 /// `crate::signing::Signing` writes them: `{"scheme": "hawk", "id": ...}`.
 const SIGN_TYPE: &str = "sign_request";
+
+/// #2098: the `type` of the "apply authentication" action. Its other keys
+/// are Burp's too (`crate::authn`).
+const AUTH_TYPE: &str = "authentication";
 
 /// Put a file's session handling rules in force: one with the name of a rule
 /// that is there replaces it, the others are added in the file's order. A
@@ -482,18 +501,21 @@ pub fn put_session_rules(
             && new.host_match == old.host_match
             && new.named_params == old.named_params
             && url_scope_json(&new.urls) == url_scope_json(&old.urls);
-        let (Some(signing), Some(before)) = (new.sign.as_mut(), &old.sign) else {
-            continue;
-        };
         // Decided on what would be lost, not on what the scheme needs: a
         // rule can have one secret as a `{{reference}}`, which an export
         // keeps, and another as a value, which it leaves out.
-        if !signing.would_lose(before) {
-            continue;
-        }
-        if !(same_use && signing.keep_secrets_of(before)) {
+        let kept = match (&mut new.sign, &old.sign, &mut new.auth, &old.auth) {
+            (Some(new), Some(old), ..) if new.would_lose(old) => {
+                same_use && new.keep_secrets_of(old)
+            }
+            (_, _, Some(new), Some(old)) if new.method.would_lose(&old.method) => {
+                same_use && new.method.keep_secrets_of(&old.method)
+            }
+            _ => continue,
+        };
+        if !kept {
             notes.push(format!(
-                "{KEY} ({}): its scope or its way of signing differs from the rule it replaces, so that rule's secrets were not kept: fill them in",
+                "{KEY} ({}): its scope or its way of signing or authenticating differs from the rule it replaces, so that rule's secrets were not kept: fill them in",
                 new.name
             ));
         }
@@ -554,6 +576,13 @@ pub fn add_session_rules(
         {
             notes.push(format!(
                 "session rule {:?}: the secrets of its signing scheme are left out",
+                rule.name
+            ));
+        }
+        if rule.auth.as_ref().is_some_and(|a| a.method.has_secrets()) && action["type"] == AUTH_TYPE
+        {
+            notes.push(format!(
+                "session rule {:?}: the secrets of its authentication are left out",
                 rule.name
             ));
         }
@@ -795,6 +824,21 @@ fn action_json(rule: &SessionRule) -> Result<Value, NoBurpForm> {
             signing.hide_secrets("");
             action["signing"] = serde_json::to_value(&signing).unwrap_or_default();
             SIGN_TYPE
+        }
+        crate::net::AUTH_ACTION => {
+            let Some(mut auth) = rule.auth.clone() else {
+                return Err(NoBurpForm("it has no authentication method".into()));
+            };
+            auth.method.hide_secrets("");
+            if auth.label.is_empty() {
+                auth.label.clone_from(&rule.name);
+            }
+            if let (Ok(Value::Object(settings)), Some(action)) =
+                (serde_json::to_value(&auth), action.as_object_mut())
+            {
+                action.extend(settings);
+            }
+            AUTH_TYPE
         }
         other => {
             return Err(NoBurpForm(format!("Burp has no action like `{other}`")));

@@ -13,74 +13,14 @@ use webprobe_support::{jwt, util};
 use super::{Auth, Collection, Folder, Item};
 use crate::api_defs::scalar as scalar_text;
 use crate::api_workbench::{Vars, resolve};
+pub use crate::authn::{Grant, OAuth2};
 pub use crate::signing::{AwsSigV4, aws_sign};
 use crate::signing::{EdgeGrid, Hawk, Head, OAuth1, Signing, hmac_sha256, sha256_hex};
-
-/// How an OAuth 2.0 access token is obtained.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Grant {
-    #[default]
-    ClientCredentials,
-    Password,
-    /// With PKCE, through the system browser and a loopback redirect.
-    AuthorizationCode,
-    /// From a refresh token the user already has.
-    RefreshToken,
-}
-
-impl Grant {
-    pub const ALL: [Grant; 4] = [
-        Grant::ClientCredentials,
-        Grant::Password,
-        Grant::AuthorizationCode,
-        Grant::RefreshToken,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Grant::ClientCredentials => "Client credentials",
-            Grant::Password => "Password",
-            Grant::AuthorizationCode => "Authorization code (PKCE)",
-            Grant::RefreshToken => "Refresh token",
-        }
-    }
-}
-
-/// An OAuth 2.0 client. The tokens it gets are kept in memory only.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct OAuth2 {
-    pub grant: Grant,
-    pub token_url: String,
-    /// The authorization endpoint, for the authorization code grant.
-    pub auth_url: String,
-    pub client_id: String,
-    pub client_secret: String,
-    pub username: String,
-    pub password: String,
-    pub scope: String,
-    pub refresh_token: String,
-    /// Send the client's id and secret in the body, not as Basic auth.
-    pub client_in_body: bool,
-}
 
 impl OAuth2 {
     /// Every text field with `{{variables}}` replaced.
     pub fn resolved(&self, vars: &Vars) -> OAuth2 {
-        let r = |s: &str| resolve(s, vars);
-        OAuth2 {
-            grant: self.grant,
-            token_url: r(&self.token_url),
-            auth_url: r(&self.auth_url),
-            client_id: r(&self.client_id),
-            client_secret: r(&self.client_secret),
-            username: r(&self.username),
-            password: r(&self.password),
-            scope: r(&self.scope),
-            refresh_token: r(&self.refresh_token),
-            client_in_body: self.client_in_body,
-        }
+        self.resolved_with(&|s| resolve(s, vars))
     }
 }
 
@@ -431,6 +371,7 @@ pub(super) fn from_postman(auth: &Value) -> Option<(Auth, bool)> {
                     scope: get("scope"),
                     refresh_token: get("refreshToken"),
                     client_in_body: get("client_authentication") == "body",
+                    ..OAuth2::default()
                 })),
                 &[
                     "grant_type",

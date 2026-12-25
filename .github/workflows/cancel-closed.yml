@@ -1,0 +1,30 @@
+name: Cancel runs of closed pull requests
+
+# A merge starts the same checks on the integration branch, so the pull
+# request's own runs only hold machines that other runs wait for.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The token of a fork's pull request may not cancel anything.
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    steps:
+      - name: Cancel what still runs or waits
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          for status in queued in_progress; do
+            gh run list --commit "$HEAD" --event pull_request --status "$status" --limit 50 --json databaseId --jq '.[].databaseId'
+          done | sort -u | while read -r id; do
+            [ "$id" = "$GITHUB_RUN_ID" ] || gh run cancel "$id" || true
+          done

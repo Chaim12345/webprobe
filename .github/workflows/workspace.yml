@@ -2,17 +2,18 @@ name: Workspace acceptance
 
 on:
   pull_request:
+    # ready_for_review: marking a draft ready starts the full suite.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: ["parity/**"]
 
 permissions:
   contents: read
 
-# A newer push to a pull request supersedes the run in flight. Pushes to a
-# long-lived branch each get their own group, so a merge is never left with a
-# cancelled acceptance run.
+# A newer push to a pull request supersedes the run in flight. On a long-lived
+# branch the run in flight ends, and of those waiting only the newest stays.
 concurrency:
-  group: workspace-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: workspace-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -39,6 +40,8 @@ jobs:
       contents: read
     outputs:
       run_ci: ${{ steps.scope.outputs.run_ci }}
+      full: ${{ steps.scope.outputs.full }}
+      tests: ${{ steps.scope.outputs.tests }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -96,17 +99,72 @@ jobs:
       - run: cargo clippy --workspace --all-targets --features mcp --locked -- -D warnings
       - name: Default features (no mcp) still build the desktop binary
         run: cargo check --locked --bin webprobe
+      # A draft: everything compiles, the tests of the changed crates run.
+      - name: Tests of the crates this draft changes
+        if: ${{ needs.changes.outputs.full == 'false' }}
+        env:
+          TESTS: ${{ needs.changes.outputs.tests }}
+        run: cargo nextest run --workspace --features mcp --locked --no-fail-fast --no-tests=pass -E "$TESTS"
       - name: Execute all workspace tests with the mcp feature, unfiltered
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: |
           cargo nextest run --workspace --features mcp --locked --no-fail-fast
           cargo test --workspace --features mcp --locked --doc
+      # #1371: every test named here is cfg'd out without the `agent` feature,
+      # which is on by default since 2026-12-17 and so in the run above. Were
+      # it renamed or switched off, this goes red instead of passing on
+      # nothing. `r#loop` is how rustc renders the raw module identifier.
+      - name: Agent and one-shot tests are present, not silently skipped
+        if: ${{ needs.changes.outputs.full != 'false' }}
+        run: |
+          listing="$(cargo test --workspace --features mcp --locked -- --list)"
+          missing=0
+          for t in \
+            agent::tests::state_changes_route_agent_tasks_through_the_channel \
+            agent::tests::an_earlier_sessions_journal_is_kept \
+            agent::tests::a_cancel_while_parked_journals_the_terminal_entry \
+            'agent::r#loop::tests::acceptance_scripted_task_files_a_tentative_finding' \
+            'agent::r#loop::tests::budget_exhaustion_stops_the_loop' \
+            'agent::r#loop::tests::an_out_of_scope_send_is_denied_before_any_network_activity' \
+            'agent::r#loop::tests::steering_reaches_the_next_context_and_pause_parks_between_turns' \
+            agent::tools::send::tests::a_cancel_mid_send_aborts_the_hung_read \
+            net::oneshot::tests::out_of_scope_is_rejected_before_any_network_activity \
+            net::oneshot::tests::a_lost_response_is_possibly_sent_and_never_retried \
+            net::oneshot::tests::a_repeated_call_id_returns_the_recorded_outcome \
+            agent_card::tests::denied_sends_do_not_count \
+            agent_card::tests::the_journal_cache_follows_the_file \
+          ; do
+            grep -qxF -- "${t}: test" <<<"$listing" || { echo "MISSING agent-feature test: $t"; missing=1; }
+          done
+          [ "$missing" -eq 0 ] && echo "all 13 agent/one-shot tests present in the test binaries"
+      - name: Without the agent feature the binaries still compile
+        if: ${{ needs.changes.outputs.full != 'false' }}
+        run: cargo check --locked --no-default-features --bin webprobe --bin webprobe-headless
+      # The Repeater handlers of an extension, in a real JVM: the run above
+      # has no API jar and passes over them. It uses the binary built there.
+      - uses: actions/setup-java@v4
+        if: ${{ needs.changes.outputs.full != 'false' }}
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore and verify pinned Montoya test API
+        if: ${{ needs.changes.outputs.full != 'false' }}
+        uses: ./.github/actions/montoya-api
+      - name: Real JVM and loopback Repeater HTTP handlers
+        if: ${{ needs.changes.outputs.full != 'false' }}
+        env:
+          WEBPROBE_REQUIRE_JAVA: '1'
+          WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
+        run: cargo test --workspace --locked --features mcp --bin webprobe repeater_ -- --test-threads=1 --nocapture
       # F-26 (#1481): the collaboration feature is opt-in, so the default
       # checks above never build it. Build the desktop with it on and run
       # its own tests; the listing check keeps them from being skipped
       # unseen if the feature is renamed or a cfg changes.
       - name: Collaboration (f26) builds into the desktop binary
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: cargo check --locked --features f26 --bin webprobe
       - name: Collaboration (f26) tests
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: |
           cargo test -p webprobe-teamclient -p webprobe-teamserver --features f26 --locked
           cargo test -p webprobe-support -p webprobe-engine --features f26 --locked --lib -- f26_
@@ -124,6 +182,7 @@ jobs:
       # listing check keeps them from being skipped unseen if the feature
       # is renamed or a cfg changes.
       - name: Legacy TLS (legacy-tls) tests
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: |
           cargo test -p webprobe-engine --features legacy-tls --locked --lib -- legacy_tls tls_seen
           cargo test -p webprobe-core --features legacy-tls --locked --lib -- legacy_tls
@@ -143,6 +202,7 @@ jobs:
       # store must fail closed. The default-features variant is covered by
       # the workspace run above.
       - name: Extension store with the wasm-ext feature off
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: cargo test -p webprobe-core --no-default-features --lib ext_store --locked
       # F-25 (#1316): webprobe-wasmext's own default feature set leaves its
       # `runtime` feature (the wasmtime host) off, and the host tests are
@@ -155,6 +215,7 @@ jobs:
       # the acceptance test pins the reviewed bytes by sha256, and this
       # proves they come from the committed source.
       - name: Sample Wasm guest builds byte-identical to the committed artifact
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: |
           rustup target add wasm32-unknown-unknown
           sh wasmext/examples/server-header/build-guest.sh
@@ -163,8 +224,10 @@ jobs:
             exit 1
           }
       - name: Wasmtime host tests (F-25, wasmext runtime feature)
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: cargo test -p webprobe-wasmext --features runtime --locked
       - name: Wasmtime host tests are present, not silently skipped
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: |
           listing="$(cargo test -p webprobe-wasmext --features runtime --locked -- --list)"
           missing=0
@@ -200,74 +263,6 @@ jobs:
             grep -qxF -- "${t}: test" <<<"$listing" || { echo "MISSING wasmtime test: $t"; missing=1; }
           done
           [ "$missing" -eq 0 ] && echo "all 27 wasmtime host/engine/sample/fuzz tests present in the test binaries"
-
-  # #1371 (part of #1314): the agent feature rotted unbuilt once already -
-  # #1358's TimingData broke agent/tools/send.rs and no job noticed. Per the
-  # F-25 ruling on #1348 (both feature variants in CI as a merge gate) this
-  # job is the executed runner for the feature-on variant; the workspace job
-  # above stays the feature-off default. It runs on every pull request,
-  # including the side-merge stream, and on every parity push, so a
-  # feature-on break fails the gate wherever it lands.
-  agent-feature:
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false') }}
-    name: agent feature
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Record tested commit
-        run: git rev-parse HEAD
-      - name: Install desktop build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes pkg-config libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
-      - name: Install pinned Rust
-        run: rustup toolchain install 1.100.0 --profile minimal
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: app
-          shared-key: agent-feature
-          # Long-lived branches save the cache; pull requests restore the one
-          # their base branch saved (a PR-only cache cannot warm another PR).
-          save-if: ${{ github.event_name == 'push' }}
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - name: Build and test the workspace with the agent feature
-        run: |
-          cargo nextest run --workspace --features agent,test-ca --locked --no-fail-fast
-          cargo test --workspace --features agent,test-ca --locked --doc
-      # The same anti-skip guard as the wasmtime host tests above: every
-      # named test is cfg'd out without the `agent` feature, so a feature
-      # rename or a cfg change that emptied them goes red here instead of
-      # passing on nothing. `r#loop` is how rustc renders the raw module
-      # identifier in --list output.
-      - name: Agent and one-shot tests are present, not silently skipped
-        run: |
-          listing="$(cargo test --workspace --features agent,test-ca --locked -- --list)"
-          missing=0
-          for t in \
-            agent::tests::state_changes_route_agent_tasks_through_the_channel \
-            agent::tests::an_earlier_sessions_journal_is_kept \
-            agent::tests::a_cancel_while_parked_journals_the_terminal_entry \
-            'agent::r#loop::tests::acceptance_scripted_task_files_a_tentative_finding' \
-            'agent::r#loop::tests::budget_exhaustion_stops_the_loop' \
-            'agent::r#loop::tests::an_out_of_scope_send_is_denied_before_any_network_activity' \
-            'agent::r#loop::tests::steering_reaches_the_next_context_and_pause_parks_between_turns' \
-            agent::tools::send::tests::a_cancel_mid_send_aborts_the_hung_read \
-            net::oneshot::tests::out_of_scope_is_rejected_before_any_network_activity \
-            net::oneshot::tests::a_lost_response_is_possibly_sent_and_never_retried \
-            net::oneshot::tests::a_repeated_call_id_returns_the_recorded_outcome \
-            agent_card::tests::denied_sends_do_not_count \
-            agent_card::tests::the_journal_cache_follows_the_file \
-          ; do
-            grep -qxF -- "${t}: test" <<<"$listing" || { echo "MISSING agent-feature test: $t"; missing=1; }
-          done
-          [ "$missing" -eq 0 ] && echo "all 13 agent/one-shot tests present in the test binaries"
 
   jvm-bridge:
     needs: changes
