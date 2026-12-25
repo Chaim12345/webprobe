@@ -245,6 +245,8 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Store streaming responses (may result in large temp files)",
         ],
         SettingsPane::Appearance => &[
+            "Title bar actions",
+            "Add action or separator",
             "Colours",
             "Shade alternate table rows",
             "Issue severity colours",
@@ -340,11 +342,14 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Python environment",
             "Location of Jython standalone JAR file",
             "Folder for loading modules (optional)",
+            "Ruby environment",
+            "Location of JRuby JAR file",
             "Java runtime",
             "Custom scan checks (BChecks)",
             "BApp Store",
         ],
         SettingsPane::Dns => &["DNS resolution"],
+        SettingsPane::Performance => &["Log performance data to a local directory:"],
         SettingsPane::TempFiles => &["Use default directory", "Use custom location:"],
         SettingsPane::RestApi => &[
             "Loopback only",
