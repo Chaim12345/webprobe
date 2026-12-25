@@ -359,12 +359,12 @@ impl Default for Toasts {
 pub enum EvidenceTabs {
     /// One tab for each piece; the open one shows its request and response.
     Collapsed,
+    Expanded,
     /// Every request and response while there are two pieces or fewer. Also
     /// what an unknown name reads as.
     #[default]
     #[serde(other)]
     Auto,
-    Expanded,
 }
 
 impl EvidenceTabs {
