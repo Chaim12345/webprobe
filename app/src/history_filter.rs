@@ -1846,6 +1846,29 @@ mod tests {
     }
 }
 
+/// Burp's default for "Show only: file extensions", which WebProbe's filters
+/// do not have.
+const BURP_SHOW_ITEMS: [&str; 4] = ["asp", "aspx", "jsp", "php"];
+
+/// Name what a display filter under `key` says of file extensions and is not
+/// taken from it.
+pub(crate) fn note_extensions(key: &str, filter: &serde_json::Value, notes: &mut Vec<String>) {
+    let list = |name: &str| {
+        let list = filter.pointer(&format!("/by_file_extension/{name}"));
+        list.and_then(serde_json::Value::as_array)
+    };
+    if list("hide_items").is_some_and(|items| items.iter().any(|i| !i.is_string())) {
+        notes.push(format!(
+            "{key}.by_file_extension.hide_items: what is not text is left out"
+        ));
+    }
+    if list("show_items").is_some_and(|items| items[..] != BURP_SHOW_ITEMS) {
+        notes.push(format!(
+            "{key}.by_file_extension.show_items is not supported; ignored"
+        ));
+    }
+}
+
 /// Burp's `proxy.http_history_display_filter` in project options (shape and
 /// defaults from a Burp 2026.7 export,
 /// `qa/burp-comparison-2026-12-07/mcp/project-options.json`).
@@ -1981,6 +2004,7 @@ impl HistoryFilter {
                 ));
             }
         }
+        note_extensions("proxy.http_history_display_filter", v, notes);
         if v.pointer("/by_listener/port")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|p| !p.is_empty())

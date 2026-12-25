@@ -285,6 +285,12 @@ fn apply_pool_keys(
         }
     }
     let path = |k: &str| format!("resource_pools.default_resource_pool.{k}");
+    if (d.get("name")).is_some_and(|name| name != DEFAULT_POOL_NAME) {
+        notes.push(format!(
+            "{} is not kept: it is {DEFAULT_POOL_NAME:?} here",
+            path("name")
+        ));
+    }
     for (key, slot) in [
         ("auto_backoff", &mut pool.auto_backoff),
         (

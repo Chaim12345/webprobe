@@ -30,7 +30,11 @@ fn changed(value: &Value) -> Value {
         Value::String(text) => json!(format!("{text}x")),
         Value::Array(items) => {
             let mut items = items.clone();
-            items.push(json!({"made_up": true}));
+            let more = match items.first() {
+                Some(Value::String(_)) => json!("made_up"),
+                _ => json!({"made_up": true}),
+            };
+            items.push(more);
             Value::Array(items)
         }
         Value::Object(_) => json!({"made_up": true}),
@@ -38,54 +42,127 @@ fn changed(value: &Value) -> Value {
     }
 }
 
+/// The settings in force, with the ones another file has.
+fn in_force(app: &App) -> Value {
+    let (mut json, _) = project_options_of(app);
+    let scan = &app.shared.scan_cfg;
+    let (speed, accuracy) = (&scan.speed, &scan.accuracy);
+    let config = webprobe_core::scan_config::shared_config(&app.shared);
+    json["scan"] = webprobe_core::scan_config::config_to_tree(
+        &config.lock().clone(),
+        speed.load(Ordering::SeqCst),
+        accuracy.load(Ordering::SeqCst),
+    );
+    json["user"] = webprobe_core::burp_config::export_connections(
+        &app.shared.egress.rules.lock(),
+        &app.shared.egress.upstream.lock(),
+        &mut Vec::new(),
+    );
+    json["login"] = webprobe_core::burp_config::export_platform_auth(
+        &webprobe_core::net::platform_auth::settings(&app.shared),
+    );
+    json
+}
+
+/// `settings` without the ones that are the whole process's, which another
+/// thread may change meanwhile; with them when `path` is one of them.
+fn without_shared(settings: &Value, path: &str) -> Value {
+    let mut settings = settings.clone();
+    for (section, name) in [("connections", "timeouts"), ("dns", "hostname_resolution")] {
+        let at = format!("/project_options/{section}");
+        if !path.starts_with(&format!("{at}/{name}"))
+            && let Some(section) = settings.pointer_mut(&at).and_then(Value::as_object_mut)
+        {
+            section.remove(name);
+        }
+    }
+    settings
+}
+
+/// Change each value of `burp` in turn and load the file: the paths of
+/// those that neither changed a setting nor were named. `load` puts a file
+/// in force and gives the notes and the settings.
+fn dropped(burp: &Value, load: &(dyn Fn(&Value) -> (Vec<String>, Value) + Sync)) -> Vec<String> {
+    let mut paths = Vec::new();
+    leaves(burp, "", &mut paths);
+    assert!(!paths.is_empty());
+    let (notes_before, before) = load(burp);
+    let silent = |path: &String| {
+        let mut file = burp.clone();
+        let place = file.pointer_mut(path).unwrap();
+        *place = changed(place);
+        let (notes, now) = load(&file);
+        // A list is one setting, whatever of it changed.
+        let steps = path.trim_start_matches('/').split('/');
+        let steps = steps.take_while(|step| step.parse::<usize>().is_err());
+        let dotted = steps.collect::<Vec<_>>().join(".");
+        let short = dotted.strip_prefix("project_options.").unwrap_or(&dotted);
+        // Named in the file as Burp writes it already, or only now.
+        let named = notes != notes_before || notes.iter().any(|note| note.contains(short));
+        !named && without_shared(&now, path) == without_shared(&before, path)
+    };
+    // Each file is loaded into a window of its own.
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let part = paths.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = (paths.chunks(part))
+            .map(|part| scope.spawn(|| part.iter().filter(|p| silent(p)).cloned().collect()))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part: std::thread::ScopedJoinHandle<'_, Vec<String>>| part.join().unwrap())
+            .collect()
+    })
+}
+
+/// Burp's own defaults, all of its project options.
 #[test]
-fn list_what_is_dropped() {
+fn no_project_option_of_burp_is_dropped_in_silence() {
     let burp: Value = serde_json::from_str(include_str!(
         "../../qa/burp-comparison-2026-12-07/mcp/project-options.json"
     ))
     .unwrap();
-    let mut paths = Vec::new();
-    leaves(&burp, "", &mut paths);
-    let fresh = || App::new(webprobe_core::net::Shared::in_memory());
-    let mut dropped = 0;
-    let mut app = fresh();
-    let before = apply_project_options(&mut app, "burp", &burp.to_string(), &burp);
-    let was = in_force(&app);
-    println!("NOTES {before:#?}");
-    let started = std::time::Instant::now();
-    for path in &paths {
-        let mut tree = burp.clone();
-        let place = tree.pointer_mut(path).unwrap();
-        let value = changed(place);
-        *place = value.clone();
-        let mut app = fresh();
-        let notes = apply_project_options(&mut app, "file", &tree.to_string(), &tree);
-        let now = in_force(&app);
-        let dotted = path.trim_start_matches('/').replace('/', ".");
-        let short = dotted.strip_prefix("project_options.").unwrap_or(&dotted);
-        let named = notes.iter().any(|n| n.contains(short)) || notes != before;
-        if !named && was == now {
-            dropped += 1;
-            println!("DROPPED {path} -> {value}");
-        } else if !named {
-            // Taken; as what?
-            let got = now.pointer(path);
-            if got != Some(&value) {
-                println!("OTHER {path} -> {value} is {got:?}");
-            }
-        }
-    }
-    println!("{dropped} of {} in {:?}", paths.len(), started.elapsed());
+    let mut left = dropped(&burp, &|file| {
+        let mut app = App::new(webprobe_core::net::Shared::in_memory());
+        let notes = apply_project_options(&mut app, "file", &file.to_string(), file);
+        (notes, in_force(&app))
+    });
+    // #2157 (#2168) makes these two settings of a listener.
+    left.retain(|path| !path.ends_with("/certificate_mode") && !path.ends_with("tls_protocols"));
+    assert!(left.is_empty(), "{left:#?}");
 }
 
-/// The settings in force, with the scanner's.
-fn in_force(app: &App) -> Value {
-    let (mut json, _) = project_options_of(app);
-    let config = webprobe_core::scan_config::shared_config(&app.shared);
-    let config = config.lock().clone();
-    let speed = app.shared.scan_cfg.speed.load(Ordering::SeqCst);
-    let accuracy = app.shared.scan_cfg.accuracy.load(Ordering::SeqCst);
-    let scan = webprobe_core::scan_config::config_to_tree(&config, speed, accuracy);
-    json["scan"] = scan;
-    json
+/// What the captures show of Burp's user options, and what none shows.
+#[test]
+fn no_user_option_is_dropped_in_silence() {
+    let mut burp = json!({"user_options": {
+        "connections": {
+            "platform_authentication": {"do_platform_authentication": true, "credentials": [],
+                "prompt_on_authentication_failure": false},
+            "socks_proxy": {"dns_over_socks": true, "host": "s", "host_bypass_list": ["h"],
+                "password": "", "port": 1080, "use_proxy": true, "username": "", "other": 1},
+            "timeouts": {"normal_timeout": 1000},
+            "upstream_proxy": {"servers": [], "other": "x"},
+        },
+        "misc": {"api": {"address": "", "enabled": false, "insecure_mode": false, "keys": [],
+            "listen_mode": "loopback_only", "port": 1337, "other": false}},
+    }, "made_up": true});
+    for text in [
+        include_str!("../../qa/baseline-2026-12-07/burp-user.json"),
+        include_str!("../../qa/baseline-2026-12-25/user.json"),
+        include_str!("../../qa/burp-captures-2026-12-25/burp-2026.12.4/user-options-new.json"),
+    ] {
+        merge_json(&mut burp, &serde_json::from_str(text).unwrap());
+    }
+    let left = dropped(&burp, &|file| {
+        let shared = webprobe_core::net::Shared::in_memory();
+        let mut api = webprobe_core::burp_config::ApiConfig::default();
+        let mut notes = Vec::new();
+        webprobe_core::burp_config::apply_user_options(file, &mut api, &mut notes);
+        webprobe_core::burp_config::apply_user_connections(file, &shared, &mut notes);
+        let app = App::new(shared);
+        let api = webprobe_core::burp_config::export_user_options(&api);
+        (notes, json!([api, in_force(&app)]))
+    });
+    assert!(left.is_empty(), "{left:#?}");
 }
