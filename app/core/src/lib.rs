@@ -78,6 +78,7 @@ pub use webprobe_ext_process::ext_process;
 pub use webprobe_session::cookie_jar;
 mod bapp_bundle;
 /// The online BApp Store: the list, downloads and installs.
+pub mod bapp_file;
 pub mod bapp_store;
 pub mod ext_store;
 #[cfg(feature = "wasm-ext")]
@@ -151,6 +152,7 @@ pub use webprobe_engine::scan_send;
 pub use webprobe_engine::search;
 pub use webprobe_engine::semantic_diff;
 pub use webprobe_engine::signing;
+pub use webprobe_engine::simulate_testing;
 pub use webprobe_rt::rt;
 pub use webprobe_scan_state::scan_run;
 pub mod send_group;

@@ -166,8 +166,7 @@ fn http_route(proxy: &FakeHttpProxy) -> UpstreamConfig {
         kind: UpstreamKind::Http,
         host: "127.0.0.1".into(),
         port: proxy.port.to_string(),
-        username: String::new(),
-        password: String::new(),
+        ..Default::default()
     }
 }
 
@@ -253,8 +252,7 @@ fn socks5_proxy_route_carries_registration_and_never_goes_direct() {
         kind: UpstreamKind::Socks5,
         host: "127.0.0.1".into(),
         port: proxy.port.to_string(),
-        username: String::new(),
-        password: String::new(),
+        ..Default::default()
     };
     let server = format!("127.0.0.1:{}", endpoint.port);
     let _ = Session::register_with(&server, None, &route);
@@ -291,8 +289,7 @@ fn failed_route_never_falls_back_to_direct() {
         kind: UpstreamKind::Http,
         host: "127.0.0.1".into(),
         port: closed.to_string(),
-        username: String::new(),
-        password: String::new(),
+        ..Default::default()
     };
     let server = format!("127.0.0.1:{}", endpoint.port);
     assert!(

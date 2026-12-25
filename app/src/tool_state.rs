@@ -383,6 +383,15 @@ pub struct DecoderStage {
     pub step: Option<Step>,
 }
 
+/// The Hex view's text of a Decoder stage while it is edited.
+#[derive(Clone, Default)]
+pub struct HexEdit {
+    pub text: String,
+    /// The bytes the text was made of or last gave. When the stage has others,
+    /// they came from elsewhere, and the text is an old one (#2156).
+    pub of: Vec<u8>,
+}
+
 #[derive(Default)]
 pub struct DecoderState {
     /// Decoder: the input pane shows hex.
@@ -405,7 +414,7 @@ pub struct DecoderState {
     pub output: Vec<u8>,
     /// #958: a stage's Hex view text while it is being edited (by stage
     /// index); its bytes follow once the text is whole hex pairs.
-    pub hex_edit: std::collections::HashMap<usize, String>,
+    pub hex_edit: std::collections::HashMap<usize, HexEdit>,
     /// The last transform that failed. Kept off the stage stack so a bad
     /// decode does not become the next pane.
     pub error: String,

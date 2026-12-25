@@ -7721,6 +7721,7 @@ dependencies = [
  "time",
  "tracing",
  "webprobe-analysis",
+ "webprobe-codec",
  "webprobe-crawl",
  "webprobe-engine-base",
  "webprobe-js-static",

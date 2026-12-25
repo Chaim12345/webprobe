@@ -234,7 +234,7 @@ pub fn hooked(shared: &Shared, item: &GroupItem) -> Result<(Vec<u8>, Option<Vec<
     )
     .map_err(|e| e.to_string())?;
     let req = net::jar_request(shared, &ctx, &item.host, item.https, &expanded);
-    let req = net::session_request(shared, &ctx, item.port, item.https, req)?;
+    let req = net::session_request(shared, &ctx, &expanded, item.port, item.https, req)?;
     let hooked = (req.as_ref() != item.request.as_slice()).then(|| req.to_vec());
     Ok((req.into_owned(), hooked))
 }

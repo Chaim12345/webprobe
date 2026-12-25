@@ -63,8 +63,9 @@ pub fn send_raw_with(
             ..Upstream::default()
         };
     }
-    let request = jar_request(shared, ctx, host, false, request);
-    let request = match session_request(shared, ctx, port, false, request) {
+    let built = request;
+    let request = jar_request(shared, ctx, host, false, built);
+    let request = match session_request(shared, ctx, built, port, false, request) {
         Ok(request) => request,
         Err(error) => {
             return Upstream {

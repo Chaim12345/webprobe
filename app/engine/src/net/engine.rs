@@ -1259,6 +1259,11 @@ pub fn serve_h2_client<S: ProxyIo>(
 /// [`Tee`]: webprobe_support::streaming::Tee
 pub struct ProxySink<'a, W: Read + Write> {
     client: &'a mut W,
+    /// Interim responses are passed on.
+    interim: bool,
+    /// The proxy has told the client to go on (`tell_to_go_on`): the
+    /// server's own `100 Continue` is the second one.
+    told: bool,
     /// A request body that is still on its way from the client.
     upload: Option<&'a mut super::large_body::Upload>,
     url: String,
@@ -1287,11 +1292,18 @@ impl<'a, W: Read + Write> ProxySink<'a, W> {
     fn new(
         shared: &Shared,
         client: &'a mut W,
+        request: &[u8],
         url: &str,
         upload: Option<&'a mut super::large_body::Upload>,
     ) -> Self {
+        let head = webprobe_support::util::find_head_end(request).unwrap_or(request.len());
+        let head = String::from_utf8_lossy(&request[..head]).to_ascii_lowercase();
+        // An HTTP/1.0 client must not be sent one (RFC 9110 15.2).
+        let old = head.lines().next().is_some_and(|l| l.ends_with("http/1.0"));
         ProxySink {
             client,
+            interim: !old && super::interim::passes(shared),
+            told: super::http_io::expects_continue(&head),
             upload,
             url: url.to_string(),
             settings: shared.streaming().lock().clone(),
@@ -1373,6 +1385,24 @@ impl<W: Read + Write> webprobe_support::streaming::ResponseSink for ProxySink<'_
 
     fn sends_body(&self) -> bool {
         self.upload.is_some()
+    }
+
+    /// RFC 9110 15.2: "A proxy MUST forward 1xx responses unless the proxy
+    /// itself requested the generation of the 1xx response." Burp does so too,
+    /// unless it is told to remove them.
+    fn interim(&mut self, head: &[u8]) {
+        let go_on = head
+            .split(|b| *b == b' ')
+            .nth(1)
+            .is_some_and(|c| c.starts_with(b"100"));
+        if !self.interim || (go_on && std::mem::take(&mut self.told)) {
+            return;
+        }
+        // A client that is gone shows when the response is written.
+        let sent = self
+            .client
+            .write_all(&super::tool_log::response_as_http1(head));
+        let _ = sent.and_then(|()| self.client.flush());
     }
 
     fn head(&mut self, head: &[u8]) -> webprobe_support::streaming::BodyMode {
@@ -2075,7 +2105,7 @@ pub(super) fn deliver<S: ProxyIo>(
     }
     // A streaming response (Burp's rule, `streaming::decide`) goes to the
     // client as it arrives, straight from the response reader.
-    let mut sink = ProxySink::new(shared, stream, &url, upload.as_deref_mut());
+    let mut sink = ProxySink::new(shared, stream, &req, &url, upload.as_deref_mut());
     // Proxy > Miscellaneous: HTTP/1.0 in requests to the server. Only the
     // bytes on the wire change; history and the hooks keep the request.
     let wire_req = if super::incoming_request_edits(shared).http10_to_server {

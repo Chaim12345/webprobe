@@ -2425,17 +2425,18 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
 /// defaults as a Burp 2026 export writes them,
 /// `qa/burp-comparison-2026-12-07/mcp/project-options.json`). WebProbe's own
 /// "Target" entry has no Burp key and is not exported.
-pub const COOKIE_JAR_MONITORS: [(&str, &str); 5] = [
+pub const COOKIE_JAR_MONITORS: [(&str, &str); 6] = [
     ("monitor_proxy", "Proxy"),
     ("monitor_scanner", "Scanner"),
     ("monitor_repeater", "Repeater"),
     ("monitor_intruder", "Intruder"),
     ("monitor_sequencer", "Sequencer"),
+    ("monitor_extender", "Extensions"),
 ];
 
-/// Burp keys for traffic WebProbe never feeds into the jar (extension and
-/// Burp AI requests): exported as false; importing true is reported.
-const COOKIE_JAR_UNMODELLED: [&str; 2] = ["monitor_extender", "monitor_burp_ai"];
+/// Burp keys for traffic WebProbe never feeds into the jar (Burp AI
+/// requests): exported as false; importing true is reported.
+const COOKIE_JAR_UNMODELLED: [&str; 1] = ["monitor_burp_ai"];
 
 /// `sessions.cookie_jar`: which tools' traffic updates the cookie jar.
 pub fn add_cookie_jar_options(options: &mut Value, update_from: &[String]) {
@@ -2463,8 +2464,15 @@ pub fn add_cookie_jar_options(options: &mut Value, update_from: &[String]) {
 
 /// The tools a Burp session handling rule may name that WebProbe's cookie
 /// jar can serve.
-pub(crate) const COOKIE_JAR_USERS: [&str; 5] =
-    ["Target", "Scanner", "Repeater", "Intruder", "Sequencer"];
+pub(crate) const COOKIE_JAR_USERS: [&str; 7] = [
+    "Target",
+    "Scanner",
+    "Repeater",
+    "Intruder",
+    "Sequencer",
+    "Extensions",
+    "Proxy",
+];
 
 /// The tools whose requests get the cookie jar's cookies, read from
 /// `sessions.session_handling_rules.rules` (top level or under
@@ -2472,8 +2480,7 @@ pub(crate) const COOKIE_JAR_USERS: [&str; 5] =
 /// has enabled rules and none of them could be read (the tools then stay
 /// as they are, not cleared). An enabled rule for all URLs whose only
 /// actions are `use_cookies` is the jar's; the others are session rules
-/// ([`session_rules`]). The jar is never applied to the Proxy's own traffic, so that
-/// tool is reported too.
+/// ([`session_rules`]). A tool the jar does not serve is reported.
 pub fn cookie_jar_users_from_options(json: &Value, notes: &mut Vec<String>) -> Option<Vec<String>> {
     const KEY: &str = "sessions.session_handling_rules";
     let section = json
@@ -3675,11 +3682,13 @@ pub fn export_connections(
         }));
     }
     let socks = global.kind == UpstreamKind::Socks5;
+    let bypass = global.bypass.iter().map(|entry| entry.trim());
+    let bypass: Vec<&str> = bypass.filter(|entry| socks && !entry.is_empty()).collect();
     json!({
         "socks_proxy": {
             "dns_over_socks": socks,
             "host": if socks { global.host.as_str() } else { "" },
-            "host_bypass_list": [],
+            "host_bypass_list": bypass,
             "password": if socks { global.password.as_str() } else { "" },
             "port": if socks { global.port.trim().parse::<u16>().unwrap_or(0) } else { 0 },
             "use_proxy": socks,
@@ -3698,11 +3707,33 @@ fn ntlm_username(username: String, domain: &str) -> String {
         format!("{}\\{username}", domain.trim())
     }
 }
+/// The hosts of `host_bypass_list`. No capture shows an entry, so what is
+/// not text is named and left out.
+fn bypass_list(socks: &Value, notes: &mut Vec<String>) -> Vec<String> {
+    const KEY: &str = "socks_proxy.host_bypass_list";
+    let entries = match socks.get("host_bypass_list") {
+        None | Some(Value::Null) => return Vec::new(),
+        Some(Value::Array(entries)) => entries,
+        Some(_) => {
+            notes.push(format!("{KEY} is not a list; ignored"));
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    for (at, entry) in entries.iter().enumerate() {
+        match entry.as_str() {
+            Some(host) => out.push(host.trim().to_string()),
+            None => notes.push(format!("{KEY}[{at}] is not text; ignored")),
+        }
+    }
+    out
+}
+
 /// Read Burp's `connections` (user or project options) into WebProbe's
 /// upstream rules and global setting. Servers keep Burp's order (the first
 /// enabled match wins in both). NTLM is used only where the proxy asks for
-/// it on a CONNECT and digest never, a SOCKS bypass list and local DNS over
-/// SOCKS are not supported, and each is noted; absent sections leave the
+/// it on a CONNECT and digest never, local DNS over SOCKS is not
+/// supported, and each is noted; absent sections leave the
 /// current setting.
 pub fn apply_connections(
     connections: &Value,
@@ -3768,6 +3799,7 @@ pub fn apply_connections(
                     } else {
                         String::new()
                     },
+                    ..Default::default()
                 }
             };
             out.push(UpstreamRule {
@@ -3790,16 +3822,10 @@ pub fn apply_connections(
                 port: port(sp).to_string(),
                 username: s(sp, "username"),
                 password: config_password(&s(sp, "password"), "SOCKS proxy", notes),
+                bypass: bypass_list(sp, notes),
             };
             if sp.get("dns_over_socks").and_then(Value::as_bool) == Some(false) {
                 notes.push("socks_proxy.dns_over_socks false is not supported; hostnames are resolved by the proxy".to_string());
-            }
-            if sp
-                .get("host_bypass_list")
-                .and_then(Value::as_array)
-                .is_some_and(|l| !l.is_empty())
-            {
-                notes.push("socks_proxy.host_bypass_list is not supported; ignored".to_string());
             }
         } else if global.kind == UpstreamKind::Socks5 {
             *global = UpstreamConfig::default();
@@ -4636,6 +4662,7 @@ mod connections_tests {
             } else {
                 FIXTURE_PASSWORD.into()
             },
+            ..Default::default()
         }
     }
 
@@ -4657,8 +4684,8 @@ mod connections_tests {
             kind: UpstreamKind::Socks5,
             host: "127.0.0.1".into(),
             port: "1080".into(),
-            username: String::new(),
-            password: String::new(),
+            bypass: vec!["localhost".into(), "*.int.test".into()],
+            ..Default::default()
         };
         let mut notes = Vec::new();
         let json = export_connections(&rules, &socks, &mut notes);
@@ -4669,6 +4696,10 @@ mod connections_tests {
         assert_eq!(json["upstream_proxy"]["servers"][1]["proxy_host"], "");
         assert_eq!(json["socks_proxy"]["use_proxy"], true);
         assert_eq!(json["socks_proxy"]["dns_over_socks"], true);
+        assert_eq!(
+            json["socks_proxy"]["host_bypass_list"],
+            json!(["localhost", "*.int.test"])
+        );
 
         let (mut r2, mut g2) = (Vec::new(), UpstreamConfig::default());
         apply_connections(&json, &mut r2, &mut g2, &mut notes);
@@ -4746,7 +4777,7 @@ mod connections_tests {
             ]},
             "socks_proxy": {"use_proxy": true, "host": "s", "port": 1080, "dns_over_socks": false,
                             "username": "u", "password": format!("{ENCRYPTED_PREFIX}abc"),
-                            "host_bypass_list": ["x"]},
+                            "host_bypass_list": ["x", {"host": "y"}]},
             "platform_authentication": {"credentials": [{"destination_host": "h"}]}
         });
         let (mut rules, mut global, mut notes) =
@@ -6282,16 +6313,20 @@ mod intercept_rule_tests {
         };
         let tree = |rules: Value| json!({"project_options": {"sessions": {"session_handling_rules": {"rules": rules}}}});
         let mut notes = Vec::new();
-        // No `enabled` key reads as on; the Proxy is reported, not kept.
+        // No `enabled` key reads as on; a tool the jar does not serve is
+        // reported, not kept.
         assert_eq!(
             cookie_jar_users_from_options(
-                &tree(json!([rule("all", json!(["Repeater", "Proxy"]))])),
+                &tree(json!([rule(
+                    "all",
+                    json!(["Repeater", "Proxy", "Burp AI"])
+                )])),
                 &mut notes
             ),
-            Some(vec!["Repeater".to_string()])
+            Some(vec!["Repeater".to_string(), "Proxy".to_string()])
         );
         assert!(
-            notes.iter().any(|n| n.contains("does not serve Proxy")),
+            notes.iter().any(|n| n.contains("does not serve Burp AI")),
             "{notes:?}"
         );
         // An empty list, or only disabled rules: no tool uses the jar.
@@ -6308,7 +6343,7 @@ mod intercept_rule_tests {
         // A rule only for a tool the jar does not serve changes nothing.
         assert_eq!(
             cookie_jar_users_from_options(
-                &tree(json!([rule("all", json!(["Proxy"]))])),
+                &tree(json!([rule("all", json!(["Burp AI"]))])),
                 &mut notes
             ),
             None

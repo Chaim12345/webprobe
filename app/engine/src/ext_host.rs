@@ -2520,6 +2520,7 @@ impl ProxyHooks for JavaSidecar {
 
     fn session_action(
         &self,
+        tool: &str,
         name: &str,
         svc: &HttpService,
         req: &[u8],
@@ -2532,6 +2533,9 @@ impl ProxyHooks for JavaSidecar {
             ..Default::default()
         });
         line["type"] = "session-action".into();
+        // The action may itself be what waits for a request of its own
+        // extension: such a message does not wait behind it for long.
+        line["tool"] = tool.into();
         line["name"] = name.into();
         line["macro"] = ran.iter().map(message_json).collect();
         let reply = self
@@ -3813,6 +3817,73 @@ mod tests {
         );
         assert!(matches!(dropped, ProxyAction::Drop), "{log:#?}");
     }
+    /// #2156: `sc` has a legacy IHttpListener that puts `X-Tag: listener` in the
+    /// place of the old one, and a comment on a response. The exchange has no
+    /// notes, as most.
+    fn check_legacy_http_listener(sc: &JavaSidecar) {
+        let svc = HttpService::new("legacy.test", 80, false);
+        let mut ann = Annotations::default();
+        let mut req = b"GET /x HTTP/1.1\r\nHost: legacy.test\r\nX-Tag: old\r\n\r\n".to_vec();
+        ProxyHooks::handle_http_request(sc, "Repeater", &svc, &mut req, &mut ann);
+        let mut resp = b"HTTP/1.1 200 OK\r\nX-Tag: old\r\nContent-Length: 2\r\n\r\nok".to_vec();
+        ProxyHooks::handle_http_response(sc, "Repeater", &svc, &req, &mut resp, &mut ann);
+        let log = sc.errors();
+        sc.unload();
+        assert!(
+            log.iter().any(|l| l == "[out] http listener registered"),
+            "registration did not return: {log:#?}"
+        );
+        for message in [&req, &resp] {
+            let text = String::from_utf8_lossy(message);
+            assert!(
+                text.contains("\r\nX-Tag: listener\r\n") && !text.contains("old"),
+                "the listener's edit did not reach the message: {text:?} {log:#?}"
+            );
+        }
+        assert!(resp.ends_with(b"\r\n\r\nok"));
+        assert_eq!(ann.notes, "seen, was ''", "{log:#?}");
+    }
+
+    #[test]
+    fn legacy_http_listener_changes_headers() {
+        let Some(legacy) = legacy_burp_jar() else {
+            skip(NO_LEGACY_JAR);
+            return;
+        };
+        let dir = legacy_stage_extension("LegacyHttpListenerExtension", &legacy)
+            .expect("HTTP listener extension compiles");
+        let sc = JavaSidecar::spawn(dir.0.to_str().unwrap()).expect("extension loads");
+        check_legacy_http_listener(&sc);
+    }
+
+    /// The same with a real Python extension. Needs WEBPROBE_JYTHON_JAR, as
+    /// the next test.
+    #[test]
+    fn python_extension_http_listener_changes_headers() {
+        let Some(jython) = std::env::var_os("WEBPROBE_JYTHON_JAR").map(std::path::PathBuf::from)
+        else {
+            eprintln!("skipping: set WEBPROBE_JYTHON_JAR");
+            return;
+        };
+        let Some(legacy) = legacy_burp_jar() else {
+            skip(NO_LEGACY_JAR);
+            return;
+        };
+        let py = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../sidecar/stage-tests/python/http_listener.py");
+        let opts = SidecarOptions {
+            headless: true,
+            library_jars: vec![legacy],
+            python: webprobe_support::ext::PythonEnv {
+                jython_jar: Some(jython),
+                modules_dir: None,
+            },
+            ..Default::default()
+        };
+        let sc = JavaSidecar::spawn_opts(py.to_str().unwrap(), None, opts).expect("the .py loads");
+        check_legacy_http_listener(&sc);
+    }
+
     /// R-13: a Python (Jython) legacy extension loads from its .py with the
     /// user's Jython JAR, imports a module from the modules folder, and its
     /// proxy listener edits and drops requests. Needs WEBPROBE_JYTHON_JAR
@@ -8444,6 +8515,42 @@ mod tests {
         eventually_for(60, || said("early end").then_some(()));
         assert!(said("handled /from-thread"), "{:#?}", sc.errors());
         assert!(said("initialize waited false"), "{:#?}", sc.errors());
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #2158: with a session rule for Extensions, an action that sends
+    /// requests does not call itself for ever, nor hold itself up: they go
+    /// out as they are, also from a thread the action waits for.
+    #[test]
+    fn a_session_action_that_sends_requests_is_not_called_for_them() {
+        let Some(dir) = stage_extension("SessionSendExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let port = echo_responder();
+        let link = crate::ext_calls::host_link(&shared);
+        let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link)).expect("loads");
+        let sc = listed(&shared, sc);
+        shared.session.rules.lock().push(crate::net::SessionRule {
+            action: "invoke extension".into(),
+            value: "Send too".into(),
+            tools: vec!["Repeater".into(), "Extensions".into()],
+            ..crate::net::SessionRule::new()
+        });
+        let request = format!("GET /first HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let started = std::time::Instant::now();
+        let ctx = crate::net::SendContext::capture();
+        let send = crate::net::apply_session_rules_for;
+        let out = send(&shared, &ctx, "Repeater", request.as_bytes(), port, false).unwrap();
+        let log = sc.errors();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("X-Action: 1"), "{out} {log:#?}");
+        assert!(started.elapsed() < HOOK_TIMEOUT, "{:?}", started.elapsed());
+        assert!(!log.iter().any(|l| l.contains("no reply")), "{log:#?}");
+        let actions = log.iter().filter(|l| l.contains("action /")).count();
+        assert_eq!(actions, 1, "{log:#?}");
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
     }

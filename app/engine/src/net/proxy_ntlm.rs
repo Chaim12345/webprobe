@@ -249,6 +249,7 @@ mod tests {
             port: port.to_string(),
             username: USER.into(),
             password: password.into(),
+            ..Default::default()
         };
         shared
     }

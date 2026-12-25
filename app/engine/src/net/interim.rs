@@ -38,6 +38,11 @@ pub fn set_keeping(shared: &Shared, on: bool) {
     slot(shared).lock().off = !on;
 }
 
+/// Whether the Proxy passes them on to its client.
+pub(super) fn passes(shared: &Shared) -> bool {
+    !slot(shared).lock().off
+}
+
 fn wanted(shared: &Shared, heads: &[u8]) -> bool {
     !heads.is_empty() && !slot(shared).lock().off
 }
@@ -174,6 +179,80 @@ mod tests {
             assert_eq!(leading(whole), 0);
         }
         assert_eq!(leading(&[&upgrade[..], page].concat()), 0);
+    }
+
+    /// #2158: the Proxy passes them on when they come, not with the final
+    /// response, unless it is told to remove them or the client is an old
+    /// one. A client the proxy itself told to go on is told once.
+    #[test]
+    fn the_proxy_passes_interim_responses_to_its_client() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+        use std::sync::mpsc;
+        const GO_ON: &str = "HTTP/1.1 100 Continue\r\n\r\n";
+        const HINT: &str = "HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\n";
+        let shared = Shared::in_memory();
+        let port = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = port.local_addr().unwrap().port();
+        drop(port);
+        shared.listen.proxy_port.store(proxy, Ordering::SeqCst);
+        start_proxy(shared.clone());
+        while !shared.listen.running.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // What the client gets before the server sends its final response.
+        let before_final = |version: &str, expect: &str, passed: &str| {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = server.local_addr().unwrap().port();
+            let (go, wait) = mpsc::channel::<()>();
+            let serving = std::thread::spawn(move || {
+                let (mut s, _) = server.accept().unwrap();
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !got.ends_with(b"x=1") {
+                    let n = s.read(&mut buf).unwrap();
+                    assert!(n > 0, "{}", String::from_utf8_lossy(&got));
+                    got.extend_from_slice(&buf[..n]);
+                }
+                s.write_all(format!("{GO_ON}{HINT}").as_bytes()).unwrap();
+                wait.recv_timeout(Duration::from_secs(20)).unwrap();
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .unwrap();
+            });
+            let mut client = TcpStream::connect(("127.0.0.1", proxy)).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let head = format!(
+                "POST http://127.0.0.1:{port}/ {version}\r\nHost: 127.0.0.1:{port}\r\n{expect}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\nConnection: close\r\n\r\n"
+            );
+            client.write_all(head.as_bytes()).unwrap();
+            if expect.is_empty() {
+                client.write_all(b"x=1").unwrap();
+            }
+            let mut early = vec![0u8; passed.len()];
+            if !expect.is_empty() {
+                let (told, rest) = early.split_at_mut(GO_ON.len());
+                client.read_exact(told).unwrap();
+                client.write_all(b"x=1").unwrap();
+                client.read_exact(rest).unwrap();
+            } else {
+                client.read_exact(&mut early).unwrap();
+            }
+            assert_eq!(String::from_utf8_lossy(&early), passed);
+            go.send(()).unwrap();
+            let mut last = String::new();
+            client.read_to_string(&mut last).unwrap();
+            assert!(last.starts_with("HTTP/1.1 200 OK\r\n"), "{last}");
+            assert!(last.ends_with("\r\n\r\nok"), "{last}");
+            serving.join().unwrap();
+        };
+        let both = format!("{GO_ON}{HINT}");
+        before_final("HTTP/1.1", "", &both);
+        before_final("HTTP/1.1", "Expect: 100-continue\r\n", &both);
+        before_final("HTTP/1.0", "", "");
+        set_keeping(&shared, false);
+        before_final("HTTP/1.1", "", "");
     }
 
     /// Ids start again after a clear: the old rows' heads are not the new
