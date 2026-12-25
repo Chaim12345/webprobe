@@ -5,8 +5,8 @@
 //! server reads the new body as chunks and refuses it (#2156). So a scan
 //! works on the same request with its body in one piece.
 
-use std::ops::Range;
 use crate::codec::{ChunkCursor, Chunked, scan_chunked};
+use std::ops::Range;
 use webprobe_support::util;
 
 /// A request with its body in one piece.
