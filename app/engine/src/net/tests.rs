@@ -3984,6 +3984,7 @@ fn invisible_proxying_uses_host_header() {
 /// a rule for the request line sees it that way too (#2050).
 #[test]
 fn absolute_form_forwarded_as_origin_form() {
+    use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
     let shared = Shared::new();
     let mut rule = MrRule::new(MrScope::RequestFirstLine);
     (rule.enabled, rule.is_regex) = (true, true);
