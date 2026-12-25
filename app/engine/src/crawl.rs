@@ -130,14 +130,7 @@ pub fn fetch_request(
     let authority = util::get_header(&p.headers, "host").ok_or(BadRequestFile::NoHost)?;
     let (host, port) = net::split_h_p(&authority, if https { 443 } else { 80 });
     // An absolute-form target ("GET http://host/path") keeps only its path.
-    // A URL inside the query (`/go?next=https://x/y`) leaves it relative.
-    let path = match target.split_once("://") {
-        Some((_, rest)) if util::is_absolute_url(target) => {
-            rest.find('/').map_or("/", |i| &rest[i..])
-        }
-        _ => target,
-    };
-    let (method, path) = (method.to_string(), path.to_string());
+    let (method, path) = (method.to_string(), util::target_path(target).into_owned());
     let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
     Ok(fetch_raw(
         shared,
@@ -1414,15 +1407,15 @@ mod tests {
         );
         assert!(delayed.len() >= 3);
         // The gaps are measured where the requests arrive, and one that
-        // arrives late makes the next gap shorter. Their sum does not have
-        // that error.
+        // arrives late makes the next gap shorter. Their sum has only the
+        // error of the first, which can be a whole interval.
         let millis = std::time::Duration::from_millis;
         let mut sorted = delayed.clone();
         sorted.sort();
         assert!(sorted[sorted.len() / 2] >= millis(120), "{delayed:?}");
         let sum: std::time::Duration = delayed.iter().sum();
         assert!(
-            sum + millis(75) >= millis(150) * u32::try_from(delayed.len()).unwrap(),
+            sum + millis(150) >= millis(150) * u32::try_from(delayed.len()).unwrap(),
             "{delayed:?}"
         );
         let backed = gaps("429 Too Many Requests", Default::default());
@@ -4583,7 +4576,7 @@ fn dom_probe_with_binary(
         .port();
     let profile = driven_browser::profile(driven_browser::Kind::DomProbe, dport);
     // Egress blockade: every Chromium network stack connection must
-    // cross a loopback port that closes each at once. Fetch interception
+    // cross a loopback port where nothing answers. Fetch interception
     // answers real page requests through the scanner transport, so the
     // proxy is only ever reached by traffic that bypasses interception
     // (speculative preconnect/prefetch, background services): it has no

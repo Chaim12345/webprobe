@@ -725,11 +725,44 @@ struct Install<'a> {
     save: &'a dyn Fn(&Shared) -> Result<(), StoreError>,
 }
 
+/// The BApps being installed, each with the session it is for: an update at
+/// start and one the user asks for must not both load the same BApp.
+static BUSY: std::sync::Mutex<Vec<(usize, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn busy() -> std::sync::MutexGuard<'static, Vec<(usize, String)>> {
+    BUSY.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A BApp's place in [`BUSY`], given up when this is dropped.
+struct Busy((usize, String));
+
+impl Busy {
+    /// None while another install of the BApp runs in this session.
+    fn claim(shared: &Arc<Shared>, uuid: &str) -> Option<Busy> {
+        let key = (Arc::as_ptr(shared) as usize, uuid.to_string());
+        let mut busy = busy();
+        if busy.contains(&key) {
+            return None;
+        }
+        busy.push(key.clone());
+        Some(Busy(key))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        busy().retain(|key| *key != self.0);
+    }
+}
+
 /// Download `b`, load it and add it to the saved extension list, or put it
 /// in the place of the version installed now (#1678). An update that does
 /// not download or load leaves the installed version running.
 fn install(shared: &Arc<Shared>, b: &Bapp, with: &Install<'_>) -> Result<String, StoreError> {
     let name = &b.name;
+    let Some(_busy) = Busy::claim(shared, &b.uuid) else {
+        return Err(format!("{name} is already being installed").into());
+    };
     let failed = |e: StoreError| {
         shared.log(&format!("BApp Store: could not install {name}: {e}"));
         e
@@ -909,6 +942,57 @@ pub fn removed_in_background(shared: &Arc<Shared>, source: &str) {
     });
 }
 
+/// An install from the store itself, into the user's extension list.
+fn online() -> Install<'static> {
+    Install {
+        store: Source::online(),
+        jython: &ensure_jython,
+        start: &|shared, item| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            crate::ext_store::start_in_background(shared, item, move |res| {
+                let _ = tx.send(res);
+            });
+            rx.recv()
+                .unwrap_or_else(|_| Err("the loader stopped".into()))
+                .map_err(StoreError)
+        },
+        save: &|shared| {
+            crate::ext_store::save(&crate::ext_store::current(shared))
+                .map_err(|e| StoreError(e.to_string()))
+        },
+    }
+}
+
+/// "Automatically update installed BApps on startup": ask the store and
+/// install what is newer than the installed version, one after another. Each
+/// step is in the event log. Runs on the caller's thread, when the setting
+/// is on.
+pub fn update_at_start(shared: &Arc<Shared>) {
+    if webprobe_support::ext::load_ext_settings().update_bapps_on_startup {
+        update_with(shared, &online());
+    }
+}
+
+fn update_with(shared: &Arc<Shared>, with: &Install<'_>) {
+    // Nothing from the store is installed: it is not asked.
+    if installed_serials(&sources(shared)).is_empty() {
+        return;
+    }
+    // A failure is in the event log.
+    let Ok(list) = fetch_from(shared, &with.store) else {
+        return;
+    };
+    for b in &list {
+        // Read again for each: the user may remove one meanwhile.
+        let serial = installed_serials(&sources(shared)).get(&b.uuid).copied();
+        if matches!(Standing::of(b, serial), Standing::Update { .. }) && b.can_load().is_ok() {
+            // Logged by the install, which leaves the old version in place.
+            let _ = install(shared, b, with);
+            shared.wake();
+        }
+    }
+}
+
 /// Install or update `b` in the background. `done` gets the loaded
 /// extension's name or the reason it failed.
 pub fn install_in_background(
@@ -918,24 +1002,7 @@ pub fn install_in_background(
 ) {
     let shared = Arc::clone(shared);
     crate::util::spawn_contained("bapp_install", move || {
-        let with = Install {
-            store: Source::online(),
-            jython: &ensure_jython,
-            start: &|shared, item| {
-                let (tx, rx) = std::sync::mpsc::channel();
-                crate::ext_store::start_in_background(shared, item, move |res| {
-                    let _ = tx.send(res);
-                });
-                rx.recv()
-                    .unwrap_or_else(|_| Err("the loader stopped".into()))
-                    .map_err(StoreError)
-            },
-            save: &|shared| {
-                crate::ext_store::save(&crate::ext_store::current(shared))
-                    .map_err(|e| StoreError(e.to_string()))
-            },
-        };
-        let result = install(&shared, &b, &with);
+        let result = install(&shared, &b, &online());
         shared.wake();
         done(result);
     });
@@ -1571,6 +1638,54 @@ mod tests {
         clean_up(&shared, &folder.0, UUID);
         assert!(!folder.0.join(UUID).exists());
         assert!(folder.0.exists());
+    }
+
+    #[test]
+    fn the_update_at_start_installs_what_is_newer_and_asks_for_nothing_else() {
+        let folder = Folder::new("start-update");
+        let shared = Shared::in_memory();
+        let saved = std::cell::RefCell::new(Vec::new());
+        let asked = std::cell::RefCell::new(Vec::new());
+        // The store has build 5 of Alpha, and Beta, which is not installed.
+        let list = [record(UUID, "Alpha", 1), record(&"c".repeat(32), "Beta", 1)].join("\n");
+        let get = |url: &str, _: u64, _: u32| {
+            asked.borrow_mut().push(url.to_string());
+            Ok(if url == LIST_URL {
+                list.clone().into_bytes()
+            } else {
+                zip_of(&[("a.jar", b"fine", false)])
+            })
+        };
+        let save = |shared: &Shared| {
+            saved.borrow_mut().push(sources(shared));
+            Ok(())
+        };
+        let with = Install {
+            store: Source {
+                get: &get,
+                dir: folder.0.clone(),
+            },
+            jython: &|_| Err("no Jython here".into()),
+            start: &start,
+            save: &save,
+        };
+        update_with(&shared, &with);
+        assert!(asked.borrow().is_empty(), "nothing from the store is here");
+
+        install(&shared, &bapp(4, BappKind::Java), &with).unwrap();
+        asked.borrow_mut().clear();
+        // The user is updating it right now: it is left to them.
+        let busy = Busy::claim(&shared, UUID);
+        update_with(&shared, &with);
+        assert_eq!(*asked.borrow(), [LIST_URL]);
+        drop(busy);
+        for downloads in [1, 0] {
+            asked.borrow_mut().clear();
+            update_with(&shared, &with);
+            assert_eq!(asked.borrow().len(), 1 + downloads, "{asked:?}");
+            let serials = installed_serials(&sources(&shared));
+            assert_eq!(serials, BTreeMap::from([(UUID.to_string(), Some(5))]));
+        }
     }
 
     #[test]

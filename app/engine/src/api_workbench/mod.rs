@@ -994,17 +994,22 @@ pub fn enabled<'a>(
 /// Send each enabled operation in order for its baseline, running its
 /// scripts around it, and return what was recorded, ready to audit. Each
 /// operation that could not be sent, each script note and each variable
-/// still unresolved goes to `log`.
+/// still unresolved goes to `log`. Before each operation `go_on` says whether
+/// to send it and the ones after it.
 pub fn run_operations(
     shared: &std::sync::Arc<crate::net::Shared>,
     ops: &[Operation],
     ws: &ApiWorkspace,
+    go_on: &dyn Fn() -> bool,
     log: &mut dyn FnMut(String),
 ) -> ApiRun {
     let mut vars = Vars::from_workspace(ws);
     let hosts = sending::script_hosts(shared, ops, ws, &vars);
     let mut out = ApiRun::default();
     for op in enabled(ops, ws) {
+        if !go_on() {
+            break;
+        }
         let mut notes = Vec::new();
         let rules = ScriptRules::default().named(&op.name);
         let raw = sending::with_port(shared, &hosts, TOOL, |port| {
@@ -1058,6 +1063,8 @@ pub fn load_definition(
     base: Option<&str>,
     ws: &ApiWorkspace,
 ) -> Result<(Vec<Operation>, ApiWorkspace), crate::api_defs::ApiDefError> {
+    // Read as the definition itself is: past a byte order mark.
+    let text = text.trim_start_matches('\u{feff}');
     let mut merged = postman_workspace(text).unwrap_or_default();
     let collection_auth = serde_json::from_str::<Value>(text)
         .ok()

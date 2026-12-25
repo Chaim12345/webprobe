@@ -203,6 +203,77 @@ pub fn reexec_with_software_gl() {
 #[cfg(not(unix))]
 pub fn reexec_with_software_gl() {}
 
+/// The names a library may have, and the Debian package it is in.
+#[cfg(target_os = "linux")]
+type Library = (&'static [&'static str], &'static str);
+
+/// What the window crates load for an X11 window.
+#[cfg(target_os = "linux")]
+const X11: &[Library] = &[
+    (&["libX11.so.6"], "libx11-6"),
+    (&["libX11-xcb.so.1"], "libx11-xcb1"),
+    (&["libXcursor.so.1"], "libxcursor1"),
+    (&["libXi.so.6"], "libxi6"),
+    (&["libxkbcommon.so.0"], "libxkbcommon0"),
+    (&["libxkbcommon-x11.so.0"], "libxkbcommon-x11-0"),
+    (&["libGL.so.1", "libEGL.so.1"], "libgl1"),
+];
+
+/// What they load for a Wayland window.
+#[cfg(target_os = "linux")]
+const WAYLAND: &[Library] = &[
+    (&["libxkbcommon.so.0"], "libxkbcommon0"),
+    (&["libEGL.so.1"], "libegl1"),
+];
+
+/// What to tell the user when a library the window needs is not installed.
+/// Without this the program ends in a panic that names one of them (#1774).
+#[cfg(target_os = "linux")]
+pub fn missing_libraries() -> Option<String> {
+    let is_set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    // As winit chooses.
+    let needed = if is_set("WAYLAND_DISPLAY") || is_set("WAYLAND_SOCKET") {
+        WAYLAND
+    } else if is_set("DISPLAY") {
+        X11
+    } else {
+        return None;
+    };
+    say_missing(needed, |name| {
+        // SAFETY: these are the libraries the window is about to load anyway.
+        let Ok(library) = (unsafe { libloading::Library::new(name) }) else {
+            return false;
+        };
+        // Stays loaded: a GL library does not always survive being unloaded.
+        std::mem::forget(library);
+        true
+    })
+}
+
+/// Other platforms come with what the window needs.
+#[cfg(not(target_os = "linux"))]
+pub fn missing_libraries() -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn say_missing(needed: &[Library], loads: impl Fn(&str) -> bool) -> Option<String> {
+    let missing: Vec<&Library> = needed
+        .iter()
+        .filter(|(names, _)| !names.iter().any(|name| loads(name)))
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = missing.iter().map(|(names, _)| names[0]).collect();
+    let packages: Vec<&str> = missing.iter().map(|(_, package)| *package).collect();
+    Some(format!(
+        "WebProbe cannot open its window. These system libraries are not installed: {}\nOn Debian and Ubuntu: sudo apt install {}\nwebprobe-headless works without them.",
+        names.join(", "),
+        packages.join(" ")
+    ))
+}
+
 #[cfg(target_os = "linux")]
 fn has_render_node() -> bool {
     std::fs::read_dir("/dev/dri")
@@ -264,6 +335,17 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         move |name| map.get(name).cloned()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_missing_library_is_named_with_its_package() {
+        assert_eq!(say_missing(X11, |_| true), None);
+        // One of the two GL libraries is enough.
+        assert_eq!(say_missing(X11, |name| name != "libGL.so.1"), None);
+        let said = say_missing(X11, |name| !name.contains("xkbcommon")).unwrap();
+        assert!(said.contains("not installed: libxkbcommon.so.0, libxkbcommon-x11.so.0\n"));
+        assert!(said.contains("sudo apt install libxkbcommon0 libxkbcommon-x11-0\n"));
     }
 
     #[test]

@@ -8,6 +8,12 @@
 //! to 1.2 with every cipher suite that library was built with, at security
 //! level 0, without ALPN (so HTTP/1.1) and without checking the server's
 //! certificate. It is used for those hosts only; the default is unchanged.
+//!
+//! That library is built with the suites OpenSSL leaves out by default
+//! (RC4, 3DES, IDEA, SEED, Camellia; see the build dependency in this
+//! crate's manifest), and RC4, IDEA and SEED need its legacy provider at
+//! run time, which [`providers`] loads. What it cannot offer at all is in
+//! `docs/LEGACY-TLS.md`.
 
 use super::*;
 
@@ -62,6 +68,7 @@ pub fn connect(
     }
     let config =
         |e: openssl::error::ErrorStack| NetError::Upstream(format!("configure legacy TLS: {e}"));
+    providers().map_err(config)?;
     let mut builder = SslConnector::builder(SslMethod::tls_client()).map_err(config)?;
     builder
         .set_min_proto_version(Some(SslVersion::TLS1))
@@ -69,7 +76,7 @@ pub fn connect(
     builder
         .set_max_proto_version(Some(SslVersion::TLS1_2))
         .map_err(config)?;
-    builder.set_cipher_list("ALL:@SECLEVEL=0").map_err(config)?;
+    builder.set_cipher_list(CIPHERS).map_err(config)?;
     builder.set_verify(SslVerifyMode::NONE);
     // Servers this old often predate RFC 5746 (SSL_OP_LEGACY_SERVER_CONNECT,
     // which the binding does not name).
@@ -78,10 +85,97 @@ pub fn connect(
     settings.set_verify_hostname(false);
     let is_ip = server_name.parse::<std::net::IpAddr>().is_ok();
     settings.set_use_server_name_indication(!is_ip);
-    let stream = settings
-        .connect(server_name, tcp)
-        .map_err(|e| NetError::Upstream(format!("legacy TLS handshake with {host}: {e}")))?;
+    let stream = settings.connect(server_name, tcp).map_err(|e| {
+        let e = e.to_string();
+        let beyond = beyond_hint(&e);
+        NetError::Upstream(format!("legacy TLS handshake with {host}: {e}{beyond}"))
+    })?;
     Ok(UpstreamConn::Legacy(Box::new(stream)))
+}
+
+/// What the legacy connector offers: every suite of the library but the
+/// ones without encryption, strongest first, with no lower limit on key
+/// sizes or digests.
+#[cfg(feature = "legacy-tls")]
+const CIPHERS: &str = "ALL:@SECLEVEL=0";
+
+/// The old cipher families the legacy connector adds to what OpenSSL
+/// offers by default, as (name on the settings page, OpenSSL's name).
+pub const OLD_FAMILIES: [(&str, &str); 5] = [
+    ("RC4", "RC4"),
+    ("3DES", "3DES"),
+    ("IDEA", "IDEA"),
+    ("SEED", "SEED"),
+    ("Camellia", "CAMELLIA"),
+];
+
+/// OpenSSL's providers, loaded once and kept for the life of the process.
+/// The default one has everything TLS 1.0 to 1.2 usually needs; the legacy
+/// one has RC4, IDEA and SEED. Naming a provider turns off the automatic
+/// loading of the default one, so both are named. Without the legacy
+/// provider the connector still works, without those three.
+#[cfg(feature = "legacy-tls")]
+fn providers() -> Result<(), openssl::error::ErrorStack> {
+    use openssl::{error::ErrorStack, provider::Provider};
+    static LOADED: std::sync::OnceLock<Result<(Provider, Option<Provider>), ErrorStack>> =
+        std::sync::OnceLock::new();
+    let loaded = LOADED.get_or_init(|| {
+        let default = Provider::load(None, "default")?;
+        Ok((default, Provider::load(None, "legacy").ok()))
+    });
+    loaded.as_ref().map(|_| ()).map_err(Clone::clone)
+}
+
+/// The names in [`OLD_FAMILIES`] this build's legacy connector can offer:
+/// empty in a build without the connector. A family is missing when the
+/// library was built without it or its provider did not load.
+pub fn old_families() -> Vec<&'static str> {
+    #[cfg(feature = "legacy-tls")]
+    {
+        static FOUND: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+        FOUND
+            .get_or_init(|| {
+                if providers().is_err() {
+                    return Vec::new();
+                }
+                let offers = |family: &str| {
+                    openssl::ssl::SslContext::builder(openssl::ssl::SslMethod::tls_client())
+                        .and_then(|mut b| b.set_cipher_list(&format!("{family}:@SECLEVEL=0")))
+                        .is_ok()
+                };
+                OLD_FAMILIES
+                    .iter()
+                    .filter(|(_, openssl_name)| offers(openssl_name))
+                    .map(|(name, _)| *name)
+                    .collect()
+            })
+            .clone()
+    }
+    #[cfg(not(feature = "legacy-tls"))]
+    Vec::new()
+}
+
+/// What to add to a failed legacy handshake's error when the server looks
+/// like one that asks for something even the legacy connector cannot
+/// offer; empty otherwise.
+pub fn beyond_hint(error: &str) -> &'static str {
+    let e = error.to_ascii_lowercase();
+    let no_common_ground = [
+        "alert handshake failure",
+        "alert protocol version",
+        "alert insufficient security",
+        "no protocols available",
+        "unsupported protocol",
+        "wrong ssl version",
+        "no ciphers available",
+    ]
+    .iter()
+    .any(|m| e.contains(m));
+    if no_common_ground {
+        ". The server and the legacy connector have no protocol or cipher suite in common: it may speak only SSL 3 or SSL 2, or only export or single-DES cipher suites, which this build cannot offer (docs/LEGACY-TLS.md), or only TLS 1.3, which is for hosts off the legacy list"
+    } else {
+        ""
+    }
 }
 
 /// Without the feature a listed host cannot be reached at all: say why,
@@ -110,12 +204,7 @@ pub fn tls10_only_server(
     u16,
     std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>,
 ) {
-    tls10_only_server_with(connections, |tls| {
-        let mut buf = [0u8; 2048];
-        let _ = tls.read(&mut buf);
-        let _ =
-            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
-    })
+    tls10_only_server_with(connections, ok_page)
 }
 
 /// [`tls10_only_server`] with what each connection does after its
@@ -129,7 +218,71 @@ pub fn tls10_only_server_with(
     u16,
     std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>,
 ) {
-    use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+    use openssl::ssl::SslVersion;
+    let only = (SslVersion::TLS1, SslVersion::TLS1);
+    test_server(connections, only, "ALL:@SECLEVEL=0", serve, |ssl| {
+        ssl.version_str().to_string()
+    })
+}
+
+/// A local HTTPS server that offers TLS 1.0 to 1.2 (to 1.1 for IDEA) with
+/// the cipher suites of `ciphers` only (OpenSSL's names, for example `RC4-SHA`), made with
+/// the same vendored OpenSSL as the legacy connector. It answers
+/// `connections` connections with a small page and records the protocol
+/// and suite of each, as "TLSv1.2 RC4-SHA". Returns its port and that
+/// record.
+#[cfg(feature = "legacy-tls")]
+#[doc(hidden)]
+pub fn suite_only_server(
+    connections: usize,
+    ciphers: &str,
+) -> (
+    u16,
+    std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>,
+) {
+    use openssl::ssl::SslVersion;
+    // The IDEA suites end with TLS 1.1 (RFC 5469), and a server whose
+    // highest protocol has no suite refuses every handshake.
+    let highest = if ciphers.contains("IDEA") {
+        SslVersion::TLS1_1
+    } else {
+        SslVersion::TLS1_2
+    };
+    let range = (SslVersion::TLS1, highest);
+    let ciphers = format!("{ciphers}:@SECLEVEL=0");
+    test_server(connections, range, &ciphers, ok_page, |ssl| {
+        format!(
+            "{} {}",
+            ssl.version_str(),
+            ssl.current_cipher().map_or("", |c| c.name())
+        )
+    })
+}
+
+/// The small page the test servers answer one request with.
+#[cfg(feature = "legacy-tls")]
+fn ok_page(tls: &mut openssl::ssl::SslStream<TcpStream>) {
+    let mut buf = [0u8; 2048];
+    let _ = tls.read(&mut buf);
+    let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+}
+
+/// The test servers: `protocols` is the lowest and the highest protocol
+/// accepted, `note` what is recorded of each connection.
+#[cfg(feature = "legacy-tls")]
+fn test_server(
+    connections: usize,
+    protocols: (openssl::ssl::SslVersion, openssl::ssl::SslVersion),
+    ciphers: &str,
+    serve: impl Fn(&mut openssl::ssl::SslStream<TcpStream>) + Send + 'static,
+    note: impl Fn(&openssl::ssl::SslRef) -> String + Send + 'static,
+) -> (
+    u16,
+    std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>,
+) {
+    use openssl::ssl::{SslAcceptor, SslMethod};
+    // The server needs the legacy provider for the same suites.
+    providers().unwrap();
     let key = openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
     let mut name = openssl::x509::X509NameBuilder::new().unwrap();
     name.append_entry_by_text("CN", "localhost").unwrap();
@@ -147,13 +300,9 @@ pub fn tls10_only_server_with(
         .unwrap();
     let cert = cert.build();
     let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls_server()).unwrap();
-    acceptor
-        .set_min_proto_version(Some(SslVersion::TLS1))
-        .unwrap();
-    acceptor
-        .set_max_proto_version(Some(SslVersion::TLS1))
-        .unwrap();
-    acceptor.set_cipher_list("ALL:@SECLEVEL=0").unwrap();
+    acceptor.set_min_proto_version(Some(protocols.0)).unwrap();
+    acceptor.set_max_proto_version(Some(protocols.1)).unwrap();
+    acceptor.set_cipher_list(ciphers).unwrap();
     acceptor.set_private_key(&key).unwrap();
     acceptor.set_certificate(&cert).unwrap();
     let acceptor = acceptor.build();
@@ -166,7 +315,7 @@ pub fn tls10_only_server_with(
             let Ok(mut tls) = acceptor.accept(tcp) else {
                 continue;
             };
-            seen.lock().push(tls.ssl().version_str().to_string());
+            seen.lock().push(note(tls.ssl()));
             serve(&mut tls);
             let _ = tls.shutdown();
         }
@@ -204,6 +353,110 @@ mod tests {
         assert!(wanted(&shared, "plc7.plant.example"));
         assert!(!wanted(&shared, "plant.example"));
         assert!(!wanted(&shared, "new.test"));
+    }
+
+    /// The suites OpenSSL leaves out of a default build are in this one.
+    #[cfg(feature = "legacy-tls")]
+    #[test]
+    fn the_old_cipher_families_are_in_the_build() {
+        assert_eq!(
+            old_families(),
+            ["RC4", "3DES", "IDEA", "SEED", "Camellia"],
+            "a family the vendored OpenSSL was built without, or whose provider did not load"
+        );
+    }
+
+    #[cfg(not(feature = "legacy-tls"))]
+    #[test]
+    fn a_build_without_the_connector_names_no_old_family() {
+        assert!(old_families().is_empty());
+    }
+
+    /// Servers that offer one old suite only, made with the same vendored
+    /// OpenSSL: not reachable by default, with an error that names the
+    /// setting; reached with that suite once the host is listed.
+    #[cfg(feature = "legacy-tls")]
+    #[test]
+    fn a_server_with_only_an_old_suite_is_reached_once_its_host_is_listed() {
+        for suite in [
+            "RC4-SHA",
+            "RC4-MD5",
+            "DES-CBC3-SHA",
+            "IDEA-CBC-SHA",
+            "SEED-SHA",
+            "CAMELLIA256-SHA",
+        ] {
+            let (port, agreed_by_server) = suite_only_server(2, suite);
+            let shared = Shared::in_memory();
+            let req = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            let up = send_tls_raw(&shared, "localhost", port, req);
+            assert!(up.resp.is_none(), "{suite}: not reachable by default");
+            let error = up.error.unwrap_or_default();
+            assert!(error.contains("Legacy TLS hosts"), "{suite}: {error}");
+            assert!(agreed_by_server.lock().is_empty(), "{suite}: no handshake");
+            set_tls_negotiation(
+                &shared,
+                webprobe_support::tls::TlsNegotiation {
+                    legacy_tls_hosts: vec!["localhost".into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let up = send_tls_raw(&shared, "localhost", port, req);
+            let resp = up
+                .resp
+                .unwrap_or_else(|| panic!("{suite}: no response: {:?}", up.error));
+            assert!(resp.ends_with(b"ok"), "{suite}");
+            let agreed = tls_seen::last(&shared, "localhost", port).unwrap_or_default();
+            let (protocol, agreed_suite) = agreed.split_once(", ").unwrap_or_default();
+            assert_eq!(agreed_suite, suite, "{agreed}");
+            assert!(protocol.starts_with("TLS 1."), "{agreed}");
+            let by_server = agreed_by_server.lock().clone();
+            assert_eq!(by_server.len(), 1, "{suite}: {by_server:?}");
+            assert!(
+                by_server[0].ends_with(&format!(" {suite}")),
+                "{by_server:?}"
+            );
+            assert_eq!(
+                tls_seen::column(&shared, true, "localhost", port),
+                Some((protocol.to_string(), agreed.clone()))
+            );
+        }
+    }
+
+    /// A listed host with which even the legacy connector has nothing in
+    /// common (here: a server that speaks TLS 1.3 only) fails with an
+    /// error that says what the connector cannot offer.
+    #[cfg(feature = "legacy-tls")]
+    #[test]
+    fn a_legacy_handshake_with_nothing_in_common_says_what_is_missing() {
+        use openssl::ssl::SslVersion;
+        let only = (SslVersion::TLS1_3, SslVersion::TLS1_3);
+        let (port, seen) = test_server(1, only, "ALL", ok_page, |_| String::new());
+        let shared = Shared::in_memory();
+        set_tls_negotiation(
+            &shared,
+            webprobe_support::tls::TlsNegotiation {
+                legacy_tls_hosts: vec!["localhost".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let req = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        let up = send_tls_raw(&shared, "localhost", port, req);
+        assert!(up.resp.is_none());
+        let error = up.error.unwrap_or_default();
+        assert!(error.contains("in common"), "{error}");
+        assert!(error.contains("SSL 3"), "{error}");
+        assert!(seen.lock().is_empty());
+    }
+
+    #[test]
+    fn the_legacy_hint_is_only_for_failures_to_agree() {
+        assert!(beyond_hint("ssl routines: tlsv1 alert protocol version").contains("SSL 3"));
+        assert!(beyond_hint("ssl/tls alert handshake failure").contains("export"));
+        assert_eq!(beyond_hint("connection reset by peer"), "");
+        assert_eq!(beyond_hint("certificate verify failed"), "");
     }
 
     /// A WebSocket through the proxy to a listed legacy host: the upgrade

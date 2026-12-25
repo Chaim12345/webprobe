@@ -69,6 +69,8 @@ pub struct PaneState {
     pub(crate) cache: Option<ViewCache>,
     /// The "JSON Web Token" view, offered when the message holds a token.
     pub(crate) jwt: crate::jwt_tab::Pane,
+    /// The "ViewState" view, offered when the message holds ASP.NET state.
+    pub(crate) viewstate: crate::viewstate_tab::Pane,
     /// The "GraphQL" tab of an editable pane (NX-17).
     pub(crate) gql: Option<Box<crate::gql_tab::Slot>>,
     /// The identity of the bytes the next `message_pane` call shows, when
@@ -81,6 +83,10 @@ pub struct PaneState {
     pub(crate) page_from: Option<crate::render_tab::Source>,
     /// The Render tab shows a page's text, not its picture.
     pub(crate) render_as_text: bool,
+    /// The extension editors that handle the message, shown beside the view
+    /// tabs, and the one just clicked. The caller sets and takes them.
+    pub(crate) editors: std::sync::Arc<[crate::ext_follow::Editor]>,
+    pub(crate) editor_picked: Option<crate::ext_follow::Editor>,
     /// What the last frame of a pane cost (#1693, #1876).
     pub(crate) work: FrameWork,
     /// What an editable pane worked out for the text it holds.
@@ -133,10 +139,13 @@ impl Default for PaneState {
             focused: false,
             cache: None,
             jwt: Default::default(),
+            viewstate: Default::default(),
             gql: None,
             stable: None,
             page_from: None,
             render_as_text: false,
+            editors: Default::default(),
+            editor_picked: None,
             work: FrameWork::default(),
             edit: EditCache::default(),
         }
@@ -163,23 +172,30 @@ impl PaneState {
     }
 }
 
-/// A pane's view tabs, with the JWT one when the message holds a token.
+/// A pane's view tabs, with the JWT one when the message holds a token and
+/// the ViewState one when it holds ASP.NET state (`extra`, in that order).
 /// `view` falls back to `fallback` when the tab it names is not offered.
-fn view_tabs(ui: &mut Ui, base: &[&str], has_jwt: bool, view: &mut usize, fallback: usize) {
+fn view_tabs(ui: &mut Ui, base: &[&str], extra: [bool; 2], view: &mut usize, fallback: usize) {
+    const EXTRA: [(usize, &str); 2] = [
+        (crate::jwt_tab::VIEW, crate::jwt_tab::LABEL),
+        (crate::viewstate_tab::VIEW, crate::viewstate_tab::LABEL),
+    ];
+    let offered: Vec<(usize, &str)> = EXTRA
+        .into_iter()
+        .zip(extra)
+        .filter_map(|(tab, on)| on.then_some(tab))
+        .collect();
     let mut labels = base.to_vec();
-    if has_jwt {
-        labels.push(crate::jwt_tab::LABEL);
-    }
-    let on_jwt = has_jwt && *view == crate::jwt_tab::VIEW;
-    if !on_jwt && *view >= base.len() {
+    labels.extend(offered.iter().map(|tab| tab.1));
+    let on_extra = offered.iter().position(|tab| tab.0 == *view);
+    if on_extra.is_none() && *view >= base.len() {
         *view = fallback;
     }
-    let current = if on_jwt { base.len() } else { *view };
+    let current = on_extra.map_or(*view, |i| base.len() + i);
     if let Some(v) = underline_tabs(ui, &labels, current, 13.0) {
-        *view = if v == base.len() {
-            crate::jwt_tab::VIEW
-        } else {
-            v
+        *view = match offered.get(v.wrapping_sub(base.len())) {
+            Some(tab) if v >= base.len() => tab.0,
+            _ => v,
         };
     }
 }
@@ -684,6 +700,8 @@ pub(crate) struct ViewCache {
     page: crate::render_tab::Slot,
     /// The message's JSON Web Tokens, looked for once.
     jwt: Option<std::sync::Arc<Vec<webprobe_core::jwt_editor::Found>>>,
+    /// The message's ASP.NET state fields, looked for once.
+    viewstate: Option<std::sync::Arc<webprobe_core::viewstate::Found>>,
     /// The selection in the Pretty (true) or Raw view: where the drag
     /// started and where it is now. It belongs to this message, so it goes
     /// with the cache.
@@ -816,6 +834,7 @@ impl ViewCache {
             body: None,
             page: Default::default(),
             jwt: None,
+            viewstate: None,
             graphql: None,
             kind: crate::body_kind::BodyKind::Text,
             tokens: None,
@@ -842,6 +861,20 @@ impl ViewCache {
             .get_or_insert_with(|| {
                 work.built += bytes.len();
                 std::sync::Arc::new(crate::jwt_tab::tokens(bytes, clipped))
+            })
+            .clone()
+    }
+    /// The ASP.NET state fields of the message, found when it is first shown.
+    fn viewstate_fields(
+        &mut self,
+        bytes: &[u8],
+        clipped: bool,
+        work: &mut FrameWork,
+    ) -> std::sync::Arc<webprobe_core::viewstate::Found> {
+        self.viewstate
+            .get_or_insert_with(|| {
+                work.built += bytes.len();
+                std::sync::Arc::new(crate::viewstate_tab::fields(bytes, clipped))
             })
             .clone()
     }
@@ -2103,16 +2136,18 @@ pub fn message_pane_ex(
                 let (shown, clipped) = preview_of(full);
                 let mut cache = take_cache(st, shown);
                 let tokens = cache.jwt_tokens(shown, clipped, &mut st.work);
+                let fields = cache.viewstate_fields(shown, clipped, &mut st.work);
                 // NX-17: a request that carries GraphQL gets a tab of its own.
                 let gql = if response {
                     None
                 } else {
                     cache.graphql(shown)
                 };
-                (cache, st.jwt.show(tokens), gql)
+                let extra = [st.jwt.show(tokens), st.viewstate.show(fields)];
+                (cache, extra, gql)
             });
             let gql = held.as_ref().and_then(|(_, _, gql)| gql.clone());
-            let has_jwt = held.as_ref().is_some_and(|(_, has, _)| *has);
+            let extra_tabs = held.as_ref().map_or([false; 2], |(_, extra, _)| *extra);
             let labels: &[&str] = if response {
                 &["Pretty", "Raw", "Hex", "Render"]
             } else if gql.is_some() {
@@ -2122,7 +2157,8 @@ pub fn message_pane_ex(
             };
             let tabs_rect = ui
                 .horizontal(|ui| {
-                    view_tabs(ui, labels, has_jwt, &mut st.view, 0);
+                    view_tabs(ui, labels, extra_tabs, &mut st.view, 0);
+                    st.editor_picked = crate::ext_follow::buttons(ui, &st.editors);
                     // The toggles only where they fit: in a narrow pane they used
                     // to sit on top of the last view tab.
                     if ui.available_width() < 96.0 {
@@ -2316,6 +2352,7 @@ pub fn message_pane_ex(
                         ui.add(egui::Label::new(galley));
                     }
                     crate::jwt_tab::VIEW => st.jwt.read_only(ui, id),
+                    crate::viewstate_tab::VIEW => st.viewstate.read_only(ui, id),
                     v => highlights = text_view(ui, st, &mut cache, bytes, v == 0, &font),
                     }
                 });
@@ -2364,8 +2401,10 @@ pub fn message_pane_ex(
                     }
                 }
                 None => {
-                    // Not over the JWT view: it would take its clicks.
+                    // Not over the JWT or ViewState view: it would take
+                    // their clicks.
                     if st.view != crate::jwt_tab::VIEW
+                        && st.view != crate::viewstate_tab::VIEW
                         && let Some(menu) = menu.as_mut()
                     {
                         ui.interact(
@@ -2481,8 +2520,17 @@ pub fn editable_pane_ex(
                 } else {
                     st.jwt.has_tokens()
                 };
+                let has_viewstate = if new_text || st.view == crate::viewstate_tab::VIEW {
+                    st.viewstate.scan(&jwt_message(text))
+                } else {
+                    st.viewstate.has_fields()
+                };
+                let extra_tabs = [has_jwt, has_viewstate];
                 let tabs_rect = ui
-                    .horizontal(|ui| view_tabs(ui, labels, has_jwt, &mut st.view, 1))
+                    .horizontal(|ui| {
+                        view_tabs(ui, labels, extra_tabs, &mut st.view, 1);
+                        st.editor_picked = crate::ext_follow::buttons(ui, &st.editors);
+                    })
                     .response
                     .rect;
                 ui.painter().hline(
@@ -2531,6 +2579,16 @@ pub fn editable_pane_ex(
                     if st.view == crate::jwt_tab::VIEW {
                         // The tokens were found in these same bytes.
                         let new = st.jwt.editor(ui, id, &jwt_message(text));
+                        if let Some(new) = new {
+                            util::remember_binary_body(&new);
+                            *text = String::from_utf8_lossy(&new).into_owned();
+                            changed = true;
+                        }
+                        return;
+                    }
+                    if st.view == crate::viewstate_tab::VIEW {
+                        // The fields were found in these same bytes.
+                        let new = st.viewstate.editor(ui, id, &jwt_message(text));
                         if let Some(new) = new {
                             util::remember_binary_body(&new);
                             *text = String::from_utf8_lossy(&new).into_owned();

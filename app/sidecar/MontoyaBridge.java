@@ -49,8 +49,8 @@
 //       "editor":{"context","start","end","caret"}}   <= {"id":N,"items":[{"id","label"}]}
 //   -> {"type":"menu-invoke","id":N,"item":id}         <= {"id":N,"ok","request"?,"response"?}
 //   -> {"type":"hotkey","id":N,"hotkey":id, ...as "menu"} <= {"id":N,"ok","request"?,"response"?}
-//   -> {"type":"editors","id":N,request,response,host,port,secure,tool}
-//                                                      <= {"id":N,"editors":[{"caption","enabled","request"}]}
+//   -> {"type":"editors","id":N,request,response,host,port,secure,tool,show?}
+//                                                      <= {"id":N,"editors":[{"caption","title","enabled","request"}]}
 //   -> {"type":"editor-get","id":N}                    <= {"id":N,"request"?}
 //   <= {"type":"call","sid":K,"op":"scan-send"|"scan-build","scan":N,"args":{..}}
 //       (a scan check's request; N is the id of the "scan-active" message

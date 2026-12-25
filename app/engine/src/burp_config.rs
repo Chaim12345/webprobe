@@ -3657,15 +3657,9 @@ pub fn platform_auth_from_options(
 
 /// Burp's `connections.platform_authentication` for the settings in force.
 pub fn export_platform_auth(auth: &crate::net::platform_auth::PlatformAuth) -> Value {
-    let mut out = serde_json::to_value(auth).unwrap_or_default();
-    if let Some(o) = out.as_object_mut() {
-        o.insert(
-            "prompt_on_authentication_failure".into(),
-            Value::Bool(false),
-        );
-    }
-    out
+    serde_json::to_value(auth).unwrap_or_default()
 }
+
 /// [`apply_connections`] for a whole user options file, straight into
 /// `shared`'s upstream routing. Nothing changes when the file has no
 /// `user_options.connections`.
