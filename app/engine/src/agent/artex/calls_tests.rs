@@ -391,9 +391,12 @@ fn an_authentication_rule_is_held_to_the_calls_hosts() {
         json!({"rules": [{
             "description": "log in", "enabled": true, "tools_scope": ["Scanner"],
             "url_scope": "all",
-            "actions": [{"type": "apply_authentication", "enabled": true, "authentication": {
-                "method": "oauth2", "token_url": token_url, "client_id": "app",
-            }}],
+            "actions": [
+                {"type": "authentication", "enabled": true, "authentication_type": "bearer",
+                 "token_source": "fetched", "token_request_url": token_url},
+                {"type": "authentication", "enabled": true, "client_id": "app",
+                 "authentication_type": "oauth2_client_credentials", "token_url": token_url},
+            ],
         }]})
     };
     let origins = ["https://app.test/".to_string()];
@@ -404,5 +407,5 @@ fn an_authentication_rule_is_held_to_the_calls_hosts() {
         assert!(shared.session.rules.lock().is_empty());
     }
     assert_eq!(set("https://app.test/token")["ok"], true);
-    assert_eq!(shared.session.rules.lock().len(), 1);
+    assert_eq!(shared.session.rules.lock().len(), 2);
 }

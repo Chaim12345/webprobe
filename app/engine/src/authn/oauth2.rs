@@ -7,12 +7,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
+use super::fetch::Fetch;
 use crate::signing::masked;
 
 /// A token is renewed this long before the server says it ends.
@@ -69,6 +72,17 @@ pub struct OAuth2 {
     pub refresh_token: String,
     /// Send the client's id and secret in the body, not as Basic auth.
     pub client_in_body: bool,
+    /// Sent with the token request beside the scope (`audience`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<(String, String)>,
+    /// Ask again after this many seconds, however long the token is good;
+    /// 0: when it ends.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub refresh_secs: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl std::fmt::Debug for OAuth2 {
@@ -104,51 +118,31 @@ impl OAuth2 {
             scope: r(&self.scope),
             refresh_token: r(&self.refresh_token),
             client_in_body: self.client_in_body,
+            parameters: (self.parameters.iter())
+                .map(|(name, value)| (name.clone(), r(value)))
+                .collect(),
+            refresh_secs: self.refresh_secs,
         }
-    }
-
-    /// What a token belongs to: the environment and every setting that
-    /// went into asking for it.
-    fn key(&self, environment: &str) -> String {
-        let parts = [
-            environment,
-            self.grant.label(),
-            &self.token_url,
-            &self.auth_url,
-            &self.client_id,
-            &self.client_secret,
-            &self.username,
-            &self.password,
-            &self.scope,
-            &self.refresh_token,
-            if self.client_in_body { "body" } else { "" },
-        ];
-        let mut hash = Sha256::new();
-        for p in parts {
-            hash.update((p.len() as u64).to_be_bytes());
-            hash.update(p.as_bytes());
-        }
-        util::hex_encode(&hash.finalize())
     }
 
     fn refresh_pairs(&self, refresh: &str) -> Pairs {
         let mut pairs = vec![
-            ("grant_type", "refresh_token".to_string()),
-            ("refresh_token", refresh.to_string()),
+            pair("grant_type", "refresh_token"),
+            pair("refresh_token", refresh),
         ];
         if !self.scope.is_empty() {
-            pairs.push(("scope", self.scope.clone()));
+            pairs.push(pair("scope", &self.scope));
         }
         pairs
     }
 
     fn grant_pairs(&self) -> Result<Pairs, OAuthError> {
         let mut pairs = match self.grant {
-            Grant::ClientCredentials => vec![("grant_type", "client_credentials".to_string())],
+            Grant::ClientCredentials => vec![pair("grant_type", "client_credentials")],
             Grant::Password => vec![
-                ("grant_type", "password".to_string()),
-                ("username", self.username.clone()),
-                ("password", self.password.clone()),
+                pair("grant_type", "password"),
+                pair("username", &self.username),
+                pair("password", &self.password),
             ],
             Grant::RefreshToken => {
                 if self.refresh_token.is_empty() {
@@ -159,8 +153,9 @@ impl OAuth2 {
             Grant::AuthorizationCode => return Err(OAuthError::SignIn),
         };
         if !self.scope.is_empty() {
-            pairs.push(("scope", self.scope.clone()));
+            pairs.push(pair("scope", &self.scope));
         }
+        pairs.extend(self.parameters.iter().cloned());
         Ok(pairs)
     }
 
@@ -173,10 +168,10 @@ impl OAuth2 {
         let mut auth = String::new();
         if self.client_in_body || self.client_secret.is_empty() {
             if !self.client_id.is_empty() {
-                pairs.push(("client_id", self.client_id.clone()));
+                pairs.push(pair("client_id", &self.client_id));
             }
             if !self.client_secret.is_empty() {
-                pairs.push(("client_secret", self.client_secret.clone()));
+                pairs.push(pair("client_secret", &self.client_secret));
             }
         } else {
             // RFC 6749 2.3.1: each half is form-encoded first.
@@ -192,7 +187,13 @@ impl OAuth2 {
         }
         let form: Vec<String> = pairs
             .iter()
-            .map(|(name, value)| format!("{name}={}", util::encode_url_param(value)))
+            .map(|(name, value)| {
+                format!(
+                    "{}={}",
+                    util::encode_url_param(name),
+                    util::encode_url_param(value)
+                )
+            })
             .collect();
         let form = form.join("&");
         let raw = format!(
@@ -211,7 +212,103 @@ impl OAuth2 {
     }
 }
 
-type Pairs = Vec<(&'static str, String)>;
+type Pairs = Vec<(String, String)>;
+
+pub(crate) fn pair(name: &str, value: &str) -> (String, String) {
+    (name.to_string(), value.to_string())
+}
+
+/// Where a token comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenSource {
+    OAuth2(OAuth2),
+    Fetched(Fetch),
+}
+
+impl TokenSource {
+    /// Where the token is asked for.
+    pub fn url(&self) -> &str {
+        match self {
+            TokenSource::OAuth2(c) => &c.token_url,
+            TokenSource::Fetched(f) => &f.url,
+        }
+    }
+
+    /// What a token belongs to: the environment and every setting that
+    /// went into asking for it.
+    fn key(&self, environment: &str) -> String {
+        let mut parts = vec![environment];
+        let refresh;
+        match self {
+            TokenSource::OAuth2(c) => {
+                refresh = c.refresh_secs.to_string();
+                parts.extend([
+                    "oauth2",
+                    c.grant.label(),
+                    &c.token_url,
+                    &c.auth_url,
+                    &c.client_id,
+                    &c.client_secret,
+                    &c.username,
+                    &c.password,
+                    &c.scope,
+                    &c.refresh_token,
+                    if c.client_in_body { "body" } else { "" },
+                ]);
+                parts.extend(c.parameters.iter().flat_map(|(n, v)| [n.as_str(), v]));
+            }
+            TokenSource::Fetched(f) => {
+                refresh = f.refresh_secs.to_string();
+                parts.extend(["fetched", &f.url, &f.method, &f.body, &f.path]);
+                parts.extend(f.headers.iter().flat_map(|(n, v)| [n.as_str(), v]));
+            }
+        }
+        parts.push(&refresh);
+        let mut hash = Sha256::new();
+        for p in parts {
+            hash.update((p.len() as u64).to_be_bytes());
+            hash.update(p.as_bytes());
+        }
+        util::hex_encode(&hash.finalize())
+    }
+
+    fn renewed(&self, old: Option<Token>, send: &Send<'_>) -> Result<Token, OAuthError> {
+        let (token, every) = match self {
+            TokenSource::OAuth2(c) => (renewed(c, old, send), c.refresh_secs),
+            TokenSource::Fetched(f) => (fetched(f, send), f.refresh_secs),
+        };
+        let mut token = token?;
+        if every > 0 {
+            let again = token.got + Duration::from_secs(every.min(365 * 24 * 3600));
+            token.until = Some(token.until.map_or(again, |until| until.min(again)));
+        }
+        Ok(token)
+    }
+}
+
+/// A token from a request that is not OAuth 2.0's. It ends when it says so
+/// itself, as a JWT does, or when the answer does.
+fn fetched(f: &Fetch, send: &Send<'_>) -> Result<Token, OAuthError> {
+    let answer = send(&f.request()?)?;
+    if !(200..300).contains(&answer.status) {
+        return Err(OAuthError::Status {
+            status: answer.status,
+            why: "no token".into(),
+        });
+    }
+    let access = f.token_in(&answer)?;
+    let ends = |token: &str| {
+        let claims = URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?;
+        let claims: Value = serde_json::from_slice(&claims).ok()?;
+        claims.get("exp")?.as_u64()
+    };
+    let left = ends(&access).map(|exp| exp.saturating_sub(util::now_secs()));
+    let said = || {
+        let doc: Value = serde_json::from_slice(&answer.body).ok()?;
+        doc.get("expires_in")?.as_u64()
+    };
+    Ok(Token::new(access, String::new(), left.or_else(said)))
+}
 
 /// Why there is no token.
 #[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
@@ -228,6 +325,8 @@ pub enum OAuthError {
     Status { status: u16, why: String },
     #[error("the token endpoint's answer has no access_token")]
     NoToken,
+    #[error("the answer to the token request has no token at {0:?}")]
+    NotFound(String),
     #[error("sign in first: Auth, Get new access token")]
     SignIn,
     #[error("the sign-in listener failed: {0}")]
@@ -244,16 +343,16 @@ pub enum OAuthError {
 }
 
 /// The token endpoint, taken apart.
-struct Endpoint {
-    https: bool,
-    host: String,
-    port: u16,
+pub(super) struct Endpoint {
+    pub https: bool,
+    pub host: String,
+    pub port: u16,
     /// As the Host header names it.
-    authority: String,
-    target: String,
+    pub authority: String,
+    pub target: String,
 }
 
-fn endpoint(url: &str) -> Result<Endpoint, OAuthError> {
+pub(super) fn endpoint(url: &str) -> Result<Endpoint, OAuthError> {
     let url = url.trim();
     // What would end the request line or the Host header.
     if url.chars().any(|c| c.is_control() || c == ' ') {
@@ -310,6 +409,7 @@ pub type Send<'a> = dyn Fn(&TokenRequest) -> Result<TokenAnswer, OAuthError> + '
 #[derive(Clone, Default)]
 pub struct TokenAnswer {
     pub status: u16,
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
@@ -322,6 +422,21 @@ struct Token {
 }
 
 impl Token {
+    /// `life` is how many seconds the server says it is good for.
+    fn new(access: String, refresh: String, life: Option<u64>) -> Token {
+        let got = Instant::now();
+        Token {
+            access,
+            refresh,
+            got,
+            until: life.map(|s| {
+                let life = Duration::from_secs(s.min(365 * 24 * 3600));
+                // A token that lives for less than that is used for half of it.
+                got + life.saturating_sub(SKEW).max(life / 2)
+            }),
+        }
+    }
+
     fn fresh(&self) -> bool {
         self.until.is_none_or(|u| Instant::now() < u)
     }
@@ -350,17 +465,11 @@ fn answered(answer: &TokenAnswer) -> Result<Token, OAuthError> {
         v.as_u64()
             .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
     });
-    let got = Instant::now();
-    Ok(Token {
-        access: access.to_string(),
-        refresh: text("refresh_token").to_string(),
-        got,
-        until: seconds.map(|s| {
-            let life = Duration::from_secs(s.min(365 * 24 * 3600));
-            // A token that lives for less than that is used for half of it.
-            got + life.saturating_sub(SKEW).max(life / 2)
-        }),
-    })
+    Ok(Token::new(
+        access.to_string(),
+        text("refresh_token").to_string(),
+        seconds,
+    ))
 }
 
 /// What asking for a token needs to know.
@@ -405,8 +514,8 @@ impl Tokens {
     }
 
     /// The token in memory for these settings, while it is good.
-    pub fn cached(&self, cfg: &OAuth2, environment: &str) -> Option<String> {
-        let client = self.clients.lock().get(&cfg.key(environment)).cloned()?;
+    pub fn cached(&self, source: &TokenSource, environment: &str) -> Option<String> {
+        let client = self.clients.lock().get(&source.key(environment)).cloned()?;
         let token = client.token.lock();
         token
             .as_ref()
@@ -416,16 +525,22 @@ impl Tokens {
 
     /// How long ago the token in memory came, whether it is still good or
     /// not.
-    pub fn age(&self, cfg: &OAuth2, environment: &str) -> Option<Duration> {
-        let client = self.clients.lock().get(&cfg.key(environment)).cloned()?;
+    pub fn age(&self, source: &TokenSource, environment: &str) -> Option<Duration> {
+        let client = self.clients.lock().get(&source.key(environment)).cloned()?;
         let token = client.token.lock();
         token.as_ref().map(|t| t.got.elapsed())
     }
 
     /// The token `refused` is not good any more, if it is the one in memory
     /// and came at least `min_age` ago: the next request gets a new one.
-    pub fn expire(&self, cfg: &OAuth2, environment: &str, refused: &str, min_age: Duration) {
-        let client = self.clients.lock().get(&cfg.key(environment)).cloned();
+    pub fn expire(
+        &self,
+        source: &TokenSource,
+        environment: &str,
+        refused: &str,
+        min_age: Duration,
+    ) {
+        let client = self.clients.lock().get(&source.key(environment)).cloned();
         if let Some(client) = client
             && let Some(token) = client.token.lock().as_mut()
             && token.access == refused
@@ -450,16 +565,16 @@ impl Tokens {
         self.clients.lock().clear();
     }
 
-    /// The access token for `cfg`, whose settings are filled in: the one in
+    /// The access token of `source`, whose settings are filled in: the one in
     /// memory while it is good, else a refreshed or new one.
     pub fn access(
         &self,
-        cfg: &OAuth2,
+        source: &TokenSource,
         environment: &str,
         ask: Ask<'_>,
         send: &Send<'_>,
     ) -> Result<String, OAuthError> {
-        let client = self.client(cfg.key(environment));
+        let client = self.client(source.key(environment));
         let good = || {
             let held = client.token.lock();
             held.as_ref()
@@ -481,7 +596,9 @@ impl Tokens {
                 return Err(why.clone());
             }
             let hold = match why {
-                OAuthError::Status { .. } | OAuthError::NoToken => REFUSED_FOR,
+                OAuthError::Status { .. } | OAuthError::NoToken | OAuthError::NotFound(_) => {
+                    REFUSED_FOR
+                }
                 OAuthError::NoResponse(_) => SILENT_FOR,
                 _ => Duration::ZERO,
             };
@@ -491,7 +608,7 @@ impl Tokens {
             }
         }
         let old = client.token.lock().clone();
-        let got = renewed(cfg, old, send);
+        let got = source.renewed(old, send);
         *failed = got.as_ref().err().map(|why| (Instant::now(), why.clone()));
         let token = got?;
         let access = token.access.clone();
@@ -509,7 +626,8 @@ impl Tokens {
         send: &Send<'_>,
     ) -> Result<(), OAuthError> {
         let token = answered(&send(&cfg.request(pairs)?)?)?;
-        *self.client(cfg.key(environment)).token.lock() = Some(token);
+        let source = TokenSource::OAuth2(cfg.clone());
+        *self.client(source.key(environment)).token.lock() = Some(token);
         Ok(())
     }
 }

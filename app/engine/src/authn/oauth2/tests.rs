@@ -17,6 +17,7 @@ fn client() -> OAuth2 {
 fn ok(body: &str) -> Result<TokenAnswer, OAuthError> {
     Ok(TokenAnswer {
         status: 200,
+        headers: Vec::new(),
         body: body.into(),
     })
 }
@@ -24,6 +25,7 @@ fn ok(body: &str) -> Result<TokenAnswer, OAuthError> {
 fn refused() -> Result<TokenAnswer, OAuthError> {
     Ok(TokenAnswer {
         status: 400,
+        headers: Vec::new(),
         body: br#"{"error": "invalid_grant", "error_description": "no such user"}"#.to_vec(),
     })
 }
@@ -90,7 +92,7 @@ fn a_token_url_that_is_not_one_is_refused() {
 /// Requests that need a token at the same moment cause one token request.
 #[test]
 fn requests_that_come_together_ask_once() {
-    let (tokens, cfg) = (Tokens::default(), client());
+    let (tokens, cfg) = (Tokens::default(), TokenSource::OAuth2(client()));
     let asked = std::sync::atomic::AtomicUsize::new(0);
     let go = std::sync::Barrier::new(8);
     std::thread::scope(|s| {
@@ -114,7 +116,7 @@ fn requests_that_come_together_ask_once() {
 /// hand asks each time.
 #[test]
 fn a_refusal_is_held() {
-    let (tokens, cfg) = (Tokens::default(), client());
+    let (tokens, cfg) = (Tokens::default(), TokenSource::OAuth2(client()));
     let asked = RefCell::new(0);
     let ask = |how| {
         tokens.access(&cfg, "", how, &|_| {
@@ -134,10 +136,10 @@ fn a_refusal_is_held() {
     assert_eq!(ask(Ask::default()), Err(first));
     assert_eq!(*asked.borrow(), 2);
     // Another password is another client.
-    let other = OAuth2 {
+    let other = TokenSource::OAuth2(OAuth2 {
         password: "right".into(),
         ..client()
-    };
+    });
     let got = tokens.access(&other, "", PATIENT, &|_| ok(r#"{"access_token": "t"}"#));
     assert_eq!(got.unwrap(), "t");
 }
@@ -146,7 +148,7 @@ fn a_refusal_is_held() {
 /// be a new one each time; a dead refresh token means the grant again.
 #[test]
 fn a_refused_token_is_renewed_and_the_refresh_token_rotates() {
-    let (tokens, cfg) = (Tokens::default(), client());
+    let (tokens, cfg) = (Tokens::default(), TokenSource::OAuth2(client()));
     let bodies = RefCell::new(Vec::new());
     let access = |refused: Option<&str>, answer: Result<TokenAnswer, OAuthError>| {
         let answers = RefCell::new(vec![ok(r#"{"access_token": "from the grant"}"#), answer]);
@@ -179,7 +181,7 @@ fn a_refused_token_is_renewed_and_the_refresh_token_rotates() {
 /// A token that lives for less than the renewal margin is still used.
 #[test]
 fn a_short_lived_token_is_not_asked_for_at_every_request() {
-    let (tokens, cfg) = (Tokens::default(), client());
+    let (tokens, cfg) = (Tokens::default(), TokenSource::OAuth2(client()));
     let asked = RefCell::new(0);
     for _ in 0..3 {
         let got = tokens.access(&cfg, "", PATIENT, &|_| {
@@ -196,4 +198,68 @@ fn debug_shows_no_secret() {
     let shown = format!("{:?}", client());
     assert!(shown.contains("id.test") && !shown.contains("client&value"));
     assert!(!shown.contains("a b"), "{shown}");
+}
+
+/// Parameters beside the scope are sent, and an interval renews a token
+/// that would be good for longer.
+#[test]
+fn more_parameters_are_sent_and_an_interval_shortens_the_life() {
+    let (tokens, mut cfg) = (Tokens::default(), client());
+    cfg.parameters = vec![pair("audience", "https://api.test/"), pair("a&b", "1")];
+    cfg.refresh_secs = 600;
+    let source = TokenSource::OAuth2(cfg);
+    let body = RefCell::new(String::new());
+    tokens
+        .access(&source, "", PATIENT, &|r| {
+            *body.borrow_mut() = String::from_utf8(r.raw.clone()).unwrap();
+            ok(r#"{"access_token": "t"}"#)
+        })
+        .unwrap();
+    let sent = body.borrow();
+    assert!(
+        sent.ends_with("&audience=https%3A%2F%2Fapi.test%2F&a%26b=1"),
+        "{sent}"
+    );
+    let held = tokens.clients.lock().values().next().unwrap().clone();
+    let token = held.token.lock().clone().unwrap();
+    let life = token.until.unwrap() - token.got;
+    assert_eq!(life, Duration::from_secs(600));
+}
+
+/// A fetched token: the request as it is written, and the end that the
+/// token says itself.
+#[test]
+fn a_fetched_token_is_asked_for_as_written_and_ends_when_it_says() {
+    let tokens = Tokens::default();
+    let fetch = Fetch {
+        url: "https://id.test/login".into(),
+        headers: vec![pair("X-Client", "web")],
+        body: r#"{"user": "ann"}"#.into(),
+        path: "data.token".into(),
+        ..Fetch::default()
+    };
+    let claims = URL_SAFE_NO_PAD.encode(format!("{{\"exp\": {}}}", util::now_secs() + 1000));
+    let jwt = format!("e30.{claims}.sig");
+    let source = TokenSource::Fetched(fetch.clone());
+    let got = tokens.access(&source, "", PATIENT, &|r| {
+        let raw = String::from_utf8(r.raw.clone()).unwrap();
+        assert_eq!(
+            raw,
+            "POST /login HTTP/1.1\r\nHost: id.test\r\nX-Client: web\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"user\": \"ann\"}"
+        );
+        ok(&format!(r#"{{"data": {{"token": "{jwt}"}}}}"#))
+    });
+    assert_eq!(got.unwrap(), jwt);
+    let held = tokens.clients.lock().values().next().unwrap().clone();
+    let token = held.token.lock().clone().unwrap();
+    let life = (token.until.unwrap() - token.got).as_secs();
+    assert!((960..=970).contains(&life), "{life}");
+    // An answer without it is held like a refusal.
+    let other = TokenSource::Fetched(Fetch {
+        path: "nowhere".into(),
+        ..fetch
+    });
+    let ask = || tokens.access(&other, "", PATIENT, &|_| ok("{}"));
+    assert_eq!(ask(), Err(OAuthError::NotFound("nowhere".into())));
+    assert!(matches!(ask(), Err(OAuthError::Held(..))));
 }

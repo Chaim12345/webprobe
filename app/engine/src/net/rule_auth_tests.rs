@@ -1,7 +1,7 @@
 // #2098: the session rule action "apply authentication", through the engine.
 // Every item in this file is test-only code gated by #[cfg(test)] in mod.rs.
 use super::*;
-use crate::authn::{ApiKey, Basic, Credential, Grant, OAuth2};
+use crate::authn::{ApiKey, Basic, Credential, Fetch, Grant, OAuth2};
 use std::io::{Read, Write};
 
 const PASSWORD: &str = "password-of-the-test";
@@ -121,7 +121,7 @@ fn rule(credential: Credential, tools: &[&str]) -> SessionRule {
         name: "log in".into(),
         action: AUTH_ACTION.into(),
         tools: tools.iter().map(|t| t.to_string()).collect(),
-        auth: Some(credential),
+        auth: Some(credential.into()),
         ..SessionRule::new()
     }
 }
@@ -155,7 +155,7 @@ fn a_token_is_asked_for_once_and_used_by_every_request() {
         shared.session.tracer.traces(),
         shared.events.lock().join("\n")
     );
-    assert!(told.contains("applied OAuth 2.0 authentication"), "{told}");
+    assert!(told.contains("applied authentication: OAuth 2.0"), "{told}");
     assert!(!told.contains(PASSWORD), "{told}");
 }
 
@@ -240,6 +240,7 @@ fn an_audits_payload_is_not_replaced_by_the_credential() {
             name: "key".into(),
             value: "of-the-user".into(),
             in_query: true,
+            fetch: None,
         }),
         &["Scanner"],
     ));
@@ -290,4 +291,37 @@ fn a_method_without_a_server_works_for_an_attack_and_from_a_macro() {
     let sent = String::from_utf8(out).unwrap();
     let expected = format!("Authorization: Basic {}\r\n", util::b64_encode(b"ann:1234"));
     assert!(sent.contains(&expected), "{sent}");
+}
+
+/// A fetched API key: one request gets it, a 401 renews it in its own
+/// header.
+#[test]
+fn a_fetched_key_is_renewed_in_its_own_place() {
+    let (api, shared) = (Api::new(), Shared::in_memory());
+    shared.session.rules.lock().push(rule(
+        Credential::ApiKey(ApiKey {
+            name: "X-Session".into(),
+            fetch: Some(Fetch {
+                url: format!("http://127.0.0.1:{}/token", api.port),
+                body: format!("password={PASSWORD}"),
+                path: "access_token".into(),
+                ..Fetch::default()
+            }),
+            ..ApiKey::default()
+        }),
+        &["Scanner"],
+    ));
+    // The API wants a bearer token, so every answer is a 401.
+    api.send(&shared, "Scanner", "/a");
+    api.send(&shared, "Scanner", "/a");
+    assert_eq!(api.asked(), 1);
+    oauth_tokens(&shared).backdate(Duration::from_secs(60));
+    api.send(&shared, "Scanner", "/a");
+    assert_eq!(api.asked(), 2);
+    let seen = api.seen.lock();
+    let keys: Vec<Option<String>> = (seen.iter())
+        .map(|r| util::get_header(&util::parse_http(r.as_bytes()).headers, "X-Session"))
+        .collect();
+    let keys: Vec<&str> = keys.iter().map(|k| k.as_deref().unwrap_or("")).collect();
+    assert_eq!(keys, ["t1", "t1", "t1", "t2"]);
 }

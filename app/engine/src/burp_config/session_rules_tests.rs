@@ -540,19 +540,21 @@ fn an_authentication_rule_goes_through_a_file_without_its_secrets() {
         json!({"sessions": {"session_handling_rules": {"rules": [{
             "description": "log in", "enabled": true, "tools_scope": ["Scanner"],
             "url_scope": "all",
-            "actions": [{"type": "apply_authentication", "enabled": true, "authentication": {
-                "method": "oauth2", "grant": "password", "token_url": token_url,
+            "actions": [{"type": "authentication", "enabled": true, "label": "id server",
+                "authentication_type": "oauth2_password", "token_url": token_url,
                 "client_id": "app", "username": "ann", "password": password,
-            }}],
+            }],
         }]}}})
     };
     let password = || match &shared.session.rules.lock()[..] {
         [
             SessionRule {
-                auth: Some(Credential::OAuth2(c)),
-                ..
+                auth: Some(auth), ..
             },
-        ] => c.password.clone(),
+        ] => match &auth.method {
+            Credential::OAuth2(c) => c.password.clone(),
+            other => panic!("{other:?}"),
+        },
         _ => panic!("not the one rule"),
     };
     let mut notes = Vec::new();
@@ -590,8 +592,8 @@ fn an_authentication_rule_goes_through_a_file_without_its_secrets() {
     assert!(read.auth.is_none());
 
     let broken = json!({"sessions": {"session_handling_rules": {"rules": [{
-        "description": "b", "url_scope": "all", "tools_scope": ["Scanner"], "actions": [{"type": "apply_authentication",
-        "authentication": {"method": "kerberos", "password": SECRET}}]}]}}});
+        "description": "b", "url_scope": "all", "tools_scope": ["Scanner"], "actions": [{"type": "authentication",
+        "authentication_type": "kerberos", "password": SECRET}]}]}}});
     notes.clear();
     apply_session_rules(&broken, &shared, &mut notes);
     let said = notes.join("\n");
@@ -599,4 +601,47 @@ fn an_authentication_rule_goes_through_a_file_without_its_secrets() {
         said.contains("could not be read") && !said.contains(SECRET),
         "{said}"
     );
+}
+
+/// #2098: Burp's rule with an action of every kind becomes a rule for each,
+/// and goes back as the one rule it was, without the secrets.
+#[test]
+fn burps_rule_with_every_kind_of_authentication_is_read() {
+    let file: Value = serde_json::from_str(include_str!(
+        "../../../../qa/burp-captures-2026-12-25/burp-2026.12.4/apply-authentication.json"
+    ))
+    .unwrap();
+    let shared = Shared::in_memory();
+    let mut notes = Vec::new();
+    assert_eq!(apply_session_rules(&file, &shared, &mut notes), Some(1));
+    let rules = shared.session.rules.lock().clone();
+    assert_eq!(rules.len(), 9, "{notes:?}");
+    assert!(rules.iter().all(|r| r.enabled && r.auth.is_some()));
+    let mut out = json!({});
+    add_session_rules(&mut out, &[], &rules);
+    let path = "/sessions/session_handling_rules/rules";
+    let written = out.pointer(path).and_then(Value::as_array).unwrap();
+    assert_eq!(written.len(), 1, "{out}");
+    let before = file
+        .pointer(&format!("/project_options{path}/0/actions"))
+        .unwrap();
+    let before = before.as_array().unwrap();
+    let after = written[0]["actions"].as_array().unwrap();
+    assert_eq!(after.len(), before.len());
+    for (before, after) in before.iter().zip(after) {
+        assert_eq!(before["label"], after["label"]);
+        assert_eq!(before["authentication_type"], after["authentication_type"]);
+        let keys = |v: &Value| -> Vec<String> { v.as_object().unwrap().keys().cloned().collect() };
+        assert_eq!(keys(before), keys(after));
+    }
+    let text = out.to_string();
+    for secret in [
+        "<token>",
+        "<password>",
+        "<secret>",
+        "<client_secret>",
+        "<private_key>",
+    ] {
+        assert!(!text.contains(secret), "{secret}");
+    }
 }

@@ -371,6 +371,7 @@ pub(super) fn from_postman(auth: &Value) -> Option<(Auth, bool)> {
                     scope: get("scope"),
                     refresh_token: get("refreshToken"),
                     client_in_body: get("client_authentication") == "body",
+                    ..OAuth2::default()
                 })),
                 &[
                     "grant_type",

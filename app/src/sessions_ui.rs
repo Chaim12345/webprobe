@@ -780,10 +780,10 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                     ui.horizontal(|ui| {
                         ui.add_space(24.0);
                         ui.vertical(|ui| {
-                            if let Some(credential) = &mut rule.auth {
+                            if let Some(auth) = &mut rule.auth {
                                 egui::Grid::new("rule_auth_fields")
                                     .num_columns(2)
-                                    .show(ui, |ui| crate::rule_auth_ui::fields(ui, credential));
+                                    .show(ui, |ui| crate::rule_auth_ui::fields(ui, auth));
                             }
                             hint(ui, crate::rule_auth_ui::HINT);
                         });
@@ -1009,7 +1009,7 @@ mod tracer_tests {
     /// method; a secret is a masked field, so it is not painted.
     #[test]
     fn an_authentication_rule_shows_its_method_and_no_secret() {
-        use webprobe_core::authn::{Credential, OAuth2};
+        use webprobe_core::authn::{Bearer, Credential, Fetch, OAuth2};
         const SECRET: &str = "secret-of-the-test";
         let mut app = App::new(net::Shared::in_memory());
         app.shared.session.rules.lock().push(net::SessionRule {
@@ -1040,24 +1040,40 @@ mod tracer_tests {
             texts
         };
         assert!(texts(&mut app).iter().any(|t| t == "choose a method"));
-        for (key, field) in [
-            ("basic", "Password"),
-            ("bearer", "Token"),
-            ("api_key", "Value"),
-            ("jwt", "Claims"),
-        ] {
-            let method = Credential::of_key(key).unwrap();
+        let fields = [
+            "Value",
+            "Password",
+            "Name",
+            "Access Token URL",
+            "Password as",
+            "Payload",
+            "Audience",
+        ];
+        for (method, field) in Credential::kinds().into_iter().zip(fields) {
             let label = method.label();
-            app.shared.session.rules.lock()[0].auth = Some(method);
+            app.shared.session.rules.lock()[0].auth = Some(method.into());
             let shown = texts(&mut app);
             assert!(shown.iter().any(|t| t == label), "{label}: {shown:?}");
             assert!(shown.iter().any(|t| t == field), "{field}: {shown:?}");
         }
-        app.shared.session.rules.lock()[0].auth = Some(Credential::OAuth2(Box::new(OAuth2 {
+        let fetched = Credential::Bearer(Bearer {
+            token: String::new(),
+            fetch: Some(Fetch {
+                headers: vec![("X-Client".into(), SECRET.into())],
+                body: SECRET.into(),
+                ..Fetch::default()
+            }),
+        });
+        app.shared.session.rules.lock()[0].auth = Some(fetched.into());
+        let shown = texts(&mut app);
+        assert!(shown.iter().any(|t| t == "Request URL"), "{shown:?}");
+        assert!(!shown.iter().any(|t| t.contains(SECRET)), "{shown:?}");
+        let oauth = Credential::OAuth2(Box::new(OAuth2 {
             token_url: "https://id.test/token".into(),
             client_secret: SECRET.into(),
             ..OAuth2::default()
-        })));
+        }));
+        app.shared.session.rules.lock()[0].auth = Some(oauth.into());
         let shown = texts(&mut app);
         assert!(
             shown.iter().any(|t| t == "https://id.test/token"),

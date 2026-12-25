@@ -631,7 +631,7 @@ pub struct SessionRule {
     pub sign: Option<crate::signing::Signing>,
     /// #2098: "apply authentication": the method and its settings, which
     /// hold secrets as `sign` does.
-    pub auth: Option<crate::authn::Credential>,
+    pub auth: Option<crate::authn::Authentication>,
 }
 
 /// Burp's default tool scope for a new session rule: everything except the

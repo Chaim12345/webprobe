@@ -804,20 +804,23 @@ fn apply_rules(
                     ));
                     continue;
                 };
-                let filled = credential.resolved(&fill_signing);
+                let filled = credential.method.resolved(&fill_signing);
                 match super::rule_auth::apply(shared, ctx, &filled, &out) {
                     // Never the settings themselves: they hold the secrets.
                     Ok(super::rule_auth::Applied::Put(request)) => {
                         out = request;
                         say(format!(
-                            "Session rule '{}' applied {} authentication",
+                            "Session rule '{}' applied authentication: {}",
                             rule.name,
-                            credential.label()
+                            credential.method.label()
                         ));
                     }
                     Ok(super::rule_auth::Applied::Payload) => trace.note(
                         "The scan's payload is where the credential goes: it was left as it is",
                     ),
+                    Ok(super::rule_auth::Applied::NoPlace) => {
+                        trace.note("The request is not a SOAP message: it was left as it is");
+                    }
                     Err(why) => {
                         let why = format!(
                             "Session rule '{}' could not apply authentication: {why}",

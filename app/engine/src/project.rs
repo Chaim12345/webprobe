@@ -1269,7 +1269,7 @@ pub struct ProjectSessionRule {
     /// #2098: the method of an "apply authentication" rule with its
     /// settings, kept as `sign` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth: Option<crate::authn::Credential>,
+    pub auth: Option<crate::authn::Authentication>,
 }
 
 impl ProjectSessionRule {

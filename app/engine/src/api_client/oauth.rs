@@ -18,7 +18,7 @@ use webprobe_support::util;
 use super::send::TOOL;
 use super::{OAuth2, Prepared};
 pub use crate::authn::OAuthError;
-use crate::authn::oauth2::{Ask, TokenAnswer, TokenRequest};
+use crate::authn::oauth2::{Ask, TokenAnswer, TokenRequest, TokenSource, pair};
 use crate::net::{Shared, oauth_tokens};
 
 /// The most bytes of the redirect request read.
@@ -26,7 +26,7 @@ const REDIRECT_CAP: usize = 16 * 1024;
 
 /// The token in memory for these settings, while it is good.
 pub fn cached_token(shared: &Shared, cfg: &OAuth2, environment: &str) -> Option<String> {
-    oauth_tokens(shared).cached(cfg, environment)
+    oauth_tokens(shared).cached(&TokenSource::OAuth2(cfg.clone()), environment)
 }
 
 /// Forget every token.
@@ -69,7 +69,8 @@ pub fn access_token(
         refused,
         patient: false,
     };
-    oauth_tokens(shared).access(cfg, environment, how, &|request| {
+    let source = TokenSource::OAuth2(cfg.clone());
+    oauth_tokens(shared).access(&source, environment, how, &|request| {
         ask(shared, request, allow)
     })
 }
@@ -239,10 +240,10 @@ impl SignIn {
         allow: &dyn Fn(&Prepared) -> Option<String>,
     ) -> Result<(), OAuthError> {
         let pairs = vec![
-            ("grant_type", "authorization_code".to_string()),
-            ("code", code.to_string()),
-            ("redirect_uri", self.redirect_uri.clone()),
-            ("code_verifier", self.verifier.clone()),
+            pair("grant_type", "authorization_code"),
+            pair("code", code),
+            pair("redirect_uri", &self.redirect_uri),
+            pair("code_verifier", &self.verifier),
         ];
         oauth_tokens(shared).exchange_code(&self.cfg, &self.environment, pairs, &|request| {
             ask(shared, request, allow)

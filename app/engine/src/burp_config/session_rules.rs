@@ -283,15 +283,14 @@ fn action_from(
             }
         }
     } else if kind == AUTH_TYPE {
-        let settings = action.get("authentication").cloned().unwrap_or_default();
-        match serde_json::from_value::<crate::authn::Credential>(settings) {
-            Ok(credential) => {
+        match serde_json::from_value::<crate::authn::Authentication>(action.clone()) {
+            Ok(auth) => {
                 rule.action = crate::net::AUTH_ACTION.into();
-                rule.auth = Some(credential);
+                rule.auth = Some(auth);
             }
             Err(why) => {
                 notes.push(format!(
-                    "{kind}: its `authentication` settings could not be read ({}); skipped",
+                    "{kind}: its settings could not be read ({}); skipped",
                     why.to_string().split(" at line").next().unwrap_or_default()
                 ));
                 return None;
@@ -423,11 +422,9 @@ fn same_rule(a: &SessionRule, b: &SessionRule) -> bool {
 /// `crate::signing::Signing` writes them: `{"scheme": "hawk", "id": ...}`.
 const SIGN_TYPE: &str = "sign_request";
 
-/// #2098: the `type` of the "apply authentication" action in a settings
-/// file. Its `authentication` object is the method with its settings, as
-/// `crate::authn::Credential` writes them: `{"method": "basic", ...}`.
-/// Burp 2026.12 has the action; the key names of its file are not known.
-const AUTH_TYPE: &str = "apply_authentication";
+/// #2098: the `type` of the "apply authentication" action. Its other keys
+/// are Burp's too (`crate::authn`).
+const AUTH_TYPE: &str = "authentication";
 
 /// Put a file's session handling rules in force: one with the name of a rule
 /// that is there replaces it, the others are added in the file's order. A
@@ -511,8 +508,8 @@ pub fn put_session_rules(
             (Some(new), Some(old), ..) if new.would_lose(old) => {
                 same_use && new.keep_secrets_of(old)
             }
-            (_, _, Some(new), Some(old)) if new.would_lose(old) => {
-                same_use && new.keep_secrets_of(old)
+            (_, _, Some(new), Some(old)) if new.method.would_lose(&old.method) => {
+                same_use && new.method.keep_secrets_of(&old.method)
             }
             _ => continue,
         };
@@ -582,7 +579,8 @@ pub fn add_session_rules(
                 rule.name
             ));
         }
-        if rule.auth.as_ref().is_some_and(|a| a.has_secrets()) && action["type"] == AUTH_TYPE {
+        if rule.auth.as_ref().is_some_and(|a| a.method.has_secrets()) && action["type"] == AUTH_TYPE
+        {
             notes.push(format!(
                 "session rule {:?}: the secrets of its authentication are left out",
                 rule.name
@@ -828,11 +826,18 @@ fn action_json(rule: &SessionRule) -> Result<Value, NoBurpForm> {
             SIGN_TYPE
         }
         crate::net::AUTH_ACTION => {
-            let Some(mut credential) = rule.auth.clone() else {
+            let Some(mut auth) = rule.auth.clone() else {
                 return Err(NoBurpForm("it has no authentication method".into()));
             };
-            credential.hide_secrets("");
-            action["authentication"] = serde_json::to_value(&credential).unwrap_or_default();
+            auth.method.hide_secrets("");
+            if auth.label.is_empty() {
+                auth.label.clone_from(&rule.name);
+            }
+            if let (Ok(Value::Object(settings)), Some(action)) =
+                (serde_json::to_value(&auth), action.as_object_mut())
+            {
+                action.extend(settings);
+            }
             AUTH_TYPE
         }
         other => {
