@@ -190,8 +190,8 @@ fn unix_time(text: &str) -> Option<(&'static str, String)> {
     };
     let seconds = text.parse::<u64>().ok()? / scale;
     (seconds < 4_102_444_800).then(|| {
-        let time = crate::timefmt::format_time(seconds, crate::ui_prefs::TimeFormat::Iso);
-        (unit, format!("{time} UTC"))
+        // What a number stands for is the same on every machine: UTC.
+        (unit, crate::timefmt::utc_iso(seconds))
     })
 }
 

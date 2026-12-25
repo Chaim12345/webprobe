@@ -314,21 +314,7 @@ fn new_script(function: Function) -> Script {
 /// "Date last modified" as Burp's tables show a time ("22:05:18 15 Nov
 /// 2026"); kept here so this page needs nothing from `ui`.
 fn modified_label(ts: u64) -> String {
-    const M: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    match time::OffsetDateTime::from_unix_timestamp(ts as i64) {
-        Ok(t) => format!(
-            "{:02}:{:02}:{:02} {} {} {}",
-            t.hour(),
-            t.minute(),
-            t.second(),
-            t.day(),
-            M[(u8::from(t.month()) - 1) as usize],
-            t.year()
-        ),
-        Err(_) => String::new(),
-    }
+    crate::timefmt::history_time(ts)
 }
 
 /// The library table's rows for `search`: scripts whose name, function or
