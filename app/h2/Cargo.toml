@@ -14,6 +14,8 @@ webprobe-codec = { path = "../codec" }
 webprobe-primitives = { path = "../primitives" }
 webprobe-support = { path = "../support" }
 base64.workspace = true
+# The usual phrase of a status code; also used by the HTTP/3 client.
+http = "1"
 hpack = { package = "hpack-patched", version = "=0.3.0" }
 thiserror = "2"
 time.workspace = true
