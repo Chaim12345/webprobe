@@ -405,7 +405,7 @@ fn buffered_request_after_a_complete_close_response_is_not_served() {
 #[test]
 fn buffered_request_after_an_incomplete_response_is_not_served() {
     // (name, upstream reply, expected note prefix, client gets the reply)
-    let cases: [(&str, &'static [u8], Option<&str>); 6] = [
+    let cases: [(&str, &'static [u8], Option<&str>); 5] = [
         (
             "differing lengths",
             b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 9\r\n\r\nabc",
@@ -425,11 +425,6 @@ fn buffered_request_after_an_incomplete_response_is_not_served() {
             "chunked-unterminated",
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n",
             Some("Incomplete response: chunked body did not end"),
-        ),
-        (
-            "interim-only",
-            b"HTTP/1.1 100 Continue\r\n\r\n",
-            Some("No final response"),
         ),
         ("read-until-close", b"HTTP/1.1 200 OK\r\n\r\nbody", None),
     ];
@@ -469,21 +464,13 @@ fn buffered_request_after_an_incomplete_response_is_not_served() {
                 let note = e.note.as_deref().unwrap_or("");
                 assert!(note.starts_with(prefix), "{name}: note {note:?}");
                 let raw = e.resp_raw.as_ref().expect("received bytes are kept");
-                if name == "interim-only" {
-                    assert!(
-                        response.is_empty(),
-                        "{name}: nothing synthetic for the client"
-                    );
-                    assert_eq!(e.status, "", "{name}: no fabricated status");
-                } else {
-                    // Wire evidence: the original framing declaration survives.
-                    assert_eq!(&raw[..], reply, "{name}: stored bytes are the wire bytes");
-                    assert_eq!(e.status, "200", "{name}: real status kept");
-                    assert_eq!(
-                        response, reply,
-                        "{name}: client got the original partial response"
-                    );
-                }
+                // Wire evidence: the original framing declaration survives.
+                assert_eq!(&raw[..], reply, "{name}: stored bytes are the wire bytes");
+                assert_eq!(e.status, "200", "{name}: real status kept");
+                assert_eq!(
+                    response, reply,
+                    "{name}: client got the original partial response"
+                );
                 // The note and the bytes survive save and reload.
                 let json =
                     serde_json::to_string(&webprobe_core::project::ProjectHistory::from_entry(e))
@@ -496,6 +483,48 @@ fn buffered_request_after_an_incomplete_response_is_not_served() {
             }
             None => assert_eq!(e.note, None, "{name}: a complete message gets no marker"),
         }
+    }
+}
+
+/// A server that closes with no response, or after an interim one, gave none:
+/// the client is told so once (#1455), the buffered second request goes
+/// nowhere, and history has the first without a response and says why.
+#[test]
+fn buffered_request_after_no_final_response_is_not_served() {
+    let cases: [(&str, &'static [u8], &str); 2] = [
+        ("silent", b"", "without a response"),
+        (
+            "interim-only",
+            b"HTTP/1.1 100 Continue\r\n\r\n",
+            "after an interim response",
+        ),
+    ];
+    for (name, reply, why) in cases {
+        let shared = shared();
+        shared.intercept.on.store(false, Ordering::SeqCst);
+        let (port, upstream) = one_shot_upstream(reply);
+        let (pp, worker) = proxy(shared.clone());
+        let mut c = client(pp);
+        c.write_all(&pipelined_gets(port)).unwrap();
+        c.shutdown(Shutdown::Write).unwrap();
+        let mut response = vec![];
+        let _ = c.read_to_end(&mut response);
+        worker.join().unwrap();
+        assert_eq!(upstream.join().unwrap(), 1, "{name}: sent once");
+        let text = String::from_utf8_lossy(&response).into_owned();
+        assert!(text.starts_with("HTTP/1.1 502 "), "{name}: {text}");
+        assert_eq!(text.matches("HTTP/1.").count(), 1, "{name}: {text}");
+        assert!(text.contains(why), "{name}: {text}");
+        let history = shared.history.snapshot();
+        assert_eq!(history.len(), 1, "{name}: only the first is recorded");
+        let e = &history[0];
+        assert_eq!(e.path, "/first", "{name}");
+        assert!(
+            e.resp_raw.is_none(),
+            "{name}: what the client got is not the server's"
+        );
+        assert_eq!(e.status, "", "{name}: no fabricated status");
+        assert!(e.note.as_deref().unwrap_or("").contains(why), "{name}");
     }
 }
 

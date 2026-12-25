@@ -7414,6 +7414,47 @@ fn suppressed_error_messages_close_the_connection_silently() {
     assert!(run(true).is_empty());
 }
 
+/// #1455: a server that takes the request and closes without a byte. The
+/// client is told, and history has the request without a response, not with
+/// an empty one.
+#[test]
+fn a_server_that_closes_without_an_answer_is_reported_to_the_client() {
+    use std::io::Read;
+    let shared = Shared::in_memory();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = origin.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = origin.accept() {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = read_request_head(&mut s);
+        }
+    });
+    let clients = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(clients.local_addr().unwrap()).unwrap();
+    let (mut accepted, _) = clients.accept().unwrap();
+    let req = format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").into_bytes();
+    engine::upstream_and_deliver(
+        &shared,
+        &mut accepted,
+        req,
+        port,
+        false,
+        ReqState::default(),
+        None,
+    );
+    drop(accepted);
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut got = String::new();
+    client.read_to_string(&mut got).unwrap();
+    assert!(got.starts_with("HTTP/1.1 502"), "{got:?}");
+    assert!(got.contains("without a response"), "{got:?}");
+    let rows = shared.history.snapshot();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].resp_raw.is_none());
+}
+
 /// Proxy > Miscellaneous: HTTP/1.0 towards the server and towards the
 /// client. The server sees an HTTP/1.0 request line; the client gets an
 /// HTTP/1.0 status line, the chunked body whole with its length, and a
