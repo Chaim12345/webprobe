@@ -13,7 +13,7 @@ type Query {
   search(text: String!, first: Int, filter: Filter, tags: [String!]): [Result!]!
 }
 type Mutation {
-  login(user: String!, password: String!, remember: Boolean): Session
+  login(user: String!, code: String!, remember: Boolean): Session
   ping(n: Int!): Int
 }
 type Subscription { ticks(every: Int!): Int }
@@ -42,8 +42,8 @@ fn one_operation_is_written_once_for_each_value_under_an_alias() {
             OperationKind::Mutation,
             "login",
             1,
-            "password",
-            &lines(&["123456", "letmein", "pass\"word"]),
+            "code",
+            &lines(&["first", "second", "qu\"ote"]),
             DEFAULT_ALIASES,
         )
         .unwrap();
@@ -52,10 +52,10 @@ fn one_operation_is_written_once_for_each_value_under_an_alias() {
     assert_eq!(batch.built.kind, OperationKind::Mutation);
     assert_eq!(
         batch.built.query,
-        "mutation login_batch($user: String!, $remember: Boolean, $password_1: String!, $password_2: String!, $password_3: String!) {
-  login_1: login(user: $user, password: $password_1, remember: $remember) { ...loginFields }
-  login_2: login(user: $user, password: $password_2, remember: $remember) { ...loginFields }
-  login_3: login(user: $user, password: $password_3, remember: $remember) { ...loginFields }
+        "mutation login_batch($user: String!, $remember: Boolean, $code_1: String!, $code_2: String!, $code_3: String!) {
+  login_1: login(user: $user, code: $code_1, remember: $remember) { ...loginFields }
+  login_2: login(user: $user, code: $code_2, remember: $remember) { ...loginFields }
+  login_3: login(user: $user, code: $code_3, remember: $remember) { ...loginFields }
 }
 
 fragment loginFields on Session {
@@ -68,9 +68,9 @@ fragment loginFields on Session {
         json!({
             "user": "string",
             "remember": false,
-            "password_1": "123456",
-            "password_2": "letmein",
-            "password_3": "pass\"word",
+            "code_1": "first",
+            "code_2": "second",
+            "code_3": "qu\"ote",
         })
     );
 }
@@ -164,7 +164,7 @@ fn what_cannot_be_batched_is_refused_with_the_reason() {
         GraphqlError::NoArgument { .. }
     ));
     assert!(matches!(
-        batch(OperationKind::Mutation, "login", "password", &[]),
+        batch(OperationKind::Mutation, "login", "code", &[]),
         GraphqlError::BatchEmpty
     ));
     assert!(matches!(
