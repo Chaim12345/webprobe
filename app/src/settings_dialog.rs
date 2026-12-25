@@ -1215,6 +1215,7 @@ mod tests {
                 "Startup behavior",
                 "Shutdown behavior",
                 "Temporary files location",
+                "Performance",
                 "REST API",
                 "Extensions",
                 "Configuration library"
