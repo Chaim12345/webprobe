@@ -12,7 +12,9 @@ use webprobe_active_checks::checks as scanner;
 use webprobe_core::net::{HistEntry, Shared};
 use webprobe_core::sync::Mutex;
 
-use webprobe_browser::dom_invader::{self as invader, Finding, Kind, Results, Visit};
+use webprobe_browser::dom_invader::{
+    self as invader, DataKind, Finding, Kind, Message, Results, Visit,
+};
 
 use crate::{theme, ui_prefs};
 
@@ -30,6 +32,13 @@ struct View {
     finding: usize,
     /// The canary as it is being typed; it is used once it is valid.
     canary: Option<String>,
+    /// "Messages" is chosen, not "Sources and sinks".
+    messages: bool,
+    /// The selected message of the page.
+    message: usize,
+    /// The message being changed to be sent again: its key, the data and
+    /// the origin as typed.
+    edit: Option<(u64, String, String)>,
 }
 
 webprobe_core::net::tool_slot!(
@@ -67,7 +76,7 @@ pub(crate) fn apply_prefs(shared: &Shared, shown: bool) {
 
 /// The vulnerability class a sink belongs to, from the scanner's tables.
 fn family(sink: &str) -> &'static str {
-    let families: [(&[&str], &str); 12] = [
+    let families: [(&[&str], &str); 13] = [
         (scanner::DOM_XSS_SINKS, "Cross-site scripting"),
         (scanner::DOM_JS_INJECTION_SINKS, "JavaScript injection"),
         (scanner::DOM_OPEN_REDIRECTION_SINKS, "Open redirection"),
@@ -101,6 +110,7 @@ fn family(sink: &str) -> &'static str {
             scanner::DOM_DATA_MANIPULATION_SINKS,
             "DOM data manipulation",
         ),
+        (scanner::DOM_WEB_MESSAGE_SINKS, "Web message manipulation"),
     ];
     (families.iter())
         .find(|(sinks, _)| sinks.contains(&sink))
@@ -355,7 +365,7 @@ impl View {
     }
 
     /// The results of the page on show, and the selected one in full.
-    fn findings(&mut self, canary: &str, ui: &mut Ui) -> Option<Click> {
+    fn findings(&mut self, shared: &Shared, canary: &str, ui: &mut Ui) -> Option<Click> {
         let Some(visit) = self.shown().cloned() else {
             ui.add_space(ui.available_height() * 0.3);
             ui.vertical_centered(|ui| {
@@ -399,7 +409,20 @@ impl View {
                 "A document reports at most 300 results. This page had more.",
             );
         }
+        let labels = [
+            format!("Sources and sinks ({})", visit.findings.len()),
+            format!("Messages ({})", visit.messages.len()),
+        ];
+        let labels = [labels[0].as_str(), labels[1].as_str()];
+        let chosen = usize::from(self.messages);
+        if let Some(tab) = crate::msgpane::underline_tabs(ui, &labels, chosen, 13.0) {
+            self.messages = tab == 1;
+        }
         ui.add_space(4.0);
+        if self.messages {
+            self.message_pane(shared, &visit, canary, ui);
+            return None;
+        }
         self.finding = self.finding.min(visit.findings.len().saturating_sub(1));
         let mut action = None;
         if let Some(finding) = visit.findings.get(self.finding) {
@@ -418,6 +441,129 @@ impl View {
                     .show(ui, |ui| self.table(&visit, canary, ui));
             });
         action
+    }
+
+    /// The web messages of the page, and the selected one with the fields
+    /// to change it and send it again.
+    fn message_pane(&mut self, shared: &Shared, visit: &Visit, canary: &str, ui: &mut Ui) {
+        if visit.messages.is_empty() {
+            ui.label(dim(
+                "No document of this page has got a web message (postMessage).",
+            ));
+            return;
+        }
+        self.message = self.message.min(visit.messages.len() - 1);
+        let message = &visit.messages[self.message];
+        egui::Panel::bottom("dom_invader_message")
+            .resizable(true)
+            .default_size(260.0)
+            .size_range(160.0..=520.0)
+            .show(ui, |ui| self.message_detail(shared, message, ui));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::default())
+            .show(ui, |ui| {
+                egui::ScrollArea::both()
+                    .id_salt("dom_invader_messages")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.message_table(visit, canary, ui));
+            });
+    }
+
+    fn message_table(&mut self, visit: &Visit, canary: &str, ui: &mut Ui) {
+        egui::Grid::new("dom_invader_message_grid")
+            .striped(true)
+            .spacing([18.0, 5.0])
+            .show(ui, |ui| {
+                for title in ["Time", "From", "Sent by", "Data", "The page read"] {
+                    let head = RichText::new(title).size(12.0).strong();
+                    ui.label(head.color(theme::ink_dim()));
+                }
+                ui.end_row();
+                for (at, message) in visit.messages.iter().enumerate() {
+                    let time = RichText::new(clock(message.at_ms)).size(12.5);
+                    if ui.selectable_label(at == self.message, time).clicked() {
+                        self.message = at;
+                    }
+                    ui.label(dim(&message.origin));
+                    let by = if message.trusted {
+                        message.source.as_str()
+                    } else {
+                        "a script, as an event"
+                    };
+                    ui.label(dim(by));
+                    let short = one_line(&message.data, canary, 70);
+                    ui.label(marked(&short, canary, theme::mono_size()));
+                    let (text, colour) = read_text(message);
+                    ui.label(RichText::new(text).size(12.5).color(colour));
+                    ui.end_row();
+                }
+            });
+    }
+
+    fn message_detail(&mut self, shared: &Shared, message: &Message, ui: &mut Ui) {
+        ui.add_space(4.0);
+        if (self.edit.as_ref()).is_none_or(|(key, ..)| *key != message.key) {
+            self.edit = Some((message.key, message.data.clone(), message.origin.clone()));
+        }
+        let Some((_, data, origin)) = self.edit.as_mut() else {
+            return;
+        };
+        let (text, colour) = read_text(message);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Message").strong().color(theme::ink()));
+            ui.label(dim(format!("to {}", message.frame_url)));
+        });
+        ui.label(
+            RichText::new(format!("The page read: {text}"))
+                .size(12.5)
+                .color(colour),
+        );
+        if message.length > message.data.chars().count() {
+            let kept = format!(
+                "Only the first 4000 of {} characters are kept.",
+                message.length
+            );
+            ui.label(dim(kept));
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(dim("Origin"));
+            let field = egui::TextEdit::singleline(origin)
+                .font(egui::FontId::monospace(theme::mono_size()))
+                .desired_width(320.0);
+            ui.add(field)
+                .on_hover_text("Where the message says it comes from when it is sent again");
+            let can = message.kind != DataKind::Other;
+            let send = ui.add_enabled(can, egui::Button::new("Send again")).on_hover_text(
+                "Give the document this message again, with the data and the origin as they stand here. It arrives as an event a script made (isTrusted is false).",
+            );
+            if send.clicked() {
+                invader::resend(shared, message.key, data, message.kind, origin);
+            }
+            let notice = invader::resend_notice(shared);
+            if !notice.is_empty() {
+                ui.label(RichText::new(notice).size(12.5).color(theme::warn()));
+            }
+        });
+        let label = match message.kind {
+            DataKind::Text => "Data (text)",
+            DataKind::Json => "Data (JSON)",
+            DataKind::Other => {
+                "Data: not text or JSON, so it is not shown and cannot be sent again"
+            }
+        };
+        ui.label(dim(label));
+        egui::ScrollArea::vertical()
+            .id_salt("dom_invader_message_data")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(data)
+                        .font(egui::FontId::monospace(theme::mono_size()))
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(5),
+                );
+            });
     }
 
     fn table(&mut self, visit: &Visit, canary: &str, ui: &mut Ui) {
@@ -478,6 +624,34 @@ impl View {
                     ui.end_row();
                 }
             });
+    }
+}
+
+/// Which parts of `message` the page's handlers read, and the colour that
+/// says whether that is a warning.
+fn read_text(message: &Message) -> (String, egui::Color32) {
+    let Some(read) = message.read else {
+        return ("not known yet".into(), theme::ink_dim());
+    };
+    if message.listeners == 0 && !read.data {
+        return ("nothing: the page has no handler".into(), theme::ink_dim());
+    }
+    let parts: Vec<&str> = [
+        (read.data, "data"),
+        (read.origin, "origin"),
+        (read.source, "source"),
+    ]
+    .iter()
+    .filter_map(|(was, name)| was.then_some(*name))
+    .collect();
+    match (read.data, read.origin) {
+        // The handler used what came without asking who sent it.
+        (true, false) => (
+            format!("{}, and never the origin", parts.join(", ")),
+            theme::warn(),
+        ),
+        _ if parts.is_empty() => ("nothing".into(), theme::ink_dim()),
+        _ => (parts.join(", "), theme::ink_dim()),
     }
 }
 
@@ -615,7 +789,8 @@ pub(crate) fn show(shared: &Arc<Shared>, ui: &mut Ui) -> Option<Action> {
     egui::CentralPanel::default()
         .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(8, 4)))
         .show(ui, |ui| {
-            click = click.take().or(view.findings(&settings.canary, ui));
+            let found = view.findings(shared, &settings.canary, ui);
+            click = click.take().or(found);
         });
     match click? {
         Click::OpenBrowser => Some(Action::OpenBrowser),
@@ -719,6 +894,23 @@ mod tests {
                 ),
                 finding(Kind::Source, "location.search", &format!("?q={canary}"), ""),
             ],
+            messages: vec![Message {
+                key: 7,
+                data: format!("{{\"cmd\":\"{canary}\"}}"),
+                length: 20,
+                kind: DataKind::Json,
+                origin: "http://other.test".into(),
+                source: "another window".into(),
+                trusted: true,
+                listeners: 1,
+                read: Some(invader::Read {
+                    data: true,
+                    origin: false,
+                    source: false,
+                }),
+                frame_url: "http://shop.test/search?q=x".into(),
+                at_ms: 0,
+            }],
             forged: 2,
             missed: true,
             ..Visit::default()
@@ -743,6 +935,22 @@ mod tests {
             "show (http://shop.test/app.js:3:9)",
         ] {
             assert!(shown.contains(text), "{text} is not in:\n{shown}");
+        }
+        // The other tab of the page: its web messages.
+        assert!(shown.contains("Sources and sinks (2)") && shown.contains("Messages (1)"));
+        {
+            let slot: ViewSlot = shared.tool_state.get_or_insert();
+            slot.lock().messages = true;
+        }
+        let messages = texts(&shared).join("\n");
+        for text in [
+            "http://other.test",
+            "another window",
+            "data, and never the origin",
+            "Send again",
+            "Data (JSON)",
+        ] {
+            assert!(messages.contains(text), "{text} is not in:\n{messages}");
         }
         assert!(
             !shown.contains("webprobe-dom-invader.js"),
