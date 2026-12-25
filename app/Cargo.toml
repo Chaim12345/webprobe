@@ -40,6 +40,8 @@ time.workspace = true
 # split epaint into two incompatible versions. Path dep on the fork in
 # ../vendor/egui-pop-phosphor (egui 0.38), drop when upstream releases.
 egui-pop-phosphor = { path = "../vendor/egui-pop-phosphor" }
+# The font reader of egui itself: a font the user picks is checked first.
+skrifa = "0.49"
 egui_extras = { version = "0.38", default-features = false }
 html2text = "0.12"
 # Render tab: image responses are shown as pictures, as in Burp.
