@@ -125,7 +125,14 @@ pub(super) fn guard_refuses(shared: &Shared, port: u16, url: &str) -> bool {
 /// nothing in scope and what is out of scope is not logged, so there is no
 /// reason to decrypt it. Never where a request has to be read to refuse it: a
 /// listener with a check of its own, or with out-of-scope requests dropped.
+///
+/// Nor when the client named an address: the history then takes the host from
+/// each request's Host header, which can be one that is in scope.
 fn passes_out_of_scope(shared: &Shared, listener: u16, host: &str, port: u16) -> bool {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.parse::<std::net::IpAddr>().is_ok() {
+        return false;
+    }
     let edits = super::incoming_request_edits(shared);
     if !(edits.disable_out_of_scope_logging && edits.tls_pass_through_out_of_scope) {
         return false;
@@ -137,6 +144,25 @@ fn passes_out_of_scope(shared: &Shared, listener: u16, host: &str, port: u16) ->
     }
     let scope = shared.scope.lock();
     scope.has_includes() && !scope.may_include_host(host, port)
+}
+
+tool_slot!(
+    /// The hosts [`passes_out_of_scope`] let through, each named once in the
+    /// event log: a browser opens many connections to the same few.
+    PassedHosts(Mutex<std::collections::HashSet<String>>)
+);
+
+/// Hosts remembered in [`PassedHosts`]; past it they are named again.
+const PASSED_HOSTS: usize = 4096;
+
+/// Whether this is the first tunnel to `host`.
+fn first_pass(shared: &Shared, host: &str) -> bool {
+    let passed: PassedHosts = shared.tool_state.get_or_insert();
+    let mut passed = passed.lock();
+    if passed.len() >= PASSED_HOSTS {
+        passed.clear();
+    }
+    passed.insert(host.to_ascii_lowercase())
 }
 
 pub fn start_proxy(shared: Arc<Shared>) {
@@ -838,6 +864,13 @@ fn drain_tls_plaintext<S: Read + Write>(
 /// of silence to finish, so a peer that never closes does not hold the
 /// tunnel. A peer that is gone without a word is found by TCP keep-alive.
 pub fn relay_tunnel(client: &TcpStream, upstream: &mut TcpStream) {
+    relay_tunnel_while(client, upstream, &|| true);
+}
+
+/// [`relay_tunnel`] that ends when the client sends something and `may_pass`
+/// no longer holds. What the client sent then goes nowhere: it connects again
+/// and is served by the rules of that moment.
+fn relay_tunnel_while(client: &TcpStream, upstream: &mut TcpStream, may_pass: &dyn Fn() -> bool) {
     webprobe_support::io_traits::keep_alive(client);
     webprobe_support::io_traits::keep_alive(upstream);
     let up_reader = upstream.try_clone();
@@ -857,13 +890,18 @@ pub fn relay_tunnel(client: &TcpStream, upstream: &mut TcpStream) {
     let down_ended = one_ended.clone();
     let t = webprobe_support::util::spawn_contained("net", move || {
         if let Ok(mut up) = up_reader {
-            copy_until_closed(&mut up, &mut client_writer, &down_ended);
+            copy_until_closed(&mut up, &mut client_writer, &down_ended, &|| true);
         }
         down_ended.store(true, Ordering::Release);
         let _ = client_writer.shutdown(std::net::Shutdown::Write);
     });
-    copy_until_closed(&mut client_reader, &mut up_writer, &one_ended);
+    let stopped = copy_until_closed(&mut client_reader, &mut up_writer, &one_ended, may_pass);
     one_ended.store(true, Ordering::Release);
+    if stopped {
+        // Both ways at once: this also ends the other thread's read.
+        let _ = upstream.shutdown(std::net::Shutdown::Both);
+        let _ = client.shutdown(std::net::Shutdown::Both);
+    }
     let _ = up_writer.shutdown(std::net::Shutdown::Write);
     let _ = t.join();
     let _ = upstream.shutdown(std::net::Shutdown::Both);
@@ -872,7 +910,13 @@ pub fn relay_tunnel(client: &TcpStream, upstream: &mut TcpStream) {
 
 /// One direction of [`relay_tunnel`]: copy until `from` ends, a socket
 /// fails, or a wait that began after the other direction had ended runs out.
-fn copy_until_closed(from: &mut impl Read, to: &mut impl Write, other_ended: &AtomicBool) {
+/// True when it ended because `may_pass` did not hold for what was read.
+fn copy_until_closed(
+    from: &mut impl Read,
+    to: &mut impl Write,
+    other_ended: &AtomicBool,
+    may_pass: &dyn Fn() -> bool,
+) -> bool {
     // Whether an I/O call that failed with `kind` is made again.
     let again = |kind: std::io::ErrorKind, last_wait: bool| match kind {
         std::io::ErrorKind::Interrupted => true,
@@ -883,19 +927,22 @@ fn copy_until_closed(from: &mut impl Read, to: &mut impl Write, other_ended: &At
     loop {
         let last_wait = other_ended.load(Ordering::Acquire);
         let n = match from.read(&mut buf) {
-            Ok(0) => return,
+            Ok(0) => return false,
             Ok(n) => n,
             Err(e) if again(e.kind(), last_wait) => continue,
-            Err(_) => return,
+            Err(_) => return false,
         };
+        if !may_pass() {
+            return true;
+        }
         let mut rest = &buf[..n];
         while !rest.is_empty() {
             let last_wait = other_ended.load(Ordering::Acquire);
             match to.write(rest) {
-                Ok(0) => return,
+                Ok(0) => return false,
                 Ok(n) => rest = &rest[n..],
                 Err(e) if again(e.kind(), last_wait) => {}
-                Err(_) => return,
+                Err(_) => return false,
             }
         }
     }
@@ -946,8 +993,19 @@ pub fn handle_connect_pending(
                 return;
             }
         }
-        shared.log(&format!("TLS pass-through tunnel to {host}:{port}"));
-        relay_tunnel(&stream, &mut upstream);
+        if bypassed {
+            shared.log(&format!("TLS pass-through tunnel to {host}:{port}"));
+            relay_tunnel(&stream, &mut upstream);
+            return;
+        }
+        if first_pass(&shared, &host) {
+            shared.log(&format!(
+                "TLS pass-through tunnel to {host}:{port}: out of scope; later ones to this host are not listed"
+            ));
+        }
+        relay_tunnel_while(&stream, &mut upstream, &|| {
+            passes_out_of_scope(&shared, listener, &host, port)
+        });
         return;
     }
     // A CONNECT tunnel is not always TLS: a ws:// or plain-HTTP client
