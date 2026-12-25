@@ -51,6 +51,10 @@ fn path_of_converts_absolute_form_to_origin_form() {
         "/a/b?c=1"
     );
     assert_eq!(path_of(&parts("GET http://h.test HTTP/1.1\r\n\r\n")), "/");
+    assert_eq!(
+        path_of(&parts("GET http://h.test?c=1 HTTP/1.1\r\n\r\n")),
+        "/?c=1"
+    );
     assert_eq!(path_of(&parts("GET /plain HTTP/1.1\r\n\r\n")), "/plain");
 }
 

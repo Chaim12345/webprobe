@@ -325,6 +325,55 @@ Versions are reported where they show, the newest across pages. The rule set
 `origin`) read captured responses and send nothing. The command line and the
 agent tool (given `urls`) fetch each page once.
 
+## ASP.NET ViewState
+
+The message editor's **ViewState** tab, `webprobe-headless viewstate` and the
+agent tools `viewstate_decode` and `viewstate_edit` read `__VIEWSTATE` and
+`__EVENTVALIDATION` as a tree of values, say how the value is protected,
+change values and write the result back. All three use the same code and send
+nothing.
+
+```sh
+# The tree, each value with its path, and how the value is protected.
+webprobe-headless viewstate '/wEPDwUKLTEyMzQ1Njc4OWRk'
+# The field of a saved request or response.
+webprobe-headless viewstate --message post.txt
+# Change a value and sign the result; prints the new value, or with
+# --message the whole message with the value in place.
+WP_KEY=0001... webprobe-headless viewstate --message post.txt \
+    --set 0.0=admin --validation-key-env WP_KEY
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--message FILE` | none | Read the field from a raw request or response. Without it the one argument is the value itself. |
+| `--field NAME` | `__VIEWSTATE` | `__VIEWSTATE` or `__EVENTVALIDATION`, when the message has both. |
+| `--set PATH=TEXT` | none | Give the value at PATH new text. May be repeated. |
+| `--kind PATH=KIND` | its own | Give the value at PATH a new kind: null, string, int, bool, int16, byte, char, double, single, datetime or binary (hex). A null needs one. |
+| `--validation-key-env NAME` | none | The environment variable holding `machineKey validationKey` (hex). `--validation-key HEX` takes it on the command line, where other users of the machine can see it. |
+| `--algorithm NAME` | by the MAC's length | SHA1, HMACSHA256, HMACSHA384, HMACSHA512 or MD5. |
+| `--generator HEX` | the message's `__VIEWSTATEGENERATOR` | The page's generator. |
+| `--user-key TEXT` | none | The page's `ViewStateUserKey`. |
+| `--mac keep\|remove\|sign` | sign with a key, else keep | What follows the data in the new value. |
+| `--json` | off | The answer as JSON, as the agent tools give it. |
+
+What is read: the binary format of `ObjectStateFormatter` (ASP.NET 2.0 and
+later; `LosFormatter` writes the same) and the text format of ASP.NET 1.x. A
+value that is Base64 of neither is reported as encrypted or probably
+encrypted and is not changed.
+
+The MAC is the one ASP.NET makes for state it does not encrypt
+(`MachineKeySection.HashData`): an HMAC over the data, the generator's four
+bytes and the user key, or for `validation="MD5"` a plain MD5. A key written
+with `IsolateApps` or `IsolateByAppId` in the configuration is not the key
+used: the derived key has to be given.
+
+Limits: nesting to 256 levels, 16 MiB, 500,000 values; more is refused, not
+read in part. Not covered: decrypting, the purpose-derived keys of ASP.NET
+4.5 (which always encrypts), state split over several fields
+(`__VIEWSTATEFIELDCOUNT`), and working out a missing generator from the
+page's path.
+
 ## JavaScript recon
 
 `webprobe-headless jsrecon URL...`, the `js_recon` agent tool and the
@@ -989,7 +1038,7 @@ between calls run `webprobe-headless api` (or `mcp`) and keep it with
   call's `origins` must name the target, as for `repeater_send`. A request
   whose body needs a file from disk is refused.
 
-- `api_collection_import` also reads `har`, `insomnia` (a v4 export),
+- `api_collection_import` also reads `har`, `insomnia` (v4 or v5),
   `bruno` (a collection exported as one JSON file), `curl` command lines and
   `raw`, one HTTP request. Files a document names are not read. Its answer
   lists in `not_carried_over` what the document has and the collection has
@@ -1012,14 +1061,52 @@ webprobe-headless tool api_request_send '{"collection": "ID", "request": "ID"}' 
   --origins https://api.test/ --api http://127.0.0.1:8080
 ```
 
+## JSON Web Tokens
+
+`jwt_decode`, `jwt_sign`, `jwt_attack`, `jwt_decrypt` and `jwt_encrypt` work on
+a token given as `token`, or found in a `message` or in a history row
+(`history_id`). They send nothing. A key is a `secret`, a `private_key` or
+`public_key` (PEM or JWK, or a file with `_path`), or a stored key named by
+`key_id`. `jwt_keys_edit` adds, generates, moves and removes keys in the
+user's key store (`jwt-keys.json` in the settings folder, the same file the
+desktop app uses); no tool returns key material. `docs/JWT-EDITOR.md` has the
+algorithms and the attacks.
+
+```sh
+webprobe-headless tool jwt_keys_edit '{"action": "generate", "name": "lab", "type": "EC P-256"}'
+webprobe-headless tool jwt_sign '{"token": "eyJ...", "claims": "{\"admin\":true}", "key_id": "lab"}'
+webprobe-headless tool jwt_decrypt '{"token": "eyJ...", "secret": "password"}'
+```
+
+## Conversion tags
+
+`tags_expand` converts the tags in a text and returns the result:
+`<@base64-encode>`, a tag with arguments such as `<@hmac-sha256('key')>` or
+`<@aes-encrypt('key','AES/CBC/PKCS5Padding','iv')>`, or one of the project's
+own tags. `conversion_tags_edit` lists, defines and removes the project's own
+tags; a tag is text built from other tags and never a program. Sends by
+`repeater_send` and `intruder_attack` expand tags only with their switch on
+(`settings_set`). `docs/CONVERSION-TAGS.md` has the syntax and the tags.
+
+```sh
+webprobe-headless tool tags_expand '{"text": "sig=<@hmac-sha256(s3cret)>user=alice</@hmac-sha256>"}'
+```
+
 ## GraphQL
 
 `graphql_operations` and `graphql_build_request` read a schema from an
-introspection answer: a response already in history (`history_id`), the JSON
+introspection answer or from a file in the schema definition language (SDL,
+`schema.graphql`): a response already in history (`history_id`), the text
 itself (`schema`) or a file of it (`path`), or the answer to an introspection
-query sent to `url`, which the call's `origins` must name. SDL files are not
-read. `graphql_build_request` with `"save": "scan"` queues an active scan of
-the built requests; a request it returns can go to `repeater_create`.
+query sent to `url`, which the call's `origins` must name. Queries, mutations
+and subscriptions are listed; a subscription is also built with the WebSocket
+messages that start it. `graphql_build_request` with `"save": "scan"` queues
+an active scan of the built requests; a request it returns can go to
+`repeater_create`.
+
+```sh
+webprobe-headless tool graphql_operations '{"path": "schema.graphql"}'
+```
 
 ```sh
 webprobe-headless tool graphql_operations '{"url": "https://api.test/graphql"}' \
@@ -1133,6 +1220,7 @@ optional `delay_ms` between them).
 | `collaborator_payload` | A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions. |
 | `compare` | Compare two history exchanges in task scope by status, length and body. first_diff is an offset in the bodies; same_response also compares the headers. |
 | `bypass_forbidden` | 401/403 bypass testing (403 Bypasser style): path tricks, override headers and methods on a forbidden URL. |
+| `conversion_tags_edit` | List, define or remove the project's own conversion tags (a name, argument names and tag text); also lists the tags with arguments. |
 | `cookie_jar_clear` | Remove every cookie from the jar. |
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
 | `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
@@ -1156,7 +1244,7 @@ optional `delay_ms` between them).
 | `get_worker_output` | The last result a worker wrote for one intent. |
 | `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
 | `graphql_build_request` | Build a request with placeholder variables for one GraphQL operation or all of them; optionally save them as an API collection, add them to the site map or queue a scan of them. |
-| `graphql_operations` | List a GraphQL schema's queries and mutations, from a history row, a document, a file or an introspection query sent to a URL in the call's origins. |
+| `graphql_operations` | List a GraphQL schema's queries, mutations and subscriptions, from a history row, a document, a file (an introspection answer or SDL) or an introspection query sent to a URL in the call's origins. |
 | `history_annotate` | Set or clear the comment and highlight of one proxy history item. |
 | `history_list` | HTTP history rows in task scope, newest first, metadata only; each row ends with its source when that is not the proxy. source keeps one source's rows (proxy, scanner or crawler). |
 | `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |
@@ -1171,6 +1259,13 @@ optional `delay_ms` between them).
 | `issue_set_false_positive` | Mark an issue as a false positive, or clear the mark. |
 | `issues_list` | Issues currently in WebProbe's Issues list. |
 | `js_recon` | Endpoints and masked secrets in an origin's captured scripts and pages, or in fetched URLs and their scripts. |
+| `jwt_attack` | Forge a token in one step (none, embedded JWK, algorithm confusion, kid, zero signature, empty key, key URL) or try a word list as its HMAC secret. |
+| `jwt_decode` | Find the JSON Web Tokens of a message, decode them and, with a key, say whether each signature verifies. |
+| `jwt_decrypt` | Decrypt an encrypted token (JWE) with a private key, a shared key or a password. |
+| `jwt_encrypt` | Make an encrypted token from plaintext or wrap a signed token in one. |
+| `jwt_keys_edit` | Add, generate, move or remove a key of the user's JWT key store. |
+| `jwt_keys_list` | The stored JWT keys by id, name, type and public half, and where each is kept. |
+| `jwt_sign` | Edit a token's header and claims and sign it again with a secret or key, keep its signature or use alg none. |
 | `list_assets` | Hosts seen in proxy history and their request counts. |
 | `list_facts` | Facts recorded by workers, newest first. |
 | `list_findings` | All confirmed findings in this task. |
@@ -1222,9 +1317,12 @@ optional `delay_ms` between them).
 | `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, and whether scanner and crawler requests are listed in HTTP history (`scanner_history`). |
 | `smuggling_probe` | Run only the request smuggling and desync checks on one request (URL, history item, Repeater tab or raw text); a row per technique with timing, verdict and messages. Other users of a shared server can be affected. |
 | `sitemap` | Unique host and path entries seen in proxy history. |
+| `tags_expand` | Expand conversion tags in a text and return the result, the project's own tags included. Sends nothing. |
 | `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
 | `task_engine` | Read the task execution engine's state, or pause or resume every scan task at once. |
 | `tasks_list` | Scan, crawl and agent tasks with progress. |
+| `viewstate_decode` | Read ASP.NET ViewState as a tree of values and say whether it is protected by a MAC or encrypted; with a validation key, whether the MAC verifies. |
+| `viewstate_edit` | Change values of ASP.NET ViewState and write it back, with a new MAC when a validation key is given. |
 | `websocket_list` | WebSocket history rows, newest first: id, socket, host, direction, opcode and size. |
 | `websocket_read` | One WebSocket message by id (bounded). |
 | `websocket_send` | Open a WebSocket to an in-scope origin (WebSocket Repeater), send text messages to the server, and collect what it sends back for a short wait. The upgrade and each message count against the send budget. |

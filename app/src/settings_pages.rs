@@ -188,17 +188,21 @@ fn server_certificate_list(ui: &mut Ui) {
         );
         return;
     }
+    hint(
+        ui,
+        "Host, subject, issuer, and the intermediate CA certificates the server sent with it.",
+    );
     let row_height = ui.text_style_height(&egui::TextStyle::Body);
     egui::ScrollArea::vertical()
         .id_salt("server_certificates_rows")
         .max_height(160.0)
         .show_rows(ui, row_height, rows.len(), |ui, shown| {
             egui::Grid::new("server_certificates_grid")
-                .num_columns(3)
+                .num_columns(4)
                 .striped(ui_prefs::striped())
                 .show(ui, |ui| {
                     for c in &rows[shown] {
-                        for text in [&c.host, &c.name, &c.issuer] {
+                        for text in [&c.host, &c.name, &c.issuer, &c.intermediates] {
                             ui.label(RichText::new(text).size(12.5));
                         }
                         ui.end_row();

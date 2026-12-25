@@ -273,6 +273,10 @@ fn a_postman_collection_gives_its_workspace_and_item_scripts() {
         "{raw}"
     );
     assert!(postman_workspace(r#"{"openapi": "3.0.0"}"#).is_none());
+
+    let marked = format!("\u{feff}{doc}");
+    let (_, merged) = load_definition(&marked, None, &ApiWorkspace::default()).unwrap();
+    assert_eq!((merged.variables, merged.auth), (ws.variables, ws.auth));
 }
 
 #[test]
@@ -516,7 +520,9 @@ fn an_expired_token_is_refreshed_for_the_scanner() {
         ["POST login"]
     );
     let shared = Shared::in_memory();
-    let run = run_operations(&shared, &ops, &ws, &mut |_| {});
+    let run = run_operations(&shared, &ops, &ws, &|| false, &mut |_| {});
+    assert!(run.entries.is_empty() && logins.load(Ordering::SeqCst) == 0);
+    let run = run_operations(&shared, &ops, &ws, &|| true, &mut |_| {});
     assert_eq!(run.vars.get("token"), Some("t1"));
     let mut log = Vec::new();
     session::install(&shared, &ops, &ws, &run, &mut |l| log.push(l));

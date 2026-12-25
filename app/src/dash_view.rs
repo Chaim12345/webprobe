@@ -283,6 +283,12 @@ pub fn task_configuration(
                 configuration: "Audit checks - active".into(),
                 show_capturing: false,
             },
+            Some(crate::tasks::TaskKind::Send(first)) => TaskConfiguration {
+                task_type: "API scan",
+                scope: webprobe_core::util::plurals(format!("{} operation(s)", first.count)),
+                configuration: config.unwrap_or("Not recorded for this task").to_string(),
+                show_capturing: false,
+            },
             Some(crate::tasks::TaskKind::Single { .. }) => TaskConfiguration {
                 task_type: "Audit",
                 scope: "One request".into(),

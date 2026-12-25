@@ -781,21 +781,23 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
     let log = &mut app.log;
     let current = log.rows_cache.is_current(key);
     let from = if current { log.read_to } else { 0 };
-    let (mut new, read_to, oldest) = {
-        let logger = &log.store.lock().logger;
-        if current && logger.next_id == from {
+    let (mut new, read_to, oldest, items) = {
+        let mut state = log.store.lock();
+        if current && state.logger.next_id == from {
             return log.rows_cache.rows().clone();
         }
+        // A proxied row is read from its history item, as it is now.
+        let items = state.items(&app.shared.history);
+        let logger = &state.logger;
         let new: Vec<crate::logger::LogEntry> = logger
-            .filter_from(&key.filter, from)
+            .filter_from(&key.filter, from, &items)
             .into_iter()
             .rev()
             .filter(|e| key.task.is_none_or(|t| e.task == t))
             .filter(|e| app.bambdas.tables.logger.keeps(e.id))
-            .cloned()
             .collect();
-        let oldest = logger.entries.front().map_or(0, |e| e.id);
-        (new, logger.next_id, oldest)
+        let oldest = logger.oldest_id().unwrap_or(0);
+        (new, logger.next_id, oldest, items)
     };
     if current {
         log.rules_ui.forget_gone(oldest);
@@ -823,7 +825,7 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
         let new = new.iter().map(|e| e.id).collect();
         let rows = table::merge_sorted_rows(old, new, &log.table, |id, col| {
             let state = log.store.lock();
-            (state.logger.get(*id)).map_or_else(String::new, |e| text(e, col))
+            (state.logger.get(*id, &items)).map_or_else(String::new, |e| text(&e, col))
         });
         *log.rows_cache.rows_mut() = rows;
     } else {
@@ -973,9 +975,8 @@ fn logger_filter_popup(app: &mut App, ui: &mut Ui) {
             ui.add_space(4.0);
             ui.label("Tool");
             let tools: std::collections::BTreeSet<String> = {
-                let entries = &app.log.store.lock().logger.entries;
-                let names: std::collections::BTreeSet<&str> =
-                    entries.iter().map(|e| e.tool.as_str()).collect();
+                let state = app.log.store.lock();
+                let names: std::collections::BTreeSet<&str> = state.logger.tools().collect();
                 names.into_iter().map(str::to_string).collect()
             };
             ui.horizontal_wrapped(|ui| {
@@ -1029,11 +1030,7 @@ fn logger_filter_popup(app: &mut App, ui: &mut Ui) {
 /// Set the note of Logger row `id`: the team's when attached, else the row's.
 fn set_logger_note(app: &mut App, id: u64, text: String) {
     let store = app.log.store.clone();
-    let Some((uuid, before)) = store
-        .lock()
-        .logger
-        .get(id)
-        .map(|e| (e.item_uuid.clone(), e.note.clone()))
+    let Some((uuid, before)) = net::logger_row(&app.shared, id).map(|e| (e.item_uuid, e.note))
     else {
         return;
     };
@@ -1041,7 +1038,7 @@ fn set_logger_note(app: &mut App, id: u64, text: String) {
         .as_deref()
         .is_some_and(|uuid| crate::team_ui::add_note(app, uuid, &text));
     if !handled && before != text {
-        store.lock().logger.annotate(id, |e| e.note = text);
+        store.lock().logger.annotate(id, |m| m.note = text);
     }
 }
 
@@ -1125,16 +1122,16 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 {
                     // L-04/R-16: the export writes the rows the table shows, so a
                     // Bambda filter applies here too.
-                    let rows: Vec<crate::logger::LogEntry> = store
-                        .lock()
-                        .logger
-                        .filter(&app.log.filter)
-                        .into_iter()
-                        .rev()
-                        .filter(|e| task.is_none_or(|t| e.task == t))
-                        .filter(|e| app.bambdas.tables.logger.keeps(e.id))
-                        .cloned()
-                        .collect();
+                    let rows: Vec<crate::logger::LogEntry> = {
+                        let mut state = store.lock();
+                        let items = state.items(&app.shared.history);
+                        let rows = state.logger.filter(&app.log.filter, &items);
+                        rows.into_iter()
+                            .rev()
+                            .filter(|e| task.is_none_or(|t| e.task == t))
+                            .filter(|e| app.bambdas.tables.logger.keeps(e.id))
+                            .collect()
+                    };
                     let mut rows = rows;
                     let rules = store.lock().rules.clone();
                     app.log.rules_ui.compiled(&rules);
@@ -1257,6 +1254,8 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 let sel = app.log.sel;
                 let h = ui.available_height();
 let view = st.view();
+                // The history as of this frame, for the rows in view.
+                let items = store.lock().items(&app.shared.history);
                 table::table_body(
                     ui,
                     "logger_rows",
@@ -1267,7 +1266,7 @@ let view = st.view();
                     h,
                     &mut |id, ui| {
                         // Only the rows in view are fetched.
-                        let Some(e) = store.lock().logger.get(*id).cloned() else {
+                        let Some(e) = store.lock().logger.get(*id, &items) else {
                             return missing_row(ui, 19.0);
                         };
                         let rr = egui::Rect::from_min_size(
@@ -1419,17 +1418,17 @@ crate::table::copy_menu(ui);
                     set_logger_note(app, id, text);
                 }
                 if let Some((id, k)) = highlight_set {
-                    let uuid = store.lock().logger.get(id).and_then(|e| e.item_uuid.clone());
+                    let uuid = net::logger_row(&app.shared, id).and_then(|e| e.item_uuid);
                     let handled = uuid
                         .as_deref()
                         .is_some_and(|uuid| crate::team_ui::set_highlight(app, &[uuid], k));
                     if !handled {
-                        store.lock().logger.annotate(id, |e| e.highlight = k);
+                        store.lock().logger.annotate(id, |m| m.highlight = k);
                     }
                 }
                 if let Some((id, cmd)) = menu {
                     app.log.sel = Some(id);
-                    let row = store.lock().logger.get(id).cloned();
+                    let row = net::logger_row(&app.shared, id);
                     let entry = row
                         .and_then(|r| log_row_entry(&app.shared, &r));
                     match entry {
@@ -1454,7 +1453,7 @@ crate::table::copy_menu(ui);
             col.cell(|ui| {
                 // A proxy row shows the history item it mirrors; a tool row
                 // (Repeater, Intruder, Scanner, ...) carries its own messages.
-                let row = app.log.sel.and_then(|id| store.lock().logger.get(id).cloned());
+                let row = app.log.sel.and_then(|id| net::logger_row(&app.shared, id));
                 let item = row
                     .as_ref()
                     .and_then(|r| r.hist_id)

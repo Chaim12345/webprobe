@@ -57,13 +57,15 @@ pub fn save_project(app: &mut App, quiet: bool) -> Result<(), String> {
 /// "Save project" for the session's own file: queued as the autosave is, and
 /// said when it is on disk. What the autosave does not write to is written
 /// here and now.
-pub fn save_own_project(app: &mut App) {
+///
+/// The error is of a save that did not begin; one that fails later is
+/// reported by [`drain_save_results`].
+pub fn save_own_project(app: &mut App, quiet: bool) -> Result<(), String> {
     let now = app.proj.load_failed
         || app.proj.restoring_at_start()
         || project::hold::is_refused(std::path::Path::new(&app.proj.path));
     app.proj.status = format!("saving {}...", app.proj.path);
-    // A failure is reported by the save.
-    let _ = save_project_with(app, false, !now);
+    save_project_with(app, quiet, !now)
 }
 
 /// Autosave: queue the save and return; the UI thread only takes the
@@ -566,11 +568,11 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
     // Read in one go: the lock must not still be held where another field of
     // the document below takes it.
     let (logger_rows, logging_on, capture, rules) = {
-        let log = app.log.store.lock();
+        let mut log = app.log.store.lock();
+        let items = log.items(&app.shared.history);
         let rows = log
             .logger
-            .entries
-            .iter()
+            .rows(.., &items)
             .map(|e| project::ProjectLoggerEntry {
                 id: e.id,
                 timestamp: e.ts,
@@ -827,6 +829,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
         },
         burp_origin: webprobe_core::burp_project::origin(&app.shared),
         kept: project::kept::of(&app.shared).to_vec(),
+        held_back: app.proj.held_back.clone(),
         jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
         authz: (*webprobe_core::authz::current(&app.shared)).clone(),
         ..project::ProjectData::default()
@@ -879,6 +882,12 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
         return Err(text);
     }
     let mark = project::recovery_log::mark(&app.shared, std::path::Path::new(&target));
+    let written = mark.as_ref().map(project::recovery_log::Mark::written);
+    let wait_for_log = move || {
+        if let Some(written) = written {
+            written.wait();
+        }
+    };
     let logged = {
         let shared = app.shared.clone();
         let file = std::path::PathBuf::from(&target);
@@ -900,7 +909,10 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
         let reported = target.clone();
         project::save_made_in_background(
             std::path::PathBuf::from(&target),
-            Box::new(move || recorded.put_into(data)),
+            Box::new(move || {
+                wait_for_log();
+                recorded.put_into(data)
+            }),
             Box::new(move |result| {
                 logged(&result);
                 save_results()
@@ -916,6 +928,7 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     // UI already blocked in wait_for_saves until the write finished, so the
     // blocking window is unchanged; only the thread the write runs on moves.
     project::wait_for_saves();
+    wait_for_log();
     let path = std::path::PathBuf::from(&target);
     let result =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| project::save(&path, &data)))
@@ -1220,6 +1233,7 @@ pub(crate) fn apply_project_with(
         app.rops.api.restore(&app.shared);
         webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
         project::kept::replace(&app.shared, data.kept.clone());
+        app.proj.held_back = data.held_back.clone();
         webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());
         webprobe_core::authz::replace(&app.shared, data.authz.clone());
         // Cross-response passive state belongs to the project it was built in.
@@ -1813,53 +1827,47 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     {
         // A new revision, so the Logger view rebuilds its rows.
         let mut log = app.log.store.lock();
-        let revision = log.logger.revision.wrapping_add(1);
         log.on = data.logger_filter.logging_on;
         // NX-15: these rows are saved ones, not new traffic to export.
         log.loaded += 1;
-        log.logger = crate::logger::Logger::new(log.logger.cap);
-        log.logger.revision = revision;
-        log.logger.entries = data
-            .logger
-            .iter()
-            .map(|e| crate::logger::LogEntry {
-                id: e.id,
-                ts: e.timestamp,
-                tool: e.tool.clone(),
-                method: e.method.clone(),
-                host: e.host.clone(),
-                port: e.port,
-                path: e.path.clone(),
-                status: e.status.clone(),
-                req_len: e.req_len,
-                resp_len: e.resp_len,
-                mime: e.mime.clone(),
-                // Issue #508: the row's tool and, for a proxy row, the
-                // history item it mirrors (its messages). Older files,
-                // which saved neither, take the tool from `tool`.
-                source: if e.source.is_empty() {
-                    e.tool.to_ascii_lowercase()
-                } else {
-                    e.source.clone()
-                },
-                hist_id: e.hist_id,
-                https: e.https,
-                note: e.note.clone().unwrap_or_default(),
-                highlight: e.highlight,
-                item_uuid: e.item_uuid.clone(),
-                task: task_ids.logger_task(e.task),
-                param_count: e.param_count,
-                timing: (e.timing).map(|(sent_ms, start_nanos, end_nanos)| {
-                    webprobe_core::hist::Timing {
-                        sent_ms,
-                        start_nanos,
-                        end_nanos,
-                    }
-                }),
-                ..Default::default()
-            })
-            .collect();
-        log.logger.next_id = log.logger.entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+        let rows = data.logger.iter().map(|e| crate::logger::LogEntry {
+            id: e.id,
+            ts: e.timestamp,
+            tool: e.tool.clone(),
+            method: e.method.clone(),
+            host: e.host.clone(),
+            port: e.port,
+            path: e.path.clone(),
+            status: e.status.clone(),
+            req_len: e.req_len,
+            resp_len: e.resp_len,
+            mime: e.mime.clone(),
+            // Issue #508: the row's tool and, for a proxy row, the
+            // history item it mirrors (its messages). Older files,
+            // which saved neither, take the tool from `tool`.
+            source: if e.source.is_empty() {
+                e.tool.to_ascii_lowercase()
+            } else {
+                e.source.clone()
+            },
+            hist_id: e.hist_id,
+            https: e.https,
+            note: e.note.clone().unwrap_or_default(),
+            highlight: e.highlight,
+            item_uuid: e.item_uuid.clone(),
+            task: task_ids.logger_task(e.task),
+            param_count: e.param_count,
+            timing: (e.timing).map(|(sent_ms, start_nanos, end_nanos)| {
+                webprobe_core::hist::Timing {
+                    sent_ms,
+                    start_nanos,
+                    end_nanos,
+                }
+            }),
+            ..Default::default()
+        });
+        // A row for an item of the history is read from it again (#1696).
+        log.restore(&app.shared.history, rows);
         log.logger.capture = data.logger_filter.capture.clone().unwrap_or_default();
         log.seen = app.shared.history.max_id();
         drop(log);

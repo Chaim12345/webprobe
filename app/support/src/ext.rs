@@ -238,12 +238,21 @@ pub trait ProxyHooks: Send + Sync {
     /// A scope replaced by an extension's project options import is reported
     /// here too, to every enabled extension including the importer (#772).
     fn scope_changed(&self) {}
-    /// Hand a message to the extension's own editors (shown in its window).
-    fn open_in_editors(&self, _msg: &MenuMessage, _tool: &str) -> Vec<EditorTab> {
+    /// Hand a message to the extension's own editors (tabs of its window).
+    /// `show` brings the window up, with the tab of that title; any, when it
+    /// is empty.
+    fn open_in_editors(
+        &self,
+        _msg: &MenuMessage,
+        _tool: &str,
+        _show: Option<&str>,
+    ) -> Vec<EditorTab> {
         Vec::new()
     }
-    /// A request an extension editor changed, if any.
-    fn edited_request(&self) -> Option<Vec<u8>> {
+    /// The request as an extension editor changed it since the last call, if
+    /// one did. Only editors that handle the message handed over last count.
+    /// An edit is told when the user has left the editor, or `now`.
+    fn edited_request(&self, _now: bool) -> Option<Vec<u8>> {
         None
     }
     /// Run the extension's active scan checks on one request of a scan; its
@@ -511,6 +520,8 @@ pub struct MenuOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorTab {
     pub caption: String,
+    /// The title of its tab in the extension's window.
+    pub title: String,
     pub enabled: bool,
     pub request: bool,
 }
@@ -568,6 +579,10 @@ pub struct ExtSettings {
     /// "Automatically reload extensions on startup" (Burp's default: on).
     /// Off: the installed extensions are listed but not loaded at start.
     pub reload_on_startup: bool,
+    /// "Automatically update installed BApps on startup": ask the BApp Store
+    /// once the installed extensions are loaded, and install what is newer.
+    /// Off by default: it contacts the store and runs what it downloads.
+    pub update_bapps_on_startup: bool,
     /// Do not show the load dialog when an extension loads successfully.
     pub hide_reload_dialog: bool,
     /// "Folder for loading library JAR files (optional)".
@@ -582,6 +597,7 @@ impl Default for ExtSettings {
     fn default() -> Self {
         ExtSettings {
             reload_on_startup: true,
+            update_bapps_on_startup: false,
             hide_reload_dialog: false,
             java_library_dir: String::new(),
             jython_jar: String::new(),

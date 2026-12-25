@@ -704,6 +704,7 @@ mod tests {
             &shared,
             platform_auth::PlatformAuth {
                 do_platform_authentication: true,
+                prompt_on_authentication_failure: false,
                 credentials: vec![login],
             },
         );

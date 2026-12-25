@@ -31,6 +31,7 @@ pub mod session;
 pub mod smuggling;
 pub mod suite;
 pub mod tools;
+pub mod viewstate_ops;
 
 #[cfg(test)]
 mod calls_tests;

@@ -536,28 +536,31 @@ fn offered_browser_entry(shared: &Shared, id: u64) -> Option<HistEntry> {
 }
 
 crate::net::tool_slot!(
-    /// Requests the browser is about to repeat "in original session": the
-    /// next matching request through the proxy gets the cookies the stored
-    /// item was sent with, once.
+    /// Requests the browser is about to repeat: the next matching request
+    /// through the proxy becomes the stored one, once.
     RepeatSessions(Mutex<Vec<RepeatSession>>)
 );
 
-/// One pending "Request in browser > In original session".
+/// One pending "Request in browser".
 #[derive(Clone, Debug)]
 pub struct RepeatSession {
     https: bool,
     host: String,
     port: u16,
-    method: String,
     /// Origin-form target (path and query) of the stored request.
     target: String,
-    /// The stored request's Cookie header; None when it had none.
+    /// The stored request, when a browser that is sent to its address would
+    /// make another one: its method is not GET.
+    request: Option<webprobe_support::body::Body>,
+    /// "In original session": the stored request's cookies go, not the
+    /// browser's.
+    original: bool,
     cookie: Option<String>,
     until: std::time::Instant,
 }
 
 /// How long a browser has to make the request after it asked for
-/// `/repeat/<id>?session=original`.
+/// `/repeat/<id>`.
 const REPEAT_SESSION_SECS: u64 = 60;
 
 fn request_target(raw: &[u8]) -> String {
@@ -568,9 +571,30 @@ fn request_target(raw: &[u8]) -> String {
         .to_string()
 }
 
-/// A request from the browser that repeats a stored item "in original
-/// session": the same request with the stored item's cookies in place of
-/// the browser's. None for every other request. The match is used up.
+/// `stored` in place of the browser's request for its address: with the
+/// address as the browser wrote it and the protocol it speaks.
+fn stored_for_browser(stored: &[u8], browser: &util::HttpParts, target: &str) -> Vec<u8> {
+    let mut words = browser.first.split_whitespace().skip(1);
+    let sent = words.next().unwrap_or_default();
+    let version = words.next().unwrap_or("HTTP/1.1");
+    let site = match sent.find("://") {
+        Some(at) if !sent.starts_with('/') => {
+            let end = sent[at + 3..].find(['/', '?']);
+            end.map_or(sent, |end| &sent[..at + 3 + end])
+        }
+        _ => "",
+    };
+    let method = util::parse_http(stored).method;
+    let mut out = format!("{method} {site}{target} {version}\r\n").into_bytes();
+    let headers = stored.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
+    out.extend_from_slice(&stored[headers..]);
+    out
+}
+
+/// The browser's request for the address of a stored item it was told to
+/// repeat ([`browser_item_response`]), as it is to be sent: the stored
+/// request, or the browser's own with the stored cookies. None for every
+/// other request. The match is used up.
 pub fn apply_repeat_session(
     shared: &Shared,
     req: &[u8],
@@ -585,34 +609,52 @@ pub fn apply_repeat_session(
     }
     let now = std::time::Instant::now();
     pending.retain(|p| p.until > now);
-    let parts = util::parse_http(req);
-    let method = parts.method.clone();
-    let target = request_target(req);
+    let browser = util::parse_http(req);
+    // It was sent there by a redirect.
+    if !browser.method.eq_ignore_ascii_case("GET") {
+        return None;
+    }
+    // A browser escapes more of an address than the stored request may have.
+    let target = util::url_decode(&request_target(req));
     let at = pending.iter().position(|p| {
         p.https == https
             && p.port == port
             && p.host.eq_ignore_ascii_case(host)
-            && p.method.eq_ignore_ascii_case(&method)
-            && p.target == target
+            && util::url_decode(&p.target) == target
     })?;
     let session = pending.remove(at);
     drop(pending);
-    let without = util::remove_header(req, "Cookie");
-    Some(match session.cookie {
+    let cookie = if session.original {
+        session.cookie
+    } else {
+        // HTTP/2 lets a browser send them in several headers.
+        let sent = browser.headers.iter();
+        let sent = sent.filter(|(name, _)| name.eq_ignore_ascii_case("Cookie"));
+        let sent: Vec<&str> = sent.map(|(_, value)| value.as_str()).collect();
+        (!sent.is_empty()).then(|| sent.join("; "))
+    };
+    let without = match &session.request {
+        Some(stored) => util::remove_header(
+            &stored_for_browser(stored, &browser, &session.target),
+            "Cookie",
+        ),
+        None => util::remove_header(req, "Cookie"),
+    };
+    Some(match cookie {
         None => without,
         Some(cookie) => with_first_header(&without, &format!("Cookie: {cookie}")),
     })
 }
 
 /// `/show/<id>`: the stored response verbatim. `/repeat/<id>`: make the
-/// browser issue the stored request (a redirect for GET, an auto-submitting
-/// form otherwise). `<id>` is a Proxy history id, `organizer/<id>` for
-/// an Organizer item (#933), or `tool/<id>` for a message given to
-/// [`offer_browser_request`]. `/repeat/<id>?session=original` is Burp's
+/// browser issue the stored request: a redirect to its address, where the
+/// proxy puts the stored request in place of the browser's when that is not
+/// a GET ([`apply_repeat_session`]). `<id>` is a Proxy history id,
+/// `organizer/<id>` for an Organizer item (#933), or `tool/<id>` for a
+/// message given to [`offer_browser_request`]. `/repeat/<id>?session=original` is Burp's
 /// "Request in browser > In original session": the request the browser
-/// then makes is sent with the stored item's cookies, not the browser's
-/// ([`apply_repeat_session`]); without it the browser's own cookies go
-/// ("In current session").
+/// then makes is sent with the stored item's cookies, not the browser's;
+/// without it the browser's own cookies go ("In current session").
 ///
 /// The browser never asks by these ids: it gets a [`browser_link`].
 pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
@@ -655,7 +697,11 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
         .unwrap_or("/")
         .to_string();
     let url = format!("{origin}{req_path}");
-    if original_session {
+    // A browser cannot be told to send HEAD.
+    let as_is = ["GET", "HEAD"]
+        .iter()
+        .any(|m| e.method.eq_ignore_ascii_case(m));
+    if original_session || !as_is {
         let cookie = util::get_header(&util::parse_http(&e.req_raw).headers, "Cookie");
         let slot: RepeatSessions = shared.tool_state.get_or_insert();
         let mut pending = slot.lock();
@@ -665,38 +711,14 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
             https: e.https,
             host: e.host.clone(),
             port: e.port,
-            method: e.method.clone(),
             target: req_path.clone(),
+            request: (!as_is).then(|| e.req_raw.clone()),
+            original: original_session,
             cookie,
             until: now + std::time::Duration::from_secs(REPEAT_SESSION_SECS),
         });
     }
-    if e.method.eq_ignore_ascii_case("GET") {
-        return Some(format!("HTTP/1.1 302 Found\r\nLocation: {url}\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes());
-    }
-    let parts = util::parse_http(&e.req_raw);
-    let body =
-        String::from_utf8_lossy(&e.req_raw[parts.head_len.min(e.req_raw.len())..]).into_owned();
-    let esc = |v: &str| {
-        v.replace('&', "&amp;")
-            .replace('"', "&quot;")
-            .replace('<', "&lt;")
-    };
-    let mut inputs = String::new();
-    for kv in body.split('&').filter(|x| !x.is_empty()) {
-        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-        inputs.push_str(&format!(
-            "<input type=\"hidden\" name=\"{}\" value=\"{}\">",
-            esc(&util::url_decode(k)),
-            esc(&util::url_decode(v))
-        ));
-    }
-    let html = format!(
-        "<html><body><form method=\"{}\" action=\"{}\">{inputs}</form><script>document.forms[0].submit()</script></body></html>",
-        esc(&e.method),
-        esc(&url)
-    );
-    Some(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).into_bytes())
+    Some(format!("HTTP/1.1 302 Found\r\nLocation: {url}\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes())
 }
 
 /// Extension annotations on a history entry: the notes become (or join)

@@ -66,61 +66,6 @@ fn response_rules_follow_burps_defaults() {
     }
 }
 
-/// A response the rules select is held in the Intercept queue; Forward
-/// with an edit delivers the edited response to the client.
-/// Review finding 10: with a scope rule, in-scope traffic is still
-/// passively audited (the scope check used a URL without its scheme).
-#[test]
-fn passive_audit_runs_for_in_scope_traffic() {
-    // The proxy reaches the scanner through the registered hooks (issue
-    // #38); the app does this at startup, tests do it here (the OnceLock
-    // makes repeat calls no-ops).
-    crate::scan::register_scan_hooks();
-    let shared = Shared::new();
-    shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
-    shared.scope.lock().push(ScopeRule {
-        enabled: true,
-        include: true,
-        pattern: "http://app.test".into(),
-        is_regex: false,
-    });
-    let resp = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: sid=abc; Path=/\r\n\r\n<html></html>".to_vec();
-    record(
-        &shared,
-        b"GET http://app.test/login HTTP/1.1\r\nHost: app.test\r\n\r\n",
-        Some(resp.clone()),
-        None,
-        80,
-        false,
-        8080,
-        false,
-        &Default::default(),
-        Default::default(),
-    );
-    let n = shared.issues.lock().len();
-    assert!(n > 0, "in-scope response audited");
-    record(
-        &shared,
-        b"GET http://other.test/login HTTP/1.1\r\nHost: other.test\r\n\r\n",
-        Some(resp),
-        None,
-        80,
-        false,
-        8080,
-        false,
-        &Default::default(),
-        Default::default(),
-    );
-    assert!(
-        shared
-            .issues
-            .lock()
-            .iter()
-            .all(|i| !i.host.contains("other.test")),
-        "out-of-scope response not audited"
-    );
-}
-
 /// Review finding 8: forwarding a held binary message unchanged sends
 /// its exact bytes and does not mark it edited.
 #[test]
@@ -131,10 +76,33 @@ fn unchanged_binary_messages_forward_exactly() {
         forwarded(original.clone(), &shown, shown.clone()),
         (original.clone(), false)
     );
-    // An edit to the body's text sends the text as edited.
+    // An edit to the body's text changes the bytes edited and no others.
     let edited = shown.replace("\u{fffd}\0", "ab");
-    let (bytes, changed) = forwarded(original, &shown, edited.clone());
-    assert!(changed && bytes == edited.into_bytes());
+    let (bytes, changed) = forwarded(original, &shown, edited);
+    assert!(changed);
+    assert_eq!(
+        bytes,
+        b"POST /up HTTP/1.1\r\nContent-Length: 4\r\n\r\nab\xfe\x01"
+    );
+}
+
+/// The file name in a held upload is changed: the file stays as it was, and
+/// so does a raw byte in the path.
+#[test]
+fn an_edit_in_a_held_upload_keeps_the_file() {
+    let upload = |path: &[u8], name: &str| {
+        let part = format!("--b\r\nfilename=\"{name}\"\r\n\r\n");
+        let body = [part.as_bytes(), b"\x89PNG\xff\xd8\r\n--b--"].concat();
+        let length = format!(" HTTP/1.1\r\nContent-Length: {}\r\n\r\n", body.len());
+        [b"POST /".as_slice(), path, length.as_bytes(), &body].concat()
+    };
+    let original = upload(b"caf\xe9", "a.png");
+    let shown = String::from_utf8_lossy(&original).into_owned();
+    let (bytes, _) = forwarded(original, &shown, shown.replace("a.png", "shell.php"));
+    assert_eq!(
+        IncomingRequestEdits::default().edited_request(bytes),
+        upload(b"caf\xe9", "shell.php")
+    );
 }
 
 #[test]

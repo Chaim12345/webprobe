@@ -332,10 +332,10 @@ fn record_stores_the_exchange_with_derived_fields_and_increasing_ids() {
 }
 
 #[test]
-fn repeat_of_a_post_builds_an_escaped_auto_submitting_form() {
+fn a_repeated_post_is_the_stored_request_with_the_browsers_cookies() {
     let shared = Shared::new();
     let mut e = entry(
-        "POST /login HTTP/1.1\r\nHost: h\r\nContent-Length: 40\r\n\r\nu=a%22b&p=%3Cx%3E%26y&flag",
+        "POST /api?q=a|b HTTP/1.1\r\nHost: h.test:8443\r\nContent-Type: application/json\r\nCookie: sid=alice\r\nX-Csrf: 1\r\nContent-Length: 9\r\n\r\n{\"a\":\"&\"}",
         None,
     );
     e.id = 9;
@@ -344,33 +344,38 @@ fn repeat_of_a_post_builds_an_escaped_auto_submitting_form() {
     e.port = 8443;
     e.https = true;
     shared.history.push(e);
-    let html = String::from_utf8(browser_item_response(&shared, "/repeat/9/").unwrap()).unwrap();
-    assert!(
-        html.contains("action=\"https://h.test:8443/login\""),
-        "{html}"
+    // As a browser writes the address.
+    let browser: &[u8] = b"GET /api?q=a%7Cb HTTP/1.1\r\nHost: h.test:8443\r\nCookie: sid=bob\r\nCookie: b=2\r\nAccept: */*\r\n\r\n";
+    let repeat = |path: &str, browser: &[u8]| {
+        let page = browser_item_response(&shared, path).unwrap();
+        let page = String::from_utf8(page).unwrap();
+        assert!(
+            page.contains("Location: https://h.test:8443/api?q=a|b\r\n"),
+            "{page}"
+        );
+        // A page's own request to the address is not the redirected one.
+        let post = b"POST /api?q=a%7Cb HTTP/1.1\r\nHost: h.test:8443\r\n\r\n";
+        assert!(apply_repeat_session(&shared, post, "h.test", 8443, true).is_none());
+        let sent = apply_repeat_session(&shared, browser, "h.test", 8443, true);
+        assert!(apply_repeat_session(&shared, browser, "h.test", 8443, true).is_none());
+        String::from_utf8(sent.expect("the repeat")).unwrap()
+    };
+    let rest = "Host: h.test:8443\r\nContent-Type: application/json\r\nX-Csrf: 1\r\nContent-Length: 9\r\n\r\n{\"a\":\"&\"}";
+    let line = "POST /api?q=a|b HTTP/1.1\r\n";
+    assert_eq!(
+        repeat("/repeat/9/", browser),
+        format!("{line}Cookie: sid=bob; b=2\r\n{rest}")
     );
-    assert!(html.contains("method=\"POST\""));
-    assert!(
-        html.contains("name=\"u\" value=\"a&quot;b\""),
-        "quote escaped: {html}"
+    assert_eq!(
+        repeat("/repeat/9?session=original", browser),
+        format!("{line}Cookie: sid=alice\r\n{rest}")
     );
-    assert!(
-        !html.contains("value=\"<x>&y\""),
-        "angle bracket is escaped"
+    // A browser that has none.
+    let bare = b"GET /api?q=a%7Cb HTTP/1.0\r\nHost: h.test:8443\r\n\r\n";
+    assert_eq!(
+        repeat("/repeat/9", bare),
+        format!("POST /api?q=a|b HTTP/1.0\r\n{rest}")
     );
-    assert!(html.contains("&lt;x>&amp;y"), "{html}");
-    assert!(html.contains("name=\"flag\" value=\"\""));
-    assert!(html.contains("document.forms[0].submit()"));
-    let declared: usize = html
-        .split("Content-Length: ")
-        .nth(1)
-        .unwrap()
-        .split("\r\n")
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert_eq!(declared, html.split("\r\n\r\n").nth(1).unwrap().len());
 }
 
 #[test]

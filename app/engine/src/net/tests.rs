@@ -4187,6 +4187,76 @@ fn a_stored_response_is_served_by_its_link_only() {
     assert!(!shared.events.lock().join("\n").contains(&name));
 }
 
+/// "Request in browser" of a PUT with a binary body, as a browser follows it:
+/// the server gets the stored request, and history shows it.
+#[test]
+fn a_repeated_put_reaches_the_server_as_it_was() {
+    let shared = Shared::in_memory();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = origin.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = origin.accept().unwrap();
+        let request = read_request(&mut stream).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .unwrap();
+        request
+    });
+    let body = [0x89, b'&', 0xff, b'=', 0x00];
+    let mut stored =
+        format!("PUT /img HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 5\r\n\r\n")
+            .into_bytes();
+    stored.extend(body);
+    let id = offer_browser_request(
+        &shared,
+        HistEntry {
+            method: "PUT".into(),
+            host: "127.0.0.1".into(),
+            port,
+            req_raw: stored.into(),
+            ..Default::default()
+        },
+    );
+    let link = browser_link(&shared, &format!("/repeat/tool/{id}"));
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let proxy_shared = shared.clone();
+    let t = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (stream, _) = proxy.accept().unwrap();
+            handle_conn(proxy_shared.clone(), stream);
+        }
+    });
+    let get = |url: &str, host: &str| {
+        let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            client,
+            "GET {url} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).unwrap();
+        String::from_utf8_lossy(&answer).into_owned()
+    };
+    let address = format!("http://127.0.0.1:{port}/img");
+    let redirect = get(&link, "webprobe");
+    assert!(
+        redirect.contains(&format!("Location: {address}\r\n")),
+        "{redirect}"
+    );
+    let answer = get(&address, &format!("127.0.0.1:{port}"));
+    assert!(answer.ends_with("ok"), "{answer}");
+    t.join().unwrap();
+    let sent = server.join().unwrap();
+    assert!(sent.starts_with(b"PUT /img HTTP/1.1\r\n"));
+    assert!(sent.ends_with(&body), "{sent:?}");
+    let row = shared.history.last().expect("a history row");
+    assert_eq!((row.method.as_str(), row.path.as_str()), ("PUT", "/img"));
+}
+
 /// Burp's "Disable web interface at http://burpsuite": the proxy stops
 /// answering the setup host itself, so the request goes on like any other
 /// (here to a host that does not resolve).

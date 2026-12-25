@@ -3,9 +3,10 @@
 //! default none; "Only apply to in-scope items" is
 //! `proxy.ws_match_replace_disable_out_of_scope`, default off). A rule
 //! applies to messages in one direction; its match is a literal string or a
-//! regex. Text messages are matched as text; binary messages byte for byte
-//! (a literal as its UTF-8 bytes, a regex over the bytes), so a binary
-//! payload never goes through a lossy text conversion.
+//! regex. Text messages are matched as text; binary messages, and text
+//! messages that are not UTF-8, byte for byte (a literal as its UTF-8 bytes,
+//! a regex over the bytes), so no payload goes through a lossy text
+//! conversion.
 
 use serde::{Deserialize, Serialize};
 
@@ -152,7 +153,7 @@ impl CompiledWsRules {
                 v
             } else if r.is_simple_match {
                 replace_bytes(&cur, r.string_match.as_bytes(), r.string_replace.as_bytes())
-            } else if binary {
+            } else if binary || std::str::from_utf8(&cur).is_err() {
                 match &self.binary[i] {
                     Some(re) => re
                         .replace_all(&cur, r.string_replace.as_bytes())
@@ -245,6 +246,12 @@ mod tests {
             apply(&rules, true, true, &bin).unwrap(),
             [0xff, b'H', b'E', b'L', b'L', b'O', 0x80, 0x00]
         );
+        // So do those of a text message that is not UTF-8.
+        assert_eq!(
+            apply(&rules, true, false, b"\xffid=1\x80").unwrap(),
+            b"\xffid=91\x80"
+        );
+        assert_eq!(apply(&rules, true, false, b"\xffno\x80"), None);
         let mut off = rules.clone();
         off.iter_mut().for_each(|r| r.enabled = false);
         assert_eq!(apply(&off, true, false, b"hello"), None);

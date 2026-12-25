@@ -292,6 +292,35 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
     let mut menu =
         |ui: &mut Ui, _sel: Option<String>| crate::convert_body_ui::menu(ui, &mut convert);
     let request = matches!(kind, net::InterceptKind::Request { .. });
+    // The extensions' message editors have the request shown, and a change
+    // made there comes back (#1769).
+    app.icpt.pane.editors = Default::default();
+    if let net::InterceptKind::Request { https } = kind {
+        let shown = crate::ext_follow::Shown {
+            tool: "Proxy",
+            target: format!("Intercept:{id}"),
+            version: (0, 0),
+            text: Some(&app.icpt.text),
+        };
+        let edit = app.ext.follow.show(&app.shared, ui.ctx(), shown, || {
+            let request = crate::ext_follow::request_of(&app.icpt.text);
+            let service = webprobe_core::ext_host::HttpService::new(&host, port, https);
+            move |_: &net::Shared| {
+                crate::ext_follow::fits(request.len(), 0).then(|| {
+                    webprobe_core::ext_host::MenuMessage {
+                        request,
+                        service,
+                        ..Default::default()
+                    }
+                })
+            }
+        });
+        if let Some(raw) = edit {
+            util::remember_binary_body(&raw);
+            app.icpt.text = String::from_utf8_lossy(&raw).into_owned();
+        }
+        app.icpt.pane.editors = app.ext.follow.editors(false);
+    }
     crate::msgpane::editable_pane_ex(
         ui,
         "intercept_edit",
@@ -301,6 +330,9 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         h,
         request.then_some(&mut menu as crate::msgpane::PaneMenu),
     );
+    if let Some(editor) = app.icpt.pane.editor_picked.take() {
+        app.ext.follow.raise(&app.shared, ui.ctx(), editor);
+    }
     if let Some(to) = convert {
         crate::convert_body_ui::apply(&mut app.icpt.text, to);
     }

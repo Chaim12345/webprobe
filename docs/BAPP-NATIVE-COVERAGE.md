@@ -8,6 +8,10 @@ built or run, and no BApp was loaded. The tests named below exist in the tree; t
 for this document. "No" and "missing" mean a search of the code found nothing, not that a run
 proved it.
 
+**Rows 2 and 4 were checked again** for NX-3 and NX-4 against the code that added the user's key
+store and JWE (`docs/JWT-EDITOR.md`). For these two the tests named were run. Rows 12, 13 and 14
+were read against the code at `71a7978d` and are right as they stand.
+
 **About the BApp descriptions.** They are written from general knowledge of each extension, not
 copied from the BApp Store, and no store page was read for them. Where the knowledge is thin the
 entry says so; check the store page before building against it.
@@ -22,9 +26,9 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | # | BApp | Native | Task for the gap |
 |--:|---|---|---|
 | 1 | MCP Server | yes | |
-| 2 | JWT Editor | partly | NX-3, NX-4 |
+| 2 | JWT Editor | yes | NX-3, NX-4 |
 | 3 | JS Miner | partly | NX-11 |
-| 4 | JSON Web Tokens | partly | NX-3 |
+| 4 | JSON Web Tokens | yes | NX-3 |
 | 5 | Param Miner | partly | NX-8 |
 | 6 | Autorize | partly | NX-5, NX-6 |
 | 7 | Active Scan++ | partly | NX-12 |
@@ -50,10 +54,10 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 27 | JSON Web Token Attacker | partly | |
 | 28 | Server-Side Prototype Pollution Scanner | partly | |
 | 29 | Java Deserialization Scanner | partly | |
-| 30 | ViewState Editor | no | |
+| 30 | ViewState Editor | yes | |
 
-4 yes, 24 partly, 2 no. In the top 15: 2 yes (MCP Server, Retire.js) and 13 partly, each with a
-task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
+7 yes, 22 partly, 1 no. In the top 15: 4 yes (MCP Server, JWT Editor, JSON Web Tokens, Retire.js)
+and 11 partly, each with a task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
 
 ## The top 15
 
@@ -71,20 +75,33 @@ requests, open Repeater and Intruder work, use Collaborator.
 - **Differences:** stdio only (no SSE endpoint). Driving the desktop needs its REST API started,
   which has no on/off control in the window (ledger UG-15 on the 2026-12-22 roadmap).
 
-### 2. JWT Editor: partly
+### 2. JWT Editor: yes
 
 A message editor tab that decodes a JWT, lets the tester edit header and claims, signs or
 encrypts it with keys from a key store, and applies known attacks to the edited token.
 
-- **Exists:** automatic attacks in the active scan (`engine/src/scan_checks/point_checks.rs`
-  `JwtAttacks`): unverified signature, `none`, embedded `jwk`, `jku`/`x5u` through Collaborator,
-  and, with "WebProbe extra checks" on, algorithm confusion and expired tokens. Weak HMAC secrets
-  are found passively (`engine/src/passive_checks.rs` `jwt_weak_secret`). The API workbench
-  signs tokens from a configured key (`src/api_workbench_ui.rs`; signing in
-  `support/src/jwt.rs` `sign_asymmetric`). Test: `a_jwt_rejected_with_a_different_message_is_not_accepted`
-  (`engine/src/scan/tests.rs`); QA record `qa/baseline-2026-12-12/README.md`.
-- **Missing:** any JWT view or editor in the message editor or Inspector, manual signing or
-  re-signing, a key store, JWE.
+- **Exists:** the "JSON Web Token" tab of a message pane (`src/jwt_tab.rs`, logic in
+  `engine/src/jwt_editor.rs`): header and claims as JSON, signing with a secret or an RSA or EC
+  key, verifying, a weak-secret run, and the attacks none, embedded JWK, algorithm confusion,
+  `kid` injection, zero ECDSA signature, empty key and key URL (`jku`, `x5u`). Encrypted tokens
+  (JWE) are decrypted, edited and encrypted again, and a signed token can be wrapped in one
+  (`support/src/jwe.rs`). Keys are the user's: a file only the user can read, outside every
+  project, with key generation (`engine/src/jwt_keys.rs`). The agent tools `jwt_decode`,
+  `jwt_sign`, `jwt_attack`, `jwt_decrypt`, `jwt_encrypt`, `jwt_keys_list` and `jwt_keys_edit` do
+  the same (`engine/src/agent/artex/jwt_ops.rs`). Described in `docs/JWT-EDITOR.md`.
+- **Also:** the automatic attacks of the active scan (`engine/src/scan_checks/point_checks.rs`
+  `JwtAttacks`) and the passive weak-secret check (`engine/src/passive_checks.rs`
+  `jwt_weak_secret`).
+- **Tests:** the RFC vectors in `support/src/jwe_tests.rs`
+  (`the_cookbook_tokens_decrypt_and_are_made_again_byte_for_byte` and others),
+  `an_encrypted_token_is_found_decrypted_and_put_back_encrypted_again` and
+  `the_empty_key_and_key_url_attacks_make_their_tokens` (`engine/src/jwt_editor.rs`),
+  `a_new_key_goes_to_the_users_file_and_not_into_the_project` (`engine/src/jwt_keys.rs`),
+  `a_token_signed_by_the_tool_is_accepted_by_a_loopback_server`
+  (`engine/src/agent/artex/jwt_ops.rs`), and in the tab
+  `an_encrypted_token_is_decrypted_with_a_stored_key_and_encrypted_again` (`src/ui/tests.rs`).
+- **Not covered:** EdDSA and P-521 keys, encrypted PEM files, the JSON serializations, and the
+  certificate an `x5u` or `x5c` attack needs. No comparison with the BApp on one fixture was run.
 
 ### 3. JS Miner: partly
 
@@ -104,13 +121,15 @@ as issues.
 - **Missing:** writing a source map's original files out; a source map is read only when it is in
   the traffic audited.
 
-### 4. JSON Web Tokens: partly
+### 4. JSON Web Tokens: yes
 
 Decodes JWTs in the message editor, checks a signature against a secret or key, and re-signs an
 edited token.
 
-- **Exists:** as for JWT Editor: scan checks and the weak-secret check.
-- **Missing:** the editor tab: decode, edit, verify and re-sign by hand.
+- **Exists:** the "JSON Web Token" tab and the `jwt_*` tools, as for JWT Editor: decode, edit,
+  verify and re-sign by hand. Tests `edited_claims_are_signed_kept_or_left_unsigned` and
+  `a_secret_and_a_key_verify_what_they_signed` (`engine/src/jwt_editor.rs`), and
+  `applying_from_the_tab_writes_the_token_back_and_leaves_an_unchanged_one` (`src/ui/tests.rs`).
 
 ### 5. Param Miner: partly
 
@@ -251,7 +270,17 @@ is sent, from any tool.
   test `convert_selection_hotkeys_replace_only_the_selection`), Intruder payload processing.
 - **Exists too:** conversion tags expanded when Repeater or Intruder sends, one for each Decoder
   operation (`engine/src/conversion_tags.rs`, `docs/CONVERSION-TAGS.md`, the `tags_expand` tool).
-- **Missing:** tags with arguments (keys, encryption) and scripted or custom tags.
+- **Added (NX-10):** tags with arguments: HMAC with a key, AES encryption and decryption (CBC,
+  ECB, GCM), XOR, a signed JWT, and text operations (`engine/src/conversion_tags/ops.rs`); and
+  tags the user defines from other tags, with arguments of their own, saved with the project
+  (`conversion_tags::CustomTag`, "Conversion tags > My tags", the `conversion_tags_edit` tool,
+  `misc.conversion_tags` in project options). Tests `keyed_hashes_match_the_rfc_test_cases`,
+  `aes_matches_the_published_vectors`, `a_tag_is_defined_from_other_tags_with_its_text_and_arguments`
+  and `tags_that_multiply_work_stop_at_the_limits` (`engine/src/conversion_tags_tests.rs`).
+- **Missing:** expansion in tools other than Repeater and Intruder (Hackvertor also converts
+  proxied and scanned requests), and most of Hackvertor's several hundred tags.
+- **Not offered:** scripted tags (Hackvertor runs Python or JavaScript in a custom tag). A tag
+  here is text, so a project from someone else cannot carry code.
 
 ### 14. InQL - GraphQL Scanner: partly
 
@@ -266,7 +295,21 @@ editor, and attacks them.
   and mutations, with a request for each to Repeater, Intruder, a scan, the site map or an API
   collection (`engine/src/graphql`, Engagement tools > GraphQL operations, the tools
   `graphql_operations` and `graphql_build_request`), and a "GraphQL" tab in the message editor.
-- **Missing:** SDL schema files, subscriptions, batched (array) requests in the editor tab.
+- **Added (NX-16, NX-17):** schema files in the schema definition language
+  (`engine/src/graphql/sdl.rs`; a file is told from JSON by its first character), subscriptions
+  in the list and as built requests, with the WebSocket messages that start one
+  (`graphql-transport-ws` and the older `graphql-ws`), and batched requests in the "GraphQL"
+  tab: each operation of a JSON array is shown and edited in its place, and operations are
+  added and removed (`engine/src/graphql/message.rs`). Tests
+  `every_schema_example_of_the_specification_is_read`,
+  `a_schema_file_and_an_introspection_answer_of_one_schema_agree` and
+  `subscriptions_are_listed_built_and_given_their_websocket_messages`
+  (`engine/src/graphql/sdl/tests.rs`), `operations_are_added_to_and_taken_out_of_a_batch`
+  (`engine/src/graphql/tests.rs`).
+- **Missing:** InQL's attacks beyond what the scan checks do (a generated batch of aliases to
+  get round rate limits, cycle detection in the schema, the points-of-interest report), and
+  opening a WebSocket for a subscription from the operations window (the messages are given to
+  copy into the WebSocket Repeater).
 
 ### 15. Auth Analyzer: partly
 
@@ -386,8 +429,9 @@ back-end requests.
 Applies a chosen JWT attack to a chosen token by hand, including key confusion and attacks on
 encrypted tokens. Knowledge of this one is limited.
 
-- **Exists:** the automatic checks (see JWT Editor).
-- **Missing:** choosing and editing an attack by hand, JWE attacks.
+- **Exists:** the automatic checks, and choosing an attack for a token by hand in the "JSON Web
+  Token" tab (see JWT Editor), which also decrypts and encrypts JWE.
+- **Missing:** attacks on encrypted tokens themselves (padding and invalid-curve oracles).
 
 ### 28. Server-Side Prototype Pollution Scanner: partly
 
@@ -409,11 +453,34 @@ deserialization point is exploitable.
   and reads the error (`engine/src/scan_checks/crypto_checks.rs` `DeserializationProbe`).
 - **Missing:** gadget chains, delay and Collaborator confirmation, a way to try a chosen payload.
 
-### 30. ViewState Editor: no
+### 30. ViewState Editor: yes
 
-Decodes ASP.NET ViewState in the message editor and lets the tester change it. WebProbe parses
+Decodes ASP.NET ViewState in the message editor and lets the tester change it.
+
+Checked against the code at `71a7978d` on 2026-12-25: before this, WebProbe read
 ViewState only inside the passive "without MAC" check (`engine/src/passive_pack.rs`
-`viewstate`); nothing shows or edits it.
+`viewstate`), which answers one question and builds no tree. Nothing showed or edited it.
+
+- **Exists:** a **ViewState** tab in the message editor (`src/viewstate_tab.rs`), offered
+  when a request or page holds `__VIEWSTATE` or `__EVENTVALIDATION`. It shows the values
+  as a tree, says whether the value has a MAC, has none or is encrypted, changes a value,
+  and writes the result into the message with the MAC kept, removed or made again from
+  the validation key. The same from `webprobe-headless viewstate` and the agent tools
+  `viewstate_decode` and `viewstate_edit` (`engine/src/viewstate/`,
+  `docs/HEADLESS-API.md` "ASP.NET ViewState"). Both formats are read:
+  `ObjectStateFormatter` (ASP.NET 2.0 and later) and the `LosFormatter` text of 1.x.
+- **Evidence:** tests `viewstate::tests` (every token read and written back, MACs against
+  values from Python's `hmac`, hostile input), `a_page_s_state_is_changed_signed_and_accepted_by_its_server`
+  (a loopback server that takes a post back only with the right MAC),
+  `tests/headless_viewstate.rs`, and the tab's `viewstate_tab::tests`. Not compared with
+  the BApp, and not run against a real ASP.NET server.
+- **Not covered:** decrypting an encrypted value, the purpose-derived keys of ASP.NET 4.5
+  (which encrypts whatever it protects), state split over several fields, and working
+  out the generator of a page that does not send `__VIEWSTATEGENERATOR`.
+- **One reader more than needed:** the passive check keeps its own reader, which follows
+  Burp byte for byte. `viewstate::scanner_reports` asks it, so the tab says when the
+  check reports the value. Making the check use the new reader waits for the move of
+  the checks into their own crate (#2001).
 
 ## What a tester still needs Java for
 

@@ -49,8 +49,8 @@
 //       "editor":{"context","start","end","caret"}}   <= {"id":N,"items":[{"id","label"}]}
 //   -> {"type":"menu-invoke","id":N,"item":id}         <= {"id":N,"ok","request"?,"response"?}
 //   -> {"type":"hotkey","id":N,"hotkey":id, ...as "menu"} <= {"id":N,"ok","request"?,"response"?}
-//   -> {"type":"editors","id":N,request,response,host,port,secure,tool}
-//                                                      <= {"id":N,"editors":[{"caption","enabled","request"}]}
+//   -> {"type":"editors","id":N,request,response,host,port,secure,tool,show?}
+//                                                      <= {"id":N,"editors":[{"caption","title","enabled","request"}]}
 //   -> {"type":"editor-get","id":N}                    <= {"id":N,"request"?}
 //   <= {"type":"call","sid":K,"op":"scan-send"|"scan-build","scan":N,"args":{..}}
 //       (a scan check's request; N is the id of the "scan-active" message
@@ -311,7 +311,7 @@ public class MontoyaBridge {
                 case "menu-invoke" -> Ui.invoke(mid, Wire.str(msg, "item", ""));
                 case "hotkey" -> Ui.hotkey(mid, msg);
                 case "editors" -> Ui.editors(mid, msg);
-                case "editor-get" -> Ui.edited(mid);
+                case "editor-get" -> Ui.edited(mid, Boolean.TRUE.equals(msg.get("now")));
                 case "scan-active" -> Engine.scanActive(mid, msg);
                 case "scan-passive" -> Engine.scanPassive(mid, msg);
                 case "scan-active-received", "scan-passive-received" -> {

@@ -4,8 +4,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 349 |
-| missing | 31 |
+| present | 355 |
+| missing | 25 |
 | not planned | 46 |
 | not a control | 15 |
 
@@ -369,6 +369,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | Verdict | Kind | Burp shows | Where in Burp | Note |
 |---|---|---|---|---|
 | present | label | Master interception is turned off | Settings [Settings] > Settings > Tools | Proxy > Intercept says it |
+| present | check box | Remove tags | Settings [Settings] > Settings > Tools | Burp says "Remove <object> tags"; Proxy > Response modification has it |
 | present | column | Host / IP range | Settings [Settings] > Settings > Tools | Tools > Proxy |
 | present | label | WebSocket messages | Settings [Settings] > Settings > Tools | Tools > Proxy |
 | present | radio | Restore the settings that was selected in the Proxy &gt; Intercept tab when Burp closed | Settings [Settings] > Settings > Tools | Settings > Proxy: the default interception state can be the last one |
@@ -382,6 +383,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | label | Server location | Settings [Settings] > Settings > Project > Collaborator | one field for the server, with the public ones to choose from |
 | present | label | Schedule tasks | Settings [Settings] > Settings > Project > Tasks | "Schedule task" in the engagement tools |
 | present | button | Open sessions tracer | Settings [Settings] > Settings > Sessions | Sessions: what each rule did to a request, and why one did not act |
+| present | check box | Prompt for credentials on platform authentication failure | Settings [Settings] > Settings > Network > Connections | Settings > Network > Connections; the request is not held up |
 | present | check box | Use SOCKS proxy | Settings [Settings] > Settings > Network > Connections | Network > Connections: a rule for each destination, SOCKS5 included |
 | present | label | No proxy configured. | Settings [Settings] > Settings > Network > Connections | Network > Connections: a rule for each destination, SOCKS5 included |
 | present | label | TLS negotiation workarounds | Settings [Settings] > Settings > Network > TLS | "Legacy TLS hosts" |
@@ -389,10 +391,12 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | check box | Verify upstream TLS | Settings [Settings] > Settings > Network > TLS | "Verify upstream server certificates" |
 | present | column | Subject | Settings [Settings] > Settings > Network > TLS | the certificates page shows a certificate's name and issuer |
 | present | column | Issuer | Settings [Settings] > Settings > Network > TLS | the certificates page shows a certificate's name and issuer |
+| present | column | Intermediate CA | Settings [Settings] > Settings > Network > TLS | Settings > Network > TLS > Server TLS certificates |
 | present | label | Allowed redirect types | Settings [Settings] > Settings > Network > HTTP | "Redirections" |
 | present | check box | Remove 100 Continue headers | Settings [Settings] > Settings > Network > HTTP | "Keep interim responses" is the opposite of the first; they are always understood |
 | present | label | Message editor request views | Settings [Settings] > Settings > User interface > Message editor | User interface > Message editor |
 | present | label | Message editor response views | Settings [Settings] > Settings > User interface > Message editor | User interface > Message editor |
+| present | button | Change font ... | Settings [Settings] > Settings > User interface > Message editor | Settings > User interface > Message editor: a font file |
 | present | option | 14 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
 | present | option | 15 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
 | present | option | 18 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
@@ -416,6 +420,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | radio | Use default system temp directory | Settings [Settings] > Settings > Suite > Temporary files location | an empty "Temporary files location" |
 | present | label | Unrecognized project files | Settings [Settings] > Settings > Suite > Startup behavior | Suite > Startup behavior: asks before a project this computer did not save |
 | present | check box | Always trust project files | Settings [Settings] > Settings > Suite > Startup behavior | Suite > Startup behavior: asks before a project this computer did not save |
+| present | check box | Automatically update installed BApps on startup | Settings [Settings] > Settings > Extensions > Core extension settings | Extensions settings; off by default |
 | present | label | Load behavior | Settings [Settings] > Settings > Extensions > Core extension settings | "Automatically reload extensions on startup" |
 | present | check box | Hide dialog on reload | Settings [Settings] > Settings > Extensions > Core extension settings | "Hide the load dialog when an extension loads successfully" |
 | present | column | Support HTTP/2 | Settings [Settings] > Settings > Tools | Tools > Proxy |
@@ -447,6 +452,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | column | Alias | Settings [Settings] > Settings > Network > TLS | the client certificate list |
 | present | column | Key | Settings [Settings] > Settings > Network > TLS | the client certificate list |
 | present | check box | Understand 100 Continue responses | Settings [Settings] > Settings > Network > HTTP | "Keep interim responses" is the opposite of the first; they are always understood |
+| present | label | Font | Settings [Settings] > Settings > User interface > Message editor | Settings > User interface > Message editor: a font file |
 | present | column | Header | Settings [Settings] > Settings > User interface > Message editor | User interface > Message editor |
 | present | column | Action | Settings [Settings] > Settings > User interface > Hotkeys | User interface > Hotkeys |
 | present | column | Category | Settings [Settings] > Settings > User interface > Hotkeys | User interface > Hotkeys |
@@ -475,12 +481,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | button | Change... | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | column | Created | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | button | Select file ... | Settings [Settings] > Settings > Extensions > Core extension settings | the browse button beside the path |
-| missing | check box | Remove tags | Settings [Settings] > Settings > Tools | UG-19: script and object tags have a switch, others do not |
 | missing | label | Polling location (optional) | Settings [Settings] > Settings > Project > Collaborator | UG-19 |
-| missing | check box | Prompt for credentials on platform authentication failure | Settings [Settings] > Settings > Network > Connections | UG-19 |
-| missing | column | Intermediate CA | Settings [Settings] > Settings > Network > TLS | UG-19 |
 | missing | column | Wrap text | Settings [Settings] > Settings > User interface > Side panel | UG-19: one switch for all, not one for each widget |
-| missing | button | Change font ... | Settings [Settings] > Settings > User interface > Message editor | UG-19: the size can be chosen, not the font |
 | missing | check box | Hide decoded text on hover | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | label | HTML rendering | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | check box | Make additional HTTP requests if required to render the page | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
@@ -492,12 +494,10 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | missing | button | Add action or separator | Settings [Settings] > Settings > User interface > Display | UG-19 |
 | missing | label | Performance | Settings [Settings] > Settings > Suite > Performance | UG-19 |
 | missing | check box | Log performance data to a local directory: | Settings [Settings] > Settings > Suite > Performance | UG-19 |
-| missing | check box | Automatically update installed BApps on startup | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19 |
 | missing | label | Ruby environment | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | missing | label | Location of JRuby JAR file | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | missing | check box | Apply to out-of-scope items | Settings [Settings] > Settings > Tools | UG-19 |
 | missing | button | Clear all | Settings [Settings] > Settings > Tools > Burp's browser | UG-19: Burp's browser data is cleared from its settings page |
-| missing | label | Font | Settings [Settings] > Settings > User interface > Message editor | UG-19: the size can be chosen, not the font |
 | missing | radio | Collapsed | Settings [Settings] > Settings > User interface > Display | UG-19 |
 | missing | radio | Auto | Settings [Settings] > Settings > User interface > Display | UG-19 |
 | not planned | button | Expand all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |

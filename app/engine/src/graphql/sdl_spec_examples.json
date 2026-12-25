@@ -1,0 +1,181 @@
+{
+ "source": "GraphQL specification, October 2021 (scripts/graphql-spec-examples.py)",
+ "examples": [
+  {
+   "example": 34,
+   "text": "type Person\n  @addExternalFields(source: \"profiles\")\n  @excludeField(name: \"photo\") {\n  name: String\n}\n"
+  },
+  {
+   "example": 35,
+   "text": "type Person\n  @excludeField(name: \"photo\")\n  @addExternalFields(source: \"profiles\") {\n  name: String\n}\n"
+  },
+  {
+   "example": 36,
+   "text": "\"\"\"\nA simple GraphQL schema which is well described.\n\"\"\"\nschema {\n  query: Query\n}\n\n\"\"\"\nRoot type for all your query operations\n\"\"\"\ntype Query {\n  \"\"\"\n  Translates a string from a given language into a different language.\n  \"\"\"\n  translate(\n    \"The original language that `text` is provided in.\"\n    fromLanguage: Language\n\n    \"The translated language to be returned.\"\n    toLanguage: Language\n\n    \"The text to be translated.\"\n    text: String\n  ): String\n}\n\n\"\"\"\nThe set of languages supported by `translate`.\n\"\"\"\nenum Language {\n  \"English\"\n  EN\n\n  \"French\"\n  FR\n\n  \"Chinese\"\n  CH\n}\n"
+  },
+  {
+   "example": 38,
+   "text": "type Query {\n  myName: String\n}\n"
+  },
+  {
+   "example": 40,
+   "text": "schema {\n  query: MyQueryRootType\n  mutation: MyMutationRootType\n}\n\ntype MyQueryRootType {\n  someField: String\n}\n\ntype MyMutationRootType {\n  setSomeField(to: String): String\n}\n"
+  },
+  {
+   "example": 41,
+   "text": "type Query {\n  someField: String\n}\n"
+  },
+  {
+   "example": 42,
+   "text": "scalar UUID @specifiedBy(url: \"https://tools.ietf.org/html/rfc4122\")\nscalar URL @specifiedBy(url: \"https://tools.ietf.org/html/rfc3986\")\n"
+  },
+  {
+   "example": 43,
+   "text": "type Person {\n  name: String\n  age: Int\n  picture: Url\n}\n"
+  },
+  {
+   "example": 48,
+   "text": "type Person {\n  name: String\n  age: Int\n  picture: Url\n  relationship: Person\n}\n"
+  },
+  {
+   "example": 58,
+   "text": "type Person {\n  name: String\n  picture(size: Int): Url\n}\n"
+  },
+  {
+   "example": 61,
+   "text": "type ExampleType {\n  oldField: String @deprecated\n}\n"
+  },
+  {
+   "example": 62,
+   "text": "extend type Story {\n  isHiddenLocally: Boolean\n}\n"
+  },
+  {
+   "example": 63,
+   "text": "extend type User @addedDirective\n"
+  },
+  {
+   "example": 64,
+   "text": "interface NamedEntity {\n  name: String\n}\n\ninterface ValuedEntity {\n  value: Int\n}\n\ntype Person implements NamedEntity {\n  name: String\n  age: Int\n}\n\ntype Business implements NamedEntity & ValuedEntity {\n  name: String\n  value: Int\n  employeeCount: Int\n}\n"
+  },
+  {
+   "example": 65,
+   "text": "type Contact {\n  entity: NamedEntity\n  phoneNumber: String\n  address: String\n}\n"
+  },
+  {
+   "example": 69,
+   "text": "interface Node {\n  id: ID!\n}\n\ninterface Resource implements Node {\n  id: ID!\n  url: String\n}\n"
+  },
+  {
+   "example": 70,
+   "text": "interface Node {\n  id: ID!\n}\n\ninterface Resource implements Node {\n  id: ID!\n  url: String\n}\n\ninterface Image implements Resource & Node {\n  id: ID!\n  url: String\n  thumbnail: String\n}\n"
+  },
+  {
+   "example": 71,
+   "text": "interface Node implements Named & Node {\n  id: ID!\n  name: String\n}\n\ninterface Named implements Node & Named {\n  id: ID!\n  name: String\n}\n"
+  },
+  {
+   "example": 72,
+   "text": "extend interface NamedEntity {\n  nickname: String\n}\n\nextend type Person {\n  nickname: String\n}\n\nextend type Business {\n  nickname: String\n}\n"
+  },
+  {
+   "example": 73,
+   "text": "extend interface NamedEntity @addedDirective\n"
+  },
+  {
+   "example": 74,
+   "text": "union SearchResult = Photo | Person\n\ntype Person {\n  name: String\n  age: Int\n}\n\ntype Photo {\n  height: Int\n  width: Int\n}\n\ntype SearchQuery {\n  firstSearchResult: SearchResult\n}\n"
+  },
+  {
+   "example": 77,
+   "text": "union SearchResult =\n  | Photo\n  | Person\n"
+  },
+  {
+   "example": 78,
+   "text": "enum Direction {\n  NORTH\n  EAST\n  SOUTH\n  WEST\n}\n"
+  },
+  {
+   "example": 79,
+   "text": "input Point2D {\n  x: Float\n  y: Float\n}\n"
+  },
+  {
+   "example": 80,
+   "text": "input Example {\n  self: Example\n  value: String\n}\n"
+  },
+  {
+   "example": 81,
+   "text": "input Example {\n  self: [Example!]!\n  value: String\n}\n"
+  },
+  {
+   "example": 82,
+   "text": "input Example {\n  value: String\n  self: Example!\n}\n"
+  },
+  {
+   "example": 83,
+   "text": "input First {\n  second: Second!\n  value: String\n}\n\ninput Second {\n  first: First!\n  value: String\n}\n"
+  },
+  {
+   "example": 84,
+   "text": "input ExampleInputObject {\n  a: String\n  b: Int!\n}\n"
+  },
+  {
+   "example": 88,
+   "text": "directive @example on FIELD\n\nfragment SomeFragment on SomeType {\n  field @example\n}\n"
+  },
+  {
+   "example": 89,
+   "text": "directive @example on\n  | FIELD\n  | FRAGMENT_SPREAD\n  | INLINE_FRAGMENT\n"
+  },
+  {
+   "example": 90,
+   "text": "directive @example on FIELD_DEFINITION | ARGUMENT_DEFINITION\n\ntype SomeType {\n  field(arg: Int @example): String @example\n}\n"
+  },
+  {
+   "example": 91,
+   "text": "directive @delegateField(name: String!) repeatable on OBJECT | INTERFACE\n\ntype Book @delegateField(name: \"pageCount\") @delegateField(name: \"author\") {\n  id: ID!\n}\n\nextend type Book @delegateField(name: \"index\")\n"
+  },
+  {
+   "example": 92,
+   "text": "directive @invalidExample(arg: String @invalidExample) on ARGUMENT_DEFINITION\n"
+  },
+  {
+   "example": 95,
+   "text": "type ExampleType {\n  newField: String\n  oldField: String @deprecated(reason: \"Use `newField`.\")\n}\n"
+  },
+  {
+   "example": 96,
+   "text": "scalar UUID @specifiedBy(url: \"https://tools.ietf.org/html/rfc4122\")\n"
+  },
+  {
+   "example": 97,
+   "text": "type User {\n  id: String\n  name: String\n  birthday: Date\n}\n"
+  },
+  {
+   "example": 100,
+   "text": "input Point {\n  x: Int\n  y: Int\n}\n"
+  },
+  {
+   "example": 101,
+   "text": "type Query {\n  dog: Dog\n}\n\nenum DogCommand {\n  SIT\n  DOWN\n  HEEL\n}\n\ntype Dog implements Pet {\n  name: String!\n  nickname: String\n  barkVolume: Int\n  doesKnowCommand(dogCommand: DogCommand!): Boolean!\n  isHouseTrained(atOtherHomes: Boolean): Boolean!\n  owner: Human\n}\n\ninterface Sentient {\n  name: String!\n}\n\ninterface Pet {\n  name: String!\n}\n\ntype Alien implements Sentient {\n  name: String!\n  homePlanet: String\n}\n\ntype Human implements Sentient {\n  name: String!\n  pets: [Pet!]\n}\n\nenum CatCommand {\n  JUMP\n}\n\ntype Cat implements Pet {\n  name: String!\n  nickname: String\n  doesKnowCommand(catCommand: CatCommand!): Boolean!\n  meowVolume: Int\n}\n\nunion CatOrDog = Cat | Dog\nunion DogOrHuman = Dog | Human\nunion HumanOrAlien = Human | Alien\n"
+  },
+  {
+   "example": 102,
+   "text": "query getDogName {\n  dog {\n    name\n    color\n  }\n}\n\nextend type Dog {\n  color: String\n}\n"
+  },
+  {
+   "example": 126,
+   "text": "extend type Query {\n  human: Human\n  pet: Pet\n  catOrDog: CatOrDog\n}\n"
+  },
+  {
+   "example": 131,
+   "text": "type Arguments {\n  multipleRequirements(x: Int!, y: Int!): Int!\n  booleanArgField(booleanArg: Boolean): Boolean\n  floatArgField(floatArg: Float): Float\n  intArgField(intArg: Int): Int\n  nonNullBooleanArgField(nonNullBooleanArg: Boolean!): Boolean!\n  booleanListArgField(booleanListArg: [Boolean]!): [Boolean]\n  optionalNonNullBooleanArgField(optionalBooleanArg: Boolean! = false): Boolean!\n}\n\nextend type Query {\n  arguments: Arguments\n}\n"
+  },
+  {
+   "example": 156,
+   "text": "interface Node {\n  id: ID!\n}\n\ninterface Resource implements Node {\n  id: ID!\n  url: String\n}\n\nfragment interfaceWithInterface on Node {\n  ...resourceFragment\n}\n\nfragment resourceFragment on Resource {\n  url\n}\n"
+  },
+  {
+   "example": 167,
+   "text": "input ComplexInput {\n  name: String\n  owner: String\n}\n\nextend type Query {\n  findDog(complex: ComplexInput): Dog\n  booleanList(booleanListArg: [Boolean!]): Boolean\n}\n"
+  }
+ ]
+}

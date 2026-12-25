@@ -671,6 +671,8 @@ pub struct ServerCertificate {
     pub host: String,
     pub name: String,
     pub issuer: String,
+    /// The CA certificates it was sent with, the nearest first.
+    pub intermediates: String,
     der: Vec<u8>,
 }
 
@@ -699,7 +701,7 @@ pub fn server_certificates() -> Vec<ServerCertificate> {
     server_certificates_lock().clone()
 }
 
-fn remember_server_certificate(host: &str, der: &[u8]) {
+fn remember_server_certificate(host: &str, der: &[u8], intermediates: &[CertificateDer<'_>]) {
     let mut seen = server_certificates_lock();
     if seen.iter().any(|c| c.host == host && c.der == der) {
         return;
@@ -714,6 +716,11 @@ fn remember_server_certificate(host: &str, der: &[u8]) {
             .map(str::to_string)
             .unwrap_or_else(|| n.to_string())
     };
+    let intermediates: Vec<String> = intermediates
+        .iter()
+        .filter_map(|ca| x509_parser::parse_x509_certificate(ca).ok())
+        .map(|(_, ca)| common_name(ca.subject()))
+        .collect();
     if seen.len() >= SERVER_CERTIFICATES_KEPT {
         seen.remove(0);
     }
@@ -721,6 +728,7 @@ fn remember_server_certificate(host: &str, der: &[u8]) {
         host: host.to_string(),
         name: common_name(cert.subject()),
         issuer: common_name(cert.issuer()),
+        intermediates: intermediates.join(", "),
         der: der.to_vec(),
     });
     SERVER_CERTIFICATES_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -741,7 +749,7 @@ impl rustls::client::danger::ServerCertVerifier for RecordingVerifier {
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         // Recorded before the verdict: a refused certificate is the one the
         // user wants to look at.
-        remember_server_certificate(&server_name.to_str(), end_entity.as_ref());
+        remember_server_certificate(&server_name.to_str(), end_entity.as_ref(), intermediates);
         self.0
             .verify_server_cert(end_entity, intermediates, server_name, ocsp, now)
     }
@@ -1901,6 +1909,18 @@ mod tests {
         let (issuer, _) = client_pair();
         let (chain, _) = super::client_identity(&format!("{leaf}{issuer}"), &key).unwrap();
         assert_eq!(chain.len(), 2);
+    }
+
+    #[test]
+    fn a_server_certificate_is_listed_with_the_ca_certificates_sent_with_it() {
+        let (leaf, key) = client_pair();
+        let (issuer, _) = client_pair();
+        let (chain, _) = super::client_identity(&format!("{leaf}{issuer}"), &key).unwrap();
+        let host = "with-intermediates.test";
+        super::remember_server_certificate(host, chain[0].as_ref(), &chain[1..]);
+        let listed = super::server_certificates();
+        let listed = listed.iter().find(|c| c.host == host).unwrap();
+        assert_eq!(listed.intermediates, "client one");
     }
 
     #[test]

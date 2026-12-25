@@ -50,12 +50,20 @@ pub fn describe(conn: &UpstreamConn) -> Option<String> {
 
 /// Note what a new connection agreed on.
 pub fn record(shared: &Shared, host: &str, port: u16, conn: &UpstreamConn) {
-    let Some(text) = describe(conn) else { return };
+    if let Some(text) = describe(conn) {
+        note(shared, host, port, text);
+    }
+}
+
+/// Note `agreed` ("TLS 1.2, RC4-SHA") as what the server last agreed on.
+/// For [`record`], and for tests of what shows it.
+#[doc(hidden)]
+pub fn note(shared: &Shared, host: &str, port: u16, agreed: String) {
     let slot = shared.tool_state.get_or_insert::<TlsSeen>();
     let mut seen = slot.0.lock();
     let key = (host.to_ascii_lowercase(), port);
     if seen.len() < MAX_SERVERS || seen.contains_key(&key) {
-        seen.insert(key, text);
+        seen.insert(key, agreed);
     }
 }
 
@@ -64,4 +72,46 @@ pub fn last(shared: &Shared, host: &str, port: u16) -> Option<String> {
     let slot = shared.tool_state.get_or_insert::<TlsSeen>();
     let seen = slot.0.lock();
     seen.get(&(host.to_ascii_lowercase(), port)).cloned()
+}
+
+/// A TLS column's cell for a message to `host:port`: the protocol alone
+/// ("TLS 1.2") for the cell, and the protocol with the cipher suite for
+/// its tooltip. `None` for a plain message and for a server no connection
+/// of this session has reached, which a table shows as a bare tick.
+///
+/// Looked up by server and not kept by row (see the module comment), so it
+/// is what the last connection agreed on: rows of before a change of the
+/// TLS settings show what the server agrees on now.
+pub fn column(shared: &Shared, https: bool, host: &str, port: u16) -> Option<(String, String)> {
+    if !https {
+        return None;
+    }
+    let agreed = last(shared, host, port)?;
+    Some((protocol_of(&agreed).to_string(), agreed))
+}
+
+/// "TLS 1.2" of "TLS 1.2, RC4-SHA".
+pub fn protocol_of(agreed: &str) -> &str {
+    agreed
+        .split_once(", ")
+        .map_or(agreed, |(protocol, _)| protocol)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_column_shows_the_protocol_and_keeps_the_suite_for_the_tooltip() {
+        let shared = Shared::in_memory();
+        assert_eq!(column(&shared, true, "old.test", 443), None, "not seen");
+        note(&shared, "Old.test", 443, "TLS 1.0, RC4-SHA".into());
+        assert_eq!(
+            column(&shared, true, "OLD.test", 443),
+            Some(("TLS 1.0".to_string(), "TLS 1.0, RC4-SHA".to_string()))
+        );
+        assert_eq!(column(&shared, false, "old.test", 443), None, "plain HTTP");
+        assert_eq!(column(&shared, true, "old.test", 8443), None, "other port");
+        assert_eq!(protocol_of("TLS 1.3"), "TLS 1.3");
+    }
 }
