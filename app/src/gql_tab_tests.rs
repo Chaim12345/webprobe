@@ -99,7 +99,7 @@ fn an_edit_is_written_to_the_carrier_and_undoing_it_restores_the_bytes() {
     editor.now.variables = "{".into();
     assert!(!editor.write_back(&mut text));
     assert!(editor.error.is_some());
-    editor.now = editor.view.shown.clone();
+    editor.now = editor.view.shown[0].clone();
     assert!(editor.write_back(&mut text));
     assert_eq!(text, original);
 }
@@ -116,4 +116,107 @@ fn a_message_is_looked_at_once() {
         "typed"
     );
     assert!(!Slot::update(&mut slot, &request("{}"), pretty_body));
+}
+
+const BATCH: &str = r#"[{"query":"query A { a }","operationName":"A"},{"query":"query B { b }","variables":{"n":1}}]"#;
+
+#[test]
+fn a_batch_shows_each_operation_and_an_edit_goes_into_the_one_picked() {
+    let source = request(BATCH);
+    let mut text = source.clone();
+    let mut editor = Editor::new(&source, pretty_body).unwrap();
+    assert_eq!(editor.view.batch, Some(2));
+    assert_eq!(editor.now.query, "query A {\n  a\n}");
+    // An edit of the first operation.
+    editor.now.operation_name = "First".into();
+    assert!(editor.write_back(&mut text));
+    assert!(text.contains(r#""operationName":"First""#));
+
+    // Picking the second keeps that edit and shows the second's fields.
+    editor.look_again(&text.clone(), 1);
+    assert_eq!(editor.at, 1);
+    assert_eq!(editor.now.query, "query B {\n  b\n}");
+    editor.now.variables = "{\"n\": 2}".into();
+    assert!(editor.write_back(&mut text));
+    assert!(text.ends_with(
+        r#"[{"query":"query A { a }","operationName":"First"},{"query":"query B { b }","variables":{"n":2}}]"#
+    ));
+    assert!(text.contains(&format!("Content-Length: {}\r\n", BATCH.len() + 4)));
+}
+
+#[test]
+fn operations_are_added_and_removed_from_the_tab() {
+    // One operation becomes a batch; the copy is the one shown.
+    let mut text = request(r#"{"query":"{ a }"}"#);
+    let mut editor = Editor::new(&text.clone(), pretty_body).unwrap();
+    assert_eq!(editor.view.batch, None);
+    assert!(editor.change_batch(&mut text, true));
+    assert!(text.ends_with(r#"[{"query":"{ a }"},{"query":"{ a }"}]"#));
+    assert_eq!((editor.view.batch, editor.at), (Some(2), 1));
+    assert!(editor.change_batch(&mut text, true));
+    assert_eq!((editor.view.batch, editor.at), (Some(3), 2));
+    // Removing the last shows the one before it; the only one stays.
+    assert!(editor.change_batch(&mut text, false));
+    assert_eq!((editor.view.batch, editor.at), (Some(2), 1));
+    assert!(editor.change_batch(&mut text, false));
+    assert_eq!((editor.view.batch, editor.at), (Some(1), 0));
+    assert!(!editor.change_batch(&mut text, false));
+    assert_eq!(
+        editor.error.as_deref(),
+        Some("Not changed: a batch keeps at least one operation")
+    );
+    assert!(text.ends_with(r#"[{"query":"{ a }"}]"#));
+}
+
+#[test]
+fn the_tab_of_a_batch_names_it_and_offers_its_controls() {
+    let ctx = egui::Context::default();
+    let mut text = request(BATCH);
+    let mut st = PaneState {
+        view: 3,
+        ..Default::default()
+    };
+    let mut painted = Vec::new();
+    for _ in 0..3 {
+        painted = frame(&ctx, |ui| {
+            editable_pane(ui, "gql", "Request", &mut text, &mut st, 650.0);
+        });
+    }
+    for wanted in [
+        "Batch of 2: operation",
+        "1 (A)",
+        "Add a copy",
+        "Remove this operation",
+        "query A {\n  a\n}",
+    ] {
+        assert!(painted.iter().any(|t| t == wanted), "{wanted}: {painted:?}");
+    }
+    // A read-only pane shows the batch without the controls.
+    let bytes = request(BATCH).into_bytes();
+    let mut st = PaneState {
+        view: 3,
+        ..Default::default()
+    };
+    for _ in 0..3 {
+        painted = frame(&ctx, |ui| {
+            message_pane(ui, "gql-ro", "Request", Some(&bytes), &mut st, false, 650.0);
+        });
+    }
+    assert!(
+        painted.iter().any(|t| t == "Batch of 2: operation"),
+        "{painted:?}"
+    );
+    assert!(!painted.iter().any(|t| t == "Add a copy"), "{painted:?}");
+    // One operation in a JSON body can be made a batch.
+    let mut single = request(r#"{"query":"{ a }"}"#);
+    let mut st = PaneState {
+        view: 3,
+        ..Default::default()
+    };
+    for _ in 0..3 {
+        painted = frame(&ctx, |ui| {
+            editable_pane(ui, "gql-one", "Request", &mut single, &mut st, 650.0);
+        });
+    }
+    assert!(painted.iter().any(|t| t == "Make a batch"), "{painted:?}");
 }

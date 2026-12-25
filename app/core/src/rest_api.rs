@@ -2312,9 +2312,9 @@ mod tests {
         }
     }
 
-    fn scan_context(shared: Arc<net::Shared>, collect_gen: u64) -> crate::scan::checks::ScanCtx {
+    fn scan_context(shared: Arc<net::Shared>, collect_gen: u64) -> crate::scan::ScanCtx {
         let raw = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_string();
-        crate::scan::checks::ScanCtx {
+        crate::scan::ScanCtx {
             shared: Arc::clone(&shared),
             entry: net::HistEntry {
                 method: "GET".into(),
@@ -2328,11 +2328,11 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 80,
             host_hdr: "127.0.0.1".into(),
-            settings: crate::scan::checks::Settings {
+            settings: crate::scan::Settings {
                 speed: crate::scan::ScanSpeed::from_u8(0),
                 accuracy: crate::variations::Accuracy::from_u8(0),
             },
-            baseline: std::sync::Arc::new(crate::scan::checks::Baseline {
+            baseline: std::sync::Arc::new(crate::scan::Baseline {
                 resp: None,
                 raw: Vec::new(),
                 body: String::new(),

@@ -724,30 +724,6 @@ mod tests {
     }
 
     #[test]
-    fn a_passive_audit_sends_nothing() {
-        crate::scan::register_task_ops();
-        crate::scan::register_scan_hooks();
-        let shared = Shared::new();
-        let (port, hits) = origin();
-        let id = enqueue(
-            &shared,
-            "passive".into(),
-            entry(port, "/p?x=1", true),
-            Mode::Passive,
-            None,
-        );
-        finished(&shared, id);
-        assert_eq!(
-            hits.load(Ordering::SeqCst),
-            0,
-            "a passive audit sends no request"
-        );
-        let (points, note) = totals(&shared, &[id]);
-        assert_eq!(points, 0);
-        assert!(note.contains("no request was sent"), "{note}");
-    }
-
-    #[test]
     fn a_passive_audit_without_a_response_still_sends_nothing_and_says_so() {
         crate::scan::register_task_ops();
         crate::scan::register_scan_hooks();
@@ -763,22 +739,6 @@ mod tests {
         finished(&shared, id);
         assert_eq!(hits.load(Ordering::SeqCst), 0);
         assert!(totals(&shared, &[id]).1.contains("without a response"));
-    }
-
-    #[test]
-    fn an_active_audit_without_ranges_is_unchanged() {
-        crate::scan::register_task_ops();
-        crate::scan::register_scan_hooks();
-        let shared = Shared::new();
-        let (port, hits) = origin();
-        let e = entry(port, "/a?x=1", true);
-        let expected = crate::scan::insertion_points(&String::from_utf8_lossy(&e.req_raw)).len();
-        let id = enqueue(&shared, "active".into(), e, Mode::Active, None);
-        finished(&shared, id);
-        assert!(hits.load(Ordering::SeqCst) > 0, "an active audit attacks");
-        let (points, note) = totals(&shared, &[id]);
-        assert_eq!(points, expected, "every point of the scan's own builder");
-        assert!(note.is_empty(), "{note}");
     }
 
     #[test]

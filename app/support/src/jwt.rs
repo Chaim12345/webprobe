@@ -213,6 +213,19 @@ pub fn hmac_sha1(key: &[u8], data: &[u8]) -> Vec<u8> {
     hmac::<sha1::Sha1>(key, data)
 }
 
+/// HMAC of `data` under the hash named "md5", "sha1", "sha256", "sha384" or
+/// "sha512"; None for another name.
+pub fn hmac_named(hash: &str, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    match hash {
+        "md5" => Some(hmac::<md5::Md5>(key, data)),
+        "sha1" => Some(hmac::<sha1::Sha1>(key, data)),
+        "sha256" => Some(hmac::<sha2::Sha256>(key, data)),
+        "sha384" => Some(hmac::<sha2::Sha384>(key, data)),
+        "sha512" => Some(hmac::<sha2::Sha512>(key, data)),
+        _ => None,
+    }
+}
+
 /// HMAC of `data` for a JWS "HS256" / "HS384" / "HS512"; None otherwise.
 pub fn hmac_for(alg: &str, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     match alg {
@@ -525,6 +538,79 @@ mod forge_tests {
         let set = serde_json::json!({"keys": [one, {"kty": "EC"}]});
         assert_eq!(rsa_keys_in(&set).len(), 1);
     }
+}
+
+/// `text` without the white space between its JSON tokens. Order, escapes
+/// and number spelling are untouched.
+pub fn compact(text: &str) -> Result<String, serde_json::Error> {
+    serde_json::from_str::<serde::de::IgnoredAny>(text)?;
+    let mut out = String::with_capacity(text.len());
+    let (mut quoted, mut escaped) = (false, false);
+    for c in text.chars() {
+        if quoted {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = false;
+            }
+        } else if !c.is_ascii_whitespace() {
+            quoted = c == '"';
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// The members of a compact JSON object, as written.
+pub fn members(object: &str) -> Vec<&str> {
+    let Some(inner) = object.strip_prefix('{').and_then(|o| o.strip_suffix('}')) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let (mut quoted, mut escaped, mut depth, mut from) = (false, false, 0i32, 0);
+    for (i, c) in inner.char_indices() {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => quoted = true,
+            '{' | '[' => depth += 1,
+            '}' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(&inner[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if !inner.is_empty() {
+        out.push(&inner[from..]);
+    }
+    out
+}
+
+/// The compact object with member `name` set to the JSON text `value`, in
+/// its old place or at the end.
+pub fn set_member(object: &str, name: &str, value: &str) -> String {
+    let quoted = serde_json::Value::from(name).to_string();
+    let new = format!("{quoted}:{value}");
+    let mut list: Vec<String> = members(object).into_iter().map(str::to_string).collect();
+    let prefix = format!("{quoted}:");
+    match list.iter_mut().find(|m| m.starts_with(&prefix)) {
+        Some(m) => *m = new,
+        None => list.push(new),
+    }
+    format!("{{{}}}", list.join(","))
 }
 
 /// Why a JWT could not be signed.

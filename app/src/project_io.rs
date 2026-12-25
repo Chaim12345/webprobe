@@ -568,11 +568,11 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
     // Read in one go: the lock must not still be held where another field of
     // the document below takes it.
     let (logger_rows, logging_on, capture, rules) = {
-        let log = app.log.store.lock();
+        let mut log = app.log.store.lock();
+        let items = log.items(&app.shared.history);
         let rows = log
             .logger
-            .entries
-            .iter()
+            .rows(.., &items)
             .map(|e| project::ProjectLoggerEntry {
                 id: e.id,
                 timestamp: e.ts,
@@ -1830,53 +1830,47 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     {
         // A new revision, so the Logger view rebuilds its rows.
         let mut log = app.log.store.lock();
-        let revision = log.logger.revision.wrapping_add(1);
         log.on = data.logger_filter.logging_on;
         // NX-15: these rows are saved ones, not new traffic to export.
         log.loaded += 1;
-        log.logger = crate::logger::Logger::new(log.logger.cap);
-        log.logger.revision = revision;
-        log.logger.entries = data
-            .logger
-            .iter()
-            .map(|e| crate::logger::LogEntry {
-                id: e.id,
-                ts: e.timestamp,
-                tool: e.tool.clone(),
-                method: e.method.clone(),
-                host: e.host.clone(),
-                port: e.port,
-                path: e.path.clone(),
-                status: e.status.clone(),
-                req_len: e.req_len,
-                resp_len: e.resp_len,
-                mime: e.mime.clone(),
-                // Issue #508: the row's tool and, for a proxy row, the
-                // history item it mirrors (its messages). Older files,
-                // which saved neither, take the tool from `tool`.
-                source: if e.source.is_empty() {
-                    e.tool.to_ascii_lowercase()
-                } else {
-                    e.source.clone()
-                },
-                hist_id: e.hist_id,
-                https: e.https,
-                note: e.note.clone().unwrap_or_default(),
-                highlight: e.highlight,
-                item_uuid: e.item_uuid.clone(),
-                task: task_ids.logger_task(e.task),
-                param_count: e.param_count,
-                timing: (e.timing).map(|(sent_ms, start_nanos, end_nanos)| {
-                    webprobe_core::hist::Timing {
-                        sent_ms,
-                        start_nanos,
-                        end_nanos,
-                    }
-                }),
-                ..Default::default()
-            })
-            .collect();
-        log.logger.next_id = log.logger.entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+        let rows = data.logger.iter().map(|e| crate::logger::LogEntry {
+            id: e.id,
+            ts: e.timestamp,
+            tool: e.tool.clone(),
+            method: e.method.clone(),
+            host: e.host.clone(),
+            port: e.port,
+            path: e.path.clone(),
+            status: e.status.clone(),
+            req_len: e.req_len,
+            resp_len: e.resp_len,
+            mime: e.mime.clone(),
+            // Issue #508: the row's tool and, for a proxy row, the
+            // history item it mirrors (its messages). Older files,
+            // which saved neither, take the tool from `tool`.
+            source: if e.source.is_empty() {
+                e.tool.to_ascii_lowercase()
+            } else {
+                e.source.clone()
+            },
+            hist_id: e.hist_id,
+            https: e.https,
+            note: e.note.clone().unwrap_or_default(),
+            highlight: e.highlight,
+            item_uuid: e.item_uuid.clone(),
+            task: task_ids.logger_task(e.task),
+            param_count: e.param_count,
+            timing: (e.timing).map(|(sent_ms, start_nanos, end_nanos)| {
+                webprobe_core::hist::Timing {
+                    sent_ms,
+                    start_nanos,
+                    end_nanos,
+                }
+            }),
+            ..Default::default()
+        });
+        // A row for an item of the history is read from it again (#1696).
+        log.restore(&app.shared.history, rows);
         log.logger.capture = data.logger_filter.capture.clone().unwrap_or_default();
         log.seen = app.shared.history.max_id();
         drop(log);

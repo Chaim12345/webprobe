@@ -1,0 +1,28 @@
+[package]
+name = "webprobe-passive-checks"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+webprobe-analysis = { path = "../analysis" }
+webprobe-crawl = { path = "../crawl" }
+webprobe-engine = { path = "../engine" }
+webprobe-js-static = { path = "../js_static" }
+webprobe-scan-state = { path = "../scan_state" }
+webprobe-session = { path = "../session" }
+webprobe-support = { path = "../support" }
+base64.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+time.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+webprobe-engine = { path = "../engine", features = ["test-ca", "test-support"] }

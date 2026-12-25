@@ -1,9 +1,9 @@
 //! The `smuggling_probe` tool: the request smuggling and desync checks, and
-//! no others, on one request (`scan::checks::smuggling_probe`).
+//! no others, on one request (`scan::smuggling_probe`).
 
 use serde_json::{Value, json};
 
-use crate::scan::checks::smuggling_probe::{self as sp, ProbeOptions, ProbeTarget};
+use crate::scan::smuggling_probe::{self as sp, ProbeOptions, ProbeTarget};
 
 use super::model::ToolSpec;
 use super::tools::{ToolCtx, ToolOutcome};

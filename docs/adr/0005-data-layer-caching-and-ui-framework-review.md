@@ -33,6 +33,8 @@
 | Frame build, 56,000 rows while 760 requests/s arrive | 36.7 ms average, 112 ms worst |
 | Hover frame over Proxy history | 104 ms before the caching work, 3.5 ms after |
 
+Measured again on 2026-12-25, after the history became an index: a headless proxy holds 500 bytes of anonymous memory per exchange (1.65 KB before), 286 MB resident after 100,000 exchanges, of which the mapped body store is 150 MB. An idle proxy holds 70 MB, most of it the compiled Retire.js patterns. Figures, method and the desktop's part are in `qa/memory-2026-12-25/README.md`.
+
 ### What these numbers say
 
 1. Memory grows with the history and has no ceiling: a million exchanges is about 1 to 1.6 GB of heap before a view is opened.

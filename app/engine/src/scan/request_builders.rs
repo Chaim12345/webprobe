@@ -92,72 +92,30 @@ pub fn unrendered_media_type(resp: &[u8]) -> Option<String> {
 /// Zsrh with Ze_f / Zbiw) on the points that check applies to. The UI mints
 /// one Collaborator payload per slot and passes them back as `oob`.
 pub fn oob_slots(shared: &Shared, req_raw: &[u8]) -> Vec<String> {
+    // Nothing to mint for: the audit itself fails (`audit_can_run`).
+    if !checks_registered() {
+        return Vec::new();
+    }
     let config = crate::scan_config::run_config(shared).lock().clone();
     let mut slots = slots_for(
         req_raw,
         ScanSpeed::from_u8(crate::scan_config::run_speed(shared)),
         &config,
     );
-    // Log4Shell, a WebProbe extra: ids only when it is going to run, and
-    // last, so a short pool starves it before any other check.
-    if crate::scan_config::run_extra_checks(shared)
-        && config.check_enabled(checks::LOG4SHELL_ID)
-        && config.issue_allowed(checks::LOG4SHELL_ISSUE, true)
-    {
-        slots.extend(checks::log4shell_slots(req_raw));
+    if crate::scan_config::run_extra_checks(shared) {
+        slots.extend((active_checks_registered().extra_slots)(req_raw, &config));
     }
     slots
 }
 
-/// The slots at audit speed `speed`: at Fast, OS command injection runs only
-/// its combined payload (burp.Zc99), so only that slot gets an id.
-/// The points are the scan's own ([`audit_points`] under the same
-/// configuration), so slot `#k` names the scan's point `k`; a point only
-/// gets the slots of the checks that will run on it ([`checks::check_applies`]).
+/// [`ActiveChecks::slots_for`] of the registered checks.
 pub fn slots_for(
     req_raw: &[u8],
     speed: ScanSpeed,
     config: &crate::scan_config::ScanConfig,
 ) -> Vec<String> {
-    let req = String::from_utf8_lossy(req_raw);
-    let mut out = Vec::new();
-    for (i, ip) in audit_points(&req, config).iter().enumerate() {
-        if checks::check_applies(&checks::ExternalInteraction, ip, config) {
-            for k in 0..checks::ext_variants(ip, speed).len() {
-                out.push(format!("#{i}:{}", checks::ext_slot(k)));
-            }
-        }
-        if checks::check_applies(&checks::JwtAttacks, ip, config) {
-            out.push(format!("#{i}:jku"));
-            out.push(format!("#{i}:x5u"));
-        }
-        if checks::check_applies(&checks::XmlInjectionOob, ip, config)
-            && active_checks::xml_oob_applies(&ip.kind, &ip.value)
-        {
-            out.push(format!("#{i}:xsd"));
-            out.push(format!("#{i}:xi"));
-        }
-        // PHP code injection, Collaborator half (burp.Zxvv.ZQ).
-        if checks::check_applies(&checks::PhpCodeInjection, ip, config) {
-            out.push(format!("#{i}:php"));
-        }
-        // OS command injection (burp.Zc99): one id per nslookup payload.
-        if checks::check_applies(&checks::OsCommandInjection, ip, config) {
-            let first = if speed == ScanSpeed::Fast { 3 } else { 0 };
-            for k in first..4 {
-                out.push(format!("#{i}:cmd{k}"));
-            }
-        }
-    }
-    // Collaborator everywhere (burp.Zc7h), host-level: one id per slot.
-    if config.check_enabled("active.collaborator-everywhere") {
-        out.extend(
-            checks::EVERYWHERE_SLOTS
-                .iter()
-                .map(|s| format!("#host:ce:{s}")),
-        );
-    }
-    out
+    let points = audit_points(&String::from_utf8_lossy(req_raw), config);
+    (active_checks_registered().slots_for)(&points, config, speed)
 }
 
 /// The Collaborator payload for insertion point `idx` and slot `kind`
