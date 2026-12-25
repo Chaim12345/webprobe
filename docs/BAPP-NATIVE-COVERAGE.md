@@ -499,18 +499,20 @@ Checked against the code at `7bb9265f` on 2026-12-25: only the JSON indentation 
 body's `__proto__` was there, so the row was right. The rest is added since.
 
 - **Exists:** `active_checks/src/checks/proto_pollution_checks.rs` (`active.server-side-prototype-pollution`,
-  one of WebProbe's own checks). Four techniques: JSON indentation, a name in the CORS
-  `Access-Control-Expose-Headers` header, the status of an answer to a body that does not parse,
-  and HEAD missing from `Allow`. Each through `__proto__` and `constructor.prototype` in a JSON
-  body, and through query parameters in four spellings. What was set is set back in the same
-  run, also when the scan is stopped, and the issue says whether the effect is gone.
+  one of WebProbe's own checks). Three techniques: JSON indentation, a name in the CORS
+  `Access-Control-Expose-Headers` header, and HEAD missing from `Allow`. Each through `__proto__`
+  and `constructor.prototype` in a JSON body, and through query parameters in four spellings.
+  What was set is set back in the same run, also when the scan is stopped, and the issue says
+  whether the effect is gone. A host that keeps a property is given no other one.
 - **Evidence:** `each_technique_is_found_through_each_vector_and_put_back`,
   `a_stop_at_any_request_does_not_leave_a_property_behind`,
-  `a_property_that_cannot_be_put_back_is_said_and_nothing_more_is_set`; by hand against
+  `a_host_that_keeps_a_property_is_left_alone_until_it_is_restarted`; by hand against
   applications on Express 4.17.1 and 4.22.3.
-- **Missing:** the charset technique (`content-type`) and the ones that change how query strings
-  are read (`parameterLimit`, `allowDots`): while set they change what other users' requests
-  mean. Form bodies, and detection through a Collaborator.
+- **Missing, on purpose:** the status technique (what is left of it makes `new Response()` throw
+  in the server until it is restarted), the charset technique (`content-type`) and the ones that
+  change how query strings are read (`parameterLimit`, `allowDots`). So a vulnerable application
+  on current Express without the `cors` package is not found through a route that takes only POST.
+- **Missing:** form bodies, and detection through a Collaborator.
 
 ### 29. Java Deserialization Scanner: partly
 

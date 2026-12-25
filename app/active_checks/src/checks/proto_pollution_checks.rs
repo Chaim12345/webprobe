@@ -13,34 +13,41 @@
 //! `__proto__[k]`, `__proto__.k`, `constructor[prototype][k]` and
 //! `constructor.prototype.k`.
 //!
-//! What is set (a [`Technique`]). The first three carry a value chosen for
-//! the run, so that the effect cannot be a coincidence (a status sent as
-//! text excepted, which shows only as 500):
+//! What is set (a [`Technique`]):
 //!
 //! 1. `json spaces`: older Express indents every JSON answer by it.
-//! 2. `status`: a request whose JSON body does not parse is answered with
-//!    this status in place of 400.
-//! 3. `exposedHeaders`: the `cors` package names it in
+//! 2. `exposedHeaders`: the `cors` package names it in
 //!    `Access-Control-Expose-Headers`.
-//! 4. `head`: Express leaves HEAD out of the `Allow` header of an OPTIONS
+//! 3. `head`: Express leaves HEAD out of the `Allow` header of an OPTIONS
 //!    answer.
 //!
-//! Only plain values are set, never an object: a copy loop that walks
-//! inherited members would meet a polluted object in itself and recurse
-//! until the request fails.
-//!
-//! Not sent, because they change what other users' requests mean while they
-//! are set and cannot be put back safely: `content-type` (charset), which
-//! makes the server read every body in another character set, and
-//! `parameterLimit` and `allowDots`, which change how every query string is
-//! read.
+//! The first two carry a value chosen for the run, so that the effect
+//! cannot be a coincidence. Only plain values are set, never an object: a
+//! copy loop that walks inherited members would meet a polluted object in
+//! itself and recurse until the request fails.
 //!
 //! "Set back" means the property gets the value its reader takes for "not
-//! set" (null, 0, false or an empty text). A request can set a property of
-//! the prototype but cannot delete it, so the name stays there with that
-//! value until the process restarts. The issue says so.
+//! set" (null, false or an empty text). A request can set a property of the
+//! prototype but cannot delete it, so the name stays there with that value
+//! until the process restarts. The issue says so.
+//!
+//! Not sent, because they cannot be undone or change what other users'
+//! requests mean while they are set:
+//!
+//! - `status`: whatever value is left behind, `new Response()` of the same
+//!   process reads it and throws (tried on Node 22 with 0, null, false and
+//!   an empty text).
+//! - `content-type` (charset): the server reads every body in another
+//!   character set.
+//! - `parameterLimit` and `allowDots`: they change how every query string
+//!   is read.
+//!
+//! One run at a time for a host, and none after a property that could not
+//! be put back there ([`Hosts`]).
 
 use super::*;
+use std::collections::HashMap;
+use webprobe_support::sync::Mutex;
 
 /// The indentation of a JSON answer's first member, if it is indented.
 fn indent_of(body: &[u8]) -> Option<usize> {
@@ -71,13 +78,12 @@ fn with_body(req: &str, body: &str) -> Option<String> {
     Some(format!("{}\r\n\r\n{body}", lines.join("\r\n")))
 }
 
-/// `req` under `method`, with `body` as JSON or with no body at all.
-fn as_method(req: &str, method: &str, body: Option<&str>) -> Option<String> {
+/// An OPTIONS request for the target of `req`, without its body.
+fn options(req: &str) -> Option<String> {
     let (head, _) = req.split_once("\r\n\r\n")?;
     let mut lines = head.split("\r\n");
-    let mut first = lines.next()?.splitn(2, ' ');
-    let (_, rest) = (first.next()?, first.next()?);
-    let mut out = vec![format!("{method} {rest}")];
+    let (_, rest) = lines.next()?.split_once(' ')?;
+    let mut out = vec![format!("OPTIONS {rest}")];
     out.extend(
         lines
             .filter(|l| {
@@ -88,15 +94,7 @@ fn as_method(req: &str, method: &str, body: Option<&str>) -> Option<String> {
             })
             .map(str::to_string),
     );
-    if let Some(body) = body {
-        out.push("Content-Type: application/json".into());
-        out.push(format!("Content-Length: {}", body.len()));
-    }
-    Some(format!(
-        "{}\r\n\r\n{}",
-        out.join("\r\n"),
-        body.unwrap_or("")
-    ))
+    Some(format!("{}\r\n\r\n", out.join("\r\n")))
 }
 
 /// Where the property is put in the request.
@@ -183,22 +181,16 @@ pub enum Technique {
     /// `json spaces`: this many spaces of indentation (3 to 9; Express
     /// stops at 10 whatever is asked for).
     Spaces(usize),
-    /// `status`: the status of an answer to a body that does not parse.
-    Status(u16),
     /// `exposedHeaders`: a name in `Access-Control-Expose-Headers`.
     ExposedHeader(String),
     /// `head`: HEAD missing from `Allow`.
     HeadMethod,
 }
 
-/// The status Express gives a parse error whose `status` is not a number.
-const STATUS_AS_TEXT: u16 = 500;
-
 impl Technique {
     fn key(&self) -> &'static str {
         match self {
             Technique::Spaces(_) => "json spaces",
-            Technique::Status(_) => "status",
             Technique::ExposedHeader(_) => "exposedHeaders",
             Technique::HeadMethod => "head",
         }
@@ -209,8 +201,6 @@ impl Technique {
         match (self, text) {
             (Technique::Spaces(n), true) => " ".repeat(*n).into(),
             (Technique::Spaces(n), false) => (*n).into(),
-            (Technique::Status(code), true) => code.to_string().into(),
-            (Technique::Status(code), false) => (*code).into(),
             (Technique::ExposedHeader(name), _) => name.clone().into(),
             (Technique::HeadMethod, true) => "1".into(),
             (Technique::HeadMethod, false) => true.into(),
@@ -222,7 +212,6 @@ impl Technique {
         match (self, text) {
             (_, true) => "".into(),
             (Technique::Spaces(_) | Technique::ExposedHeader(_), false) => serde_json::Value::Null,
-            (Technique::Status(_), false) => 0.into(),
             (Technique::HeadMethod, false) => false.into(),
         }
     }
@@ -231,29 +220,15 @@ impl Technique {
     fn trigger(&self, req: &str) -> Option<String> {
         match self {
             Technique::Spaces(_) | Technique::ExposedHeader(_) => Some(req.to_string()),
-            // A body that is no JSON: the parser refuses it before the
-            // application's own code sees the request.
-            Technique::Status(_) => {
-                let method = req.split(' ').next()?;
-                let method = if matches!(method, "POST" | "PUT" | "PATCH") {
-                    method
-                } else {
-                    "POST"
-                };
-                as_method(req, method, Some("{"))
-            }
-            Technique::HeadMethod => as_method(req, "OPTIONS", None),
+            Technique::HeadMethod => options(req),
         }
     }
 
     /// The effect is in `resp`.
-    fn seen(&self, text: bool, resp: &[u8]) -> bool {
-        let (status, body) = status_body(resp);
+    fn seen(&self, resp: &[u8]) -> bool {
         let header = |name: &str| util::get_header(&util::parse_http(resp).headers, name);
         match self {
-            Technique::Spaces(n) => indent_of(body) == Some(*n),
-            Technique::Status(_) if text => status == STATUS_AS_TEXT,
-            Technique::Status(code) => status == *code,
+            Technique::Spaces(n) => indent_of(status_body(resp).1) == Some(*n),
             Technique::ExposedHeader(name) => header("Access-Control-Expose-Headers")
                 .is_some_and(|v| v.split(',').any(|h| h.trim() == name)),
             Technique::HeadMethod => header("Allow").is_some_and(|allow| !lists_head(&allow)),
@@ -262,8 +237,8 @@ impl Technique {
 
     /// The trigger's answer before anything was set makes the technique
     /// worth trying: the effect is absent and could appear.
-    fn ready(&self, text: bool, before: &[u8]) -> bool {
-        let (status, body) = status_body(before);
+    fn ready(&self, before: &[u8]) -> bool {
+        let body = status_body(before).1;
         let parts = util::parse_http(before);
         match self {
             Technique::Spaces(_) => {
@@ -271,9 +246,8 @@ impl Technique {
                     && serde_json::from_slice::<serde_json::Value>(body)
                         .is_ok_and(|v| v.is_object())
             }
-            Technique::Status(_) => status == 400,
             Technique::ExposedHeader(_) => {
-                !self.seen(text, before)
+                !self.seen(before)
                     && parts
                         .headers
                         .iter()
@@ -286,26 +260,17 @@ impl Technique {
     }
 
     /// After the property was set back, the trigger is answered as before.
-    fn gone(&self, text: bool, before: &[u8], restored: &[u8]) -> bool {
-        !self.seen(text, restored)
+    fn gone(&self, before: &[u8], restored: &[u8]) -> bool {
+        !self.seen(restored)
             && status_body(before).0 == status_body(restored).0
-            && match self {
-                Technique::HeadMethod => self.ready(text, restored),
-                _ => true,
-            }
+            && (*self != Technique::HeadMethod || self.ready(restored))
     }
 
     /// What was seen, for the issue's text.
-    fn effect(&self, text: bool) -> String {
+    fn effect(&self) -> String {
         match self {
             Technique::Spaces(n) => format!(
                 "the next JSON answer was indented by {n} spaces (Express reads its \"json spaces\" setting through the prototype)"
-            ),
-            Technique::Status(_) if text => format!(
-                "a request whose JSON body does not parse was answered with status {STATUS_AS_TEXT} where it had been 400 (the error takes its status from the prototype, and a status that is text becomes {STATUS_AS_TEXT})"
-            ),
-            Technique::Status(code) => format!(
-                "a request whose JSON body does not parse was answered with status {code} where it had been 400 (the error takes its status from the prototype)"
             ),
             Technique::ExposedHeader(name) => format!(
                 "the next answer named <b>{name}</b> in its Access-Control-Expose-Headers header (the cors package reads its options through the prototype)"
@@ -366,6 +331,14 @@ enum For {
 /// Sends a request; the whole answer, head and body.
 type ProbeSend<'a> = dyn FnMut(&str, For) -> Result<Vec<u8>, NoAnswer> + 'a;
 
+/// What the probes of one request found and left.
+#[derive(Default)]
+struct Outcome {
+    hit: Option<PollutionHit>,
+    /// A property that is, or may be, still set: how to see it.
+    left: Option<(Technique, String)>,
+}
+
 /// One technique through one vector. `before` is the trigger's answer with
 /// nothing set. Whatever happens after the property may have been set, it
 /// is set back.
@@ -375,7 +348,7 @@ fn probe(
     technique: &Technique,
     before: &[u8],
     send: &mut ProbeSend,
-) -> Option<PollutionHit> {
+) -> Option<Outcome> {
     let text = vector.text();
     let trigger = technique.trigger(req)?;
     let pollute = vector.carry(req, technique.key(), &technique.set(text))?;
@@ -390,11 +363,17 @@ fn probe(
         .flatten();
     // Always set it back, whatever was seen.
     let cleaned = send(&clean, For::Restore).ok();
-    let after = after.filter(|a| technique.seen(text, a))?;
+    let left = Some((technique.clone(), trigger.clone()));
+    let Some(after) = after.filter(|a| technique.seen(a)) else {
+        return Some(Outcome {
+            hit: None,
+            left: left.filter(|_| cleaned.is_none()),
+        });
+    };
     let restored = send(&trigger, For::Probe).ok();
     let undone = match (&cleaned, &restored) {
-        (Some(_), Some(r)) if technique.gone(text, before, r) => Undone::Yes,
-        (_, Some(r)) if technique.seen(text, r) => Undone::No,
+        (Some(_), Some(r)) if technique.gone(before, r) => Undone::Yes,
+        (_, Some(r)) if technique.seen(r) => Undone::No,
         _ => Undone::Unknown,
     };
     let mut exchanges = vec![(pollute, own.unwrap_or_default()), (trigger.clone(), after)];
@@ -404,46 +383,131 @@ fn probe(
     if let Some(r) = restored {
         exchanges.push((trigger, r));
     }
-    Some(PollutionHit {
-        vector,
-        technique: technique.clone(),
-        undone,
-        exchanges,
+    Some(Outcome {
+        hit: Some(PollutionHit {
+            vector,
+            technique: technique.clone(),
+            undone,
+            exchanges,
+        }),
+        left: left.filter(|_| undone != Undone::Yes),
     })
 }
 
-/// Every technique through every vector the request has, until one shows.
-/// Stops at once when a property could not be set back: nothing more is
-/// changed on a server that keeps what it was given.
+/// Every technique through every vector the request has, until one shows
+/// or a property could not be set back.
 fn probe_all(
     req: &str,
     vectors: &[Vector],
     techniques: &[Technique],
     send: &mut ProbeSend,
-) -> Option<PollutionHit> {
-    // Each trigger's answer before anything is set, asked once.
+) -> Outcome {
+    // Each different trigger's answer before anything is set, asked once.
+    let mut answers: Vec<(String, Option<Vec<u8>>)> = Vec::new();
     let mut usable: Vec<(&Technique, Vec<u8>)> = Vec::new();
     for t in techniques {
         let Some(trigger) = t.trigger(req) else {
             continue;
         };
-        match send(&trigger, For::Probe) {
-            Ok(before) => usable.push((t, before)),
-            Err(NoAnswer::NotSent) => return None,
-            Err(NoAnswer::Lost) => {}
+        if !answers.iter().any(|(asked, _)| *asked == trigger) {
+            let answer = match send(&trigger, For::Probe) {
+                Ok(before) => Some(before),
+                Err(NoAnswer::NotSent) => return Outcome::default(),
+                Err(NoAnswer::Lost) => None,
+            };
+            answers.push((trigger.clone(), answer));
+        }
+        let before = answers.iter().find(|(asked, _)| *asked == trigger);
+        if let Some((_, Some(before))) = before
+            && t.ready(before)
+        {
+            usable.push((t, before.clone()));
         }
     }
     for &vector in vectors {
         for (t, before) in &usable {
-            if !t.ready(vector.text(), before) {
-                continue;
-            }
-            if let Some(hit) = probe(req, vector, t, before, send) {
-                return Some(hit);
+            if let Some(o) = probe(req, vector, t, before, send)
+                && (o.hit.is_some() || o.left.is_some())
+            {
+                return o;
             }
         }
     }
-    None
+    Outcome::default()
+}
+
+/// A property that could not be put back on a host.
+struct Left {
+    technique: Technique,
+    trigger: String,
+    /// The scan that left it.
+    scope: std::sync::Weak<crate::host_probe_state::AttemptScope>,
+}
+
+#[derive(Default)]
+struct Host {
+    busy: bool,
+    left: Option<Left>,
+}
+
+/// What this check knows of each host ("name:port"). The prototype is one
+/// for the whole server process, so two runs at once would see each
+/// other's changes, and a server that keeps what it was given must not be
+/// given more by the next request.
+#[derive(Clone, Default)]
+struct Hosts(std::sync::Arc<(Mutex<HashMap<String, Host>>, std::sync::Condvar)>);
+
+/// The one run on a host; the next may start when it is dropped.
+struct Turn {
+    hosts: Hosts,
+    key: String,
+}
+
+impl Hosts {
+    /// Waits for the host; `None` when `stopped` says so first.
+    fn turn(&self, key: &str, stopped: impl Fn() -> bool) -> Option<Turn> {
+        let (hosts, free) = &*self.0;
+        let mut map = hosts.lock();
+        loop {
+            if stopped() {
+                return None;
+            }
+            let host = map.entry(key.to_string()).or_default();
+            if !host.busy {
+                host.busy = true;
+                return Some(Turn {
+                    hosts: self.clone(),
+                    key: key.to_string(),
+                });
+            }
+            let wait = std::time::Duration::from_millis(100);
+            map = match free.wait_timeout(map, wait) {
+                Ok((map, _)) => map,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+    }
+}
+
+impl Turn {
+    fn left(&self) -> Option<Left> {
+        let mut map = self.hosts.0.0.lock();
+        map.get_mut(&self.key).and_then(|h| h.left.take())
+    }
+
+    fn leave(&self, left: Left) {
+        let mut map = self.hosts.0.0.lock();
+        map.entry(self.key.clone()).or_default().left = Some(left);
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if let Some(h) = self.hosts.0.0.lock().get_mut(&self.key) {
+            h.busy = false;
+        }
+        self.hosts.0.1.notify_all();
+    }
 }
 
 /// A number that differs from run to run, below `n`.
@@ -456,10 +520,7 @@ fn techniques() -> Vec<Technique> {
     vec![
         // Not 2, 4 or 8, which an application may use itself.
         Technique::Spaces([3, 5, 6, 7, 9][pick(5)]),
-        // Before the status, which as a text shows only as a general 500.
         Technique::ExposedHeader(format!("wp{}", util::rnd_id(6).to_ascii_lowercase())),
-        // Statuses no application answers a broken body with.
-        Technique::Status([506, 507, 508, 510][pick(4)]),
         Technique::HeadMethod,
     ]
 }
@@ -515,7 +576,37 @@ impl RequestCheck for ServerSidePrototypePollution {
                 None => Err(NoAnswer::NotSent),
             }
         };
-        let Some(hit) = probe_all(&cx.req, &vectors, &techniques(), &mut send) else {
+        let hosts: Hosts = cx.shared.tool_state.get_or_insert();
+        let key = format!("{}:{}", cx.host, cx.port);
+        let Some(turn) = hosts.turn(&key, || cx.stopped()) else {
+            return;
+        };
+        if let Some(left) = turn.left() {
+            // A later scan looks again: the server may have been restarted.
+            let same_scan = left
+                .scope
+                .ptr_eq(&std::sync::Arc::downgrade(&cx.host_scope));
+            let gone = !same_scan
+                && send(&left.trigger, For::Probe).is_ok_and(|r| !left.technique.seen(&r));
+            if !gone {
+                turn.leave(left);
+                return;
+            }
+        }
+        let outcome = probe_all(&cx.req, &vectors, &techniques(), &mut send);
+        if let Some((technique, trigger)) = outcome.left {
+            cx.shared.log(&format!(
+                "Server-side prototype pollution check: {key} may still have \"{}\" set on Object.prototype. The check sets nothing more there until a later scan finds the effect gone.",
+                technique.key()
+            ));
+            turn.leave(Left {
+                technique,
+                trigger,
+                scope: std::sync::Arc::downgrade(&cx.host_scope),
+            });
+        }
+        drop(turn);
+        let Some(hit) = outcome.hit else {
             return;
         };
         let text = hit.vector.text();
@@ -539,7 +630,7 @@ impl RequestCheck for ServerSidePrototypePollution {
         let detail = format!(
             "The application copies request data into an object without dropping the members that lead to the prototype, so a request can change properties of Object.prototype for the whole server process, for every user.<br><br>A request that set <b>{key}</b> to {set} through {place} changed a later answer: {effect}.<br><br>{after}",
             place = hit.vector.place(),
-            effect = hit.technique.effect(text),
+            effect = hit.technique.effect(),
         );
         let ev: Vec<_> = hit
             .exchanges
@@ -552,14 +643,9 @@ impl RequestCheck for ServerSidePrototypePollution {
             })
             .collect();
         let mut i = mk("high", self.issue(), &cx.entry, detail).with_evidence(ev);
-        // Firm where the effect carries a value of this run's choosing. A
-        // status that only turns into the general 500, and HEAD missing
-        // from Allow, could have another cause.
-        let exact = match hit.technique {
-            Technique::Spaces(_) | Technique::ExposedHeader(_) => true,
-            Technique::Status(_) => !text,
-            Technique::HeadMethod => false,
-        };
+        // Firm where the effect carries a value of this run's choosing. HEAD
+        // missing from Allow could have another cause.
+        let exact = hit.technique != Technique::HeadMethod;
         i.confidence = if exact { "Firm" } else { "Tentative" }.into();
         cx.report(vec![i]);
     }

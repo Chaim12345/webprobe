@@ -7,6 +7,8 @@
 use super::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 /// How the model's application copies request data.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -125,24 +127,7 @@ impl Process {
             .to_ascii_lowercase()
             .contains("content-type: application/json");
         let doc: Value = if json {
-            match serde_json::from_str(body) {
-                Ok(doc) => doc,
-                Err(_) => {
-                    // http-errors: `err.status || 400`, and anything that
-                    // is not a number from 400 to 599 becomes 500.
-                    let status = match self.proto.get("status") {
-                        Some(Value::Number(n)) if n.as_u64() != Some(0) => {
-                            match n.as_u64().unwrap_or(0) {
-                                s @ 400..=599 => s as u16,
-                                _ => 500,
-                            }
-                        }
-                        Some(Value::String(s)) if !s.is_empty() => 500,
-                        _ => 400,
-                    };
-                    return reply(status, &headers, "SyntaxError");
-                }
-            }
+            serde_json::from_str(body).expect("only bodies that parse are sent")
         } else {
             Value::Null
         };
@@ -199,7 +184,6 @@ fn all() -> Vec<Technique> {
     vec![
         Technique::Spaces(7),
         Technique::ExposedHeader("wpmark".into()),
-        Technique::Status(510),
         Technique::HeadMethod,
     ]
 }
@@ -212,7 +196,7 @@ fn run(
     vectors: &[Vector],
     techniques: &[Technique],
 ) -> Option<PollutionHit> {
-    probe_all(req, vectors, techniques, &mut |r, _| Ok(p.answer(r)))
+    probe_all(req, vectors, techniques, &mut |r, _| Ok(p.answer(r))).hit
 }
 
 #[test]
@@ -259,7 +243,7 @@ fn the_next_technique_is_tried_where_one_has_no_effect() {
     p.old_express = false;
     p.cors = false;
     let hit = run(&mut p, POST, &VECTORS, &all()).unwrap();
-    assert_eq!(hit.technique, Technique::Status(510));
+    assert_eq!(hit.technique, Technique::HeadMethod);
     assert_eq!(hit.undone, Undone::Yes);
     assert!(p.as_found(), "{:?}", p.proto);
     // The first technique was tried and set back as well.
@@ -272,22 +256,14 @@ fn a_get_request_is_probed_through_its_query_string() {
     let hit = run(&mut p, GET, &[Vector::Query], &all()).unwrap();
     assert_eq!((hit.vector, hit.undone), (Vector::Query, Undone::Yes));
     assert!(p.as_found(), "{:?}", p.proto);
-    // The trigger of the status technique is a POST of a broken body.
     let mut p = Process::new(Copies::Query(0));
     p.old_express = false;
     p.cors = false;
     let hit = run(&mut p, GET, &[Vector::Query], &all()).unwrap();
-    assert_eq!(hit.technique, Technique::Status(510));
-    assert!(
-        hit.exchanges[1]
-            .0
-            .starts_with("POST /search?q=1 HTTP/1.1\r\n")
-    );
-    assert!(hit.exchanges[1].0.ends_with("\r\n\r\n{"));
+    assert_eq!(hit.technique, Technique::HeadMethod);
     assert_eq!(
-        status_body(&hit.exchanges[1].1).0,
-        500,
-        "a text is no status"
+        hit.exchanges[1].0,
+        "OPTIONS /search?q=1 HTTP/1.1\r\nHost: t\r\n\r\n"
     );
     assert!(p.as_found(), "{:?}", p.proto);
 }
@@ -323,6 +299,7 @@ fn an_answer_that_never_comes_leaves_the_outcome_open() {
             }
         },
     )
+    .hit
     .unwrap();
     assert_eq!(hit.undone, Undone::Unknown);
     assert!(p.as_found());
@@ -353,7 +330,6 @@ fn only_plain_values_are_sent_and_the_spaces_fit_express() {
         for t in techniques() {
             match &t {
                 Technique::Spaces(n) => assert!((3..=9).contains(n) && ![4, 8].contains(n)),
-                Technique::Status(code) => assert!((500..600).contains(code)),
                 Technique::ExposedHeader(name) => {
                     assert!(
                         name.bytes()
@@ -381,10 +357,10 @@ fn the_property_is_carried_in_the_body_or_the_query() {
     assert_eq!(doc, json!({"name": "a", "__proto__": {"json spaces": 7}}));
     assert!(head.contains(&format!("Content-Length: {}", body.len())));
     let r = Vector::JsonConstructor
-        .carry(POST, "status", &json!(510))
+        .carry(POST, "head", &json!(true))
         .unwrap();
     let doc: Value = serde_json::from_str(r.split_once("\r\n\r\n").unwrap().1).unwrap();
-    assert_eq!(doc["constructor"], json!({"prototype": {"status": 510}}));
+    assert_eq!(doc["constructor"], json!({"prototype": {"head": true}}));
     // A body that is no JSON object carries nothing.
     assert!(Vector::JsonProto.carry(GET, "x", &v).is_none());
     assert!(
@@ -417,81 +393,82 @@ fn effects_are_read_from_answers() {
     assert_eq!(indent_of(b"{\n       \"ok\": true\n}"), Some(7));
     assert_eq!(indent_of(b"{\"ok\":true}"), None);
     let t = Technique::Spaces(7);
-    assert!(t.ready(false, &resp("200 OK", "{\"ok\":true}")));
-    assert!(!t.ready(false, &resp("200 OK", "<html>")), "no JSON answer");
+    assert!(t.ready(&resp("200 OK", "{\"ok\":true}")));
+    assert!(!t.ready(&resp("200 OK", "<html>")), "no JSON answer");
     assert!(
-        !t.ready(false, &resp("200 OK", "{\n  \"ok\": true\n}")),
+        !t.ready(&resp("200 OK", "{\n  \"ok\": true\n}")),
         "indented already"
     );
-    let t = Technique::Status(510);
-    assert!(t.ready(false, &resp("400 Bad Request", "")));
-    assert!(!t.ready(false, &resp("404 Not Found", "")));
-    assert!(t.seen(false, &resp("510 Not Extended", "")));
-    assert!(!t.seen(false, &resp("500 Internal Server Error", "")));
-    assert!(t.seen(true, &resp("500 Internal Server Error", "")));
     let t = Technique::ExposedHeader("wpmark".into());
-    assert!(
-        !t.ready(false, &resp("200 OK", "")),
-        "no CORS headers at all"
-    );
-    assert!(t.ready(false, &resp("200 OK\r\nAccess-Control-Allow-Origin: *", "")));
-    assert!(t.seen(
-        false,
-        &resp("200 OK\r\naccess-control-expose-headers: X-A, wpmark", "")
-    ));
-    assert!(!t.seen(
-        false,
-        &resp("200 OK\r\nAccess-Control-Expose-Headers: wpmarker", "")
-    ));
+    assert!(!t.ready(&resp("200 OK", "")), "no CORS headers at all");
+    assert!(t.ready(&resp("200 OK\r\nAccess-Control-Allow-Origin: *", "")));
+    assert!(t.seen(&resp(
+        "200 OK\r\naccess-control-expose-headers: X-A, wpmark",
+        ""
+    )));
+    assert!(!t.seen(&resp(
+        "200 OK\r\nAccess-Control-Expose-Headers: wpmarker",
+        ""
+    )));
     let t = Technique::HeadMethod;
-    assert!(t.ready(false, &resp("200 OK\r\nAllow: GET,HEAD", "")));
-    assert!(
-        !t.ready(false, &resp("204 No Content", "")),
-        "no Allow header"
-    );
-    assert!(t.seen(false, &resp("200 OK\r\nAllow: GET", "")));
-    assert!(!t.seen(false, &resp("200 OK\r\nAllow: GET, head", "")));
+    assert!(t.ready(&resp("200 OK\r\nAllow: GET,HEAD", "")));
+    assert!(!t.ready(&resp("204 No Content", "")), "no Allow header");
+    assert!(t.seen(&resp("200 OK\r\nAllow: GET", "")));
+    assert!(!t.seen(&resp("200 OK\r\nAllow: GET, head", "")));
     // The OPTIONS trigger has no body and none of its headers.
     let o = t.trigger(POST).unwrap();
     assert_eq!(o, "OPTIONS /p HTTP/1.1\r\nHost: t\r\n\r\n");
+}
+
+/// The process behind a listener on 127.0.0.1. `stop` is a scan to stop
+/// at the request of that number.
+fn serve(process: &Arc<Mutex<Process>>, stop: Option<(Arc<crate::net::Shared>, usize)>) -> u16 {
+    let target = process.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    super::super::tests::lab_serve(listener, move |_, _, raw| {
+        let mut p = target.lock();
+        let answer = String::from_utf8(p.answer(raw)).unwrap();
+        if let Some((scan, _)) = stop.as_ref().filter(|(_, at)| p.requests.len() == *at) {
+            scan.scan.run().stop.store(true, Ordering::SeqCst);
+            // As `tasks::cancel` does: this very request is cut off.
+            crate::net::abort_scanner_sends(scan);
+        }
+        answer.replace(
+            "\r\nContent-Length",
+            "\r\nConnection: close\r\nContent-Length",
+        )
+    })
+}
+
+fn own_checks() -> Arc<crate::net::Shared> {
+    let shared = crate::net::Shared::in_memory();
+    shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
+    shared
+}
+
+/// A scan's context for the POST request, a scan of its own.
+fn post_ctx(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
+    let mut cx = super::super::timing_gate_tests::ctx(shared, port);
+    cx.entry.method = "POST".into();
+    cx.req = POST.replace("Host: t", &format!("Host: 127.0.0.1:{port}"));
+    cx.parts = util::parse_http(cx.req.as_bytes());
+    cx
 }
 
 /// The whole check over the wire: the issue's text, and a scan stopped
 /// while a property is set still puts it back (#1837).
 #[test]
 fn the_check_reports_what_it_did_and_a_stopped_scan_puts_back() {
-    use std::sync::Arc;
-    use std::sync::atomic::Ordering;
-    use webprobe_support::sync::Mutex;
+    let _tool = crate::net::tool_scope("Scanner");
     // 0: never stopped. Otherwise the scan is stopped at that request.
     for stop_at in 0..=8 {
-        let shared = crate::net::Shared::in_memory();
-        shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
+        let shared = own_checks();
         let mut process = Process::new(Copies::JsonProto);
         process.old_express = false;
         process.cors = false;
         let process = Arc::new(Mutex::new(process));
-        let (scan, target) = (shared.clone(), process.clone());
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = super::super::tests::lab_serve(listener, move |_, _, raw| {
-            let mut p = target.lock();
-            let answer = String::from_utf8(p.answer(raw)).unwrap();
-            if p.requests.len() == stop_at {
-                scan.scan.run().stop.store(true, Ordering::SeqCst);
-                // As `tasks::cancel` does: this very request is cut off.
-                crate::net::abort_scanner_sends(&scan);
-            }
-            answer.replace(
-                "\r\nContent-Length",
-                "\r\nConnection: close\r\nContent-Length",
-            )
-        });
-        let mut cx = super::super::timing_gate_tests::ctx(&shared, port);
-        cx.entry.method = "POST".into();
-        cx.req = POST.replace("Host: t", &format!("Host: 127.0.0.1:{port}"));
-        cx.parts = util::parse_http(cx.req.as_bytes());
-        let _tool = crate::net::tool_scope("Scanner");
-        ServerSidePrototypePollution.run(&cx);
+        let port = serve(&process, Some((shared.clone(), stop_at)));
+        ServerSidePrototypePollution.run(&post_ctx(&shared, port));
         let p = process.lock();
         assert!(p.as_found(), "stopped at {stop_at}: {:?}", p.proto);
         if stop_at == 0 {
@@ -500,12 +477,120 @@ fn the_check_reports_what_it_did_and_a_stopped_scan_puts_back() {
                 .iter()
                 .find(|i| i.name == "Server-side prototype pollution")
                 .expect("reported");
-            assert_eq!((i.sev.as_str(), i.confidence.as_str()), ("high", "Firm"));
-            assert!(i.detail.contains("<b>status</b>"), "{}", i.detail);
+            assert_eq!(
+                (i.sev.as_str(), i.confidence.as_str()),
+                ("high", "Tentative")
+            );
+            assert!(i.detail.contains("<b>head</b>"), "{}", i.detail);
             assert!(i.detail.contains("__proto__"), "{}", i.detail);
             assert!(i.detail.contains("the effect was gone"), "{}", i.detail);
             assert!(i.detail.contains("until the server process is restarted"));
             assert_eq!(i.evidence.len(), 4);
         }
     }
+}
+
+/// After a property could not be put back, no other request of the scan
+/// sets one on that host. A later scan looks first.
+#[test]
+fn a_host_that_keeps_a_property_is_left_alone_until_it_is_restarted() {
+    let _tool = crate::net::tool_scope("Scanner");
+    let shared = own_checks();
+    let mut process = Process::new(Copies::JsonProto);
+    process.keeps_truthy_only = true;
+    let process = Arc::new(Mutex::new(process));
+    let port = serve(&process, None);
+    let first = post_ctx(&shared, port);
+    ServerSidePrototypePollution.run(&first);
+    let set = |p: &Process| p.proto.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(set(&process.lock()), ["json spaces"]);
+    assert_eq!(shared.issues.lock().len(), 1);
+    assert!(
+        shared.issues.lock()[0]
+            .detail
+            .contains("could not put it back")
+    );
+
+    // Another request of the same scan: nothing at all is sent.
+    let sent = process.lock().requests.len();
+    let mut same = post_ctx(&shared, port);
+    same.host_scope = first.host_scope.clone();
+    ServerSidePrototypePollution.run(&same);
+    assert_eq!(process.lock().requests.len(), sent);
+
+    // A later scan looks once, sees the effect and sets nothing.
+    ServerSidePrototypePollution.run(&post_ctx(&shared, port));
+    assert_eq!(process.lock().requests.len(), sent + 1);
+    assert_eq!(set(&process.lock()), ["json spaces"]);
+
+    // The server was restarted, and mends its ways: the check runs again.
+    {
+        let mut p = process.lock();
+        p.proto.clear();
+        p.keeps_truthy_only = false;
+    }
+    ServerSidePrototypePollution.run(&post_ctx(&shared, port));
+    assert!(process.lock().requests.len() > sent + 3);
+    assert!(process.lock().as_found());
+}
+
+/// Requests audited at the same time take turns on one host, so none sees
+/// what another has set.
+#[test]
+fn requests_audited_together_take_turns_on_a_host() {
+    let shared = own_checks();
+    let process = Arc::new(Mutex::new(Process::new(Copies::JsonProto)));
+    let port = serve(&process, None);
+    std::thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| {
+                let _tool = crate::net::tool_scope("Scanner");
+                ServerSidePrototypePollution.run(&post_ctx(&shared, port));
+            });
+        }
+    });
+    let p = process.lock();
+    assert!(p.as_found(), "{:?}", p.proto);
+    let issues = shared.issues.lock();
+    assert!(!issues.is_empty());
+    for i in issues.iter() {
+        assert!(i.detail.contains("the effect was gone"), "{}", i.detail);
+    }
+    // Each run's requests lie together: set, look, set back, look.
+    let sets: Vec<bool> = p
+        .requests
+        .iter()
+        .filter_map(|r| {
+            let body: Value = serde_json::from_str(r.split_once("\r\n\r\n")?.1).ok()?;
+            Some(!body.get("__proto__")?.get("json spaces")?.is_null())
+        })
+        .collect();
+    assert_eq!(sets, [true, false].repeat(6));
+}
+
+/// The request itself is sent once before anything is set, though two
+/// techniques look at its answer.
+#[test]
+fn the_request_is_sent_once_where_nothing_can_be_tried() {
+    let mut sent = Vec::new();
+    let o = probe_all(GET, &[Vector::Query], &all(), &mut |r, _| {
+        sent.push(r.to_string());
+        Ok(b"HTTP/1.1 200 OK\r\n\r\n<html>".to_vec())
+    });
+    assert!(o.hit.is_none() && o.left.is_none());
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[0], GET);
+    assert!(sent[1].starts_with("OPTIONS "));
+}
+
+/// A request that sets back and gets no answer counts as not put back.
+#[test]
+fn a_lost_undo_is_remembered_even_without_a_finding() {
+    let mut p = Process::new(Copies::Safely);
+    let o = probe_all(POST, &VECTORS, &all(), &mut |r, why| match why {
+        For::Restore => Err(NoAnswer::Lost),
+        For::Probe => Ok(p.answer(r)),
+    });
+    assert!(o.hit.is_none());
+    assert_eq!(o.left.unwrap().0, Technique::Spaces(7));
 }
