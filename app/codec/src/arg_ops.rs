@@ -494,9 +494,10 @@ fn gcm(key: &[u8], iv: &[u8], aad: &[u8], msg: &[u8], seal: bool) -> Result<Vec<
 /// GCM gives the ciphertext followed by its 16-byte tag, and reads that.
 fn aes(args: &[&[u8]], text: &[u8], encrypt: bool) -> Result<Vec<u8>, DecodeError> {
     let key = bytes_of(args[0], "key")?;
+    // A mode left empty before a vector is the usual one, like no mode.
     let (mode, padded) = match args.get(1) {
-        Some(t) => transformation(&String::from_utf8_lossy(t))?,
-        None => (Mode::Cbc, true),
+        Some(t) if !t.trim_ascii().is_empty() => transformation(&String::from_utf8_lossy(t))?,
+        _ => (Mode::Cbc, true),
     };
     let iv = bytes_of(
         args.get(2).copied().unwrap_or_default(),

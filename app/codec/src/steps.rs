@@ -173,6 +173,13 @@ mod tests {
     fn empty_arguments_at_the_end_are_not_given() {
         let args = ["0123456789abcdef", "ECB", "", ""];
         assert!(step("aes-encrypt", &args).run(b"text").is_ok());
+        // An empty mode before a vector is the usual mode, CBC.
+        let key = "0123456789abcdef";
+        let iv = "abcdef0123456789";
+        assert_eq!(
+            step("aes-encrypt", &[key, "", iv]).run(b"text").unwrap(),
+            step("aes-encrypt", &[key, "CBC", iv]).run(b"text").unwrap()
+        );
         assert_eq!(step("replace", &["a", ""]).run(b"banana").unwrap(), b"bnn");
         assert_eq!(step("base64-encode", &[""]).run(b"hi").unwrap(), b"aGk=");
     }
