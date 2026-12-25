@@ -33,6 +33,8 @@ pub struct ExtView {
     /// F-21: unanswered "may this extension use WebProbe AI?" questions.
     pub ai_consent: crate::extensions_ui::AiConsent,
     pub tab_at: f64,
+    /// The extensions' message editors, beside the message shown (#1769).
+    pub follow: crate::ext_follow::Follow,
     /// Extensions > Custom scan checks: path of the BCheck file to load.
     pub bcheck_load_path: String,
     /// Extensions > Custom scan checks: cached parse summaries (R-14).
@@ -89,6 +91,7 @@ impl Default for ExtView {
             tab_busy: Default::default(),
             restarting: Default::default(),
             tab_at: 0.0,
+            follow: Default::default(),
             bcheck_load_path: String::new(),
             bcheck_ui_cache: Default::default(),
             search: String::new(),

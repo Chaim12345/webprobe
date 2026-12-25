@@ -56,6 +56,35 @@ pub fn mr_applies(shared: &Shared, host: &str, port: u16, https: bool, request: 
         )
 }
 
+/// The proxy's match and replace rules for requests, applied to a request
+/// to `host` that is about to go upstream: an HTTP request or a WebSocket
+/// upgrade. Out of the rules' scope it is returned as it is. With conversion
+/// tags switched on for the rules, the tags make the replacements, so that a
+/// tag never goes to a target as it is written.
+pub fn request_rules_applied(
+    shared: &Shared,
+    host: &str,
+    port: u16,
+    https: bool,
+    request: &[u8],
+) -> Vec<u8> {
+    if !mr_applies(shared, host, port, https, request) {
+        return request.to_vec();
+    }
+    let rules = shared.mr.request.lock().clone();
+    let tags = super::rule_text().and_then(|tags| tags.replacements(shared));
+    rules.apply_made(
+        request,
+        &webprobe_analysis::rules::MessageContext {
+            host,
+            port,
+            secure: https,
+            request: None,
+        },
+        tags.as_deref(),
+    )
+}
+
 pub fn append_cookie(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
     let p = util::parse_http(raw);
     if let Some(existing) = util::get_header(&p.headers, "Cookie") {
@@ -257,6 +286,10 @@ pub struct IncomingRequestEdits {
     /// (off): a host whose certificate the client refuses is passed through
     /// from its next connection.
     pub tls_pass_through_auto_add: bool,
+    /// TLS pass through's `apply_to_out_of_scope_items`: while out-of-scope
+    /// items are not logged, a host that can hold nothing in scope is
+    /// tunnelled, not decrypted.
+    pub tls_pass_through_out_of_scope: bool,
 }
 
 /// Where the head of an edited message ends: the offset of its blank
@@ -517,6 +550,7 @@ impl Default for IncomingRequestEdits {
             tool_requests_in_history: true,
             set_connection_header_on_requests: true,
             tls_pass_through_auto_add: false,
+            tls_pass_through_out_of_scope: true,
         }
     }
 }

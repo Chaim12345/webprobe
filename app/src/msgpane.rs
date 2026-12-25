@@ -69,6 +69,8 @@ pub struct PaneState {
     pub(crate) cache: Option<ViewCache>,
     /// The "JSON Web Token" view, offered when the message holds a token.
     pub(crate) jwt: crate::jwt_tab::Pane,
+    /// The "ViewState" view, offered when the message holds ASP.NET state.
+    pub(crate) viewstate: crate::viewstate_tab::Pane,
     /// The "GraphQL" tab of an editable pane (NX-17).
     pub(crate) gql: Option<Box<crate::gql_tab::Slot>>,
     /// The identity of the bytes the next `message_pane` call shows, when
@@ -81,10 +83,18 @@ pub struct PaneState {
     pub(crate) page_from: Option<crate::render_tab::Source>,
     /// The Render tab shows a page's text, not its picture.
     pub(crate) render_as_text: bool,
+    /// The extension editors that handle the message, shown beside the view
+    /// tabs, and the one just clicked. The caller sets and takes them.
+    pub(crate) editors: std::sync::Arc<[crate::ext_follow::Editor]>,
+    pub(crate) editor_picked: Option<crate::ext_follow::Editor>,
     /// What the last frame of a pane cost (#1693, #1876).
     pub(crate) work: FrameWork,
     /// What an editable pane worked out for the text it holds.
     pub(crate) edit: EditCache,
+    /// The bytes the text of an editable pane stands for, when the caller has
+    /// them (#2047): the views show and change these, and a pane without them
+    /// looks the body up by its text ([`hex_bytes`]).
+    pub(crate) raw: Option<Vec<u8>>,
 }
 
 /// What an editable pane keeps until its text, the search or the colours
@@ -133,12 +143,16 @@ impl Default for PaneState {
             focused: false,
             cache: None,
             jwt: Default::default(),
+            viewstate: Default::default(),
             gql: None,
             stable: None,
             page_from: None,
             render_as_text: false,
+            editors: Default::default(),
+            editor_picked: None,
             work: FrameWork::default(),
             edit: EditCache::default(),
+            raw: None,
         }
     }
 }
@@ -163,23 +177,30 @@ impl PaneState {
     }
 }
 
-/// A pane's view tabs, with the JWT one when the message holds a token.
+/// A pane's view tabs, with the JWT one when the message holds a token and
+/// the ViewState one when it holds ASP.NET state (`extra`, in that order).
 /// `view` falls back to `fallback` when the tab it names is not offered.
-fn view_tabs(ui: &mut Ui, base: &[&str], has_jwt: bool, view: &mut usize, fallback: usize) {
+fn view_tabs(ui: &mut Ui, base: &[&str], extra: [bool; 2], view: &mut usize, fallback: usize) {
+    const EXTRA: [(usize, &str); 2] = [
+        (crate::jwt_tab::VIEW, crate::jwt_tab::LABEL),
+        (crate::viewstate_tab::VIEW, crate::viewstate_tab::LABEL),
+    ];
+    let offered: Vec<(usize, &str)> = EXTRA
+        .into_iter()
+        .zip(extra)
+        .filter_map(|(tab, on)| on.then_some(tab))
+        .collect();
     let mut labels = base.to_vec();
-    if has_jwt {
-        labels.push(crate::jwt_tab::LABEL);
-    }
-    let on_jwt = has_jwt && *view == crate::jwt_tab::VIEW;
-    if !on_jwt && *view >= base.len() {
+    labels.extend(offered.iter().map(|tab| tab.1));
+    let on_extra = offered.iter().position(|tab| tab.0 == *view);
+    if on_extra.is_none() && *view >= base.len() {
         *view = fallback;
     }
-    let current = if on_jwt { base.len() } else { *view };
+    let current = on_extra.map_or(*view, |i| base.len() + i);
     if let Some(v) = underline_tabs(ui, &labels, current, 13.0) {
-        *view = if v == base.len() {
-            crate::jwt_tab::VIEW
-        } else {
-            v
+        *view = match offered.get(v.wrapping_sub(base.len())) {
+            Some(tab) if v >= base.len() => tab.0,
+            _ => v,
         };
     }
 }
@@ -684,6 +705,8 @@ pub(crate) struct ViewCache {
     page: crate::render_tab::Slot,
     /// The message's JSON Web Tokens, looked for once.
     jwt: Option<std::sync::Arc<Vec<webprobe_core::jwt_editor::Found>>>,
+    /// The message's ASP.NET state fields, looked for once.
+    viewstate: Option<std::sync::Arc<webprobe_core::viewstate::Found>>,
     /// The selection in the Pretty (true) or Raw view: where the drag
     /// started and where it is now. It belongs to this message, so it goes
     /// with the cache.
@@ -816,6 +839,7 @@ impl ViewCache {
             body: None,
             page: Default::default(),
             jwt: None,
+            viewstate: None,
             graphql: None,
             kind: crate::body_kind::BodyKind::Text,
             tokens: None,
@@ -842,6 +866,20 @@ impl ViewCache {
             .get_or_insert_with(|| {
                 work.built += bytes.len();
                 std::sync::Arc::new(crate::jwt_tab::tokens(bytes, clipped))
+            })
+            .clone()
+    }
+    /// The ASP.NET state fields of the message, found when it is first shown.
+    fn viewstate_fields(
+        &mut self,
+        bytes: &[u8],
+        clipped: bool,
+        work: &mut FrameWork,
+    ) -> std::sync::Arc<webprobe_core::viewstate::Found> {
+        self.viewstate
+            .get_or_insert_with(|| {
+                work.built += bytes.len();
+                std::sync::Arc::new(crate::viewstate_tab::fields(bytes, clipped))
             })
             .clone()
     }
@@ -1488,6 +1526,21 @@ fn rows_in_view(ui: &Ui, top: f32, row_h: f32, total: usize) -> (usize, usize) {
     (first.min(total), last.min(total))
 }
 
+/// Seconds the pointer rests on encoded text before it is shown decoded.
+const HOVER_REST: f32 = 0.4;
+
+/// Show what the encoded text at byte `at` of `line` says, if it is encoded.
+fn decoded_tooltip(ui: &Ui, view: &egui::Response, line: &str, at: usize) {
+    let Some((how, text)) = crate::hover_decode::decoded_at(line, at) else {
+        return;
+    };
+    let anchor = egui::PopupAnchor::Pointer;
+    egui::Tooltip::always_open(ui.ctx().clone(), view.layer_id, view.id, anchor).show(|ui| {
+        ui.label(RichText::new(how).size(11.5).color(theme::ink_faint()));
+        ui.label(RichText::new(text).monospace());
+    });
+}
+
 /// The Pretty and Raw views (#1693): the lines, the rows they fall on and
 /// the search matches are cached per message; a frame lays out and paints
 /// the rows in view and nothing else. Returns the number of highlights.
@@ -1672,6 +1725,22 @@ fn text_view(
     let selection = ordered(cache.sel, pretty);
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        let in_text =
+            |at: &egui::Pos2| at.x >= text_left && at.y < rect.top() + total_rows as f32 * row_h;
+        let hover = response.hover_pos().filter(in_text);
+        let idle = !st.show_np && !ui.input(|i| i.pointer.any_down());
+        if let Some(at) = hover.filter(|_| idle)
+            && crate::ui_prefs::with(|p| p.editor.decode_on_hover)
+        {
+            let rested = ui.input(|i| i.pointer.time_since_last_movement());
+            if rested < HOVER_REST {
+                let left = std::time::Duration::from_secs_f32(HOVER_REST - rested);
+                ui.ctx().request_repaint_after(left);
+            } else {
+                let at = place(at);
+                decoded_tooltip(ui, &response, &lines[at.line].1, at.byte);
+            }
+        }
     }
     cache.text_response = Some(response);
     let highlights = hits.as_ref().map_or(0, |h| h.total());
@@ -2103,16 +2172,18 @@ pub fn message_pane_ex(
                 let (shown, clipped) = preview_of(full);
                 let mut cache = take_cache(st, shown);
                 let tokens = cache.jwt_tokens(shown, clipped, &mut st.work);
+                let fields = cache.viewstate_fields(shown, clipped, &mut st.work);
                 // NX-17: a request that carries GraphQL gets a tab of its own.
                 let gql = if response {
                     None
                 } else {
                     cache.graphql(shown)
                 };
-                (cache, st.jwt.show(tokens), gql)
+                let extra = [st.jwt.show(tokens), st.viewstate.show(fields)];
+                (cache, extra, gql)
             });
             let gql = held.as_ref().and_then(|(_, _, gql)| gql.clone());
-            let has_jwt = held.as_ref().is_some_and(|(_, has, _)| *has);
+            let extra_tabs = held.as_ref().map_or([false; 2], |(_, extra, _)| *extra);
             let labels: &[&str] = if response {
                 &["Pretty", "Raw", "Hex", "Render"]
             } else if gql.is_some() {
@@ -2122,7 +2193,8 @@ pub fn message_pane_ex(
             };
             let tabs_rect = ui
                 .horizontal(|ui| {
-                    view_tabs(ui, labels, has_jwt, &mut st.view, 0);
+                    view_tabs(ui, labels, extra_tabs, &mut st.view, 0);
+                    st.editor_picked = crate::ext_follow::buttons(ui, &st.editors);
                     // The toggles only where they fit: in a narrow pane they used
                     // to sit on top of the last view tab.
                     if ui.available_width() < 96.0 {
@@ -2316,6 +2388,7 @@ pub fn message_pane_ex(
                         ui.add(egui::Label::new(galley));
                     }
                     crate::jwt_tab::VIEW => st.jwt.read_only(ui, id),
+                    crate::viewstate_tab::VIEW => st.viewstate.read_only(ui, id),
                     v => highlights = text_view(ui, st, &mut cache, bytes, v == 0, &font),
                     }
                 });
@@ -2364,8 +2437,10 @@ pub fn message_pane_ex(
                     }
                 }
                 None => {
-                    // Not over the JWT view: it would take its clicks.
+                    // Not over the JWT or ViewState view: it would take
+                    // their clicks.
                     if st.view != crate::jwt_tab::VIEW
+                        && st.view != crate::viewstate_tab::VIEW
                         && let Some(menu) = menu.as_mut()
                     {
                         ui.interact(
@@ -2477,12 +2552,21 @@ pub fn editable_pane_ex(
                 // The view writes into the bytes behind the text, which two
                 // tabs with the same text need not share (AR-09).
                 let has_jwt = if new_text || st.view == crate::jwt_tab::VIEW {
-                    st.jwt.scan(&jwt_message(text))
+                    st.jwt.scan(&message_of(st.raw.as_deref(), text))
                 } else {
                     st.jwt.has_tokens()
                 };
+                let has_viewstate = if new_text || st.view == crate::viewstate_tab::VIEW {
+                    st.viewstate.scan(&message_of(st.raw.as_deref(), text))
+                } else {
+                    st.viewstate.has_fields()
+                };
+                let extra_tabs = [has_jwt, has_viewstate];
                 let tabs_rect = ui
-                    .horizontal(|ui| view_tabs(ui, labels, has_jwt, &mut st.view, 1))
+                    .horizontal(|ui| {
+                        view_tabs(ui, labels, extra_tabs, &mut st.view, 1);
+                        st.editor_picked = crate::ext_follow::buttons(ui, &st.editors);
+                    })
                     .response
                     .rect;
                 ui.painter().hline(
@@ -2522,18 +2606,30 @@ pub fn editable_pane_ex(
                     }
                     if st.view == 2 {
                         // Edits go through the real bytes (AR-09).
-                        let raw = hex_bytes(text);
-                        for (i, b) in crate::widgets::HexGrid::new((id, "hex"), &raw).show(ui) {
-                            changed |= set_hex_byte(text, i, &format!("{b:02x}"));
+                        let edits = {
+                            let shown = message_of(st.raw.as_deref(), text);
+                            crate::widgets::HexGrid::new((id, "hex"), &shown).show(ui)
+                        };
+                        for (i, b) in edits {
+                            changed |= set_byte(&mut st.raw, text, i, b);
                         }
                         return;
                     }
                     if st.view == crate::jwt_tab::VIEW {
                         // The tokens were found in these same bytes.
-                        let new = st.jwt.editor(ui, id, &jwt_message(text));
+                        let new = (st.jwt).editor(ui, id, &message_of(st.raw.as_deref(), text));
                         if let Some(new) = new {
-                            util::remember_binary_body(&new);
-                            *text = String::from_utf8_lossy(&new).into_owned();
+                            set_message(&mut st.raw, text, new);
+                            changed = true;
+                        }
+                        return;
+                    }
+                    if st.view == crate::viewstate_tab::VIEW {
+                        // The fields were found in these same bytes.
+                        let new =
+                            (st.viewstate).editor(ui, id, &message_of(st.raw.as_deref(), text));
+                        if let Some(new) = new {
+                            set_message(&mut st.raw, text, new);
                             changed = true;
                         }
                         return;
@@ -2777,6 +2873,9 @@ pub fn editable_pane_ex(
             search_row(ui, id, st, highlights);
         },
     );
+    if changed && let Some(raw) = &mut st.raw {
+        *raw = webprobe_core::text_edit::apply(raw, text);
+    }
     changed
 }
 
@@ -2787,14 +2886,44 @@ pub fn hex_bytes(text: &str) -> Vec<u8> {
     util::restore_binary_body(text.as_bytes())
 }
 
-/// The message whose tokens the JSON Web Token tab shows and writes: with
-/// the bytes of a binary body, else the text itself, without a copy.
-fn jwt_message(text: &str) -> std::borrow::Cow<'_, [u8]> {
-    if text.contains('\u{fffd}') {
-        hex_bytes(text).into()
-    } else {
-        text.as_bytes().into()
+/// The message behind an editor's `text`, as the Hex, JSON Web Token and
+/// ViewState tabs show and write it: `raw` with what the text says now, or,
+/// without it, the text with the bytes of a remembered binary body. A text
+/// that says it all is not copied.
+fn message_of<'a>(raw: Option<&[u8]>, text: &'a str) -> std::borrow::Cow<'a, [u8]> {
+    if !text.contains('\u{fffd}') {
+        return text.as_bytes().into();
     }
+    match raw {
+        Some(raw) => webprobe_core::text_edit::apply(raw, text).into(),
+        None => hex_bytes(text).into(),
+    }
+}
+
+/// Put an edited `message` into an editor. One that is not text is kept in
+/// `raw` when the editor has it, else with the remembered binary bodies.
+fn set_message(raw: &mut Option<Vec<u8>>, text: &mut String, message: Vec<u8>) {
+    *text = String::from_utf8_lossy(&message).into_owned();
+    match raw {
+        Some(raw) => *raw = message,
+        None => util::remember_binary_body(&message),
+    }
+}
+
+/// Set byte `i` of the message in an editor, or append it when `i` is the
+/// message's length; false past that.
+fn set_byte(raw: &mut Option<Vec<u8>>, text: &mut String, i: usize, b: u8) -> bool {
+    let mut message = message_of(raw.as_deref(), text).into_owned();
+    if i > message.len() {
+        return false;
+    }
+    if i == message.len() {
+        message.push(b);
+    } else {
+        message[i] = b;
+    }
+    set_message(raw, text, message);
+    true
 }
 
 /// Set byte `i` of the message behind `text` from a two-digit hex cell;
@@ -2803,26 +2932,9 @@ fn jwt_message(text: &str) -> std::borrow::Cow<'_, [u8]> {
 /// UTF-8 the editor keeps a lossy text view and the bytes of the body are
 /// remembered, so the message is still sent as edited (AR-09). Bytes in
 /// the request line or headers that are not UTF-8 are not kept.
+#[cfg(test)]
 pub fn set_hex_byte(text: &mut String, i: usize, cell: &str) -> bool {
-    let Ok(b) = u8::from_str_radix(cell.trim(), 16) else {
-        return false;
-    };
-    let mut bytes = hex_bytes(text);
-    if i < bytes.len() {
-        bytes[i] = b;
-    } else if i == bytes.len() {
-        bytes.push(b);
-    } else {
-        return false;
-    }
-    *text = match String::from_utf8(bytes) {
-        Ok(s) => s,
-        Err(e) => {
-            util::remember_binary_body(e.as_bytes());
-            String::from_utf8_lossy(e.as_bytes()).into_owned()
-        }
-    };
-    true
+    u8::from_str_radix(cell.trim(), 16).is_ok_and(|b| set_byte(&mut None, text, i, b))
 }
 
 /// Inspector state: which sections are expanded, keyed by section name, so
@@ -2915,6 +3027,8 @@ pub fn inspector_ex(
     st: &mut InspectorState,
     editable: bool,
 ) -> Option<Vec<u8>> {
+    // Every section opened (true) or closed at once.
+    let mut all = None;
     ui.horizontal(|ui| {
         ui.add_space(10.0);
         ui.label(
@@ -2923,6 +3037,16 @@ pub fn inspector_ex(
                 .size(15.0)
                 .color(theme::ink()),
         );
+        if req.is_some() {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(8.0);
+                for (label, open) in [("Collapse all", false), ("Expand all", true)] {
+                    if ui.small_button(label).clicked() {
+                        all = Some(open);
+                    }
+                }
+            });
+        }
     });
     ui.add_space(6.0);
     // The Inspector parses the message every frame: a huge response is
@@ -2957,8 +3081,18 @@ pub fn inspector_ex(
         .rows_for((key, resp.map(response_head_key)), || {
             insp::sections(req, resp)
         });
+    if let Some(open) = all {
+        st.open.clear();
+        if open {
+            let names = sections.iter().map(|(section, _)| section.label());
+            st.open.extend(names.map(String::from));
+        }
+    }
     egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
-        let hidden = crate::ui_prefs::with(|p| p.side_panel.hidden_widgets.clone());
+        let (hidden, wrapped) = crate::ui_prefs::with(|p| {
+            let side = &p.side_panel;
+            (side.hidden_widgets.clone(), side.wrapped_widgets.clone())
+        });
         for (section, rows) in sections.iter().map(|(section, rows)| (*section, rows)) {
             let name = section.label();
             if hidden.iter().any(|h| h == name) {
@@ -3042,17 +3176,21 @@ pub fn inspector_ex(
                     let half = full * 0.5;
                     ui.painter().text(egui::pos2(hr.left() + 4.0, hr.center().y), egui::Align2::LEFT_CENTER, "Name", FontId::proportional(12.5), theme::ink());
                     ui.painter().text(egui::pos2(hr.left() + half + 4.0, hr.center().y), egui::Align2::LEFT_CENTER, "Value", FontId::proportional(12.5), theme::ink());
+                    let wrap = wrapped.iter().any(|w| w == name);
                     for (i, (k, v)) in rows.iter().enumerate() {
                         let sense = if can_edit { egui::Sense::click() } else { egui::Sense::hover() };
-                        let (rr, row) = ui.allocate_exact_size(egui::vec2(full, 22.0), sense);
+                        let k_text = inspector_text(ui, k, half - 8.0, ec.header_name, wrap);
+                        let v_text = inspector_text(ui, v, full - half - 20.0, ec.header_value, wrap);
+                        let height = (k_text.size().y.max(v_text.size().y) + 6.0).max(22.0);
+                        let (rr, row) = ui.allocate_exact_size(egui::vec2(full, height), sense);
                         let editing = matches!(&st.edit, Some((s, j, _, _)) if *s == section && *j == i);
                         if row.hovered() && can_edit || editing {
                             ui.painter().rect_filled(rr, 0.0, theme::zebra());
                         }
-                        ui.painter().text(egui::pos2(rr.left() + 4.0, rr.center().y), egui::Align2::LEFT_CENTER, k, FontId::proportional(12.5), ec.header_name);
-                        let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(rr.left() + half, rr.top()), egui::pos2(rr.right() - 16.0, rr.bottom())));
-                        clip.text(egui::pos2(rr.left() + half + 4.0, rr.center().y), egui::Align2::LEFT_CENTER, v, FontId::proportional(12.5), ec.header_value);
-                        ui.painter().text(egui::pos2(rr.right() - 8.0, rr.center().y), egui::Align2::CENTER_CENTER, "\u{203A}", FontId::proportional(14.0), theme::ink_dim());
+                        let at = rr.left_top() + egui::vec2(4.0, 3.0);
+                        ui.painter().galley(at, k_text, ec.header_name);
+                        ui.painter().galley(at + egui::vec2(half, 0.0), v_text, ec.header_value);
+                        ui.painter().text(egui::pos2(rr.right() - 8.0, rr.top() + 11.0), egui::Align2::CENTER_CENTER, "\u{203A}", FontId::proportional(14.0), theme::ink_dim());
                         if row.clicked() {
                             st.edit = if editing { None } else { Some((section, i, k.clone(), v.clone())) };
                         }
@@ -3085,6 +3223,24 @@ pub fn inspector_ex(
         st.edit = None;
     }
     out
+}
+
+/// A name or value of the Inspector: on one line that ends in an ellipsis when
+/// it is longer than `width`, or on as many as it needs with `wrap`. A value can
+/// be a whole upload, so there is an end to that too.
+fn inspector_text(
+    ui: &Ui,
+    text: &str,
+    width: f32,
+    colour: egui::Color32,
+    wrap: bool,
+) -> std::sync::Arc<egui::Galley> {
+    const LINES: usize = 100;
+    let font = FontId::proportional(12.5);
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, colour, width.max(1.0));
+    job.wrap.break_anywhere = true;
+    job.wrap.max_rows = if wrap { LINES } else { 1 };
+    ui.painter().layout_job(job)
 }
 
 /// The editor under an Inspector row: Name and Value fields with Apply
@@ -3223,14 +3379,14 @@ mod tests {
         let raw = request(token);
         util::remember_binary_body(&raw);
         let text = String::from_utf8_lossy(&raw).into_owned();
-        let message = jwt_message(&text);
+        let message = message_of(None, &text);
         assert_eq!(message, raw);
         let found = webprobe_core::jwt_editor::find(&message);
         assert_eq!(found.len(), 1);
         let new = webprobe_core::jwt_editor::replace(&message, &found[0], "eyJ9.e30.");
         assert_eq!(new, request("eyJ9.e30."));
         assert!(matches!(
-            jwt_message("GET / HTTP/1.1\r\n\r\n"),
+            message_of(None, "GET / HTTP/1.1\r\n\r\n"),
             std::borrow::Cow::Borrowed(_)
         ));
     }
@@ -3454,6 +3610,27 @@ mod tests {
         assert!(!set_hex_byte(&mut t, 1, "zz"));
         assert!(!set_hex_byte(&mut t, 9, "41"), "no gaps");
         assert_eq!(t, "PET /A");
+    }
+
+    /// #2047: an editor that has its message's bytes shows and changes those,
+    /// in the head as in the body, and nothing is looked up by the text.
+    #[test]
+    fn an_editor_with_the_bytes_of_its_message_works_on_them() {
+        let message = b"GET /caf\xe9-2047 HTTP/1.1\r\nHost: h\r\n\r\n\x89PNG\xfe".to_vec();
+        let mut text = String::from_utf8_lossy(&message).into_owned();
+        let mut raw = Some(message.clone());
+        assert_eq!(message_of(raw.as_deref(), &text), message);
+        // The body's first byte, then one after the end.
+        let body = message.len() - 5;
+        assert!(set_byte(&mut raw, &mut text, body, 0xff));
+        assert!(set_byte(&mut raw, &mut text, message.len(), 0x80));
+        assert!(!set_byte(&mut raw, &mut text, message.len() + 2, 0));
+        let mut want = message;
+        want[body] = 0xff;
+        want.push(0x80);
+        assert_eq!(raw.as_ref(), Some(&want));
+        assert_eq!(text, String::from_utf8_lossy(&want));
+        assert_eq!(util::binary_body_of(text.as_bytes()), None);
     }
 
     /// AR-09: a byte that is not UTF-8, typed into the body in the Hex tab,

@@ -3354,7 +3354,7 @@ fn ws_intercept_queues_edits_and_drops() {
                     let edited = if verdict.is_empty() {
                         None
                     } else {
-                        Some(verdict.to_string())
+                        Some(verdict.as_bytes().to_vec())
                     };
                     item.tx.send(edited).unwrap();
                     break;
@@ -3980,10 +3980,16 @@ fn invisible_proxying_uses_host_header() {
     pt.join().unwrap();
 }
 
-/// A-08: an absolute-form request is converted to origin-form upstream.
+/// A-08: an absolute-form request is converted to origin-form upstream, and
+/// a rule for the request line sees it that way too (#2050).
 #[test]
 fn absolute_form_forwarded_as_origin_form() {
+    use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
     let shared = Shared::new();
+    let mut rule = MrRule::new(MrScope::RequestFirstLine);
+    (rule.enabled, rule.is_regex) = (true, true);
+    (rule.match_, rule.replacement) = ("^GET /abs ".into(), "GET /ruled ".into());
+    *shared.mr.request.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin_port = origin.local_addr().unwrap().port();
     let ot = std::thread::spawn(move || {
@@ -4018,10 +4024,14 @@ fn absolute_form_forwarded_as_origin_form() {
     let upstream_req = ot.join().unwrap();
     let text = String::from_utf8_lossy(&upstream_req);
     assert!(
-        text.starts_with("GET /abs HTTP/1.1"),
+        text.starts_with("GET /ruled HTTP/1.1"),
         "upstream got: {text}"
     );
     pt.join().unwrap();
+    let entry = shared.history.last().unwrap();
+    assert!(entry.req_raw.starts_with(b"GET /ruled HTTP/1.1\r\n"));
+    let original = entry.orig_req.as_ref().unwrap();
+    assert!(original.starts_with(b"GET /abs HTTP/1.1\r\n"));
 }
 
 #[test]
@@ -4185,6 +4195,76 @@ fn a_stored_response_is_served_by_its_link_only() {
         assert!(!text.contains("Location:"), "{path}: {text}");
     }
     assert!(!shared.events.lock().join("\n").contains(&name));
+}
+
+/// "Request in browser" of a PUT with a binary body, as a browser follows it:
+/// the server gets the stored request, and history shows it.
+#[test]
+fn a_repeated_put_reaches_the_server_as_it_was() {
+    let shared = Shared::in_memory();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = origin.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = origin.accept().unwrap();
+        let request = read_request(&mut stream).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .unwrap();
+        request
+    });
+    let body = [0x89, b'&', 0xff, b'=', 0x00];
+    let mut stored =
+        format!("PUT /img HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 5\r\n\r\n")
+            .into_bytes();
+    stored.extend(body);
+    let id = offer_browser_request(
+        &shared,
+        HistEntry {
+            method: "PUT".into(),
+            host: "127.0.0.1".into(),
+            port,
+            req_raw: stored.into(),
+            ..Default::default()
+        },
+    );
+    let link = browser_link(&shared, &format!("/repeat/tool/{id}"));
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let proxy_shared = shared.clone();
+    let t = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (stream, _) = proxy.accept().unwrap();
+            handle_conn(proxy_shared.clone(), stream);
+        }
+    });
+    let get = |url: &str, host: &str| {
+        let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            client,
+            "GET {url} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).unwrap();
+        String::from_utf8_lossy(&answer).into_owned()
+    };
+    let address = format!("http://127.0.0.1:{port}/img");
+    let redirect = get(&link, "webprobe");
+    assert!(
+        redirect.contains(&format!("Location: {address}\r\n")),
+        "{redirect}"
+    );
+    let answer = get(&address, &format!("127.0.0.1:{port}"));
+    assert!(answer.ends_with("ok"), "{answer}");
+    t.join().unwrap();
+    let sent = server.join().unwrap();
+    assert!(sent.starts_with(b"PUT /img HTTP/1.1\r\n"));
+    assert!(sent.ends_with(&body), "{sent:?}");
+    let row = shared.history.last().expect("a history row");
+    assert_eq!((row.method.as_str(), row.path.as_str()), ("PUT", "/img"));
 }
 
 /// Burp's "Disable web interface at http://burpsuite": the proxy stops
@@ -6027,6 +6107,76 @@ fn unreachable_websocket_server_gets_a_marked_502() {
     }
 }
 
+/// #1752: with conversion tags switched on for the request rules, the proxy
+/// sends a rule's replacement expanded, and never expands the browser's text.
+#[test]
+fn the_proxy_expands_the_tags_of_a_request_rule_and_not_those_of_the_request() {
+    use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
+    crate::conversion_tags::install();
+    let shared = Shared::in_memory();
+    let mut rule = MrRule::new(MrScope::RequestHeader);
+    rule.match_ = "^X-Probe: (.*)$".into();
+    rule.is_regex = true;
+    // RFC 4648, section 10: BASE64("foobar") is "Zm9vYmFy".
+    rule.replacement = "X-Probe: <@base64-encode>$1</@base64-encode>".into();
+    *shared.mr.request.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    let run = |shared: &Arc<Shared>| {
+        let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let uport = upstream.local_addr().unwrap().port();
+        let (seen, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = upstream.accept() {
+                let mut buf = [0u8; 4096];
+                let mut head = Vec::new();
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match std::io::Read::read(&mut s, &mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = seen.send(String::from_utf8_lossy(&head).into_owned());
+                let _ = std::io::Write::write_all(
+                    &mut s,
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        let client_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = std::net::TcpStream::connect(client_listener.local_addr().unwrap()).unwrap();
+        let (mut accepted, _) = client_listener.accept().unwrap();
+        let req = format!(
+            "GET /x?q=<@base64-encode>foobar</@base64-encode> HTTP/1.1\r\nHost: 127.0.0.1:{uport}\r\nX-Probe: foobar\r\n\r\n"
+        )
+        .into_bytes();
+        engine::upstream_and_deliver(
+            shared,
+            &mut accepted,
+            req,
+            uport,
+            false,
+            ReqState::default(),
+            None,
+        );
+        got.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+    // Off: the replacement goes out as it is written.
+    let sent = run(&shared);
+    assert!(
+        sent.contains("X-Probe: <@base64-encode>foobar</@base64-encode>\r\n"),
+        "{sent}"
+    );
+    let mut settings = crate::tool_settings::get(&shared);
+    settings.match_replace_expand_tags = true;
+    crate::tool_settings::set(&shared, settings);
+    let sent = run(&shared);
+    assert!(sent.contains("X-Probe: Zm9vYmFy\r\n"), "{sent}");
+    assert!(
+        sent.starts_with("GET /x?q=<@base64-encode>foobar</@base64-encode> HTTP/1.1\r\n"),
+        "{sent}"
+    );
+}
+
 /// #942: a request and a response that match-and-replace rules changed keep
 /// their originals in history, and the item is marked edited; an untouched
 /// exchange keeps none.
@@ -6320,6 +6470,51 @@ fn ws_handshake_response_passes_response_rules_and_hooks() {
     assert!(
         text(row.orig_resp.as_ref().expect("server's response kept")).contains("X-Origin: before")
     );
+}
+
+/// #1752: a WebSocket upgrade passes the same request rules as any request,
+/// so with conversion tags on for the rules it gets a rule's replacement
+/// expanded: a tag, with the key in it, never goes to the target as written.
+#[test]
+fn a_websocket_upgrade_gets_the_tags_of_a_request_rule_expanded() {
+    use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
+    crate::conversion_tags::install();
+    let shared = Shared::in_memory();
+    let mut settings = crate::tool_settings::get(&shared);
+    settings.match_replace_expand_tags = true;
+    crate::tool_settings::set(&shared, settings);
+    let mut rule = MrRule::new(MrScope::RequestHeader);
+    // RFC 4231, test case 2: HMAC-SHA-256 of this text under "Jefe".
+    rule.replacement =
+        "X-Signature: <@hmac-sha256('Jefe')>what do ya want for nothing?</@hmac-sha256>".into();
+    *shared.mr.request.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    let (origin_port, origin) = ws_handshake_origin();
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let sh = shared.clone();
+    std::thread::spawn(move || {
+        let (s, _) = proxy.accept().unwrap();
+        handle_conn(sh, s);
+    });
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let host = format!("127.0.0.1:{origin_port}");
+    client
+        .write_all(ws_upgrade_request(&format!("http://{host}/ws"), &host).as_bytes())
+        .unwrap();
+    let head = read_head_from(&mut client);
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    drop(client);
+    let sent = origin.join().unwrap();
+    assert!(
+        sent.contains(
+            "X-Signature: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843\r\n"
+        ),
+        "{sent}"
+    );
+    assert!(!sent.contains("<@") && !sent.contains("Jefe"), "{sent}");
 }
 
 /// AR-06: a non-blocking write larger than the socket buffers, to a peer
@@ -7434,6 +7629,131 @@ fn a_client_that_refuses_the_certificate_is_passed_through_next_time() {
     };
     assert_eq!(run(true), ["pinned.test"]);
     assert!(run(false).is_empty());
+}
+
+/// TLS pass through, "Apply to out-of-scope items": a host that can hold
+/// nothing in scope is tunnelled as it is, and only while out-of-scope items
+/// are not logged and no rule needs to read the request.
+#[test]
+fn a_host_out_of_scope_is_tunnelled_only_when_nothing_needs_its_requests() {
+    type Change<'a> = &'a dyn Fn(&Shared, &mut IncomingRequestEdits);
+    let tunnelled_to = |host: &'static str, change: Change<'_>, rule: &str| -> bool {
+        let shared = Shared::in_memory();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        *shared.scope.lock() = ScopeRules::new(vec![ScopeRule::include(
+            rule.replace("PORT", &port.to_string()),
+            false,
+        )]);
+        let mut edits = IncomingRequestEdits {
+            disable_out_of_scope_logging: true,
+            ..Default::default()
+        };
+        change(&shared, &mut edits);
+        set_incoming_request_edits(&shared, edits);
+        let (client, served) = socket_pair();
+        let proxy = std::thread::spawn(move || {
+            handle_connect_pending(shared, served, host.into(), port, b"\x16hello".to_vec());
+        });
+        // Decrypting, the proxy answers the broken handshake itself and
+        // connects to nobody.
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        server.set_nonblocking(true).unwrap();
+        let reached = loop {
+            let done = proxy.is_finished();
+            // Dropping the server's side ends the tunnel.
+            if server.accept().is_ok() {
+                break true;
+            }
+            if done {
+                break false;
+            }
+            std::thread::park_timeout(Duration::from_millis(5));
+        };
+        proxy.join().unwrap();
+        reached
+    };
+    let tunnelled = |change: Change<'_>, rule: &str| tunnelled_to("localhost", change, rule);
+    let as_is = |_: &Shared, _: &mut IncomingRequestEdits| {};
+    assert!(tunnelled(&as_is, "https://app.example/"));
+    assert!(!tunnelled(&as_is, "https://localhost:PORT/admin"));
+    // The Host header of a request can name a host that is in scope.
+    assert!(!tunnelled_to("127.0.0.1", &as_is, "https://app.example/"));
+    assert!(!tunnelled_to("[127.0.0.1]", &as_is, "https://app.example/"));
+    assert!(!tunnelled(&as_is, "app.example"), "may match any host");
+    assert!(!tunnelled(
+        &|_, e| e.tls_pass_through_out_of_scope = false,
+        "https://app.example/"
+    ));
+    assert!(!tunnelled(
+        &|_, e| e.disable_out_of_scope_logging = false,
+        "https://app.example/"
+    ));
+    let drops = |shared: &Shared, _: &mut IncomingRequestEdits| {
+        set_out_of_scope_requests(
+            shared,
+            OutOfScopeRequests {
+                drop_all: true,
+                ..Default::default()
+            },
+        );
+    };
+    assert!(!tunnelled(&drops, "https://app.example/"));
+}
+
+/// The tunnels to one host are named once in the event log, and one that is
+/// open when its host comes into scope ends: what the client sends next does
+/// not go past the history.
+#[test]
+fn an_out_of_scope_tunnel_ends_when_its_host_comes_into_scope() {
+    const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
+    let shared = Shared::in_memory();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let include = |url: String| ScopeRules::new(vec![ScopeRule::include(url, false)]);
+    *shared.scope.lock() = include("https://app.example/".to_string());
+    set_incoming_request_edits(
+        &shared,
+        IncomingRequestEdits {
+            disable_out_of_scope_logging: true,
+            ..Default::default()
+        },
+    );
+    let open = || {
+        let (mut client, served) = socket_pair();
+        let sh = shared.clone();
+        let proxy = std::thread::spawn(move || {
+            handle_connect_pending(sh, served, "localhost".into(), port, b"\x16one".to_vec());
+        });
+        let (mut upstream, _) = server.accept().unwrap();
+        for s in [&client, &upstream] {
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        }
+        let mut head = [0u8; ESTABLISHED.len()];
+        client.read_exact(&mut head).unwrap();
+        assert_eq!(head, ESTABLISHED);
+        let mut first = [0u8; 4];
+        upstream.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"\x16one");
+        (client, upstream, proxy)
+    };
+    let (mut client, mut upstream, proxy) = open();
+    let (other_client, other_upstream, other_proxy) = open();
+    let mut buf = [0u8; 4];
+    client.write_all(b"more").unwrap();
+    upstream.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"more");
+    let events = shared.events.lock().clone();
+    let named = events.iter().filter(|l| l.contains("pass-through tunnel"));
+    assert_eq!(named.count(), 1, "{events:?}");
+
+    *shared.scope.lock() = include(format!("https://localhost:{port}/"));
+    client.write_all(b"late").unwrap();
+    assert_eq!(client.read(&mut buf).unwrap(), 0, "closed to the client");
+    assert_eq!(upstream.read(&mut buf).unwrap(), 0, "not passed on");
+    proxy.join().unwrap();
+    drop((other_client, other_upstream));
+    other_proxy.join().unwrap();
 }
 
 /// "Set Connection header on incoming requests": on, the server sees the

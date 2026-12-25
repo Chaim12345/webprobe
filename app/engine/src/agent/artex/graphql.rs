@@ -37,17 +37,17 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec::new(
             "graphql_operations",
-            "List the queries and mutations of a GraphQL schema with their arguments and return types. The schema comes from history_id, schema or path, else from an introspection query sent to url.",
+            "List the queries, mutations and subscriptions of a GraphQL schema with their arguments and return types. The schema comes from history_id, schema or path, else from an introspection query sent to url. A schema is an introspection answer (JSON) or a file in the schema definition language (SDL, schema.graphql).",
             schema_of(source_props(), json!({})),
         ).sends(),
         ToolSpec::new(
             "graphql_build_request",
-            "Build a request for one GraphQL operation, or for each of them, with placeholder variables of the right types and nested selection sets. Needs an endpoint (url, or the history row's). save: api_collection keeps them as a saved API collection, site_map adds them to the site map, scan queues an active scan of them (which sends them, mutations included; the url must be in the call's origins). Without scan no operation is sent.",
+            "Build a request for one GraphQL operation, or for each of them, with placeholder variables of the right types and nested selection sets. A subscription also comes with the WebSocket messages that start it (graphql-transport-ws and the older graphql-ws). Needs an endpoint (url, or the history row's). save: api_collection keeps them as a saved API collection, site_map adds them to the site map, scan queues an active scan of them (which sends them, mutations included; the url must be in the call's origins). Without scan no operation is sent.",
             schema_of(
                 source_props(),
                 json!({
                     "operation": {"type": "string", "description": "the operation's name (default: all of them)"},
-                    "kind": {"type": "string", "enum": ["query", "mutation"], "description": "when a query and a mutation share a name"},
+                    "kind": {"type": "string", "enum": ["query", "mutation", "subscription"], "description": "only operations of this kind"},
                     "depth": {"type": "integer", "description": "levels of nested selection sets, 1 to 6 (default 3)"},
                     "save": {"type": "string", "enum": ["api_collection", "site_map", "scan"]},
                 }),
@@ -142,10 +142,11 @@ fn operations(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
 fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
     let kind = match text(args, "kind") {
         None => None,
-        Some(word) => Some(
-            OperationKind::parse(word)
-                .ok_or_else(|| ToolError(format!("unknown kind {word}: use query or mutation")))?,
-        ),
+        Some(word) => Some(OperationKind::parse(word).ok_or_else(|| {
+            ToolError(format!(
+                "unknown kind {word}: use query, mutation or subscription"
+            ))
+        })?),
     };
     let save = text(args, "save");
     if let Some(other) = save.filter(|s| !matches!(*s, "api_collection" | "site_map" | "scan")) {
@@ -176,13 +177,25 @@ fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
         .iter()
         .take(BUILD_ROWS)
         .map(|b| {
-            json!({
+            let mut row = json!({
                 "kind": b.kind.keyword(),
                 "name": b.name,
                 "query": b.query,
                 "variables": b.variables,
                 "request": String::from_utf8_lossy(&endpoint.request(b)),
-            })
+            });
+            if b.kind == OperationKind::Subscription {
+                row["websocket"] = graphql::WsProtocol::ALL
+                    .into_iter()
+                    .map(|p| {
+                        json!({
+                            "subprotocol": p.subprotocol(),
+                            "messages": b.websocket_messages(p),
+                        })
+                    })
+                    .collect();
+            }
+            row
         })
         .collect();
     let mut out = json!({

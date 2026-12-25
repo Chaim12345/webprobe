@@ -135,12 +135,12 @@ impl Prepared {
 
 /// The secrets the auth in force holds, resolved.
 fn auth_secrets(auth: &Auth, vars: &Vars) -> Vec<String> {
+    let signing = auth.signing();
     let held: Vec<&str> = match auth {
         Auth::Digest { password, .. } => vec![password],
-        Auth::AwsSigV4(c) => vec![&c.secret_key, &c.session_token],
         Auth::Hmac(c) => vec![&c.key],
         Auth::OAuth2(c) => vec![&c.client_secret, &c.password, &c.refresh_token],
-        _ => Vec::new(),
+        _ => signing.as_ref().map(|s| s.secrets()).unwrap_or_default(),
     };
     held.into_iter()
         .map(|s| resolve(s, vars))

@@ -117,7 +117,7 @@ pub fn show_java_ask(app: &mut App, ctx: &egui::Context) {
         .default_pos(theme::window_pos(ctx))
         .resizable(false)
         .show_dialog(ctx, &mut open, |ui| {
-            ui.label("An extension, a Bambda or a script rule needs Java, and none was found on this computer.");
+            ui.label("An extension, a Bambda or a script rule needs Java, and none that can run it was found on this computer.");
             let size = webprobe_core::jdk::pin().map_or(200, |pin| pin.size / 1_000_000);
             ui.label(format!(
                 "WebProbe can download Java 21 (Eclipse Temurin, {size} MB) from Adoptium's releases on GitHub."
@@ -187,6 +187,8 @@ pub fn extensions(app: &mut App, ui: &mut Ui) {
                     .color(theme::ink()),
             );
             ui.label(RichText::new("WebProbe extension API v1: any program speaking JSON lines on stdin/stdout can edit or drop requests and responses, report issues of its own declared types and show a tab (docs/extensions.md; example: extensions/examples/marker_reflection.py). Montoya API: Java extensions run against Burp's own Montoya classes through the sidecar JVM (initialize, logging, request/response continue-or-drop). Rust extensions implement ProxyHooks in-process.").size(12.5).color(theme::ink_dim()));
+            ui.add_space(8.0);
+            crate::ext_downloads::buttons(ui);
             api_doc_links(ui);
         }
         3 => bcheck_checks(app, ui),
@@ -227,6 +229,14 @@ fn extension_settings(app: &mut App, ui: &mut Ui) {
         "Automatically reload extensions on startup",
     )
     .on_hover_text("Off: the installed extensions are listed at start but not loaded.");
+    ui.add_enabled(
+        s.reload_on_startup,
+        egui::Checkbox::new(
+            &mut s.update_bapps_on_startup,
+            "Automatically update installed BApps on startup",
+        ),
+    )
+    .on_hover_text("Asks the BApp Store (portswigger.net) at each start, and installs the newer version of each BApp you have. If one does not load, the installed version stays. The event log says what was done.");
     ui.checkbox(
         &mut s.hide_reload_dialog,
         "Hide the load dialog when an extension loads successfully",
@@ -1192,6 +1202,9 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         });
     }
     ui.add_space(6.0);
+    // At startup they are started one after another, which takes a while: the
+    // table has only those that run already.
+    let loading = webprobe_core::ext_host::with_host(&app.shared, |h| h.startup_loading);
     // #1003: Burp's Search above the Installed table (it matches names).
     ui.horizontal(|ui| {
         ui.add_space(8.0 + 90.0 + 8.0);
@@ -1201,6 +1214,10 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                 .desired_width(260.0)
                 .hint_text("Extension name"),
         );
+        if loading {
+            ui.spinner();
+            ui.label("Starting the installed extensions");
+        }
     });
     let mut action: Option<&str> = None;
     // The selected extension, when it has stopped and can be started again.
@@ -1253,7 +1270,9 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         let mut st = app.ext.table.clone();
         let mut rows = rows;
         // #1703: say why the list is empty.
-        st.empty_message = Some(if search.trim().is_empty() {
+        st.empty_message = Some(if loading {
+            String::new()
+        } else if search.trim().is_empty() {
             "No extensions installed. Add one with the Add button.".into()
         } else {
             "No extension matches the search.".into()
@@ -1270,6 +1289,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         let mut auto_toggle = None;
         crate::table::keyboard_select(ui.ctx(), &rows, &mut app.ext.sel, &mut st, 6, |r| r.index);
         let sel = app.ext.sel;
+        let shown = st.view();
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width() - 16.0, 160.0),
             egui::Layout::top_down(egui::Align::Min),
@@ -1301,27 +1321,22 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                         let row = ui
                             .horizontal(|ui| {
                                 let mut on = *en;
-                                ui.allocate_ui(
-                                    egui::vec2(60.0 + crate::table::DIVIDER, 19.0),
-                                    |ui| {
+                                if shown.is_visible(0) {
+                                    let width = shown.width_of(&cols, 0) + crate::table::DIVIDER;
+                                    ui.allocate_ui(egui::vec2(width, 19.0), |ui| {
+                                        // The checkbox alone is narrower.
+                                        ui.set_min_width(width);
                                         if ui.checkbox(&mut on, "").changed() {
                                             toggle = Some((*i, on));
                                         }
-                                    },
-                                );
-                                crate::table::cell_w(ui, &cols[1], 70.0, ty.clone(), None, 19.0);
-                                ui.add_space(crate::table::DIVIDER);
-                                crate::table::cell_w(ui, &cols[2], 360.0, name.clone(), None, 19.0);
-                                ui.add_space(crate::table::DIVIDER);
-                                crate::table::cell_w(
-                                    ui,
-                                    &cols[3],
-                                    300.0,
-                                    hooks.clone(),
-                                    None,
-                                    19.0,
-                                );
-                                ui.add_space(crate::table::DIVIDER);
+                                    });
+                                }
+                                let texts = [
+                                    (1, ty.clone(), None),
+                                    (2, name.clone(), None),
+                                    (3, hooks.clone(), None),
+                                ];
+                                crate::table::cells(ui, &cols, &shown, 19.0, &texts);
                                 // #1003: "Reload extension automatically when
                                 // file changes" (#1002); built-in extensions
                                 // have no file to watch.
@@ -2024,7 +2039,7 @@ fn ext_ui_section(
     }
     if u.request_editors + u.response_editors > 0 {
         also.push(webprobe_core::util::plurals(format!(
-            "{} message editor(s) (Repeater request menu > Extension editors)",
+            "{} message editor(s) (buttons beside Pretty, Raw and Hex, for the messages they handle)",
             u.request_editors + u.response_editors
         )));
     }
@@ -3048,6 +3063,40 @@ mod installed_table_tests {
         assert_eq!(rows, [row(0, "one.jar"), row(1, "two.jar")]);
         webprobe_core::ext_host::with_host(&shared, |h| assert!(h.not_loaded.is_empty()));
         assert_eq!(ext_store::current(&shared), list);
+    }
+
+    /// While the installed extensions are being started, the page says so and
+    /// not that there are none.
+    #[test]
+    fn a_page_opened_during_the_start_does_not_say_there_are_none() {
+        let shared = webprobe_core::net::Shared::in_memory();
+        let mut app = crate::App::new(shared.clone());
+        let mut painted = |loading: bool| -> String {
+            webprobe_core::ext_host::with_host(&shared, |h| h.startup_loading = loading);
+            let ctx = eframe::egui::Context::default();
+            let out = ctx.run_ui(Default::default(), |ui| {
+                super::extensions_installed(&mut app, ui);
+            });
+            let texts: Vec<String> = (out.shapes.iter())
+                .filter_map(|cs| match &cs.shape {
+                    eframe::egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect();
+            out.drop_without_applying_deltas();
+            texts.join("\n")
+        };
+        let (none, starting) = (
+            "No extensions installed",
+            "Starting the installed extensions",
+        );
+        let during = painted(true);
+        assert!(
+            during.contains(starting) && !during.contains(none),
+            "{during}"
+        );
+        let after = painted(false);
+        assert!(after.contains(none) && !after.contains(starting), "{after}");
     }
 
     /// #1210: a raised event is not an error. InQL's "InQL Started" info

@@ -1526,6 +1526,7 @@ pub fn apply_proxy_message_options(
         || switches.disable_web_interface.is_some()
         || switches.set_connection_header.is_some()
         || switches.tls_auto_add.is_some()
+        || switches.tls_out_of_scope.is_some()
     {
         let mut edits = crate::net::incoming_request_edits(shared);
         switches.apply_more(&mut edits);
@@ -1769,6 +1770,8 @@ pub struct ProxySwitches {
     pub set_connection_header: Option<bool>,
     /// `proxy.ssl_pass_through.automatically_add_entries_on_client_ssl_negotiation_failure`
     pub tls_auto_add: Option<bool>,
+    /// `proxy.ssl_pass_through.apply_to_out_of_scope_items`
+    pub tls_out_of_scope: Option<bool>,
 }
 
 impl ProxySwitches {
@@ -1804,6 +1807,9 @@ impl ProxySwitches {
         if let Some(v) = self.tls_auto_add {
             edits.tls_pass_through_auto_add = v;
         }
+        if let Some(v) = self.tls_out_of_scope {
+            edits.tls_pass_through_out_of_scope = v;
+        }
     }
 }
 
@@ -1817,6 +1823,7 @@ const UNPACK_REQUESTS: &str = "unpack_gzip_deflate_in_requests";
 const DISABLE_WEB_INTERFACE: &str = "disable_web_interface";
 const SET_CONNECTION_HEADER: &str = "set_connection_header_on_requests";
 const TLS_AUTO_ADD: &str = "automatically_add_entries_on_client_ssl_negotiation_failure";
+const TLS_OUT_OF_SCOPE: &str = "apply_to_out_of_scope_items";
 
 const PROXY_KEEP_ALIVE: &str = "use_http1_keep_alive";
 
@@ -1850,6 +1857,7 @@ pub fn proxy_switches_in_force(shared: &Shared) -> ProxySwitches {
         disable_web_interface: Some(edits.disable_web_interface),
         set_connection_header: Some(edits.set_connection_header_on_requests),
         tls_auto_add: Some(edits.tls_pass_through_auto_add),
+        tls_out_of_scope: Some(edits.tls_pass_through_out_of_scope),
     }
 }
 
@@ -1912,10 +1920,12 @@ fn read_switch(path: &str, value: &Value, slot: &mut Option<bool>, notes: &mut V
 /// Writes Burp's `proxy.ssl_pass_through` from WebProbe's TLS pass through
 /// host list. A host becomes an anchored regex, as Burp's "Paste URL"
 /// writes it; `*.example.com` (one label) becomes `^[^.]+\.example\.com$`.
-/// `auto_add` is "Automatically add entries on client TLS negotiation
-/// failure"; the switch WebProbe does not model is written with Burp's
-/// default.
-pub fn add_tls_pass_through_options(options: &mut Value, hosts: &[String], auto_add: bool) {
+/// The section's two switches come from `edits`.
+pub fn add_tls_pass_through_options(
+    options: &mut Value,
+    hosts: &[String],
+    edits: &crate::net::IncomingRequestEdits,
+) {
     let Some(root) = options.as_object_mut() else {
         return;
     };
@@ -1938,8 +1948,9 @@ pub fn add_tls_pass_through_options(options: &mut Value, hosts: &[String], auto_
     p.insert(
         "ssl_pass_through".into(),
         json!({
-            "apply_to_out_of_scope_items": false,
-            "automatically_add_entries_on_client_ssl_negotiation_failure": auto_add,
+            "apply_to_out_of_scope_items": edits.tls_pass_through_out_of_scope,
+            "automatically_add_entries_on_client_ssl_negotiation_failure":
+                edits.tls_pass_through_auto_add,
             "rules": rules
         }),
     );
@@ -1984,16 +1995,6 @@ pub fn tls_pass_through_from_options(json: &Value, notes: &mut Vec<String>) -> O
         }
         None => return None,
     };
-    if section
-        .get("apply_to_out_of_scope_items")
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
-        notes.push(
-            "proxy.ssl_pass_through.apply_to_out_of_scope_items is not supported; ignored"
-                .to_string(),
-        );
-    }
     let mut hosts = Vec::new();
     for (i, rule) in rules.iter().enumerate() {
         if rule.get("enabled").and_then(Value::as_bool) == Some(false) {
@@ -2175,6 +2176,17 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
             "ssl_pass_through.automatically_add_entries_on_client_ssl_negotiation_failure",
             v,
             &mut out.tls_auto_add,
+            notes,
+        );
+    }
+    if let Some(v) = proxy
+        .get("ssl_pass_through")
+        .and_then(|s| s.get(TLS_OUT_OF_SCOPE))
+    {
+        read_switch(
+            "ssl_pass_through.apply_to_out_of_scope_items",
+            v,
+            &mut out.tls_out_of_scope,
             notes,
         );
     }
@@ -3657,15 +3669,9 @@ pub fn platform_auth_from_options(
 
 /// Burp's `connections.platform_authentication` for the settings in force.
 pub fn export_platform_auth(auth: &crate::net::platform_auth::PlatformAuth) -> Value {
-    let mut out = serde_json::to_value(auth).unwrap_or_default();
-    if let Some(o) = out.as_object_mut() {
-        o.insert(
-            "prompt_on_authentication_failure".into(),
-            Value::Bool(false),
-        );
-    }
-    out
+    serde_json::to_value(auth).unwrap_or_default()
 }
+
 /// [`apply_connections`] for a whole user options file, straight into
 /// `shared`'s upstream routing. Nothing changes when the file has no
 /// `user_options.connections`.
@@ -3995,7 +4001,7 @@ mod tls_pass_through_tests {
     fn hosts_round_trip_through_burp_rules() {
         let hosts = vec!["bank.example".to_string(), "*.pinned.example".to_string()];
         let mut out = json!({});
-        add_tls_pass_through_options(&mut out, &hosts, false);
+        add_tls_pass_through_options(&mut out, &hosts, &Default::default());
         let rules = &out["proxy"]["ssl_pass_through"]["rules"];
         assert_eq!(rules[0]["host"], "^bank\\.example$");
         assert_eq!(rules[1]["host"], "^[^.]+\\.pinned\\.example$");
@@ -4026,11 +4032,10 @@ mod tls_pass_through_tests {
             tls_pass_through_from_options(&burp, &mut notes),
             Some(vec!["a.example".to_string(), "*.wide.example".to_string()])
         );
-        assert_eq!(notes.len(), 4, "{notes:?}");
-        assert!(notes[0].contains("apply_to_out_of_scope_items"));
-        assert!(notes[1].contains("rules[0]") && notes[1].contains("port"));
-        assert!(notes[2].contains("rules[2]"));
-        assert!(notes[3].contains("rules[4]"));
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(notes[0].contains("rules[0]") && notes[0].contains("port"));
+        assert!(notes[1].contains("rules[2]"));
+        assert!(notes[2].contains("rules[4]"));
     }
 }
 
@@ -6033,11 +6038,13 @@ mod intercept_rule_tests {
             crate::net::IncomingRequestEdits {
                 set_connection_header_on_requests: false,
                 tls_pass_through_auto_add: true,
+                tls_pass_through_out_of_scope: false,
                 ..Default::default()
             },
         );
         let mut tree = json!({});
-        add_tls_pass_through_options(&mut tree, &[], true);
+        let edits = crate::net::incoming_request_edits(&shared);
+        add_tls_pass_through_options(&mut tree, &[], &edits);
         add_proxy_switches(&mut tree, proxy_switches_in_force(&shared));
         assert_eq!(
             tree["proxy"]["miscellaneous"]["set_connection_header_on_requests"],
@@ -6053,6 +6060,7 @@ mod intercept_rule_tests {
         let edits = crate::net::incoming_request_edits(&fresh);
         assert!(!edits.set_connection_header_on_requests);
         assert!(edits.tls_pass_through_auto_add);
+        assert!(!edits.tls_pass_through_out_of_scope);
         assert!(notes.is_empty(), "{notes:?}");
     }
 

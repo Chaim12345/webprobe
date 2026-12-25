@@ -17,6 +17,7 @@ mod disk_view;
 mod file_chooser;
 mod gql_tab;
 mod graphql_ui;
+mod hover_decode;
 mod live_task_ui;
 use diag_state::DiagState;
 mod project_view;
@@ -38,6 +39,7 @@ mod crawl_live_ui;
 mod dash_view;
 mod event_log_view;
 use dash_view::DashView;
+mod held_back_ui;
 mod help_guides;
 mod hist_view;
 mod macro_editor;
@@ -45,6 +47,7 @@ mod schedule;
 use hist_view::HistView;
 mod target_view;
 use target_view::TargetView;
+mod ext_downloads;
 mod ext_view;
 use ext_view::ExtView;
 mod intruder_view;
@@ -72,6 +75,7 @@ use webprobe_core::decoder_ops;
 mod discovery;
 mod engagement;
 mod export_guard;
+mod ext_follow;
 mod ext_menu;
 mod fast_send_ui;
 mod feedback;
@@ -95,8 +99,10 @@ mod message_search;
 mod msgpane;
 mod nav;
 mod param_guess_ui;
+mod perf_log;
 mod reqfmt;
 mod timefmt;
+mod viewstate_tab;
 use webprobe_core::net;
 use webprobe_core::notice;
 mod body_kind;
@@ -111,6 +117,7 @@ use webprobe_core::rest_api;
 mod extensions_ui;
 mod project_io;
 mod project_start;
+mod project_trust;
 mod proxy_settings;
 mod recovery;
 mod render_tab;
@@ -121,6 +128,8 @@ mod report;
 mod sequencer_run;
 mod sequencer_ui;
 mod sessions_ui;
+mod sign_in_ui;
+mod signing_ui;
 use webprobe_core::rules;
 mod conversion_tags_ui;
 mod row_cache;
@@ -133,8 +142,10 @@ use webprobe_core::scan_config;
 use webprobe_core::seq_bits;
 mod scan_config_ui;
 mod scan_library_ui;
+mod sensitive_ui;
 mod settings_dialog;
 mod settings_pages;
+mod short_names_ui;
 mod shortcuts;
 mod site_index;
 mod site_map;
@@ -159,6 +170,7 @@ mod ui;
 mod ui_prefs;
 mod ui_prefs_ui;
 mod undo;
+mod update_check;
 mod widgets;
 mod ws_rows;
 use webprobe_core::upstream;
@@ -381,8 +393,11 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
+        self.diag
+            .perf_log
+            .frame(&self.shared, frame.info().cpu_usage);
         self.diag.mcp.begin_frame();
         // SIGTERM / SIGINT: close through the normal path, so on_exit saves
         // the project and the next start shows no crash-recovery prompt.
@@ -398,9 +413,10 @@ impl eframe::App for App {
         self.hold_listeners(restoring);
         if restoring {
             project_start::restoring_view(self, ui);
+            project_trust::window(self, ctx);
             // A driver on the egui-mcp socket still gets its answers.
             self.diag.mcp.frame(ctx);
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            project_start::look_again(self, ctx);
             return;
         }
         // Before anything is drawn: a click on "Run" or another page finds
@@ -420,7 +436,7 @@ impl eframe::App for App {
         // A project being read for Open: switch over when it is ready, and
         // keep looking while it is not.
         if project_start::poll_opening(self) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            project_start::look_again(self, ctx);
         }
         // Montoya project options: apply an extension's Repeater import,
         // then mirror Repeater's settings for the next export (#633).
@@ -465,6 +481,7 @@ impl eframe::App for App {
         self.shell.toasts.tick(std::time::Instant::now());
         // The message panes reach the project's JWT keys through this.
         jwt_tab::publish(ctx, &self.shared);
+        conversion_tags_ui::publish(ctx, &self.shared);
         // And have pages drawn for the Render tab (#1707).
         render_tab::publish(ctx, &self.shared, msgpane::decode_image);
         // Mirror new proxy traffic before drawing, so the Logger view and the
@@ -483,6 +500,9 @@ impl eframe::App for App {
         extensions_ui::show_ai_consent(self, ctx);
         // #1753: Java is needed and there is none.
         extensions_ui::show_java_ask(self, ctx);
+        // A project someone else made is being opened.
+        project_trust::window(self, ctx);
+        sign_in_ui::window(self, ctx);
         // #1702: the "Save as" chooser of Save item, and its write.
         save_as::show(ctx);
         self.shell.toasts.show(ctx);
@@ -1003,6 +1023,10 @@ fn main() {
         );
         return;
     }
+    if let Some(missing) = gl_env::missing_libraries() {
+        eprintln!("{missing}");
+        std::process::exit(1);
+    }
     // As Burp, a project file that does not exist yet is created (its
     // folder must exist); a directory or an unreachable folder is refused.
     if let Some(f) = &project_file
@@ -1127,9 +1151,13 @@ fn main() {
     // One registration call for every seam between the engine and this
     // front end (AR-10): scanner hooks, task operations, check catalogue and
     // the browser crawl driver.
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     webprobe_core::register_runtime();
     #[cfg(feature = "agent")]
     webprobe_report::agent_tools::register();
+    // The user's JWT keys live in a file of their own, not in a project.
+    webprobe_core::jwt_keys::use_user_file(webprobe_core::jwt_keys::default_user_file());
     let shared = net::Shared::new();
     // Upstream and SOCKS proxies from `--user-config-file` need `shared`.
     for f in &user_config_files {
@@ -1395,9 +1423,12 @@ fn main() {
         let shared = Arc::clone(&shared);
         webprobe_core::jdk::set_ask_hook(java_ask.hook(move || shared.wake()));
     }
-    webprobe_core::ext_store::load_startup_extensions(&shared, disable_extensions, |k| {
-        std::env::var(k).ok()
-    });
+    webprobe_core::ext_store::load_startup_extensions(
+        &shared,
+        disable_extensions,
+        |k| std::env::var(k).ok(),
+        webprobe_core::bapp_store::update_at_start,
+    );
     // The desktop Collaborator pump (started with App) is the payload
     // supplier. Mark it before the window exists so a scan at startup waits
     // for the pool instead of skipping out-of-band probes.
@@ -1565,13 +1596,9 @@ fn main() {
     // describes the flag (the 2026.11.3 desktop build ignored it). Scripted
     // runs (a fixed tab, no start screen) are not paused either.
     // Settings > Suite > Startup behavior can turn the pause off.
-    if crate::ui_prefs::with(|p| p.suite.pause_tasks_on_start)
-        && start_paused(
-            unpause,
-            std::env::var_os("WEBPROBE_TAB").is_some()
-                || std::env::var_os("WEBPROBE_NO_START_SCREEN").is_some(),
-        )
-    {
+    let scripted = std::env::var_os("WEBPROBE_TAB").is_some()
+        || std::env::var_os("WEBPROBE_NO_START_SCREEN").is_some();
+    if crate::ui_prefs::with(|p| p.suite.pause_tasks_on_start) && start_paused(unpause, scripted) {
         webprobe_core::tasks::set_pause_on_open(&app.shared, true);
         webprobe_core::tasks::set_task_execution_paused(&app.shared, true);
     }
@@ -1600,6 +1627,15 @@ fn main() {
         app.dash.task = dash_view::DashCard::Task(id);
         app.dash.sub = 6;
     }
+    // Before the first project is read. A run that cannot show a window first
+    // cannot ask either.
+    project_files::trust::begin(&project_start::default_project_file(
+        &webprobe_core::paths::Lookup::process().data_dir(),
+    ));
+    let window_waits = restore_before_window(app.diag.screenshot.is_some(), |name| {
+        std::env::var_os(name).is_some()
+    });
+    app.proj.ask_trust = !scripted && !window_waits;
     let restoring = autosave_enabled() && recovery::startup(&mut app);
     if !restoring {
         // #940: no project file to restore, so this is a new session: it
@@ -1628,9 +1664,7 @@ fn main() {
             // user asks, and then these go over the project.
             app.eng.recovery_overrides = Some(overrides);
             Ok(())
-        } else if restore_before_window(app.diag.screenshot.is_some(), |name| {
-            std::env::var_os(name).is_some()
-        }) {
+        } else if window_waits {
             project_io::restore_project(&mut app, true);
             overrides.apply(&mut app)
         } else {

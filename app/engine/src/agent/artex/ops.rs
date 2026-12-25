@@ -359,12 +359,26 @@ pub fn specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "tags_expand",
-            "Expand conversion tags such as <@base64-encode>text</@base64-encode> (every Decoder operation by its name, nestable) and return the result. Sends nothing; Repeater and Intruder sends expand them only with their switch on (settings_set).",
+            "Expand conversion tags such as <@base64-encode>text</@base64-encode> and return the result. A tag is a Decoder operation by its name, a tag with arguments such as <@hmac-sha256('key')>, <@aes-encrypt('key','AES/CBC/PKCS5Padding','iv')> or <@replace('a','b')> (conversion_tags_edit lists them), or one of the project's own tags. Tags nest. Sends nothing; Repeater and Intruder sends expand them only with their switch on (settings_set).",
             schema(
                 json!({"text": str_prop("text or request holding tags")}),
                 &["text"],
             ),
         ).reads(),
+        ToolSpec::new(
+            "conversion_tags_edit",
+            "The project's own conversion tags: tags defined from other tags, saved with the project. list also names the tags with arguments. set defines or replaces a tag: body is tag text in which $input is the text between the tags and $name an argument, for example name sign, params [\"key\"], body <@base64-encode><@hmac-sha256($key,raw)>$input</@hmac-sha256></@base64-encode>. A tag is data and never a program.",
+            schema(
+                json!({
+                    "action": str_prop("list, set or remove"),
+                    "name": str_prop("set, remove: the tag's name"),
+                    "params": {"type": "array", "items": {"type": "string"}, "description": "set: the names of its arguments"},
+                    "body": str_prop("set: the tag text it stands for"),
+                    "note": str_prop("set: what it is for"),
+                }),
+                &["action"],
+            ),
+        ).destroys(),
         ToolSpec::new(
             "repeater_create",
             "Create a Repeater tab with a raw request. Returns the tab id.",
@@ -395,7 +409,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "request_convert_body",
-            "Convert a request body between URL-encoded form, JSON and XML, with Content-Type and Content-Length set. Refused, with the reason, when something would be lost. Sends nothing; a Repeater tab given by id is updated.",
+            "Convert a request body between URL-encoded form, JSON and XML, with Content-Type and Content-Length set. An XML attribute is a member whose name starts with @ (written first), the text of an element with attributes is #text, and namespace prefixes and xmlns declarations are kept as written. Refused, with the reason, when something would be lost. Sends nothing; a Repeater tab given by id is updated.",
             schema(
                 json!({
                     "to": str_prop("form, json or xml"),
@@ -430,6 +444,22 @@ pub fn specs() -> Vec<ToolSpec> {
             schema(json!({"pattern": str_prop("rule pattern")}), &["pattern"]),
         ).destroys(),
         ToolSpec::new(
+            "session_rules_get",
+            "The session handling rules in force, in the form session_rules_set takes. The secrets of a signing rule are left out.",
+            schema(json!({}), &[]),
+        ).reads(),
+        ToolSpec::new(
+            "session_rules_set",
+            "Put session handling rules in force: a rule with the description of one that is there replaces it, others are added. Each rule is an object as in a settings file's sessions.session_handling_rules.rules: {description, enabled, tools_scope: [Target|Proxy|Scanner|Repeater|Intruder|Sequencer|Extensions], url_scope: all|suite|custom, include_in_scope, exclude_from_scope, actions: [...]}. To sign requests (AWS Signature Version 4, OAuth 1.0a, Hawk, Akamai EdgeGrid) use the action {type: sign_request, enabled: true, signing: {scheme: aws_sigv4, access_key, secret_key, session_token, region, service} | {scheme: oauth1, consumer_key, consumer_secret, token, token_secret, signature_method: HMAC-SHA1|HMAC-SHA256|RSA-SHA256|PLAINTEXT, private_key, realm, version, body_hash, in_query} | {scheme: hawk, id, key, algorithm: sha256|sha1, payload_hash, ext, app, dlg} | {scheme: edgegrid, client_token, client_secret, access_token, headers_to_sign: [names], max_body}}. The signature is made after every other rule, with a new time and nonce for each request. A signing secret left empty keeps the one the replaced rule has. remove: descriptions of rules to take out.",
+            schema(
+                json!({
+                    "rules": {"type": "array", "items": {"type": "object"}, "description": "rules to add or replace"},
+                    "remove": arr_prop("descriptions of rules to remove", "string"),
+                }),
+                &[],
+            ),
+        ).changes(),
+        ToolSpec::new(
             "settings_get",
             "Current scan speed, accuracy, extra checks, concurrency, whether scanner and crawler requests are listed in HTTP history, proxy port and interception state.",
             schema(json!({}), &[]),
@@ -451,6 +481,8 @@ pub fn specs() -> Vec<ToolSpec> {
                     "scanner_history": bool_prop("also list the Scanner's and its crawl's requests in HTTP history, each with its source (WebProbe; on by default)"),
                     "repeater_expand_tags": bool_prop("Repeater sends expand conversion tags (off by default)"),
                     "intruder_expand_tags": bool_prop("Intruder attacks expand conversion tags, after payload placement (off by default)"),
+                    "match_replace_expand_tags": bool_prop("The replacements of the match and replace rules for requests expand conversion tags; a regex group is converted as text and the message is never read for tags (off by default)"),
+                    "session_rules_expand_tags": bool_prop("The values session rules set (header, cookie, parameter) expand conversion tags, for every tool a rule is for; {name} and {request:body|method|path|header:Name|param:name} are filled in as text (off by default)"),
                     "disabled_checks": {"type": "array", "items": {"type": "string"}, "description": "check ids to leave out (replaces the list; [] runs every check), e.g. active.client-side-desync"},
                 }),
                 &[],
@@ -570,7 +602,17 @@ fn api_scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         return ToolOutcome::err(format!("{} ({}) is out of scope", op.name, op_url(op)));
     }
     let mut log = Vec::new();
-    let run = crate::api_workbench::run_operations(ctx.shared, &ops, &ws, &mut |l| log.push(l));
+    let cancelled = || ctx.cancel.load(std::sync::atomic::Ordering::Relaxed);
+    let run =
+        crate::api_workbench::run_operations(ctx.shared, &ops, &ws, &|| !cancelled(), &mut |l| {
+            log.push(l)
+        });
+    if cancelled() {
+        return ToolOutcome::err(format!(
+            "cancelled after {} operation(s); no scan was started",
+            run.entries.len()
+        ));
+    }
     let tests: Vec<String> = run
         .tests
         .iter()
@@ -632,13 +674,16 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "burp_project_import" => burp_project_import(ctx, args),
         "burp_project_export" => burp_project_export(ctx, args),
         "decode" | "encode" => decode(ctx, args),
-        "tags_expand" => tags_expand(args),
+        "tags_expand" => tags_expand(ctx, args),
+        "conversion_tags_edit" => conversion_tags_edit(ctx, args),
         "repeater_create" => repeater_create(ctx, args),
         "repeater_send" => repeater_send(ctx, call),
         "repeater_delete" => repeater_delete(ctx, args),
         "request_convert_body" => request_convert_body(ctx, args),
         "scope_add" => scope_add(ctx, args),
         "scope_remove" => scope_remove(ctx, args),
+        "session_rules_get" => session_rules_get(ctx),
+        "session_rules_set" => session_rules_set(ctx, args),
         "settings_get" => settings_get(ctx),
         "settings_set" => settings_set(ctx, args),
         _ => return None,
@@ -1458,7 +1503,7 @@ fn intercept_list(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
                 "method": item.method,
                 "url": item.url,
                 "ts": item.ts,
-                "bytes": item.edited.len(),
+                "bytes": item.bytes.len(),
             })
         })
         .collect();
@@ -1503,6 +1548,9 @@ fn project_save(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         project_id: id.clone(),
         ..crate::project::capture_engine(shared)
     };
+    if let Some(mark) = &mark {
+        mark.written().wait();
+    }
     match crate::project::save(file, &data) {
         Ok(()) => {
             match mark {
@@ -1629,11 +1677,77 @@ fn decode(_ct: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     }
 }
 
-fn tags_expand(args: &Value) -> ToolOutcome {
+fn conversion_tags_edit(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::conversion_tags::{self as tags, CustomTag};
+    let mut settings = crate::tool_settings::get(ctx.shared);
+    let name = as_str(args.get("name")).unwrap_or_default().trim();
+    let at = settings
+        .custom_tags
+        .iter()
+        .position(|t| t.name.eq_ignore_ascii_case(name));
+    match as_str(args.get("action")) {
+        Some("list") => {
+            let library = tags::library(ctx.shared);
+            let own: Vec<Value> = settings
+                .custom_tags
+                .iter()
+                .map(|t| {
+                    let mut row = serde_json::to_value(t).unwrap_or_default();
+                    row["use"] = tags::wrap_custom(t, "text").into();
+                    if let Some(problem) = library.problem(&t.name) {
+                        row["cannot_be_used"] = problem.into();
+                    }
+                    row
+                })
+                .collect();
+            let built_in: Vec<Value> = tags::built_in()
+                .map(|(name, example, about)| {
+                    json!({"use": tags::wrap_named(name, example, "text"), "gives": about})
+                })
+                .collect();
+            ToolOutcome::ok(json!({"tags": own, "tags_with_arguments": built_in}).to_string())
+        }
+        Some("set") => {
+            let tag = CustomTag {
+                name: name.to_string(),
+                params: string_list(args.get("params")),
+                body: as_str(args.get("body")).unwrap_or_default().to_string(),
+                note: as_str(args.get("note")).unwrap_or_default().to_string(),
+            };
+            let mut all = settings.custom_tags.clone();
+            match at {
+                Some(i) => all[i] = tag,
+                None => all.push(tag),
+            }
+            // Nothing is saved that cannot be used.
+            if let Some(problem) = tags::Library::new(&all).problem(name) {
+                return ToolOutcome::err(format!("<@{name}> cannot be defined: {problem}"));
+            }
+            if name.is_empty() {
+                return ToolOutcome::err("conversion_tags_edit set needs a name".into());
+            }
+            settings.custom_tags = all;
+            crate::tool_settings::set(ctx.shared, settings);
+            ToolOutcome::ok(json!({"defined": name}).to_string())
+        }
+        Some("remove") => match at {
+            Some(i) => {
+                settings.custom_tags.remove(i);
+                crate::tool_settings::set(ctx.shared, settings);
+                ToolOutcome::ok(json!({"removed": name}).to_string())
+            }
+            None => ToolOutcome::err(format!("no tag is named {name}")),
+        },
+        _ => ToolOutcome::err("action is list, set or remove".into()),
+    }
+}
+
+fn tags_expand(ctx: &ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(text) = as_str(args.get("text")) else {
         return ToolOutcome::err("tags_expand needs text".into());
     };
-    match crate::conversion_tags::expand(text.as_bytes()) {
+    let library = crate::conversion_tags::library(ctx.shared);
+    match crate::conversion_tags::expand_with(text.as_bytes(), &library) {
         Ok(out) => ToolOutcome::ok(
             match std::str::from_utf8(&out) {
                 Ok(result) => json!({"result": result}),
@@ -1849,12 +1963,71 @@ fn scope_remove(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     ToolOutcome::ok(json!({"removed": removed, "pattern": pattern}).to_string())
 }
 
+/// The rules as a settings file has them; signing secrets are not in it.
+fn session_rules_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
+    let rules = ctx.shared.session.rules.lock().clone();
+    let mut options = json!({});
+    let left_out = crate::burp_config::session_rules::add_session_rules(&mut options, &[], &rules);
+    let listed = options
+        .pointer("/sessions/session_handling_rules/rules")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    ToolOutcome::ok(json!({"rules": listed, "notes": left_out}).to_string())
+}
+
+fn session_rules_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::burp_config::session_rules::{put_session_rules, read_session_rules};
+    let remove: Vec<&str> = (args.get("remove").and_then(Value::as_array))
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let rules = args.get("rules").cloned().unwrap_or_else(|| json!([]));
+    let Some(given) = rules.as_array().map(Vec::len) else {
+        return ToolOutcome::err("session_rules_set: rules is a list of rule objects".into());
+    };
+    // Read first: nothing is removed for a call whose rules cannot be read.
+    let file = json!({"sessions": {"session_handling_rules": {"rules": rules}}});
+    let mut notes = Vec::new();
+    let (read, count) =
+        read_session_rules(&file, ctx.shared.as_ref(), &mut notes).unwrap_or_default();
+    if given > 0 && count == 0 {
+        return ToolOutcome::err(format!(
+            "session_rules_set: none of the rules could be read, nothing was changed: {}",
+            notes.join("; ")
+        ));
+    }
+    let (removed, in_force) = {
+        let mut live = ctx.shared.session.rules.lock();
+        // A rule that is both removed and given is replaced, and keeps
+        // what a replaced rule keeps.
+        let replaced: Vec<&str> = read.iter().map(|r| r.name.as_str()).collect();
+        let before = live.len();
+        live.retain(|rule| {
+            !remove.contains(&rule.name.as_str()) || replaced.contains(&rule.name.as_str())
+        });
+        let removed = before - live.len();
+        put_session_rules(&mut live, read, &mut notes);
+        (removed, live.len())
+    };
+    ctx.shared.wake();
+    ToolOutcome::ok(
+        json!({
+            "rules_read": count,
+            "removed": removed,
+            "rules_in_force": in_force,
+            "notes": notes,
+        })
+        .to_string(),
+    )
+}
+
 fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
     let tools = crate::tool_settings::get(ctx.shared.as_ref());
     ToolOutcome::ok(
         json!({
             "repeater_expand_tags": tools.repeater_expand_tags,
             "intruder_expand_tags": tools.intruder_expand_tags,
+            "match_replace_expand_tags": tools.match_replace_expand_tags,
+            "session_rules_expand_tags": tools.session_rules_expand_tags,
             "speed": ctx.shared.scan_cfg.speed.load(Ordering::SeqCst),
             "accuracy": ctx.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
             "extra_checks": ctx.shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
@@ -1890,11 +2063,22 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     {
         let mut tools = crate::tool_settings::get(ctx.shared.as_ref());
         let switch = |key: &str| args.get(key).and_then(Value::as_bool);
-        let repeater = switch("repeater_expand_tags");
-        let intruder = switch("intruder_expand_tags");
-        if repeater.is_some() || intruder.is_some() {
-            tools.repeater_expand_tags = repeater.unwrap_or(tools.repeater_expand_tags);
-            tools.intruder_expand_tags = intruder.unwrap_or(tools.intruder_expand_tags);
+        let before = tools.clone();
+        for (key, slot) in [
+            ("repeater_expand_tags", &mut tools.repeater_expand_tags),
+            ("intruder_expand_tags", &mut tools.intruder_expand_tags),
+            (
+                "match_replace_expand_tags",
+                &mut tools.match_replace_expand_tags,
+            ),
+            (
+                "session_rules_expand_tags",
+                &mut tools.session_rules_expand_tags,
+            ),
+        ] {
+            *slot = switch(key).unwrap_or(*slot);
+        }
+        if tools != before {
             crate::tool_settings::set(ctx.shared.as_ref(), tools);
         }
     }

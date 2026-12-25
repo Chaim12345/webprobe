@@ -1118,8 +1118,13 @@ fn audit_mode(shared: &Shared, name: Option<&str>) -> Result<crate::audit_plan::
 /// `Audit.addRequest` / `addRequestResponse`: queue an active audit of this
 /// exact exchange as a Dashboard task (it can be paused and cancelled
 /// there). A request with no response is sent once first, because the
-/// audit compares against the response. Returns the task id.
-fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, AuditAddError> {
+/// audit compares against the response. Returns the task id. `asker` is the
+/// extension's link: the audit starts when the extension is listed.
+fn audit_add(
+    shared: &std::sync::Arc<Shared>,
+    args: &Value,
+    asker: &std::sync::Weak<crate::ext_host::HostLink>,
+) -> Result<Value, AuditAddError> {
     let mut entry = entry_of(args).ok_or(AuditAddError::NoRequest)?;
     let mode = audit_mode(shared, args["mode"].as_str())
         .map_err(|e| AuditAddError::Refused(e.to_string()))?;
@@ -1157,7 +1162,8 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
         let config = crate::scan_config::run_config(shared).lock().clone();
         crate::scan::burp_point_count(&String::from_utf8_lossy(&entry.req_raw), &config)
     };
-    let id = crate::tasks::enqueue_audit(
+    let (engine, asker) = (std::sync::Arc::downgrade(shared), asker.clone());
+    let id = crate::tasks::enqueue_audit_when(
         shared,
         name,
         entry,
@@ -1168,6 +1174,13 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
             note: String::new(),
             count,
         },
+        // One that is gone, or never loaded, has no checks to wait for.
+        Box::new(move || {
+            asker.strong_count() == 0
+                || engine
+                    .upgrade()
+                    .is_none_or(|shared| crate::ext_host::is_listed(&shared, asker.as_ptr().addr()))
+        }),
     );
     Ok(json!(id))
 }
@@ -1290,6 +1303,22 @@ pub fn stopped_extensions(shared: &Shared) -> Vec<String> {
     texts.clone()
 }
 
+/// How long an extension's request waits for the extension to be listed. That
+/// takes a moment after its `initialize()` has returned, but one that waits
+/// there for a request from another thread is not listed before.
+const LISTING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Wait until the extension that calls through `link` is listed, for
+/// [`LISTING_WAIT`] at most.
+fn wait_until_listed(shared: &Shared, link: &std::sync::Weak<crate::ext_host::HostLink>) {
+    let until = std::time::Instant::now() + LISTING_WAIT;
+    while !crate::ext_host::is_listed(shared, link.as_ptr().addr())
+        && std::time::Instant::now() < until
+    {
+        crate::tasks::wait_for_change(shared, std::time::Duration::from_millis(20));
+    }
+}
+
 /// The host link to a running WebProbe for a sidecar or helper process:
 /// sends with net::send_raw / send_tls_raw, events to the event log, engine
 /// calls to dispatch. Holds the engine weakly (the engine owns its
@@ -1302,10 +1331,18 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
         std::sync::Arc::downgrade(shared),
         std::sync::Arc::downgrade(shared),
     );
-    std::sync::Arc::new(crate::ext_host::HostLink {
-        send: Box::new(move |svc, req, opts| {
-            let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
-            send_with_opts_timed(&shared, svc, req, opts).map_err(|e| e.to_string())
+    std::sync::Arc::new_cyclic(|this| crate::ext_host::HostLink {
+        send: Box::new({
+            let this = this.clone();
+            let started = std::sync::atomic::AtomicBool::new(false);
+            move |svc, req, opts| {
+                let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
+                if opts.is_some_and(|o| o.for_own_handler) && !started.load(Ordering::Relaxed) {
+                    wait_until_listed(&shared, &this);
+                    started.store(true, Ordering::Relaxed);
+                }
+                send_with_opts_timed(&shared, svc, req, opts).map_err(|e| e.to_string())
+            }
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {
@@ -1318,16 +1355,19 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
                 }
             }
         }),
-        call: Box::new(move |ext, op, args| {
-            let shared = c.upgrade().ok_or("WebProbe is shutting down")?;
-            // Starting a crawl needs an owned handle for its thread.
-            if op == "scanner.start-crawl" {
-                return start_crawl(&shared, args).map_err(|e| e.to_string());
+        call: Box::new({
+            let this = this.clone();
+            move |ext, op, args| {
+                let shared = c.upgrade().ok_or("WebProbe is shutting down")?;
+                // Starting a crawl needs an owned handle for its thread.
+                if op == "scanner.start-crawl" {
+                    return start_crawl(&shared, args).map_err(|e| e.to_string());
+                }
+                if op == "scanner.audit-add" {
+                    return audit_add(&shared, args, &this).map_err(|e| e.to_string());
+                }
+                dispatch(&shared, ext, op, args).map_err(String::from)
             }
-            if op == "scanner.audit-add" {
-                return audit_add(&shared, args).map_err(|e| e.to_string());
-            }
-            dispatch(&shared, ext, op, args).map_err(String::from)
         }),
         ws: Box::new(move |svc, handshake| match d.upgrade() {
             Some(shared) => {
@@ -1843,7 +1883,7 @@ pub fn dispatch(
             crate::burp_config::add_tls_pass_through_options(
                 &mut all,
                 &shared.egress.tls_bypass.lock(),
-                crate::net::incoming_request_edits(shared).tls_pass_through_auto_add,
+                &crate::net::incoming_request_edits(shared),
             );
             crate::burp_config::add_proxy_switches(
                 &mut all,

@@ -582,6 +582,64 @@ fn scope_load_window(ctx: &egui::Context, st: &mut ScopeTablesUi) {
     }
 }
 
+/// The prefix of a rule that includes subdomains (Burp's "Include
+/// subdomains"). Such a rule is kept as an expression made from its prefix.
+fn subdomains_of(rule: &net::ScopeRule) -> Option<String> {
+    let (prefix, subdomains) = webprobe_core::burp_config::burp_prefix_of(rule)?;
+    (rule.is_regex && subdomains).then_some(prefix)
+}
+
+/// Make `rule` one for `prefix` and the subdomains of its host.
+fn with_subdomains(rule: &mut net::ScopeRule, prefix: &str) {
+    rule.pattern = webprobe_core::burp_config::prefix_pattern(prefix, true);
+    rule.is_regex = true;
+}
+
+/// The pattern of a rule, and its "Include subdomains" and "regex" switches.
+fn scope_pattern_row(ui: &mut Ui, rule: &mut net::ScopeRule) {
+    let field = |ui: &mut Ui, text: &mut String| {
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .desired_width(150.0)
+                .hint_text("host/path")
+                .font(egui::TextStyle::Monospace),
+        )
+        .changed()
+    };
+    // The prefix is shown, not the expression it is kept as.
+    let prefix = subdomains_of(rule);
+    let mut subdomains = prefix.is_some();
+    match prefix {
+        Some(mut prefix) => {
+            if field(ui, &mut prefix) {
+                with_subdomains(rule, &prefix);
+            }
+            if ui.checkbox(&mut subdomains, "Include subdomains").changed() {
+                rule.pattern = prefix;
+                rule.is_regex = false;
+            }
+            ui.label("");
+        }
+        None => {
+            field(ui, &mut rule.pattern);
+            let of_prefix = !rule.is_regex && !rule.pattern.trim().is_empty();
+            let switch = egui::Checkbox::new(&mut subdomains, "Include subdomains");
+            if ui.add_enabled(of_prefix, switch).changed() {
+                let prefix = rule.pattern.trim().to_string();
+                with_subdomains(rule, &prefix);
+            }
+            let ink = match rule.is_regex {
+                true => theme::accent(),
+                false => theme::ink_faint(),
+            };
+            let label = RichText::new("regex").size(12.0).color(ink);
+            if ui.selectable_label(rule.is_regex, label).clicked() {
+                rule.is_regex = !rule.is_regex;
+            }
+        }
+    }
+}
+
 fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     let saved = app.shared.scope.lock().rules().to_vec();
     let fields = |ui: &mut Ui, rules: &mut Vec<net::ScopeRule>| {
@@ -589,7 +647,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
         let mut menu = RowMenu::new("scope");
         egui::Grid::new("scope_grid")
             .striped(crate::ui_prefs::striped())
-            .num_columns(5)
+            .num_columns(6)
             .show(ui, |ui| {
                 for (i, rule) in rules.iter_mut().enumerate() {
                     ui.checkbox(&mut rule.enabled, "");
@@ -603,29 +661,13 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
                     {
                         rule.include = !rule.include;
                     }
-                    ui.add(
-                        egui::TextEdit::singleline(&mut rule.pattern)
-                            .desired_width(150.0)
-                            .hint_text("host/path")
-                            .font(egui::TextStyle::Monospace),
-                    );
-                    if ui
-                        .selectable_label(
-                            rule.is_regex,
-                            RichText::new("regex").size(12.0).color(if rule.is_regex {
-                                theme::accent()
-                            } else {
-                                theme::ink_faint()
-                            }),
-                        )
-                        .clicked()
-                    {
-                        rule.is_regex = !rule.is_regex;
-                    }
+                    scope_pattern_row(ui, rule);
                     if ui.button("x").clicked() {
                         remove = Some(i);
                     }
-                    menu.row(ui, i, || rule.pattern.clone());
+                    menu.row(ui, i, || {
+                        subdomains_of(rule).unwrap_or_else(|| rule.pattern.clone())
+                    });
                     ui.end_row();
                 }
             });
@@ -641,7 +683,8 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
             if !rule.enabled {
                 continue;
             }
-            if rule.pattern.trim().is_empty() {
+            let blank = |text: &str| text.trim().is_empty();
+            if blank(&rule.pattern) || subdomains_of(rule).is_some_and(|p| blank(&p)) {
                 hint(ui, &format!("Rule {}: empty pattern, ignored.", i + 1));
             } else if rule.is_regex
                 && let Err(e) = regex::Regex::new(&rule.pattern)
@@ -1021,17 +1064,7 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
             .size(12.5)
             .color(theme::ink_dim()),
     );
-    hint(
-        ui,
-        if webprobe_core::net::legacy_tls::AVAILABLE {
-            "One host per line (exact, or *.example.com). Requests to these hosts use TLS 1.0 to \
-             1.2 with old cipher suites allowed, over HTTP/1.1, and the server's certificate is \
-             not checked."
-        } else {
-            "This build cannot speak TLS 1.0 or 1.1: it was built without the legacy-tls feature. \
-             Hosts listed here are kept with the project and refused until a build has it."
-        },
-    );
+    hint(ui, &legacy_hosts_hint());
     let fields = |ui: &mut Ui, hosts: &mut Vec<String>| {
         lines_field(ui, "legacy_tls_hosts_text", hosts, |text| {
             egui::TextEdit::multiline(text)
@@ -1051,6 +1084,28 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
     if now != before {
         put_tls_negotiation(&app.shared, now);
     }
+}
+
+/// What the legacy TLS list does in this build, for the text above it.
+fn legacy_hosts_hint() -> String {
+    use webprobe_core::net::legacy_tls;
+    if !legacy_tls::AVAILABLE {
+        return "This build cannot speak TLS 1.0 or 1.1: it was built without the legacy-tls \
+                feature. Hosts listed here are kept with the project and refused until a build \
+                has it."
+            .to_string();
+    }
+    let families = legacy_tls::old_families();
+    let old = if families.is_empty() {
+        "allowed".to_string()
+    } else {
+        format!("allowed ({} among them)", families.join(", "))
+    };
+    format!(
+        "One host per line (exact, or *.example.com). Requests to these hosts use TLS 1.0 to 1.2 \
+         with old cipher suites {old}, over HTTP/1.1, and the server's certificate is not \
+         checked. Those suites are never offered to a host that is not listed."
+    )
 }
 
 fn put_tls_negotiation(shared: &net::Shared, now: webprobe_core::tls::TlsNegotiation) {
@@ -1111,6 +1166,14 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
             &mut now.do_platform_authentication,
             "Do platform authentication",
         );
+        ui.add_enabled(
+            now.do_platform_authentication,
+            egui::Checkbox::new(
+                &mut now.prompt_on_authentication_failure,
+                "Prompt for credentials on platform authentication failure",
+            ),
+        )
+        .on_hover_text("When a server answers 401 all the same, a window asks for a username and password for it. The request is not held up: the next one to that server signs in.");
         let mut remove = None;
         let mut menu = RowMenu::new("platform_authentication");
         egui::Grid::new("platform_authentication")
@@ -1809,7 +1872,7 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
     webprobe_core::burp_config::add_tls_pass_through_options(
         &mut json,
         &app.shared.egress.tls_bypass.lock(),
-        webprobe_core::net::incoming_request_edits(&app.shared).tls_pass_through_auto_add,
+        &webprobe_core::net::incoming_request_edits(&app.shared),
     );
     // After the Sequencer and Repeater sections, whose live capture numbers
     // and default tab group it writes.
@@ -2749,8 +2812,7 @@ mod save_restore_tests {
         );
         assert!(reps[0].history[1].response.is_none());
         drop(reps);
-        let log = fresh.log.store.lock();
-        let logger = &log.logger.entries;
+        let logger = net::logger_rows(&fresh.shared);
         assert_eq!(logger[0].source, "proxy");
         assert_eq!(logger[0].hist_id, Some(5));
         assert_eq!(logger[1].source, "repeater", "derived from the tool");
@@ -4143,9 +4205,26 @@ mod save_restore_tests {
         assert!(!fresh.comparer.hex);
         assert_eq!(fresh.comparer.window, Some((0, 1, false)));
         assert!(
-            fresh.comparer.result.is_some(),
-            "the open comparison is rebuilt"
+            fresh.comparer.result.is_none() && !fresh.comparer.is_comparing(),
+            "opening a project does not wait for the comparison"
         );
+        assert!(
+            project_snapshot(&mut fresh).comparer_view.window_open,
+            "a save before the Comparer is looked at keeps the window"
+        );
+        fresh
+            .comparer
+            .compare_reopened(&eframe::egui::Context::default());
+        crate::background_job::tests::wait_for(|| {
+            fresh.comparer.take_compared();
+            fresh.comparer.result.as_ref().map(|_| ())
+        });
+        assert_eq!(fresh.comparer.window, Some((0, 1, false)));
+        assert!(
+            fresh.comparer.sync && !fresh.comparer.hex,
+            "the saved view is kept"
+        );
+        assert_eq!(fresh.comparer.unit_label, "Characters");
     }
 
     /// A restore is a project switch: when the saved project had no comparison
@@ -4338,6 +4417,38 @@ mod save_restore_tests {
 #[cfg(test)]
 mod scope_table_tests {
     use crate::net;
+
+    /// UG-19: the switch keeps the prefix as it is written, and admits the
+    /// host's subdomains and nothing that only looks like one.
+    #[test]
+    fn include_subdomains_keeps_the_prefix_and_admits_only_subdomains() {
+        use super::{subdomains_of, with_subdomains};
+        for prefix in [
+            "https://corp.test/app",
+            "corp.test",
+            "http://corp.test:8080",
+        ] {
+            let mut rule = net::ScopeRule::include(prefix, false);
+            assert_eq!(subdomains_of(&rule), None);
+            with_subdomains(&mut rule, prefix);
+            assert_eq!(subdomains_of(&rule).as_deref(), Some(prefix));
+        }
+        let mut rule = net::ScopeRule::include("", false);
+        with_subdomains(&mut rule, "https://corp.test/app");
+        let scope = net::ScopeRules::new(vec![rule]);
+        for (url, inside) in [
+            ("https://corp.test/app", true),
+            ("https://a.b.corp.test/app/x", true),
+            ("https://a.corp.test/other", false),
+            ("https://evilcorp.test/app", false),
+            ("https://evil.test/?u=corp.test/app", false),
+        ] {
+            assert_eq!(scope.in_scope(url), inside, "{url}");
+        }
+        // An expression of the user's own is not taken for one.
+        let own = net::ScopeRule::include(".*corp", true);
+        assert_eq!(subdomains_of(&own), None);
+    }
 
     /// #1698: Escape closes "Edit scope rule" and the Load window.
     #[test]
@@ -4563,5 +4674,24 @@ mod legacy_tls_host_tests {
             ["old.test", "*.plant.example"]
         );
         assert!(super::legacy_host_lines("\n  \n").is_empty());
+    }
+
+    /// #1709: the text above the list says what the running build can do.
+    #[test]
+    fn the_hint_names_the_old_suites_this_build_has() {
+        let hint = super::legacy_hosts_hint();
+        if webprobe_core::net::legacy_tls::AVAILABLE {
+            assert!(
+                hint.contains("(RC4, 3DES, IDEA, SEED, Camellia among them)"),
+                "{hint}"
+            );
+            assert!(
+                hint.contains("never offered to a host that is not listed"),
+                "{hint}"
+            );
+        } else {
+            assert!(hint.contains("without the legacy-tls feature"), "{hint}");
+            assert!(!hint.contains("RC4"), "{hint}");
+        }
     }
 }

@@ -5,6 +5,7 @@ use eframe::egui::{self, RichText, Ui};
 use crate::App;
 use crate::background_job::Job;
 use crate::net;
+use crate::net::session_trace::{MAX_TRACES, Step, Trace};
 use crate::theme::{self};
 use crate::tools::hint;
 use crate::widgets::{RowAct, RowMenu, settled, typed};
@@ -16,6 +17,8 @@ pub struct MacroEditor {
     /// "Test macro", and "run" on a macro of the list.
     pub test: crate::macro_editor::TestRun,
     pub run: Job<()>,
+    /// The request the sessions tracer shows.
+    pub traced: Option<std::sync::Arc<Trace>>,
 }
 
 impl Default for MacroEditor {
@@ -26,6 +29,7 @@ impl Default for MacroEditor {
             request: String::new(),
             test: Default::default(),
             run: Job::default(),
+            traced: None,
         }
     }
 }
@@ -478,6 +482,115 @@ fn own_scope(ui: &mut Ui, scope: &mut net::ScopeRules) {
     }
 }
 
+/// The sessions tracer: the requests that went through the rules while it is
+/// open, and what each rule did to the chosen one.
+fn tracer(app: &mut App, ui: &mut Ui) {
+    let shared = app.shared.clone();
+    let tracer = &shared.session.tracer;
+    let on = tracer.is_on();
+    let traces = if on { tracer.traces() } else { Vec::new() };
+    ui.horizontal_wrapped(|ui| {
+        let label = if on {
+            "Close sessions tracer"
+        } else {
+            "Open sessions tracer"
+        };
+        if ui.button(label).clicked() {
+            tracer.set_on(!on);
+            if on {
+                tracer.clear();
+                app.shell.macro_ed.traced = None;
+            }
+        }
+        if on && ui.button("Clear").clicked() {
+            tracer.clear();
+            app.shell.macro_ed.traced = None;
+        }
+    });
+    if !on {
+        return;
+    }
+    hint(
+        ui,
+        &format!(
+            "Shows what the rules do to each request while this is open. The last {MAX_TRACES} requests are kept, and are not saved with the project."
+        ),
+    );
+    if traces.is_empty() {
+        small(ui, "No request has gone through the rules yet.");
+        return;
+    }
+    let chosen = &mut app.shell.macro_ed.traced;
+    egui::ScrollArea::vertical()
+        .id_salt("session_traces")
+        .max_height(140.0)
+        .show(ui, |ui| {
+            for trace in &traces {
+                let is_chosen = (chosen.as_ref()).is_some_and(|c| std::sync::Arc::ptr_eq(c, trace));
+                if ui.selectable_label(is_chosen, trace_line(trace)).clicked() {
+                    *chosen = Some(trace.clone());
+                }
+            }
+        });
+    let Some(trace) = chosen else { return };
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical()
+        .id_salt("session_trace_steps")
+        .max_height(320.0)
+        .show(ui, |ui| {
+            request_text(ui, "Request before the rules", &trace.request);
+            for (i, step) in trace.steps.iter().enumerate() {
+                ui.push_id(i, |ui| {
+                    small(ui, &step_line(step));
+                    for note in &step.notes {
+                        small(ui, &format!("    {note}"));
+                    }
+                    if let Some(request) = &step.request {
+                        request_text(ui, "Request after this rule", request);
+                    }
+                });
+            }
+            if let Some(why) = &trace.error {
+                small(ui, &format!("Not sent: {why}"));
+            }
+        });
+}
+
+/// "12:03:44  Scanner  GET /account  app.example  2 of 3 rules used".
+fn trace_line(trace: &Trace) -> String {
+    let first = trace.request.split(|b| *b == b'\r' || *b == b'\n').next();
+    let first = String::from_utf8_lossy(first.unwrap_or_default());
+    let first = first
+        .rsplit_once(" HTTP/")
+        .map_or(&*first, |(line, _)| line);
+    let used = trace.steps.iter().filter(|s| s.skipped.is_none()).count();
+    format!(
+        "{}  {}  {}  {}  {used} of {} rules used",
+        crate::timefmt::display_time(trace.time),
+        trace.tool,
+        first.chars().take(100).collect::<String>(),
+        trace.host,
+        trace.steps.len()
+    )
+}
+
+fn step_line(step: &Step) -> String {
+    let what = match (step.skipped, &step.request) {
+        (Some(why), _) => format!("not used: {why}"),
+        (None, Some(_)) => "changed the request".to_string(),
+        (None, None) => "left the request as it was".to_string(),
+    };
+    format!("{} ({}): {what}", step.rule, step.action)
+}
+
+/// A request that opens under its title.
+fn request_text(ui: &mut Ui, title: &str, request: &[u8]) {
+    egui::CollapsingHeader::new(RichText::new(title).size(12.0)).show(ui, |ui| {
+        let text = String::from_utf8_lossy(request).replace('\r', "");
+        ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0)).selectable(true));
+    });
+}
+
 pub fn sessions(app: &mut App, ui: &mut Ui) {
     ui.heading(
         RichText::new("Session handling")
@@ -581,6 +694,9 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                                     );
                                 }
                             });
+                    } else if rule.action == net::SIGN_ACTION {
+                        // #2025: the scheme here, its settings below.
+                        crate::signing_ui::scheme_picker(ui, &mut rule.sign);
                     } else if rule.action != "use cookie jar" {
                         let hint_text = match rule.action.as_str() {
                             "set header" => "Name: value",
@@ -641,6 +757,22 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                     }
                 });
                 rule_scope(ui, rule);
+                if rule.action == net::SIGN_ACTION {
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        ui.vertical(|ui| {
+                            if let Some(signing) = &mut rule.sign {
+                                egui::Grid::new("signing_fields")
+                                    .num_columns(2)
+                                    .show(ui, |ui| crate::signing_ui::fields(ui, signing));
+                            }
+                            hint(
+                                ui,
+                                "The request is signed last: after the other rules and, for the Proxy, after match and replace, with a new time and nonce for each request. A signature the request already has is replaced. An extension that changes the request afterwards breaks the signature.",
+                            );
+                        });
+                    });
+                }
                 if rule.action == "check session" {
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(24.0);
@@ -692,6 +824,15 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     settled(ui, "session_rules", &saved, fields, move |rules| {
         *held.session.rules.lock() = rules;
     });
+
+    crate::conversion_tags_ui::switch(
+        app,
+        ui,
+        webprobe_core::conversion_tags::TagTool::SessionRules,
+    );
+
+    ui.add_space(6.0);
+    tracer(app, ui);
 
     ui.add_space(10.0);
     cookie_jar_panel(app, ui);
@@ -781,4 +922,131 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         }
     });
     crate::macro_editor::show(app, ui);
+}
+
+#[cfg(test)]
+mod tracer_tests {
+    use super::*;
+
+    #[test]
+    fn a_trace_reads_in_one_line_and_each_rule_in_another() {
+        let step = |skipped, request: Option<&[u8]>| Step {
+            rule: "Token".into(),
+            action: "set header".into(),
+            skipped,
+            request: request.map(<[u8]>::to_vec),
+            ..Step::default()
+        };
+        let trace = Trace {
+            tool: "Scanner".into(),
+            host: "app.example".into(),
+            request: b"GET /account HTTP/1.1\r\nHost: app.example\r\n\r\n".to_vec(),
+            steps: vec![step(Some("the rule is off"), None), step(None, Some(b"x"))],
+            ..Trace::default()
+        };
+        let line = trace_line(&trace);
+        assert!(
+            line.ends_with("Scanner  GET /account  app.example  1 of 2 rules used"),
+            "{line}"
+        );
+        assert_eq!(
+            step_line(&trace.steps[0]),
+            "Token (set header): not used: the rule is off"
+        );
+        assert_eq!(
+            step_line(&trace.steps[1]),
+            "Token (set header): changed the request"
+        );
+    }
+
+    #[test]
+    fn the_panel_shows_whether_the_tracer_is_open() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let texts = |app: &mut App| {
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| tracer(app, ui));
+            });
+            let mut texts = Vec::new();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push(t.galley.text().to_string());
+                }
+            }
+            out.drop_without_applying_deltas();
+            texts
+        };
+        assert!(texts(&mut app).iter().any(|t| t == "Open sessions tracer"));
+        app.shared.session.tracer.set_on(true);
+        let shown = texts(&mut app);
+        assert!(
+            shown.iter().any(|t| t == "Close sessions tracer"),
+            "{shown:?}"
+        );
+        assert!(
+            shown.iter().any(|t| t.starts_with("No request has gone")),
+            "{shown:?}"
+        );
+    }
+
+    /// #2025: a "sign request" rule shows its scheme and that scheme's
+    /// settings; the key is a masked field, so it is not painted.
+    #[test]
+    fn a_signing_rule_shows_its_scheme_and_not_its_key() {
+        use webprobe_core::signing::{Hawk, Signing};
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared.session.rules.lock().push(net::SessionRule {
+            name: "sign the API".into(),
+            action: net::SIGN_ACTION.into(),
+            sign: Some(Signing::Hawk(Hawk {
+                id: "tester".into(),
+                key: "hawk-key-of-the-test".into(),
+                ..Hawk::default()
+            })),
+            ..net::SessionRule::new()
+        });
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1600.0));
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| sessions(&mut app, ui));
+            });
+            texts.clear();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push(t.galley.text().to_string());
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        for shown in [
+            "sign request",
+            "Hawk",
+            "Hawk Auth ID",
+            "Hawk Auth Key",
+            "tester",
+        ] {
+            assert!(texts.iter().any(|t| t == shown), "{shown}: {texts:?}");
+        }
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("The request is signed last")),
+            "{texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("hawk-key-of-the-test")),
+            "{texts:?}"
+        );
+        // Drawing it changed nothing.
+        let rules = app.shared.session.rules.lock();
+        assert!(
+            matches!(&rules[0].sign, Some(Signing::Hawk(h)) if h.key == "hawk-key-of-the-test")
+        );
+    }
 }

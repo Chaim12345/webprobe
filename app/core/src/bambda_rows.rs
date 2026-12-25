@@ -168,11 +168,10 @@ pub fn log_snapshot(shared: &Arc<Shared>, cap: usize) -> Snapshot {
         std::iter::from_fn(move || {
             let entry: LogEntry = batch.next().or_else(|| {
                 let store = log_store(&shared);
-                let store = store.lock();
-                let entries = &store.logger.entries;
-                let end = entries.partition_point(|e| e.id < below);
-                let next: Vec<LogEntry> =
-                    (entries.range(..end).rev()).take(BATCH).cloned().collect();
+                let mut store = store.lock();
+                let items = store.items(&shared.history);
+                let older = store.logger.rows(..below, &items).rev();
+                let next: Vec<LogEntry> = older.take(BATCH).collect();
                 batch = next.into_iter();
                 batch.next()
             })?;
@@ -430,8 +429,8 @@ mod tests {
         let tool = log.push(LogEntry {
             tool: "Repeater".into(),
             host: "tool.test".into(),
-            request: Some(own.clone()),
-            response: Some(own),
+            request: Some(own.clone().into()),
+            response: Some(own.into()),
             ..LogEntry::default()
         });
         // An old tool row whose bytes were dropped is skipped, not invented.

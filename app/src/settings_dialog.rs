@@ -183,7 +183,7 @@ pub const PAGES: &[PageDef] = &[
         label: "Startup behavior",
         pane: SettingsPane::Startup,
         kind: Kind::User,
-        keywords: "startup pause automated tasks",
+        keywords: "startup pause automated tasks trust unrecognized untrusted project files",
     },
     PageDef {
         group: "Suite",
@@ -198,6 +198,13 @@ pub const PAGES: &[PageDef] = &[
         pane: SettingsPane::TempFiles,
         kind: Kind::User,
         keywords: "temporary files directory folder",
+    },
+    PageDef {
+        group: "Suite",
+        label: "Performance",
+        pane: SettingsPane::Performance,
+        kind: Kind::User,
+        keywords: "performance log speed memory frames slow",
     },
     PageDef {
         group: "Suite",
@@ -438,6 +445,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
         SettingsPane::Startup => crate::settings_pages::startup_page(app, ui),
         SettingsPane::Shutdown => crate::settings_pages::shutdown_page(app, ui),
         SettingsPane::TempFiles => crate::settings_pages::temp_files_page(app, ui),
+        SettingsPane::Performance => crate::settings_pages::performance_page(app, ui),
         SettingsPane::Backup => crate::settings_pages::backup_page(app, ui),
         SettingsPane::RestApi => crate::settings_pages::rest_api_page(app, ui),
         SettingsPane::Suite => {
@@ -449,6 +457,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             ui.add_space(4.0);
             crate::project_start::project_file_box(app, ui);
             crate::project_io::project_controls(app, ui);
+            crate::held_back_ui::controls(app, ui);
         }
         SettingsPane::Extensions => crate::extensions_ui::extensions(app, ui),
         SettingsPane::ConfigurationLibrary => {
@@ -736,11 +745,14 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     // A fresh opening starts each page at its top.
     let fresh = stored.is_none();
     let (mut query, mut pill) = stored.unwrap_or_else(qa_search);
+    // The title bar and the margins come on top of this height.
+    let room = ctx.content_rect();
+    let height = (room.height() - 80.0).clamp(200.0, 600.0);
     crate::dialog::window("Settings")
-        .default_pos(ctx.content_rect().center() - egui::vec2(470.0, 300.0))
+        .default_pos(room.center() - egui::vec2(470.0, height / 2.0 + 30.0))
         .resizable(true)
         .default_width(940.0)
-        .default_height(600.0)
+        .default_height(height)
         .show_dialog(ctx, &mut open, |ui| {
             ui.horizontal(|ui| {
                 ui.add(
@@ -776,41 +788,57 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(190.0);
-                    let mut last_group = "";
-                    for p in &pages {
-                        if p.group != last_group {
-                            if !last_group.is_empty() {
-                                ui.add_space(6.0);
-                            }
-                            ui.label(
-                                RichText::new(p.group)
-                                    .strong()
-                                    .size(12.5)
-                                    .color(theme::ink()),
-                            );
-                            last_group = p.group;
-                        }
-                        ui.horizontal(|ui| {
-                            ui.add_space(12.0);
-                            if ui
-                                .selectable_label(app.shell.settings_help == p.pane, p.label)
-                                .clicked()
-                            {
-                                app.shell.settings_help = p.pane;
-                            }
-                        });
-                    }
-                    if pages.is_empty() {
-                        ui.label(
-                            RichText::new("No settings match.")
-                                .size(12.5)
-                                .color(theme::ink_dim()),
-                        );
-                    }
-                    ui.add_space(12.0);
                     if ui.button("Close").clicked() {
                         close = true;
                     }
+                    ui.add_space(6.0);
+                    // It scrolls: all of it is taller than most windows, and
+                    // would stretch this one past the bottom of the app.
+                    let list = egui::ScrollArea::vertical()
+                        .id_salt("settings_list")
+                        .auto_shrink([false, false]);
+                    list.show(ui, |ui| {
+                        let shown_id = state_id.with("shown");
+                        let shown = ui.data(|d| d.get_temp::<usize>(shown_id));
+                        let mut last_group = "";
+                        for p in &pages {
+                            if p.group != last_group {
+                                if !last_group.is_empty() {
+                                    ui.add_space(6.0);
+                                }
+                                ui.label(
+                                    RichText::new(p.group)
+                                        .strong()
+                                        .size(12.5)
+                                        .color(theme::ink()),
+                                );
+                                last_group = p.group;
+                            }
+                            ui.horizontal(|ui| {
+                                ui.add_space(12.0);
+                                let selected = app.shell.settings_help == p.pane;
+                                let row = ui.selectable_label(selected, p.label);
+                                if row.clicked() {
+                                    app.shell.settings_help = p.pane;
+                                }
+                                // A page opened from elsewhere is in view here.
+                                let place = PAGES.iter().position(|q| q.pane == p.pane);
+                                if selected && (fresh || shown != place) {
+                                    row.scroll_to_me(None);
+                                    if let Some(place) = place {
+                                        ui.data_mut(|d| d.insert_temp(shown_id, place));
+                                    }
+                                }
+                            });
+                        }
+                        if pages.is_empty() {
+                            ui.label(
+                                RichText::new("No settings match.")
+                                    .size(12.5)
+                                    .color(theme::ink_dim()),
+                            );
+                        }
+                    });
                 });
                 ui.separator();
                 ui.vertical(|ui| {
@@ -1030,9 +1058,6 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
     crate::tools::facts(
         ui,
         &[
-            ("connect timeout", "120 s (ProjectDefaults.json)"),
-            ("read timeout", "120 s (ProjectDefaults.json)"),
-            ("open-ended response timeout", "10 s (ProjectDefaults.json)"),
             ("history cap", "none; all session entries retained"),
             (
                 "HTTPS",
@@ -1190,6 +1215,7 @@ mod tests {
                 "Startup behavior",
                 "Shutdown behavior",
                 "Temporary files location",
+                "Performance",
                 "REST API",
                 "Extensions",
                 "Configuration library"

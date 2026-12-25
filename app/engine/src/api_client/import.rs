@@ -11,9 +11,9 @@ use super::edit::{crlf_head, wrong_length};
 use super::raw::{split_query, url_parts};
 use super::{
     ApiClientError, Auth, AwsSigV4, Body, Collection, Folder, Grant, Item, OAuth2, Param, Part,
-    PartValue, SavedRequest, counts, import_openapi, import_postman,
+    PartValue, SavedRequest, counts, import_openapi, import_postman, insomnia_v5,
 };
-use crate::api_defs::scalar;
+use crate::api_defs::{scalar, yaml_document};
 
 /// What a document to import is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,11 +92,17 @@ pub fn detect_format(text: &str) -> ImportFormat {
         return ImportFormat::Raw;
     }
     let Ok(doc) = serde_json::from_str::<Value>(t) else {
-        return ImportFormat::OpenApi;
+        return if insomnia_v5::is_v5_text(t) {
+            ImportFormat::Insomnia
+        } else {
+            ImportFormat::OpenApi
+        };
     };
     if doc.pointer("/log/entries").is_some() {
         ImportFormat::Har
-    } else if doc.get("resources").is_some() && doc.get("__export_format").is_some() {
+    } else if insomnia_v5::is_v5(&doc)
+        || (doc.get("resources").is_some() && doc.get("__export_format").is_some())
+    {
         ImportFormat::Insomnia
     } else if doc.get("info").is_some() && doc.get("item").is_some() {
         ImportFormat::Postman
@@ -391,6 +397,56 @@ fn har(text: &str) -> Result<Collection, ApiClientError> {
 
 // ------------------------------------------------------------- Insomnia
 
+/// The variable that Insomnia calls `name`: `_.a.b` and `_['a'].b` are both
+/// `a.b`, as [`insomnia_variables`] names it.
+fn insomnia_name(name: &str) -> String {
+    match name.strip_prefix('_') {
+        Some(path) if path.starts_with(['.', '[']) => {
+            let mut path = path.to_string();
+            for quote in ["'", "\""] {
+                path = path
+                    .replace(&format!("[{quote}"), ".")
+                    .replace(&format!("{quote}]"), "");
+            }
+            path.trim_start_matches('.').to_string()
+        }
+        _ => name.to_string(),
+    }
+}
+
+/// The values of an environment, each under its path: Insomnia's templates
+/// reach into objects and lists.
+fn insomnia_variables(path: &str, value: &Value, out: &mut Vec<Param>) {
+    match value {
+        Value::Object(o) => {
+            for (key, inner) in o {
+                let path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                insomnia_variables(&path, inner, out);
+            }
+        }
+        Value::Array(items) => {
+            for (i, inner) in items.iter().enumerate() {
+                insomnia_variables(&format!("{path}[{i}]"), inner, out);
+            }
+        }
+        value => out.push(Param::new(path, scalar(value))),
+    }
+}
+
+/// Rewrite the templates in every text of `v`.
+fn insomnia_templates(v: &mut Value) {
+    match v {
+        Value::String(s) if s.contains("{{") => *s = insomnia_text(s),
+        Value::Array(items) => items.iter_mut().for_each(insomnia_templates),
+        Value::Object(o) => o.values_mut().for_each(insomnia_templates),
+        _ => {}
+    }
+}
+
 /// Insomnia's `{{ _.name }}` as `{{name}}`.
 fn insomnia_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -399,8 +455,7 @@ fn insomnia_text(text: &str) -> String {
         out.push_str(&rest[..i + 2]);
         rest = &rest[i + 2..];
         let Some(j) = rest.find("}}") else { break };
-        let name = rest[..j].trim();
-        out.push_str(name.strip_prefix("_.").unwrap_or(name));
+        out.push_str(&insomnia_name(rest[..j].trim()));
         rest = &rest[j..];
     }
     out.push_str(rest);
@@ -458,6 +513,43 @@ fn insomnia_auth(r: &Value, of: &str, notes: &mut Notes) -> Auth {
             region: get("region"),
             service: get("service"),
         })),
+        // #2025: the signature schemes Insomnia has.
+        "oauth1" => {
+            let method = get("signatureMethod");
+            Auth::OAuth1(Box::new(crate::signing::OAuth1 {
+                consumer_key: get("consumerKey"),
+                consumer_secret: get("consumerSecret"),
+                token: get("tokenKey"),
+                token_secret: get("tokenSecret"),
+                signature_method: if method.is_empty() {
+                    "HMAC-SHA1".into()
+                } else {
+                    method
+                },
+                private_key: get("privateKey"),
+                realm: get("realm"),
+                version: true,
+                body_hash: a.get("includeBodyHash").and_then(Value::as_bool) == Some(true),
+                in_query: false,
+                callback: get("callback"),
+                verifier: get("verifier"),
+            }))
+        }
+        "hawk" => {
+            let algorithm = get("algorithm");
+            Auth::Hawk(Box::new(crate::signing::Hawk {
+                id: get("id"),
+                key: get("key"),
+                algorithm: if algorithm.is_empty() {
+                    "sha256".into()
+                } else {
+                    algorithm
+                },
+                payload_hash: a.get("validatePayload").and_then(Value::as_bool) == Some(true),
+                ext: get("ext"),
+                ..crate::signing::Hawk::default()
+            }))
+        }
         "oauth2" => Auth::OAuth2(Box::new(OAuth2 {
             grant: grant(&get("grantType"), of, notes),
             token_url: get("accessTokenUrl"),
@@ -582,6 +674,20 @@ impl<'a> Insomnia<'a> {
             .collect()
     }
 
+    /// The auth and the headers of `r`, a request or what requests are in.
+    fn shared(&mut self, r: &Value, name: &str) -> (Auth, Vec<Param>) {
+        let written = |key: &str| !field(r, key).trim().is_empty();
+        if written("preRequestScript") || written("afterResponseScript") {
+            self.notes.add(
+                "scripts are written for Insomnia and were not carried over",
+                name,
+            );
+        }
+        let mut headers = rows(r, "headers");
+        headers.retain(|h| !h.name.is_empty());
+        (insomnia_auth(r, name, &mut self.notes), headers)
+    }
+
     fn item(&mut self, r: &Value, depth: usize) -> Option<Item> {
         let name = field(r, "name");
         let kind = field(r, "_type");
@@ -594,18 +700,7 @@ impl<'a> Insomnia<'a> {
             }
             return None;
         }
-        let written = |key: &str| !field(r, key).trim().is_empty();
-        if written("preRequestScript") || written("afterResponseScript") {
-            self.notes.add(
-                "scripts are written for Insomnia and were not carried over",
-                &name,
-            );
-        }
-        let auth = insomnia_auth(r, &name, &mut self.notes);
-        let headers: Vec<Param> = rows(r, "headers")
-            .into_iter()
-            .filter(|h| !h.name.is_empty())
-            .collect();
+        let (auth, headers) = self.shared(r, &name);
         if kind == "request_group" {
             let environment = r.get("environment").and_then(Value::as_object);
             if environment.is_some_and(|e| !e.is_empty()) {
@@ -644,11 +739,22 @@ impl<'a> Insomnia<'a> {
     }
 }
 
-/// An Insomnia v4 export: its workspaces' folders and requests, and the
-/// base environment as the collection's variables.
+/// An Insomnia export, v4 or v5: its workspaces' folders and requests, and
+/// the base environment as the collection's variables.
 fn insomnia(text: &str) -> Result<Collection, ApiClientError> {
-    // Templates are rewritten in the text, where every field is at once.
-    let doc = json_doc(&insomnia_text(text), "Insomnia export")?;
+    let text = text.trim_start_matches('\u{feff}');
+    let mut doc = if insomnia_v5::is_v5_text(text) {
+        yaml_document(text).map_err(|e| bad("Insomnia export", e.to_string()))?
+    } else {
+        json_doc(text, "Insomnia export")?
+    };
+    if insomnia_v5::is_v5(&doc) {
+        if let Some(api) = insomnia_v5::only_document(&doc) {
+            return import_openapi(&api.to_string());
+        }
+        doc = insomnia_v5::as_v4(doc);
+    }
+    insomnia_templates(&mut doc);
     let resources = doc
         .get("resources")
         .and_then(Value::as_array)
@@ -656,30 +762,45 @@ fn insomnia(text: &str) -> Result<Collection, ApiClientError> {
     let of_type = |kind: &'static str| resources.iter().filter(move |r| field(r, "_type") == kind);
     let workspaces: Vec<&Value> = of_type("workspace").collect();
     let mut export = Insomnia::new(resources);
-    let mut items = Vec::new();
-    let mut variables = Vec::new();
+    let mut collection = Collection::default();
     for w in &workspaces {
         let (id, name) = (field(w, "_id"), field(w, "name"));
-        let inner = export.items(&id, &name, 0);
+        let mut items = export.items(&id, &name, 0);
+        let (auth, headers) = export.shared(w, &name);
+        push_headers(&mut items, &headers);
+        if collection.name.is_empty() {
+            collection.name.clone_from(&name);
+        }
+        let description = field(w, "description");
         if workspaces.len() > 1 {
-            items.push(Item::Folder(Folder {
+            collection.items.push(Item::Folder(Folder {
                 name,
-                items: inner,
+                description,
+                auth,
+                items,
                 ..Folder::default()
             }));
         } else {
-            items.extend(inner);
+            collection.description = description;
+            collection.auth = auth;
+            collection.items = items;
         }
         for env in of_type("environment").filter(|e| field(e, "parentId") == id) {
-            if let Some(data) = env.get("data").and_then(Value::as_object) {
-                variables.extend(data.iter().map(|(k, v)| Param::new(k.clone(), scalar(v))));
+            if let Some(data) = env.get("data").filter(|d| d.is_object()) {
+                insomnia_variables("", data, &mut collection.variables);
             }
         }
     }
-    if items.is_empty() {
+    if collection.items.is_empty() {
         return Err(bad("Insomnia export", "it holds no request"));
     }
+    if collection.name.is_empty() {
+        collection.name = "Insomnia".into();
+    }
     let mut notes = export.notes;
+    for jar in of_type("cookie_jar").filter(|j| list(j, "cookies").next().is_some()) {
+        notes.add("cookies were not carried over", &field(jar, "name"));
+    }
     let base: BTreeSet<String> = workspaces.iter().map(|w| field(w, "_id")).collect();
     for env in of_type("environment").filter(|e| !base.contains(&field(e, "parentId"))) {
         notes.add(
@@ -687,22 +808,17 @@ fn insomnia(text: &str) -> Result<Collection, ApiClientError> {
             &field(env, "name"),
         );
     }
-    let lost = of_type("request").count().saturating_sub(counts(&items).1);
+    let lost = of_type("request")
+        .count()
+        .saturating_sub(counts(&collection.items).1);
     if lost > 0 {
         notes.add(
             "requests whose folder is missing or could not be read were left out",
             &lost.to_string(),
         );
     }
-    Ok(Collection {
-        name: workspaces
-            .first()
-            .map_or_else(|| "Insomnia".into(), |w| field(w, "name")),
-        variables,
-        items,
-        import_notes: notes.lines(),
-        ..Collection::default()
-    })
+    collection.import_notes = notes.lines();
+    Ok(collection)
 }
 
 // ---------------------------------------------------------------- Bruno
@@ -1066,7 +1182,7 @@ mod tests {
             {"_id": "g", "_type": "request_group", "parentId": "w", "name": "Users",
                 "environment": {"a": 1}, "headers": [{"name": "X-A", "value": "1"}],
                 "authentication": {"type": "bearer", "token": "{{ _.grant }}"}},
-            request("signed", "g", "hawk"),
+            request("signed", "g", "asap"),
             request("open", "g", "none"),
             request("plain", "g", ""),
             request("orphan", "gone", ""),
@@ -1083,13 +1199,49 @@ mod tests {
         assert_eq!(c.variables, [Param::new("b", "2")]);
         let notes = c.import_notes.join("\n");
         for said in [
-            "hawk auth is not supported, so no credential is sent: signed",
+            "asap auth is not supported, so no credential is sent: signed",
             "the environment of a folder was not carried over: Users",
             "Environments: Staging",
             "were left out: 1",
         ] {
             assert!(notes.contains(said), "{said} in {notes}");
         }
+    }
+
+    /// #2025: Insomnia's Hawk and OAuth 1 auths are kept, not dropped.
+    #[test]
+    fn an_insomnia_import_keeps_hawk_and_oauth_1() {
+        let doc = serde_json::json!({"_type": "export", "__export_format": 4, "resources": [
+            {"_id": "w", "_type": "workspace", "name": "Shop"},
+            {"_id": "h", "_type": "request", "parentId": "w", "name": "h", "method": "GET",
+                "url": "https://api.test/a", "authentication": {"type": "hawk", "id": "dh37",
+                "key": "{{ _.hawk }}", "algorithm": "sha256", "ext": "x", "validatePayload": true}},
+            {"_id": "o", "_type": "request", "parentId": "w", "name": "o", "method": "GET",
+                "url": "https://api.test/a", "authentication": {"type": "oauth1",
+                "consumerKey": "ck", "consumerSecret": "cs", "tokenKey": "tk",
+                "tokenSecret": "ts", "signatureMethod": "HMAC-SHA256", "realm": "r"}},
+        ]})
+        .to_string();
+        let c = import_collection(&doc, ImportFormat::Insomnia).unwrap();
+        let all = all_requests(&c);
+        let Auth::Hawk(hawk) = &all[0].request.auth else {
+            panic!("{:?}", all[0].request.auth)
+        };
+        assert_eq!((hawk.id.as_str(), hawk.ext.as_str()), ("dh37", "x"));
+        assert!(hawk.payload_hash && hawk.key.contains("hawk"), "{hawk:?}");
+        let Auth::OAuth1(oauth) = &all[1].request.auth else {
+            panic!("{:?}", all[1].request.auth)
+        };
+        assert_eq!(
+            (oauth.consumer_key.as_str(), oauth.token.as_str()),
+            ("ck", "tk")
+        );
+        assert_eq!(oauth.signature_method, "HMAC-SHA256");
+        assert_eq!(
+            (oauth.token_secret.as_str(), oauth.realm.as_str()),
+            ("ts", "r")
+        );
+        assert!(!c.import_notes.join("\n").contains("not supported"));
     }
 
     /// Folders that share an id and are inside themselves: read again at

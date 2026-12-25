@@ -62,6 +62,72 @@ pub fn keep_alive(socket: &TcpStream) {
         .set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(KEEP_ALIVE_AFTER));
 }
 
+/// A loopback port where nothing answers, and that no other program gets
+/// while this is kept. It is bound and not listened on, so that a connection
+/// is refused. macOS lets such a connection time out: there the port listens
+/// and closes each one at once. Not so elsewhere: with it a page of the DOM
+/// check now and then hung or was missed on a busy machine.
+pub struct DeadPort {
+    port: u16,
+    #[cfg(not(target_os = "macos"))]
+    _socket: socket2::Socket,
+    /// Its thread ends when this is gone.
+    #[cfg(target_os = "macos")]
+    kept: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl DeadPort {
+    #[cfg(not(target_os = "macos"))]
+    pub fn reserve() -> std::io::Result<Self> {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+        let any = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        socket.bind(&any.into())?;
+        let bound = socket.local_addr()?.as_socket().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no loopback port")
+        })?;
+        Ok(DeadPort {
+            port: bound.port(),
+            _socket: socket,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn reserve() -> std::io::Result<Self> {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        let (kept, end) = channel::<()>();
+        crate::util::spawn_contained("dead_port", move || {
+            for connection in listener.incoming() {
+                // Out of file handles, say: not a busy loop.
+                let pause = Duration::from_millis(if connection.is_ok() { 0 } else { 50 });
+                drop(connection);
+                if end.recv_timeout(pause) == Err(RecvTimeoutError::Disconnected) {
+                    break;
+                }
+            }
+        });
+        Ok(DeadPort {
+            port,
+            kept: Some(kept),
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for DeadPort {
+    fn drop(&mut self) {
+        self.kept = None;
+        // Wakes the thread, which then lets go of the port.
+        let at = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, self.port));
+        let _ = TcpStream::connect_timeout(&at, Duration::from_secs(1));
+    }
+}
+
 impl ResponseRead for TcpStream {
     fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
         self.set_read_timeout(crate::dns::socket_timeout(ms))
@@ -318,6 +384,23 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::{Shutdown, TcpListener};
+
+    #[test]
+    fn a_dead_port_answers_nothing_and_stays_taken() {
+        let dead = DeadPort::reserve().expect("a port");
+        let at = ("127.0.0.1", dead.port());
+        for _ in 0..3 {
+            // Where the close is quicker than the call, connecting fails.
+            if let Ok(mut connection) = TcpStream::connect(at) {
+                let limit = Duration::from_secs(10);
+                connection.set_read_timeout(Some(limit)).unwrap();
+                let start = std::time::Instant::now();
+                assert!(!matches!(connection.read(&mut [0; 8]), Ok(1..)));
+                assert!(start.elapsed() < limit, "it was not closed");
+            }
+        }
+        assert!(TcpListener::bind(at).is_err(), "another program got it");
+    }
 
     /// A child that reads nothing: what its stdin takes is what the pipe holds.
     #[cfg(target_os = "linux")]

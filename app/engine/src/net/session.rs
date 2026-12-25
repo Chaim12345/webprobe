@@ -16,7 +16,7 @@ tool_slot!(
 /// header, set a cookie value, use the cookie jar, run a macro, check the
 /// session is valid, run a post-request macro). "use cookie" is WebProbe's
 /// older "reuse the newest Set-Cookie value from history".
-pub const SESSION_ACTIONS: [&str; 9] = [
+pub const SESSION_ACTIONS: [&str; 10] = [
     "set header",
     "set cookie",
     "set parameter",
@@ -26,7 +26,14 @@ pub const SESSION_ACTIONS: [&str; 9] = [
     "check session",
     "post-request macro",
     "invoke extension",
+    SIGN_ACTION,
 ];
+
+/// #2025: the action that signs the request with the rule's
+/// [`SessionRule::sign`] scheme. Whatever its place in the list, it is
+/// done after every other rule (and, for the Proxy, after match and
+/// replace), over the request as it is then: see [`sign_proxied`].
+pub const SIGN_ACTION: &str = "sign request";
 
 /// "check session" recovery choice, offered next to the macros: instead of
 /// running a login macro, ask the user to log in again in the browser
@@ -282,6 +289,12 @@ pub fn expand_placeholders(shared: &Shared, value: &str) -> String {
 
 /// [`expand_placeholders`] from one macro response.
 fn expand_from(last: &crate::macros::Answer, value: &str) -> String {
+    fill_placeholders(value, &|name| last.value(name))
+}
+
+/// `value` with each `{name}` replaced by what `named` gives for it; a
+/// placeholder it has nothing for is left as written.
+pub fn fill_placeholders(value: &str, named: &Named<'_>) -> String {
     let mut out = String::new();
     let mut rest = value;
     while let Some(open) = rest.find('{') {
@@ -289,7 +302,7 @@ fn expand_from(last: &crate::macros::Answer, value: &str) -> String {
         match rest[open..].find('}') {
             Some(close) => {
                 let name = &rest[open + 1..open + close];
-                match (!name.is_empty()).then(|| last.value(name)).flatten() {
+                match (!name.is_empty()).then(|| named(name)).flatten() {
                     Some(v) => out.push_str(&v),
                     None => out.push_str(&rest[open..=open + close]),
                 }
@@ -347,14 +360,101 @@ pub fn apply_session_rules(
     default_port: u16,
     https: bool,
 ) -> Result<Vec<u8>, String> {
-    apply_session_rules_for(
+    // The Proxy signs later, after match and replace (`sign_proxied`).
+    apply_rules(
         shared,
         &SendContext::capture(),
         "Proxy",
         req,
-        default_port,
-        https,
+        (default_port, https),
+        false,
     )
+    .map_err(|e| e.0)
+}
+
+/// #2025: the "sign request" rules that take this request of `tool`, each
+/// with a time and a nonce of this request's own. `fill` fills a `{name}`
+/// of the settings from a macro's answer, `say` reports.
+fn sign_pass(
+    shared: &Shared,
+    trace: &super::session_trace::Recording<'_>,
+    tool: &str,
+    at: (&str, u16, bool),
+    mut out: Vec<u8>,
+    rules: &[SessionRule],
+    fill: &dyn Fn(&str) -> String,
+) -> Result<Vec<u8>, crate::signing::SignError> {
+    let (host, port, https) = at;
+    for rule in rules.iter().filter(|r| r.action == SIGN_ACTION) {
+        let skipped = rule_skipped(shared, rule, tool, at, &out);
+        trace.rule(rule, skipped, &out);
+        if skipped.is_some() {
+            continue;
+        }
+        // Never the settings themselves: they hold the secrets.
+        let say = |text: String| {
+            shared.log(&text);
+            trace.note(&text);
+        };
+        let Some(signing) = &rule.sign else {
+            say(format!(
+                "Session rule '{}' has no signing scheme: the request is not signed",
+                rule.name
+            ));
+            continue;
+        };
+        let to = crate::signing::Target { host, port, https };
+        let fresh = crate::signing::Fresh::new();
+        match signing.resolved(fill).sign(&out, to, &fresh) {
+            Ok(signed) => {
+                out = signed;
+                say(format!(
+                    "Session rule '{}' signed the request with {}",
+                    rule.name,
+                    signing.label()
+                ));
+            }
+            Err(why) => {
+                let why = crate::signing::SignError(format!(
+                    "Session rule '{}' could not sign the request: {why}",
+                    rule.name
+                ));
+                trace.failed(&why.0);
+                return Err(why);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// #2025: the Proxy's "sign request" rules, for a request that the other
+/// session rules and match and replace are through with. The tools sign
+/// at the end of their session rules; the Proxy's match and replace comes
+/// after its session rules, so its signature is made here. The tracer
+/// shows it as an entry of its own.
+pub fn sign_proxied(
+    shared: &Shared,
+    req: &[u8],
+    default_port: u16,
+    https: bool,
+) -> Result<Option<Vec<u8>>, crate::signing::SignError> {
+    let rules: Vec<SessionRule> = (shared.session.rules.lock().iter())
+        .filter(|r| r.action == SIGN_ACTION && r.enabled)
+        .cloned()
+        .collect();
+    if rules.is_empty() {
+        return Ok(None);
+    }
+    let (host, port) = host_of(&util::parse_http(req), default_port);
+    let at = (host.as_str(), port, https);
+    if !(rules.iter()).any(|rule| rule_applies(shared, rule, "Proxy", at, req)) {
+        return Ok(None);
+    }
+    let trace = shared.session.tracer.follow("Proxy", &host, req);
+    let fill = |value: &str| expand_placeholders(shared, value);
+    let out = sign_pass(shared, &trace, "Proxy", at, req.to_vec(), &rules, &fill)?;
+    trace.done(&out);
+    Ok(Some(out))
 }
 
 /// Whether `rule` is for this request of `tool`.
@@ -362,14 +462,28 @@ fn rule_applies(
     shared: &Shared,
     rule: &SessionRule,
     tool: &str,
-    (host, port, https): (&str, u16, bool),
+    at: (&str, u16, bool),
     req: &[u8],
 ) -> bool {
-    if !rule.enabled
-        || !rule.tools.iter().any(|t| t == tool)
-        || !pattern_matches(&rule.host_match, false, host)
-    {
-        return false;
+    rule_skipped(shared, rule, tool, at, req).is_none()
+}
+
+/// Why `rule` is not for this request of `tool`; None when it is.
+fn rule_skipped(
+    shared: &Shared,
+    rule: &SessionRule,
+    tool: &str,
+    (host, port, https): (&str, u16, bool),
+    req: &[u8],
+) -> Option<&'static str> {
+    if !rule.enabled {
+        return Some("the rule is off");
+    }
+    if !rule.tools.iter().any(|t| t == tool) {
+        return Some("the rule is not for this tool");
+    }
+    if !pattern_matches(&rule.host_match, false, host) {
+        return Some("the host does not match");
     }
     let url = || {
         let origin = history_host(&HistEntry {
@@ -385,10 +499,13 @@ fn rule_applies(
         UrlScope::Target => in_scope(shared, &url()),
         UrlScope::Own(scope) => scope.in_scope(&url()),
     };
-    in_urls
-        && (rule.named_params.is_empty()
-            || (rule.named_params.iter())
-                .any(|name| crate::macros::param_location(req, name).is_some()))
+    if !in_urls {
+        return Some("the URL is not in the rule's scope");
+    }
+    let named = rule.named_params.is_empty()
+        || (rule.named_params.iter())
+            .any(|name| crate::macros::param_location(req, name).is_some());
+    (!named).then_some("the request has none of the rule's parameters")
 }
 
 /// Whether a session rule for this proxied request, of which only the head
@@ -405,7 +522,11 @@ pub(super) fn rules_need_body(
         let head_only = matches!(
             rule.action.as_str(),
             "set header" | "set cookie" | "use cookie" | "use cookie jar"
-        ) && rule.named_params.is_empty();
+        ) && rule.named_params.is_empty()
+            // A value made from the body (`conversion_tags::session_value`).
+            && !["{request:body}", "{request:param:"]
+                .iter()
+                .any(|blank| rule.value.contains(blank));
         // The parameters may be in the body: only the rest of the scope says.
         rule.named_params.clear();
         !head_only && rule_applies(shared, &rule, "Proxy", (&host, port, https), head)
@@ -430,6 +551,9 @@ pub(super) fn rules_need_body(
 ///   macro, and look for the rule's expression in the response; when that
 ///   shows the session is invalid, run the named macro (a login) and update
 ///   the request's cookies. When it is valid, `stop_if_valid` ends the rules
+/// * sign request: after all the rules above, whatever its place among
+///   them, and also when a valid session ended them: the rule's scheme
+///   signs the request as it then is ([`SIGN_ACTION`])
 ///
 /// A `{name}` in a value is filled from the macro that ran for this request,
 /// if one did: requests of other threads run the same macros meanwhile, and
@@ -443,6 +567,23 @@ pub fn apply_session_rules_for(
     default_port: u16,
     https: bool,
 ) -> Result<Vec<u8>, String> {
+    apply_rules(shared, ctx, tool, req, (default_port, https), true).map_err(|e| e.0)
+}
+
+/// Why the rules stopped a request: what the caller reports in its place.
+struct Refused(String);
+
+/// [`apply_session_rules_for`]; `sign` is whether the "sign request" rules
+/// are done at the end, or left to the caller (the Proxy, which has match
+/// and replace to do first).
+fn apply_rules(
+    shared: &Shared,
+    ctx: &SendContext,
+    tool: &str,
+    req: &[u8],
+    (default_port, https): (u16, bool),
+    sign: bool,
+) -> Result<Vec<u8>, Refused> {
     if ctx.in_session {
         return Ok(req.to_vec());
     }
@@ -453,6 +594,12 @@ pub fn apply_session_rules_for(
     let parts = util::parse_http(req);
     let (host, port) = host_of(&parts, default_port);
     let mut out = req.to_vec();
+    let trace = shared.session.tracer.follow(tool, &host, req);
+    // To the event log, and to the tracer while it is open.
+    let say = |text: String| {
+        shared.log(&text);
+        trace.note(&text);
+    };
     let from_jar = |rule: &SessionRule, out: &[u8]| {
         let jar = shared.session.cookie_jar.lock();
         jar.apply_some(out, &host, https, util::now_secs(), |name| {
@@ -463,9 +610,39 @@ pub fn apply_session_rules_for(
     let own = std::cell::RefCell::new(None::<crate::macros::Answer>);
     // What it sent and got, for an extension action that comes after it.
     let sent = std::cell::RefCell::new(Vec::<MenuMessage>::new());
-    let fill = |value: &str| match own.borrow().as_ref() {
+    // A `{name}` in the settings of a signing rule. Conversion tags are not
+    // read there: the settings hold keys, which must stay as they are.
+    let fill_signing = |value: &str| match own.borrow().as_ref() {
         Some(answer) => expand_from(answer, value),
         None => expand_placeholders(shared, value),
+    };
+    // The value a rule sets. With conversion tags on for session rules it
+    // is made by them, and a value that cannot be made sets nothing.
+    let fill = |rule: &SessionRule, out: &[u8]| {
+        let value = rule.value.as_str();
+        let named = |name: &str| match own.borrow().as_ref() {
+            Some(answer) => answer.value(name),
+            None => {
+                let last = shared.tool_state.get_or_insert::<MacroLastResponse>();
+                let last = last.lock();
+                last.value(name)
+            }
+        };
+        let made = rule_text().and_then(|tags| tags.session_value(shared, value, out, &named));
+        match made {
+            Some(Ok(text)) => Some(text),
+            Some(Err(why)) => {
+                say(format!(
+                    "Session rule '{}' changed nothing: {why}",
+                    rule.name
+                ));
+                None
+            }
+            None => Some(match own.borrow().as_ref() {
+                Some(answer) => expand_from(answer, value),
+                None => expand_placeholders(shared, value),
+            }),
+        }
     };
     // Run the rule's macro and update the request from what it left.
     let after_macro = |rule: &SessionRule, out: &[u8]| {
@@ -519,7 +696,7 @@ pub fn apply_session_rules_for(
     // What "check session" does about an invalid session.
     let recover = |rule: &SessionRule, out: &[u8]| {
         if rule.value == BROWSER_RECOVERY {
-            shared.log(&format!(
+            say(format!(
                 "Session rule '{}': session invalid, waiting for an in-browser login to {host}",
                 rule.name
             ));
@@ -529,7 +706,7 @@ pub fn apply_session_rules_for(
                 BROWSER_RECOVERY_WAIT,
                 || shared.wake(),
             );
-            shared.log(&format!(
+            say(format!(
                 "Session rule '{}': in-browser recovery {}",
                 rule.name,
                 if ok { "done" } else { "cancelled" }
@@ -537,7 +714,7 @@ pub fn apply_session_rules_for(
             return from_jar(rule, out);
         }
         let (out, ok) = after_macro(rule, out);
-        shared.log(&format!(
+        say(format!(
             "Session rule '{}': session invalid, macro {} {}",
             rule.name,
             rule.value,
@@ -545,20 +722,28 @@ pub fn apply_session_rules_for(
         ));
         out
     };
-    for rule in rules {
-        if !rule_applies(shared, &rule, tool, (&host, port, https), &out) {
+    for rule in rules.iter().cloned() {
+        // Signing is the last thing done to the request.
+        if rule.action == SIGN_ACTION {
+            continue;
+        }
+        let skipped = rule_skipped(shared, &rule, tool, (&host, port, https), &out);
+        trace.rule(&rule, skipped, &out);
+        if skipped.is_some() {
             continue;
         }
         match rule.action.as_str() {
             "set header" => {
-                let filled = fill(&rule.value);
+                let Some(filled) = fill(&rule, &out) else {
+                    continue;
+                };
                 if let Some((name, value)) = filled.split_once(':') {
                     out = webprobe_support::util::replace_or_add_header(
                         &out,
                         name.trim(),
                         value.trim(),
                     );
-                    shared.log(&format!(
+                    say(format!(
                         "Session rule '{}' set {} header",
                         rule.name,
                         name.trim()
@@ -566,12 +751,14 @@ pub fn apply_session_rules_for(
                 }
             }
             "set cookie" => {
-                let filled = fill(&rule.value);
+                let Some(filled) = fill(&rule, &out) else {
+                    continue;
+                };
                 if let Some((name, value)) = filled.split_once('=')
                     && ctx.sets_cookie(&out, name.trim())
                 {
                     out = set_request_cookie(&out, name.trim(), value.trim());
-                    shared.log(&format!(
+                    say(format!(
                         "Session rule '{}' set cookie {}",
                         rule.name,
                         name.trim()
@@ -579,12 +766,14 @@ pub fn apply_session_rules_for(
                 }
             }
             "set parameter" => {
-                let filled = fill(&rule.value);
+                let Some(filled) = fill(&rule, &out) else {
+                    continue;
+                };
                 if let Some((name, value)) = filled.split_once('=')
                     && ctx.sets_param(&out, name.trim())
                 {
                     out = crate::macros::substitute_param(&out, name.trim(), value.trim());
-                    shared.log(&format!(
+                    say(format!(
                         "Session rule '{}' set parameter {}",
                         rule.name,
                         name.trim()
@@ -596,7 +785,7 @@ pub fn apply_session_rules_for(
                     && let Some(value) = latest_cookie(shared, rule.value.trim())
                 {
                     out = append_cookie(&out, rule.value.trim(), &value);
-                    shared.log(&format!(
+                    say(format!(
                         "Session rule '{}' reused cookie {}",
                         rule.name, rule.value
                     ));
@@ -613,17 +802,17 @@ pub fn apply_session_rules_for(
                     Some(e) => match e.session_action(&rule.value, &svc, &out, &sent.borrow()) {
                         Ok(r) => {
                             out = r;
-                            shared.log(&format!(
+                            say(format!(
                                 "Session rule '{}' invoked the extension action {}",
                                 rule.name, rule.value
                             ));
                         }
-                        Err(why) => shared.log(&format!(
+                        Err(why) => say(format!(
                             "Session rule '{}': the extension action {} failed: {why}",
                             rule.name, rule.value
                         )),
                     },
-                    None => shared.log(&format!(
+                    None => say(format!(
                         "Session rule '{}': no loaded extension provides the action {}",
                         rule.name, rule.value
                     )),
@@ -632,7 +821,7 @@ pub fn apply_session_rules_for(
             "run macro" => {
                 let ok;
                 (out, ok) = after_macro(&rule, &out);
-                shared.log(&format!(
+                say(format!(
                     "Session rule '{}' ran macro {}: {}",
                     rule.name,
                     rule.value,
@@ -646,7 +835,7 @@ pub fn apply_session_rules_for(
                 let Some(invalid) =
                     answer.and_then(|a| session_invalid(shared, &rule, a.response()))
                 else {
-                    shared.log(&format!(
+                    say(format!(
                         "Session rule '{}': the session was not checked with macro {by_macro}",
                         rule.name
                     ));
@@ -655,6 +844,7 @@ pub fn apply_session_rules_for(
                 if invalid {
                     out = recover(&rule, &out);
                 } else if rule.check_how.stop_if_valid {
+                    trace.note(STOPPED);
                     break;
                 }
             }
@@ -666,14 +856,16 @@ pub fn apply_session_rules_for(
                     send_raw_with(shared, &probe_ctx, &host, port, &out, None)
                 };
                 let Some(resp) = probe.resp else {
-                    shared.log(&format!(
+                    say(format!(
                         "Session rule '{}': validation request failed",
                         rule.name
                     ));
-                    return Err(format!(
+                    let why = format!(
                         "session validation failed with an unknown origin outcome: {}",
                         probe.error.as_deref().unwrap_or("missing response")
-                    ));
+                    );
+                    trace.failed(&why);
+                    return Err(Refused(why));
                 };
                 if util::find_head_end(&resp).is_none()
                     || !util::parse_http(&resp)
@@ -681,22 +873,35 @@ pub fn apply_session_rules_for(
                         .parse::<u16>()
                         .is_ok_and(|s| s >= 200)
                 {
-                    return Err(
-                        "session validation returned no final response; unknown origin outcome"
-                            .into(),
-                    );
+                    let why =
+                        "session validation returned no final response; unknown origin outcome";
+                    trace.failed(why);
+                    return Err(Refused(why.into()));
                 }
                 match session_invalid(shared, &rule, &crate::macros::plain(&resp)) {
                     Some(true) => out = recover(&rule, &out),
-                    Some(false) if rule.check_how.stop_if_valid => break,
-                    _ => {}
+                    Some(false) if rule.check_how.stop_if_valid => {
+                        trace.note(STOPPED);
+                        break;
+                    }
+                    Some(false) => trace.note("The session is valid"),
+                    None => {}
                 }
             }
             _ => {}
         }
     }
+    if sign {
+        let at = (host.as_str(), port, https);
+        out = sign_pass(shared, &trace, tool, at, out, &rules, &fill_signing)
+            .map_err(|e| Refused(e.0))?;
+    }
+    trace.done(&out);
     Ok(out)
 }
+
+/// Told to the tracer when a check ends the rules.
+const STOPPED: &str = "The session is valid: the rules after this one are not used";
 
 /// Whether `response` (its body decoded) shows an invalid session. None, and
 /// a line in the log, when the rule's expression is not a valid one: then

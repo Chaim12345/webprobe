@@ -325,6 +325,177 @@ Versions are reported where they show, the newest across pages. The rule set
 `origin`) read captured responses and send nothing. The command line and the
 agent tool (given `urls`) fetch each page once.
 
+## ASP.NET ViewState
+
+The message editor's **ViewState** tab, `webprobe-headless viewstate` and the
+agent tools `viewstate_decode` and `viewstate_edit` read `__VIEWSTATE` and
+`__EVENTVALIDATION` as a tree of values, say how the value is protected,
+change values and write the result back. All three use the same code and send
+nothing.
+
+```sh
+# The tree, each value with its path, and how the value is protected.
+webprobe-headless viewstate '/wEPDwUKLTEyMzQ1Njc4OWRk'
+# The field of a saved request or response.
+webprobe-headless viewstate --message post.txt
+# Change a value and sign the result; prints the new value, or with
+# --message the whole message with the value in place.
+WP_KEY=0001... webprobe-headless viewstate --message post.txt \
+    --set 0.0=admin --validation-key-env WP_KEY
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--message FILE` | none | Read the field from a raw request or response. Without it the one argument is the value itself. |
+| `--field NAME` | `__VIEWSTATE` | `__VIEWSTATE` or `__EVENTVALIDATION`, when the message has both. |
+| `--set PATH=TEXT` | none | Give the value at PATH new text. May be repeated. |
+| `--kind PATH=KIND` | its own | Give the value at PATH a new kind: null, string, int, bool, int16, byte, char, double, single, datetime or binary (hex). A null needs one. |
+| `--validation-key-env NAME` | none | The environment variable holding `machineKey validationKey` (hex). `--validation-key HEX` takes it on the command line, where other users of the machine can see it. |
+| `--algorithm NAME` | by the MAC's length | SHA1, HMACSHA256, HMACSHA384, HMACSHA512 or MD5. |
+| `--generator HEX` | the message's `__VIEWSTATEGENERATOR` | The page's generator. |
+| `--user-key TEXT` | none | The page's `ViewStateUserKey`. |
+| `--mac keep\|remove\|sign` | sign with a key, else keep | What follows the data in the new value. |
+| `--json` | off | The answer as JSON, as the agent tools give it. |
+
+What is read: the binary format of `ObjectStateFormatter` (ASP.NET 2.0 and
+later; `LosFormatter` writes the same) and the text format of ASP.NET 1.x. A
+value that is Base64 of neither is reported as encrypted or probably
+encrypted and is not changed.
+
+The MAC is the one ASP.NET makes for state it does not encrypt
+(`MachineKeySection.HashData`): an HMAC over the data, the generator's four
+bytes and the user key, or for `validation="MD5"` a plain MD5. A key written
+with `IsolateApps` or `IsolateByAppId` in the configuration is not the key
+used: the derived key has to be given.
+
+Limits: nesting to 256 levels, 16 MiB, 500,000 values; more is refused, not
+read in part. Not covered: decrypting, the purpose-derived keys of ASP.NET
+4.5 (which always encrypts), state split over several fields
+(`__VIEWSTATEFIELDCOUNT`), and working out a missing generator from the
+page's path.
+
+## IIS short names
+
+`webprobe-headless shortnames URL`, the `iis_short_names` agent tool and the
+desktop's site-map item **Engagement tools > List IIS short names** find out
+whether a server gives away the 8.3 short names of a folder (`WEBCON~1.BAK`
+for `web.config.bak`), and list them. This is the IIS tilde enumeration of the
+BApp of that name.
+
+How it works: IIS answers a path with a wildcard and a tilde one way when a
+short name matches it and another way when none does. Detection tries GET,
+OPTIONS, HEAD and TRACE with eight URL endings until `*~1*` is answered
+differently from a made-up name, twice over; a difference in the status is
+preferred to one in the page. Listing then asks for one more character at a
+time. A short name gives the first six characters of the real name and three
+of its extension.
+
+```sh
+webprobe-headless shortnames https://target.example/app/
+webprobe-headless shortnames https://target.example/ --max-requests 3000 --delay 50 --json
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--max-requests N` | 10000 | Stop after N requests; 0 for no cap. A name costs about 250. |
+| `--threads N` | 8 | Requests at once, up to 32. |
+| `--delay MS` | 0 | Wait between the starts of two requests, whatever the threads. |
+| `--rare-chars` | off | Also try `$()&!#%'@^`{}` in names. |
+| `--max-names N` | 500 | Stop after N names; 0 for no limit. |
+| `--scope-urls FILE`, `--scope-exclude-urls FILE` | none | The scope, as for `scan`. |
+| `--json` | off | One JSON object: `vulnerable`, `detection`, `names`, `requests_sent`, `requests_failed`, `stopped`. |
+
+The scope is asked about every request just before it is sent, so a rule added
+or removed during a run counts from the next request on, and a request that is
+out of scope ends the run. The desktop asks the Target scope and has Pause,
+Resume and Stop; the agent tool asks its task's scope and ends with the task.
+A server that starts giving answers that are neither of the two from the start
+ends the run after 20 of them.
+
+Not covered: names that only have a number above 1 left (the file with `~1`
+was deleted), and the long names behind the short ones, which have to be
+guessed. It has been tried against servers written for its tests, not against
+a real IIS.
+
+## Sensitive data rules
+
+A project keeps a list of regular expressions for sensitive data, in the manner
+of the Sensitive Discoverer BApp. The list is run over the recorded history on
+demand and over new traffic as it is recorded. What a rule finds is listed,
+recorded as an issue named `Sensitive data: <rule>`, and hidden in reports.
+
+- **Desktop:** site map > Engagement tools > **Find sensitive data**. The window
+  has the finds (hidden in the middle until "Show the finds in full") and the
+  rule list, with import and export.
+- **Command line:** `--sensitive-rules FILE` on `proxy` and `scan` runs the
+  file's rules over the traffic of that run; `webprobe-headless sensitive
+  --project FILE` reads the history of a saved project.
+- **Agent tools:** `sensitive_rules_get`, `sensitive_rules_set`,
+  `sensitive_scan`.
+
+```sh
+# The traffic of a scan, with a report that hides what the rules find.
+webprobe-headless scan https://target.example/ --sensitive-rules rules.txt --report out.html
+# A saved project's history; finds with their middle hidden.
+webprobe-headless sensitive --project engagement.wpproj
+webprobe-headless sensitive --project engagement.wpproj --rules rules.txt --reveal --json
+# The rules in force (the built-in list when none is given).
+webprobe-headless sensitive --list-rules
+```
+
+A rule has a name, a pattern, the parts of an exchange it reads (request URL,
+request headers, request body, response headers, response body; the two of the
+response by default), a severity for its issue (info by default) and "hide in
+reports" (on by default). The find is the pattern's first group when it has
+one, else the whole match. A project starts with the built-in list, the
+secret patterns of the JavaScript recon; the list is the project's own from
+the first change and is saved with it.
+
+A rule file is one of:
+
+- lines of `name<TAB>pattern` (`#` starts a comment);
+- a JSON list of rules: `[{"name": ..., "pattern": ..., "enabled": true,
+  "severity": "high", "mask_in_reports": true, "sections": {"request_body":
+  true}}]`;
+- the BApp's JSON list, `[{"description": ..., "regex": ...}]`. Its `sections`
+  are not ours and are refused, not guessed.
+
+**What is read.** Proxy traffic, what a crawl fetched, and other tools'
+requests. The requests of an audit are not read: they are the scanner's own
+payloads, hundreds to a page. A compressed or chunked body is read decoded.
+The same value on many pages of a host is one issue, at the first page it
+was seen on; the list has a row for each page.
+
+**In reports.** HTML, XML, SARIF and JUnit reports and the scan comparison
+(`--diff-report`) hide every find of a rule with "hide in reports" on: in the
+issue texts, the URL, and the requests and responses, also in the evidence of
+other checks' issues. A find becomes as many asterisks as it was long. The
+issue's own text never holds the find.
+
+- Hiding starts once a project uses the tool: it has a list of its own,
+  follows new traffic, or has run the rules. A project that never did gets its
+  reports as before.
+- Whoever writes a report is told how many places were hidden: on standard
+  error, in the report window's status line, and in the answer of
+  `report_write`.
+- Hiding is stricter than searching. All of a message is masked, not its first
+  2 MiB; every rule is run on every part of a message, whatever parts it reads
+  when it searches; a find that opens a PEM block hides the whole block; and
+  the head of a compressed response is masked whatever its body holds.
+- The `issue:` lines a headless run prints and the project file are not
+  reports: they hold the traffic as it was.
+
+**Patterns that cost too much.** A pattern longer than 4,096 characters, or
+larger than 1 MiB once compiled, is refused with the reason and the list is
+left as it was. The regular expression engine does not backtrack, so a search
+takes time in proportion to the text, and at most 2 MiB of each part of a
+message are read. A rule that still takes more than a second on one message
+is left out of the rest of the run, and the run says so. Checking a list,
+running it over the history and following new traffic all happen on worker
+threads, not on the one that draws the window.
+
+Limits: 500 rules, 20 finds of one rule in one message, 20,000 finds listed.
+
 ## JavaScript recon
 
 `webprobe-headless jsrecon URL...`, the `js_recon` agent tool and the
@@ -989,7 +1160,7 @@ between calls run `webprobe-headless api` (or `mcp`) and keep it with
   call's `origins` must name the target, as for `repeater_send`. A request
   whose body needs a file from disk is refused.
 
-- `api_collection_import` also reads `har`, `insomnia` (a v4 export),
+- `api_collection_import` also reads `har`, `insomnia` (v4 or v5),
   `bruno` (a collection exported as one JSON file), `curl` command lines and
   `raw`, one HTTP request. Files a document names are not read. Its answer
   lists in `not_carried_over` what the document has and the collection has
@@ -1012,14 +1183,57 @@ webprobe-headless tool api_request_send '{"collection": "ID", "request": "ID"}' 
   --origins https://api.test/ --api http://127.0.0.1:8080
 ```
 
+## JSON Web Tokens
+
+`jwt_decode`, `jwt_sign`, `jwt_attack`, `jwt_decrypt` and `jwt_encrypt` work on
+a token given as `token`, or found in a `message` or in a history row
+(`history_id`). They send nothing. A key is a `secret`, a `private_key` or
+`public_key` (PEM or JWK, or a file with `_path`), or a stored key named by
+`key_id`. `jwt_keys_edit` adds, generates, moves and removes keys in the
+user's key store (`jwt-keys.json` in the settings folder, the same file the
+desktop app uses); no tool returns key material. `docs/JWT-EDITOR.md` has the
+algorithms and the attacks.
+
+```sh
+webprobe-headless tool jwt_keys_edit '{"action": "generate", "name": "lab", "type": "EC P-256"}'
+webprobe-headless tool jwt_sign '{"token": "eyJ...", "claims": "{\"admin\":true}", "key_id": "lab"}'
+webprobe-headless tool jwt_decrypt '{"token": "eyJ...", "secret": "password"}'
+```
+
+## Conversion tags
+
+`tags_expand` converts the tags in a text and returns the result:
+`<@base64-encode>`, a tag with arguments such as `<@hmac-sha256('key')>` or
+`<@aes-encrypt('key','AES/CBC/PKCS5Padding','iv')>`, or one of the project's
+own tags. `conversion_tags_edit` lists, defines and removes the project's own
+tags; a tag is text built from other tags and never a program. Sends by
+`repeater_send` and `intruder_attack` expand tags only with their switch on
+(`settings_set`). Two more switches, `match_replace_expand_tags` and
+`session_rules_expand_tags`, let the replacement of a match and replace rule
+for requests and the value a session rule sets hold tags; in an options file
+they are `misc.match_replace_expand_conversion_tags` and
+`misc.session_rules_expand_conversion_tags`. `docs/CONVERSION-TAGS.md` has
+the syntax and the tags.
+
+```sh
+webprobe-headless tool tags_expand '{"text": "sig=<@hmac-sha256(s3cret)>user=alice</@hmac-sha256>"}'
+```
+
 ## GraphQL
 
 `graphql_operations` and `graphql_build_request` read a schema from an
-introspection answer: a response already in history (`history_id`), the JSON
+introspection answer or from a file in the schema definition language (SDL,
+`schema.graphql`): a response already in history (`history_id`), the text
 itself (`schema`) or a file of it (`path`), or the answer to an introspection
-query sent to `url`, which the call's `origins` must name. SDL files are not
-read. `graphql_build_request` with `"save": "scan"` queues an active scan of
-the built requests; a request it returns can go to `repeater_create`.
+query sent to `url`, which the call's `origins` must name. Queries, mutations
+and subscriptions are listed; a subscription is also built with the WebSocket
+messages that start it. `graphql_build_request` with `"save": "scan"` queues
+an active scan of the built requests; a request it returns can go to
+`repeater_create`.
+
+```sh
+webprobe-headless tool graphql_operations '{"path": "schema.graphql"}'
+```
 
 ```sh
 webprobe-headless tool graphql_operations '{"url": "https://api.test/graphql"}' \
@@ -1133,6 +1347,7 @@ optional `delay_ms` between them).
 | `collaborator_payload` | A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions. |
 | `compare` | Compare two history exchanges in task scope by status, length and body. first_diff is an offset in the bodies; same_response also compares the headers. |
 | `bypass_forbidden` | 401/403 bypass testing (403 Bypasser style): path tricks, override headers and methods on a forbidden URL. |
+| `conversion_tags_edit` | List, define or remove the project's own conversion tags (a name, argument names and tag text); also lists the tags with arguments. |
 | `cookie_jar_clear` | Remove every cookie from the jar. |
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
 | `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
@@ -1156,12 +1371,13 @@ optional `delay_ms` between them).
 | `get_worker_output` | The last result a worker wrote for one intent. |
 | `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
 | `graphql_build_request` | Build a request with placeholder variables for one GraphQL operation or all of them; optionally save them as an API collection, add them to the site map or queue a scan of them. |
-| `graphql_operations` | List a GraphQL schema's queries and mutations, from a history row, a document, a file or an introspection query sent to a URL in the call's origins. |
+| `graphql_operations` | List a GraphQL schema's queries, mutations and subscriptions, from a history row, a document, a file (an introspection answer or SDL) or an introspection query sent to a URL in the call's origins. |
 | `history_annotate` | Set or clear the comment and highlight of one proxy history item. |
 | `history_list` | HTTP history rows in task scope, newest first, metadata only; each row ends with its source when that is not the proxy. source keeps one source's rows (proxy, scanner or crawler). |
 | `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |
 | `history_rows` | HTTP history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment, highlight and source (proxy, scanner or crawler). q keeps rows whose host or path contains it; source keeps one tool's rows. |
 | `history_search` | Search request and response text across proxy history in task scope. source keeps the HTTP history rows of one source (proxy, scanner or crawler). |
+| `iis_short_names` | Find out whether a server gives away the 8.3 short names of a folder (IIS tilde enumeration), and list them. The scope is asked before each request. |
 | `identify_technologies` | Technology fingerprinting (Wappalyzer style) from an origin's captured responses or fetched URLs. |
 | `intercept_list` | Held intercept items: id, host, port, kind, method, URL and size. |
 | `intercept_release` | Forward or drop held items. With id, one item (optionally with an edited message); without id, all held items. |
@@ -1171,6 +1387,13 @@ optional `delay_ms` between them).
 | `issue_set_false_positive` | Mark an issue as a false positive, or clear the mark. |
 | `issues_list` | Issues currently in WebProbe's Issues list. |
 | `js_recon` | Endpoints and masked secrets in an origin's captured scripts and pages, or in fetched URLs and their scripts. |
+| `jwt_attack` | Forge a token in one step (none, embedded JWK, algorithm confusion, kid, zero signature, empty key, key URL) or try a word list as its HMAC secret. |
+| `jwt_decode` | Find the JSON Web Tokens of a message, decode them and, with a key, say whether each signature verifies. |
+| `jwt_decrypt` | Decrypt an encrypted token (JWE) with a private key, a shared key or a password. |
+| `jwt_encrypt` | Make an encrypted token from plaintext or wrap a signed token in one. |
+| `jwt_keys_edit` | Add, generate, move or remove a key of the user's JWT key store. |
+| `jwt_keys_list` | The stored JWT keys by id, name, type and public half, and where each is kept. |
+| `jwt_sign` | Edit a token's header and claims and sign it again with a secret or key, keep its signature or use alg none. |
 | `list_assets` | Hosts seen in proxy history and their request counts. |
 | `list_facts` | Facts recorded by workers, newest first. |
 | `list_findings` | All confirmed findings in this task. |
@@ -1192,7 +1415,7 @@ optional `delay_ms` between them).
 | `proxy_status` | Whether the proxy listener is running, its port, whether interception is on and how many items are held. |
 | `recon` | Subdomains, live sites, technologies, endpoints, secrets and (optionally) content in one run. A domain is sent to Cert Spotter and crt.sh. |
 | `record_fact` | Write one exploration fact back to the graph (summary + detail + confidence + evidence). |
-| `request_convert_body` | Convert a request body between URL-encoded form, JSON and XML; refused with the reason when something would be lost. |
+| `request_convert_body` | Convert a request body between URL-encoded form, JSON and XML, XML attributes (`@name`) and namespaces included; refused with the reason when something would be lost. |
 | `render_response` | A picture (PNG, base64) of one history item's response, drawn by a browser from the project alone; sends nothing. What the page loads is answered from the history where it was recorded and left out otherwise. HTML and SVG only; needs Chromium. `scripts` runs the page's scripts, still without a network, and is refused where the browser has no sandbox. |
 | `repeater_create` | Create a Repeater tab with a raw request. Returns the tab id. |
 | `repeater_delete` | Delete a Repeater tab by id. |
@@ -1214,6 +1437,9 @@ optional `delay_ms` between them).
 | `scope_add_urls` | Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on (the simple rules are copied to advanced ones then). Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it. |
 | `scope_list` | The scope of this call: one rule for each of the origins it was given. target_scope_list shows the Target scope, which bounds the sending tools too. |
 | `scope_remove` | Remove every scope rule whose pattern matches exactly. |
+| `sensitive_rules_get` | The project's sensitive data rules and switches, and any rule that does not compile. |
+| `sensitive_rules_set` | Replace the sensitive data rules or change the switches. A wrong or oversized pattern is refused and nothing changes. |
+| `sensitive_scan` | Run the sensitive data rules over the recorded history, within the task's scope, and list the finds with their middle hidden. |
 | `send_one` | Send one exact HTTP request to an in-scope host. Pass the request as "request" (plain text, preferred) or "request_b64" (base64). Every line must end with CRLF; a bare LF in the request line and headers is fixed for you, and the body is sent as written. |
 | `sequencer_analyze` | Sequencer's analysis of a list of tokens: count, unique tokens, entropy per character, effective alphabet, chi-square and numeric statistics. |
 | `set_constraints` | Record an operation constraint (allow or deny). |
@@ -1222,9 +1448,12 @@ optional `delay_ms` between them).
 | `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, and whether scanner and crawler requests are listed in HTTP history (`scanner_history`). |
 | `smuggling_probe` | Run only the request smuggling and desync checks on one request (URL, history item, Repeater tab or raw text); a row per technique with timing, verdict and messages. Other users of a shared server can be affected. |
 | `sitemap` | Unique host and path entries seen in proxy history. |
+| `tags_expand` | Expand conversion tags in a text and return the result, the project's own tags included. Sends nothing. |
 | `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
 | `task_engine` | Read the task execution engine's state, or pause or resume every scan task at once. |
 | `tasks_list` | Scan, crawl and agent tasks with progress. |
+| `viewstate_decode` | Read ASP.NET ViewState as a tree of values and say whether it is protected by a MAC or encrypted; with a validation key, whether the MAC verifies. |
+| `viewstate_edit` | Change values of ASP.NET ViewState and write it back, with a new MAC when a validation key is given. |
 | `websocket_list` | WebSocket history rows, newest first: id, socket, host, direction, opcode and size. |
 | `websocket_read` | One WebSocket message by id (bounded). |
 | `websocket_send` | Open a WebSocket to an in-scope origin (WebSocket Repeater), send text messages to the server, and collect what it sends back for a short wait. The upgrade and each message count against the send budget. |

@@ -547,7 +547,7 @@ fn the_messages_of_an_opened_project_are_read_by_a_worker() {
     {
         frame(&mut app, &ctx);
     }
-    let hist_id = |id: &u64| app.log.store.lock().logger.get(*id).unwrap().hist_id;
+    let hist_id = |id: &u64| net::logger_row(&app.shared, *id).unwrap().hist_id;
     let kept: Vec<_> = app.log.rows_cache.iter().map(hist_id).collect();
     assert_eq!(kept, [Some(7)]);
     assert_eq!(
@@ -941,9 +941,9 @@ fn guard_render_screens(app: &mut App, ctx: &egui::Context, page: u64) {
             "Logger",
             Tab::Logger,
             |a, e| {
-                let store = a.log.store.clone();
+                let shared = a.shared.clone();
                 let mirrors =
-                    |id: &&u64| store.lock().logger.get(**id).unwrap().hist_id == Some(e.id);
+                    |id: &&u64| net::logger_row(&shared, **id).unwrap().hist_id == Some(e.id);
                 let row = a.log.rows_cache.iter().find(mirrors).copied();
                 a.log.sel = Some(row.expect("the Logger mirrors the row"));
             },

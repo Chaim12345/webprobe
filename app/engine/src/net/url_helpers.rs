@@ -28,13 +28,33 @@ pub fn host_of(parts: &util::HttpParts, default_port: u16) -> (String, u16) {
         })
 }
 
+/// A request as rules, extensions and the user see it, however it reached the
+/// proxy (#2050). A client set up to use the proxy writes the whole address of
+/// an `http://` site in the request line: the scheme and the host are taken out
+/// when the Host header says the same. Without that header, or with another
+/// host in it, the line stays: only it says where the client wanted to go.
+pub fn without_proxy_address(req: Vec<u8>) -> Vec<u8> {
+    let target = util::first_line_words(&req).nth(1);
+    if !target.is_some_and(|t| req[t].starts_with(b"http://")) {
+        return req;
+    }
+    let parts = util::parse_http(&req);
+    let rest = parts.path.strip_prefix("http://").unwrap_or_default();
+    let address = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let place = |authority: &str| {
+        let (host, port) = split_host_port(authority, 80);
+        (host.to_ascii_lowercase(), port)
+    };
+    let host = util::get_header(&parts.headers, "Host");
+    if !host.is_some_and(|host| place(&host) == place(address)) {
+        return req;
+    }
+    util::origin_form(&req).into_owned()
+}
+
 pub fn path_of(parts: &util::HttpParts) -> String {
     if parts.path.starts_with("http://") {
-        // origin-form conversion happens upstream; log absolute form
-        if let Some(slash) = parts.path["http://".len()..].find('/') {
-            return parts.path["http://".len() + slash..].to_string();
-        }
-        return "/".into();
+        return util::target_path(&parts.path).into_owned();
     }
     if parts.path.is_empty() {
         "/".into()

@@ -14,6 +14,8 @@ pub struct SessionState {
     /// responses of the tools it monitors, applied to the requests of the
     /// tools its rule covers.
     pub cookie_jar: Mutex<webprobe_session::cookie_jar::CookieJar>,
+    /// What the rules did to each request, while someone looks.
+    pub tracer: super::session_trace::Tracer,
 }
 
 impl Default for SessionState {
@@ -23,6 +25,7 @@ impl Default for SessionState {
             macros: Mutex::new(Vec::new()),
             browser_recovery: BrowserRecovery::default(),
             cookie_jar: Mutex::new(webprobe_session::cookie_jar::CookieJar::default()),
+            tracer: Default::default(),
         }
     }
 }

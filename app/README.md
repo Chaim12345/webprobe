@@ -38,7 +38,7 @@ Useful environment variables:
 | `WEBPROBE_PORT`, `WEBPROBE_COLLAB_PORT` | proxy and local Collaborator ports (override the project's) |
 | `WEBPROBE_TAB=repeater` etc. | open on a tool; also skips the start screen |
 | `WEBPROBE_NO_AUTOSAVE=1`, `WEBPROBE_NO_EXTENSIONS=1` | scripted runs |
-| `WEBPROBE_CONFIG_DIR` | where recent projects and the extension list live |
+| `WEBPROBE_CONFIG_DIR` | the folder of all user settings: interface, hotkeys, JWT keys, recent projects, extensions, and the CA unless `WEBPROBE_CA_DIR` is set (default `$XDG_CONFIG_HOME/webprobe`, else `~/.config/webprobe`) |
 | `WEBPROBE_EXTENSIONS_DIR` | extension catalogue location |
 | `WEBPROBE_BODY_DIR` | where history bodies are kept while running (default `$XDG_CACHE_HOME/webprobe`; avoid tmpfs) |
 | `WEBPROBE_EXTRA_CA` | PEM file of extra roots for verified service TLS (a private Collaborator server's CA); see `docs/collaborator-private-server.md` |

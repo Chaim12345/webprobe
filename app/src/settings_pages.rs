@@ -188,17 +188,21 @@ fn server_certificate_list(ui: &mut Ui) {
         );
         return;
     }
+    hint(
+        ui,
+        "Host, subject, issuer, and the intermediate CA certificates the server sent with it.",
+    );
     let row_height = ui.text_style_height(&egui::TextStyle::Body);
     egui::ScrollArea::vertical()
         .id_salt("server_certificates_rows")
         .max_height(160.0)
         .show_rows(ui, row_height, rows.len(), |ui, shown| {
             egui::Grid::new("server_certificates_grid")
-                .num_columns(3)
+                .num_columns(4)
                 .striped(ui_prefs::striped())
                 .show(ui, |ui| {
                     for c in &rows[shown] {
-                        for text in [&c.host, &c.name, &c.issuer] {
+                        for text in [&c.host, &c.name, &c.issuer, &c.intermediates] {
                             ui.label(RichText::new(text).size(12.5));
                         }
                         ui.end_row();
@@ -305,6 +309,9 @@ pub fn message_editor_page(ui: &mut Ui) {
             EditorView::Raw
         };
     }
+    let mut hide = !e.decode_on_hover;
+    ui.checkbox(&mut hide, "Hide decoded text on hover");
+    e.decode_on_hover = !hide;
     section(ui, "Character sets");
     let named = ![CHARSET_AUTO, CHARSET_DEFAULT, CHARSET_RAW].contains(&e.charset.as_str());
     for (value, label) in [
@@ -398,10 +405,10 @@ pub fn side_panel_page(app: &mut App, ui: &mut Ui) {
     ui.radio_value(&mut side.always_collapsed, true, "Always collapsed");
     section(ui, "Inspector widgets");
     egui::Grid::new("inspector_widgets")
-        .num_columns(3)
+        .num_columns(4)
         .spacing([16.0, 4.0])
         .show(ui, |ui| {
-            for heading in ["Widget", "Show", "Open by default"] {
+            for heading in ["Widget", "Show", "Open by default", "Wrap text"] {
                 ui.label(RichText::new(heading).size(12.0).color(theme::ink_faint()));
             }
             ui.end_row();
@@ -415,6 +422,10 @@ pub fn side_panel_page(app: &mut App, ui: &mut Ui) {
                 let mut open = side.open_widgets.iter().any(|w| w == name);
                 if ui.checkbox(&mut open, "").changed() {
                     set_member(&mut side.open_widgets, name, open);
+                }
+                let mut wrap = side.wrapped_widgets.iter().any(|w| w == name);
+                if ui.checkbox(&mut wrap, "").changed() {
+                    set_member(&mut side.wrapped_widgets, name, wrap);
                 }
                 ui.end_row();
             }
@@ -464,6 +475,12 @@ pub fn startup_page(app: &mut App, ui: &mut Ui) {
         hint(
             ui,
             "Applies when WebProbe starts and when it opens a project.",
+        );
+        section(ui, "Unrecognized project files");
+        ui.checkbox(&mut s.trust_projects, "Always trust project files");
+        hint(
+            ui,
+            "Off: WebProbe asks before it opens a project that this computer has not saved and that would switch on an upstream proxy, listeners, rules or scans.",
         );
     });
 }
@@ -529,6 +546,62 @@ pub fn temp_files_page(app: &mut App, ui: &mut Ui) {
         );
         ui.data_mut(|d| {
             d.insert_temp(id, custom);
+            d.insert_temp(text_id, text);
+        });
+    });
+}
+
+pub fn performance_page(app: &mut App, ui: &mut Ui) {
+    title(ui, "Performance");
+    edit_suite(app, ui, |app, ui, s| {
+        let id = egui::Id::unique("perf_dir_on");
+        let text_id = egui::Id::unique("perf_dir_text");
+        let mut on: bool = ui
+            .data_mut(|d| d.get_temp(id))
+            .unwrap_or(!s.perf_dir.is_empty());
+        let mut text: String = ui
+            .data_mut(|d| d.get_temp(text_id))
+            .unwrap_or_else(|| s.perf_dir.clone());
+        ui.checkbox(&mut on, "Log performance data to a local directory:");
+        ui.add_enabled_ui(on, |ui| {
+            crate::file_chooser::path_field(
+                ui,
+                "performance_log_dir",
+                &mut text,
+                "folder",
+                420.0,
+                crate::file_chooser::Mode::Open,
+            );
+        });
+        // Only a folder that exists: a path still being typed starts nothing.
+        let mut chosen = std::path::PathBuf::from(text.trim());
+        if chosen.is_file() {
+            chosen.pop();
+        }
+        let usable = chosen.is_absolute() && chosen.is_dir();
+        s.perf_dir = if on && usable {
+            chosen.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
+        if on && !usable {
+            hint(
+                ui,
+                "Enter the full path of a folder that exists; until then nothing is written.",
+            );
+        } else if on {
+            match app.diag.perf_log.status() {
+                Some(Ok(file)) => hint(ui, &format!("Writing to {}", file.display())),
+                Some(Err(why)) => hint(ui, &format!("Nothing is written: {why}")),
+                None => {}
+            }
+        }
+        hint(
+            ui,
+            "One row of a CSV file every ten seconds: memory, processor time, how long the window took to draw, and the number of messages. It holds no hosts or message contents, and WebProbe sends it to nobody. Each start writes a file of its own.",
+        );
+        ui.data_mut(|d| {
+            d.insert_temp(id, on);
             d.insert_temp(text_id, text);
         });
     });

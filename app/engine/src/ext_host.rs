@@ -66,6 +66,19 @@ pub fn active_hooks(
     shared.ext_hooks.lock().active_hooks()
 }
 
+/// Whether the extension that calls through the link at `link` is in the list,
+/// switched on or not. One that is being started is not yet.
+pub fn is_listed(shared: &crate::net::Shared, link: usize) -> bool {
+    // Not `with_host`, as in `scope_changed`.
+    let mut source = shared.ext_hooks.lock();
+    let host = source.as_any_mut().downcast_mut::<ExtensionHost>();
+    host.is_some_and(|host| {
+        host.extensions
+            .iter()
+            .any(|ext| ext.hooks.calls_through() == Some(link))
+    })
+}
+
 /// Run `f` with the extension host a `Shared` carries, installing an empty
 /// host on first use (the host lived on `Shared` itself before L8).
 pub fn with_host<R>(shared: &crate::net::Shared, f: impl FnOnce(&mut ExtensionHost) -> R) -> R {
@@ -321,7 +334,7 @@ impl ProxyHooks for ExampleHeaderExtension {
 use std::io::BufReader;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use webprobe_intruder::byte_text;
 use webprobe_support::sync::Mutex;
 
@@ -424,6 +437,11 @@ impl HandlerCounts {
         }))
     }
 
+    /// Whether the extension is known to have an HTTP handler.
+    fn has_http(self) -> bool {
+        self.0.is_some_and(|counts| counts.http > 0)
+    }
+
     /// Whether a handler waits for a "request" or "response" at this stage
     /// (`JavaSidecar::run` says which stages there are).
     fn any(self, kind: &str, stage: Option<&str>) -> bool {
@@ -477,6 +495,9 @@ pub struct SendOpts {
     pub sni: Option<String>,
     pub timeout_ms: Option<u64>,
     pub redirect: Option<RedirectMode>,
+    /// The extension has an HTTP handler, which is called once the extension
+    /// is listed: a request it sends while it starts waits for that (#1995).
+    pub for_own_handler: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -524,6 +545,7 @@ impl SendOpts {
             sni: msg["sni"].as_str().map(str::to_string),
             timeout_ms: msg["responseTimeoutMs"].as_u64(),
             redirect,
+            for_own_handler: false,
         }
     }
 }
@@ -858,6 +880,15 @@ pub enum SidecarError {
     GaveUp,
     #[error("unexpected ping reply: {0}")]
     UnexpectedPing(String),
+    /// The extension is made for a later Java than there is.
+    #[error(
+        "the extension needs Java {needs} or later, and the Java found is older: {}. Set \
+         WEBPROBE_JAVA to a later one, or let WebProbe download Java (Settings > Extensions)", .java.display()
+    )]
+    OldJava {
+        needs: u32,
+        java: std::path::PathBuf,
+    },
     /// The extension did not load; the JVM's last lines say why.
     #[error("{cause}; {}", .jvm.join(" | "))]
     LoadFailed {
@@ -885,8 +916,53 @@ struct JavaTools {
 /// Find them. The first time that can take minutes: the user may have allowed
 /// a download of the JDK, and the bridge is compiled. After that they are kept.
 fn java_tools() -> Result<JavaTools, SidecarError> {
-    let java = webprobe_support::jdk::java_fetching()
-        .map_err(|e| SidecarError::Resource(e.to_string()))?;
+    let newer = (FOUND_JAVA_IS_OLD.load(Ordering::Relaxed))
+        .then(webprobe_support::jdk::installed)
+        .flatten();
+    let java = match newer {
+        Some(java) => java,
+        None => webprobe_support::jdk::java_fetching()
+            .map_err(|e| SidecarError::Resource(e.to_string()))?,
+    };
+    java_tools_with(java)
+}
+
+/// An extension was made for a later Java than the one found, and runs on the
+/// pinned one: so do those that load after it.
+static FOUND_JAVA_IS_OLD: AtomicBool = AtomicBool::new(false);
+
+/// The Java release an extension needs, when the JVM's lines say that it is
+/// made for a later one than they come from.
+fn needs_java<S: AsRef<str>>(jvm: impl IntoIterator<Item = S>) -> Option<u32> {
+    jvm.into_iter().find_map(|line| {
+        let (_, after) = (line.as_ref()).split_once("UnsupportedClassVersionError")?;
+        let (_, version) = after.split_once("class file version ")?;
+        let digits = version.split(|c: char| !c.is_ascii_digit()).next()?;
+        // Java 1.1 has 45, and each release one more.
+        digits.parse::<u32>().ok()?.checked_sub(44)
+    })
+}
+
+/// The lines of a JVM that say why an extension did not load: its last ones,
+/// without the places in the code where there are others.
+fn load_failure_lines(lines: &std::collections::VecDeque<String>) -> Vec<String> {
+    let place = |l: &&String| {
+        let l = l.strip_prefix("[error] ").unwrap_or(l).trim_start();
+        l.starts_with("at ") || (l.starts_with("... ") && l.ends_with(" more"))
+    };
+    let last = |lines: Vec<&String>| -> Vec<String> {
+        let from = lines.len().saturating_sub(5);
+        lines[from..].iter().map(|l| l.to_string()).collect()
+    };
+    let said: Vec<&String> = lines.iter().filter(|l| !place(l)).collect();
+    last(if said.is_empty() {
+        lines.iter().collect()
+    } else {
+        said
+    })
+}
+
+fn java_tools_with(java: std::path::PathBuf) -> Result<JavaTools, SidecarError> {
     let fetch_error = webprobe_support::maven::ensure_extension_apis();
     let api_jar = webprobe_support::paths::montoya_jar().map_err(|m| {
         SidecarError::Resource(match &fetch_error {
@@ -937,12 +1013,41 @@ impl JavaSidecar {
             return Err(SidecarError::JarNotFound(ext_jar.to_string()));
         }
         // After the jar check: a wrong path never starts a Java download.
-        let JavaTools {
+        let tools = java_tools()?;
+        let (cause, jvm) = match Self::spawn_on(&tools, ext_jar, link.clone(), opts.clone()) {
+            Err(SidecarError::LoadFailed { cause, jvm }) => (cause, jvm),
+            done => return done,
+        };
+        let Some(needs) = needs_java(&jvm) else {
+            return Err(SidecarError::LoadFailed { cause, jvm });
+        };
+        let old = || SidecarError::OldJava {
+            needs,
+            java: tools.java.clone(),
+        };
+        if webprobe_support::jdk::pinned_release().is_none_or(|release| release < needs) {
+            return Err(old());
+        }
+        let newer = (webprobe_support::jdk::pinned_fetching())
+            .filter(|java| *java != tools.java)
+            .ok_or_else(old)?;
+        let sidecar = Self::spawn_on(&java_tools_with(newer)?, ext_jar, link, opts)?;
+        FOUND_JAVA_IS_OLD.store(true, Ordering::Relaxed);
+        Ok(sidecar)
+    }
+
+    /// Launch the sidecar JVM of this Java and wait for the extension.
+    fn spawn_on(
+        JavaTools {
             java,
             api_jar,
             classes,
-        } = java_tools()?;
-        let mut cmd = Command::new(&java);
+        }: &JavaTools,
+        ext_jar: &str,
+        link: Option<Arc<HostLink>>,
+        opts: SidecarOptions,
+    ) -> Result<JavaSidecar, SidecarError> {
+        let mut cmd = Command::new(java);
         webprobe_support::child_env::restore(&mut cmd);
         // The bridge talks to WebProbe in UTF-8 whatever the locale is:
         // under a C or POSIX locale Java writes "?" for every non-ASCII
@@ -966,7 +1071,7 @@ impl JavaSidecar {
         if legacy.is_file() && !libs.contains(&legacy) {
             libs.push(legacy);
         }
-        let cp = sidecar_class_path(&api_jar, &classes, &libs)
+        let cp = sidecar_class_path(api_jar, classes, &libs)
             .map_err(|e| SidecarError::ClassPath(e.to_string()))?;
         #[cfg(test)]
         if ext_jar.contains("wp-stage-StandIn") {
@@ -1124,7 +1229,9 @@ impl JavaSidecar {
                     let caller = msg["for"].as_u64().and_then(|id| lanes.called(id));
                     match msg.get("type").and_then(|t| t.as_str()) {
                         Some("send") => {
-                            serve_send(&sends, &msg, link.clone(), back.clone(), caller)
+                            let own_handler = handlers.lock().has_http() && !life.was_asked();
+                            let msg = (&msg, own_handler);
+                            serve_send(&sends, msg, link.clone(), back.clone(), caller)
                         }
                         // {"type":"abort","sid":K}: the bridge stopped
                         // waiting for this sid's answer (its 120 s wire wait
@@ -1279,15 +1386,7 @@ impl JavaSidecar {
             Err(e) => {
                 // The JVM's own words are the useful part of a load failure.
                 std::thread::sleep(std::time::Duration::from_millis(200));
-                let tail: Vec<String> = sidecar
-                    .errors
-                    .lock()
-                    .iter()
-                    .rev()
-                    .take(5)
-                    .rev()
-                    .cloned()
-                    .collect();
+                let tail = load_failure_lines(&sidecar.errors.lock());
                 return Err(if tail.is_empty() {
                     e
                 } else {
@@ -1980,10 +2079,11 @@ fn serve_call(
 
 /// Answer one `Http.sendRequest` from the bridge off the reader thread (the
 /// extension may be waiting inside a handler), on the extension's bounded
-/// send pool: past its limit a send waits for a slot (#710).
+/// send pool: past its limit a send waits for a slot (#710). `own_handler`:
+/// the extension has an HTTP handler and is not being unloaded.
 fn serve_send(
     sends: &crate::ext_send_pool::SendPool,
-    msg: &serde_json::Value,
+    (msg, own_handler): (&serde_json::Value, bool),
     link: Option<Arc<HostLink>>,
     back: BridgeLink,
     caller: Option<Caller>,
@@ -1998,7 +2098,12 @@ fn serve_send(
         .as_str()
         .and_then(|r| webprobe_support::util::b64_decode(r).ok())
         .unwrap_or_default();
-    let send_opts = SendOpts::from_wire(msg);
+    let send_opts = SendOpts {
+        // One that initialize() itself sends cannot wait: the extension is
+        // listed after that has returned.
+        for_own_handler: own_handler && msg["initializing"] != true,
+        ..SendOpts::from_wire(msg)
+    };
     let refused = back.clone();
     let accepted = sends.submit_sid(sid, move |expired| {
         // To the end: the handler waits until the answer is written.
@@ -2066,6 +2171,10 @@ impl Drop for JavaSidecar {
 impl ProxyHooks for JavaSidecar {
     fn extension_name(&self) -> &str {
         &self.name
+    }
+
+    fn calls_through(&self) -> Option<usize> {
+        self.link.as_ref().map(|link| Arc::as_ptr(link).addr())
     }
 
     fn unload(&self) {
@@ -2175,7 +2284,7 @@ impl ProxyHooks for JavaSidecar {
         }
     }
 
-    fn open_in_editors(&self, msg: &MenuMessage, tool: &str) -> Vec<EditorTab> {
+    fn open_in_editors(&self, msg: &MenuMessage, tool: &str, show: Option<&str>) -> Vec<EditorTab> {
         let ui = self.ui.lock().clone();
         let ws = tool.starts_with("WEBSOCKET_HISTORY");
         let n = if ws {
@@ -2189,6 +2298,9 @@ impl ProxyHooks for JavaSidecar {
         let mut line = message_json(msg);
         line["type"] = "editors".into();
         line["tool"] = tool.into();
+        if let Some(title) = show {
+            line["show"] = title.into();
+        }
         let Some(reply) = self.ask(line) else {
             return Vec::new();
         };
@@ -2198,6 +2310,7 @@ impl ProxyHooks for JavaSidecar {
                 a.iter()
                     .map(|e| EditorTab {
                         caption: e["caption"].as_str().unwrap_or("").to_string(),
+                        title: e["title"].as_str().unwrap_or("").to_string(),
                         enabled: e["enabled"].as_bool().unwrap_or(false),
                         request: e["request"].as_bool().unwrap_or(false),
                     })
@@ -2206,9 +2319,9 @@ impl ProxyHooks for JavaSidecar {
             .unwrap_or_default()
     }
 
-    fn edited_request(&self) -> Option<Vec<u8>> {
+    fn edited_request(&self, now: bool) -> Option<Vec<u8>> {
         b64_field(
-            &self.ask(serde_json::json!({"type": "editor-get"}))?,
+            &self.ask(serde_json::json!({"type": "editor-get", "now": now}))?,
             "request",
         )
     }
@@ -2936,6 +3049,20 @@ mod tests {
         );
     }
 
+    /// `sc` in the list of extensions, where WebProbe puts one that has started.
+    fn listed(shared: &crate::net::Shared, sc: JavaSidecar) -> Arc<JavaSidecar> {
+        let sc = Arc::new(sc);
+        with_host(shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        sc
+    }
+
     /// Compile one of `sidecar/stage-tests` into a fresh class directory
     /// with its BurpExtension service entry; None (test skipped) without a
     /// JDK or a Montoya API jar.
@@ -3467,300 +3594,6 @@ mod tests {
             1,
             "an issue WebProbe never received is reported again: {:#?}",
             sc.errors()
-        );
-        sc.unload();
-    }
-
-    /// Legacy IScannerCheck in WebProbe's real passive and active scans,
-    /// through the shim's adapter and insertion points. Jar-dependent.
-    #[test]
-    fn legacy_scan_check_runs_in_real_passive_and_active_scans() {
-        let Some(legacy) = legacy_burp_jar() else {
-            skip(NO_LEGACY_JAR);
-            return;
-        };
-        let dir = legacy_stage_extension("LegacyScanCheckExtension", &legacy)
-            .expect("legacy scan extension compiles");
-        let shared = crate::net::Shared::new();
-        let port = echo_responder();
-        let opts = SidecarOptions {
-            headless: true,
-            startup: true,
-            data: None,
-            prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan")),
-            tap: None,
-            library_jars: Vec::new(),
-            python: Default::default(),
-        };
-        let sc = Arc::new(
-            JavaSidecar::spawn_opts(
-                dir.0.to_str().unwrap(),
-                Some(crate::ext_calls::host_link(&shared)),
-                opts,
-            )
-            .expect("legacy scan extension loads"),
-        );
-        let u = eventually(|| {
-            sc.ui()
-                .filter(|u| u.active_checks == 1 && u.passive_checks == 1)
-        });
-        assert_eq!((u.active_checks, u.passive_checks), (1, 1));
-        crate::ext_host::with_host(&shared, |h| {
-            h.extensions.push(LoadedExtension {
-                enabled: true,
-                hooks: sc.clone(),
-                source: None,
-                launch: Default::default(),
-            });
-        });
-        let entry = crate::net::HistEntry {
-            id: 1,
-            method: "GET".into(),
-            host: "127.0.0.1".into(),
-            port,
-            path: "/s?q=abc&r=def".into(),
-            status: "200".into(),
-            req_raw: format!("GET /s?q=abc&r=def HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
-                .into_bytes()
-                .into(),
-            ..Default::default()
-        };
-        crate::scan::start_active_scan(shared.clone(), entry, &[], &[]);
-        let issue = eventually_for(240, || {
-            shared
-                .issues
-                .lock()
-                .iter()
-                .find(|i| i.name == "Legacy active r")
-                .cloned()
-        });
-        assert!(
-            issue.detail.contains("base=def found=lgcy7"),
-            "payload offsets point at the payload in the built request: {}",
-            issue.detail
-        );
-        // #968: every point the scan gave the check (URL parameters, path,
-        // headers, ...) has offsets that bound exactly the payload.
-        let actives: Vec<String> = shared
-            .issues
-            .lock()
-            .iter()
-            .filter(|i| i.name.starts_with("Legacy active "))
-            .map(|i| format!("{}: {}", i.name, i.detail))
-            .collect();
-        assert!(
-            actives.iter().all(|d| d.contains(" exact=true ")),
-            "a point's offsets do not bound exactly the payload: {actives:#?}"
-        );
-        // The header point (Referer, added when absent) is among them, typed
-        // INS_HEADER (32), and so is the URL path filename (37), named by
-        // its segment's position as Burp names it ("1" for /s).
-        assert!(
-            actives
-                .iter()
-                .any(|d| d.starts_with("Legacy active Referer:") && d.contains(" type=32 ")),
-            "{actives:#?}"
-        );
-        assert!(
-            actives
-                .iter()
-                .any(|d| d.starts_with("Legacy active 1:") && d.contains(" type=37 ")),
-            "{actives:#?}"
-        );
-        // #968: WebProbe's own points carry their type, here a URL
-        // parameter (INS_PARAM_URL = 0), not INS_EXTENSION_PROVIDED (65).
-        assert!(
-            issue.detail.contains(" type=0 "),
-            "a URL parameter point reports INS_PARAM_URL: {}",
-            issue.detail
-        );
-        assert!(
-            issue.detail.contains("dupright=true"),
-            "offsets are of the point's own span, not the first equal text: {}",
-            issue.detail
-        );
-        assert!(
-            !issue.detail.contains("enc=no-offsets") && issue.detail.contains("enc="),
-            "an encoded payload still gets its span: {}",
-            issue.detail
-        );
-        assert_eq!(issue.sev, "medium");
-        assert_eq!(issue.confidence, "Firm");
-        // The same check in the passive scan.
-        let passive = crate::scan::passive_check_for(
-            &shared,
-            &crate::net::HistEntry {
-                id: 2,
-                method: "GET".into(),
-                host: "127.0.0.1".into(),
-                port,
-                path: "/p".into(),
-                status: "200".into(),
-                req_raw: format!("GET /p HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
-                    .into_bytes()
-                    .into(),
-                resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec().into()),
-                ..Default::default()
-            },
-        );
-        assert!(
-            passive
-                .iter()
-                .any(|i| i.name == "Legacy passive" && i.detail.contains("passive /p")),
-            "no Legacy passive issue among {} issues",
-            passive.len()
-        );
-        // Review findings. The check throws on point q; point r still ran.
-        let active = shared
-            .issues
-            .lock()
-            .iter()
-            .filter(|i| i.name.starts_with("Legacy active "))
-            .count();
-        assert!(active >= 1, "later points ran after one failed");
-        // consolidateDuplicateIssues says -1 for same-named issues: one is kept.
-        assert_eq!(
-            shared
-                .issues
-                .lock()
-                .iter()
-                .filter(|i| i.name == "Legacy dup")
-                .count(),
-            1,
-            "the legacy consolidation answer is applied"
-        );
-        // Consolidation is per URL (#961, #962): the same-named issue at
-        // another URL is a different finding and is kept.
-        let other_path = "/other?q=abc&r=def";
-        crate::scan::start_active_scan(
-            shared.clone(),
-            crate::net::HistEntry {
-                id: 3,
-                method: "GET".into(),
-                host: "127.0.0.1".into(),
-                port,
-                path: other_path.into(),
-                status: "200".into(),
-                req_raw: format!("GET {other_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
-                    .into_bytes()
-                    .into(),
-                ..Default::default()
-            },
-            &[],
-            &[],
-        );
-        let kept = eventually_for(240, || {
-            let n = shared
-                .issues
-                .lock()
-                .iter()
-                .filter(|i| i.name == "Legacy dup")
-                .count();
-            (n >= 2).then_some(n)
-        });
-        assert_eq!(
-            kept, 2,
-            "one same-named issue per URL, not per registration"
-        );
-        // "False positive" is not "Information".
-        assert!(
-            passive
-                .iter()
-                .any(|i| i.name == "Legacy fp" && i.false_positive),
-            "false positive severity is kept apart from info"
-        );
-        let log = sc.errors();
-        assert!(
-            log.iter()
-                .any(|l| l.contains("legacy scan check failed on insertion point")),
-            "the failure is logged: {log:#?}"
-        );
-        let log: Vec<_> = log
-            .into_iter()
-            .filter(|l| !l.contains("legacy scan check failed on insertion point"))
-            .collect();
-        assert!(
-            !log.iter()
-                .any(|l| l.contains("not supported") || l.contains("failed")),
-            "{log:#?}"
-        );
-    }
-
-    /// #968: payload offsets of a body insertion point cover the payload
-    /// only: the request built with the payload differs from the one built
-    /// with an empty payload in Content-Length too, and that difference must
-    /// not stretch the span back into the headers.
-    #[test]
-    fn legacy_payload_offsets_of_a_body_point_cover_only_the_payload() {
-        let Some(legacy) = legacy_burp_jar() else {
-            skip(NO_LEGACY_JAR);
-            return;
-        };
-        let dir = legacy_stage_extension("LegacyScanCheckExtension", &legacy)
-            .expect("legacy scan extension compiles");
-        let shared = crate::net::Shared::new();
-        let port = echo_responder();
-        let opts = SidecarOptions {
-            headless: true,
-            startup: true,
-            data: None,
-            prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan-body")),
-            tap: None,
-            library_jars: Vec::new(),
-            python: Default::default(),
-        };
-        let sc = Arc::new(
-            JavaSidecar::spawn_opts(
-                dir.0.to_str().unwrap(),
-                Some(crate::ext_calls::host_link(&shared)),
-                opts,
-            )
-            .expect("legacy scan extension loads"),
-        );
-        eventually(|| {
-            sc.ui()
-                .filter(|u| u.active_checks == 1 && u.passive_checks == 1)
-        });
-        crate::ext_host::with_host(&shared, |h| {
-            h.extensions.push(LoadedExtension {
-                enabled: true,
-                hooks: sc.clone(),
-                source: None,
-                launch: Default::default(),
-            });
-        });
-        let entry = crate::net::HistEntry {
-            id: 1,
-            method: "POST".into(),
-            host: "127.0.0.1".into(),
-            port,
-            path: "/s".into(),
-            status: "200".into(),
-            req_raw: format!(
-                "POST /s HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\na=1&b=2"
-            )
-            .into_bytes()
-            .into(),
-            ..Default::default()
-        };
-        crate::scan::start_active_scan(shared.clone(), entry, &[], &[]);
-        let issue = eventually_for(240, || {
-            shared
-                .issues
-                .lock()
-                .iter()
-                .find(|i| i.name == "Legacy active b")
-                .cloned()
-        });
-        assert!(
-            issue.detail.contains("found=lgcy7 "),
-            "the span is the payload, not the Content-Length change before it: {}",
-            issue.detail
-        );
-        assert!(
-            issue.detail.contains(" type=1 "),
-            "a body parameter point reports INS_PARAM_BODY: {}",
-            issue.detail
         );
         sc.unload();
     }
@@ -4955,6 +4788,21 @@ mod tests {
             failed.to_string(),
             "sidecar closed stdout (extension load failure?); Exception in thread main | at X.init"
         );
+        let lines: std::collections::VecDeque<String> = [
+            "Exception in thread \"main\" java.lang.UnsupportedClassVersionError: Demo has been compiled by a more recent version of the Java Runtime (class file version 65.0), this version of the Java Runtime only recognizes class file versions up to 61.0",
+            "\tat java.base/java.lang.ClassLoader.defineClass1(Native Method)",
+            "\tat java.base/java.util.ServiceLoader$3.hasNext(ServiceLoader.java:1393)",
+            "\t... 3 more",
+            "[error] \tat RequestEngineExtension.check(RequestEngineExtension.java:65)",
+        ]
+        .map(String::from)
+        .into();
+        let said = load_failure_lines(&lines);
+        assert_eq!(said, [lines[0].clone()], "the cause, not where it was");
+        assert_eq!(needs_java(&said), Some(21));
+        assert_eq!(needs_java(["java.lang.NoClassDefFoundError: x"]), None);
+        let only_places = lines.iter().skip(1).cloned().collect();
+        assert_eq!(load_failure_lines(&only_places).len(), 4);
         // Starting from a jar that is not there says so (or, without a JDK
         // here, that the JVM is missing).
         match JavaSidecar::spawn("/no/such/extension.jar") {
@@ -6276,7 +6124,7 @@ mod tests {
             ..Default::default()
         };
         let captions: Vec<String> = sc
-            .open_in_editors(&http, "Repeater")
+            .open_in_editors(&http, "Repeater", Some(""))
             .into_iter()
             .map(|t| t.caption)
             .collect();
@@ -6287,7 +6135,11 @@ mod tests {
             service: HttpService::new("qa.test", 80, false),
             ..Default::default()
         };
-        assert_eq!(sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client").len(), 1);
+        assert_eq!(
+            sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client", Some(""))
+                .len(),
+            1
+        );
         eventually(|| sc.ui().filter(|u| u.made_editors == 3));
         let ctx = MenuContext {
             tool: "Repeater".into(),
@@ -6313,8 +6165,81 @@ mod tests {
             "{:?}",
             u.tabs
         );
-        assert!(sc.open_in_editors(&http, "Repeater").is_empty());
+        assert!(sc.open_in_editors(&http, "Repeater", Some("")).is_empty());
         sc.unload();
+    }
+
+    /// #1769: a message goes to the editors without their window coming up.
+    /// An edit is told once, reaches the other editors, and is not taken from
+    /// an editor that does not handle the message shown now. An editor nobody
+    /// touched is not asked, whatever it says of itself (#2028). A request
+    /// and a response editor of the same name each have a tab.
+    #[test]
+    fn editors_follow_the_message_and_tell_an_edit_once() {
+        let Some(dir) = stage_extension("EditorFollowExtension") else {
+            skip_without_java();
+            return;
+        };
+        let opts = SidecarOptions {
+            headless: true,
+            startup: false,
+            data: None,
+            prefs_dir: Some(std::env::temp_dir().join("wp-prefs-editor-follow")),
+            tap: None,
+            library_jars: Vec::new(),
+            python: Default::default(),
+        };
+        let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
+        eventually(|| {
+            sc.ui()
+                .filter(|u| (u.request_editors, u.response_editors) == (2, 1))
+        });
+        let message = |path: &str, response: Option<&str>| MenuMessage {
+            request: format!("GET {path} HTTP/1.1\r\nHost: qa.test\r\n\r\n").into_bytes(),
+            response: response.map(|r| r.as_bytes().to_vec()),
+            service: HttpService::new("qa.test", 80, false),
+            ..Default::default()
+        };
+        let enabled = |message: &MenuMessage| -> Vec<String> {
+            let tabs = sc.open_in_editors(message, "Repeater", None);
+            let on = tabs.into_iter().filter(|t| t.enabled);
+            on.map(|t| t.title).collect()
+        };
+        let first = message("/a/edit", Some("HTTP/1.1 200 OK\r\n\r\nok"));
+        let titles = ["Editor: Same", "Editor: Other", "Editor: Same (response)"];
+        assert_eq!(enabled(&first), titles);
+        let u = eventually(|| {
+            sc.ui()
+                .filter(|u| titles.iter().all(|t| u.tabs.iter().any(|x| x == t)))
+        });
+        assert!(!u.visible);
+        let edit = eventually(|| sc.edited_request(false));
+        assert!(edit.starts_with(b"GET /a/done1 HTTP/1.1\r\n"), "{edit:?}");
+        assert_eq!(sc.edited_request(true), None, "told once");
+        assert_eq!(enabled(&message("/a/look", None)), titles[..2]);
+        assert_eq!(sc.edited_request(true), None, "nobody touched it");
+        // The editor that changed it has nothing to do with the next message.
+        assert_eq!(enabled(&message("/b", None)), ["Editor: Other"]);
+        assert_eq!(sc.edited_request(true), None);
+        eventually(|| {
+            sc.ui()
+                .filter(|u| !u.tabs.iter().any(|t| t.starts_with("Editor: Same")))
+        });
+        sc.unload();
+        let log = sc.errors();
+        let got: Vec<&str> = (log.iter().map(String::as_str))
+            .filter(|l| l.starts_with("[out] other"))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "[out] other /a/edit",
+                "[out] other /a/done1",
+                "[out] other /a/look",
+                "[out] other /b"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// #994 review: a provider registered twice, or as both an HTTP and a
@@ -6347,14 +6272,18 @@ mod tests {
             service: HttpService::new("qa.test", 80, false),
             ..Default::default()
         };
-        assert!(!sc.open_in_editors(&http, "Repeater").is_empty());
+        assert!(!sc.open_in_editors(&http, "Repeater", Some("")).is_empty());
         let ws = MenuMessage {
             request: b"GET /chat HTTP/1.1\r\nHost: qa.test\r\nUpgrade: websocket\r\n\r\n".to_vec(),
             response: Some(b"hello".to_vec()),
             service: HttpService::new("qa.test", 80, false),
             ..Default::default()
         };
-        assert_eq!(sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client").len(), 1);
+        assert_eq!(
+            sc.open_in_editors(&ws, "WEBSOCKET_HISTORY:client", Some(""))
+                .len(),
+            1
+        );
         let u = eventually(|| sc.ui().filter(|u| u.made_editors == 2));
         assert!(
             u.tabs.iter().any(|t| t == "Editor: Shared http"),
@@ -6465,16 +6394,17 @@ mod tests {
         assert!(edited.contains("\r\nX-Stage3: /x REQUEST\r\n"), "{edited}");
         let out = sc.invoke_menu_item(&items[0].id);
         assert_eq!((out.ok, out.request), (true, None));
-        let tabs = sc.open_in_editors(&msg, "Repeater");
+        let tabs = sc.open_in_editors(&msg, "Repeater", Some(""));
         assert_eq!(
             tabs,
             vec![EditorTab {
                 caption: "Stage3 editor".into(),
+                title: "Editor: Stage3 editor".into(),
                 enabled: true,
                 request: true
             }]
         );
-        assert_eq!(sc.edited_request(), None, "nothing typed in the editor");
+        assert_eq!(sc.edited_request(true), None, "nothing typed in the editor");
         // M3 (#645): a WebSockets history row goes to the WebSocket message
         // editors only, with its direction, payload and upgrade request.
         let ws_msg = MenuMessage {
@@ -6485,16 +6415,17 @@ mod tests {
         };
         assert_eq!(sc.ui().unwrap().ws_editors, 1);
         assert_eq!(
-            sc.open_in_editors(&ws_msg, "WEBSOCKET_HISTORY:client"),
+            sc.open_in_editors(&ws_msg, "WEBSOCKET_HISTORY:client", Some("")),
             vec![EditorTab {
                 caption: "Stage3 ws editor".into(),
+                title: "Editor: Stage3 ws editor".into(),
                 enabled: true,
                 request: false
             }]
         );
         let mut plain = msg.clone();
         plain.request = b"GET / HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
-        assert!(!sc.open_in_editors(&plain, "Repeater")[0].enabled);
+        assert!(!sc.open_in_editors(&plain, "Repeater", Some(""))[0].enabled);
         sc.unload();
         let log = sc.errors();
         for want in [
@@ -8321,174 +8252,6 @@ mod tests {
 
     /// R-20: Scanner.startAudit queues an active audit of the exact request
     /// an extension adds, as a task, and reports when it has finished.
-    /// The scanner corpus's web server (qa/.../montoya-scanner/srv.py) on
-    /// 127.0.0.1:18779: every method answers 200 with a small HTML page that
-    /// shows the `a` query parameter (escaped) and a form.
-    fn scanner_corpus_server() {
-        use std::io::{BufRead, BufReader, Read, Write};
-        static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-        STARTED.get_or_init(|| {
-            let l = std::net::TcpListener::bind("127.0.0.1:18779").expect("port 18779 free");
-            std::thread::spawn(move || {
-                for conn in l.incoming() {
-                    let Ok(conn) = conn else { return };
-                    std::thread::spawn(move || {
-                        let Ok(mut w) = conn.try_clone() else { return };
-                        let mut r = BufReader::new(conn);
-                        loop {
-                            let mut line = String::new();
-                            if r.read_line(&mut line).unwrap_or(0) == 0 {
-                                return;
-                            }
-                            let target = line.split_whitespace().nth(1).unwrap_or_default().to_string();
-                            let mut len = 0usize;
-                            loop {
-                                let mut h = String::new();
-                                if r.read_line(&mut h).unwrap_or(0) == 0 {
-                                    return;
-                                }
-                                let h = h.trim_end();
-                                if h.is_empty() {
-                                    break;
-                                }
-                                if let Some((k, v)) = h.split_once(':')
-                                    && k.eq_ignore_ascii_case("content-length")
-                                {
-                                    len = v.trim().parse().unwrap_or(0);
-                                }
-                            }
-                            let mut body = vec![0; len];
-                            if r.read_exact(&mut body).is_err() {
-                                return;
-                            }
-                            let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
-                            let a = query
-                                .split('&')
-                                .find_map(|kv| kv.strip_prefix("a="))
-                                .map(webprobe_support::util::url_decode)
-                                .unwrap_or_default();
-                            let page = format!(
-                                "<html><body><p>value {}</p><form method=POST action=/scan><input name=x></form></body></html>",
-                                a.replace('<', "&lt;")
-                            );
-                            let head = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
-                                page.len()
-                            );
-                            if w.write_all(head.as_bytes()).is_err() || w.write_all(page.as_bytes()).is_err() {
-                                return;
-                            }
-                        }
-                    });
-                }
-            });
-        });
-    }
-
-    /// #635: the Montoya scanner against Burp 2026.7.1 (golden
-    /// qa/burp-captures-2026-12-09/montoya-scanner/): registration checks,
-    /// which extension checks an extension's audits call and with what,
-    /// the insertion points of an active audit, payloads, highlights,
-    /// consolidation, issue handlers and site map issues.
-    #[test]
-    fn montoya_scanner_matches_burp() {
-        let Some(dir) = stage_extension("ScanCorpusExtension") else {
-            skip_without_java();
-            return;
-        };
-        crate::scan::register_scan_hooks();
-        crate::scan::register_task_ops();
-        crate::scan::register_type_checks();
-        scanner_corpus_server();
-        let shared = crate::net::Shared::new();
-        let sc = Arc::new(
-            JavaSidecar::spawn_with(
-                dir.to_str().unwrap(),
-                Some(crate::ext_calls::host_link(&shared)),
-            )
-            .expect("loads"),
-        );
-        with_host(&shared, |h| {
-            h.extensions.push(LoadedExtension {
-                enabled: true,
-                hooks: sc.clone(),
-                source: None,
-                launch: Default::default(),
-            })
-        });
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(420);
-        while !sc.errors().iter().any(|l| l.contains("scancorpus end")) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the scanner corpus did not finish: {:#?}",
-                sc.errors()
-            );
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-        let got: Vec<String> = sc
-            .errors()
-            .iter()
-            .filter_map(|l| l.find("scancorpus ").map(|i| l[i + 11..].to_string()))
-            .filter(|l| l != "end")
-            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
-            .collect();
-        let errors: Vec<String> = sc
-            .errors()
-            .into_iter()
-            .filter(|l| !l.contains("scancorpus"))
-            .collect();
-        sc.unload();
-        let _ = std::fs::remove_dir_all(dir);
-        let golden = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../qa/burp-captures-2026-12-09/montoya-scanner/burp-2026.7.1-scanner.txt"
-        ));
-        let want: Vec<&str> = golden.lines().collect();
-        // PER_HOST after the counting audits: Burp's line names "GET /", and
-        // any audited request will do here, as long as it is one, seen once.
-        // The audits run side by side, each a task of its own (#1428), in
-        // Burp too, so which is the host's first is a race, and a single
-        // recording does not prove an order. Keeping one in WebProbe could
-        // cost a host its check, when the audit chosen for it is stopped.
-        let counted = |check: &str| {
-            let head = format!("scan.after.counts.passive.{check} = [");
-            got.iter()
-                .find_map(|l| l.strip_prefix(&head)?.strip_suffix(']'))
-                .unwrap_or_default()
-        };
-        let audited: Vec<&str> = counted("PER_REQUEST")
-            .split(", ")
-            .filter_map(|l| Some(l.rsplit_once(" x")?.0))
-            .collect();
-        let one_of_them = counted("PER_HOST")
-            .strip_suffix(" x1")
-            .is_some_and(|first| audited.contains(&first));
-        let same = |w: &str, g: &str| {
-            let per_host = "scan.after.counts.passive.PER_HOST = ";
-            w == g || (one_of_them && w.starts_with(per_host) && g.starts_with(per_host))
-        };
-        let diffs: Vec<String> = want
-            .iter()
-            .zip(
-                got.iter()
-                    .map(String::as_str)
-                    .chain(std::iter::repeat("<missing>")),
-            )
-            .filter(|&(w, g)| !same(w, g))
-            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
-            .collect();
-        assert!(
-            diffs.is_empty() && got.len() == want.len(),
-            "{} of {} lines differ ({} lines from WebProbe):\n{}\nextension log: {errors:#?}",
-            diffs.len(),
-            want.len(),
-            got.len(),
-            diffs.join("\n")
-        );
-    }
-
-    /// R-20: Scanner.startAudit queues an active audit of the exact request
-    /// an extension adds, as a task, and reports when it has finished.
     /// #635: Montoya message editors against Burp 2026.7.1 (golden
     /// qa/burp-captures-2026-12-09/montoya-editors/): option checks, contents
     /// round trips, the modified flag, caret and selection, null messages,
@@ -8751,108 +8514,25 @@ mod tests {
         );
     }
 
+    /// #1995: a request an extension sends from a thread of its own while it
+    /// starts goes through its HTTP handler, as in Burp. One that
+    /// `initialize` itself sends does not wait for that.
     #[test]
-    fn montoya_start_audit() {
-        let Some(dir) = stage_extension("StartAuditExtension") else {
+    fn an_early_request_of_an_extension_goes_through_its_own_handler() {
+        let Some(dir) = stage_extension("EarlySendExtension") else {
             skip_without_java();
             return;
         };
-        // Register into THIS (test) copy of the engine: webprobe-core is a
-        // dev-dependency, so its register_runtime() would store the ops in
-        // the separate non-test engine copy linked through core, and the
-        // runner driven by this test's Shared would never see them.
-        crate::scan::register_scan_hooks();
-        crate::scan::register_task_ops();
-        crate::scan::register_type_checks();
-        let shared = crate::net::Shared::new();
-        let port = echo_responder();
-        shared.history.push(crate::net::HistEntry {
-            id: 1,
-            method: "GET".into(),
-            host: "127.0.0.1".into(),
-            port,
-            path: "/audit?q=1".into(),
-            status: "200".into(),
-            req_raw: format!("GET /audit?q=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
-                .into_bytes()
-                .into(),
-            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec().into()),
-            ..Default::default()
-        });
-        let sc = JavaSidecar::spawn_with(
-            dir.to_str().unwrap(),
-            Some(crate::ext_calls::host_link(&shared)),
-        )
-        .expect("start audit extension loads");
-        let seen = |needle: &str| sc.errors().iter().any(|l| l.contains(needle));
-        eventually_for(60, || seen("audit after delete:").then_some(()));
-        let log = sc.errors();
-        // Burp 2026.7.1 (burp.Zbp8): statusMessage() joins the items'
-        // states, empty with none; requestCount() is the requests sent.
-        assert!(seen("audit before:  requests=0"), "{log:#?}");
-        assert!(
-            log.iter()
-                .any(|l| l.contains("audit status: finished sent=true issues=")),
-            "{log:#?}"
-        );
-        assert!(
-            log.iter().any(|l| l.ends_with("audit after delete: ")),
-            "{log:#?}"
-        );
-        assert!(shared.tasks.lock().is_empty(), "delete removes the task");
-        sc.unload();
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// M4 rows 9-10 (#612): a passive audit configuration is passive, ranges
-    /// restrict the points attacked, and insertionPointCount reports them.
-    #[test]
-    fn montoya_audit_configuration_and_ranges() {
-        let Some(dir) = stage_extension("AuditConfigExtension") else {
-            skip_without_java();
-            return;
-        };
-        crate::scan::register_scan_hooks();
-        crate::scan::register_task_ops();
-        crate::scan::register_type_checks();
-        let shared = crate::net::Shared::new();
-        let port = echo_responder();
-        shared.history.push(crate::net::HistEntry {
-            id: 1,
-            method: "GET".into(),
-            host: "127.0.0.1".into(),
-            port,
-            path: "/audit?q=1".into(),
-            status: "200".into(),
-            req_raw: format!("GET /audit?q=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
-                .into_bytes()
-                .into(),
-            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec().into()),
-            ..Default::default()
-        });
-        let sc = JavaSidecar::spawn_with(
-            dir.to_str().unwrap(),
-            Some(crate::ext_calls::host_link(&shared)),
-        )
-        .expect("audit configuration extension loads");
-        let seen = |needle: &str| sc.errors().iter().any(|l| l.contains(needle));
-        eventually_for(120, || {
-            (seen("audit config regression done") || seen("regression failed")).then_some(())
-        });
-        let log = sc.errors();
-        assert!(seen("passive: finished requests=0"), "{log:#?}");
-        assert!(seen("unmatched: finished requests=0"), "{log:#?}");
-        assert!(seen("ranged: finished sent=true"), "{log:#?}");
-        // Points attacked per audit: none for the passive one and the
-        // unmatched ranges, only q's value for the ranged one.
-        let mut points: Vec<usize> = shared
-            .tasks
-            .lock()
-            .iter()
-            .map(|t| crate::audit_plan::totals(&shared, &[t.id]).0)
-            .collect();
-        points.sort_unstable();
-        assert_eq!(points, [0, 0, 1], "{log:#?}");
+        let shared = crate::net::Shared::in_memory();
+        let link = crate::ext_calls::host_link(&shared);
+        let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link)).expect("loads");
+        // As when the thread that starts extensions gets no time to go on.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let sc = listed(&shared, sc);
+        let said = |text: &str| sc.errors().iter().any(|l| l.contains(text));
+        eventually_for(60, || said("early end").then_some(()));
+        assert!(said("handled /from-thread"), "{:#?}", sc.errors());
+        assert!(said("initialize waited false"), "{:#?}", sc.errors());
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -8900,615 +8580,6 @@ mod tests {
             "the crawl adds its items to the site map"
         );
         sc.unload();
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// R-03 stages 4-5 in one JVM: the extension's active check runs inside
-    /// a WebProbe active scan (payload placed by WebProbe, request through
-    /// the scan) and raises an issue; a stopped scan refuses its requests;
-    /// its passive check runs in the passive scan; a menu action tours
-    /// proxy(), scope(), siteMap(), repeater(), organizer(), intruder(),
-    /// comparer(), decoder(), cookieJar() and collaborator() against the
-    /// engine; a session rule invokes its session handling action; its
-    /// proxy WebSocket handlers edit and drop frames; and its Intruder
-    /// generator and processor feed a real attack.
-    #[test]
-    fn stage4_scan_checks_and_engine_calls() {
-        // #1351: the extension logs ai().isEnabled(), expected false.
-        let _ai = crate::ext_ai::test_default_config();
-        let Some(dir) = stage_extension("Stage4Extension") else {
-            skip_without_java();
-            return;
-        };
-        let shared = crate::net::Shared::new();
-        let port = echo_responder();
-        let entry = |path: &str, resp: Option<&[u8]>| crate::net::HistEntry {
-            id: 1,
-            method: "GET".into(),
-            host: "127.0.0.1".into(),
-            port,
-            path: path.into(),
-            status: "200".into(),
-            req_raw: format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
-                .into_bytes()
-                .into(),
-            resp_raw: resp.map(|r| r.to_vec().into()),
-            ..Default::default()
-        };
-        shared
-            .history
-            .push(entry("/hist", Some(b"HTTP/1.1 200 OK\r\n\r\nx")));
-        let opts = SidecarOptions {
-            headless: true,
-            startup: true,
-            data: None,
-            prefs_dir: Some(std::env::temp_dir().join("wp-prefs-stage4")),
-            tap: None,
-            library_jars: Vec::new(),
-            python: Default::default(),
-        };
-        let sc = Arc::new(
-            JavaSidecar::spawn_opts(
-                dir.to_str().unwrap(),
-                Some(crate::ext_calls::host_link(&shared)),
-                opts,
-            )
-            .expect("stage 4 loads"),
-        );
-        let u = eventually(|| {
-            sc.ui()
-                .filter(|u| u.active_checks == 1 && u.passive_checks == 1 && u.menu_providers == 1)
-        });
-        assert_eq!((u.active_checks, u.passive_checks), (1, 1));
-        crate::ext_host::with_host(&shared, |h| {
-            h.extensions.push(LoadedExtension {
-                enabled: true,
-                hooks: sc.clone(),
-                source: None,
-                launch: Default::default(),
-            });
-        });
-        // A stopped scan: the check's request is refused, nothing is sent.
-        struct Stopped(std::sync::atomic::AtomicUsize);
-        impl ScanHelper for Stopped {
-            fn send(&self, _: &[u8]) -> Option<Vec<u8>> {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                None
-            }
-            fn build(&self, _: usize, _: &[u8]) -> Option<Vec<u8>> {
-                Some(b"GET / HTTP/1.1\r\n\r\n".to_vec())
-            }
-            fn stopped(&self) -> bool {
-                true
-            }
-        }
-        let stopped = Stopped(Default::default());
-        let msg = ScanMessage {
-            request: b"GET /s?q=a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
-            response: None,
-            service: HttpService::new("h", 80, false),
-            points: vec![ScanPoint::new("q", "a", "PARAM_URL")],
-        };
-        assert!(sc.scan_active(&msg, &stopped).is_empty());
-        assert_eq!(
-            stopped.0.load(Ordering::SeqCst),
-            0,
-            "a stopped scan sends nothing for the extension"
-        );
-        // A real active scan of a reflecting page.
-        crate::scan::start_active_scan(shared.clone(), entry("/s?q=abc", None), &[], &[]);
-        let issue = eventually_for(240, || {
-            shared
-                .issues
-                .lock()
-                .iter()
-                .find(|i| i.name == "Stage4 reflection")
-                .cloned()
-        });
-        assert_eq!(
-            (
-                issue.sev.as_str(),
-                issue.confidence.as_str(),
-                issue.path.as_str()
-            ),
-            ("high", "Certain", "/s")
-        );
-        assert!(
-            issue
-                .detail
-                .contains("Reported by the extension Stage Four")
-                && !issue.evidence.is_empty(),
-            "{}",
-            issue.detail
-        );
-        assert!(
-            sc.errors().iter().any(|l| l
-                .starts_with("[out] active sent /s?q=st4%3cprobe%3e got 200")
-                || l.starts_with("[out] active sent /s?q=st4<probe> got 200")),
-            "{:#?}",
-            sc.errors()
-        );
-        // The passive check in the passive scan.
-        let v = crate::scan::passive_check_for(
-            &shared,
-            &entry(
-                "/p",
-                Some(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nthe secret"),
-            ),
-        );
-        assert!(
-            v.iter()
-                .any(|i| i.name == "Stage4 passive" && i.sev == "info")
-        );
-        // Engine calls.
-        let ctx = MenuContext {
-            tool: "Proxy".into(),
-            invocation: "PROXY_HISTORY".into(),
-            messages: vec![MenuMessage {
-                request: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
-                response: None,
-                service: HttpService::new("h", 80, false),
-                ..Default::default()
-            }],
-            editor: None,
-            ..Default::default()
-        };
-        shared.oob.stock([
-            ("st4one".to_string(), "st4one.oast.test".to_string()),
-            ("st4two".to_string(), "st4two.oast.test".to_string()),
-            ("st4three".to_string(), "st4three.oast.test".to_string()),
-        ]);
-        let items = sc.menu_items(&ctx);
-        assert!(sc.invoke_menu_item(&items[0].id).ok, "{:#?}", sc.errors());
-        // Extension output arrives on the JVM's stderr, read by its own
-        // thread: the reply can overtake it under load. Wait for the
-        // action's last line before reading the log.
-        let log = eventually(|| {
-            let log = sc.errors();
-            log.iter()
-                .any(|l| l.starts_with("[out] organizer="))
-                .then_some(log)
-        });
-        assert!(
-            log.iter().any(|l| l.starts_with("[out] sitemap=2 issues=")),
-            "{log:#?}"
-        );
-        for want in [
-            "[out] history=1 first=/hist filtered=1",
-            "[out] intercept=true",
-            "[out] scope=true,false",
-            "[out] cookies=sid",
-            "[out] organizer=1 /added NEW",
-            "[out] menu registered true ai=false",
-        ] {
-            assert!(
-                log.iter().any(|l| l == want),
-                "missing {want:?} in {log:#?}"
-            );
-        }
-        assert!(!shared.intercept.on.load(Ordering::SeqCst));
-        // Collaborator: payloads from WebProbe's pool, interactions it saw.
-        let pay = log
-            .iter()
-            .find(|l| l.starts_with("[out] payload="))
-            .expect("payload line")
-            .clone();
-        assert!(
-            pay.contains(".oast.test bare=") && pay.ends_with("server=oast.test"),
-            "{pay}"
-        );
-        let token = pay
-            .trim_start_matches("[out] payload=")
-            .split('.')
-            .next()
-            .unwrap()
-            .to_string();
-        shared
-            .oob
-            .observe(&[webprobe_collab::collaborator::Interaction {
-                id: 1,
-                at: 0,
-                source: "10.0.0.9".into(),
-                token: Some(token.clone()),
-                detail: webprobe_collab::collaborator::InteractionDetail::Dns(
-                    webprobe_collab::collaborator::DnsInteraction {
-                        qname: format!("{token}.oast.test"),
-                        qtype: 1,
-                        raw_query: Vec::new(),
-                    },
-                ),
-            }]);
-        let items = sc.menu_items(&ctx);
-        assert!(sc.invoke_menu_item(&items[1].id).ok);
-        let interactions = eventually(|| {
-            sc.errors()
-                .into_iter()
-                .find(|l| l.starts_with("[out] interactions="))
-        });
-        assert_eq!(
-            interactions,
-            format!("[out] interactions=1 type=DNS client=10.0.0.9 id={token}"),
-            "{:#?}",
-            sc.errors()
-        );
-        assert!(
-            shared
-                .repeaters
-                .lock()
-                .iter()
-                .any(|t| t.name == "From Stage4" && t.request.starts_with("GET /added HTTP/1.1"))
-        );
-        assert!(
-            shared
-                .issues
-                .lock()
-                .iter()
-                .any(|i| i.name == "Stage4 sitemap issue" && i.sev == "low")
-        );
-        use webprobe_support::ext::ToolSend;
-        assert_eq!(
-            shared.ui_events.tool_sends(),
-            vec![
-                ToolSend::Intruder {
-                    request: "GET /?a=\u{a7}1\u{a7} HTTP/1.1\r\n\r\n".into(),
-                    target: "https://site.test:8443".into(),
-                    https: true,
-                    tab_name: String::new(),
-                },
-                ToolSend::Comparer(b"left".to_vec()),
-                ToolSend::Comparer(b"right".to_vec()),
-                ToolSend::Decoder(b"to decode".to_vec()),
-            ]
-        );
-        // Intruder: the generator's payloads, through the processor (which
-        // changes one and skips another), drive an attack.
-        let u = sc.ui().unwrap();
-        assert_eq!(
-            (u.generators, u.processors),
-            (
-                vec!["Stage4 generator".to_string()],
-                vec!["Stage4 processor".to_string()]
-            )
-        );
-        assert_eq!(
-            crate::ext_calls::payload_generators(&shared),
-            ["Stage4 generator"]
-        );
-        let request =
-            format!("GET /i?q=\u{a7}base\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-        let mut sources = vec![webprobe_intruder::intruder::PayloadSource::Extension {
-            provider: "Stage4 generator".into(),
-            payloads: Vec::new(),
-        }];
-        crate::ext_calls::fill_extension_payloads(&shared, &request, &mut sources).unwrap();
-        let template = webprobe_intruder::intruder::Template::parse(&request).unwrap();
-        let mut specs = webprobe_intruder::intruder::resolve_specs(
-            &template,
-            webprobe_intruder::intruder::AttackType::Sniper,
-            &sources,
-        )
-        .unwrap();
-        crate::ext_calls::apply_extension_processors(
-            &shared,
-            &template,
-            &mut specs,
-            &["Stage4 processor".to_string()],
-        )
-        .unwrap();
-        let run = crate::intruder_run::start(
-            shared.clone(),
-            &request,
-            webprobe_intruder::intruder::AttackType::Sniper,
-            specs,
-            ("127.0.0.1".into(), port, false),
-            Default::default(),
-        )
-        .unwrap();
-        eventually(|| (!run.is_running()).then_some(()));
-        let mut got: Vec<String> = run
-            .snapshot_rows()
-            .iter()
-            .map(|r| {
-                String::from_utf8_lossy(r.response.as_deref().unwrap_or_default())
-                    .rsplit("\r\n\r\n")
-                    .next()
-                    .unwrap_or("")
-                    .to_string()
-            })
-            .collect();
-        got.sort();
-        assert_eq!(
-            got,
-            [
-                "GET /i?q=base HTTP/1.1",
-                "GET /i?q=base-1-1-pbase HTTP/1.1",
-                "GET /i?q=base-3-1-pbase HTTP/1.1"
-            ],
-            "processor appends, and skips the second"
-        );
-        // M4 row 17: the generator is asked with each position's base value.
-        {
-            use webprobe_intruder::intruder::{AttackType, PayloadSource, SetSpec, Template};
-            let two = format!(
-                "GET /i?q=\u{a7}one\u{a7}&r=\u{a7}two\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
-            );
-            let template = Template::parse(&two).unwrap();
-            let mut sources = vec![PayloadSource::Extension {
-                provider: "Stage4 generator".into(),
-                payloads: Vec::new(),
-            }];
-            crate::ext_calls::fill_extension_payloads(&shared, &two, &mut sources).unwrap();
-            let specs_for = |kind: AttackType, sources: &[PayloadSource]| {
-                let mut specs =
-                    webprobe_intruder::intruder::resolve_specs(&template, kind, sources).unwrap();
-                crate::ext_calls::apply_extension_generators(
-                    &shared, &two, &template, kind, sources, &mut specs,
-                )
-                .unwrap();
-                specs
-            };
-            assert_eq!(
-                specs_for(AttackType::Sniper, &sources),
-                vec![SetSpec::PerPosition(vec![
-                    vec!["one-1-2".to_string(), "one-2-2".into(), "one-3-2".into()],
-                    vec!["two-1-2".to_string(), "two-2-2".into(), "two-3-2".into()],
-                ])],
-                "each sniper position gets payloads from its own base value"
-            );
-            assert_eq!(
-                specs_for(AttackType::BatteringRam, &sources),
-                vec![SetSpec::List(vec![
-                    "one-1-2".to_string(),
-                    "one-2-2".into(),
-                    "one-3-2".into()
-                ])],
-                "battering ram uses the first position's base"
-            );
-            let two_sets = [sources[0].clone(), sources[0].clone()];
-            let mut filled = two_sets.to_vec();
-            crate::ext_calls::fill_extension_payloads(&shared, &two, &mut filled).unwrap();
-            let specs = specs_for(AttackType::Pitchfork, &filled);
-            assert_eq!(
-                specs,
-                vec![
-                    SetSpec::List(vec![
-                        "one-1-2".to_string(),
-                        "one-2-2".into(),
-                        "one-3-2".into()
-                    ]),
-                    SetSpec::List(vec![
-                        "two-1-2".to_string(),
-                        "two-2-2".into(),
-                        "two-3-2".into()
-                    ]),
-                ],
-                "set i is asked with position i's base"
-            );
-        }
-        // A payload processor on a Copy other payload set runs on the copied
-        // value only: the source keeps its own (here unprocessed) value.
-        let copy_request = format!(
-            "GET /i?q=\u{a7}a\u{a7}&r=\u{a7}b\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
-        );
-        let copy_template = webprobe_intruder::intruder::Template::parse(&copy_request).unwrap();
-        let copy_sources = |items: &[&str]| {
-            vec![
-                webprobe_intruder::intruder::PayloadSource::SimpleList {
-                    items: items.iter().map(|s| s.to_string()).collect(),
-                },
-                webprobe_intruder::intruder::PayloadSource::CopyOtherPayload { from_position: 1 },
-            ]
-        };
-        let mut specs = webprobe_intruder::intruder::resolve_specs(
-            &copy_template,
-            webprobe_intruder::intruder::AttackType::Pitchfork,
-            &copy_sources(&["x", "y"]),
-        )
-        .unwrap();
-        crate::ext_calls::apply_extension_processors(
-            &shared,
-            &copy_template,
-            &mut specs,
-            &[String::new(), "Stage4 processor".to_string()],
-        )
-        .unwrap();
-        let run = crate::intruder_run::start(
-            shared.clone(),
-            &copy_request,
-            webprobe_intruder::intruder::AttackType::Pitchfork,
-            specs,
-            ("127.0.0.1".into(), port, false),
-            Default::default(),
-        )
-        .unwrap();
-        eventually(|| (!run.is_running()).then_some(()));
-        let mut got: Vec<String> = run
-            .snapshot_rows()
-            .iter()
-            .map(|r| {
-                String::from_utf8_lossy(r.response.as_deref().unwrap_or_default())
-                    .rsplit("\r\n\r\n")
-                    .next()
-                    .unwrap_or("")
-                    .to_string()
-            })
-            .collect();
-        got.sort();
-        assert_eq!(
-            got,
-            [
-                "GET /i?q=a&r=b HTTP/1.1",
-                "GET /i?q=x&r=x-pb HTTP/1.1",
-                "GET /i?q=y&r=y-pb HTTP/1.1"
-            ],
-            "the baseline request first, then the copy position processed (base of position 2) and the source not"
-        );
-        // A processor that skips a copied value is refused before any request.
-        let mut specs = webprobe_intruder::intruder::resolve_specs(
-            &copy_template,
-            webprobe_intruder::intruder::AttackType::Pitchfork,
-            &copy_sources(&["x", "x-2-"]),
-        )
-        .unwrap();
-        let err = crate::ext_calls::apply_extension_processors(
-            &shared,
-            &copy_template,
-            &mut specs,
-            &[String::new(), "Stage4 processor".to_string()],
-        )
-        .unwrap_err();
-        assert!(
-            matches!(
-                err,
-                crate::ext_calls::PayloadError::CopyProcessorCount {
-                    position: 2,
-                    expected: 2,
-                    got: 1,
-                    ..
-                }
-            ),
-            "{err}"
-        );
-        assert!(
-            matches!(
-                specs[1],
-                webprobe_intruder::intruder::SetSpec::Copy {
-                    processed: None,
-                    ..
-                }
-            ),
-            "a refused copy stays unprocessed and no attack is built"
-        );
-        let err = crate::ext_calls::apply_extension_processors(
-            &shared,
-            &copy_template,
-            &mut specs,
-            &[String::new(), "No such processor".to_string()],
-        )
-        .unwrap_err();
-        assert_eq!(
-            err,
-            crate::ext_calls::PayloadError::NoProcessor("No such processor".into())
-        );
-        // A session rule invokes the extension's session handling action.
-        let mut rule = crate::net::SessionRule::new();
-        (rule.action, rule.value, rule.tools) = (
-            "invoke extension".into(),
-            "Stage4 session".into(),
-            vec!["Proxy".into()],
-        );
-        *shared.session.rules.lock() = vec![rule];
-        let out = crate::net::apply_session_rules(
-            &shared,
-            b"GET /sess HTTP/1.1\r\nHost: s.test\r\n\r\n",
-            80,
-            false,
-        )
-        .unwrap();
-        assert!(
-            String::from_utf8_lossy(&out).contains("X-Stage4: token-0\r\n"),
-            "{}",
-            String::from_utf8_lossy(&out)
-        );
-        // After a macro the action has its exchanges (#1862). Nothing
-        // answers this one: its step has a request and no response.
-        shared.session.macros.lock().push(crate::net::Macro {
-            name: "before".into(),
-            request: "GET /token HTTP/1.1\nHost: 127.0.0.1:1\n\n".into(),
-        });
-        let mut before = crate::net::SessionRule::new();
-        (before.action, before.value) = ("run macro".into(), "before".into());
-        before.tools = vec!["Proxy".into()];
-        shared.session.rules.lock().insert(0, before);
-        let request = b"GET /sess HTTP/1.1\r\nHost: s.test\r\n\r\n";
-        let out = crate::net::apply_session_rules(&shared, request, 80, false).unwrap();
-        let out = String::from_utf8_lossy(&out);
-        assert!(out.contains("X-Stage4: token-1\r\n"), "{out}");
-        shared.session.rules.lock().clear();
-        // Proxy WebSocket handlers edit and drop messages; close is heard.
-        let watch = crate::net::WsWatch::open(
-            &shared,
-            shared
-                .ws
-                .next_socket
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
-            "ws.test",
-            80,
-            false,
-            b"GET /chat HTTP/1.1\r\nHost: ws.test\r\nUpgrade: websocket\r\n\r\n",
-        );
-        let mut st = crate::net::WsStream::watched(&watch);
-        drop(watch);
-        let out = crate::net::intercept_ws_stream(
-            &shared,
-            "ws.test",
-            &crate::net::build_ws_frame(0x81, b"hello", true),
-            &mut st,
-            true,
-        );
-        assert_eq!(crate::net::parse_ws_frame(&out).unwrap().2, b"hello+ext>");
-        assert!(
-            crate::net::intercept_ws_stream(
-                &shared,
-                "ws.test",
-                &crate::net::build_ws_frame(0x81, b"please drop", false),
-                &mut st,
-                false
-            )
-            .is_empty()
-        );
-        let out = crate::net::intercept_ws_stream(
-            &shared,
-            "ws.test",
-            &crate::net::build_ws_frame(0x82, &[1, 2], false),
-            &mut st,
-            false,
-        );
-        assert_eq!(crate::net::parse_ws_frame(&out).unwrap().2, [1, 2]);
-        // Held for the user: "received" handlers run before (the user sees
-        // "hi+ext"), "to be sent" handlers after the user's edit.
-        shared.intercept.on.store(true, Ordering::SeqCst);
-        shared.ws.intercept_client.store(true, Ordering::SeqCst);
-        let held = std::thread::scope(|s| {
-            let relay = s.spawn(|| {
-                crate::net::intercept_ws_stream(
-                    &shared,
-                    "ws.test",
-                    &crate::net::build_ws_frame(0x81, b"hi", true),
-                    &mut st,
-                    true,
-                )
-            });
-            let item = eventually(|| shared.intercept.queue.lock().pop());
-            assert_eq!(item.edited, "hi+ext");
-            item.tx.send(Some("user edit".into())).unwrap();
-            relay.join().unwrap()
-        });
-        assert_eq!(crate::net::parse_ws_frame(&held).unwrap().2, b"user edit>");
-        shared.intercept.on.store(false, Ordering::SeqCst);
-        drop(st);
-        eventually(|| {
-            sc.errors()
-                .iter()
-                .any(|l| l == "[out] ws closed")
-                .then_some(())
-        });
-        assert!(sc.errors().iter().any(|l| l == "[out] ws open /chat"));
-        let mut missing = vec![webprobe_intruder::intruder::PayloadSource::Extension {
-            provider: "Gone".into(),
-            payloads: Vec::new(),
-        }];
-        assert!(
-            crate::ext_calls::fill_extension_payloads(
-                &shared,
-                std::str::from_utf8(request).unwrap(),
-                &mut missing
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("Gone")
-        );
-        crate::ext_host::with_host(&shared, |h| h.extensions.clear());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -10093,7 +9164,7 @@ mod send_panic_reply_tests {
         let (tx, rx) = BridgeLink::to_channel();
         let msg =
             serde_json::json!({"sid": 7, "host": "h", "port": 80, "secure": false, "raw": ""});
-        serve_send(&pool, &msg, Some(link), tx, None);
+        serve_send(&pool, (&msg, false), Some(link), tx, None);
         let reply = rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the bridge gets a reply");

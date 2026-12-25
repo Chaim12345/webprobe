@@ -1,0 +1,22 @@
+//! Tests of webprobe-core and webprobe-report that run real scan checks. They
+//! are built above both and the check crates, so that a change in a check
+//! does not compile core's or report's tests again. The crate holds nothing
+//! else.
+
+// The names the moved tests know core by.
+#[cfg(test)]
+use webprobe_core::{
+    codec, collaborator, cookie_jar, h2, h2_server, intercept_rules, intruder, jwt, macros, mime,
+    net, project, scan, scan_config, sync, util,
+};
+
+#[cfg(test)]
+mod bcheck_library_tests;
+#[cfg(test)]
+mod fuzz_tests;
+#[cfg(test)]
+mod issue_texts_tests;
+#[cfg(test)]
+mod jwt_tests;
+#[cfg(test)]
+mod sign_scan_tests;

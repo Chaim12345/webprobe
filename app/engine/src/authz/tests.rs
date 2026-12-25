@@ -211,6 +211,7 @@ fn platform_authentication_adds_nothing_to_a_replay() {
         &shared,
         crate::net::platform_auth::PlatformAuth {
             do_platform_authentication: true,
+            prompt_on_authentication_failure: false,
             credentials: vec![crate::net::platform_auth::Credential {
                 destination_host: "*".into(),
                 username: "operator".into(),

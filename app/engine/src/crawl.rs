@@ -130,14 +130,7 @@ pub fn fetch_request(
     let authority = util::get_header(&p.headers, "host").ok_or(BadRequestFile::NoHost)?;
     let (host, port) = net::split_h_p(&authority, if https { 443 } else { 80 });
     // An absolute-form target ("GET http://host/path") keeps only its path.
-    // A URL inside the query (`/go?next=https://x/y`) leaves it relative.
-    let path = match target.split_once("://") {
-        Some((_, rest)) if util::is_absolute_url(target) => {
-            rest.find('/').map_or("/", |i| &rest[i..])
-        }
-        _ => target,
-    };
-    let (method, path) = (method.to_string(), path.to_string());
+    let (method, path) = (method.to_string(), util::target_path(target).into_owned());
     let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
     Ok(fetch_raw(
         shared,
@@ -854,6 +847,48 @@ mod tests {
         server.join().unwrap();
     }
 
+    /// #1988: a stop ends the wait for a page that does not answer (30 s), and
+    /// nothing more is sent to it.
+    #[test]
+    fn a_stopped_scan_waits_for_no_browser_answer() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let browser = std::thread::spawn(move || {
+            let mut ws = tungstenite::accept(l.accept().unwrap().0).unwrap();
+            let mut got = Vec::new();
+            while let Ok(message) = ws.read() {
+                if let tungstenite::Message::Text(text) = message {
+                    got.push(text.to_string());
+                }
+            }
+            got
+        });
+        let shared = Shared::new();
+        let mut cdp = super::Cdp::connect(&format!("ws://127.0.0.1:{port}/devtools")).unwrap();
+        cdp.ends_with = Some(shared.clone());
+        let run = shared.scan.run();
+        let t0 = std::time::Instant::now();
+        let answer = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                run.stop.store(true, Ordering::SeqCst);
+            });
+            cdp.call("Page.navigate", serde_json::json!({"url": "about:blank"}))
+        });
+        assert_eq!(answer, Err(super::CdpError::Stopped));
+        cdp.settle(20_000, true);
+        let next = cdp.call("Runtime.evaluate", serde_json::json!({"expression": "1"}));
+        assert_eq!(next, Err(super::CdpError::Stopped));
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            t0.elapsed()
+        );
+        drop(cdp);
+        let got = browser.join().unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+    }
+
     #[test]
     fn dom_request_size_limits_cover_path_and_headers() {
         assert!(super::dom_request_prefix_fits("GET", "/", "example.test"));
@@ -1372,13 +1407,15 @@ mod tests {
         );
         assert!(delayed.len() >= 3);
         // The gaps are measured where the requests arrive, and one that
-        // arrives late makes the next gap shorter. Their sum does not have
-        // that error.
+        // arrives late makes the next gap shorter. Their sum has only the
+        // error of the first, which can be a whole interval.
         let millis = std::time::Duration::from_millis;
-        assert!(delayed.iter().all(|g| *g >= millis(75)), "{delayed:?}");
+        let mut sorted = delayed.clone();
+        sorted.sort();
+        assert!(sorted[sorted.len() / 2] >= millis(120), "{delayed:?}");
         let sum: std::time::Duration = delayed.iter().sum();
         assert!(
-            sum + millis(75) >= millis(150) * u32::try_from(delayed.len()).unwrap(),
+            sum + millis(150) >= millis(150) * u32::try_from(delayed.len()).unwrap(),
             "{delayed:?}"
         );
         let backed = gaps("429 Too Many Requests", Default::default());
@@ -1734,6 +1771,8 @@ struct Cdp {
     dom_route: Option<DomRoute>,
     /// What the crawl may load ([`Gate`]).
     gate: Option<Gate>,
+    /// Whose stopped scan ends every wait here (#1988): the browser crawl's.
+    ends_with: Option<Arc<Shared>>,
     /// The page's load event fired since the last [`Cdp::settle`] began.
     loaded: bool,
     /// When the last network event arrived.
@@ -2203,6 +2242,7 @@ impl Cdp {
             seen: Vec::new(),
             dom_route: None,
             gate: None,
+            ends_with: None,
             loaded: false,
             last_net: std::time::Instant::now(),
             settled: std::collections::HashSet::new(),
@@ -2237,6 +2277,13 @@ impl Cdp {
             .ok_or_else(|| CdpError::Protocol("no sessionId from Target.attachToTarget".into()))?;
         self.session = Some(session.to_string());
         Ok(())
+    }
+
+    /// The scan this browser works for was stopped.
+    fn stopped(&self) -> bool {
+        self.ends_with
+            .as_ref()
+            .is_some_and(|shared| shared.scan.run().stop.load(Ordering::SeqCst))
     }
 
     /// Send a command whose answer nobody waits for.
@@ -2353,6 +2400,9 @@ impl Cdp {
             .map(|r| r.id.clone())
             .collect();
         for id in ids {
+            if self.stopped() {
+                return;
+            }
             let body = self
                 .call(
                     "Network.getResponseBody",
@@ -2390,6 +2440,9 @@ impl Cdp {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, CdpError> {
+        if self.stopped() {
+            return Err(CdpError::Stopped);
+        }
         let id = self.next;
         self.next += 1;
         if method == "Page.navigate" || method == "Runtime.evaluate" {
@@ -2412,6 +2465,9 @@ impl Cdp {
                 }
                 self.handle_event(&v);
             }
+            if self.stopped() {
+                return Err(CdpError::Stopped);
+            }
         }
         // A script that never ends holds the page: stop it, so the next
         // command does not wait as long.
@@ -2428,7 +2484,7 @@ impl Cdp {
         let start = std::time::Instant::now();
         let deadline = start + std::time::Duration::from_millis(max_ms);
         let first = self.mark;
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < deadline && !self.stopped() {
             if let Some(v) = self.read_one() {
                 self.handle_event(&v);
                 continue;
@@ -2843,9 +2899,13 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         ]);
     }
     let browser = DrivenBrowser::start(cmd, profile).map_err(|e| format!("browser start: {e}"))?;
+    let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
     let run = || {
         let mut ws_url = None;
         for _ in 0..75 {
+            if stopped() {
+                return Err(CdpError::Stopped.into());
+            }
             if obscura {
                 ws_url = http_get_local(dport, "/json/version")
                     .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -2863,6 +2923,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
         let mut cdp = Cdp::connect(&ws_url.ok_or("browser DevTools endpoint did not come up")?)?;
+        cdp.ends_with = Some(shared.clone());
         if obscura {
             cdp.attach_new_page()?;
         }
@@ -3104,6 +3165,9 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default();
             for f in specs {
+                if stopped() {
+                    break;
+                }
                 let key = format!(
                     "{} {} {}",
                     f.method,
@@ -3258,6 +3322,11 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         // scope open.
         drop(browser);
         confine.stop();
+        // Stopped before the first page: a crawl that found nothing, not a
+        // browser that failed, for which another would be started.
+        if result.is_err() && stopped() {
+            return Ok(Vec::new());
+        }
         if let Some(why) = confine.unreached() {
             return Err(format!("the target was not reached: {why}"));
         }
@@ -4507,22 +4576,25 @@ fn dom_probe_with_binary(
         .port();
     let profile = driven_browser::profile(driven_browser::Kind::DomProbe, dport);
     // Egress blockade: every Chromium network stack connection must
-    // cross a loopback port nothing listens on. Fetch interception
+    // cross a loopback port where nothing answers. Fetch interception
     // answers real page requests through the scanner transport, so the
     // proxy is only ever reached by traffic that bypasses interception
     // (speculative preconnect/prefetch, background services): it has no
     // route out. DNS is likewise confined to the target host.
-    let dead_proxy = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| DomProbeError::Port(e.to_string()))?
-        .local_addr()
-        .map_err(|e| DomProbeError::Port(e.to_string()))?
-        .port();
+    // Kept until the browser has ended, so that nobody else gets the port.
+    let dead_proxy = webprobe_support::io_traits::DeadPort::reserve()
+        .map_err(|e| DomProbeError::Port(e.to_string()))?;
     let mut cmd = std::process::Command::new(&bin);
     webprobe_support::child_env::restore(&mut cmd);
     cmd.args(webprobe_support::browser_sandbox::args_for(
         std::path::Path::new(&bin),
     ));
-    cmd.args(dom_probe_args(dead_proxy, &target_host, dport, &profile));
+    cmd.args(dom_probe_args(
+        dead_proxy.port(),
+        &target_host,
+        dport,
+        &profile,
+    ));
     let browser = DrivenBrowser::start(cmd, profile)
         .map_err(|e| DomProbeError::BrowserStart(e.to_string()))?;
     let result = (|| {

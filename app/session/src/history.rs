@@ -15,7 +15,7 @@ use webprobe_support::body::Bodies;
 #[cfg(test)]
 use webprobe_support::body::Body;
 use webprobe_support::hist::HistEntry;
-use webprobe_support::sync::{Mutex, MutexGuard};
+use webprobe_support::sync::{Mutex, MutexGuard, RwLock};
 
 mod blocks;
 pub mod index;
@@ -66,6 +66,19 @@ impl Prepared {
     }
 }
 
+/// Rows on their way out of a history, as they were: for whoever keeps the
+/// ids of items and shows them after they are gone (the Logger, #1696).
+pub enum Leaving<'a> {
+    /// These rows were removed.
+    Rows(&'a [(usize, Row)]),
+    /// Every row of this history is replaced or cleared.
+    All(&'a Shot),
+}
+
+/// Called with the history's lock held, before any reader can see the
+/// history without the rows: it takes what it needs of them and returns.
+pub type Leaver = Arc<dyn Fn(Leaving<'_>) + Send + Sync>;
+
 #[derive(Default)]
 pub struct ProxyHistory {
     rows: Mutex<Blocks>,
@@ -91,6 +104,7 @@ pub struct ProxyHistory {
     /// never changes once it is stored.
     tool_rows: AtomicUsize,
     follower: Followed<HistEntry>,
+    leaver: RwLock<Option<Leaver>>,
     /// How often the rows' lock was taken, counted in debug builds only:
     /// the frame guard shows a frame takes it a fixed number of times.
     #[cfg(debug_assertions)]
@@ -151,6 +165,12 @@ impl ProxyHistory {
         self.follower.set(follower, missed);
     }
 
+    /// Tell `leaver` of the rows that leave from now on, as [`Leaving`] says;
+    /// `None` ends that.
+    pub fn on_leave(&self, leaver: Option<Leaver>) {
+        *self.leaver.write() = leaver;
+    }
+
     /// Take `added` into the largest id and the count of tool rows. Both are
     /// changed only with the rows' lock held: a recount by a removal running
     /// at the same time would otherwise lose a row that is counted but not
@@ -194,7 +214,12 @@ impl ProxyHistory {
     /// same however many they are.
     pub fn replace_with(&self, Prepared(entries): Prepared) {
         let mut rows = self.locked();
-        let old = std::mem::replace(&mut *rows, entries);
+        let old = Shot(std::mem::replace(&mut *rows, entries));
+        if let Some(leaver) = &*self.leaver.read()
+            && !old.is_empty()
+        {
+            leaver(Leaving::All(&old));
+        }
         self.recount(&rows);
         self.follower
             .tell(|| Change::Replaced(rows.iter().map(|row| row.entry()).collect()));
@@ -394,6 +419,9 @@ impl ProxyHistory {
         let mut rows = self.locked();
         let removed = rows.remove(pick);
         if !removed.is_empty() {
+            if let Some(leaver) = &*self.leaver.read() {
+                leaver(Leaving::Rows(&removed));
+            }
             self.follower
                 .tell(|| Change::Removed(removed.iter().map(|(_, e)| e.id).collect()));
             self.recount(&rows);
@@ -548,6 +576,43 @@ mod tests {
         h.follow(0, None);
         h.push(row(1));
         assert!(copy.lock().is_empty(), "no longer told");
+    }
+
+    /// #1696: a leaver gets the rows that go while they can still be read,
+    /// and is not called for a change that removes nothing.
+    #[test]
+    fn a_leaver_is_told_of_the_rows_that_go() {
+        let row = |id: u64| HistEntry {
+            id,
+            path: format!("/{id}"),
+            ..Default::default()
+        };
+        let h = ProxyHistory::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let told = seen.clone();
+        h.on_leave(Some(Arc::new(move |leaving| {
+            let paths: Vec<String> = match leaving {
+                Leaving::Rows(rows) => rows.iter().map(|(_, r)| r.path().to_string()).collect(),
+                Leaving::All(all) => all.rows().map(|r| r.path().to_string()).collect(),
+            };
+            told.lock().push(paths);
+        })));
+        h.clear();
+        h.extend([row(1), row(2), row(3)]);
+        h.retain(|e| e.id != 9);
+        assert!(seen.lock().is_empty(), "nothing left yet");
+        h.remove_where(|e| e.id == 2);
+        h.retain(|e| e.id != 3);
+        h.replace_all([row(7)]);
+        h.clear();
+        assert_eq!(
+            *seen.lock(),
+            [vec!["/2"], vec!["/3"], vec!["/1"], vec!["/7"]]
+        );
+        h.on_leave(None);
+        h.push(row(1));
+        h.clear();
+        assert_eq!(seen.lock().len(), 4, "no longer told");
     }
 
     #[test]

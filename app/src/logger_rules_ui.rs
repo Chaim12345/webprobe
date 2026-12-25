@@ -470,7 +470,8 @@ mod tests {
             },
         );
         let texts = painted(&mut app);
-        assert!(texts.contains("/keep?id=4711"), "{texts}");
+        assert!(texts.lines().any(|l| l == "/keep"), "{texts}");
+        assert!(texts.lines().any(|l| l == "id=4711"), "{texts}");
         assert!(!texts.contains("/hidden"), "{texts}");
         assert!(texts.lines().any(|l| l == "Order"), "{texts}");
         assert!(texts.lines().any(|l| l == "4711"), "{texts}");
@@ -517,7 +518,7 @@ mod tests {
             let grown = app.log.rows_cache.to_vec();
             assert_eq!(grown.len(), 9, "of the 12 rows kept");
             // A row with a new note: all of them are gone through again.
-            (app.log.store.lock().logger).annotate(20, |e| e.note = "n".into());
+            (app.log.store.lock().logger).annotate(20, |m| m.note = "n".into());
             painted(&mut app);
             assert_eq!(app.log.rows_cache.rebuilds(), built + 1);
             assert_eq!(app.log.rows_cache.to_vec(), grown, "column {col}");
@@ -536,7 +537,7 @@ mod tests {
         );
         let texts = painted(&mut app);
         assert!(texts.contains("at character 9"), "{texts}");
-        assert!(texts.contains("/keep?id=4711") && texts.contains("/hidden"));
+        assert!(texts.contains("/keep") && texts.contains("/hidden"));
     }
 
     #[test]

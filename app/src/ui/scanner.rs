@@ -65,6 +65,30 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
     app.detail
         .resp_pane
         .for_page(|| entry.as_ref().map(page_source));
+    // The extensions' message editors have the message shown (#1769).
+    if let Some(e) = &entry {
+        let size = e.resp_raw.as_ref().map_or(0, |r| r.len());
+        let stored = e.resp_raw.as_ref().and_then(|r| r.stored_identity());
+        let shown = crate::ext_follow::Shown {
+            tool: "Proxy",
+            target: format!("history:{}:{}", app.shared.history.loads(), e.id),
+            version: stored.unwrap_or((size, usize::MAX)),
+            text: None,
+        };
+        app.ext.follow.show(&app.shared, ui.ctx(), shown, || {
+            let e = e.clone();
+            move |shared: &crate::net::Shared| {
+                crate::ext_follow::fits(e.req_raw.len(), size)
+                    .then(|| crate::ext_menu::message_of(shared, &e, false))
+            }
+        });
+    }
+    let shown = |response| {
+        (entry.as_ref())
+            .map(|_| app.ext.follow.editors(response))
+            .unwrap_or_default()
+    };
+    (app.detail.req_pane.editors, app.detail.resp_pane.editors) = (shown(false), shown(true));
     // The editors' "Record an issue" submenu (burp.Zgmp), for a message with
     // a request and a response.
     let has_pair = req.is_some() && resp.is_some();
@@ -226,6 +250,12 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
+    let detail = &mut app.detail;
+    let picked =
+        (detail.req_pane.editor_picked.take()).or_else(|| detail.resp_pane.editor_picked.take());
+    if let Some(editor) = picked {
+        app.ext.follow.raise(&app.shared, ui.ctx(), editor);
+    }
     if let (Some(pick), Some(e), Some(req)) = (record, &entry, &req) {
         crate::manual_issue_ui::open_for_entry(app, pick, e, req, resp.as_deref());
     }
@@ -619,6 +649,7 @@ pub(crate) fn scanner_of(
         );
         egui::ScrollArea::vertical().max_height(table_h.max(140.0)).show(ui, |ui| {
         let row_h = theme::appearance().1.row_height();
+        let view = app.dash.scan_table.clone();
         table::data_table(ui, "scan_issues", &columns, &rows, &mut app.dash.scan_table, row_h, |iss, ui| {
             if selected == Some(iss.id) {
                 let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), row_h));
@@ -628,11 +659,14 @@ pub(crate) fn scanner_of(
                 .horizontal(|ui| {
                     let sev_text = if iss.false_positive { "False positive" } else { scan_sev_label(&iss.sev) };
                     let sev_colour = if iss.false_positive { theme::ink_faint() } else { scan_sev_color(&iss.sev) };
-                    table::cell(ui, &columns[0], sev_text, Some(sev_colour), row_h);
-                    table::cell(ui, &columns[1], iss.confidence.clone(), Some(theme::ink_dim()), row_h);
-                    table::cell(ui, &columns[2], iss.name.clone(), Some(theme::ink_dim()), row_h);
-                    table::cell(ui, &columns[3], iss.host.clone(), Some(theme::ink_dim()), row_h);
-                    table::cell(ui, &columns[4], iss.path.clone(), Some(theme::ink_faint()), row_h);
+                    let dim = Some(theme::ink_dim());
+                    table::cells(ui, &columns, &view, row_h, &[
+                        (0, sev_text.to_string(), Some(sev_colour)),
+                        (1, iss.confidence.clone(), dim),
+                        (2, iss.name.clone(), dim),
+                        (3, iss.host.clone(), dim),
+                        (4, iss.path.clone(), Some(theme::ink_faint())),
+                    ]);
                 })
                 .response
                 .interact(egui::Sense::click());

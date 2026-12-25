@@ -1,0 +1,24 @@
+[package]
+name = "webprobe-check-tests"
+# Never published: tests only.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# Everything is a dev-dependency: the library is empty.
+[dev-dependencies]
+flate2.workspace = true
+hpack = { package = "hpack-patched", version = "=0.3.0" }
+webprobe-active-checks = { path = "../active_checks" }
+webprobe-core = { path = "../core", features = ["test-ca"] }
+webprobe-passive-checks = { path = "../passive_checks" }
+webprobe-report = { path = "../report" }
+base64.workspace = true
+ring.workspace = true
+serde_json.workspace = true
+# #2025: the signed-API test server reads the time a request was signed at.
+time.workspace = true

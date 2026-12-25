@@ -197,9 +197,11 @@ pub use live_audit::*;
 mod live_tasks;
 pub use live_tasks::*;
 
+mod rule_text;
 mod scan_hooks;
 mod send;
 mod send_abort;
+pub use rule_text::*;
 pub use scan_hooks::*;
 pub use send::*;
 pub use send_abort::abort_scanner_sends;
@@ -273,6 +275,7 @@ pub use id_counters::IdCounters;
 pub use match_replace_state::MatchReplaceState;
 pub use wake_state::WakeState;
 mod session_state;
+pub mod session_trace;
 pub use egress_state::EgressState;
 pub use session_state::SessionState;
 mod intercept_state;
@@ -297,9 +300,11 @@ pub use out_of_scope::{
     OutOfScopeRequests, OutOfScopeScope, out_of_scope_drop, out_of_scope_requests,
     set_out_of_scope_requests,
 };
-#[cfg(test)]
-pub use sni::tls_sni_lab;
+#[cfg(any(test, feature = "test-support"))]
+mod sni_lab_tests;
 pub use sni::{effective_server_name_with, sni_name_ok};
+#[cfg(any(test, feature = "test-support"))]
+pub use sni_lab_tests::{SniLog, tls_sni_lab};
 
 #[cfg(test)]
 mod intercept_all_tests;
@@ -317,6 +322,8 @@ mod cookie_jar_tests;
 
 #[cfg(test)]
 mod session_rule_tests;
+#[cfg(test)]
+mod sign_rule_tests;
 
 #[cfg(test)]
 mod read_request_tests;

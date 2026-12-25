@@ -741,22 +741,13 @@ pub fn resize_rect(divider: egui::Rect) -> egui::Rect {
 /// same gap so cells stay under their headers.
 pub const DIVIDER: f32 = 3.0;
 
-/// Render one fixed-width cell inside a row (elided with an ellipsis).
+/// Render one cell of `width` inside a row (elided with an ellipsis). A row of
+/// a table is drawn with [`cells`], which keeps to the columns as the user made
+/// them; this is for a view that lays its cells out itself.
 ///
 /// The height is passed in rather than read from `available_height()`: inside a
 /// row's horizontal layout that value is the leftover of the row, which is zero
 /// once a cell has been placed, and a zero-height label paints nothing.
-pub fn cell(
-    ui: &mut Ui,
-    col: &Column,
-    text: impl Into<String>,
-    color: Option<eframe::egui::Color32>,
-    row_height: f32,
-) {
-    cell_w(ui, col, col.width, text, color, row_height)
-}
-
-/// `cell` at an explicit width (the user may have resized the column).
 pub fn cell_w(
     ui: &mut Ui,
     col: &Column,
@@ -918,6 +909,58 @@ pub fn cells(
             row_height,
         );
         ui.add_space(DIVIDER);
+    }
+}
+
+/// Where [`cells`] put column `idx` in a row it drew into `row`: `None`
+/// when the column is hidden. For what a cell needs beside its text, such
+/// as a tooltip of its own.
+pub fn cell_rect(
+    columns: &[Column],
+    state: &TableState,
+    row: egui::Rect,
+    idx: usize,
+) -> Option<egui::Rect> {
+    if !state.is_visible(idx) {
+        return None;
+    }
+    let before: f32 = (0..idx)
+        .filter(|&i| state.is_visible(i))
+        .map(|i| state.width_of(columns, i) + DIVIDER)
+        .sum();
+    let left = row.left() + before;
+    Some(egui::Rect::from_x_y_ranges(
+        left..=left + state.width_of(columns, idx),
+        row.y_range(),
+    ))
+}
+
+/// #1709: the tooltip of a TLS column's cell, column `idx` of the row
+/// `cells` drew as `row`: the protocol and the cipher suite, `agreed`, as
+/// `net::tls_seen` remembers them for the row's server.
+pub fn tls_cell_tooltip(
+    ui: &Ui,
+    columns: &[Column],
+    state: &TableState,
+    row: &egui::Response,
+    idx: usize,
+    agreed: &str,
+) {
+    let Some(cell) = cell_rect(columns, state, row.rect, idx) else {
+        return;
+    };
+    if row.hovered() && ui.rect_contains_pointer(cell) {
+        row.clone().on_hover_ui_at_pointer(|ui| {
+            ui.label(agreed);
+            ui.label(
+                RichText::new(
+                    "The protocol and cipher suite agreed on the last connection to this \
+                     server in this session",
+                )
+                .size(11.5)
+                .color(theme::ink_dim()),
+            );
+        });
     }
 }
 
@@ -1123,6 +1166,29 @@ impl MultiSelect {
 
 #[cfg(test)]
 mod tests {
+    /// #1709: a cell's place follows the widths and the hidden columns
+    /// before it.
+    #[test]
+    fn a_cells_rectangle_follows_the_visible_columns_before_it() {
+        use super::{Column, DIVIDER, TableState, cell_rect};
+        let columns = [
+            Column::new("#", 50.0),
+            Column::new("Host", 200.0),
+            Column::new("TLS", 56.0),
+        ];
+        let row = egui::Rect::from_min_size(egui::pos2(10.0, 40.0), egui::vec2(900.0, 19.0));
+        let mut state = TableState::default();
+        let cell = cell_rect(&columns, &state, row, 2).unwrap();
+        assert_eq!(cell.left(), 10.0 + 50.0 + DIVIDER + 200.0 + DIVIDER);
+        assert_eq!((cell.width(), cell.y_range()), (56.0, row.y_range()));
+        // The user made "#" wider and hid "Host".
+        state.widths = vec![80.0];
+        state.hidden = vec![true, false, true];
+        let cell = cell_rect(&columns, &state, row, 2).unwrap();
+        assert_eq!(cell.left(), 10.0 + 80.0 + DIVIDER);
+        assert_eq!(cell_rect(&columns, &state, row, 1), None, "hidden");
+    }
+
     #[test]
     fn navigation_keys_move_the_selection_and_stop_at_the_ends() {
         use super::{NavKey::*, nav_target};
@@ -1314,9 +1380,10 @@ mod tests {
                                 egui::Sense::click(),
                             );
                             // A long cell under the pointer, as in a real table.
-                            cell(
+                            cell_w(
                                 ui,
                                 &Column::new("Data", 300.0),
+                                300.0,
                                 format!("row {i} with a long text cell under the pointer"),
                                 None,
                                 19.0,
@@ -1432,7 +1499,7 @@ mod tests {
                                     egui::Id::unique("history-row"),
                                     egui::Sense::click(),
                                 );
-                                cell(ui, &cols[0], *value, None, 19.0);
+                                cell_w(ui, &cols[0], cols[0].width, *value, None, 19.0);
                                 row.context_menu(|ui| {
                                     ui.label("row context action");
                                 });

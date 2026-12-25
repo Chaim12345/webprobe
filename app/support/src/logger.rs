@@ -4,7 +4,15 @@
 //! it (`Proxy`, `Repeater`, `Scanner`, ...). The store is a ring buffer capped
 //! at `cap` entries; pushing past the cap evicts the oldest entry. Ids are
 //! monotonic and are never reused, even after `clear`.
+//!
+//! A row for traffic that is in the HTTP history keeps the number of its item
+//! there and reads the exchange from it ([`Items`], #1696). Only when the item
+//! leaves the history does the row get a copy of what it showed
+//! ([`Logger::detach`]), and handles to the item's two messages in the on-disk
+//! store (#2044). Any other row keeps its exchange itself, with the
+//! texts that rows share (tool, method, host, status, MIME type) kept once.
 
+use crate::body::Body;
 use std::collections::VecDeque;
 
 /// Default number of entries retained before the oldest is dropped.
@@ -46,7 +54,8 @@ pub fn parse_size_label(s: &str) -> Option<usize> {
 /// message is stored cut at the cap and marked truncated (#1206).
 pub const DEFAULT_MESSAGE_CAP: usize = 1024 * 1024;
 
-/// One captured request/response pair.
+/// One captured request/response pair, as the Logger's readers get it and as
+/// a tool hands its send in. The Logger keeps less: see [`Logger`].
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct LogEntry {
     pub id: u64,
@@ -71,8 +80,8 @@ pub struct LogEntry {
     /// The messages of a tool row (Repeater, Intruder, Scanner, ...). Each is
     /// cut at the capture cap, and the oldest rows drop them once the stored
     /// messages pass the memory limit.
-    pub request: Option<std::sync::Arc<[u8]>>,
-    pub response: Option<std::sync::Arc<[u8]>>,
+    pub request: Option<Body>,
+    pub response: Option<Body>,
     /// The user's note on this row (Burp's "Notes" column). Empty for none.
     pub note: String,
     /// The user's row highlight, an index into Burp's nine highlight colours.
@@ -90,6 +99,9 @@ pub struct LogEntry {
     /// `timingData()` on a Logger item). Tool rows carry their own; rows
     /// mirrored from Proxy history read the history item's.
     pub timing: Option<crate::hist::Timing>,
+    /// How many parameters the request has (Burp's "Param count"). `None`
+    /// when it was not counted: it was not at hand, or is very long.
+    pub param_count: Option<u32>,
     /// The scan task whose Scanner sent this row, 0 for none: a task's
     /// own Logger on the Dashboard shows only its rows, as Burp's does.
     pub task: u64,
@@ -449,10 +461,144 @@ impl LogQuery {
     }
 }
 
-/// Bounded log store. `entries` is oldest-first; `snapshot` reverses it.
+/// Where the Logger reads the history items its proxied rows refer to
+/// (#1696). A row for traffic that is in the HTTP history keeps the item's
+/// number, not a copy of what the history already holds of it.
+pub trait Items {
+    /// Write what the history item `hist_id` says of its exchange into
+    /// `row`: time, method, host, port, scheme, path, status, response
+    /// length, MIME type and timing. False when there is no such item.
+    fn fill(&self, hist_id: u64, row: &mut LogEntry) -> bool;
+
+    /// The request and the response of the history item, as handles to
+    /// where they are stored: for a row whose item leaves the history
+    /// (#2044). Nothing is read for them.
+    fn messages(&self, _hist_id: u64) -> (Option<Body>, Option<Body>) {
+        (None, None)
+    }
+}
+
+/// No history at hand: only what the Logger keeps itself is read.
+impl Items for () {
+    fn fill(&self, _: u64, _: &mut LogEntry) -> bool {
+        false
+    }
+}
+
+/// The few texts that the rows of the Logger's own have in common (tool,
+/// method, host, status, MIME type, source), each kept once.
+#[derive(Debug, Default)]
+struct Names {
+    texts: Vec<std::sync::Arc<str>>,
+    numbers: std::collections::HashMap<std::sync::Arc<str>, u32>,
+}
+
+impl Names {
+    fn number(&mut self, text: &str) -> u32 {
+        if let Some(n) = self.numbers.get(text) {
+            return *n;
+        }
+        let n = self.texts.len() as u32;
+        let text: std::sync::Arc<str> = text.into();
+        self.texts.push(text.clone());
+        self.numbers.insert(text, n);
+        n
+    }
+
+    fn get(&self, number: u32) -> &str {
+        self.texts.get(number as usize).map_or("", |t| t)
+    }
+}
+
+/// What a row keeps of an exchange the history does not hold, or no longer
+/// does: a tool's send, a row read from a project, a proxied row whose item
+/// left the history.
+#[derive(Debug)]
+struct Own {
+    ts: u64,
+    task: u64,
+    resp_len: usize,
+    timing: Option<crate::hist::Timing>,
+    path: Box<str>,
+    request: Option<Body>,
+    response: Option<Body>,
+    /// Bytes of the two messages that count against the memory limit.
+    held: usize,
+    tool: u32,
+    method: u32,
+    host: u32,
+    status: u32,
+    mime: u32,
+    source: u32,
+    port: u16,
+    https: bool,
+}
+
+impl Own {
+    fn body_len(&self) -> usize {
+        self.held
+    }
+}
+
+/// What a message counts against the memory limit. One that would have to
+/// be read from a project file counts nothing: the engine hands in none
+/// (it would hold the file open), and none is read here.
+fn held(msg: &Option<Body>) -> usize {
+    (msg.as_ref().filter(|b| b.is_at_hand())).map_or(0, |b| b.len())
+}
+
+/// What few rows have: the user's note and the row's stable identity.
+#[derive(Debug, Default)]
+struct Extra {
+    note: String,
+    item_uuid: Option<String>,
+}
+
+/// `param_count` of a row whose parameters were not counted.
+const NOT_COUNTED: u32 = u32::MAX;
+
+/// A row as the Logger keeps it: 48 bytes. A proxied row has no more than
+/// that while its item is in the history.
+#[derive(Debug)]
+struct Row {
+    id: u64,
+    /// The history item of a proxied row; 0 for none.
+    hist_id: u64,
+    req_len: u32,
+    param_count: u32,
+    highlight: Option<u8>,
+    truncated: bool,
+    /// `None`: the row is read from its history item.
+    own: Option<Box<Own>>,
+    extra: Option<Box<Extra>>,
+}
+
+impl Row {
+    fn body_len(&self) -> usize {
+        self.own.as_ref().map_or(0, |own| own.body_len())
+    }
+
+    fn extra(&mut self) -> &mut Extra {
+        self.extra.get_or_insert_default()
+    }
+}
+
+/// The user's marks on a row, for [`Logger::annotate`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Marks {
+    /// Burp's "Notes" column. Empty for none.
+    pub note: String,
+    /// An index into Burp's nine highlight colours.
+    pub highlight: Option<u8>,
+}
+
+/// Bounded log store, oldest row first; [`Logger::snapshot`] reverses it.
 #[derive(Debug)]
 pub struct Logger {
-    pub entries: VecDeque<LogEntry>,
+    rows: VecDeque<Row>,
+    names: Names,
+    /// How many names there may be before those no row uses are dropped.
+    names_limit: usize,
     pub next_id: u64,
     pub cap: usize,
     /// Messages kept across all rows, in bytes, before the oldest rows lose
@@ -473,14 +619,12 @@ pub struct Logger {
     pub revision: u64,
 }
 
-fn body_len(e: &LogEntry) -> usize {
-    e.request.as_ref().map_or(0, |b| b.len()) + e.response.as_ref().map_or(0, |b| b.len())
-}
-
-/// `msg` cut to `cap` bytes; the flag says whether it was cut.
-fn capped(msg: Option<std::sync::Arc<[u8]>>, cap: usize) -> (Option<std::sync::Arc<[u8]>>, bool) {
+/// `msg` cut to `cap` bytes; the flag says whether it was cut. A message in
+/// the on-disk store is not copied for it, and one still in a project file
+/// is left whole: it is not read for this.
+fn capped(msg: Option<Body>, cap: usize) -> (Option<Body>, bool) {
     match msg {
-        Some(b) if b.len() > cap => (Some(std::sync::Arc::from(&b[..cap])), true),
+        Some(b) if b.is_at_hand() && b.len() > cap => (Some(b.part(0, cap)), true),
         other => (other, false),
     }
 }
@@ -497,11 +641,16 @@ pub fn size_label(bytes: usize) -> String {
     }
 }
 
+/// The fewest names kept before the unused ones are looked for.
+const NAMES_FLOOR: usize = 256;
+
 impl Logger {
     /// New logger retaining at most `cap` entries; `0` means [`DEFAULT_CAP`].
     pub fn new(cap: usize) -> Self {
         Self {
-            entries: VecDeque::new(),
+            rows: VecDeque::new(),
+            names: Names::default(),
+            names_limit: NAMES_FLOOR,
             next_id: 1,
             cap: if cap == 0 { DEFAULT_CAP } else { cap },
             memory_limit: DEFAULT_MEMORY_LIMIT,
@@ -527,12 +676,56 @@ impl Logger {
         )
     }
 
-    /// Append `entry`, assigning it a fresh id. Returns that id. The oldest
-    /// entry is evicted when the cap is exceeded.
-    pub fn push(&mut self, mut entry: LogEntry) -> u64 {
+    /// Append `entry` as a row of the Logger's own, assigning it a fresh id.
+    /// Returns that id. The oldest row is evicted when the cap is exceeded.
+    pub fn push(&mut self, entry: LogEntry) -> u64 {
         let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
-        entry.id = id;
+        self.put(id, entry);
+        id
+    }
+
+    /// Append a row with the id `entry` has: for the rows of a saved project.
+    /// The ids must rise. A row that says of its history item what `items`
+    /// says of it is read from there again.
+    pub fn push_saved(&mut self, entry: LogEntry, items: &impl Items) {
+        let mut item = LogEntry {
+            tool: PROXY_TOOL.to_string(),
+            source: PROXY_SOURCE.to_string(),
+            ..Default::default()
+        };
+        // The scheme is left out: rows saved before #1696 did not have it.
+        let listed = |e: &LogEntry| {
+            let texts = [&e.tool, &e.source, &e.method, &e.host, &e.path, &e.status];
+            let texts = texts.map(String::clone);
+            (texts, e.mime.clone(), e.ts, e.port, e.resp_len, e.timing)
+        };
+        let of_item = entry.request.is_none()
+            && entry.response.is_none()
+            && !entry.truncated
+            && entry.task == 0
+            && entry.hist_id.is_some_and(|id| items.fill(id, &mut item))
+            && listed(&entry) == listed(&item);
+        if !of_item {
+            return self.put(entry.id, entry);
+        }
+        let id = self.push_item(
+            entry.hist_id.unwrap_or(0),
+            entry.req_len,
+            entry.param_count,
+            entry.item_uuid,
+        );
+        let last = self.rows.len() - 1;
+        let row = &mut self.rows[last];
+        row.id = entry.id;
+        row.highlight = entry.highlight;
+        if !entry.note.is_empty() {
+            row.extra().note = entry.note;
+        }
+        self.next_id = id.max(entry.id).saturating_add(1);
+    }
+
+    fn put(&mut self, id: u64, mut entry: LogEntry) {
+        self.next_id = self.next_id.max(id.saturating_add(1));
         // F-26 (#1317): stable identity at capture (design D1). A row
         // mirrored from proxy history arrives with the history item's uuid
         // and keeps it (one exchange, one identity); only a row with none
@@ -547,11 +740,113 @@ impl Logger {
         entry.request = request;
         entry.response = response;
         entry.truncated |= cut_req || cut_resp;
-        let size = body_len(&entry);
-        self.entries.push_back(entry);
-        while self.entries.len() > self.cap {
-            if let Some(gone) = self.entries.pop_front() {
-                self.body_bytes = self.body_bytes.saturating_sub(body_len(&gone));
+        let row = self.kept(id, entry);
+        let size = row.body_len();
+        self.add(row);
+        if size > 0 {
+            self.with_bodies.push_back(id);
+            self.body_bytes += size;
+            self.shed_messages();
+        }
+        if self.names.texts.len() > self.names_limit {
+            self.drop_unused_names();
+        }
+    }
+
+    /// Past the memory limit the oldest rows stay listed but lose their
+    /// messages, newest kept (Burp's memory limit, #1206).
+    fn shed_messages(&mut self) {
+        while self.body_bytes > self.memory_limit && self.with_bodies.len() > 1 {
+            let Some(old) = self.with_bodies.pop_front() else {
+                break;
+            };
+            if let Some(i) = self.place(old)
+                && let Some(own) = &mut self.rows[i].own
+            {
+                self.body_bytes = self.body_bytes.saturating_sub(own.body_len());
+                own.request = None;
+                own.response = None;
+                own.held = 0;
+            }
+        }
+    }
+
+    /// Append a row for the history item `hist_id`, which [`Items`] reads the
+    /// exchange from: the Logger keeps the item's number and what the history
+    /// does not say of it. Returns the row's id.
+    pub fn push_item(
+        &mut self,
+        hist_id: u64,
+        req_len: usize,
+        param_count: Option<u32>,
+        item_uuid: Option<String>,
+    ) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        #[cfg(feature = "f26")]
+        let item_uuid = item_uuid.or_else(|| Some(crate::ids::new_item_uuid()));
+        self.add(Row {
+            id,
+            hist_id,
+            req_len: u32::try_from(req_len).unwrap_or(u32::MAX),
+            param_count: param_count.map_or(NOT_COUNTED, |n| n.min(NOT_COUNTED - 1)),
+            highlight: None,
+            truncated: false,
+            own: None,
+            extra: item_uuid.map(|uuid| {
+                Box::new(Extra {
+                    note: String::new(),
+                    item_uuid: Some(uuid),
+                })
+            }),
+        });
+        id
+    }
+
+    /// `entry` as a row of the Logger's own.
+    fn kept(&mut self, id: u64, entry: LogEntry) -> Row {
+        let names = &mut self.names;
+        let own = Own {
+            ts: entry.ts,
+            task: entry.task,
+            resp_len: entry.resp_len,
+            timing: entry.timing,
+            path: entry.path.into(),
+            held: held(&entry.request) + held(&entry.response),
+            request: entry.request,
+            response: entry.response,
+            tool: names.number(&entry.tool),
+            method: names.number(&entry.method),
+            host: names.number(&entry.host),
+            status: names.number(&entry.status),
+            mime: names.number(&entry.mime),
+            source: names.number(&entry.source),
+            port: entry.port,
+            https: entry.https,
+        };
+        let extra = (!entry.note.is_empty() || entry.item_uuid.is_some()).then(|| {
+            Box::new(Extra {
+                note: entry.note,
+                item_uuid: entry.item_uuid,
+            })
+        });
+        Row {
+            id,
+            hist_id: entry.hist_id.unwrap_or(0),
+            req_len: u32::try_from(entry.req_len).unwrap_or(u32::MAX),
+            param_count: (entry.param_count).map_or(NOT_COUNTED, |n| n.min(NOT_COUNTED - 1)),
+            highlight: entry.highlight,
+            truncated: entry.truncated,
+            own: Some(Box::new(own)),
+            extra,
+        }
+    }
+
+    fn add(&mut self, row: Row) {
+        self.rows.push_back(row);
+        while self.rows.len() > self.cap {
+            if let Some(gone) = self.rows.pop_front() {
+                self.body_bytes = self.body_bytes.saturating_sub(gone.body_len());
                 // Both lists are in the order of the ids.
                 while self
                     .with_bodies
@@ -562,87 +857,240 @@ impl Logger {
                 }
             }
         }
-        if size > 0 {
-            self.with_bodies.push_back(id);
-            self.body_bytes += size;
-            // Past the memory limit the oldest rows stay listed but lose
-            // their messages, newest kept (Burp's memory limit, #1206).
-            while self.body_bytes > self.memory_limit && self.with_bodies.len() > 1 {
-                let Some(old) = self.with_bodies.pop_front() else {
-                    break;
-                };
-                // Ids only grow, so `entries` is sorted by id.
-                if let Ok(i) = self.entries.binary_search_by_key(&old, |e| e.id) {
-                    self.body_bytes = self.body_bytes.saturating_sub(body_len(&self.entries[i]));
-                    self.entries[i].request = None;
-                    self.entries[i].response = None;
-                }
+    }
+
+    /// Keep only the names a row uses. A long run with ever new hosts would
+    /// otherwise keep every one of them.
+    fn drop_unused_names(&mut self) {
+        let mut names = Names::default();
+        let old = std::mem::take(&mut self.names);
+        for own in self.rows.iter_mut().filter_map(|row| row.own.as_mut()) {
+            for n in [
+                &mut own.tool,
+                &mut own.method,
+                &mut own.host,
+                &mut own.status,
+                &mut own.mime,
+                &mut own.source,
+            ] {
+                *n = names.number(old.get(*n));
             }
         }
-        id
+        self.names_limit = NAMES_FLOOR.max(2 * names.texts.len());
+        self.names = names;
+    }
+
+    /// Where the row with `id` is. Ids only grow, so the rows are sorted by id.
+    fn place(&self, id: u64) -> Option<usize> {
+        self.rows.binary_search_by_key(&id, |row| row.id).ok()
+    }
+
+    /// The row as its readers get it: a proxied row from its history item
+    /// in `items`, any other from what the Logger keeps.
+    fn entry(&self, row: &Row, items: &impl Items) -> LogEntry {
+        let extra = row.extra.as_deref();
+        let mut entry = LogEntry {
+            id: row.id,
+            req_len: row.req_len as usize,
+            hist_id: (row.hist_id != 0).then_some(row.hist_id),
+            note: extra.map_or_else(String::new, |x| x.note.clone()),
+            highlight: row.highlight,
+            truncated: row.truncated,
+            item_uuid: extra.and_then(|x| x.item_uuid.clone()),
+            param_count: (row.param_count != NOT_COUNTED).then_some(row.param_count),
+            ..Default::default()
+        };
+        match &row.own {
+            Some(own) => {
+                let name = |n: u32| self.names.get(n).to_string();
+                entry.ts = own.ts;
+                entry.task = own.task;
+                entry.resp_len = own.resp_len;
+                entry.timing = own.timing;
+                entry.path = own.path.to_string();
+                entry.request = own.request.clone();
+                entry.response = own.response.clone();
+                entry.tool = name(own.tool);
+                entry.method = name(own.method);
+                entry.host = name(own.host);
+                entry.status = name(own.status);
+                entry.mime = name(own.mime);
+                entry.source = name(own.source);
+                entry.port = own.port;
+                entry.https = own.https;
+            }
+            None => {
+                entry.tool = PROXY_TOOL.to_string();
+                entry.source = PROXY_SOURCE.to_string();
+                // An item that is not there leaves the row without its
+                // exchange. Whoever removes items from a history detaches
+                // the rows first ([`Self::detach`]).
+                items.fill(row.hist_id, &mut entry);
+            }
+        }
+        entry
     }
 
     /// The row with this id, if it is still retained.
-    pub fn get(&self, id: u64) -> Option<&LogEntry> {
-        self.entries
-            .binary_search_by_key(&id, |e| e.id)
-            .ok()
-            .map(|i| &self.entries[i])
+    pub fn get(&self, id: u64, items: &impl Items) -> Option<LogEntry> {
+        self.place(id).map(|i| self.entry(&self.rows[i], items))
     }
 
-    /// Change the annotations of row `id`. Returns false when the row is gone.
-    pub fn annotate(&mut self, id: u64, change: impl FnOnce(&mut LogEntry)) -> bool {
-        // Ids only grow, so `entries` is sorted by id.
-        match self.entries.binary_search_by_key(&id, |e| e.id) {
-            Ok(i) => {
-                let entry = &mut self.entries[i];
-                // F-26 (#1317): a row from before the feature existed gets
-                // its stable identity on first annotation (design D1).
-                #[cfg(feature = "f26")]
-                if entry.item_uuid.is_none() {
-                    entry.item_uuid = Some(crate::ids::new_item_uuid());
-                }
-                change(entry);
-                self.revision = self.revision.wrapping_add(1);
-                true
+    /// The rows with an id in `ids`, oldest first.
+    pub fn rows<'a, I: Items>(
+        &'a self,
+        ids: impl std::ops::RangeBounds<u64>,
+        items: &'a I,
+    ) -> impl DoubleEndedIterator<Item = LogEntry> + 'a {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+        let from = match ids.start_bound() {
+            Included(id) => self.rows.partition_point(|row| row.id < *id),
+            Excluded(id) => self.rows.partition_point(|row| row.id <= *id),
+            Unbounded => 0,
+        };
+        let to = match ids.end_bound() {
+            Included(id) => self.rows.partition_point(|row| row.id <= *id),
+            Excluded(id) => self.rows.partition_point(|row| row.id < *id),
+            Unbounded => self.rows.len(),
+        };
+        (self.rows.range(from..to.max(from))).map(move |row| self.entry(row, items))
+    }
+
+    /// The ids of the rows, oldest first.
+    pub fn ids(&self) -> impl DoubleEndedIterator<Item = u64> + '_ {
+        self.rows.iter().map(|row| row.id)
+    }
+
+    /// The id of the oldest row.
+    pub fn oldest_id(&self) -> Option<u64> {
+        self.rows.front().map(|row| row.id)
+    }
+
+    /// The tool of every row, oldest first, for a list of the tools there
+    /// are. No history item is read for it.
+    pub fn tools(&self) -> impl Iterator<Item = &str> + '_ {
+        self.rows.iter().map(|row| match &row.own {
+            Some(own) => self.names.get(own.tool),
+            None => PROXY_TOOL,
+        })
+    }
+
+    /// Whether any row is read from its history item.
+    pub fn refers(&self) -> bool {
+        self.rows.iter().any(|row| row.own.is_none())
+    }
+
+    /// Give the rows that are read from the history items `leaving` selects
+    /// a copy of what `items` says of them, before those items go: the rows
+    /// then show what they showed, as the Logger's own. Returns how many.
+    pub fn detach(&mut self, items: &impl Items, mut leaving: impl FnMut(u64) -> bool) -> usize {
+        let mut detached = 0;
+        for i in 0..self.rows.len() {
+            let row = &self.rows[i];
+            if row.own.is_some() || !leaving(row.hist_id) {
+                continue;
             }
-            Err(_) => false,
+            let mut entry = self.entry(row, items);
+            // The messages too, where they are stored (#2044). The item is
+            // gone, and its number may be given to another: the row no
+            // longer has it.
+            let (request, response) = items.messages(row.hist_id);
+            let (request, cut_req) = capped(request, self.request_cap);
+            let (response, cut_resp) = capped(response, self.response_cap);
+            entry.request = request;
+            entry.response = response;
+            entry.truncated |= cut_req || cut_resp;
+            entry.hist_id = None;
+            let (id, extra) = (row.id, self.rows[i].extra.take());
+            let mut kept = self.kept(id, entry);
+            // The identity is the row's, with or without the feature.
+            kept.extra = extra;
+            self.rows[i] = kept;
+            detached += 1;
         }
+        if detached > 0 {
+            // Rows in the middle of the list hold messages now: both lists
+            // are in the order of the ids.
+            let holding = self.rows.iter().filter(|row| row.body_len() > 0);
+            self.with_bodies = holding.clone().map(|row| row.id).collect();
+            self.body_bytes = holding.map(Row::body_len).sum();
+            self.shed_messages();
+        }
+        if self.names.texts.len() > self.names_limit {
+            self.drop_unused_names();
+        }
+        detached
+    }
+
+    /// Change the marks of row `id`. Returns false when the row is gone.
+    pub fn annotate(&mut self, id: u64, change: impl FnOnce(&mut Marks)) -> bool {
+        let Some(i) = self.place(id) else {
+            return false;
+        };
+        let row = &mut self.rows[i];
+        // F-26 (#1317): a row from before the feature existed gets
+        // its stable identity on first annotation (design D1).
+        #[cfg(feature = "f26")]
+        if row.extra().item_uuid.is_none() {
+            row.extra().item_uuid = Some(crate::ids::new_item_uuid());
+        }
+        let mut marks = Marks {
+            note: row
+                .extra
+                .as_mut()
+                .map(|x| std::mem::take(&mut x.note))
+                .unwrap_or_default(),
+            highlight: row.highlight,
+        };
+        change(&mut marks);
+        row.highlight = marks.highlight;
+        if !marks.note.is_empty() || row.extra.is_some() {
+            row.extra().note = marks.note;
+        }
+        if (row.extra.as_deref()).is_some_and(|x| x.note.is_empty() && x.item_uuid.is_none()) {
+            row.extra = None;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        true
     }
 
     /// Drop every entry. Ids keep counting from where they left off.
     pub fn clear(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        self.entries.clear();
+        self.rows.clear();
+        self.names = Names::default();
+        self.names_limit = NAMES_FLOOR;
         self.with_bodies.clear();
         self.body_bytes = 0;
     }
 
     /// Entries matching `q`, oldest-first (same order as storage).
-    pub fn filter(&self, q: &LogQuery) -> Vec<&LogEntry> {
-        self.filter_from(q, 0)
+    pub fn filter(&self, q: &LogQuery, items: &impl Items) -> Vec<LogEntry> {
+        self.filter_from(q, 0, items)
     }
 
     /// [`Self::filter`] over the entries with `first` or a later id.
-    pub fn filter_from(&self, q: &LogQuery, first: u64) -> Vec<&LogEntry> {
-        // Ids only grow, so `entries` is sorted by id.
-        let at = self.entries.partition_point(|e| e.id < first);
-        self.entries.range(at..).filter(|e| q.matches(e)).collect()
+    pub fn filter_from(&self, q: &LogQuery, first: u64, items: &impl Items) -> Vec<LogEntry> {
+        self.rows(first.., items).filter(|e| q.matches(e)).collect()
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.rows.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.rows.is_empty()
     }
 
     /// Owned copy of the log, newest entry first (what the UI table shows).
-    pub fn snapshot(&self) -> Vec<LogEntry> {
-        self.entries.iter().rev().cloned().collect()
+    pub fn snapshot(&self, items: &impl Items) -> Vec<LogEntry> {
+        self.rows(.., items).rev().collect()
     }
 }
+
+/// The tool and the source of a row that mirrors a Proxy history item.
+pub const PROXY_TOOL: &str = "Proxy";
+pub const PROXY_SOURCE: &str = "proxy";
 
 impl Default for Logger {
     fn default() -> Self {
@@ -801,16 +1249,165 @@ mod tests {
         }
     }
 
+    /// A history for the tests: what each item says of its exchange.
+    struct History(Vec<(u64, &'static str, &'static str)>);
+
+    impl Items for History {
+        fn fill(&self, hist_id: u64, row: &mut LogEntry) -> bool {
+            let Some((id, path, status)) = self.0.iter().find(|item| item.0 == hist_id) else {
+                return false;
+            };
+            row.ts = id * 10;
+            row.method = "GET".into();
+            row.host = "shop.example".into();
+            row.port = 443;
+            row.https = true;
+            row.path = path.to_string();
+            row.status = status.to_string();
+            row.resp_len = 1200;
+            row.mime = "text/html".into();
+            true
+        }
+
+        fn messages(&self, hist_id: u64) -> (Option<Body>, Option<Body>) {
+            let request = format!("GET /item/{hist_id} HTTP/1.1\r\n\r\n");
+            (
+                Some(request.into()),
+                Some("HTTP/1.1 200 OK\r\n\r\nhello".into()),
+            )
+        }
+    }
+
+    /// #1696: a proxied row is read from its history item, and keeps what
+    /// only the Logger knows of it.
+    #[test]
+    fn a_proxied_row_is_read_from_its_history_item() {
+        let history = History(vec![(7, "/cart?x=1", "200"), (8, "/pay", "302")]);
+        let mut log = Logger::new(10);
+        let first = log.push_item(7, 310, Some(1), None);
+        let tool = log.push(LogEntry {
+            tool: "Repeater".into(),
+            ..sample()
+        });
+        let second = log.push_item(8, 95, None, None);
+        assert_eq!((first, tool, second), (1, 2, 3));
+        assert!(log.annotate(first, |m| m.note = "look".into()));
+        let row = log.get(first, &history).unwrap();
+        assert_eq!((row.id, row.hist_id, row.ts), (1, Some(7), 70));
+        assert_eq!((row.tool.as_str(), row.source.as_str()), ("Proxy", "proxy"));
+        assert_eq!(
+            (row.method.as_str(), row.host.as_str()),
+            ("GET", "shop.example")
+        );
+        assert_eq!(
+            (row.port, row.https, row.path.as_str()),
+            (443, true, "/cart?x=1")
+        );
+        assert_eq!((row.status.as_str(), row.resp_len), ("200", 1200));
+        assert_eq!((row.req_len, row.param_count), (310, Some(1)));
+        assert_eq!(
+            (row.mime.as_str(), row.note.as_str()),
+            ("text/html", "look")
+        );
+        assert_eq!(log.get(second, &history).unwrap().param_count, None);
+        // The filters and the list of tools see it as any other row.
+        let q = LogQuery {
+            text: "/pay".into(),
+            status_class: Some(3),
+            ..Default::default()
+        };
+        assert_eq!(log.filter(&q, &history).len(), 1);
+        assert_eq!(
+            log.tools().collect::<Vec<_>>(),
+            ["Proxy", "Repeater", "Proxy"]
+        );
+        let paths: Vec<_> = log.rows(2.., &history).map(|e| e.path).collect();
+        assert_eq!(paths, ["/index.html", "/pay"]);
+        assert_eq!(log.rows(..2, &history).count(), 1);
+        assert!(log.refers());
+    }
+
+    /// Clearing the history leaves the Logger's rows as they were: a row is
+    /// given its copy before its item goes, and the others are left alone.
+    #[test]
+    fn a_row_keeps_what_it_showed_when_its_item_leaves_the_history() {
+        let history = History(vec![(7, "/cart", "200"), (8, "/pay", "302")]);
+        let mut log = Logger::new(10);
+        let first = log.push_item(7, 310, Some(2), None);
+        let second = log.push_item(8, 95, None, None);
+        log.annotate(first, |m| {
+            m.note = "look".into();
+            m.highlight = Some(3);
+        });
+        let mut before = log.get(first, &history).unwrap();
+        log.response_cap = 20;
+        assert_eq!(log.detach(&history, |hist_id| hist_id == 7), 1);
+        // #2044: the row has the item's messages now, cut at the capture
+        // sizes, and no longer the item's number, which another may get.
+        before.hist_id = None;
+        before.request = Some("GET /item/7 HTTP/1.1\r\n\r\n".into());
+        before.response = Some("HTTP/1.1 200 OK\r\n\r\nh".into());
+        before.truncated = true;
+        assert_eq!((log.with_bodies.len(), log.body_bytes), (1, 24 + 20));
+        let gone = History(vec![(8, "/pay", "302")]);
+        assert_eq!(log.get(first, &gone).unwrap(), before);
+        assert_eq!(log.get(first, &()).unwrap(), before);
+        // The other row still reads its item, and is detached only once.
+        assert!(log.refers());
+        assert_eq!(log.get(second, &gone).unwrap().path, "/pay");
+        assert_eq!(log.get(second, &()).unwrap().path, "");
+        assert_eq!(log.detach(&gone, |_| true), 1);
+        assert_eq!(log.detach(&gone, |_| true), 0);
+        assert!(!log.refers());
+        assert_eq!(log.get(second, &()).unwrap().path, "/pay");
+    }
+
+    /// The texts rows share are kept once, and not for ever: a long run with
+    /// ever new hosts keeps those of the rows that are left.
+    #[test]
+    fn the_names_of_rows_that_are_gone_are_dropped() {
+        let mut log = Logger::new(4);
+        for i in 0..5_000 {
+            log.push(LogEntry {
+                host: format!("host{i}.example"),
+                ..sample()
+            });
+        }
+        assert!(
+            log.names.texts.len() <= 2 * NAMES_FLOOR + 8,
+            "{}",
+            log.names.texts.len()
+        );
+        let hosts: Vec<_> = log.rows(.., &()).map(|e| e.host).collect();
+        assert_eq!(
+            hosts,
+            [
+                "host4996.example",
+                "host4997.example",
+                "host4998.example",
+                "host4999.example"
+            ]
+        );
+        assert_eq!(log.get(5_000, &()).unwrap().mime, "text/html");
+    }
+
+    /// A row costs what its struct says, and a proxied row no more.
+    #[test]
+    fn a_row_is_small() {
+        assert!(size_of::<Row>() <= 48, "{}", size_of::<Row>());
+        assert!(size_of::<Own>() <= 168, "{}", size_of::<Own>());
+    }
+
     #[test]
     fn annotations_are_set_by_id_and_exported() {
         let mut log = Logger::new(10);
         let id = log.push(sample());
-        assert!(log.annotate(id, |e| {
-            e.note = "check, \"later\"".into();
-            e.highlight = Some(2);
+        assert!(log.annotate(id, |m| {
+            m.note = "check, \"later\"".into();
+            m.highlight = Some(2);
         }));
-        assert!(!log.annotate(id + 1, |e| e.note = "gone".into()));
-        let row = log.get(id).unwrap().clone();
+        assert!(!log.annotate(id + 1, |m| m.note = "gone".into()));
+        let row = log.get(id, &()).unwrap();
         assert_eq!(row.highlight, Some(2));
         let csv = to_csv(&[row], |t| t.to_string());
         assert!(
@@ -826,18 +1423,15 @@ mod tests {
         let mut log = Logger::new(10);
         let first = log.push(sample());
         let second = log.push(sample());
-        let a = log.get(first).unwrap().item_uuid.clone().unwrap();
-        let b = log.get(second).unwrap().item_uuid.clone().unwrap();
+        let a = log.get(first, &()).unwrap().item_uuid.clone().unwrap();
+        let b = log.get(second, &()).unwrap().item_uuid.clone().unwrap();
         assert_ne!(a, b, "each captured row gets its own identity");
         // A row from before the feature existed (no identity yet) gains one
         // on first annotation, and the identity survives the edit.
-        log.entries
-            .iter_mut()
-            .find(|e| e.id == first)
-            .unwrap()
-            .item_uuid = None;
+        let at = log.place(first).unwrap();
+        log.rows[at].extra = None;
         assert!(log.annotate(first, |e| e.note = "x".into()));
-        let backfilled = log.get(first).unwrap().item_uuid.clone().unwrap();
+        let backfilled = log.get(first, &()).unwrap().item_uuid.clone().unwrap();
         assert_ne!(backfilled, b);
     }
 
@@ -856,7 +1450,7 @@ mod tests {
     fn past_the_memory_limit_the_oldest_tool_rows_lose_their_messages() {
         let mut log = Logger::new(0);
         log.memory_limit = 100;
-        let body: std::sync::Arc<[u8]> = std::sync::Arc::from(&[b'x'; 30][..]);
+        let body = Body::from(&[b'x'; 30][..]);
         let proxy = log.push(LogEntry {
             hist_id: Some(9),
             ..sample()
@@ -879,29 +1473,28 @@ mod tests {
             ..sample()
         });
         // The oldest tool row is still listed, without its bytes.
-        let old = log.get(first).unwrap();
+        let old = log.get(first, &()).unwrap();
         assert!(old.request.is_none() && old.response.is_none());
         assert_eq!(old.tool, "Scanner");
         // Newer ones keep theirs; a proxy row points at history instead.
-        assert!(log.get(second).unwrap().request.is_some());
-        assert!(log.get(third).unwrap().request.is_some());
-        assert_eq!(log.get(proxy).unwrap().hist_id, Some(9));
-        assert!(log.get(10_000).is_none());
+        assert!(log.get(second, &()).unwrap().request.is_some());
+        assert!(log.get(third, &()).unwrap().request.is_some());
+        assert_eq!(log.get(proxy, &()).unwrap().hist_id, Some(9));
+        assert!(log.get(10_000, &()).is_none());
     }
 
     #[test]
     fn a_message_past_the_capture_cap_is_stored_cut_and_marked() {
         let mut log = Logger::new(0);
-        let two_mb: std::sync::Arc<[u8]> =
-            std::sync::Arc::from(vec![b'a'; 2 * DEFAULT_MESSAGE_CAP]);
-        let small: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"GET / HTTP/1.1\r\n\r\n"[..]);
+        let two_mb = Body::from(vec![b'a'; 2 * DEFAULT_MESSAGE_CAP]);
+        let small = Body::from(&b"GET / HTTP/1.1\r\n\r\n"[..]);
         let id = log.push(LogEntry {
             tool: "Repeater".into(),
             request: Some(small.clone()),
             response: Some(two_mb),
             ..sample()
         });
-        let e = log.get(id).unwrap();
+        let e = log.get(id, &()).unwrap();
         assert_eq!(e.response.as_ref().unwrap().len(), DEFAULT_MESSAGE_CAP);
         assert_eq!(e.request.as_deref(), Some(&small[..]));
         assert!(e.truncated);
@@ -910,7 +1503,7 @@ mod tests {
             request: Some(small),
             ..sample()
         });
-        assert!(!log.get(fits).unwrap().truncated);
+        assert!(!log.get(fits, &()).unwrap().truncated);
     }
 
     #[test]
@@ -950,7 +1543,7 @@ mod tests {
             log.push(sample());
         }
         assert_eq!(log.len(), 3);
-        let ids: Vec<u64> = log.entries.iter().map(|e| e.id).collect();
+        let ids: Vec<u64> = log.ids().collect();
         assert_eq!(ids, vec![3, 4, 5]);
     }
 
@@ -958,7 +1551,7 @@ mod tests {
     #[test]
     fn evicted_rows_leave_the_list_of_messages() {
         let mut log = Logger::new(2);
-        let body: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"x"[..]);
+        let body = Body::from(&b"x"[..]);
         for _ in 0..5 {
             log.push(LogEntry {
                 request: Some(body.clone()),
@@ -1025,25 +1618,25 @@ mod tests {
             text: "example".into(),
             ..Default::default()
         };
-        assert_eq!(log.filter(&q).len(), 1);
+        assert_eq!(log.filter(&q, &()).len(), 1);
 
         let q = LogQuery {
             text: "ADMIN".into(),
             ..Default::default()
         };
-        assert_eq!(log.filter(&q)[0].path, "/Admin/Login");
+        assert_eq!(log.filter(&q, &())[0].path, "/Admin/Login");
 
         let q = LogQuery {
             text: "post".into(),
             ..Default::default()
         };
-        assert_eq!(log.filter(&q).len(), 1);
+        assert_eq!(log.filter(&q, &()).len(), 1);
 
         let q = LogQuery {
             text: "404".into(),
             ..Default::default()
         };
-        assert_eq!(log.filter(&q).len(), 1);
+        assert_eq!(log.filter(&q, &()).len(), 1);
     }
 
     #[test]
@@ -1071,21 +1664,21 @@ mod tests {
             tool: Some("repeater".into()),
             ..Default::default()
         };
-        assert_eq!(log.filter(&q).len(), 1);
-        assert_eq!(log.filter(&q)[0].path, "/2");
+        assert_eq!(log.filter(&q, &()).len(), 1);
+        assert_eq!(log.filter(&q, &())[0].path, "/2");
 
         let q = LogQuery {
             status_class: Some(5),
             ..Default::default()
         };
-        assert_eq!(log.filter(&q).len(), 1);
-        assert_eq!(log.filter(&q)[0].status, "500");
+        assert_eq!(log.filter(&q, &()).len(), 1);
+        assert_eq!(log.filter(&q, &())[0].status, "500");
 
         let q = LogQuery {
             mime: "JSON".into(),
             ..Default::default()
         };
-        assert_eq!(log.filter(&q).len(), 2);
+        assert_eq!(log.filter(&q, &()).len(), 2);
 
         let q = LogQuery {
             tool: Some("Proxy".into()),
@@ -1093,7 +1686,7 @@ mod tests {
             mime: "html".into(),
             text: "a.com".into(),
         };
-        assert_eq!(log.filter(&q).len(), 1);
+        assert_eq!(log.filter(&q, &()).len(), 1);
     }
 
     #[test]
@@ -1103,7 +1696,7 @@ mod tests {
         log.push(sample());
         let q = LogQuery::default();
         assert!(q.is_empty());
-        assert_eq!(log.filter(&q).len(), 2);
+        assert_eq!(log.filter(&q, &()).len(), 2);
     }
 
     #[test]
@@ -1113,7 +1706,7 @@ mod tests {
         log.push(sample());
         log.clear();
         assert_eq!(log.len(), 0);
-        assert!(log.snapshot().is_empty());
+        assert!(log.snapshot(&()).is_empty());
         assert_eq!(log.push(sample()), 3);
     }
 
@@ -1123,11 +1716,11 @@ mod tests {
         for i in 0..4 {
             log.push(LogEntry { ts: i, ..sample() });
         }
-        let snap = log.snapshot();
+        let snap = log.snapshot(&());
         let ts: Vec<u64> = snap.iter().map(|e| e.ts).collect();
         assert_eq!(ts, vec![3, 2, 1, 0]);
         // Storage itself stays oldest-first.
-        let stored: Vec<u64> = log.entries.iter().map(|e| e.ts).collect();
+        let stored: Vec<u64> = log.rows(.., &()).map(|e| e.ts).collect();
         assert_eq!(stored, vec![0, 1, 2, 3]);
     }
 
@@ -1161,15 +1754,14 @@ mod tests {
             status_class: Some(2),
             ..Default::default()
         };
-        let mut rows: Vec<LogEntry> = log.filter(&q).into_iter().cloned().collect();
-        rows.extend(
-            log.filter(&LogQuery {
+        let mut rows: Vec<LogEntry> = log.filter(&q, &());
+        rows.extend(log.filter(
+            &LogQuery {
                 tool: Some("Repeater".into()),
                 ..Default::default()
-            })
-            .into_iter()
-            .cloned(),
-        );
+            },
+            &(),
+        ));
         rows.reverse();
         let csv = to_csv(&rows, |ts| format!("t{ts}"));
         let lines: Vec<&str> = csv.split("\r\n").collect();

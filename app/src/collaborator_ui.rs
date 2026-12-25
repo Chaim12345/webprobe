@@ -410,10 +410,15 @@ fn poll_registration(state: &mut CollaboratorState, ui: &egui::Ui) {
 
 /// "Run health check ...": register, make a payload and poll the chosen
 /// server once, off the UI thread, and say how each step went.
-fn run_health_check(state: &CollaboratorState, shared: &webprobe_core::net::Shared, plain: bool) {
+fn run_health_check(
+    state: &CollaboratorState,
+    shared: &webprobe_core::net::Shared,
+    control: crate::interactsh::Control,
+) {
     let server = state.remote_choice.clone();
     let token = state.remote_token.clone();
-    let route = crate::interactsh::parse_server(&server)
+    let route = control
+        .address(&server)
         .map(|(host, _)| shared.upstream_for(&host))
         .unwrap_or_default();
     crate::feedback::toast(
@@ -421,7 +426,7 @@ fn run_health_check(state: &CollaboratorState, shared: &webprobe_core::net::Shar
         format!("Checking the Collaborator server {server}…"),
     );
     webprobe_core::util::spawn_contained("collaborator-health", move || {
-        let steps = crate::interactsh::health_check(&server, Some(&token), &route, plain);
+        let steps = crate::interactsh::health_check(&server, Some(&token), &route, &control);
         let passed = steps.iter().all(|s| s.ok);
         let lines: Vec<String> = steps
             .iter()
@@ -490,12 +495,14 @@ pub(crate) fn settings_panel(
                 .on_disabled_hover_text("Burp Collaborator is switched off below")
                 .clicked()
             {
-                state.poll_http = edited.collaborator_poll_http;
+                state.control = edited.collaborator_control();
                 let choice = state.remote_choice.clone();
                 // The effective upstream route for the server's host: the
                 // OOB control connection honors the configured proxies
                 // (a custom server is a distinct destination, not exempt).
-                let route = crate::interactsh::parse_server(&choice)
+                let route = state
+                    .control
+                    .address(&choice)
                     .map(|(host, _)| shared.upstream_for(&host))
                     .unwrap_or_default();
                 state.start_remote_in_background(&choice, route);
@@ -528,9 +535,19 @@ pub(crate) fn settings_panel(
         });
         status_label(ui, active.is_some(), "server payloads", active.map(|d| format!("*.{d}")));
         error_label(ui, state.remote_error());
+        ui.horizontal(|ui| {
+            let label = ui.label(RichText::new("Polling location").size(12.0).color(theme::ink_dim()));
+            ui.add(
+                egui::TextEdit::singleline(&mut edited.collaborator_polling_location)
+                    .desired_width(200.0)
+                    .hint_text("optional: host or host:port"),
+            )
+            .labelled_by(label.id)
+            .on_hover_text("Asked for interactions instead of the server's own name, from the next registration or health check");
+        });
         ui.checkbox(&mut edited.collaborator_poll_http, "Poll over unencrypted HTTP")
             .on_hover_text("Talk to the server over HTTP from the next registration or health check");
-        ui.checkbox(&mut edited.collaborator_off, "Don't use Burp Collaborator")
+        ui.checkbox(&mut edited.collaborator_off, "Don't use a Collaborator server")
             .on_hover_text("No server is registered and scans get no out-of-band payloads");
         if ui
             .add_enabled(
@@ -539,7 +556,7 @@ pub(crate) fn settings_panel(
             )
             .clicked()
         {
-            run_health_check(state, shared, edited.collaborator_poll_http);
+            run_health_check(state, shared, edited.collaborator_control());
         }
     });
     if edited != settings {

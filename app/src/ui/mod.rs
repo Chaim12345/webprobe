@@ -64,6 +64,8 @@ mod authz_tests;
 mod frame_cost;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tls_column_tests;
 
 /// Burp's 13 top-level tools, in Burp's order (live 52685 window), and
 /// WebProbe's API client after them.
@@ -190,6 +192,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     settings_menu::windows(app, ctx);
     crate::repeater_ops::paste_file_window(app, ctx);
     crate::conversion_tags_ui::preview_window(ctx);
+    crate::conversion_tags_ui::own_tags_window(app, ctx);
     crate::ui::menus::burp_project_window(app, ctx);
     crate::ui::menus::burp_export_window(app, ctx);
     crate::help_guides::window(ctx);
@@ -203,6 +206,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // P-01: Burp's menu row sits above the tab row. Only items that do
     // something real are here; the rest of Burp's menus arrive with their
     // features (P-03 Settings, D-06 issues, K-03 extensions).
+    let mut title_action = None;
     egui::Panel::top("menu_bar")
         .exact_size(26.0)
         .frame(
@@ -373,6 +377,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 // The project title sits in the middle of the bar, and is
                 // only painted when it clears the menus on its left (#379).
                 // Clicking it opens the project switcher (F-19).
+                let (actions_left, action) = crate::ui::title_bar::actions(
+                    ui,
+                    &app.shell.shortcuts,
+                    full,
+                    help.response.rect.right(),
+                );
+                title_action = action;
                 let galley = title.map(|title| {
                     ui.painter().layout_no_wrap(
                         title,
@@ -382,6 +393,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 });
                 if let Some(galley) = galley
                     && title_fits(full, help.response.rect.right(), galley.size().x)
+                    && full.center().x + galley.size().x / 2.0 + 16.0 <= actions_left
                 {
                     let at = egui::pos2(
                         full.center().x - galley.size().x / 2.0,
@@ -409,6 +421,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
         });
+
+    if let Some(idx) = title_action {
+        run_shortcut(app, idx);
+    }
 
     // The tool tab row's look (Settings > Appearance).
     let tabs_style = crate::ui_prefs::with(|p| p.tool_tabs.clone());

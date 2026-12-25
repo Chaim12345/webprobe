@@ -140,18 +140,32 @@ pub(crate) fn intruder_tab_strip(app: &mut App, ui: &mut Ui) {
 /// The "Conversion tags" submenu of the template editor.
 fn apply_tag_choice(app: &mut App, ctx: &egui::Context, choice: crate::conversion_tags_ui::Choice) {
     match choice {
-        crate::conversion_tags_ui::Choice::Wrap(op) => {
+        crate::conversion_tags_ui::Choice::Wrap(_)
+        | crate::conversion_tags_ui::Choice::WrapNamed(_) => {
             let sel = app.intr.pane.sel;
-            if let Some(chosen) = crate::repeater_ops::selected_text(&app.intr.req, sel) {
-                let tagged = webprobe_core::conversion_tags::wrap(op, &chosen);
+            let tagged =
+                crate::repeater_ops::selected_text(&app.intr.req, sel).and_then(|chosen| {
+                    match choice {
+                        crate::conversion_tags_ui::Choice::Wrap(op) => {
+                            Some(webprobe_core::conversion_tags::wrap(op, &chosen))
+                        }
+                        crate::conversion_tags_ui::Choice::WrapNamed(named) => {
+                            crate::conversion_tags_ui::wrap_named(app, named, &chosen)
+                        }
+                        _ => None,
+                    }
+                });
+            if let Some(tagged) = tagged {
                 let (text, new_sel) = crate::repeater_ops::insert_at(&app.intr.req, sel, &tagged);
                 app.intr.req = text;
                 app.intr.pane.sel = Some(new_sel);
             }
         }
+        crate::conversion_tags_ui::Choice::EditOwn => crate::conversion_tags_ui::edit_own(ctx),
         // Each position shows its own base value.
         crate::conversion_tags_ui::Choice::ShowExpanded => {
             crate::conversion_tags_ui::show_expanded(
+                app,
                 ctx,
                 &intruder::clear_markers(&app.intr.req),
                 true,

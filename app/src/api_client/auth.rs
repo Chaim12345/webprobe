@@ -56,7 +56,7 @@ impl TokenState {
 }
 
 /// The kinds the picker offers beside the fixed-header ones, empty.
-pub fn kinds() -> [Auth; 4] {
+pub fn kinds() -> [Auth; 7] {
     [
         Auth::Digest {
             username: String::new(),
@@ -69,6 +69,10 @@ pub fn kinds() -> [Auth; 4] {
         })),
         Auth::Hmac(Box::default()),
         Auth::OAuth2(Box::default()),
+        // #2025: the other signature schemes of `webprobe_core::signing`.
+        Auth::OAuth1(Box::default()),
+        Auth::Hawk(Box::default()),
+        Auth::EdgeGrid(Box::default()),
     ]
 }
 
@@ -82,15 +86,6 @@ pub fn text_row(ui: &mut Ui, label: &str, text: &mut String, secret: bool) -> bo
         )
         .changed();
     ui.end_row();
-    changed
-}
-
-pub fn aws_fields(ui: &mut Ui, c: &mut AwsSigV4) -> bool {
-    let mut changed = text_row(ui, "AccessKey", &mut c.access_key, true);
-    changed |= text_row(ui, "SecretKey", &mut c.secret_key, true);
-    changed |= text_row(ui, "Session Token", &mut c.session_token, true);
-    changed |= text_row(ui, "AWS Region", &mut c.region, false);
-    changed |= text_row(ui, "Service Name", &mut c.service, false);
     changed
 }
 

@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use webprobe_support::body::{
     self, Bodies, Body, Named, Packed, Unreadable, store_all, store_slice,
 };
-use webprobe_support::sync::Mutex;
+use webprobe_support::sync::{Mutex, MutexGuard};
 
 /// A message this long is put into the store when it is read, not into
 /// memory.
@@ -52,14 +52,11 @@ type Row = (Hash, Packed);
 
 /// The project file messages are read from.
 pub(super) struct ProjectFile {
-    path: PathBuf,
+    known: Arc<Known>,
     /// Open as long as this is, so that the file can be read also after its
     /// name was given to another one.
     first: Mutex<rusqlite::Connection>,
     idle: Mutex<Vec<rusqlite::Connection>>,
-    /// Files the session was saved to since, the newest last: they have what
-    /// another program may have removed from this one.
-    copies: Mutex<Vec<PathBuf>>,
     /// Messages that a save took out of the file.
     removed: Mutex<HashMap<Hash, (i64, i64, Body)>>,
     remembered: Mutex<Remembered>,
@@ -67,17 +64,35 @@ pub(super) struct ProjectFile {
     reported: Mutex<HashSet<Hash>>,
     /// The blocks of the index, whose records come after the rows.
     parts: Vec<Part>,
-    /// How many of the records are in.
-    loaded: AtomicUsize,
     /// Some records in the file were damaged and made anew from the rows: the
     /// next save writes the index again.
     rebuilt: AtomicBool,
-    /// Nobody goes on reading the records that are not in.
-    given_up: AtomicBool,
     /// Goes with this, which ends the check at once.
     _open: Sender<()>,
     /// Keeps another WebProbe from saving over the file meanwhile.
     _hold: Hold,
+}
+
+/// What others look at or note without the file itself. Whoever has the file
+/// keeps it open, and its project held, so a save of one project must not take
+/// that of another even for a moment.
+struct Known {
+    path: PathBuf,
+    /// Files the session was saved to since, the newest last: they have what
+    /// another program may have removed from this one.
+    copies: Mutex<Vec<PathBuf>>,
+    /// How many blocks the index has, and the records of how many are in.
+    parts: usize,
+    loaded: AtomicUsize,
+    /// Nobody goes on reading the records that are not in.
+    given_up: AtomicBool,
+}
+
+impl Known {
+    /// Whether the records of all items are in.
+    fn is_loaded(&self) -> bool {
+        self.loaded.load(Ordering::SeqCst) >= self.parts
+    }
 }
 
 /// A block of the project's index.
@@ -121,9 +136,14 @@ impl Remembered {
     }
 }
 
-fn open_files() -> &'static Mutex<Vec<Weak<ProjectFile>>> {
-    static OPEN: Mutex<Vec<Weak<ProjectFile>>> = Mutex::new(Vec::new());
-    &OPEN
+type Opened = (Arc<Known>, Weak<ProjectFile>);
+
+/// The open files that messages are read from.
+fn open_files() -> MutexGuard<'static, Vec<Opened>> {
+    static OPEN: Mutex<Vec<Opened>> = Mutex::new(Vec::new());
+    let mut open = OPEN.lock();
+    open.retain(|(_, file)| file.strong_count() > 0);
+    open
 }
 
 /// `path` as it is compared with others.
@@ -131,29 +151,28 @@ pub(super) fn full(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// The open files that messages are read from.
-fn all() -> Vec<Arc<ProjectFile>> {
-    let mut open = open_files().lock();
-    open.retain(|file| file.strong_count() > 0);
-    open.iter().filter_map(Weak::upgrade).collect()
+/// Those of them that `wanted` picks. The others are not touched.
+fn files_that(wanted: impl Fn(&Known) -> bool) -> Vec<Arc<ProjectFile>> {
+    let open = open_files();
+    let wanted = open.iter().filter(|(known, _)| wanted(known));
+    wanted.filter_map(|(_, file)| file.upgrade()).collect()
 }
 
-/// Those of them that are the file at `path`.
+/// Those that are the file at `path`.
 pub(super) fn readers_of(path: &Path) -> Vec<Arc<ProjectFile>> {
-    let mut open = all();
-    if !open.is_empty() {
-        let path = full(path);
-        open.retain(|file| file.path == path);
+    if open_files().is_empty() {
+        return Vec::new();
     }
-    open
+    let path = full(path);
+    files_that(|known| known.path == path)
 }
 
 /// The session was saved to `path`.
 pub(super) fn saved_to(path: &Path) {
     let path = full(path);
-    for file in all() {
-        if file.path != path {
-            let mut copies = file.copies.lock();
+    for (known, _) in open_files().iter() {
+        if known.path != path {
+            let mut copies = known.copies.lock();
             copies.retain(|copy| *copy != path);
             copies.push(path.clone());
         }
@@ -366,22 +385,27 @@ impl ProjectFile {
         hold: Hold,
     ) -> Result<(Arc<Self>, Receiver<()>), ProjectError> {
         let (open, closed) = std::sync::mpsc::channel();
-        let file = Arc::new(ProjectFile {
+        let loaded = parts.iter().filter(|p| p.records.get().is_some()).count();
+        let known = Arc::new(Known {
             path: full(path),
+            copies: Default::default(),
+            parts: parts.len(),
+            loaded: AtomicUsize::new(loaded),
+            given_up: Default::default(),
+        });
+        let file = Arc::new(ProjectFile {
+            known: known.clone(),
             first: Mutex::new(connect(path)?),
             idle: Default::default(),
-            copies: Default::default(),
             removed: Default::default(),
             remembered: Default::default(),
             reported: Default::default(),
-            loaded: AtomicUsize::new(parts.iter().filter(|p| p.records.get().is_some()).count()),
             parts,
             rebuilt: Default::default(),
-            given_up: Default::default(),
             _open: open,
             _hold: hold,
         });
-        open_files().lock().push(Arc::downgrade(&file));
+        open_files().push((known, Arc::downgrade(&file)));
         Ok((file, closed))
     }
 
@@ -394,9 +418,9 @@ impl ProjectFile {
         let idle = self.idle.lock().pop();
         let conn = match idle {
             Some(conn) => conn,
-            None => connect(&self.path)?,
+            None => connect(&self.known.path)?,
         };
-        let out = f(&conn).map_err(db_error(&self.path))?;
+        let out = f(&conn).map_err(db_error(&self.known.path))?;
         let mut idle = self.idle.lock();
         if idle.len() < IDLE {
             idle.push(conn);
@@ -409,7 +433,7 @@ impl ProjectFile {
     fn find(&self, hash: &Hash, except: Option<&Path>) -> Result<Option<Packed>, ProjectError> {
         let allowed = |path: &PathBuf| except != Some(path.as_path());
         let mut failed = None;
-        if allowed(&self.path) {
+        if allowed(&self.known.path) {
             match self.with(|conn| look_up(conn, hash)) {
                 Ok(Some(packed)) => return Ok(Some(packed)),
                 Ok(None) => {}
@@ -425,12 +449,12 @@ impl ProjectFile {
             }));
         }
         // The name may be another file's by now.
-        if allowed(&self.path)
+        if allowed(&self.known.path)
             && let Ok(Some(packed)) = look_up(&self.first.lock(), hash)
         {
             return Ok(Some(packed));
         }
-        let copies = self.copies.lock().clone();
+        let copies = self.known.copies.lock().clone();
         for copy in copies.iter().rev().filter(|copy| allowed(copy)) {
             let found = connect(copy).ok().map(|conn| look_up(&conn, hash));
             if let Some(Ok(Some(packed))) = found {
@@ -447,7 +471,7 @@ impl ProjectFile {
     }
 
     fn message(&self, named: &Named) -> Result<Body, ProjectError> {
-        let error = |reason| wrong(&self.path, named, reason);
+        let error = |reason| wrong(&self.known.path, named, reason);
         let packed = self.find(&named.hash, None)?.ok_or_else(|| error(None))?;
         let bytes =
             (Inflater::new().decode(packed, BodyHash(named.hash))).map_err(|e| error(Some(e)))?;
@@ -492,7 +516,7 @@ impl ProjectFile {
             reason: format!(
                 "the titles and notes of {} items of {} are damaged",
                 part.rows,
-                self.path.display()
+                self.known.path.display()
             ),
         })
     }
@@ -584,7 +608,7 @@ impl ProjectFile {
         let mut check = Check::default();
         while self.check_some(&mut check).unwrap() {}
         (check.found.iter())
-            .map(|(named, reason)| wrong(&self.path, named, *reason).to_string())
+            .map(|(named, reason)| wrong(&self.known.path, named, *reason).to_string())
             .collect()
     }
 
@@ -599,7 +623,7 @@ impl ProjectFile {
         let Some((named, reason)) = new.first() else {
             return;
         };
-        let mut text = wrong(&self.path, named, *reason).to_string();
+        let mut text = wrong(&self.known.path, named, *reason).to_string();
         if new.len() > 1 {
             text.push_str(&format!(" ({} more like it)", new.len() - 1));
         }
@@ -648,7 +672,7 @@ impl Bodies for ProjectFile {
         })?;
         // Someone else may have read them meanwhile.
         if part.records.set(records).is_ok() {
-            self.loaded.fetch_add(1, Ordering::SeqCst);
+            self.known.loaded.fetch_add(1, Ordering::SeqCst);
         }
         part.records.get().ok_or(Unreadable("not read".into()))
     }
@@ -808,10 +832,12 @@ impl Drop for Saving {
 /// blocks are in, and how many there are. `None` when all are.
 pub(super) fn loading() -> Option<(usize, usize)> {
     let mut sum = (0, 0);
-    for file in all() {
-        let loaded = file.loaded.load(Ordering::SeqCst);
-        if loaded < file.parts.len() && !file.given_up.load(Ordering::SeqCst) {
-            sum = (sum.0 + loaded, sum.1 + file.parts.len());
+    for (known, _) in open_files().iter() {
+        if !known.is_loaded() && !known.given_up.load(Ordering::SeqCst) {
+            sum = (
+                sum.0 + known.loaded.load(Ordering::SeqCst),
+                sum.1 + known.parts,
+            );
         }
     }
     (sum.1 > 0).then_some(sum)
@@ -821,7 +847,7 @@ pub(super) fn loading() -> Option<(usize, usize)> {
 /// are shown already. It ends when the project is closed.
 pub(super) fn load_in_background(file: &Arc<ProjectFile>) {
     let parts = file.parts.len();
-    if file.loaded.load(Ordering::SeqCst) == parts {
+    if file.known.is_loaded() {
         return;
     }
     let weak = Arc::downgrade(file);
@@ -832,19 +858,20 @@ pub(super) fn load_in_background(file: &Arc<ProjectFile>) {
             let _ = file.records(n);
         }
         if let Some(file) = weak.upgrade() {
-            file.given_up.store(true, Ordering::SeqCst);
+            file.known.given_up.store(true, Ordering::SeqCst);
         }
     };
     if let Err(e) = webprobe_support::util::try_spawn_named("project-index", run) {
         // Each block is then read when it is asked for.
-        file.given_up.store(true, Ordering::SeqCst);
+        file.known.given_up.store(true, Ordering::SeqCst);
         tracing::warn!(target: "webprobe", event_code = "project.index.failed", error = %e, "No thread to read the project's index on");
     }
 }
 
 /// [`load_in_background`], and wait for it.
 pub(super) fn load_all() -> Result<(), ProjectError> {
-    all().iter().try_for_each(|file| file.load())
+    let files = files_that(|known| !known.is_loaded());
+    files.iter().try_for_each(|file| file.load())
 }
 
 /// Read every message of `file` once and tell the user of those that are

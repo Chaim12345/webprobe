@@ -1,7 +1,7 @@
 //! The "JSON Web Token" view of the message editor: header and claims as
 //! JSON, signing, checking a signature, one-step forgeries, a weak-secret
-//! run and the project's keys. The token logic is in
-//! `webprobe_core::jwt_editor`; this file is its state and its widgets.
+//! run, decrypting and encrypting (JWE) and the stored keys. The token logic
+//! is in `webprobe_core::jwt_editor`; this file is its state and its widgets.
 //!
 //! A pane offers the view only when its message holds a token. The tokens
 //! are found once per message: a read-only pane keeps them with its other
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::jwt_editor::{self as editor, Attack, Forged, Found, Signer};
-use webprobe_core::jwt_keys::{self, JwtKey, JwtKeyStore, ProjectJwtKeys};
+use webprobe_core::jwt_keys::{self, Home, JwtKey, JwtKeyStore, Keys};
 use webprobe_core::util::plurals;
 
 use crate::theme;
@@ -55,18 +55,38 @@ impl How {
     const ALL: [(How, &'static str); 4] = [
         (How::Keep, "Keep the signature"),
         (How::Secret, "HMAC secret"),
-        (How::Key, "Project key"),
+        (How::Key, "Stored key"),
         (How::Unsigned, "None algorithm"),
     ];
 }
 
-const ATTACKS: [&str; 5] = [
+const ATTACKS: [&str; 7] = [
     "None algorithm",
     "Embedded JWK",
     "Algorithm confusion",
     "Key ID (kid) injection",
     "Zero ECDSA signature",
+    "Empty key",
+    "Key URL (jku, x5u)",
 ];
+
+/// Where the key that decrypts or encrypts comes from.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum KeyFrom {
+    #[default]
+    Stored,
+    Typed,
+}
+
+/// The key types the Keys section generates, with their names in the list.
+const GENERATED: [(&str, &str); 4] = [
+    ("EC P-256", "EC P-256"),
+    ("EC P-384", "EC P-384"),
+    ("RSA 2048", "RSA 2048"),
+    (jwt_keys::SECRET, "HMAC secret (32 random bytes)"),
+];
+
+type GenerateSlot = Arc<Mutex<Option<Result<String, String>>>>;
 
 /// What the tester typed; it stays when the message or token changes.
 #[derive(Clone, Default)]
@@ -87,6 +107,20 @@ struct Form {
     key_base64: bool,
     /// The key the remove question is about.
     remove: String,
+    /// The attack's jku or x5u address, and which of the two.
+    url: String,
+    x5u: bool,
+    /// Decrypting and encrypting: the key's source, the stored key, the
+    /// typed secret, password or key, and the two algorithms of a new token.
+    jwe_from: KeyFrom,
+    jwe_key_id: String,
+    jwe_secret: String,
+    jwe_base64: bool,
+    jwe_alg: String,
+    jwe_enc: String,
+    /// The type of key to generate, and a generation under way.
+    generate: String,
+    generating: Option<GenerateSlot>,
 }
 
 /// What a weak-secret run ends with.
@@ -111,18 +145,31 @@ struct Draft {
     signed: Option<String>,
     forged: Vec<Forged>,
     running: Option<CrackSlot>,
+    /// An encrypted token's plaintext, once it was decrypted.
+    plain: Option<String>,
+    /// The plaintext is not text: it is shown, and not encrypted again.
+    binary: bool,
 }
 
 impl Draft {
     fn of(found: &Found) -> Self {
+        let (header, claims) = match &found.jwe {
+            Some(jwe) => (editor::jwe_header_text(jwe), String::new()),
+            None => (
+                editor::header_text(&found.jwt),
+                editor::claims_text(&found.jwt),
+            ),
+        };
         Draft {
             token: found.jwt.raw.clone(),
-            header: editor::header_text(&found.jwt),
-            claims: editor::claims_text(&found.jwt),
+            header,
+            claims,
             note: String::new(),
             signed: None,
             forged: Vec::new(),
             running: None,
+            plain: None,
+            binary: false,
         }
     }
 }
@@ -151,7 +198,7 @@ impl std::fmt::Debug for Pane {
 struct Frame<'a> {
     found: &'a Found,
     store: Option<&'a JwtKeyStore>,
-    keys: &'a ProjectJwtKeys,
+    keys: &'a Keys,
     /// The message can be written back.
     editable: bool,
     id: &'a str,
@@ -202,13 +249,13 @@ impl Pane {
         self.pick = self.pick.min(tokens.len().saturating_sub(1));
         let found = tokens.get(self.pick)?;
         let store: Option<JwtKeyStore> = ui.ctx().data(|d| d.get_temp(egui::Id::unique(STORE)));
-        let keys = store.as_ref().map(JwtKeyStore::keys).unwrap_or_default();
+        let keys = store.as_ref().map(JwtKeyStore::all).unwrap_or_default();
         let mut write = None;
         ui.push_id((id, "jwt"), |ui| {
             let width = (ui.clip_rect().width() - 28.0).max(200.0);
             ui.set_max_width(width);
             ui.horizontal(|ui| {
-                let name = |f: &Found| format!("{} ({})", f.location.label(), f.jwt.alg());
+                let name = |f: &Found| format!("{} ({})", f.location.label(), f.algorithm());
                 if tokens.len() > 1 {
                     egui::ComboBox::from_id_salt("token")
                         .selected_text(name(found))
@@ -242,20 +289,29 @@ impl Pane {
             };
             poll(&mut self.form, &mut draft);
             let mut token = None;
-            token_text(ui, &frame, &mut draft, width);
-            sign(ui, &frame, &mut self.form, &mut draft, &mut token);
-            verify(ui, &frame, &mut self.form, &mut draft, width);
-            attacks(ui, &frame, &mut self.form, &mut draft, &mut token, width);
-            weak_secret(ui, &frame, &mut self.form, &mut draft, width);
-            project_keys(ui, &frame, &mut self.form, &mut draft, width);
+            if found.jwe.is_some() {
+                encrypted(ui, &frame, &mut self.form, &mut draft, &mut token, width);
+            } else {
+                token_text(ui, &frame, &mut draft, width);
+                sign(ui, &frame, &mut self.form, &mut draft, &mut token);
+                verify(ui, &frame, &mut self.form, &mut draft, width);
+                attacks(ui, &frame, &mut self.form, &mut draft, &mut token, width);
+                weak_secret(ui, &frame, &mut self.form, &mut draft, width);
+                wrap(ui, &frame, &mut self.form, &mut draft, &mut token);
+            }
+            stored_keys(ui, &frame, &mut self.form, &mut draft, width);
             if let (Some(token), Some(message)) = (token, message) {
                 // An unchanged token is not rewritten.
                 if token == found.jwt.raw {
                     draft.note = "The token is unchanged; the message was not rewritten.".into();
                 } else {
                     write = Some(editor::replace(message, found, &token));
-                    // Show what was written: signing may have set "alg".
-                    if let Some(jwt) = editor::Jwt::parse(&token) {
+                    // Show what was written: signing may have set "alg", and
+                    // encrypting the members its algorithm needs.
+                    if let Some(jwe) = editor::Jwe::parse(&token) {
+                        draft.header = editor::jwe_header_text(&jwe);
+                        draft.claims.clear();
+                    } else if let Some(jwt) = editor::Jwt::parse(&token) {
                         draft.header = editor::header_text(&jwt);
                         draft.claims = editor::claims_text(&jwt);
                     }
@@ -342,25 +398,25 @@ fn algorithm(ui: &mut Ui, alg: &mut String, fits: &[&str], own: &str) {
         });
 }
 
-/// The project keys that can sign, as a list to pick from.
-fn key_picker(ui: &mut Ui, keys: &ProjectJwtKeys, picked: &mut String) {
-    if keys.find(picked).is_none() {
+/// The stored keys as a list to pick from: those that can sign, or with
+/// `public` the public keys too (they encrypt). `salt` tells two lists apart.
+fn key_picker(ui: &mut Ui, keys: &Keys, picked: &mut String, public: bool, salt: &str) {
+    let fits = |k: &JwtKey| public || k.private;
+    if keys.find(picked).is_none_or(|k| !fits(k)) {
         *picked = keys
-            .keys
             .iter()
-            .find(|k| k.private)
-            .map(|k| k.id.clone())
+            .find(|(_, k)| fits(k))
+            .map(|(_, k)| k.id.clone())
             .unwrap_or_default();
     }
     let name = |k: &JwtKey| format!("{} ({})", k.name, k.kind);
-    let shown = keys.find(picked).map_or_else(
-        || "No key yet: add one under Project keys".to_string(),
-        name,
-    );
-    egui::ComboBox::from_id_salt("key")
+    let shown = keys
+        .find(picked)
+        .map_or_else(|| "No key yet: add one under Keys".to_string(), name);
+    egui::ComboBox::from_id_salt(salt)
         .selected_text(shown)
         .show_ui(ui, |ui| {
-            for k in keys.keys.iter().filter(|k| k.private) {
+            for (_, k) in keys.iter().filter(|(_, k)| fits(k)) {
                 ui.selectable_value(picked, k.id.clone(), name(k));
             }
         });
@@ -389,7 +445,7 @@ fn signed(frame: &Frame<'_>, form: &Form, draft: &Draft) -> Result<String, Strin
             )
         }
         How::Key => {
-            let key = frame.keys.find(&form.key_id).ok_or("pick a project key")?;
+            let key = frame.keys.find(&form.key_id).ok_or("pick a stored key")?;
             match key.secret() {
                 Some(secret) => build(
                     frame,
@@ -440,7 +496,7 @@ fn sign(
         }
         How::Key => {
             ui.horizontal(|ui| {
-                key_picker(ui, frame.keys, &mut form.key_id);
+                key_picker(ui, frame.keys, &mut form.key_id, false, "key");
                 let fits = frame
                     .keys
                     .find(&form.key_id)
@@ -525,7 +581,7 @@ fn verify(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, draft: &mut Draft, wi
         if ui
             .add_enabled(
                 frame.keys.find(&form.key_id).is_some(),
-                egui::Button::new("Verify with project key"),
+                egui::Button::new("Verify with stored key"),
             )
             .clicked()
             && let Some(key) = frame.keys.find(&form.key_id)
@@ -558,7 +614,7 @@ fn forge(frame: &Frame<'_>, form: &Form) -> Result<Vec<Forged>, String> {
         2 => {
             let text = form.public.trim();
             let public = if text.is_empty() {
-                own.ok_or("give the server's public key, or pick an RSA or EC project key")?
+                own.ok_or("give the server's public key, or pick an RSA or EC stored key")?
                     .map_err(|e| e.to_string())?
             } else {
                 editor::parse_key(text).map_err(|e| e.to_string())?
@@ -578,7 +634,23 @@ fn forge(frame: &Frame<'_>, form: &Form) -> Result<Vec<Forged>, String> {
                 secret: form.secret.as_bytes(),
             },
         ),
-        _ => run(frame, Attack::ZeroSignature),
+        4 => run(frame, Attack::ZeroSignature),
+        5 => run(frame, Attack::EmptyKey),
+        _ => {
+            let url = form.url.trim();
+            if url.is_empty() {
+                return Err("give the URL the server is sent to".into());
+            }
+            let key = own.and_then(Result::ok).filter(|k| k.is_private());
+            run(
+                frame,
+                Attack::KeyUrl {
+                    header: if form.x5u { "x5u" } else { "jku" },
+                    url,
+                    key: key.as_ref(),
+                },
+            )
+        }
     }
 }
 
@@ -612,16 +684,33 @@ fn attacks(
     });
     match form.attack {
         1 => {
-            ui.label("Signs with the picked RSA or EC project key, else WebProbe's test key.");
+            ui.label("Signs with the picked RSA or EC stored key, else WebProbe's test key.");
         }
         2 => {
-            ui.label("The server's public key (PEM or JWK); empty uses the picked project key.");
+            ui.label("The server's public key (PEM or JWK); empty uses the picked stored key.");
             json_field(ui, "Server public key", &mut form.public, width, 3);
         }
         3 => {
             line_field(ui, "kid", &mut form.kid, 260.0);
             line_field(ui, "Signed with secret", &mut form.secret, 200.0);
             ui.label("An empty kid gives the usual path and SQL forgeries.");
+        }
+        5 => {
+            ui.label(
+                "Signs with a key of no bytes, for a server that looks a key up and finds none.",
+            );
+        }
+        6 => {
+            line_field(ui, "URL", &mut form.url, (width - 80.0).clamp(120.0, 460.0));
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut form.x5u, false, "jku");
+                ui.radio_value(&mut form.x5u, true, "x5u");
+            });
+            ui.label(
+                "With an RSA or EC stored key picked under Sign, the token is signed with it; \
+                 serve the key set at the URL. Without one the signature is kept: watch whether \
+                 the server fetches the URL (a Collaborator address).",
+            );
         }
         _ => {}
     }
@@ -633,13 +722,34 @@ fn attacks(
             if ui.button("Copy").clicked() {
                 ui.ctx().copy_text(forged.token.clone());
             }
+            if let Some(serve) = &forged.serve
+                && ui.button("Copy key set").clicked()
+            {
+                ui.ctx().copy_text(serve.clone());
+            }
             ui.add(egui::Label::new(forged.label.as_str()).truncate());
         });
     }
 }
 
-/// Take the result of a finished weak-secret run.
+/// Take the result of a finished weak-secret run or key generation.
 fn poll(form: &mut Form, draft: &mut Draft) {
+    let made = form
+        .generating
+        .as_ref()
+        .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take());
+    if let Some(made) = made {
+        form.generating = None;
+        draft.note = match made {
+            Ok(id) => {
+                form.key_id.clone_from(&id);
+                form.jwe_key_id = id;
+                form.key_name.clear();
+                "Key generated and added to your keys.".into()
+            }
+            Err(e) => e,
+        };
+    }
     let done = draft
         .running
         .as_ref()
@@ -708,17 +818,295 @@ fn weak_secret(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, draft: &mut Draf
     });
 }
 
-fn project_keys(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, draft: &mut Draft, width: f32) {
+/// What decrypts or encrypts, as the form gives it.
+enum Held {
+    Secret(Vec<u8>),
+    Key(editor::Key),
+}
+
+impl Held {
+    fn of(frame: &Frame<'_>, form: &Form) -> Result<Held, String> {
+        match form.jwe_from {
+            KeyFrom::Stored => {
+                let key = frame
+                    .keys
+                    .find(&form.jwe_key_id)
+                    .ok_or("pick a stored key, or add one under Keys")?;
+                match key.secret() {
+                    Some(secret) => Ok(Held::Secret(secret)),
+                    None => key.asymmetric().map(Held::Key).map_err(|e| e.to_string()),
+                }
+            }
+            KeyFrom::Typed => {
+                let text = form.jwe_secret.trim();
+                if text.starts_with('{') || text.contains("-----BEGIN") {
+                    editor::parse_key(text)
+                        .map(Held::Key)
+                        .map_err(|e| e.to_string())
+                } else {
+                    jwt_keys::secret_bytes(&form.jwe_secret, form.jwe_base64)
+                        .map(Held::Secret)
+                        .map_err(|e| e.to_string())
+                }
+            }
+        }
+    }
+
+    fn with(&self) -> editor::With<'_> {
+        match self {
+            Held::Secret(s) => editor::With::Secret(s),
+            Held::Key(k) => editor::With::Key(k),
+        }
+    }
+}
+
+/// The widgets that say which key decrypts or encrypts.
+fn key_source(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, width: f32) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Key");
+        ui.radio_value(&mut form.jwe_from, KeyFrom::Stored, "Stored key");
+        ui.radio_value(
+            &mut form.jwe_from,
+            KeyFrom::Typed,
+            "Shared key, password or key text",
+        );
+    });
+    match form.jwe_from {
+        KeyFrom::Stored => {
+            key_picker(ui, frame.keys, &mut form.jwe_key_id, true, "jwe-key");
+        }
+        KeyFrom::Typed => {
+            line_field(
+                ui,
+                "Shared key, password, PEM or JWK",
+                &mut form.jwe_secret,
+                (width - 260.0).max(120.0),
+            );
+            ui.checkbox(&mut form.jwe_base64, "Shared key is base64");
+        }
+    }
+}
+
+/// A token made in a pane that cannot be written to, with a way to copy it.
+fn made_token(ui: &mut Ui, draft: &Draft) {
+    if !draft.note.is_empty() {
+        ui.label(draft.note.as_str());
+    }
+    if let Some(new) = &draft.signed {
+        ui.horizontal(|ui| {
+            if ui.button("Copy token").clicked() {
+                ui.ctx().copy_text(new.clone());
+            }
+            ui.add(egui::Label::new(RichText::new(new.as_str()).monospace()).truncate());
+        });
+    }
+}
+
+/// Hand a new token to the message, or keep it to copy.
+fn deliver(frame: &Frame<'_>, draft: &mut Draft, token: &mut Option<String>, new: String) {
+    if frame.editable {
+        *token = Some(new);
+    } else {
+        draft.note = "New token below.".into();
+        draft.signed = Some(new);
+    }
+}
+
+/// The view of an encrypted token: its header, decrypting, and encrypting
+/// the edited plaintext again.
+fn encrypted(
+    ui: &mut Ui,
+    frame: &Frame<'_>,
+    form: &mut Form,
+    draft: &mut Draft,
+    token: &mut Option<String>,
+    width: f32,
+) {
+    let Some(jwe) = &frame.found.jwe else {
+        return;
+    };
+    json_field(ui, "Header", &mut draft.header, width, 4);
+    let bytes = |b64: &str| b64.len() * 3 / 4;
+    ui.label(
+        RichText::new(plurals(format!(
+            "Encrypted: key {} byte(s), IV {} byte(s), ciphertext {} byte(s), tag {} byte(s).",
+            bytes(&jwe.key_b64),
+            bytes(&jwe.iv_b64),
+            bytes(&jwe.ciphertext_b64),
+            bytes(&jwe.tag_b64)
+        )))
+        .color(theme::ink_dim()),
+    );
+    ui.separator();
+    ui.label(RichText::new("Decryption").strong());
+    key_source(ui, frame, form, width);
+    ui.label(
+        RichText::new(format!(
+            "{} takes {}.",
+            jwe.alg(),
+            editor::jwe::needs(&jwe.alg())
+        ))
+        .color(theme::ink_faint()),
+    );
+    if ui.button("Decrypt").clicked() {
+        let plain = Held::of(frame, form)
+            .and_then(|held| editor::decrypt(jwe, held.with()).map_err(|e| e.to_string()));
+        match plain {
+            Ok(plain) => {
+                draft.binary = std::str::from_utf8(&plain).is_err();
+                draft.plain = Some(String::from_utf8_lossy(&plain).into_owned());
+                draft.note = "Decrypted.".into();
+            }
+            Err(e) => draft.note = e,
+        }
+    }
+    if let Some(mut plain) = draft.plain.take() {
+        json_field(ui, "Plaintext", &mut plain, width, 7);
+        if draft.binary {
+            ui.label("The plaintext is not text. It is shown with replacement characters and cannot be encrypted again from here.");
+        } else if editor::Jwt::parse(plain.trim()).is_some() {
+            ui.label("The plaintext is a signed token. Copy it into a request to edit and sign it, then paste it back here.");
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Copy plaintext").clicked() {
+                ui.ctx().copy_text(plain.clone());
+            }
+            if ui.button("Revert header").clicked() {
+                draft.header = editor::jwe_header_text(jwe);
+            }
+        });
+        ui.separator();
+        ui.label(RichText::new("Encryption").strong());
+        ui.label(
+            RichText::new("Encrypts the plaintext under the header above with the key picked. \"alg\" and \"enc\" in the header choose the algorithms.")
+                .color(theme::ink_faint()),
+        );
+        let label = if frame.editable {
+            "Encrypt and apply to message"
+        } else {
+            "Encrypt"
+        };
+        if ui
+            .add_enabled(!draft.binary, egui::Button::new(label))
+            .clicked()
+        {
+            let made = Held::of(frame, form).and_then(|held| {
+                editor::encrypt(&draft.header, plain.as_bytes(), held.with())
+                    .map_err(|e| e.to_string())
+            });
+            match made {
+                Ok(new) => deliver(frame, draft, token, new),
+                Err(e) => draft.note = e,
+            }
+        }
+        draft.plain = Some(plain);
+    }
+    made_token(ui, draft);
+}
+
+/// A list of names holding `picked` to one of them.
+fn pick_one(ui: &mut Ui, salt: &str, picked: &mut String, names: &[&str], first: &str) {
+    if !names.contains(&picked.as_str()) {
+        *picked = if names.contains(&first) {
+            first.to_string()
+        } else {
+            names.first().copied().unwrap_or_default().to_string()
+        };
+    }
+    egui::ComboBox::from_id_salt(salt)
+        .selected_text(picked.as_str())
+        .show_ui(ui, |ui| {
+            for &name in names {
+                ui.selectable_value(picked, name.to_string(), name);
+            }
+        });
+}
+
+/// Wrap the signed token in an encrypted one (a nested token).
+fn wrap(
+    ui: &mut Ui,
+    frame: &Frame<'_>,
+    form: &mut Form,
+    draft: &mut Draft,
+    token: &mut Option<String>,
+) {
+    ui.separator();
+    egui::CollapsingHeader::new("Encrypt (JWE)").show(ui, |ui| {
+        ui.label("Puts the token, signed as chosen under Sign, inside an encrypted token.");
+        key_source(ui, frame, form, 520.0);
+        let stored = frame
+            .keys
+            .find(&form.jwe_key_id)
+            .filter(|_| form.jwe_from == KeyFrom::Stored)
+            .map(JwtKey::encryption_algorithms);
+        let fits = stored.as_deref().unwrap_or(editor::jwe::KEY_ALGORITHMS);
+        ui.horizontal(|ui| {
+            pick_one(ui, "jwe-alg", &mut form.jwe_alg, fits, "");
+            pick_one(
+                ui,
+                "jwe-enc",
+                &mut form.jwe_enc,
+                editor::jwe::CONTENT_ALGORITHMS,
+                "A256GCM",
+            );
+        });
+        ui.label(
+            RichText::new(format!(
+                "{} takes {}.",
+                form.jwe_alg,
+                editor::jwe::needs(&form.jwe_alg)
+            ))
+            .color(theme::ink_faint()),
+        );
+        let label = if frame.editable {
+            "Encrypt and apply to message"
+        } else {
+            "Encrypt"
+        };
+        if ui.button(label).clicked() {
+            let made = signed(frame, form, draft).and_then(|inner| {
+                let held = Held::of(frame, form)?;
+                let header = editor::jwe_header(None, &form.jwe_alg, &form.jwe_enc, true);
+                let new = editor::encrypt(&header, inner.as_bytes(), held.with())
+                    .map_err(|e| e.to_string())?;
+                Ok((inner, new))
+            });
+            match made {
+                Ok((inner, new)) => {
+                    draft.plain = Some(inner);
+                    draft.binary = false;
+                    deliver(frame, draft, token, new);
+                }
+                Err(e) => draft.note = e,
+            }
+        }
+    });
+}
+
+fn stored_keys(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, draft: &mut Draft, width: f32) {
     let Some(store) = frame.store else {
         return;
     };
     ui.separator();
-    egui::CollapsingHeader::new("Project keys").show(ui, |ui| {
+    egui::CollapsingHeader::new("Keys").show(ui, |ui| {
+        if let Some(problem) = store.user_problem() {
+            ui.colored_label(theme::warn(), problem);
+        }
         let confirm = egui::Id::unique((frame.id, "jwt-remove-key"));
-        for key in &frame.keys.keys {
+        for (home, key) in frame.keys.iter() {
             ui.horizontal(|ui| {
                 let half = if key.private { "" } else { ", public only" };
-                ui.label(format!("{} ({}{half})", key.name, key.kind));
+                let place = match home {
+                    Home::User => "",
+                    Home::Project => ", in the project file",
+                };
+                ui.label(format!("{} ({}{half}{place})", key.name, key.kind));
+                if home == Home::Project && ui.small_button("Move to my keys").clicked() {
+                    draft.note = match store.move_to_user(&key.id) {
+                        Ok(()) => "Key moved out of the project file into your keys.".into(),
+                        Err(e) => e.to_string(),
+                    };
+                }
                 if ui.small_button("Remove").clicked() {
                     form.remove.clone_from(&key.id);
                     crate::confirm::open(ui.ctx(), confirm);
@@ -727,38 +1115,86 @@ fn project_keys(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, draft: &mut Dra
         }
         if crate::confirm::show(ui.ctx(), confirm, || {
             crate::confirm::Confirm::remove("Remove JWT key", 1, "key", "keys")
-        }) {
-            let _ = store.update(|k| Ok::<_, ()>(k.remove(&form.remove)));
+        }) && let Err(e) = store.remove(&form.remove)
+        {
+            draft.note = e.to_string();
         }
         line_field(ui, "Name", &mut form.key_name, 200.0);
         json_field(ui, "Key (PEM, JWK or secret)", &mut form.key_text, width, 3);
         ui.horizontal(|ui| {
-            ui.checkbox(&mut form.key_is_secret, "HMAC secret");
+            ui.checkbox(&mut form.key_is_secret, "Secret, shared key or password");
             if form.key_is_secret {
                 ui.checkbox(&mut form.key_base64, "base64");
             }
             if ui.button("Add key").clicked() {
-                match store.update(|k| {
-                    k.add(
-                        &form.key_name,
-                        &form.key_text,
-                        form.key_is_secret,
-                        form.key_base64,
-                    )
-                }) {
+                match store.add(
+                    &form.key_name,
+                    &form.key_text,
+                    form.key_is_secret,
+                    form.key_base64,
+                ) {
                     Ok(id) => {
-                        form.key_id = id;
+                        form.key_id.clone_from(&id);
+                        form.jwe_key_id = id;
                         form.key_name.clear();
                         form.key_text.clear();
-                        draft.note = "Key added to the project.".into();
+                        draft.note = "Key added to your keys.".into();
                     }
                     Err(e) => draft.note = e.to_string(),
                 }
             }
         });
-        ui.label(
-            RichText::new("Keys are saved in the project file and left out of reports.")
-                .color(theme::ink_faint()),
-        );
+        ui.horizontal(|ui| {
+            let shown = |kind: &str| {
+                GENERATED
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .map_or(GENERATED[0], |g| *g)
+            };
+            if form.generate.is_empty() {
+                form.generate = GENERATED[0].0.to_string();
+            }
+            egui::ComboBox::from_id_salt("generate")
+                .selected_text(shown(&form.generate).1)
+                .show_ui(ui, |ui| {
+                    for (kind, label) in GENERATED {
+                        ui.selectable_value(&mut form.generate, kind.to_string(), label);
+                    }
+                });
+            let idle = form.generating.is_none();
+            if ui
+                .add_enabled(idle, egui::Button::new("Generate key"))
+                .clicked()
+            {
+                // An RSA key takes a moment: not on the frame.
+                let slot = GenerateSlot::default();
+                form.generating = Some(slot.clone());
+                let (store, ctx) = (store.clone(), ui.ctx().clone());
+                let (name, kind) = (form.key_name.clone(), form.generate.clone());
+                webprobe_core::util::spawn_contained("jwt-generate-key", move || {
+                    let made = store.generate(&name, &kind).map_err(|e| e.to_string());
+                    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(made);
+                    ctx.request_repaint();
+                });
+            }
+            if !idle {
+                ui.spinner();
+            }
+            ui.label("under the name above");
+        });
+        let kept = match store.user_file() {
+            Some(file) => format!(
+                "Your keys are kept in {}, which only you can read. No project file or report holds them.",
+                file.display()
+            ),
+            None => "Your keys are kept for this session only: there is no settings folder.".into(),
+        };
+        ui.label(RichText::new(kept).color(theme::ink_faint()));
+        if !frame.keys.project.is_empty() {
+            ui.label(
+                RichText::new("A key \"in the project file\" came with this project and is saved in it, not encrypted. Move it to your keys to take it out of the file.")
+                    .color(theme::ink_faint()),
+            );
+        }
     });
 }

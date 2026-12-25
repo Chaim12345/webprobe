@@ -309,6 +309,7 @@ fn poll_and_deregister_use_the_selected_route() {
     let endpoint = fake_endpoint();
     let proxy = fake_http_connect_proxy();
     let session = Session {
+        host: "127.0.0.1".into(),
         server: "127.0.0.1".into(),
         port: endpoint.port,
         cid: random_from(XID_ALPHABET, CID_LEN),

@@ -238,11 +238,14 @@ if row.clicked() {
             app.comparer.paste_pending = false;
         }
     }
+    app.comparer.compare_reopened(ui.ctx());
     app.comparer.take_compared();
     if let Some((a, b, bytes)) = app.comparer.window {
         let mut open = true;
         let Some(result) = app.comparer.result.clone() else {
-            app.comparer.window = None;
+            if !app.comparer.is_comparing() {
+                app.comparer.window = None;
+            }
             return;
         };
         let unit_name = match app.comparer.unit_label {
@@ -727,6 +730,53 @@ pub(crate) const LOGGER_MENU: &[(&str, &str)] = &[
     ("", ""),
 ];
 
+/// The Logger's own columns; the user's regex columns and the Bambda column
+/// come after them.
+const LOGGER_COLUMNS: usize = 13;
+
+fn logger_columns() -> [table::Column; LOGGER_COLUMNS] {
+    [
+        table::Column::new("#", 50.0),
+        table::Column::new("Time", 150.0),
+        table::Column::new("Tool", 70.0),
+        table::Column::new("Method", 60.0),
+        table::Column::new("Host", 170.0),
+        table::Column::new("Path", 200.0),
+        table::Column::new("Query", 120.0),
+        table::Column::new("Param count", 80.0),
+        table::Column::new("Status code", 80.0),
+        table::Column::new("Length", 70.0),
+        table::Column::new("MIME type", 90.0),
+        table::Column::new("Start response timer", 130.0),
+        table::Column::new("Notes", 160.0),
+    ]
+}
+
+/// Milliseconds from the request to the first byte of its response.
+fn logger_start_ms(e: &crate::logger::LogEntry) -> Option<u64> {
+    e.timing?.start_ms()
+}
+
+/// What the Logger shows of `e` in column `col` of [`logger_columns`].
+fn logger_cell(e: &crate::logger::LogEntry, col: usize) -> String {
+    let (path, query) = (e.path.split_once('?')).unwrap_or((&e.path, ""));
+    match col {
+        0 => e.id.to_string(),
+        1 => crate::timefmt::display_time(e.ts),
+        2 => e.tool.clone(),
+        3 => e.method.clone(),
+        4 => e.host.clone(),
+        5 => path.to_string(),
+        6 => query.to_string(),
+        7 => e.param_count.map_or_else(String::new, |n| n.to_string()),
+        8 => e.status.clone(),
+        9 => e.resp_len.to_string(),
+        10 => logger_mime_label(&e.mime),
+        11 => logger_start_ms(e).map_or_else(String::new, |ms| ms.to_string()),
+        _ => e.note.clone(),
+    }
+}
+
 /// The ids of the Logger's rows that pass the filters, in the order of the
 /// table. New rows are put among those there are; all of them are gone through
 /// only when `key` differs (#1877).
@@ -734,21 +784,23 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
     let log = &mut app.log;
     let current = log.rows_cache.is_current(key);
     let from = if current { log.read_to } else { 0 };
-    let (mut new, read_to, oldest) = {
-        let logger = &log.store.lock().logger;
-        if current && logger.next_id == from {
+    let (mut new, read_to, oldest, items) = {
+        let mut state = log.store.lock();
+        if current && state.logger.next_id == from {
             return log.rows_cache.rows().clone();
         }
+        // A proxied row is read from its history item, as it is now.
+        let items = state.items(&app.shared.history);
+        let logger = &state.logger;
         let new: Vec<crate::logger::LogEntry> = logger
-            .filter_from(&key.filter, from)
+            .filter_from(&key.filter, from, &items)
             .into_iter()
             .rev()
             .filter(|e| key.task.is_none_or(|t| e.task == t))
             .filter(|e| app.bambdas.tables.logger.keeps(e.id))
-            .cloned()
             .collect();
-        let oldest = logger.entries.front().map_or(0, |e| e.id);
-        (new, logger.next_id, oldest)
+        let oldest = logger.oldest_id().unwrap_or(0);
+        (new, logger.next_id, oldest, items)
     };
     if current {
         log.rules_ui.forget_gone(oldest);
@@ -760,17 +812,14 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
     let text = |e: &crate::logger::LogEntry, col: usize| match col {
         0 => format!("{:020}", e.id),
         1 => format!("{:020}", e.ts),
-        2 => e.tool.clone(),
-        3 => e.method.clone(),
-        4 => e.host.clone(),
-        5 => e.path.clone(),
-        6 => e.status.clone(),
-        7 => format!("{:020}", e.resp_len),
-        8 => logger_mime_label(&e.mime),
-        9 => e.note.clone(),
+        9 => format!("{:020}", e.resp_len),
+        // Rows without a number come before those with one.
+        7 => (e.param_count).map_or_else(String::new, |n| format!("{n:020}")),
+        11 => (logger_start_ms(e)).map_or_else(String::new, |ms| format!("{ms:020}")),
+        _ if col < LOGGER_COLUMNS => logger_cell(e, col),
         // A regex column; past them is the Bambda column.
         _ => (rules_ui.verdict(e.id))
-            .and_then(|v| v.cells.get(col - 10).cloned())
+            .and_then(|v| v.cells.get(col - LOGGER_COLUMNS).cloned())
             .unwrap_or_else(|| e.note.clone()),
     };
     if current {
@@ -779,7 +828,7 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
         let new = new.iter().map(|e| e.id).collect();
         let rows = table::merge_sorted_rows(old, new, &log.table, |id, col| {
             let state = log.store.lock();
-            (state.logger.get(*id)).map_or_else(String::new, |e| text(e, col))
+            (state.logger.get(*id, &items)).map_or_else(String::new, |e| text(&e, col))
         });
         *log.rows_cache.rows_mut() = rows;
     } else {
@@ -929,9 +978,8 @@ fn logger_filter_popup(app: &mut App, ui: &mut Ui) {
             ui.add_space(4.0);
             ui.label("Tool");
             let tools: std::collections::BTreeSet<String> = {
-                let entries = &app.log.store.lock().logger.entries;
-                let names: std::collections::BTreeSet<&str> =
-                    entries.iter().map(|e| e.tool.as_str()).collect();
+                let state = app.log.store.lock();
+                let names: std::collections::BTreeSet<&str> = state.logger.tools().collect();
                 names.into_iter().map(str::to_string).collect()
             };
             ui.horizontal_wrapped(|ui| {
@@ -985,11 +1033,7 @@ fn logger_filter_popup(app: &mut App, ui: &mut Ui) {
 /// Set the note of Logger row `id`: the team's when attached, else the row's.
 fn set_logger_note(app: &mut App, id: u64, text: String) {
     let store = app.log.store.clone();
-    let Some((uuid, before)) = store
-        .lock()
-        .logger
-        .get(id)
-        .map(|e| (e.item_uuid.clone(), e.note.clone()))
+    let Some((uuid, before)) = net::logger_row(&app.shared, id).map(|e| (e.item_uuid, e.note))
     else {
         return;
     };
@@ -997,7 +1041,7 @@ fn set_logger_note(app: &mut App, id: u64, text: String) {
         .as_deref()
         .is_some_and(|uuid| crate::team_ui::add_note(app, uuid, &text));
     if !handled && before != text {
-        store.lock().logger.annotate(id, |e| e.note = text);
+        store.lock().logger.annotate(id, |m| m.note = text);
     }
 }
 
@@ -1081,16 +1125,16 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 {
                     // L-04/R-16: the export writes the rows the table shows, so a
                     // Bambda filter applies here too.
-                    let rows: Vec<crate::logger::LogEntry> = store
-                        .lock()
-                        .logger
-                        .filter(&app.log.filter)
-                        .into_iter()
-                        .rev()
-                        .filter(|e| task.is_none_or(|t| e.task == t))
-                        .filter(|e| app.bambdas.tables.logger.keeps(e.id))
-                        .cloned()
-                        .collect();
+                    let rows: Vec<crate::logger::LogEntry> = {
+                        let mut state = store.lock();
+                        let items = state.items(&app.shared.history);
+                        let rows = state.logger.filter(&app.log.filter, &items);
+                        rows.into_iter()
+                            .rev()
+                            .filter(|e| task.is_none_or(|t| e.task == t))
+                            .filter(|e| app.bambdas.tables.logger.keeps(e.id))
+                            .collect()
+                    };
                     let mut rows = rows;
                     let rules = store.lock().rules.clone();
                     app.log.rules_ui.compiled(&rules);
@@ -1181,18 +1225,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         });
         return;
     }
-    let mut cols = vec![
-        table::Column::new("#", 50.0),
-        table::Column::new("Time", 150.0),
-        table::Column::new("Tool", 70.0),
-        table::Column::new("Method", 60.0),
-        table::Column::new("Host", 170.0),
-        table::Column::new("Path", 240.0),
-        table::Column::new("Status code", 80.0),
-        table::Column::new("Length", 70.0),
-        table::Column::new("MIME type", 90.0),
-        table::Column::new("Notes", 160.0),
-    ];
+    let mut cols = Vec::from(logger_columns());
     let rule_columns = app.log.rules_ui.column_labels();
     let rule_column_count = rule_columns.len();
     for label in rule_columns {
@@ -1224,6 +1257,8 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 let sel = app.log.sel;
                 let h = ui.available_height();
 let view = st.view();
+                // The history as of this frame, for the rows in view.
+                let items = store.lock().items(&app.shared.history);
                 table::table_body(
                     ui,
                     "logger_rows",
@@ -1234,7 +1269,7 @@ let view = st.view();
                     h,
                     &mut |id, ui| {
                         // Only the rows in view are fetched.
-                        let Some(e) = store.lock().logger.get(*id).cloned() else {
+                        let Some(e) = store.lock().logger.get(*id, &items) else {
                             return missing_row(ui, 19.0);
                         };
                         let rr = egui::Rect::from_min_size(
@@ -1264,32 +1299,16 @@ let view = st.view();
                         };
                         let row = ui
                             .horizontal(|ui| {
-                                let mut cells = vec![
-                                    (0, e.id.to_string(), ink),
-                                    (1, crate::timefmt::display_time(e.ts), ink),
-                                    (2, e.tool.clone(), ink),
-                                    (3, e.method.clone(), ink),
-                                    (4, e.host.clone(), ink),
-                                    (5, e.path.clone(), ink),
-                                    (6, e.status.clone(), ink),
-                                    (7, e.resp_len.to_string(), ink),
-                                    (8, logger_mime_label(&e.mime), ink),
-                                    (
-                                        9,
-                                        if team_rows.is_active() {
-                                            team_rows
-                                                .note_of(e.item_uuid.as_deref())
-                                                .unwrap_or("")
-                                                .to_string()
-                                        } else {
-                                            e.note.clone()
-                                        },
-                                        ink,
-                                    ),
-                                ];
+                                let mut cells: Vec<_> = (0..LOGGER_COLUMNS)
+                                    .map(|col| (col, logger_cell(&e, col), ink))
+                                    .collect();
+                                if team_rows.is_active() {
+                                    let note = team_rows.note_of(e.item_uuid.as_deref());
+                                    cells[LOGGER_COLUMNS - 1].1 = note.unwrap_or("").to_string();
+                                }
                                 for i in 0..rule_column_count {
                                     let text = verdict.and_then(|v| v.cells.get(i).cloned());
-                                    cells.push((10 + i, text.unwrap_or_default(), ink));
+                                    cells.push((LOGGER_COLUMNS + i, text.unwrap_or_default(), ink));
                                 }
                                 if let Some(index) = bambda_column {
                                     cells.push((
@@ -1402,17 +1421,17 @@ crate::table::copy_menu(ui);
                     set_logger_note(app, id, text);
                 }
                 if let Some((id, k)) = highlight_set {
-                    let uuid = store.lock().logger.get(id).and_then(|e| e.item_uuid.clone());
+                    let uuid = net::logger_row(&app.shared, id).and_then(|e| e.item_uuid);
                     let handled = uuid
                         .as_deref()
                         .is_some_and(|uuid| crate::team_ui::set_highlight(app, &[uuid], k));
                     if !handled {
-                        store.lock().logger.annotate(id, |e| e.highlight = k);
+                        store.lock().logger.annotate(id, |m| m.highlight = k);
                     }
                 }
                 if let Some((id, cmd)) = menu {
                     app.log.sel = Some(id);
-                    let row = store.lock().logger.get(id).cloned();
+                    let row = net::logger_row(&app.shared, id);
                     let entry = row
                         .and_then(|r| log_row_entry(&app.shared, &r));
                     match entry {
@@ -1437,7 +1456,7 @@ crate::table::copy_menu(ui);
             col.cell(|ui| {
                 // A proxy row shows the history item it mirrors; a tool row
                 // (Repeater, Intruder, Scanner, ...) carries its own messages.
-                let row = app.log.sel.and_then(|id| store.lock().logger.get(id).cloned());
+                let row = app.log.sel.and_then(|id| net::logger_row(&app.shared, id));
                 let item = row
                     .as_ref()
                     .and_then(|r| r.hist_id)
@@ -2430,7 +2449,7 @@ pub(crate) const SHARE_COLLECTION_NOTE: &str = "Copy this JSON to share the coll
 /// pane previews a bounded prefix).
 fn logger_response<'a>(
     hist: &'a Option<webprobe_core::body::Body>,
-    tool: &'a Option<std::sync::Arc<[u8]>>,
+    tool: &'a Option<webprobe_core::body::Body>,
 ) -> Option<&'a [u8]> {
     hist.as_deref().or(tool.as_deref())
 }
@@ -2458,7 +2477,7 @@ mod logger_selection_tests {
         let shown = logger_response(&hist, &None).unwrap();
         assert_eq!(shown.as_ptr(), body.as_ptr(), "same bytes, no copy");
         assert_eq!(shown.len(), body.len());
-        let tool: Option<std::sync::Arc<[u8]>> = Some(vec![1u8, 2, 3].into());
+        let tool: Option<webprobe_core::body::Body> = Some(vec![1u8, 2, 3].into());
         assert_eq!(logger_response(&None, &tool), Some(&[1u8, 2, 3][..]));
         assert_eq!(logger_response(&None, &None), None);
     }
@@ -2466,7 +2485,7 @@ mod logger_selection_tests {
 
 /// The Organizer Contents columns, Burp's set and order (#931), with their
 /// starting widths.
-pub(crate) const ORGANIZER_COLUMNS: [(&str, f32); 10] = [
+pub(crate) const ORGANIZER_COLUMNS: [(&str, f32); 11] = [
     (crate::organizer::COLUMNS[0], 50.0),
     (crate::organizer::COLUMNS[1], 140.0),
     (crate::organizer::COLUMNS[2], 90.0),
@@ -2477,6 +2496,7 @@ pub(crate) const ORGANIZER_COLUMNS: [(&str, f32); 10] = [
     (crate::organizer::COLUMNS[7], 160.0),
     (crate::organizer::COLUMNS[8], 90.0),
     (crate::organizer::COLUMNS[9], 90.0),
+    (crate::organizer::COLUMNS[10], 80.0),
 ];
 
 /// The Contents table's rows: each item with its parsed columns (from
@@ -2529,7 +2549,8 @@ pub(crate) fn organizer_sort_key(
         6 => ic.path.clone(),
         7 => ic.query.clone(),
         8 => format!("{:020}", ic.params),
-        _ => ic.status_code.clone(),
+        9 => ic.status_code.clone(),
+        _ => format!("{:020}", it.response_bytes().len()),
     }
 }
 
@@ -2554,7 +2575,8 @@ mod organizer_column_tests {
                 "Path",
                 "Query",
                 "Param count",
-                "Status code"
+                "Status code",
+                "Length"
             ]
         );
         let mut org = Organizer::default();
@@ -2627,6 +2649,7 @@ mod organizer_column_tests {
                 "/x",
                 "a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9&j=10",
                 "10",
+                "",
                 ""
             ]
             .map(String::from)
@@ -2643,6 +2666,45 @@ mod organizer_column_tests {
             )
         };
         assert!(k(9) < k(10));
+    }
+}
+
+#[cfg(test)]
+mod logger_column_tests {
+    use crate::logger::LogEntry;
+
+    /// UG-19: the path without its query, the query on its own, and nothing
+    /// for a number that is not known.
+    #[test]
+    fn logger_rows_show_the_query_the_parameters_and_the_response_time() {
+        let shown = |e: &LogEntry| -> Vec<(String, String)> {
+            let cells = (0..super::LOGGER_COLUMNS).map(|col| super::logger_cell(e, col));
+            let labels = super::logger_columns().map(|c| c.label);
+            labels.into_iter().zip(cells).collect()
+        };
+        let cell = |e: &LogEntry, label: &str| {
+            let found = shown(e).into_iter().find(|(l, _)| l == label);
+            found.expect("a column").1
+        };
+        let mut e = LogEntry {
+            path: "/a?x=1&next=/b?c".into(),
+            note: "mine".into(),
+            param_count: Some(2),
+            timing: Some(webprobe_core::hist::Timing {
+                start_nanos: Some(41_900_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(cell(&e, "Path"), "/a");
+        assert_eq!(cell(&e, "Query"), "x=1&next=/b?c");
+        assert_eq!(cell(&e, "Param count"), "2");
+        assert_eq!(cell(&e, "Start response timer"), "41");
+        assert_eq!(cell(&e, "Notes"), "mine");
+        (e.path, e.param_count, e.timing) = ("/a".into(), None, None);
+        for blank in ["Query", "Param count", "Start response timer"] {
+            assert_eq!(cell(&e, blank), "", "{blank}");
+        }
     }
 }
 

@@ -166,7 +166,7 @@ struct WsReady {
 /// A message in the intercept, and where its verdict arrives.
 struct WsHeld {
     id: u64,
-    verdict: mpsc::Receiver<Option<String>>,
+    verdict: mpsc::Receiver<Option<Vec<u8>>>,
     message: WsReady,
 }
 
@@ -708,12 +708,12 @@ fn ws_message(
     };
     if hold {
         let id = shared.next_queue_item_id();
-        let (tx, rx) = mpsc::channel::<Option<String>>();
+        let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
         shared.intercept.queue.lock().push(InterceptItem::new(
             id,
             host,
             0,
-            String::from_utf8_lossy(&message.payload).into_owned(),
+            message.payload.clone(),
             tx,
             InterceptKind::WebSocket {
                 to_server: client_to_server,
@@ -739,21 +739,19 @@ fn ws_release(
     host: &str,
     st: &WsStream,
     held: WsHeld,
-    verdict: Option<String>,
+    verdict: Option<Vec<u8>>,
     client_to_server: bool,
 ) -> Vec<u8> {
     let mut message = held.message;
-    let Some(edited) = verdict else {
+    let Some(payload) = verdict else {
         shared.log(&format!(
             "Intercepted WebSocket message dropped (id {})",
             held.id
         ));
         return Vec::new();
     };
-    // Binary payloads shown lossily stay untouched unless the user really
-    // changed the text.
-    if edited.as_bytes() != String::from_utf8_lossy(&message.payload).as_bytes() {
-        message.payload = edited.into_bytes();
+    if payload != message.payload {
+        message.payload = payload;
         message.changed = true;
     }
     ws_deliver(shared, host, st, message, client_to_server)
@@ -1086,16 +1084,20 @@ pub fn handle_websocket<C: ProxyIo>(
             return;
         }
     };
-    let req_rules = shared.mr.request.lock().clone();
     // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
     let mr_on = mr_applies(&shared, &host, port, false, &req_session);
-    let mut req_out = if mr_on {
-        req_rules.apply(&req_session)
-    } else {
-        req_session.clone()
-    };
+    let mut req_out = request_rules_applied(&shared, &host, port, false, &req_session);
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
+    }
+    // #2025: a "sign request" rule for the Proxy signs the handshake too.
+    match sign_proxied(&shared, &req_out, default_port, false) {
+        Ok(Some(signed)) => req_out = signed,
+        Ok(None) => {}
+        Err(error) => {
+            shared.log(&error.0);
+            return;
+        }
     }
     // #1101: the handshake follows the listener's redirect, as HTTP
     // requests on the same listener do; the destination is where it goes.
@@ -1462,16 +1464,20 @@ pub fn handle_tls_websocket<C: ProxyIo>(
             return;
         }
     };
-    let req_rules = shared.mr.request.lock().clone();
     // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
     let mr_on = mr_applies(shared, &host, port, true, &req_session);
-    let mut req_out = if mr_on {
-        req_rules.apply(&req_session)
-    } else {
-        req_session.clone()
-    };
+    let mut req_out = request_rules_applied(shared, &host, port, true, &req_session);
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
+    }
+    // #2025: a "sign request" rule for the Proxy signs the handshake too.
+    match sign_proxied(shared, &req_out, port, true) {
+        Ok(Some(signed)) => req_out = signed,
+        Ok(None) => {}
+        Err(error) => {
+            shared.log(&error.0);
+            return;
+        }
     }
     // #1101: the handshake follows the listener's redirect, as HTTPS
     // requests on the same listener do; the destination is where it goes.

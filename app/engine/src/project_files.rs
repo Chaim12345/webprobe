@@ -2,6 +2,8 @@
 //! before a project file is opened (Burp's startup wizard shows the recent
 //! projects and refuses a damaged file instead of loading half of it).
 
+pub mod trust;
+
 use std::path::{Path, PathBuf};
 
 /// Projects remembered in the list.

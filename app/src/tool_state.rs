@@ -35,12 +35,16 @@ pub struct ComparerState {
     pub unit_label: &'static str,
     /// The comparison being made of the items as they are now.
     comparing: crate::background_job::Job<Compared>,
+    /// `window` came with a project and its comparison is still to be made.
+    reopen: bool,
 }
 
 struct Compared {
     items: (usize, usize),
     label: &'static str,
     result: compare::Comparison,
+    /// The window of an opened project: it keeps its saved view.
+    reopened: bool,
 }
 
 /// What the Compare button `label` compares by.
@@ -56,11 +60,41 @@ impl ComparerState {
     /// Compare items `a` and `b` on a worker, by the bytes they stand for: a
     /// binary body's text is lossy. [`Self::take_compared`] opens the window.
     pub fn compare(&mut self, window: &egui::Context, a: usize, b: usize, label: &'static str) {
+        self.start(window, (a, b), label, false);
+    }
+
+    /// An opened project had the comparison of `a` and `b` on the screen. It
+    /// is open again from now on, for a save too, and compared when the
+    /// Comparer is first drawn: opening a project does not wait for it.
+    pub fn reopen(&mut self, a: usize, b: usize, bytes: bool) {
+        self.window = Some((a, b, bytes));
+        self.result = None;
+        self.diff_cursor = [None; 2];
+        self.reopen = true;
+    }
+
+    /// Make the comparison [`Self::reopen`] left to be made (every frame).
+    pub fn compare_reopened(&mut self, window: &egui::Context) {
+        if std::mem::take(&mut self.reopen)
+            && let Some((a, b, _)) = self.window
+        {
+            self.start(window, (a, b), self.unit_label, true);
+        }
+    }
+
+    fn start(
+        &mut self,
+        window: &egui::Context,
+        (a, b): (usize, usize),
+        label: &'static str,
+        reopened: bool,
+    ) {
         let (left, right) = (self.bytes_of(a), self.bytes_of(b));
         self.comparing.start(window, "comparer", move || Compared {
             items: (a, b),
             label,
             result: compare::compare(&left, &right, compare_unit(label)),
+            reopened,
         });
     }
 
@@ -73,10 +107,13 @@ impl ComparerState {
         let Some(made) = self.comparing.take() else {
             return;
         };
+        self.result = Some(made.result.into());
+        if made.reopened {
+            return;
+        }
         let bytes = made.label == "Bytes";
         self.unit_label = made.label;
         self.diff_cursor = [None; 2];
-        self.result = Some(made.result.into());
         self.window = Some((made.items.0, made.items.1, bytes));
         // "Sync views in new Comparer results windows".
         self.sync = crate::ui_prefs::with(|p| p.tools.comparer_sync_views);
@@ -226,6 +263,7 @@ impl Default for ComparerState {
                 .to_string(),
             unit_label: "Words",
             comparing: Default::default(),
+            reopen: false,
             drawn: Default::default(),
         }
     }
@@ -468,12 +506,27 @@ impl RepeaterState {
 
     /// Take the bytes now remembered for `request` as this tab's: after the
     /// tab was made, or its editor changed the message (a hex edit can
-    /// change a byte without changing the text).
+    /// change a byte without changing the text). For a body the user edited
+    /// nothing is remembered: the edit is applied to the tab's bytes.
     pub fn capture_body(&mut self, tab: u64, request: &str) {
-        match crate::util::binary_body_of(request.as_bytes()) {
+        let body = crate::util::binary_body_of(request.as_bytes())
+            .or_else(|| self.edited_body(tab, request));
+        match body {
             Some(body) => self.bodies.insert(tab, body),
             None => self.bodies.remove(&tab),
         };
+    }
+
+    /// This tab's bytes with the change that makes them read as the body of
+    /// `request`, remembered for the tools that have only the text. None when
+    /// no byte needs it, or the text may be another message's.
+    fn edited_body(&self, tab: u64, request: &str) -> Option<Vec<u8>> {
+        let (head, text) = request.split_at(body_at(request)?);
+        let body = webprobe_core::text_edit::apply_around(self.bodies.get(&tab)?, text)?;
+        std::str::from_utf8(&body).is_err().then(|| {
+            crate::util::remember_edited_body(&[head.as_bytes(), &body].concat());
+            body
+        })
     }
 
     /// Before a tab's request is shown or sent: make its own bytes the ones
@@ -634,6 +687,44 @@ mod repeater_body_tests {
         // newest, which is tab 1's hex edit.
         st.sync_body(3, &text);
         assert_eq!(st.wire(3, &text), raw(0xfd));
+    }
+
+    /// The file name in an upload is typed over, one key at a time: the file
+    /// is sent and saved as it was, also by a tool that has only the text.
+    #[test]
+    fn typing_in_a_body_keeps_the_binary_data_beside_it() {
+        let head = "POST /typed-upload HTTP/1.1\r\nHost: h\r\n\r\n";
+        let raw = |name: &str| {
+            let part = format!("{head}--b\r\nfilename=\"{name}\"\r\n\r\n");
+            [part.as_bytes(), b"\x89PNG\xff\xd8\r\n--b--"].concat()
+        };
+        let text = |name: &str| String::from_utf8_lossy(&raw(name)).into_owned();
+        let mut st = RepeaterState::default();
+        util::remember_binary_body(&raw("a.png"));
+        st.capture_body(1, &text("a.png"));
+        for name in ["a.pn", "a.p", "a.ph", "a.php"] {
+            st.capture_body(1, &text(name));
+            st.sync_body(1, &text(name));
+        }
+        assert_eq!(st.wire(1, &text("a.php")), raw("a.php"));
+        assert_eq!(
+            st.body_of(1, &text("a.php")).unwrap(),
+            raw("a.php")[head.len()..]
+        );
+        assert_eq!(
+            util::restore_binary_body(text("a.php").as_bytes()),
+            raw("a.php")
+        );
+        // The steps on the way are not kept, what was captured is.
+        assert_eq!(util::binary_body_of(text("a.ph").as_bytes()), None);
+        assert_eq!(
+            util::restore_binary_body(text("a.png").as_bytes()),
+            raw("a.png")
+        );
+        // Another message in the same tab does not take these bytes.
+        let other = format!("{head}\u{fffd} of its own \u{fffd}");
+        st.capture_body(1, &other);
+        assert_eq!(st.wire(1, &other), other.as_bytes());
     }
 
     /// "Normalize HTTP/1 line endings" rewrites only the head: a tab keeps

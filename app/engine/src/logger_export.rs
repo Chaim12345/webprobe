@@ -262,21 +262,17 @@ impl Sink {
         let target = store.lock().logger.next_id.saturating_sub(1);
         loop {
             let (rows, missed) = {
-                let state = store.lock();
+                let mut state = store.lock();
                 if state.loaded != self.loaded {
                     // Another project's saved rows are not new traffic.
                     self.loaded = state.loaded;
                     self.cursor = state.logger.next_id.saturating_sub(1);
                     break;
                 }
-                let entries = &state.logger.entries;
-                let from = entries.partition_point(|e| e.id <= self.cursor);
-                let rows: Vec<LogEntry> = entries
-                    .range(from..)
-                    .take_while(|e| e.id <= target)
-                    .take(BATCH)
-                    .cloned()
-                    .collect();
+                let items = state.items(&shared.history);
+                let new = (self.cursor.saturating_add(1), target);
+                let rows = state.logger.rows(new.0..=new.1, &items).take(BATCH);
+                let rows: Vec<LogEntry> = rows.collect();
                 let missed = rows.first().map_or(0, |e| e.id - self.cursor - 1);
                 (rows, missed)
             };
@@ -403,7 +399,7 @@ mod tests {
             port: 80,
             path: path.into(),
             status: "200".into(),
-            request: Some(Arc::from(&b"GET / HTTP/1.1\r\n\r\n"[..])),
+            request: Some(b"GET / HTTP/1.1\r\n\r\n"[..].into()),
             ..Default::default()
         };
         log_store(shared).lock().logger.push(row);
@@ -460,6 +456,35 @@ mod tests {
             }
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    /// #2044: a proxied row whose history item is gone by the time the row
+    /// is written still has its messages.
+    #[test]
+    fn a_row_whose_history_item_left_is_exported_with_its_messages() {
+        let shared = Shared::in_memory();
+        let path = scratch("left.jsonl");
+        start(&shared, &path, true).unwrap();
+        shared.push_history(crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "h.test".into(),
+            port: 80,
+            path: "/gone".into(),
+            status: "200".into(),
+            req_raw: b"GET / HTTP/1.1\r\n\r\n".to_vec().into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nhi".to_vec().into()),
+            ..Default::default()
+        });
+        sync_logger(&shared);
+        shared.history.clear();
+        stop(&shared);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let row: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
+        assert_eq!(row["url"], "http://h.test/gone");
+        assert_eq!(row["request"], "R0VUIC8gSFRUUC8xLjENCg0K");
+        assert_eq!(row["response"], "SFRUUC8xLjEgMjAwIE9LDQoNCmhp");
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

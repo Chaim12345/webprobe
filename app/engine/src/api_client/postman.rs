@@ -334,9 +334,13 @@ fn put_auth(object: &mut Map<String, Value>, auth: &Auth) {
             ],
         }),
         Auth::Other { postman } => postman.clone(),
-        own @ (Auth::Digest { .. } | Auth::AwsSigV4(_) | Auth::Hmac(_) | Auth::OAuth2(_)) => {
-            to_postman(own).unwrap_or_default()
-        }
+        own @ (Auth::Digest { .. }
+        | Auth::AwsSigV4(_)
+        | Auth::Hmac(_)
+        | Auth::OAuth2(_)
+        | Auth::OAuth1(_)
+        | Auth::Hawk(_)
+        | Auth::EdgeGrid(_)) => to_postman(own).unwrap_or_default(),
     };
     object.insert("auth".into(), value);
 }

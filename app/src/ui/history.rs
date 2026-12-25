@@ -507,6 +507,8 @@ pub(crate) fn history_sort_key(
         16 => format!("{:05}", e.listener_port()),
         17 => e.diffs().map_or_else(String::new, |n| format!("{n:010}")),
         18 => e.source().label().to_string(),
+        19 => (e.timing().and_then(|t| t.start_ms()))
+            .map_or_else(String::new, |ms| format!("{ms:010}")),
         _ => custom.map_or_else(String::new, |text| text(e.id())),
     }
 }
@@ -1080,7 +1082,9 @@ fn proxy_history_with_browser_launcher(
         table::Column::new("Extension", 66.0),
         table::Column::new("Title", 96.0),
         table::Column::new("Notes", 50.0),
-        table::Column::new("TLS", 38.0),
+        // #1709: the protocol agreed with the server ("TLS 1.2"); the
+        // cipher suite is in the cell's tooltip.
+        table::Column::new("TLS", 56.0),
         table::Column::new("IP", 90.0),
         table::Column::new("Cookies", 64.0),
         table::Column::new("Time", 140.0),
@@ -1089,6 +1093,8 @@ fn proxy_history_with_browser_launcher(
         table::Column::new("Diff count", 64.0),
         // #1666: the tool the row came from (Proxy, Scanner, Crawler).
         table::Column::new("Source", 64.0),
+        // Milliseconds; off by default, like "Diff count".
+        table::Column::new("Start response timer", 120.0),
     ];
     // The Bambda custom column is last, like a Burp "Add column" column, and
     // `history_view` sorts it by the text the script returned.
@@ -1102,6 +1108,7 @@ fn proxy_history_with_browser_launcher(
     if app.hist.table.hidden.len() < columns.len() {
         let mut v = vec![true; columns.len()];
         v[17] = false;
+        v[19] = false;
         for (i, x) in app.hist.table.hidden.iter().enumerate() {
             v[i] = *x;
         }
@@ -1253,6 +1260,8 @@ fn proxy_history_with_browser_launcher(
                 }
                 HistoryRowBackground::Zebra | HistoryRowBackground::Plain => {}
             }
+            // #1709: what the TLS cell shows, and its tooltip.
+            let mut tls: Option<(String, String)> = None;
             let row = ui
                 .horizontal(|ui| {
                     let tick = |b: bool| {
@@ -1266,6 +1275,7 @@ fn proxy_history_with_browser_launcher(
                         Some(k) if selected != Some(e.id) => highlight_colours(k).1,
                         _ => theme::ink_dim(),
                     });
+                    tls = net::tls_seen::column(&ext_shared, e.https, &e.host, e.port);
                     let mut cells = vec![
                         (0, e.id.to_string(), ink),
                         (1, history_host(e), ink),
@@ -1294,13 +1304,23 @@ fn proxy_history_with_browser_launcher(
                             },
                             ink,
                         ),
-                        (12, tick(e.https), ink),
+                        (
+                            12,
+                            (tls.as_ref()).map_or_else(|| tick(e.https), |t| t.0.clone()),
+                            ink,
+                        ),
                         (13, e.ip.clone(), ink),
                         (14, e.cookies.clone(), ink),
                         (15, crate::timefmt::display_time(e.ts), ink),
                         (16, e.listener_port.to_string(), ink),
                         (17, e.diffs.map_or_else(String::new, |n| n.to_string()), ink),
                         (18, e.source.label().to_string(), ink),
+                        (
+                            19,
+                            (e.timing.and_then(|t| t.start_ms()))
+                                .map_or_else(String::new, |ms| ms.to_string()),
+                            ink,
+                        ),
                     ];
                     if let Some(index) = bambda_column {
                         cells.push((
@@ -1313,6 +1333,9 @@ fn proxy_history_with_browser_launcher(
                 })
                 .response
                 .interact(egui::Sense::click());
+            if let Some((_, agreed)) = &tls {
+                table::tls_cell_tooltip(ui, &columns, &col_state, &row, 12, agreed);
+            }
             if row.clicked() {
                 selected = Some(e.id);
                 let m = ui.input(|i| i.modifiers);

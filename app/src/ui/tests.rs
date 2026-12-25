@@ -574,7 +574,7 @@ mod suite {
     fn history_sorts_by_the_bambda_custom_column() {
         let history: Vec<_> = (1..=3).map(|id| row(id, "example.test")).collect();
         let mut state = TableState::new();
-        state.sort_col = 19; // the custom column is appended after the 19 built-in ones
+        state.sort_col = 20; // the custom column is appended after the 20 built-in ones
         state.sort_asc = true;
         let custom = |id: u64| match id {
             1 => "c".to_string(),
@@ -836,10 +836,8 @@ mod logger_menu_tests {
             https: true,
             path: "/a?x=1".into(),
             tool: "Repeater".into(),
-            request: Some(std::sync::Arc::from(
-                &b"GET /a?x=1 HTTP/1.1\r\nHost: example.test\r\n\r\n"[..],
-            )),
-            response: Some(std::sync::Arc::from(&b"HTTP/1.1 200 OK\r\n\r\nhi"[..])),
+            request: Some(b"GET /a?x=1 HTTP/1.1\r\nHost: example.test\r\n\r\n"[..].into()),
+            response: Some(b"HTTP/1.1 200 OK\r\n\r\nhi"[..].into()),
             ..Default::default()
         }
     }
@@ -1372,6 +1370,31 @@ mod logger_menu_tests {
         assert_eq!(stored(&ctx), Some((String::new(), 0)));
     }
 
+    /// The list of sections scrolls: it does not stretch the window past the
+    /// bottom of the app, where its last sections could not be reached.
+    #[test]
+    fn the_settings_window_fits_in_the_app() {
+        for height in [500.0, 700.0, 900.0] {
+            let mut app = App::new(net::Shared::in_memory());
+            app.shell.settings_open = true;
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, height));
+            for _ in 0..4 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::settings_dialog::window(&mut app, ui.ctx());
+                });
+                out.drop_without_applying_deltas();
+            }
+            let layer = ctx.top_layer_id().expect("Settings is shown");
+            let window = ctx.memory(|m| m.area_rect(layer.id)).unwrap();
+            assert!(screen.contains_rect(window), "{window:?} in {height}");
+        }
+    }
+
     /// #382: the Repeater tab's close cross is big enough to find and in the
     /// ink colour on the selected tab (the others use the dim ink), and
     /// clicking it closes the tab.
@@ -1550,6 +1573,33 @@ mod logger_menu_tests {
         assert!(texts.contains("Copy URL"));
         assert_eq!(app.log.sel, Some(1), "right-click selects the row");
     }
+}
+
+/// #2047: a held message whose body is not text goes out with its own bytes
+/// and the user's edits, those made in the text and those made in the bytes.
+#[test]
+fn a_held_binary_message_is_forwarded_with_its_bytes_and_the_edits() {
+    let message = |path: &str, body: &[u8]| {
+        let head = format!("POST {path} HTTP/1.1\r\nHost: h.test\r\n\r\n");
+        [head.as_bytes(), body].concat()
+    };
+    let mut app = crate::App::new(net::Shared::in_memory());
+    let held = message("/up", b"\x89PNG\xfe");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let kind = net::InterceptKind::Request { https: false };
+    let item = net::InterceptItem::new(1, "h.test", 80, held.clone(), tx, kind);
+    app.shared.intercept.queue.lock().push(item);
+    let ctx = egui::Context::default();
+    crate::dialog::testing::frame(&ctx, vec![], |ui| proxy::proxy_intercept(&mut app, ui));
+    assert_eq!(app.icpt.cur, Some(1));
+    assert_eq!(app.icpt.bytes(), held);
+    app.icpt.text = app.icpt.text.replace("/up", "/on");
+    assert_eq!(app.icpt.bytes(), message("/on", b"\x89PNG\xfe"));
+    app.icpt.set_bytes(message("/on", b"\xffPNG\xfe"));
+    crate::dialog::testing::frame(&ctx, vec![], |ui| proxy::proxy_intercept(&mut app, ui));
+    let forward = crate::shortcuts::index_of("forward_intercepted_proxy_message");
+    run_shortcut(&mut app, forward.unwrap());
+    assert_eq!(rx.try_recv(), Ok(Some(message("/on", b"\xffPNG\xfe"))));
 }
 
 /// Ctrl+O is what the context menus print beside "Send to Organizer"; the
@@ -1845,7 +1895,7 @@ fn logger_view_cost_at_the_row_cap() {
     let frame = |sorted: bool| {
         let t = std::time::Instant::now();
         let mut rows: Vec<crate::logger::LogEntry> =
-            logger.filter(&query).into_iter().rev().cloned().collect();
+            logger.filter(&query, &()).into_iter().rev().collect();
         if sorted {
             let mut st = crate::table::TableState::sorted();
             st.sort_col = 5;
@@ -2492,6 +2542,8 @@ fn intruder_tabs_keep_their_own_attack() {
 /// and opens it in WebProbe's browser from the stored item.
 #[test]
 fn organizer_scan_and_browser_entries() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     let mut app = crate::App::new(net::Shared::in_memory());
     let id = app.shared.organizer().lock().add_with_service(
         "item",
@@ -4573,9 +4625,29 @@ fn history_source_column_sorts_by_the_source_name() {
     assert_eq!(key(net::HistSource::Crawler), "Crawler");
     let custom = |_: u64| "custom".to_string();
     assert_eq!(
-        history_sort_key(&row(net::HistSource::Scanner), 19, Some(&custom)),
+        history_sort_key(&row(net::HistSource::Scanner), 20, Some(&custom)),
         "custom"
     );
+}
+
+/// "Start response timer" sorts by the number, and a row without a timing
+/// has no text.
+#[test]
+fn history_sorts_by_the_start_of_the_response() {
+    let key = |start_nanos: Option<u64>| {
+        let timing = start_nanos.map(|n| webprobe_core::hist::Timing {
+            sent_ms: 1,
+            start_nanos: Some(n),
+            end_nanos: None,
+        });
+        let row = net::HistEntry {
+            timing,
+            ..Default::default()
+        };
+        history_sort_key(&row, 19, None)
+    };
+    assert!(key(Some(9_000_000)) < key(Some(120_000_000)));
+    assert_eq!(key(None), "");
 }
 
 /// #1694: the history filter does not parse a response again once its MIME
@@ -5218,9 +5290,8 @@ mod api_tab_tests {
                 .store
                 .lock()
                 .logger
-                .entries
-                .iter()
-                .any(|e| e.tool == "API")
+                .tools()
+                .any(|tool| tool == "API")
         );
     }
 
@@ -5297,6 +5368,37 @@ mod api_tab_tests {
             .filter(|(t, _)| t.starts_with("request "))
             .count();
         assert!(rows > 0 && rows < 100, "{rows} rows painted");
+    }
+
+    /// Settings > Appearance, "Title bar actions": the user's buttons run
+    /// their command, end inside the bar, and those without room are in the
+    /// menu at its end.
+    #[test]
+    fn title_bar_actions_run_and_stay_inside_the_bar() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let label = "Toggle interception on/off";
+        assert!(!has_text(&draw(&mut app, &ctx), label));
+        let choose = |ids: &[&str]| {
+            crate::ui_prefs::update(|p| {
+                p.layout.title_actions = ids.iter().map(ToString::to_string).collect();
+            });
+        };
+        choose(&["toggle_proxy_interception", "-", "no_such_command"]);
+        let was = app.shared.intercept.on.load(Ordering::SeqCst);
+        click_text(&ctx, &mut app, show, label, egui::PointerButton::Primary);
+        assert_ne!(app.shared.intercept.on.load(Ordering::SeqCst), was);
+
+        choose(&["toggle_proxy_interception"; 20]);
+        let texts = draw(&mut app, &ctx);
+        let drawn = texts.iter().filter(|(t, _)| t == label).count();
+        assert!(drawn < 20, "{drawn} drawn");
+        let help = texts.iter().find(|(t, _)| t == "Help").expect("menus").1;
+        let more = (texts.iter())
+            .find(|(t, at)| t == "\u{bb}" && at.y < 30.0)
+            .expect("the menu for the rest");
+        assert!(more.1.x > help.x);
+        choose(&[]);
     }
 
     #[test]
@@ -6081,6 +6183,118 @@ mod jwt_tab_tests {
         assert_eq!(found.len(), 1, "{text}");
         assert_eq!(found[0].jwt.alg(), "none");
         assert_eq!(found[0].jwt.signature_b64, "");
+    }
+
+    /// The token of RFC 7516 appendix A.3, its key (base64url) and plaintext.
+    fn rfc_7516_a3() -> (String, String, String) {
+        let all: serde_json::Value =
+            serde_json::from_str(include_str!("../../support/src/jwe_rfc_vectors.json")).unwrap();
+        let case = &all["rfc7516_a"][2];
+        let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+        (
+            text(&case["compact"]),
+            text(&case["jwk"]["k"]),
+            text(&case["plaintext"]),
+        )
+    }
+
+    #[test]
+    fn an_encrypted_token_is_decrypted_with_a_stored_key_and_encrypted_again() {
+        use webprobe_core::jwt_editor::{self as editor, With};
+        let (token, key, plaintext) = rfc_7516_a3();
+        let shared = webprobe_core::net::Shared::in_memory();
+        let store = webprobe_core::jwt_keys::store(&shared);
+        let id = store.add("wrap", &key, true, true).unwrap();
+        let secret = store.all().find(&id).unwrap().secret().unwrap();
+        let ctx = egui::Context::default();
+        crate::jwt_tab::publish(&ctx, &shared);
+        let mut st = PaneState {
+            view: 1,
+            ..Default::default()
+        };
+        let mut text = format!("GET / HTTP/1.1\r\nHost: h.test\r\nCookie: s={token}\r\n\r\n");
+        let mut draw = |ui: &mut egui::Ui| {
+            editable_pane(ui, "jwe", "Request", &mut text, &mut st, 1500.0);
+        };
+        let texts = click(&ctx, "JSON Web Token", &mut draw);
+        assert!(
+            painted(&texts, "cookie s (A128KW, A128CBC-HS256)"),
+            "{texts:?}"
+        );
+        assert!(
+            painted(&texts, "A128KW takes a shared key of 16 bytes"),
+            "{texts:?}"
+        );
+        assert!(!painted(&texts, &plaintext), "{texts:?}");
+        let texts = click(&ctx, "Decrypt", &mut draw);
+        assert!(painted(&texts, &plaintext), "{texts:?}");
+        assert!(painted(&texts, "Decrypted."), "{texts:?}");
+        let texts = click(&ctx, "Encrypt and apply to message", &mut draw);
+        assert!(painted(&texts, "Written into the message."), "{texts:?}");
+        let found = editor::find(text.as_bytes());
+        assert_eq!(found.len(), 1, "{text}");
+        let jwe = found[0]
+            .jwe
+            .as_ref()
+            .expect("an encrypted token was written");
+        assert_ne!(jwe.raw, token, "a new token, with a new content key");
+        assert_eq!(
+            editor::decrypt(jwe, With::Secret(&secret)).unwrap(),
+            plaintext.as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_signed_token_is_wrapped_with_a_stored_key_and_keys_say_where_they_are_kept() {
+        use webprobe_core::jwt_editor::{self as editor, With};
+        let shared = webprobe_core::net::Shared::in_memory();
+        let store = webprobe_core::jwt_keys::store(&shared);
+        let id = store.generate("enc", "EC P-256").unwrap();
+        let old = store
+            .update(|k| k.add("team", "s3cret", true, false))
+            .unwrap();
+        let ctx = egui::Context::default();
+        // A section is open at once, not over several frames.
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        crate::jwt_tab::publish(&ctx, &shared);
+        let mut st = PaneState {
+            view: 1,
+            ..Default::default()
+        };
+        let mut text = request();
+        let mut draw = |ui: &mut egui::Ui| {
+            editable_pane(ui, "jwt", "Request", &mut text, &mut st, 1500.0);
+        };
+        click(&ctx, "JSON Web Token", &mut draw);
+        let texts = click(&ctx, "Keys", &mut draw);
+        assert!(painted(&texts, "enc (EC P-256)"), "{texts:?}");
+        assert!(
+            painted(&texts, "team (secret, in the project file)"),
+            "{texts:?}"
+        );
+        assert!(painted(&texts, "kept for this session only"), "{texts:?}");
+        let texts = click(&ctx, "Move to my keys", &mut draw);
+        assert!(painted(&texts, "team (secret)"), "{texts:?}");
+        assert!(store.keys().is_empty(), "the project's section is empty");
+        assert_eq!(
+            store.all().home(&old),
+            Some(webprobe_core::jwt_keys::Home::User)
+        );
+
+        click(&ctx, "Encrypt (JWE)", &mut draw);
+        click(&ctx, "Encrypt and apply to message", &mut draw);
+        let found = editor::find(text.as_bytes());
+        assert_eq!(found.len(), 1, "{text}");
+        let jwe = found[0]
+            .jwe
+            .as_ref()
+            .expect("an encrypted token was written");
+        assert_eq!(jwe.header().unwrap()["cty"], "JWT");
+        let key = store.all().find(&id).unwrap().asymmetric().unwrap();
+        assert_eq!(
+            editor::decrypt(jwe, With::Key(&key)).unwrap(),
+            ALICE.as_bytes()
+        );
     }
 }
 

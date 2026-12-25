@@ -24,6 +24,8 @@ pub struct DiagState {
     /// opt-in `mcp` feature (QA/CI); a no-op in the default build, and idle
     /// during `cargo test`.
     pub mcp: mcp_hook::Mcp,
+    /// Settings > Suite > Performance.
+    pub perf_log: perf_log::PerfLog,
 }
 
 impl Default for DiagState {
@@ -39,6 +41,7 @@ impl Default for DiagState {
             last_messages: 0,
             waker_installed: false,
             mcp: mcp_hook::Mcp::for_app(),
+            perf_log: perf_log::PerfLog::default(),
         }
     }
 }

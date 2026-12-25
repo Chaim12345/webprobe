@@ -146,7 +146,7 @@ impl Upload {
     ) -> Result<Self, &'static str> {
         let head_len = head_end(captured).unwrap_or(captured.len());
         let edits = incoming_request_edits(shared);
-        let head = edits.apply(captured[..head_len].to_vec());
+        let head = edits.apply(without_proxy_address(captured[..head_len].to_vec()));
         let parts = util::parse_http(&head);
         let header =
             |name: &str| util::get_header(&parts.headers, name).map(|v| v.to_ascii_lowercase());

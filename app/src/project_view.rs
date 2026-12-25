@@ -53,6 +53,12 @@ pub struct ProjectView {
     pub opening: Option<project_start::Opening>,
     /// The offer to convert a large JSON project to a database.
     pub convert: crate::convert_offer::ConvertOffer,
+    /// Ask before a project this computer did not save is opened
+    /// (`project_trust`). Off in scripted runs, where nobody answers.
+    pub ask_trust: bool,
+    /// Settings of the project that are out of force until the user puts
+    /// them back or deletes them (`held_back_ui`).
+    pub held_back: Option<Box<webprobe_core::project::held_back::HeldBack>>,
     /// A `.burp` file the user asked to open: its import window opens on it.
     pub burp_offer: Option<String>,
     /// What the last Burp import or export did, until dismissed.
@@ -93,6 +99,8 @@ impl Default for ProjectView {
             team_connecting: Default::default(),
             opening: None,
             convert: Default::default(),
+            ask_trust: false,
+            held_back: None,
             burp_offer: None,
             import_summary: None,
             burp_export: None,

@@ -13,6 +13,7 @@
 //! never truncates an existing project file.
 
 pub mod db;
+pub mod held_back;
 pub mod hold;
 pub mod kept;
 pub mod recovery_log;
@@ -173,6 +174,7 @@ use webprobe_upstream::upstream::UpstreamConfig;
 use crate::api_client::ProjectApiClient;
 use crate::authz::ProjectAuthz;
 use crate::jwt_keys::ProjectJwtKeys;
+use crate::sensitive::ProjectSensitive;
 
 /// First token of the header line that identifies a WebProbe project file.
 pub const PROJECT_MAGIC: &str = "WEBPROBE PROJECT";
@@ -822,15 +824,16 @@ pub fn load_client_certificates(
 
 /// True when a snapshot written to disk would hold client-certificate
 /// private keys as cleartext: the opt-in is on and at least one entry
-/// carries key material (#698 f). The save warning reads this, not the
+/// carries key material (#698 f), or a held back one does. The save warning reads this, not the
 /// live opt-in toggle, so it always describes the file that was written.
 pub fn snapshot_holds_client_keys(data: &ProjectData) -> bool {
-    data.proxy.embed_client_keys
+    let in_force = data.proxy.embed_client_keys
         && data
             .proxy
             .client_certificates
             .iter()
-            .any(|c| !c.key_pem.is_empty() || has_private_key(&c.certificate_pem))
+            .any(|c| !c.key_pem.is_empty() || has_private_key(&c.certificate_pem));
+    in_force || (data.held_back.as_ref()).is_some_and(|held| held.holds_client_keys())
 }
 
 /// The lines to tell the user after opening `data`, from the one read of
@@ -1258,6 +1261,11 @@ pub struct ProjectSessionRule {
     /// Rules saved before this was kept left the parameters alone.
     #[serde(default = "crate::net::NameFilter::none")]
     pub params: crate::net::NameFilter,
+    /// #2025: the scheme of a "sign request" rule with its settings, kept
+    /// as the API client's auths are. A project from before has none, and
+    /// a build from before leaves the rule without effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign: Option<crate::signing::Signing>,
 }
 
 impl ProjectSessionRule {
@@ -1282,6 +1290,7 @@ impl ProjectSessionRule {
             named_params: rule.named_params.clone(),
             cookies: rule.cookies.clone(),
             params: rule.params.clone(),
+            sign: rule.sign.clone(),
         }
     }
 
@@ -1303,6 +1312,7 @@ impl ProjectSessionRule {
             named_params: self.named_params.clone(),
             cookies: self.cookies.clone(),
             params: self.params.clone(),
+            sign: self.sign.clone(),
         }
     }
 }
@@ -1793,6 +1803,12 @@ pub struct ProjectLoggerEntry {
     /// The scan task whose Scanner sent the row (0 or absent: none).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub task: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_count: Option<u32>,
+    /// When the request went out (Unix milliseconds), and the nanoseconds
+    /// until the response started and ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<(u64, Option<u64>, Option<u64>)>,
 }
 
 /// One Organizer item: a request the user pinned for later.
@@ -2333,9 +2349,11 @@ pub struct ProjectTaskCounts {
 }
 
 /// Tasks the project keeps: every one but an agent task (the agent journal
-/// is its record, F-22 D1).
+/// is its record, F-22 D1) and one that has not sent its requests yet, which
+/// has nothing to start again from.
 fn kept_task(t: &crate::tasks::ScanTask) -> bool {
-    !matches!(t.kind, crate::tasks::TaskKind::Agent(_))
+    use crate::tasks::TaskKind;
+    !matches!(t.kind, TaskKind::Agent(_) | TaskKind::Send(_))
 }
 
 impl ProjectScanTask {
@@ -2437,8 +2455,8 @@ impl ProjectScanTask {
                         counts: None,
                     },
                     // Filtered above; the match still wants the arm.
-                    crate::tasks::TaskKind::Agent(_) => {
-                        unreachable!("agent tasks are filtered before save")
+                    crate::tasks::TaskKind::Agent(_) | crate::tasks::TaskKind::Send(_) => {
+                        unreachable!("filtered before save")
                     }
                 };
                 ProjectScanTask {
@@ -3449,6 +3467,10 @@ pub struct ProjectData {
     /// written while there are none.
     #[serde(default, skip_serializing_if = "ProjectJwtKeys::is_empty")]
     pub jwt_keys: ProjectJwtKeys,
+    /// The sensitive data rules and their switches; absent in older files,
+    /// and not written while they are the defaults.
+    #[serde(default, skip_serializing_if = "ProjectSensitive::is_empty")]
+    pub sensitive: ProjectSensitive,
     /// The authorization matrix's identities (names only) and results, with
     /// credentials taken out.
     #[serde(default, skip_serializing_if = "ProjectAuthz::is_empty")]
@@ -3471,6 +3493,9 @@ pub struct ProjectData {
     /// database has it in a table of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<kept::Kept>,
+    /// Settings that are out of force until the user decides ([`held_back`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_back: Option<Box<held_back::HeldBack>>,
 }
 
 /// The interim heads of one history item.
@@ -3596,11 +3621,13 @@ impl Default for ProjectData {
             comparer_view: ProjectComparerView::default(),
             api_client: ProjectApiClient::default(),
             jwt_keys: ProjectJwtKeys::default(),
+            sensitive: ProjectSensitive::default(),
             authz: ProjectAuthz::default(),
             tool_settings: Default::default(),
             burp_origin: None,
             interim_responses: Vec::new(),
             kept: Vec::new(),
+            held_back: None,
         }
     }
 }
@@ -3933,6 +3960,8 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
             out.collaborator.poll_secs = None;
             out.collaborator.retention_secs = None;
             out.tool_settings.collaborator_poll_http = d.tool_settings.collaborator_poll_http;
+            out.tool_settings.collaborator_polling_location =
+                d.tool_settings.collaborator_polling_location;
             out.tool_settings.collaborator_off = d.tool_settings.collaborator_off;
         }
         SettingsSection::Tasks => {
@@ -4004,6 +4033,7 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
         out.proxy.http1_keep_alive = kept.http1_keep_alive;
         out.proxy.http3 = kept.http3;
         out.proxy.redirections = kept.redirections;
+        out.tool_settings.match_replace_expand_tags = false;
     }
     if reset.covers(ProjectReset::Repeater) {
         out.repeater_options = None;
@@ -4018,6 +4048,7 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
     }
     if reset.covers(ProjectReset::Other) {
         out.tool_settings.intruder_expand_tags = false;
+        out.tool_settings.session_rules_expand_tags = false;
         for section in [
             SettingsSection::Sessions,
             SettingsSection::Network,
@@ -4487,6 +4518,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             ..Default::default()
         },
         jwt_keys: (*crate::jwt_keys::current(shared)).clone(),
+        sensitive: (*crate::sensitive::current(shared)).clone(),
         authz: (*crate::authz::current(shared)).clone(),
         tool_settings: crate::tool_settings::get(shared),
         burp_origin: crate::burp_origin::origin(shared),
@@ -4532,6 +4564,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
             ..base.logger_filter.clone()
         },
         jwt_keys: now.jwt_keys,
+        sensitive: now.sensitive,
         authz: now.authz,
         // #642: the id in force (an older file's migrated id included).
         project_id: crate::ext_calls::project_id(shared),
@@ -4764,6 +4797,7 @@ pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectDa
     crate::burp_origin::set_origin(shared, data.burp_origin.clone());
     kept::replace(shared, data.kept.clone());
     crate::jwt_keys::replace(shared, data.jwt_keys.clone());
+    crate::sensitive::replace(shared, data.sensitive.clone());
     crate::authz::replace(shared, data.authz.clone());
     shared
         .crawl
@@ -5598,6 +5632,7 @@ mod tests {
             capture_throttle_ms: 100,
             max_length_deviation: 1,
             collaborator_poll_http: true,
+            collaborator_polling_location: "poll.example".into(),
             default_tab_group: "Login".into(),
             ..Default::default()
         };
@@ -5731,6 +5766,7 @@ mod tests {
                     names: vec!["sid".into()],
                 },
                 params: Default::default(),
+                sign: None,
             }],
             cookie_jar: Some(ProjectCookieJar {
                 cookies: vec![
@@ -5847,6 +5883,8 @@ mod tests {
                 hist_id: Some(7),
                 item_uuid: None,
                 task: 4,
+                param_count: Some(1),
+                timing: Some((1_760_000_003_000, Some(2_000_000), None)),
             }],
             organizer: vec![ProjectOrganizerItem {
                 id: 19,
@@ -6038,6 +6076,7 @@ mod tests {
                     tool_requests_in_history: false,
                     set_connection_header_on_requests: false,
                     tls_pass_through_auto_add: true,
+                    tls_pass_through_out_of_scope: false,
                 },
                 response_modification: webprobe_analysis::response_mod::ResponseModification {
                     unhide_hidden_form_fields: true,
@@ -6167,6 +6206,7 @@ mod tests {
             },
             api_client: ProjectApiClient::default(),
             jwt_keys: ProjectJwtKeys::default(),
+            sensitive: ProjectSensitive::default(),
             authz: ProjectAuthz::default(),
             tool_settings: Default::default(),
             burp_origin: Some(ProjectBurpOrigin {
@@ -6185,6 +6225,10 @@ mod tests {
                 Some(b"{\"item\":{\"id\":7,\xff"),
                 "cut off".into(),
             )],
+            held_back: Some(Box::new(held_back::HeldBack {
+                browser_without_sandbox: true,
+                ..Default::default()
+            })),
         }
     }
 
