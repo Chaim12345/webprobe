@@ -374,6 +374,49 @@ read in part. Not covered: decrypting, the purpose-derived keys of ASP.NET
 (`__VIEWSTATEFIELDCOUNT`), and working out a missing generator from the
 page's path.
 
+## IIS short names
+
+`webprobe-headless shortnames URL`, the `iis_short_names` agent tool and the
+desktop's site-map item **Engagement tools > List IIS short names** find out
+whether a server gives away the 8.3 short names of a folder (`WEBCON~1.BAK`
+for `web.config.bak`), and list them. This is the IIS tilde enumeration of the
+BApp of that name.
+
+How it works: IIS answers a path with a wildcard and a tilde one way when a
+short name matches it and another way when none does. Detection tries GET,
+OPTIONS, HEAD and TRACE with eight URL endings until `*~1*` is answered
+differently from a made-up name, twice over; a difference in the status is
+preferred to one in the page. Listing then asks for one more character at a
+time. A short name gives the first six characters of the real name and three
+of its extension.
+
+```sh
+webprobe-headless shortnames https://target.example/app/
+webprobe-headless shortnames https://target.example/ --max-requests 3000 --delay 50 --json
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--max-requests N` | 10000 | Stop after N requests; 0 for no cap. A name costs about 250. |
+| `--threads N` | 8 | Requests at once, up to 32. |
+| `--delay MS` | 0 | Wait between the starts of two requests, whatever the threads. |
+| `--rare-chars` | off | Also try `$()&!#%'@^`{}` in names. |
+| `--max-names N` | 500 | Stop after N names; 0 for no limit. |
+| `--scope-urls FILE`, `--scope-exclude-urls FILE` | none | The scope, as for `scan`. |
+| `--json` | off | One JSON object: `vulnerable`, `detection`, `names`, `requests_sent`, `requests_failed`, `stopped`. |
+
+The scope is asked about every request just before it is sent, so a rule added
+or removed during a run counts from the next request on, and a request that is
+out of scope ends the run. The desktop asks the Target scope and has Pause,
+Resume and Stop; the agent tool asks its task's scope and ends with the task.
+A server that starts giving answers that are neither of the two from the start
+ends the run after 20 of them.
+
+Not covered: names that only have a number above 1 left (the file with `~1`
+was deleted), and the long names behind the short ones, which have to be
+guessed. It has been tried against servers written for its tests, not against
+a real IIS.
+
 ## JavaScript recon
 
 `webprobe-headless jsrecon URL...`, the `js_recon` agent tool and the
@@ -1211,6 +1254,7 @@ optional `delay_ms` between them).
 | `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |
 | `history_rows` | HTTP history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment, highlight and source (proxy, scanner or crawler). q keeps rows whose host or path contains it; source keeps one tool's rows. |
 | `history_search` | Search request and response text across proxy history in task scope. source keeps the HTTP history rows of one source (proxy, scanner or crawler). |
+| `iis_short_names` | Find out whether a server gives away the 8.3 short names of a folder (IIS tilde enumeration), and list them. The scope is asked before each request. |
 | `identify_technologies` | Technology fingerprinting (Wappalyzer style) from an origin's captured responses or fetched URLs. |
 | `intercept_list` | Held intercept items: id, host, port, kind, method, URL and size. |
 | `intercept_release` | Forward or drop held items. With id, one item (optionally with an edited message); without id, all held items. |
