@@ -225,8 +225,8 @@ jobs:
       - name: Collaboration (f26) tests
         run: |
           cargo test -p webprobe-teamclient -p webprobe-teamserver --features f26 --locked
-          cargo test -p webprobe-support -p webprobe-engine --features f26 --locked --lib -- f26_
-          listing="$(cargo test -p webprobe-support -p webprobe-engine --features f26 --locked --lib -- --list)"
+          cargo test -p webprobe-support -p webprobe-engine-base --features f26 --locked --lib -- f26_
+          listing="$(cargo test -p webprobe-support -p webprobe-engine-base --features f26 --locked --lib -- --list)"
           for t in \
             f26_capture_assigns_a_fresh_item_uuid \
             f26_push_assigns_and_annotate_backfills_item_uuid; do
@@ -241,10 +241,10 @@ jobs:
       # is renamed or a cfg changes.
       - name: Legacy TLS (legacy-tls) tests
         run: |
-          cargo test -p webprobe-engine --features legacy-tls --locked --lib -- legacy_tls tls_seen
+          cargo test -p webprobe-engine-base --features legacy-tls --locked --lib -- legacy_tls tls_seen
           cargo test -p webprobe-core --features legacy-tls --locked --lib -- legacy_tls
           cargo test -p webprobe-core --features legacy-tls --locked --test legacy_tls_old_suites
-          listing="$(cargo test -p webprobe-engine --features legacy-tls --locked --lib -- --list
+          listing="$(cargo test -p webprobe-engine-base --features legacy-tls --locked --lib -- --list
                      cargo test -p webprobe-core --features legacy-tls --locked --lib --test legacy_tls_old_suites -- --list)"
           for t in \
             the_old_cipher_families_are_in_the_build \

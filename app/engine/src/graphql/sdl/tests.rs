@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use super::super::tests::fixture;
+use super::super::fixture_tests::fixture;
 use super::super::{OperationKind, WsProtocol};
 use super::*;
 

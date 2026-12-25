@@ -274,7 +274,7 @@ fn cancel(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fast_send::tests::{Site, shared_for};
+    use crate::fast_send::site_tests::{Site, shared_for};
     use crate::net::Shared;
     use std::sync::Arc;
 

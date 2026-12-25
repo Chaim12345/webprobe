@@ -104,7 +104,7 @@ def main():
     p.add_argument(
         "--members",
         default=",".join(sorted({
-            "analysis", "bambda", "bcheck", "browser", "codec", "collab",
+            "agent", "analysis", "bambda", "bcheck", "browser", "codec", "collab",
             "core", "crawl", "engine", "ext_process", "glenv", "h2",
             "inspector", "intruder", "js_static", "primitives",
             "repeater_run", "report", "rt", "scan_state", "session",

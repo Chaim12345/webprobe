@@ -1,0 +1,31 @@
+[package]
+name = "webprobe-agent"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# F-26 (#1317): item identity at capture, as in the engine.
+f26 = ["webprobe-engine-base/f26"]
+
+[dependencies]
+webprobe-analysis = { path = "../analysis" }
+webprobe-codec = { path = "../codec" }
+webprobe-engine-base = { path = "../engine", features = ["agent"] }
+webprobe-intruder = { path = "../intruder" }
+webprobe-session = { path = "../session" }
+webprobe-support = { path = "../support" }
+base64.workspace = true
+rand.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+
+[dev-dependencies]
+webprobe-engine-base = { path = "../engine", features = ["test-ca", "test-support"] }

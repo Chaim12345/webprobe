@@ -1,7 +1,7 @@
 // Tests of `scan_library::tests` that run real checks, and the helpers they use.
 
 use serde_json::Value;
-use webprobe_engine::scan_library::*;
+use webprobe_engine_base::scan_library::*;
 
 fn cfg(name: &str, json: &str) -> LibraryConfig {
     parse_config(name, json.as_bytes(), false).unwrap()

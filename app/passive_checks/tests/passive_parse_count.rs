@@ -5,7 +5,7 @@
 #![cfg(debug_assertions)]
 
 use std::sync::atomic::Ordering;
-use webprobe_engine::scan::passive_check_with;
+use webprobe_engine_base::scan::passive_check_with;
 use webprobe_scan_state::passive_state::PassiveState;
 use webprobe_support::hist::HistEntry;
 use webprobe_support::util::PARSE_HTTP_CALLS;
@@ -136,7 +136,7 @@ fn passive_audit_parses_each_message_once() {
 }
 
 /// Timing of the passive audit of one exchange, single thread. Printed, not
-/// asserted: `cargo test -p webprobe-engine --test passive_parse_count --
+/// asserted: `cargo test -p webprobe-engine-base --test passive_parse_count --
 /// --ignored --nocapture` (add `--release` for a number without debug
 /// overhead; the counting test above is debug-only).
 #[test]

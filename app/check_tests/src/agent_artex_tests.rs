@@ -12,7 +12,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
     crate::test_checks();
     let shared = Shared::in_memory();
     let call = |name: &str, args: serde_json::Value| {
-        webprobe_engine::agent::artex::catalog::call(&shared, 1, "test", "goal", &[], name, args)
+        webprobe_core::agent::artex::catalog::call(&shared, 1, "test", "goal", &[], name, args)
     };
 
     // Settings round-trip. Before any task is started: a task puts its own
@@ -52,7 +52,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
     assert_eq!(set["ok"], true, "{set}");
 
     // The new tools are advertised alongside the probe tools.
-    let listed = webprobe_engine::agent::artex::catalog::list();
+    let listed = webprobe_core::agent::artex::catalog::list();
     let names: Vec<&str> = listed["tools"]
         .as_array()
         .expect("tools array")

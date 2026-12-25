@@ -1215,7 +1215,11 @@ pub fn start(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod login_site_tests;
 #[cfg(test)]
-pub(crate) mod session_tests;
+mod session_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod site_tests;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

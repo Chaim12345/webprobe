@@ -1,12 +1,12 @@
 //! Software version with known vulnerabilities (#2090): a version that a
 //! response names, looked up in the CVE List the user downloaded
-//! (`webprobe_engine::cve_list`). One of WebProbe's own checks; without the
+//! (`webprobe_engine_base::cve_list`). One of WebProbe's own checks; without the
 //! list it does nothing.
 
 use super::passive_checks::PassiveCtx;
 use super::*;
-use webprobe_engine::cve_list::{self, Index, Lookup, products};
-use webprobe_engine::tech_detect;
+use webprobe_engine_base::cve_list::{self, Index, Lookup, products};
+use webprobe_engine_base::tech_detect;
 
 pub const CH_KNOWN_CVES: CheckDef = CheckDef {
     id: "passive.known-vulnerabilities",
