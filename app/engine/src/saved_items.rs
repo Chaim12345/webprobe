@@ -12,10 +12,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use webprobe_codec::{arg_ops, steps::Step};
+use webprobe_support::files::file_name_for;
 
-use crate::net::SessionRule;
-use crate::project::ProjectSessionRule;
-use crate::scan_library::file_name_for;
+use crate::net::{NameFilter, SessionCheck, SessionRule};
 
 /// The largest file read. An item is a few kilobytes.
 const MAX_FILE: u64 = 1 << 20;
@@ -159,9 +158,27 @@ fn read<T: DeserializeOwned>(path: &std::path::Path) -> std::io::Result<Option<N
 }
 
 /// The action of a session rule, without the rule's name, tools and scope.
+///
+/// The fields are those of [`SessionRule`].
 #[derive(Serialize, Deserialize)]
 pub struct SavedAction {
-    rule: ProjectSessionRule,
+    action: String,
+    #[serde(default)]
+    value: String,
+    #[serde(default)]
+    check: String,
+    check_invalid_on_match: bool,
+    #[serde(default)]
+    check_how: SessionCheck,
+    tolerate_url_mismatch: bool,
+    #[serde(default)]
+    cookies: NameFilter,
+    #[serde(default)]
+    params: NameFilter,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sign: Option<crate::signing::Signing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth: Option<crate::authn::Authentication>,
     /// What was not saved, in words.
     #[serde(default)]
     pub left_out: Vec<String>,
@@ -191,10 +208,7 @@ pub fn has_fixed_value(rule: &SessionRule) -> bool {
 impl SavedAction {
     /// `keep_value`: save a fixed value too ([`has_fixed_value`]).
     pub fn of(rule: &SessionRule, keep_value: bool) -> SavedAction {
-        let mut left_out = Vec::new();
-        let mut bare = SessionRule {
-            name: String::new(),
-            tools: Vec::new(),
+        let mut saved = SavedAction {
             action: rule.action.clone(),
             value: rule.value.clone(),
             check: rule.check.clone(),
@@ -203,65 +217,67 @@ impl SavedAction {
             tolerate_url_mismatch: rule.tolerate_url_mismatch,
             cookies: rule.cookies.clone(),
             params: rule.params.clone(),
-            ..SessionRule::new()
+            sign: None,
+            auth: None,
+            left_out: Vec::new(),
         };
         if !keep_value
             && has_fixed_value(rule)
             && let Some(at) = separator(&rule.action).and_then(|s| rule.value.find(s))
         {
-            bare.value.truncate(at + 1);
-            left_out.push("the value".into());
+            saved.value.truncate(at + 1);
+            saved.left_out.push("the value".into());
         }
         // The settings of an action the rule had before stay behind.
         if rule.action == crate::net::SIGN_ACTION
             && let Some(mut signing) = rule.sign.clone()
         {
             if !signing.secrets().is_empty() {
-                left_out.push("the secrets of the signing scheme".into());
+                saved
+                    .left_out
+                    .push("the secrets of the signing scheme".into());
             }
             signing.hide_secrets("");
-            bare.sign = Some(signing);
+            saved.sign = Some(signing);
         }
         if rule.action == crate::net::AUTH_ACTION
             && let Some(mut auth) = rule.auth.clone()
         {
             if auth.method.has_secrets() {
-                left_out.push("the secrets of the authentication".into());
+                saved
+                    .left_out
+                    .push("the secrets of the authentication".into());
             }
             auth.method.hide_secrets("");
             auth.label.clear();
-            bare.auth = Some(auth);
+            saved.auth = Some(auth);
         }
-        SavedAction {
-            rule: ProjectSessionRule::of(&bare),
-            left_out,
-        }
+        saved
     }
 
     /// Give `rule` this action. Its name, tools and scope stay.
     pub fn put_into(&self, rule: &mut SessionRule) {
-        let saved = self.rule.to_rule();
-        *rule = SessionRule {
-            enabled: rule.enabled,
-            name: std::mem::take(&mut rule.name),
-            host_match: std::mem::take(&mut rule.host_match),
-            tools: std::mem::take(&mut rule.tools),
-            urls: std::mem::take(&mut rule.urls),
-            named_params: std::mem::take(&mut rule.named_params),
-            ..saved
-        };
+        rule.action.clone_from(&self.action);
+        rule.value.clone_from(&self.value);
+        rule.check.clone_from(&self.check);
+        rule.check_invalid_on_match = self.check_invalid_on_match;
+        rule.check_how = self.check_how.clone();
+        rule.tolerate_url_mismatch = self.tolerate_url_mismatch;
+        rule.cookies = self.cookies.clone();
+        rule.params = self.params.clone();
+        rule.sign.clone_from(&self.sign);
+        rule.auth.clone_from(&self.auth);
     }
 
     /// The macros it names, which are a project's own.
     pub fn macros(&self) -> Vec<&str> {
         let runs = matches!(
-            self.rule.action.as_str(),
+            self.action.as_str(),
             "run macro" | "post-request macro" | "check session"
         );
-        let own = (runs && self.rule.value != crate::net::BROWSER_RECOVERY)
-            .then_some(self.rule.value.as_str());
-        let check =
-            (self.rule.action == "check session").then_some(self.rule.check_how.by_macro.as_str());
+        let own =
+            (runs && self.value != crate::net::BROWSER_RECOVERY).then_some(self.value.as_str());
+        let check = (self.action == "check session").then_some(self.check_how.by_macro.as_str());
         own.into_iter()
             .chain(check)
             .filter(|m| !m.is_empty())

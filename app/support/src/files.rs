@@ -161,6 +161,30 @@ fn create_beside(path: &Path, private: bool) -> Result<(PathBuf, std::fs::File)>
     }
 }
 
+/// A file name for a saved entry called `name` (path separators and characters
+/// Windows refuses become `_`).
+pub fn file_name_for(name: &str) -> String {
+    let stem: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if "/\\:*?\"<>|".contains(c) || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    format!(
+        "{}.json",
+        if stem.is_empty() || stem == "." || stem == ".." {
+            "_".to_string()
+        } else {
+            stem
+        }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
