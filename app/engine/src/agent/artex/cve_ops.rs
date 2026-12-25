@@ -11,14 +11,14 @@ use super::tools::{ToolCtx, ToolOutcome};
 
 const NAME: &str = "known_vulnerabilities";
 /// How the user gets the list.
-const HOW: &str = "The user downloads the list under Settings > Tasks, or with webprobe-headless cve-list update.";
+const HOW: &str = "The user downloads the list under Settings > Tasks, or with webprobe-headless cve-list update; CISA's list of exploited CVEs is fetched in the same place, or with cve-list update --exploited.";
 
 pub fn specs() -> Vec<ToolSpec> {
     let text = |d: &str| json!({"type": "string", "description": d});
     vec![
         ToolSpec::new(
             NAME,
-            "Look a product and version up in the CVE List kept on this machine, without sending anything: the CVE numbers whose records name that version as affected. The answer keeps 'no record names this version' (looked_up, no cves; a third of the records, most of the older ones, name no product, so this is no clean bill) apart from no_data, not_looked_up (a product that is not covered), no_version and version_too_vague. A Linux distribution may have fixed a fault without changing the version, so each result is only a lead. Without arguments: which products are covered, and how old the data is.",
+            "Look a product and version up in the CVE List kept on this machine, without sending anything: the CVE numbers whose records name that version as affected. The answer keeps 'no record names this version' (looked_up, no cves; a third of the records, most of the older ones, name no product, so this is no clean bill) apart from no_data, not_looked_up (a product that is not covered), no_version and version_too_vague. A Linux distribution may have fixed a fault without changing the version, so each result is only a lead. exploited has those of the cves on CISA's list of CVEs known to be exploited, with the day each was added; null means that the user has not downloaded that list. Without arguments: which products are covered, and how old the data is.",
             json!({
                 "type": "object",
                 "properties": {
@@ -41,6 +41,8 @@ fn run(args: &Value) -> ToolOutcome {
         "copyright": cve_list::COPYRIGHT,
         "date": index.as_ref().and_then(|i| i.date()),
         "status": cve_list::status_text(),
+        "exploited_source": cve_list::exploited::SOURCE,
+        "exploited_status": cve_list::exploited_status_text(),
     });
     let mut out = match text("product") {
         Some(product) => {
@@ -100,6 +102,10 @@ mod tests {
         let out = asked(json!({}));
         assert!(out["products"].as_array().unwrap().contains(&json!("PHP")));
         assert_eq!(out["cve_list"]["copyright"], cve_list::COPYRIGHT);
+        assert_eq!(
+            out["cve_list"]["exploited_status"],
+            "CISA's list of exploited CVEs is not downloaded"
+        );
         assert!(cve_list::running().is_none());
         let hints = specs()[0].hints.unwrap();
         assert!(hints.read_only && !hints.open_world);

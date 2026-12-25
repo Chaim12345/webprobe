@@ -60,13 +60,22 @@ fn detail(index: &Index, shown: &tech_detect::Shown, cves: &[String]) -> String 
     let (listed, more) = cve_list::shorten(cves, LISTED);
     let list: String = listed
         .iter()
-        .map(|id| format!("<li>{}</li>", util::html_encode(id)))
+        .map(|id| {
+            let since = index.exploited().and_then(|e| e.since(id));
+            let mark = match since {
+                Some("") => " (<b>exploited</b>)".to_string(),
+                Some(day) => format!(" (<b>exploited</b>, on CISA's list since {day})"),
+                None => String::new(),
+            };
+            format!("<li>{}{mark}</li>", util::html_encode(id))
+        })
         .collect();
     let more = if more.is_empty() {
         more
     } else {
         format!("<p>{more}.</p>", more = more.trim_start())
     };
+    let exploited = exploited_text(index, cves);
     let evidence = shown.evidence.to_lowercase();
     // "PHP/7.3.31-1~deb10u1" names one too.
     static BUILD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -86,7 +95,7 @@ fn detail(index: &Index, shown: &tech_detect::Shown, cves: &[String]) -> String 
         None => "A Linux distribution may have corrected some of these without changing the version shown.".to_string(),
     };
     format!(
-        "The response names <b>{} {}</b>:<ul><li>{}</li></ul>{} name this version as affected:<ul>{list}</ul>{more}<p>{patched} Whether a fault can be reached also depends on how the software is set up. Nothing was tested.</p><p>Source: {} ({}). {}. The terms of use are shown under Settings &gt; Tasks and by <code>webprobe-headless cve-list licence</code>.</p>",
+        "The response names <b>{} {}</b>:<ul><li>{}</li></ul>{} name this version as affected:<ul>{list}</ul>{more}{exploited}<p>{patched} Whether a fault can be reached also depends on how the software is set up. Nothing was tested.</p><p>Source: {} ({}). {}. The terms of use are shown under Settings &gt; Tasks and by <code>webprobe-headless cve-list licence</code>.</p>",
         util::html_encode(shown.name),
         util::html_encode(&shown.version),
         util::html_encode(&shown.evidence),
@@ -94,6 +103,23 @@ fn detail(index: &Index, shown: &tech_detect::Shown, cves: &[String]) -> String 
         cve_list::SOURCE,
         index.age_text(),
         cve_list::COPYRIGHT,
+    )
+}
+
+/// What CISA's list says of them all, when the user has it.
+fn exploited_text(index: &Index, cves: &[String]) -> String {
+    let (Some(list), Some(among)) = (index.exploited(), index.exploited_among(cves)) else {
+        return String::new();
+    };
+    let said = match among.len() {
+        0 => "None of them is on CISA's list of CVEs known to be exploited, which does not mean that none is.".to_string(),
+        1 => "One of them is on CISA's list of CVEs known to be exploited.".to_string(),
+        n => format!("{n} of them are on CISA's list of CVEs known to be exploited."),
+    };
+    format!(
+        "<p>{said} Source: {} ({}).</p>",
+        cve_list::exploited::SOURCE,
+        list.age_text()
     )
 }
 
@@ -138,6 +164,10 @@ mod tests {
     }
 
     fn found(path: &str, headers: &str) -> Vec<ScanIssue> {
+        found_with(&index(), path, headers)
+    }
+
+    fn found_with(index: &Index, path: &str, headers: &str) -> Vec<ScanIssue> {
         let e = HistEntry {
             host: "app.test".into(),
             port: 80,
@@ -153,7 +183,7 @@ mod tests {
         let resp = e.resp_raw.as_ref().unwrap();
         let cx = PassiveCtx::new(&e, resp, None, &|_| true);
         let mut v = Vec::new();
-        run_with(&index(), &cx, &mut v);
+        run_with(index, &cx, &mut v);
         v
     }
 
@@ -187,6 +217,30 @@ mod tests {
         // The same server at another address is the same issue.
         let other = found("/b", "Server: nginx/1.25.3 (Ubuntu)\r\n");
         assert_eq!(passive_merge_key(&v[0]), passive_merge_key(&other[0]));
+    }
+
+    /// With CISA's list, a CVE on it is marked and comes before the cut.
+    #[test]
+    fn an_exploited_cve_is_marked() {
+        let list = br#"{"dateReleased": "2099-01-03T00:00:00Z", "count": 1, "vulnerabilities": [{"cveID": "CVE-2099-0002", "dateAdded": "2099-01-01"}]}"#;
+        let list = cve_list::Exploited::parse(list).unwrap();
+        let index = index().with_exploited(Some(std::sync::Arc::new(list)));
+        let v = found_with(
+            &index,
+            "/",
+            "Server: nginx/1.25.3\r\nX-Powered-By: PHP/8.0.1\r\n",
+        );
+        assert!(v[0].detail.contains("None of them is on CISA's list"));
+        for said in [
+            "<ul><li>CVE-2099-0002 (<b>exploited</b>, on CISA's list since 2099-01-01)</li>",
+            "One of them is on CISA's list",
+            "CC0 1.0 (data of 2099-01-03",
+        ] {
+            assert!(v[1].detail.contains(said), "{said} in {}", v[1].detail);
+        }
+        // Without it, nothing is said of it.
+        let v = found("/", "Server: nginx/1.25.3\r\n");
+        assert!(!v[0].detail.contains("CISA"));
     }
 
     #[test]

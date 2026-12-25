@@ -9,7 +9,9 @@ fn the_real_cve_list() {
     let path = std::env::var("WEBPROBE_CVE_ZIP").expect("WEBPROBE_CVE_ZIP names the archive");
     let began = Instant::now();
     let job = Job::default();
-    let index = from_source(&Source::File(path.into()), &job).unwrap();
+    let Data::List(index) = from_source(&Source::File(path.into()), &job).unwrap() else {
+        panic!("not the CVE List")
+    };
     println!("read in {:.1?}: {}", began.elapsed(), index.summary());
     println!("{}", job.progress());
     println!("unreadable: {}", index.unreadable());
@@ -597,14 +599,14 @@ fn the_published_archive_and_the_zip_in_it_are_read() {
     // The licence goes with the copy, also through the file.
     let dir = std::env::temp_dir().join(format!("wp-cve-{:08x}", rand::random::<u32>()));
     let path = dir.join("sub").join("index.json");
-    outer.write(&path).unwrap();
-    assert_eq!(Index::read(&path).unwrap(), outer);
+    write(&outer, &path).unwrap();
+    assert_eq!(read::<Index>(&path).unwrap(), outer);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains(COPYRIGHT) && text.contains("this license in any such copy"));
     std::fs::write(&path, text.replace("\"format\":1", "\"format\":7")).unwrap();
-    assert!(matches!(Index::read(&path), Err(IndexError::Format)));
+    assert!(matches!(read::<Index>(&path), Err(IndexError::Format)));
     std::fs::write(&path, &text[..text.len() / 2]).unwrap();
-    assert!(matches!(Index::read(&path), Err(IndexError::Json(_))));
+    assert!(matches!(read::<Index>(&path), Err(IndexError::Json(_))));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -827,4 +829,154 @@ fn an_archive_that_unpacks_to_too_much_is_refused() {
     assert!(read(10_001).is_ok());
     assert!(matches!(read(9_000), Err(ArchiveError::Form(_))));
     assert!(matches!(read(4_000), Err(ArchiveError::Form(_))));
+}
+
+/// CISA's list with made-up entries.
+fn exploited_list(count: usize) -> Vec<u8> {
+    let entry = |cve: &str, day: &str| serde_json::json!({"cveID": cve, "vendorProject": "F5", "product": "NGINX", "dateAdded": day, "knownRansomwareCampaignUse": "Unknown"});
+    serde_json::to_vec_pretty(&serde_json::json!({
+        "title": "CISA Catalog of Known Exploited Vulnerabilities",
+        "catalogVersion": "2099.01.02",
+        "dateReleased": "2099-01-02T17:48:01.4745Z",
+        "count": count,
+        "vulnerabilities": [
+            entry("CVE-2098-0002", "2099-01-01"),
+            entry("CVE-2098-0009", "<b>soon</b>"),
+            entry("CVE-2098-<i>", "2099-01-01"),
+        ],
+    }))
+    .unwrap()
+}
+
+#[test]
+fn an_exploited_cve_is_marked_and_comes_first() {
+    let mut index = Index::empty();
+    let entry = record::read(br#"{"cveMetadata":{"cveId":"CVE-2098-0002","state":"PUBLISHED"},"containers":{"cna":{"affected":[{"vendor":"F5","product":"NGINX Open Source","versions":[{"version":"1.0.0","lessThan":"1.25.4","status":"affected","versionType":"semver"}]}]}}}"#);
+    let mut found = entry.unwrap().unwrap();
+    for id in ["CVE-2098-0002", "CVE-2099-0003", "CVE-2099-0001"] {
+        found.id = id.into();
+        index.add(record::Found {
+            id: found.id.clone(),
+            products: found.products.clone(),
+            not_understood: Default::default(),
+        });
+    }
+    let look = |index: &Index| lookup(Some(index), "Nginx", Some("1.25.3"));
+
+    // Without the list nothing is said of it: null, not "none".
+    let found = look(&index);
+    let ids = |l: &Lookup| match l {
+        Lookup::Known(ids) => ids.join(" "),
+        _ => panic!("{l:?}"),
+    };
+    assert_eq!(ids(&found), "CVE-2099-0003 CVE-2099-0001 CVE-2098-0002");
+    assert!(!found.text(Some(&index)).contains("CISA"));
+    assert_eq!(
+        found.json(Some(&index))["exploited"],
+        serde_json::Value::Null
+    );
+
+    let list = Exploited::parse(&exploited_list(3)).unwrap();
+    let index = index.with_exploited(Some(Arc::new(list)));
+    let found = look(&index);
+    assert_eq!(ids(&found), "CVE-2098-0002 CVE-2099-0003 CVE-2099-0001");
+    let text = found.text(Some(&index));
+    assert!(
+        text.contains("CISA's list of exploited CVEs (data of 2099-01-02"),
+        "{text}"
+    );
+    assert!(text.ends_with("): CVE-2098-0002"), "{text}");
+    let json = found.json(Some(&index));
+    assert_eq!(
+        json["exploited"],
+        serde_json::json!({"CVE-2098-0002": "2099-01-01"})
+    );
+    assert_eq!(json["exploited_list_date"], "2099-01-02T17:48:01.4745Z");
+    // It is not kept in the index's own file.
+    assert!(
+        !serde_json::to_string(&index)
+            .unwrap()
+            .contains("2099-01-01")
+    );
+    // None of them on it.
+    let none = Lookup::Known(vec!["CVE-2099-0001".into()]);
+    assert!(none.text(Some(&index)).ends_with("): none"));
+    assert_eq!(none.json(Some(&index))["exploited"], serde_json::json!({}));
+}
+
+#[test]
+fn cisas_list_is_read_whole_or_not_at_all() {
+    let list = Exploited::parse(&exploited_list(3)).unwrap();
+    assert_eq!(list.count(), 2);
+    assert_eq!(list.since("CVE-2098-0002"), Some("2099-01-01"));
+    // Only a date is shown, and only the number of a CVE is taken.
+    assert_eq!(list.since("CVE-2098-0009"), Some(""));
+    assert!(list.summary().contains("1 entries could not be read"));
+    let whole = exploited_list(3);
+    let refused = |json: &[u8]| match Exploited::parse(json) {
+        Err(UpdateError::NotExploited(why)) => why,
+        other => panic!("{other:?}"),
+    };
+    assert!(refused(&exploited_list(4)).contains("3 entries and says 4"));
+    refused(&whole[..whole.len() / 2]);
+    refused(br#"{"count": 0, "vulnerabilities": []}"#);
+    refused(b"{}");
+    refused(b"");
+}
+
+/// One field and one command take either file: what is in it decides.
+#[test]
+fn a_file_is_known_by_what_is_in_it() {
+    let dir = std::env::temp_dir().join(format!("wp-kev-{:08x}", rand::random::<u32>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("data");
+    let from = |bytes: &[u8]| {
+        std::fs::write(&file, bytes).unwrap();
+        from_source(&Source::File(file.clone()), &Job::default())
+    };
+    assert!(matches!(from(&list()), Ok(Data::List(_))));
+    let json = exploited_list(3);
+    let marked = [b"\xEF\xBB\xBF\n".as_slice(), &json].concat();
+    assert!(matches!(from(&json), Ok(Data::Exploited(_))));
+    assert!(matches!(from(&marked), Ok(Data::Exploited(_))));
+    assert!(matches!(from(b""), Err(UpdateError::Archive(_))));
+
+    let list = Exploited::parse(&json).unwrap();
+    write(&list, &file).unwrap();
+    assert_eq!(read::<Exploited>(&file).unwrap(), list);
+    // A file that changes is read again; one that is damaged says what it is.
+    let mut held = Held::<Exploited>::NEW;
+    assert!(held.look(&file) && !held.look(&file));
+    assert_eq!(*held.answer().unwrap(), list);
+    std::fs::remove_file(&file).unwrap();
+    assert!(held.look(&file));
+    assert!(matches!(held.answer(), Err(None)));
+    std::fs::write(&file, "{").unwrap();
+    assert!(held.look(&file));
+    let problem = held.answer().unwrap_err().unwrap();
+    assert!(
+        problem.starts_with("CISA's list of exploited CVEs cannot be used"),
+        "{problem}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_download_of_cisas_list_says_why() {
+    let shell = |script: &str| {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", script]);
+        curl::Stream::of(cmd).unwrap()
+    };
+    let get = |script| downloaded_exploited(&Job::default(), shell(script));
+    let e =
+        get("echo 'curl: (22) The requested URL returned error: 403' >&2; exit 22").unwrap_err();
+    assert!(e.to_string().contains("403"), "{e}");
+    let e = get("echo '<html>'").unwrap_err();
+    assert!(matches!(e, UpdateError::NotExploited(_)), "{e}");
+    let job = Job::default();
+    job.stop();
+    let e = downloaded_exploited(&job, shell("exec sleep 60")).unwrap_err();
+    assert!(matches!(e, UpdateError::Stopped), "{e}");
 }
