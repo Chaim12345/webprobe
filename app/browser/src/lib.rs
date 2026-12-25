@@ -207,6 +207,69 @@ fn clear_old_profiles(current: u16) {
     }
 }
 
+/// What the browser prints, in the profile it runs with.
+const BROWSER_LOG: &str = "webprobe-browser.log";
+
+/// What Chromium keeps in a data folder: the profiles (cookies, history, site
+/// data, cache) and what goes with them.
+fn is_browser_data(name: &str) -> bool {
+    const NAMES: [&str; 16] = [
+        "Default",
+        "Guest Profile",
+        "System Profile",
+        "Local State",
+        "Last Version",
+        "Last Browser",
+        "First Run",
+        "Variations",
+        "BrowserMetrics",
+        "BrowserMetrics-spare.pma",
+        "Crashpad",
+        "Safe Browsing",
+        "ShaderCache",
+        "GrShaderCache",
+        "GraphiteDawnCache",
+        "segmentation_platform",
+    ];
+    NAMES.contains(&name)
+        || (name.strip_prefix("Profile "))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Delete what the browser stored in `folder`: cookies, history, site data and
+/// cache. Whether there was any. The user names the folder, so only what
+/// Chromium itself puts there goes, only where WebProbe's browser has run, and
+/// not while a browser has it open.
+pub fn clear_stored_data(folder: &std::path::Path) -> std::io::Result<bool> {
+    if !folder.join(BROWSER_LOG).is_file() {
+        return Ok(false);
+    }
+    clear_stale_lock(folder);
+    if std::fs::symlink_metadata(folder.join("SingletonLock")).is_ok() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::ResourceBusy,
+            "a browser is using it; close it first",
+        ));
+    }
+    let mut any = false;
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        if !is_browser_data(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        // The type of the entry itself: a link is removed, not followed.
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            webprobe_core::files::remove(&entry.path())?;
+        }
+        any = true;
+    }
+    // Kept, as the sign that the folder is ours, without what it names.
+    std::fs::File::create(folder.join(BROWSER_LOG))?;
+    Ok(any)
+}
+
 /// Remove Chromium's singleton lock when the process that holds it is gone
 /// (a crashed or killed browser leaves it behind and blocks the next start).
 /// The lock is a symlink to "<host>-<pid>".
@@ -379,7 +442,7 @@ pub fn launch_preconfigured_browser(
         let _ = std::fs::create_dir_all(&profile);
     }
     clear_stale_lock(&profile);
-    let log_path = profile.join("webprobe-browser.log");
+    let log_path = profile.join(BROWSER_LOG);
     seed_browser_prefs(&profile);
     let home = browser_home_with_ca(&profile, shared.mitm.ca_pem());
     if home.is_none() {
@@ -479,6 +542,38 @@ pub fn launch_preconfigured_browser(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Clear all" takes what Chromium stored and nothing else, and leaves a
+    /// folder alone in which no browser of WebProbe's has run.
+    #[test]
+    fn clearing_browser_data_leaves_other_files_alone() {
+        let dir = std::env::temp_dir().join(format!("wp-browser-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cookies = dir.join("Default").join("Cookies");
+        let (state, own) = (dir.join("Local State"), dir.join("Profile notes.txt"));
+        let fill = || {
+            std::fs::create_dir_all(cookies.parent().unwrap()).unwrap();
+            for file in [&cookies, &state, &own] {
+                std::fs::write(file, "x").unwrap();
+            }
+        };
+        fill();
+        assert!(!clear_stored_data(&dir).unwrap());
+        assert!(cookies.exists(), "not a folder WebProbe's browser used");
+        std::fs::write(dir.join(BROWSER_LOG), "x").unwrap();
+        assert!(clear_stored_data(&dir).unwrap());
+        assert!(!cookies.exists() && !state.exists() && own.exists());
+        assert!(!clear_stored_data(&dir).unwrap(), "nothing is left");
+        #[cfg(target_os = "linux")]
+        {
+            fill();
+            let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+            let held = format!("{}-{}", host.trim(), std::process::id());
+            std::os::unix::fs::symlink(held, dir.join("SingletonLock")).unwrap();
+            assert!(clear_stored_data(&dir).is_err() && cookies.exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The Embedded browser settings reach the command line, and a data
     /// folder another browser holds is not used.
