@@ -84,12 +84,15 @@ pub struct WsSession {
 /// accepted the connection, and the answers to the server's pings. What it
 /// sends is in the message list like anything else sent.
 pub struct Script {
-    /// Text messages sent as soon as a connection is open, each time.
-    pub on_open: Vec<String>,
+    /// Asked each time a connection is open: the text messages to send
+    /// first. A script that keeps count of a connection starts again here.
+    pub on_open: Opened,
     /// The text messages to send for one the server sent.
     pub answer: Answer,
 }
 
+/// What to send first on a new connection.
+pub type Opened = Box<dyn FnMut() -> Vec<String> + Send>;
 /// What to send for a text message from the server.
 pub type Answer = Box<dyn FnMut(&[u8]) -> Vec<String> + Send>;
 
@@ -248,12 +251,19 @@ pub fn subscription(
         None,
     );
     let [init, start] = built.websocket_messages(protocol);
+    // The operation is started once on a connection: a server closes one
+    // that sends the same id twice. A new connection starts it again.
+    let started = Arc::new(AtomicBool::new(false));
+    let opened = Arc::clone(&started);
     *s.script.lock() = Some(Script {
-        on_open: vec![init],
+        on_open: Box::new(move || {
+            opened.store(false, Ordering::SeqCst);
+            vec![init.clone()]
+        }),
         answer: Box::new(move |message| match protocol.step(message) {
-            WsStep::Start => vec![start.clone()],
+            WsStep::Start if !started.swap(true, Ordering::SeqCst) => vec![start.clone()],
             WsStep::Answer(text) => vec![text],
-            WsStep::Nothing => Vec::new(),
+            WsStep::Start | WsStep::Nothing => Vec::new(),
         }),
     });
     s
@@ -331,8 +341,8 @@ pub fn connect(shared: &Arc<Shared>, s: &Arc<WsSession>) -> Result<(), WsRepErro
             Ok(conn) => {
                 // What the session says first is queued before anything the
                 // tester sends on this connection.
-                let first = (s.script.lock().as_ref())
-                    .map(|script| script.on_open.clone())
+                let first = (s.script.lock().as_mut())
+                    .map(|script| (script.on_open)())
                     .unwrap_or_default();
                 for text in first {
                     let _ = tx.send(net::ws_frame(0x81, text.as_bytes(), true));
@@ -425,19 +435,11 @@ fn run(
                     return "Closed by the server".into();
                 }
                 0xa => record(opcode, payload),
-                0x1 if fin => {
-                    let answers = s.answers(&payload);
-                    record(opcode, payload);
-                    for text in answers {
-                        if let Err(e) =
-                            conn.write_frame(&net::ws_frame(0x81, text.as_bytes(), true))
-                        {
-                            return format!("write: {e}");
-                        }
-                        s.push(sent_text(text.into_bytes()));
+                0x1 | 0x2 if fin => {
+                    if let Err(why) = received(conn, s, opcode, payload) {
+                        return why;
                     }
                 }
-                0x2 if fin => record(opcode, payload),
                 0x1 | 0x2 => partial = Some((opcode, payload)),
                 0x0 => {
                     if let Some((op, mut p)) = partial.take() {
@@ -446,7 +448,9 @@ fn run(
                             return "Message too big".into();
                         }
                         if fin {
-                            record(op, p);
+                            if let Err(why) = received(conn, s, op, p) {
+                                return why;
+                            }
                         } else {
                             partial = Some((op, p));
                         }
@@ -462,6 +466,35 @@ fn run(
             std::thread::sleep(wait);
         }
     }
+}
+
+/// A whole text or binary message from the server, in one frame or put
+/// together from several: record it, and send what the session's script
+/// answers to a text message. An error is why the connection ends.
+fn received(
+    conn: &mut net::WsClientConn,
+    s: &WsSession,
+    opcode: u8,
+    payload: Vec<u8>,
+) -> Result<(), String> {
+    let answers = if opcode == 0x1 {
+        s.answers(&payload)
+    } else {
+        Vec::new()
+    };
+    s.push(WsRepMessage {
+        to_server: false,
+        sent: false,
+        opcode: opcode_name(opcode).into(),
+        payload,
+        ts: crate::util::now_secs(),
+    });
+    for text in answers {
+        conn.write_frame(&net::ws_frame(0x81, text.as_bytes(), true))
+            .map_err(|e| format!("write: {e}"))?;
+        s.push(sent_text(text.into_bytes()));
+    }
+    Ok(())
 }
 
 /// A text message the session sent to the server.

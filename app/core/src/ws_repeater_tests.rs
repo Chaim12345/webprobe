@@ -1046,6 +1046,53 @@ fn a_subscription_over_the_older_protocol_starts_again_on_a_reconnect() {
     rep::close(&s);
 }
 
+/// A server may send a message in fragments (RFC 6455, section 5.4): an
+/// ack or a ping put together from two frames is answered like a whole one.
+/// And a second ack on a connection does not start the operation again.
+#[test]
+fn a_fragmented_ack_starts_the_subscription_once() {
+    use crate::graphql::WsProtocol;
+    let srv = ws_server(101, Vec::new());
+    let shared = Shared::in_memory();
+    let (endpoint, built) = ticks(srv.port);
+    let s = rep::subscription(&shared, &endpoint, &built, WsProtocol::TransportWs);
+    rep::connect(&shared, &s).unwrap();
+    let (_, init) = srv.wait_frame(0, 1);
+    assert_eq!(json_of(&init)["type"], "connection_init");
+
+    // The ack: a text frame without FIN, then a continuation with it.
+    let fragmented = |text: &[u8]| {
+        let (a, b) = text.split_at(text.len() / 2);
+        [net::ws_frame(0x01, a, false), net::ws_frame(0x80, b, false)].concat()
+    };
+    srv.send_raw(0, fragmented(br#"{"type":"connection_ack"}"#));
+    let (_, subscribe) = srv.wait_frame(0, 1);
+    assert_eq!(json_of(&subscribe)["type"], "subscribe");
+    srv.send_raw(0, fragmented(br#"{"type":"ping"}"#));
+    let (_, pong) = srv.wait_frame(0, 1);
+    assert_eq!(json_of(&pong)["type"], "pong");
+
+    // A second ack, then a ping: only the ping is answered.
+    srv.send_raw(
+        0,
+        net::ws_frame(0x81, br#"{"type":"connection_ack"}"#, false),
+    );
+    srv.send_raw(0, net::ws_frame(0x81, br#"{"type":"ping"}"#, false));
+    let (_, next) = srv.wait_frame(0, 1);
+    assert_eq!(json_of(&next)["type"], "pong");
+    let sent: Vec<String> = s
+        .messages()
+        .into_iter()
+        .filter(|m| m.to_server)
+        .map(|m| json_of(&m.payload)["type"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(sent, ["connection_init", "subscribe", "pong", "pong"]);
+    // Both fragmented messages are in the list whole.
+    let whole = received(&s, "text");
+    assert!(whole.iter().any(|m| json_of(m)["type"] == "connection_ack"));
+    rep::close(&s);
+}
+
 /// A session without a script sends nothing by itself, as before.
 #[test]
 fn an_ordinary_session_answers_nothing_by_itself() {
