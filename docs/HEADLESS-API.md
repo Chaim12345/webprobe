@@ -951,7 +951,8 @@ Postman:
   whose variables are resolved first, so `"iat": {{$timestamp}}` is fresh
   each time. HS256, HS384 and HS512 take a shared secret; RS256, RS384,
   RS512, PS256, PS384, PS512, ES256 and ES384 take a PEM private key
-  (PKCS#8, or PKCS#1 for RSA) in `secret`. It is applied to every
+  (PKCS#8, or PKCS#1 for RSA) in `secret`; ES512 and EdDSA take a P-521
+  or Ed25519 private key as PEM or JWK. It is applied to every
   request. Its values may use variables. A
   collection's own auth, and a folder's or request's, is used when the
   workspace sets none. A request's `noauth` is kept.

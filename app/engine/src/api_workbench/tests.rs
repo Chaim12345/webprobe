@@ -322,6 +322,47 @@ fn environment_files_and_plain_objects() {
     );
 }
 
+/// #1752: ES512 and EdDSA with the keys of the RFCs (RFC 7520 section 3.2,
+/// RFC 8037 appendix A.1), as PEM or JWK text in the secret. What is signed
+/// verifies with the RFC's public half.
+#[test]
+fn a_jwt_is_signed_with_a_p521_and_an_ed25519_key() {
+    use base64::Engine;
+    let rfc: Value =
+        serde_json::from_str(include_str!("../../../support/src/jose_rfc_vectors.json")).unwrap();
+    for (algorithm, alg, jwk) in [
+        ("ES512", "ES512", &rfc["rfc7520_4_3"]["jwk"]),
+        ("es512", "ES512", &rfc["rfc7520_4_3"]["jwk"]),
+        ("EdDSA", "EdDSA", &rfc["rfc8037"]["a1_private_jwk"]),
+        ("eddsa", "EdDSA", &rfc["rfc8037"]["a1_private_jwk"]),
+    ] {
+        let token = sign_jwt(algorithm, jwk.to_string().as_bytes(), r#"{"sub":"alice"}"#).unwrap();
+        let (input, signature) = token.rsplit_once('.').unwrap();
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let header: Value =
+            serde_json::from_slice(&b64.decode(input.split('.').next().unwrap()).unwrap()).unwrap();
+        assert_eq!(header, serde_json::json!({"alg": alg, "typ": "JWT"}));
+        let key = webprobe_support::jose::parse_key(&jwk.to_string()).unwrap();
+        let public = webprobe_support::jose::parse_key(&key.public_pem()).unwrap();
+        let signature = b64.decode(signature).unwrap();
+        assert!(
+            public.verify(alg, input.as_bytes(), &signature).unwrap(),
+            "{algorithm}"
+        );
+        // The same key as PEM would do: here its public half cannot sign.
+        assert!(sign_jwt(algorithm, key.public_pem().as_bytes(), "{}").is_err());
+    }
+    // A key of another kind is refused, and the error does not quote it.
+    let wrong = sign_jwt(
+        "ES512",
+        rfc["rfc8037"]["a1_private_jwk"].to_string().as_bytes(),
+        "{}",
+    )
+    .unwrap_err();
+    assert!(wrong.0.contains("cannot be used with ES512"), "{}", wrong.0);
+    assert!(!wrong.0.contains("nWGxne"), "{}", wrong.0);
+}
+
 #[test]
 fn a_jwt_is_signed_per_request_and_cookies_merge() {
     // The RFC 7515 / jwt.io HS256 example key and claims.

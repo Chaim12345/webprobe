@@ -485,7 +485,7 @@ fn auth(ui: &mut Ui, a: &mut ApiAuth) {
                     .show_ui(ui, |ui| {
                         for a in [
                             "HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384",
-                            "PS512", "ES256", "ES384",
+                            "PS512", "ES256", "ES384", "ES512", "EdDSA",
                         ] {
                             ui.selectable_value(algorithm, a.to_string(), a);
                         }
