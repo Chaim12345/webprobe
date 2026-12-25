@@ -1,0 +1,609 @@
+run,severity,confidence,count,issue,path
+juice-1-default,high,Tentative,1,SQL injection,/rest/user/login
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/about.component-IIqZi-j4.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/api/Challenges/
+juice-1-default,info,Certain,2,Cross-origin resource sharing,/api/Feedbacks/
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/api/Products/1
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/api/Quantitys/
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/api/SecurityQuestions/
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/i18n/en.json
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/public/favicon_js.ico
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/public/images/JuiceShop_Logo.png
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/public/images/carousel/1.jpg
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/public/images/carousel/2.jpg
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/public/images/carousel/3.jpg
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/public/images/carousel/4.jpg
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/public/images/carousel/5.png
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/public/images/carousel/6.jpg
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/public/images/carousel/7.jpg
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/public/images/chatbotAvatar.png
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/public/images/products/no-results.png
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/assets/public/images/uploads/%E1%93%9A%E1%98%8F%E1%97%A2-
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/chunk-ChpS9ZCw.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/chunk-DBPdFzgj.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/chunk-DUxhVIAN.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/confetti-CBIxuiwe.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/acquisitions.md
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/announcement_encrypted.md
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/coupons_2013.md.bak
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/eastere.gg
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/encrypt.pyc
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/incident-support.kdbx
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/legal.md
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/package-lock.json.bak
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/package.json.bak
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/quarantine
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/quarantine/juicy_malware_linux_amd_64.url
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/quarantine/juicy_malware_linux_arm_64.url
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/quarantine/juicy_malware_macos_64.url
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/quarantine/juicy_malware_windows_64.exe.url
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/ftp/suspicious_errors.yml
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/main.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/media/material-icons-LEZCGFVT.woff2
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/polyfills.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/redirect
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/rest/admin/application-configuration
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/rest/admin/application-version
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/rest/captcha/
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/rest/continue-code
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/rest/languages
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/rest/memories/
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/rest/passkey/login-options
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/rest/products/search
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/rest/user/login
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/rest/user/reset-password
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/rest/user/security-question
+juice-1-default,info,Certain,2,Cross-origin resource sharing,/rest/user/whoami
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/robots.txt
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/rolldown-runtime-BoHGiXSq.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/scripts.js
+juice-1-default,info,Certain,3,Cross-origin resource sharing,/socket.io/
+juice-1-default,info,Certain,1,Cross-origin resource sharing,/styles.css
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/about.component-IIqZi-j4.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/api/Challenges/
+juice-1-default,info,Certain,2,Cross-origin resource sharing: arbitrary origin trusted,/api/Feedbacks/
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/api/Products/1
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/api/Quantitys/
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/api/SecurityQuestions/
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/i18n/en.json
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/favicon_js.ico
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/images/JuiceShop_Logo.png
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/images/carousel/1.jpg
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/images/carousel/2.jpg
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/images/carousel/3.jpg
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/images/carousel/4.jpg
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/images/carousel/5.png
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/images/carousel/6.jpg
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/images/carousel/7.jpg
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/images/chatbotAvatar.png
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/images/products/no-results.png
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/images/uploads/%E1%93%9A%E1%98%8F%E1%97%A2-
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/chunk-ChpS9ZCw.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/chunk-DBPdFzgj.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/chunk-DUxhVIAN.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/confetti-CBIxuiwe.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/acquisitions.md
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/announcement_encrypted.md
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/coupons_2013.md.bak
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/eastere.gg
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/encrypt.pyc
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/incident-support.kdbx
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/legal.md
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/package-lock.json.bak
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/package.json.bak
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/quarantine
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/quarantine/juicy_malware_linux_amd_64.url
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/quarantine/juicy_malware_linux_arm_64.url
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/quarantine/juicy_malware_macos_64.url
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/quarantine/juicy_malware_windows_64.exe.url
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/suspicious_errors.yml
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/main.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/media/material-icons-LEZCGFVT.woff2
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/polyfills.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/redirect
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rest/admin/application-configuration
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rest/admin/application-version
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rest/captcha/
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rest/continue-code
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rest/languages
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rest/memories/
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rest/passkey/login-options
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rest/products/search
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rest/user/login
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rest/user/reset-password
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rest/user/security-question
+juice-1-default,info,Certain,2,Cross-origin resource sharing: arbitrary origin trusted,/rest/user/whoami
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/robots.txt
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rolldown-runtime-BoHGiXSq.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/scripts.js
+juice-1-default,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/styles.css
+juice-1-default,info,Certain,1,HTML does not specify charset,/socket.io/
+juice-1-default,info,Certain,2,Input returned in response (reflected),/api/Challenges/
+juice-1-default,info,Certain,5,Input returned in response (reflected),/api/Feedbacks/
+juice-1-default,info,Certain,2,Input returned in response (reflected),/api/Products/1
+juice-1-default,info,Certain,2,Input returned in response (reflected),/api/Quantitys/
+juice-1-default,info,Certain,2,Input returned in response (reflected),/api/SecurityQuestions/
+juice-1-default,info,Certain,1,Input returned in response (reflected),/ftp/quarantine/juicy_malware_linux_amd_64.url
+juice-1-default,info,Certain,1,Input returned in response (reflected),/ftp/quarantine/juicy_malware_linux_arm_64.url
+juice-1-default,info,Certain,1,Input returned in response (reflected),/ftp/quarantine/juicy_malware_macos_64.url
+juice-1-default,info,Certain,1,Input returned in response (reflected),/ftp/quarantine/juicy_malware_windows_64.exe.url
+juice-1-default,info,Certain,1,Input returned in response (reflected),/redirect
+juice-1-default,info,Certain,3,Input returned in response (reflected),/rest/admin/application-configuration
+juice-1-default,info,Certain,3,Input returned in response (reflected),/rest/admin/application-version
+juice-1-default,info,Certain,2,Input returned in response (reflected),/rest/captcha/
+juice-1-default,info,Certain,2,Input returned in response (reflected),/rest/continue-code
+juice-1-default,info,Certain,2,Input returned in response (reflected),/rest/languages
+juice-1-default,info,Certain,2,Input returned in response (reflected),/rest/memories/
+juice-1-default,info,Certain,4,Input returned in response (reflected),/rest/passkey/login-options
+juice-1-default,info,Certain,3,Input returned in response (reflected),/rest/products/search
+juice-1-default,info,Certain,4,Input returned in response (reflected),/rest/user/login
+juice-1-default,info,Certain,4,Input returned in response (reflected),/rest/user/reset-password
+juice-1-default,info,Certain,3,Input returned in response (reflected),/rest/user/security-question
+juice-1-default,info,Certain,6,Input returned in response (reflected),/rest/user/whoami
+juice-1-default,info,Certain,1,OpenAPI definition found (active scan check),/api-docs/swagger-ui-init.js
+juice-1-default,info,Certain,1,Private IP addresses disclosed,/rest/admin/application-configuration
+juice-1-default,info,Certain,1,Robots.txt file,/robots.txt
+juice-1-default,info,Firm,1,Long redirection response,/rest/admin/application-configuration
+juice-1-default,info,Tentative,1,Path-relative style sheet import,/
+juice-1-default,info,Tentative,1,Path-relative style sheet import,/assets/public/images/uploads/%E1%93%9A%E1%98%8F%E1%97%A2-
+juice-1-default,low,Certain,1,Open redirection (reflected),/redirect
+juice-1-default,low,Certain,1,Unencrypted communications,/
+juice-2-all,info,Certain,1,Content type is not specified,/rest/country-mapping
+juice-2-all,info,Certain,2,Cross-domain Referer leakage,/
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/.well-known/security.txt
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/about.component-IIqZi-j4.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/assets/public/favicon_js.ico
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/chunk-ChpS9ZCw.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/chunk-DBPdFzgj.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/chunk-DUxhVIAN.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/coding-challenge-page.component-BOWkjkOR.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/confetti-CBIxuiwe.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/faucet.module-CoXa6ab1.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/ftp
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/ftp/acquisitions.md
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/ftp/announcement_encrypted.md
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/ftp/coupons_2013.md.bak
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/ftp/eastere.gg
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/ftp/encrypt.pyc
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/ftp/incident-support.kdbx
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/ftp/legal.md
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/ftp/package-lock.json.bak
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/ftp/package.json.bak
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/ftp/quarantine
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/ftp/suspicious_errors.yml
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/hacking-instructor-DbmTMcjp.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/main.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/polyfills.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/recycle.component-JGiJ1XBA.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/redirect
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/robots.txt
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/rolldown-runtime-BoHGiXSq.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/scripts.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/security.txt
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/styles.css
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/wallet-web3.module-DwWXfKLX.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing,/web3-sandbox.module-DhjOzxRO.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/.well-known/security.txt
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/about.component-IIqZi-j4.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/assets/public/favicon_js.ico
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/chunk-ChpS9ZCw.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/chunk-DBPdFzgj.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/chunk-DUxhVIAN.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/coding-challenge-page.component-BOWkjkOR.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/confetti-CBIxuiwe.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/faucet.module-CoXa6ab1.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/acquisitions.md
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/announcement_encrypted.md
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/coupons_2013.md.bak
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/eastere.gg
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/encrypt.pyc
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/incident-support.kdbx
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/legal.md
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/package-lock.json.bak
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/package.json.bak
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/quarantine
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/ftp/suspicious_errors.yml
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/hacking-instructor-DbmTMcjp.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/main.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/polyfills.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/recycle.component-JGiJ1XBA.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/redirect
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/robots.txt
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/rolldown-runtime-BoHGiXSq.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/scripts.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/security.txt
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/styles.css
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/wallet-web3.module-DwWXfKLX.js
+juice-2-all,info,Certain,1,Cross-origin resource sharing: arbitrary origin trusted,/web3-sandbox.module-DhjOzxRO.js
+juice-2-all,info,Certain,1,Email addresses disclosed,/.well-known/csaf/provider-metadata.json
+juice-2-all,info,Certain,1,HTML does not specify charset,/socket.io/
+juice-2-all,info,Certain,1,HTML does not specify charset,/socket.io/socket.io/
+juice-2-all,info,Certain,1,Input returned in response (reflected),/redirect
+juice-2-all,info,Certain,1,OpenAPI definition found (active scan check),/api-docs/swagger-ui-init.js
+juice-2-all,info,Certain,1,Private IP addresses disclosed,/rest/admin/application-configuration
+juice-2-all,info,Certain,1,Robots.txt file,/robots.txt
+juice-2-all,info,Firm,1,Cloud storage and API addresses in script,/chunk-efcD3uPo.js
+juice-2-all,info,Firm,1,Cloud storage and API addresses in script,/faucet.module-CoXa6ab1.js
+juice-2-all,info,Firm,1,Cloud storage and API addresses in script,/main.js
+juice-2-all,info,Firm,1,Cloud storage and API addresses in script,/wallet-web3.module-DwWXfKLX.js
+juice-2-all,info,Firm,1,Cloud storage and API addresses in script,/web3-sandbox.module-DhjOzxRO.js
+juice-2-all,info,Firm,1,DOM data manipulation (DOM-based),/
+juice-2-all,info,Firm,1,Long redirection response,/assets/public/images/chatbotAvatar.png
+juice-2-all,info,Firm,1,Long redirection response,/assets/public/images/products/no-results.png
+juice-2-all,info,Firm,1,Long redirection response,/rest/memories/
+juice-2-all,info,Tentative,1,Endpoints named in script,/about.component-IIqZi-j4.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/chunk-ChpS9ZCw.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/chunk-DBPdFzgj.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/chunk-DLd71CGW.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/chunk-DUxhVIAN.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/chunk-LgKEbQmx.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/chunk-efcD3uPo.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/coding-challenge-page.component-BOWkjkOR.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/confetti-CBIxuiwe.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/faucet.module-CoXa6ab1.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/hacking-instructor-DbmTMcjp.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/main.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/recycle.component-JGiJ1XBA.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/wallet-web3.module-DwWXfKLX.js
+juice-2-all,info,Tentative,1,Endpoints named in script,/web3-sandbox.module-DhjOzxRO.js
+juice-2-all,info,Tentative,1,Path-relative style sheet import,/
+juice-2-all,info,Tentative,1,Path-relative style sheet import,/160
+juice-2-all,info,Tentative,1,Path-relative style sheet import,/2fa/enter
+juice-2-all,info,Tentative,1,Path-relative style sheet import,/403
+juice-2-all,info,Tentative,1,Path-relative style sheet import,/about
+juice-2-all,info,Tentative,1,Path-relative style sheet import,/accounting
+juice-2-all,info,Tentative,1,Path-relative style sheet import,/address/create
+juice-2-all,info,Tentative,1,Path-relative style sheet import,/address/edit/
+juice-2-all,info,Tentative,1,npm packages named in script,/chunk-efcD3uPo.js
+juice-2-all,low,Certain,1,Content security policy (CSP) header not set,/
+juice-2-all,low,Certain,1,Open redirection (reflected),/redirect
+juice-2-all,low,Certain,1,Permissions policy header not set,/socket.io/
+juice-2-all,low,Certain,1,Permissions policy header not set,/socket.io/socket.io/
+juice-2-all,low,Certain,1,Referrer-Policy header not set,/
+juice-2-all,low,Certain,1,Unencrypted communications,/
+juice-2-all,low,Certain,1,X-Content-Type-Options header missing,/socket.io/
+juice-2-all,low,Certain,1,X-Content-Type-Options header missing,/socket.io/socket.io/
+juice-2-all,low,Firm,1,CORS misconfiguration: wildcard origin,/
+juice-2-all,low,Firm,1,Sensitive fields in API response,/rest/memories
+juice-2-all,low,Tentative,1,Source code disclosure,/video/
+juice-2-all,medium,Firm,1,CSRF token missing on form with password field,/rest/user/login
+juice-2-all,medium,Firm,1,Session token in URL,/socket.io/
+juice-2-all,medium,Firm,1,Session token in URL,/socket.io/socket.io/
+vampi-1-default,info,Certain,1,OpenAPI definition found (active scan check),/openapi.json
+vampi-1-default,low,Certain,1,Unencrypted communications,/
+vampi-2-all,info,Certain,1,Email addresses disclosed,/openapi.json
+vampi-2-all,info,Certain,1,OpenAPI definition found (active scan check),/openapi.json
+vampi-2-all,info,Certain,1,OpenAPI definition found (active scan check),/openapi.yaml
+vampi-2-all,info,Certain,1,OpenAPI definition found (passive scan check),/openapi.json
+vampi-2-all,low,Certain,1,Unencrypted communications,/
+vampi-3-signed-in-openapi,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter book_title,/books/v1
+vampi-3-signed-in-openapi,high,Firm,1,File path traversal,/books/v1
+vampi-3-signed-in-openapi,high,Firm,1,SQL injection,/users/v1/name1
+vampi-3-signed-in-openapi,info,Certain,1,Email addresses disclosed,/users/v1
+vampi-3-signed-in-openapi,info,Certain,1,Email addresses disclosed,/users/v1/_debug
+vampi-3-signed-in-openapi,info,Certain,1,Email addresses disclosed,/users/v1/name1
+vampi-3-signed-in-openapi,info,Certain,1,OpenAPI definition found (active scan check),/openapi.json
+vampi-3-signed-in-openapi,info,Certain,1,OpenAPI definition found (active scan check),/openapi.yaml
+vampi-3-signed-in-openapi,low,Certain,1,Unencrypted communications,/
+vampi-3-signed-in-openapi,low,Firm,1,Active probe: permissive HTTP methods advertised via OPTIONS,/users/v1/_debug
+vampi-3-signed-in-openapi,low,Firm,1,Active probe: permissive HTTP methods advertised via OPTIONS,/users/v1/login
+vampi-3-signed-in-openapi,low,Firm,2,Active probe: permissive HTTP methods advertised via OPTIONS,/users/v1/name1
+vampi-3-signed-in-openapi,low,Firm,1,Active probe: permissive HTTP methods advertised via OPTIONS,/users/v1/name1/email
+vampi-3-signed-in-openapi,low,Firm,1,Active probe: permissive HTTP methods advertised via OPTIONS,/users/v1/name1/password
+vampi-3-signed-in-openapi,low,Firm,1,Active probe: permissive HTTP methods advertised via OPTIONS,/users/v1/register
+vampi-3-signed-in-openapi,low,Firm,1,Authentication attempts not rate limited,/users/v1/login
+vampi-3-signed-in-openapi,low,Firm,1,Sensitive fields in API response,/users/v1/_debug
+vampi-3-signed-in-openapi,medium,Firm,1,CSRF token missing on form with password field,/users/v1/login
+vampi-3-signed-in-openapi,medium,Firm,1,CSRF token missing on form with password field,/users/v1/register
+goat-1-default,high,Certain,1,Cross-site scripting (reflected),/login
+goat-1-default,high,Certain,2,Cross-site scripting (reflected),/signup
+goat-1-default,info,Certain,1,Email addresses disclosed,/signup
+goat-1-default,info,Certain,1,Input returned in response (reflected),/benefits
+goat-1-default,info,Certain,2,Input returned in response (reflected),/images/owasplogo.png
+goat-1-default,info,Certain,3,Input returned in response (reflected),/login
+goat-1-default,info,Certain,4,Input returned in response (reflected),/signup
+goat-1-default,info,Certain,1,Input returned in response (reflected),/tutorial
+goat-1-default,info,Certain,2,Input returned in response (reflected),/tutorial/a1
+goat-1-default,info,Certain,2,Input returned in response (reflected),/tutorial/a10
+goat-1-default,info,Certain,2,Input returned in response (reflected),/tutorial/a2
+goat-1-default,info,Certain,2,Input returned in response (reflected),/tutorial/a3
+goat-1-default,info,Certain,2,Input returned in response (reflected),/tutorial/a4
+goat-1-default,info,Certain,2,Input returned in response (reflected),/tutorial/a5
+goat-1-default,info,Certain,2,Input returned in response (reflected),/tutorial/a6
+goat-1-default,info,Certain,2,Input returned in response (reflected),/tutorial/a7
+goat-1-default,info,Certain,2,Input returned in response (reflected),/tutorial/a8
+goat-1-default,info,Certain,2,Input returned in response (reflected),/tutorial/a9
+goat-1-default,info,Certain,2,Input returned in response (reflected),/tutorial/redos
+goat-1-default,info,Certain,2,Input returned in response (reflected),/tutorial/ssrf
+goat-1-default,info,Certain,3,Input returned in response (reflected),/vendor/bootstrap/bootstrap.css
+goat-1-default,info,Certain,3,Input returned in response (reflected),/vendor/bootstrap/bootstrap.js
+goat-1-default,info,Certain,2,Input returned in response (reflected),/vendor/html5shiv.js
+goat-1-default,info,Certain,2,Input returned in response (reflected),/vendor/jquery.min.js
+goat-1-default,info,Certain,5,Input returned in response (reflected),/vendor/theme/font-awesome/css/font-awesome.min.css
+goat-1-default,info,Certain,3,Input returned in response (reflected),/vendor/theme/sb-admin.css
+goat-1-default,info,Firm,1,Frameable response (potential Clickjacking),/
+goat-1-default,info,Tentative,2,Path-relative style sheet import,/login
+goat-1-default,info,Tentative,2,Path-relative style sheet import,/signup
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial/a1
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial/a10
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial/a2
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial/a3
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial/a4
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial/a5
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial/a6
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial/a7
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial/a8
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial/a9
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial/redos
+goat-1-default,info,Tentative,1,Path-relative style sheet import,/tutorial/ssrf
+goat-1-default,low,Certain,1,Unencrypted communications,/
+goat-1-default,low,Firm,1,Password field with autocomplete enabled,/login
+goat-1-default,low,Firm,1,Password field with autocomplete enabled,/signup
+goat-1-default,low,Tentative,1,Vulnerable JavaScript dependency,/vendor/bootstrap/bootstrap.js
+goat-1-default,low,Tentative,1,Vulnerable JavaScript dependency,/vendor/jquery.min.js
+goat-1-default,medium,Firm,1,Cleartext submission of password,/login
+goat-1-default,medium,Firm,1,Cleartext submission of password,/signup
+goat-2-all,high,Certain,1,Cross-site scripting (reflected),/login
+goat-2-all,high,Certain,2,Cross-site scripting (reflected),/signup
+goat-2-all,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter email,/signup
+goat-2-all,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter userName,/login
+goat-2-all,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter userName,/signup
+goat-2-all,high,Tentative,1,Broken access control,/vendor/theme/sb-admin.css
+goat-2-all,info,Certain,1,Content security policy: allows clickjacking,/
+goat-2-all,info,Certain,1,Email addresses disclosed,/signup
+goat-2-all,info,Certain,1,Input returned in response (reflected),/.navbar-collapse
+goat-2-all,info,Certain,1,Input returned in response (reflected),/.row
+goat-2-all,info,Certain,1,Input returned in response (reflected),/Login/
+goat-2-all,info,Certain,4,Input returned in response (reflected),/Login/vendor/bootstrap/bootstrap.css
+goat-2-all,info,Certain,6,Input returned in response (reflected),/Login/vendor/theme/font-awesome/css/font-awesome.min.css
+goat-2-all,info,Certain,4,Input returned in response (reflected),/Login/vendor/theme/sb-admin.css
+goat-2-all,info,Certain,2,Input returned in response (reflected),/app/views
+goat-2-all,info,Certain,1,Input returned in response (reflected),/benefits
+goat-2-all,info,Certain,1,Input returned in response (reflected),/dashboard
+goat-2-all,info,Certain,2,Input returned in response (reflected),/images/owasplogo.png
+goat-2-all,info,Certain,1,Input returned in response (reflected),/learn
+goat-2-all,info,Certain,3,Input returned in response (reflected),/login
+goat-2-all,info,Certain,1,Input returned in response (reflected),/login/
+goat-2-all,info,Certain,4,Input returned in response (reflected),/login/vendor/bootstrap/bootstrap.css
+goat-2-all,info,Certain,6,Input returned in response (reflected),/login/vendor/theme/font-awesome/css/font-awesome.min.css
+goat-2-all,info,Certain,4,Input returned in response (reflected),/login/vendor/theme/sb-admin.css
+goat-2-all,info,Certain,1,Input returned in response (reflected),/logout/
+goat-2-all,info,Certain,1,Input returned in response (reflected),/profile/
+goat-2-all,info,Certain,4,Input returned in response (reflected),/signup
+goat-2-all,info,Certain,1,Input returned in response (reflected),/signup/
+goat-2-all,info,Certain,4,Input returned in response (reflected),/signup/vendor/bootstrap/bootstrap.css
+goat-2-all,info,Certain,6,Input returned in response (reflected),/signup/vendor/theme/font-awesome/css/font-awesome.min.css
+goat-2-all,info,Certain,4,Input returned in response (reflected),/signup/vendor/theme/sb-admin.css
+goat-2-all,info,Certain,1,Input returned in response (reflected),/tutorial
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/a1
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/a10
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/a2
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/a3
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/a4
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/a5
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/a6
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/a7
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/a8
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/a9
+goat-2-all,info,Certain,4,Input returned in response (reflected),/tutorial/app/cert/cert.pem
+goat-2-all,info,Certain,4,Input returned in response (reflected),/tutorial/app/cert/key.pem
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/redos
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/session
+goat-2-all,info,Certain,2,Input returned in response (reflected),/tutorial/ssrf
+goat-2-all,info,Certain,3,Input returned in response (reflected),/vendor/bootstrap/bootstrap.css
+goat-2-all,info,Certain,3,Input returned in response (reflected),/vendor/bootstrap/bootstrap.js
+goat-2-all,info,Certain,2,Input returned in response (reflected),/vendor/html5shiv.js
+goat-2-all,info,Certain,2,Input returned in response (reflected),/vendor/jquery.min.js
+goat-2-all,info,Certain,2,Input returned in response (reflected),/vendor/jquery.min.map
+goat-2-all,info,Certain,5,Input returned in response (reflected),/vendor/theme/font-awesome/css/font-awesome.min.css
+goat-2-all,info,Certain,3,Input returned in response (reflected),/vendor/theme/sb-admin.css
+goat-2-all,info,Certain,1,Source map referenced by script,/vendor/jquery.min.js
+goat-2-all,info,Firm,1,Content security policy: allows form hijacking,/
+goat-2-all,info,Firm,1,Frameable response (potential Clickjacking),/
+goat-2-all,info,Firm,1,Possible credential reference in HTML comment,/tutorial/a2
+goat-2-all,info,Firm,1,X-Powered-By header discloses technology,/
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/Login/
+goat-2-all,info,Tentative,2,Path-relative style sheet import,/login
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/login/
+goat-2-all,info,Tentative,2,Path-relative style sheet import,/signup
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/signup/
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial/a1
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial/a10
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial/a2
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial/a3
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial/a4
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial/a5
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial/a6
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial/a7
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial/a8
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial/a9
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial/redos
+goat-2-all,info,Tentative,1,Path-relative style sheet import,/tutorial/ssrf
+goat-2-all,low,Certain,1,Content security policy (CSP) header not set,/
+goat-2-all,low,Certain,1,Permissions policy header not set,/
+goat-2-all,low,Certain,1,Referrer-Policy header not set,/
+goat-2-all,low,Certain,1,Unencrypted communications,/
+goat-2-all,low,Certain,1,X-Content-Type-Options header missing,/
+goat-2-all,low,Firm,1,Cookie without SameSite attribute,/
+goat-2-all,low,Firm,1,Password field with autocomplete enabled,/Login/
+goat-2-all,low,Firm,1,Password field with autocomplete enabled,/login
+goat-2-all,low,Firm,1,Password field with autocomplete enabled,/login/
+goat-2-all,low,Firm,1,Password field with autocomplete enabled,/signup
+goat-2-all,low,Firm,1,Password field with autocomplete enabled,/signup/
+goat-2-all,low,Firm,1,Session cookie without SameSite protection,/
+goat-2-all,low,Tentative,1,Vulnerable JavaScript dependency,/vendor/bootstrap/bootstrap.js
+goat-2-all,low,Tentative,1,Vulnerable JavaScript dependency,/vendor/jquery.min.js
+goat-2-all,medium,Firm,1,Cleartext submission of password,/Login/
+goat-2-all,medium,Firm,1,Cleartext submission of password,/login
+goat-2-all,medium,Firm,1,Cleartext submission of password,/login/
+goat-2-all,medium,Firm,1,Cleartext submission of password,/signup
+goat-2-all,medium,Firm,1,Cleartext submission of password,/signup/
+goat-3-signed-in,high,Certain,1,Cross-site scripting (reflected),/allocations/2
+goat-3-signed-in,high,Certain,7,Cross-site scripting (reflected),/profile
+goat-3-signed-in,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter URL path filename,/allocations/2
+goat-3-signed-in,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter address,/profile
+goat-3-signed-in,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter bankAcc,/profile
+goat-3-signed-in,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter bankRouting,/profile
+goat-3-signed-in,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter dob,/profile
+goat-3-signed-in,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter firstName,/profile
+goat-3-signed-in,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter lastName,/profile
+goat-3-signed-in,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter memo,/memos
+goat-3-signed-in,high,Firm,1,Active probe: DOM-based cross-site scripting (reflected) via parameter ssn,/profile
+goat-3-signed-in,high,Firm,1,Active probe: stored DOM-based cross-site scripting via parameter memo,/memos
+goat-3-signed-in,high,Firm,1,NoSQL injection,/allocations/2
+goat-3-signed-in,high,Firm,1,Server-side JavaScript code injection,/contributions
+goat-3-signed-in,info,Certain,1,Backup file,/allocations/2
+goat-3-signed-in,info,Certain,1,Content security policy: allows clickjacking,/
+goat-3-signed-in,info,Certain,1,Content type is not specified,/research
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/.navbar-collapse
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/.row
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/Login/
+goat-3-signed-in,info,Certain,4,Input returned in response (reflected),/Login/vendor/bootstrap/bootstrap.css
+goat-3-signed-in,info,Certain,6,Input returned in response (reflected),/Login/vendor/theme/font-awesome/css/font-awesome.min.css
+goat-3-signed-in,info,Certain,4,Input returned in response (reflected),/Login/vendor/theme/sb-admin.css
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/QHteDNBW
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/allocations/
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/allocations/2
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/app/views
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/benefits
+goat-3-signed-in,info,Certain,5,Input returned in response (reflected),/contributions
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/dashboard
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/images/owasplogo.png
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/js/chart/chart-data-morris.js
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/js/tour/redirects-steps.js
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/learn
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/login
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/login/
+goat-3-signed-in,info,Certain,4,Input returned in response (reflected),/login/vendor/bootstrap/bootstrap.css
+goat-3-signed-in,info,Certain,6,Input returned in response (reflected),/login/vendor/theme/font-awesome/css/font-awesome.min.css
+goat-3-signed-in,info,Certain,4,Input returned in response (reflected),/login/vendor/theme/sb-admin.css
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/memos
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/path
+goat-3-signed-in,info,Certain,9,Input returned in response (reflected),/profile
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/profile/
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/research
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/signup
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/signup/
+goat-3-signed-in,info,Certain,4,Input returned in response (reflected),/signup/vendor/bootstrap/bootstrap.css
+goat-3-signed-in,info,Certain,6,Input returned in response (reflected),/signup/vendor/theme/font-awesome/css/font-awesome.min.css
+goat-3-signed-in,info,Certain,4,Input returned in response (reflected),/signup/vendor/theme/sb-admin.css
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/tutorial
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/a1
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/a10
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/a2
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/a3
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/a4
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/a5
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/a6
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/a7
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/a8
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/a9
+goat-3-signed-in,info,Certain,4,Input returned in response (reflected),/tutorial/app/cert/cert.pem
+goat-3-signed-in,info,Certain,4,Input returned in response (reflected),/tutorial/app/cert/key.pem
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/redos
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/session
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/tutorial/ssrf
+goat-3-signed-in,info,Certain,1,Input returned in response (reflected),/undefined
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/vendor/bootstrap/bootstrap-tour.css
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/vendor/bootstrap/bootstrap-tour.js
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/vendor/bootstrap/bootstrap.css
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/vendor/bootstrap/bootstrap.js
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/vendor/chart/morris-0.4.3.min.js
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/vendor/chart/raphael-min.js
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/vendor/html5shiv.js
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/vendor/jquery.min.js
+goat-3-signed-in,info,Certain,2,Input returned in response (reflected),/vendor/jquery.min.map
+goat-3-signed-in,info,Certain,5,Input returned in response (reflected),/vendor/theme/font-awesome/css/font-awesome.min.css
+goat-3-signed-in,info,Certain,3,Input returned in response (reflected),/vendor/theme/sb-admin.css
+goat-3-signed-in,info,Certain,2,Input returned in response (stored),/memos
+goat-3-signed-in,info,Certain,1,Source map referenced by script,/vendor/jquery.min.js
+goat-3-signed-in,info,Firm,1,Content security policy: allows form hijacking,/
+goat-3-signed-in,info,Firm,1,Frameable response (potential Clickjacking),/
+goat-3-signed-in,info,Firm,1,Link manipulation (reflected),/learn
+goat-3-signed-in,info,Firm,1,Link manipulation (reflected),/profile
+goat-3-signed-in,info,Firm,1,Link manipulation (stored),/memos
+goat-3-signed-in,info,Firm,1,Possible credential reference in HTML comment,/tutorial/a2
+goat-3-signed-in,info,Firm,1,Suspicious input transformation (reflected),/memos
+goat-3-signed-in,info,Firm,1,Suspicious input transformation (stored),/memos
+goat-3-signed-in,info,Firm,1,X-Powered-By header discloses technology,/
+goat-3-signed-in,info,Tentative,1,Broken access control,/Login/
+goat-3-signed-in,info,Tentative,1,Broken access control,/images/owasplogo.png
+goat-3-signed-in,info,Tentative,1,Broken access control,/js/chart/chart-data-morris.js
+goat-3-signed-in,info,Tentative,1,Broken access control,/js/tour/redirects-steps.js
+goat-3-signed-in,info,Tentative,1,Broken access control,/login
+goat-3-signed-in,info,Tentative,1,Broken access control,/login/
+goat-3-signed-in,info,Tentative,1,Broken access control,/signup
+goat-3-signed-in,info,Tentative,1,Broken access control,/signup/
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial/a1
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial/a10
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial/a2
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial/a3
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial/a4
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial/a5
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial/a6
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial/a7
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial/a8
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial/a9
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial/redos
+goat-3-signed-in,info,Tentative,1,Broken access control,/tutorial/ssrf
+goat-3-signed-in,info,Tentative,1,Broken access control,/vendor/bootstrap/bootstrap-tour.css
+goat-3-signed-in,info,Tentative,1,Broken access control,/vendor/bootstrap/bootstrap-tour.js
+goat-3-signed-in,info,Tentative,1,Broken access control,/vendor/bootstrap/bootstrap.css
+goat-3-signed-in,info,Tentative,1,Broken access control,/vendor/bootstrap/bootstrap.js
+goat-3-signed-in,info,Tentative,1,Broken access control,/vendor/chart/morris-0.4.3.min.js
+goat-3-signed-in,info,Tentative,1,Broken access control,/vendor/chart/raphael-min.js
+goat-3-signed-in,info,Tentative,1,Broken access control,/vendor/html5shiv.js
+goat-3-signed-in,info,Tentative,1,Broken access control,/vendor/jquery.min.js
+goat-3-signed-in,info,Tentative,1,Broken access control,/vendor/theme/font-awesome/css/font-awesome.min.css
+goat-3-signed-in,info,Tentative,1,Broken access control,/vendor/theme/sb-admin.css
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/Login/
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/login
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/login/
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/signup
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/signup/
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial/a1
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial/a10
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial/a2
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial/a3
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial/a4
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial/a5
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial/a6
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial/a7
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial/a8
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial/a9
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial/redos
+goat-3-signed-in,info,Tentative,1,Path-relative style sheet import,/tutorial/ssrf
+goat-3-signed-in,low,Certain,1,Content security policy (CSP) header not set,/
+goat-3-signed-in,low,Certain,1,Open redirection (reflected),/learn
+goat-3-signed-in,low,Certain,1,Permissions policy header not set,/
+goat-3-signed-in,low,Certain,1,Referrer-Policy header not set,/
+goat-3-signed-in,low,Certain,1,Unencrypted communications,/
+goat-3-signed-in,low,Certain,1,X-Content-Type-Options header missing,/
+goat-3-signed-in,low,Firm,1,Password field with autocomplete enabled,/Login/
+goat-3-signed-in,low,Firm,1,Password field with autocomplete enabled,/login
+goat-3-signed-in,low,Firm,1,Password field with autocomplete enabled,/login/
+goat-3-signed-in,low,Firm,1,Password field with autocomplete enabled,/signup
+goat-3-signed-in,low,Firm,1,Password field with autocomplete enabled,/signup/
+goat-3-signed-in,low,Tentative,1,Client-side HTTP parameter pollution (reflected),/learn
+goat-3-signed-in,low,Tentative,1,Client-side HTTP parameter pollution (reflected),/profile
+goat-3-signed-in,low,Tentative,1,Vulnerable JavaScript dependency,/vendor/bootstrap/bootstrap.js
+goat-3-signed-in,low,Tentative,1,Vulnerable JavaScript dependency,/vendor/jquery.min.js
+goat-3-signed-in,medium,Firm,1,Cleartext submission of password,/Login/
+goat-3-signed-in,medium,Firm,1,Cleartext submission of password,/login
+goat-3-signed-in,medium,Firm,1,Cleartext submission of password,/login/
+goat-3-signed-in,medium,Firm,1,Cleartext submission of password,/signup
+goat-3-signed-in,medium,Firm,1,Cleartext submission of password,/signup/
+goat-3-signed-in,medium,Tentative,1,Cross-site request forgery,/contributions
+goat-3-signed-in,medium,Tentative,1,Cross-site request forgery,/memos
+goat-3-signed-in,medium,Tentative,1,Cross-site request forgery,/profile
