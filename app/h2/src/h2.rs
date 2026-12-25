@@ -333,6 +333,11 @@ struct StreamRx {
     odd: Vec<String>,
 }
 
+/// The version in the status line of a recorded HTTP/2 response. A client
+/// that speaks HTTP/1.1 gets `HTTP/1.1` on the wire (see `head_h1` and the
+/// proxy's `response_as_http1`).
+pub const RECORDED: &str = "HTTP/2";
+
 impl StreamRx {
     fn new(stream_window: i64) -> Self {
         StreamRx {
@@ -356,10 +361,17 @@ impl StreamRx {
         }
     }
 
-    /// The HTTP/1.1 head of the response so far (no framing headers).
+    /// The HTTP/1.1 head of the response so far (no framing headers), as
+    /// it goes to a client that speaks HTTP/1.1.
     fn head_h1(&self, framing: &str) -> Vec<u8> {
+        self.head("HTTP/1.1", framing)
+    }
+
+    /// The head of the response so far under `version`: `HTTP/1.1` on the
+    /// wire to a client, [`RECORDED`] in what the exchange is kept as.
+    fn head(&self, version: &str, framing: &str) -> Vec<u8> {
         let status = self.status.as_deref().unwrap_or("502");
-        let mut out = format!("HTTP/1.1 {status}\r\n").into_bytes();
+        let mut out = format!("{version} {status}\r\n").into_bytes();
         for (k, v) in &self.headers {
             let lower = k.to_ascii_lowercase();
             if lower == "content-length"
@@ -521,16 +533,19 @@ impl StreamRx {
         }
     }
 
-    /// Normalize to the HTTP/1.1 shape the rest of the app understands. Any
-    /// upstream `content-length`/`transfer-encoding` is replaced so the view
-    /// never carries two framing headers.
+    /// Normalize to the HTTP/1 text shape the rest of the app understands,
+    /// with the version the server spoke in its status line ([`RECORDED`],
+    /// #2077), as a request shown as `HTTP/2` has it. HTTP/2 has no reason
+    /// phrase, so none is written. Any upstream
+    /// `content-length`/`transfer-encoding` is replaced so the view never
+    /// carries two framing headers.
     fn finish(self) -> Result<Vec<u8>, StreamError> {
         if self
             .mode
             .is_some_and(|m| m != webprobe_support::streaming::BodyMode::Buffer)
         {
             // Streamed or cut after the head: the head is the message.
-            return Ok(self.head_h1(""));
+            return Ok(self.head(RECORDED, ""));
         }
         let last_chunk = (!self.trailers.is_empty()).then(|| self.last_chunk());
         let status = self
@@ -545,7 +560,7 @@ impl StreamRx {
             )));
         }
         let mut out = Vec::with_capacity(256 + self.body.len());
-        out.extend_from_slice(format!("HTTP/1.1 {status}\r\n").as_bytes());
+        out.extend_from_slice(format!("{RECORDED} {status}\r\n").as_bytes());
         for (k, v) in &self.headers {
             let lower = k.to_ascii_lowercase();
             if lower == "content-length"
@@ -2113,7 +2128,7 @@ mod tests {
         let answer = conn.exchange(&get_request(), None).unwrap();
         assert_eq!(
             String::from_utf8(answer).unwrap(),
-            "HTTP/1.1 200\r\nx-a: 1\\r\\nSet-Cookie: b=2\\0\r\nx-c: 3\r\nContent-Length: 0\r\n\r\n"
+            "HTTP/2 200\r\nx-a: 1\\r\\nSet-Cookie: b=2\\0\r\nx-c: 3\r\nContent-Length: 0\r\n\r\n"
         );
         assert_eq!(conn.take_odd_headers(), ["x-a"]);
         assert!(conn.take_odd_headers().is_empty());
@@ -2186,10 +2201,10 @@ mod tests {
             ..get_request()
         };
         let answer = conn.exchange(&upload, None).unwrap();
-        assert!(answer.starts_with(b"HTTP/1.1 413"));
+        assert!(answer.starts_with(b"HTTP/2 413"));
         assert!(conn.idle(), "nothing more comes on the old stream");
         let answer = conn.exchange(&get_request(), None).unwrap();
-        assert!(answer.starts_with(b"HTTP/1.1 200"));
+        assert!(answer.starts_with(b"HTTP/2 200"));
         assert_eq!(resets(&conn.into_inner().out), [(1, CANCEL)]);
     }
 
@@ -2203,7 +2218,7 @@ mod tests {
             (FRAME_HEADERS, ends, 0x8000_0001, &head),
         ]));
         let answer = conn.exchange(&get_request(), None).unwrap();
-        assert!(answer.starts_with(b"HTTP/1.1 200"));
+        assert!(answer.starts_with(b"HTTP/2 200"));
     }
 
     /// R-06: an event-stream response over an h2 upstream goes to the sink
@@ -2244,10 +2259,11 @@ mod tests {
         let mut rec = Rec(Vec::new(), Vec::new(), None, 0);
         let head = exchange(&mut scripted(&frames), &get_request(), Some(&mut rec)).unwrap();
         assert!(
-            String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200")
-                && head.ends_with(b"\r\n\r\n")
+            String::from_utf8_lossy(&head).starts_with("HTTP/2 200") && head.ends_with(b"\r\n\r\n")
         );
         let wire = String::from_utf8_lossy(&rec.0).into_owned();
+        // #2077: what is kept says HTTP/2, what the client gets HTTP/1.1.
+        assert!(wire.starts_with("HTTP/1.1 200\r\n"), "{wire}");
         assert!(wire.contains("Transfer-Encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n9\r\ndata: 2\n\n\r\n0\r\n\r\n"), "{wire}");
         assert_eq!(rec.1, b"data: 1\n\ndata: 2\n\n");
         assert_eq!((rec.2, rec.3 >= 2), (Some(true), true));
@@ -2268,6 +2284,7 @@ mod tests {
                 webprobe_support::streaming::BodyMode::Buffer
             }
             fn oversized(&mut self, head: &[u8]) -> bool {
+                // What the sink gets goes to the client: HTTP/1.1.
                 assert!(head.starts_with(b"HTTP/1.1 200"));
                 self.takes
             }
@@ -2476,7 +2493,7 @@ mod tests {
         ]);
         let resp = exchange(&mut s, &get_request(), None).expect("reassembled response");
         let text = String::from_utf8_lossy(&resp);
-        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+        assert!(text.starts_with("HTTP/2 200"), "{text}");
         assert!(text.contains("content-type: text/plain"), "{text}");
     }
 
@@ -2593,7 +2610,7 @@ mod tests {
         };
         let resp = exchange(&mut tcp, &req, None).expect("flow-controlled upload");
         t.join().unwrap();
-        assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200"));
+        assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/2 200"));
         assert!(resp.ends_with(b"ok"));
     }
 
@@ -2705,9 +2722,9 @@ mod tests {
         ];
         let mut conn = Conn::new(scripted(&frames));
         let r1 = conn.exchange(&get_request(), None).unwrap();
-        assert!(String::from_utf8_lossy(&r1).starts_with("HTTP/1.1 200"));
+        assert!(String::from_utf8_lossy(&r1).starts_with("HTTP/2 200"));
         let r2 = conn.exchange(&get_request(), None).unwrap();
-        assert!(String::from_utf8_lossy(&r2).starts_with("HTTP/1.1 201"));
+        assert!(String::from_utf8_lossy(&r2).starts_with("HTTP/2 201"));
         assert!(conn.idle());
         // The writes hold preface, SETTINGS, HEADERS on stream 1, HEADERS on
         // stream 3 — parse the frame headers to prove the ids.
@@ -2745,13 +2762,13 @@ mod tests {
         assert_eq!((id1, id3), (1, 3));
         conn.pump(id3, None, &mut None).unwrap();
         let s3 = conn.streams.remove(&id3).unwrap();
-        assert!(String::from_utf8_lossy(&s3.finish().unwrap()).starts_with("HTTP/1.1 204"));
+        assert!(String::from_utf8_lossy(&s3.finish().unwrap()).starts_with("HTTP/2 204"));
         // Stream 1 was untouched by stream 3's completion.
         conn.pump(id1, None, &mut None).unwrap();
         let s1 = conn.streams.remove(&id1).unwrap();
         let r1 = String::from_utf8_lossy(&s1.finish().unwrap()).into_owned();
         assert!(
-            r1.starts_with("HTTP/1.1 200") && r1.ends_with("hello"),
+            r1.starts_with("HTTP/2 200") && r1.ends_with("hello"),
             "{r1}"
         );
         assert!(conn.idle());
@@ -2777,7 +2794,7 @@ mod tests {
         // The reset dropped stream 3's state; stream 1 completed normally.
         assert!(!conn.streams.contains_key(&id3));
         let s1 = conn.streams.remove(&id1).unwrap();
-        assert!(String::from_utf8_lossy(&s1.finish().unwrap()).starts_with("HTTP/1.1 200"));
+        assert!(String::from_utf8_lossy(&s1.finish().unwrap()).starts_with("HTTP/2 200"));
 
         // REFUSED_STREAM on the active stream: retryable.
         let refused: [(u8, u8, u32, &[u8]); 2] = [
@@ -2866,7 +2883,7 @@ mod tests {
         ];
         let mut conn = Conn::new(scripted(&frames));
         let resp = conn.exchange(&get_request(), None).expect("exchange");
-        assert!(resp.starts_with(b"HTTP/1.1 200"));
+        assert!(resp.starts_with(b"HTTP/2 200"));
         // Find the client's first HEADERS frame and decode its block with a
         // zero-sized dynamic table: no indexing, no dynamic references.
         let out = &conn.get_mut().out;
@@ -2992,7 +3009,7 @@ mod tests {
         let resp = conn
             .exchange(&get_request(), None)
             .expect("the answer the peer sent before closing");
-        assert!(resp.starts_with(b"HTTP/1.1 200"));
+        assert!(resp.starts_with(b"HTTP/2 200"));
         assert!(resp.ends_with(b"payload") || resp.windows(7).any(|w| w == b"payload"));
         assert!(!conn.idle(), "a connection that lost a write is not reused");
         assert!(conn.exchange(&get_request(), None).is_err());
@@ -3020,7 +3037,7 @@ mod tests {
         let mut conn = Conn::new(scripted(&refs));
         for _ in 0..RESPONSES {
             let resp = conn.exchange(&get_request(), None).expect("exchange");
-            assert!(resp.starts_with(b"HTTP/1.1 200"));
+            assert!(resp.starts_with(b"HTTP/2 200"));
             assert_eq!(
                 resp.len() - resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap() - 4,
                 15_000
@@ -3081,7 +3098,7 @@ mod tests {
             ];
             let mut conn = Conn::new(scripted(&frames));
             let resp = conn.exchange(&get_request(), None).expect("exchange");
-            assert!(resp.starts_with(b"HTTP/1.1 200"), "code {code}");
+            assert!(resp.starts_with(b"HTTP/2 200"), "code {code}");
             // GOAWAY received: finish in-flight work but never reuse.
             assert!(!conn.idle(), "code {code}");
             assert!(conn.start_request(&get_request()).is_err(), "code {code}");
@@ -3140,7 +3157,7 @@ mod tests {
         ];
         let mut conn = Conn::new(scripted(&frames));
         let resp = conn.exchange(&get_request(), None).expect("exchange");
-        assert!(resp.starts_with(b"HTTP/1.1 200"));
+        assert!(resp.starts_with(b"HTTP/2 200"));
         assert!(!conn.idle());
         assert!(conn.start_request(&get_request()).is_err());
     }

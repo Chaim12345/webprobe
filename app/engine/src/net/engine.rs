@@ -1508,7 +1508,7 @@ pub(crate) fn request_keeps_alive(req: &[u8]) -> bool {
 
 /// A streamed response's head allows more requests after it: HTTP/1.1,
 /// self-delimited (not read-until-close), no `Connection: close`.
-fn stream_head_reusable(head: &[u8], method: &str) -> bool {
+pub(super) fn stream_head_reusable(head: &[u8], method: &str) -> bool {
     let parts = util::parse_http(head);
     if !parts.first.starts_with("HTTP/1.1") {
         return false;
@@ -1794,7 +1794,7 @@ pub(super) fn deliver<S: ProxyIo>(
         && host.eq_ignore_ascii_case("webprobe")
         && let Some(resp) = browser_link_response(shared, &path_of(&parts))
     {
-        let _ = stream.write_all(&resp);
+        let _ = stream.write_all(&super::tool_log::response_as_http1(&resp));
         let _ = stream.flush();
         shared.log("Served a stored message for the browser");
         return true;
@@ -2291,7 +2291,11 @@ pub(super) fn deliver<S: ProxyIo>(
                 .nth(1)
                 .unwrap_or("")
                 .to_string();
-            let wrote = stream.write_all(&resp).is_ok() && stream.flush().is_ok();
+            // What is kept says HTTP/2 for a server that spoke it (#2077);
+            // the client gets HTTP/1.1, which a stream of an HTTP/2 client
+            // takes as well.
+            let wire = super::tool_log::response_as_http1(&resp);
+            let wrote = stream.write_all(&wire).is_ok() && stream.flush().is_ok();
             // The client connection stays open only when the upstream read
             // proved a complete self-delimited response (authoritative
             // outcome), the headers allow it, and the bytes actually sent
@@ -2301,9 +2305,10 @@ pub(super) fn deliver<S: ProxyIo>(
             let reusable = wrote
                 && client_keeps
                 && exchange_reusable
-                && super::conn_reuse::response_headers_allow_reuse(&resp)
-                && stream_head_reusable(&resp, &parts.method)
-                && webprobe_codec::codec::body_complete(&resp, &parts.method);
+                && super::conn_reuse::response_headers_allow_reuse(&wire)
+                && stream_head_reusable(&wire, &parts.method)
+                && webprobe_codec::codec::body_complete(&wire, &parts.method);
+            drop(wire);
             let orig_req = original_request(arrived, req_hist);
             let id = if let Some(received) = received {
                 // An incomplete exchange keeps the wire bytes as received:
