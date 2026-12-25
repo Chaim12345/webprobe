@@ -147,7 +147,7 @@ jobs:
           WEBPROBE_REQUIRE_JAVA: '1'
           WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
           WEBPROBE_BURP_LEGACY_JAR: ${{ runner.temp }}/burp-extender-api.jar
-        run: cargo test -p webprobe-engine -p webprobe-active-checks --locked ext_host::tests::legacy_ -- --test-threads=1
+        run: cargo test -p webprobe-engine-base -p webprobe-active-checks --locked ext_host::tests::legacy_ -- --test-threads=1
       - name: Staged extension jars in a headless scan (required, #964)
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
         env:

@@ -54,13 +54,13 @@ jobs:
           save-if: ${{ github.event_name == 'schedule' }}
       - name: Build the engine test binary
         working-directory: app
-        run: cargo +1.100.0 test -p webprobe-engine --locked --lib --no-run
+        run: cargo +1.100.0 test -p webprobe-engine-base --locked --lib --no-run
       - name: Resolve the test binary
         working-directory: app
         # cargo prints the exact path; it can sit under build/*/out rather
         # than deps, so take the printed Executable line, not a glob.
         run: |
-          BIN=$(cargo +1.100.0 test -p webprobe-engine --locked --lib --no-run --message-format=json 2>/dev/null \
+          BIN=$(cargo +1.100.0 test -p webprobe-engine-base --locked --lib --no-run --message-format=json 2>/dev/null \
             | python3 -c "import json,sys; print([json.loads(l)['executable'] for l in sys.stdin if '\"executable\"' in l and json.loads(l).get('executable')][0])")
           mkdir -p /tmp/engine-test-binary
           cp "$BIN" /tmp/engine-test-binary/webprobe_engine
