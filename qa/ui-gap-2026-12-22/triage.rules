@@ -8,9 +8,9 @@ present | Dashboard/Target/Settings|Dashboard|Target | (Expand|Collapse) all | t
 present | Target | Expand | a click on the section
 present | Dashboard | Resource | the step is called "Resource pool"
 present | Dashboard | Go to custom scan checks | Extensions > Custom scan checks
-missing | Dashboard | Check runs | UG-19
+not planned | Dashboard | Check runs | every check of a loaded extension runs, as often as it was registered for; "Loaded" in Extensions turns them off
 not a control | Target | Site map filter | the name of the filter bar, which reads "Filter: ..."
-missing | Target | Engagement tools > Simulate manual testing | UG-19
+missing | Target | Engagement tools > Simulate manual testing | UG-19; waits for the decision in #1710
 present | Intruder | Fuzzing - email splitting at\.\.\. | "Fuzzing - email splitting attacks", cut short in Burp's list
 present | Intruder | Convert selection > .* | same submenu of the message editor
 not planned | Collaborator | Don't show this again | the introduction has no such notice
@@ -33,7 +33,7 @@ present | Menu bar | Intruder > Do (passive|active) scan | Intruder > Scan defin
 not a control | Top bar | p\.burp | the object name of an icon
 present | Dashboard | Options | the filter bar of the task's log
 present | Dashboard | Rename task | the pencil beside the task's name
-missing | Dashboard | Detection methods | UG-19
+present | Dashboard | Detection methods | beside each type under "Select individual issues"
 present | Logger|Dashboard | Query|Param count | the Logger's columns
 present | Logger|Dashboard | Start response timer | the Logger's column
 present | Proxy | Start response timer | a column of the history, off by default
@@ -89,7 +89,7 @@ present | Settings | Wrap text | User interface > Side panel
 present | Settings | Message editor (request|response) views|Header | User interface > Message editor
 present | Settings | Change font \.\.\.|Font | Settings > User interface > Message editor: a font file
 present | Settings | Hide decoded text on hover | User interface > Message editor
-missing | Settings | HTML rendering|Make additional HTTP requests if required to render the page | UG-19
+not planned | Settings | HTML rendering|Make additional HTTP requests if required to render the page | Render never reaches the network, so looking at a stored response tells its server nothing
 present | Settings | Action|Category | User interface > Hotkeys
 present | Settings | Display|Theme | "Appearance"
 present | Settings | \d+ | an entry of the font size list; here a number field
@@ -110,4 +110,4 @@ not planned | Settings | AI features|Disable AI features | AI is off until the u
 present | Settings | Automatically update installed BApps on startup | Extensions settings; off by default
 present | Settings | Load behavior | "Automatically reload extensions on startup"
 present | Settings | Hide dialog on reload | "Hide the load dialog when an extension loads successfully"
-missing | Settings | Ruby environment|Location of JRuby JAR file | UG-19: Ruby extensions do not load
+present | Settings | Ruby environment|Location of JRuby JAR file | Extensions settings

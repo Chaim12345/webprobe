@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use crate::bapp_bundle::StoreError;
-use crate::bapp_bundle::{entry_point, python_entry, unzip};
+use crate::bapp_bundle::{entry_point, script_entry, unzip};
 use crate::net::Shared;
 
 /// The store's list: a "Version: 0" line, then one base64 record per line.
@@ -105,16 +105,16 @@ impl Bapp {
         self.rating.min(500) as f32 / 100.0
     }
 
-    /// Whether WebProbe can load it: Java always; Python with a Jython JAR
-    /// (Extensions > Extension settings); Ruby not at all.
+    /// Whether WebProbe can load it: Java always; Python and Ruby with a
+    /// Jython or JRuby JAR (Extensions > Extension settings).
     pub fn can_load(&self) -> Result<(), StoreError> {
         if self.revoked {
             return Err("PortSwigger has withdrawn this BApp.".into());
         }
         match self.kind {
-            // With no Jython JAR set, Install fetches one first (ensure_jython).
-            BappKind::Java | BappKind::Python => Ok(()),
-            BappKind::Ruby => Err("Ruby (JRuby) BApps are not supported.".into()),
+            // With no Jython JAR set, Install fetches one first
+            // (ensure_jython); with no JRuby JAR it says where to set one.
+            BappKind::Java | BappKind::Python | BappKind::Ruby => Ok(()),
             BappKind::Other(code) => Err(format!("Unknown BApp type {code}.").into()),
         }
     }
@@ -535,7 +535,7 @@ pub fn is_from(source: &str, uuid: &str) -> bool {
 
 /// Download a BApp's bundle and work out what to load: the bundle itself
 /// for Java (the Montoya bridge unpacks its nested jars), the entry-point
-/// script unpacked from it for Python.
+/// script unpacked from it for Python and Ruby.
 fn download(
     shared: &Shared,
     b: &Bapp,
@@ -580,7 +580,7 @@ fn download(
         bundle.display()
     ));
     let source = match b.kind {
-        BappKind::Python => {
+        BappKind::Python | BappKind::Ruby => {
             // A file of an earlier unpacking that this bundle does not have
             // must not stay importable.
             let unpacked = dir.join("files");
@@ -589,13 +589,13 @@ fn download(
                     .map_err(|e| format!("{}: {e}", unpacked.display()))?;
             }
             let files = unzip(&bytes, &unpacked)?;
-            // The manifest's EntryPoint, else the one .py that defines
+            // The manifest's EntryPoint, else the one script that defines
             // BurpExtender; never a guess by zip order (#1679).
             let entry = entry_point(&bytes)
                 .and_then(|e| files.iter().find(|f| f.ends_with(&e)).cloned())
-                .or_else(|| python_entry(&files))
+                .or_else(|| script_entry(&files))
                 .ok_or(
-                    "the bundle names no Python entry point and no single .py file defines BurpExtender",
+                    "the bundle names no entry point and no single script defines BurpExtender",
                 )?;
             entry.to_string_lossy().into_owned()
         }
@@ -756,6 +756,12 @@ fn install(shared: &Arc<Shared>, b: &Bapp, with: &Install<'_>) -> Result<String,
     if b.kind == BappKind::Python {
         (with.jython)(shared)
             .map_err(|e| failed(format!("Jython is needed and could not be set up: {e}").into()))?;
+    }
+    let jruby = || crate::ext_store::load_ext_settings().jruby_jar();
+    if b.kind == BappKind::Ruby && !jruby().is_some_and(|p| p.is_file()) {
+        return Err(failed(
+            "a Ruby BApp needs a complete JRuby JAR: set its location under Extensions > Extensions settings, Ruby environment".into(),
+        ));
     }
     let mut item = download(shared, b, &with.store).map_err(failed)?;
     let old = take_installed(shared, &b.uuid, &item.source);
@@ -1209,7 +1215,7 @@ mod tests {
 
         let python = bapp(8, BappKind::Python);
         let err = fetch(&python, zip_of(&[("a.py", b"x = 1\n", false)])).unwrap_err();
-        assert!(err.0.contains("no Python entry point"), "{err}");
+        assert!(err.0.contains("no entry point"), "{err}");
         let body = b"class BurpExtender: pass\n";
         let item = fetch(&python, zip_of(&[("main.py", body, true)])).unwrap();
         assert!(item.source.ends_with("main.py"));
@@ -1217,6 +1223,10 @@ mod tests {
             !folder.0.join(UUID).join("8/files/a.py").exists(),
             "a file of the unpacking before is gone"
         );
+        let ruby = bapp(9, BappKind::Ruby);
+        let body = b"class BurpExtender\nend\n";
+        let item = fetch(&ruby, zip_of(&[("main.rb", body, true)])).unwrap();
+        assert!(item.source.ends_with("main.rb"));
     }
 
     /// #1680: Jython is fetched once and set, a jar that is set is used, and

@@ -144,6 +144,7 @@ mod scan_config_ui;
 mod scan_library_ui;
 mod sensitive_ui;
 mod settings_dialog;
+mod settings_names;
 mod settings_pages;
 mod short_names_ui;
 mod shortcuts;

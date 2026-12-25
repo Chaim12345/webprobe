@@ -278,6 +278,21 @@ fn extension_settings(app: &mut App, ui: &mut Ui) {
             .size(12.0)
             .color(theme::ink_dim()),
     );
+    ui.add_space(6.0);
+    ui.label(RichText::new("Ruby environment").strong().size(13.0));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Location of JRuby JAR file").size(12.5));
+        ui.add(
+            egui::TextEdit::singleline(&mut s.jruby_jar)
+                .hint_text("/path/to/jruby-complete-10.1.3.1.jar")
+                .desired_width(320.0),
+        );
+    });
+    ui.label(
+        RichText::new("Ruby (.rb) extensions use the legacy Extender API and run in the complete JRuby JAR you choose; WebProbe does not include or download JRuby.")
+            .size(12.0)
+            .color(theme::ink_dim()),
+    );
     if s != before
         && let Err(e) = webprobe_core::ext_store::save_ext_settings(&s)
     {
@@ -1852,7 +1867,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                 ui.radio_value(
                     &mut app.ext.add_kind,
                     webprobe_core::ext_store::Kind::Java,
-                    "Java or Python (sidecar JVM)",
+                    "Java, Python or Ruby (sidecar JVM)",
                 );
                 ui.radio_value(
                     &mut app.ext.add_kind,
@@ -1867,7 +1882,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                         "python3 -I extensions/examples/marker_reflection.py",
                     ),
                     webprobe_core::ext_store::Kind::Java => {
-                        ("Extension file (.jar or .py):", "/path/to/extension.jar")
+                        ("Extension file (.jar, .py or .rb):", "/path/to/extension.jar")
                     }
                     webprobe_core::ext_store::Kind::Wasm => (
                         "Extension manifest (extension.toml):",

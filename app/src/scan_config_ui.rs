@@ -404,6 +404,7 @@ fn error_handling_editor(ui: &mut Ui, c: &mut crate::scan_config::ScanConfig, sa
 fn individual_issues(
     ui: &mut Ui,
     selected: &mut std::collections::BTreeMap<u32, bool>,
+    methods_off: &mut std::collections::BTreeSet<(u32, String)>,
     every_type: bool,
 ) {
     let id = ui.make_persistent_id("issues_filter");
@@ -439,11 +440,56 @@ fn individual_issues(
                 } else {
                     name.clone()
                 };
-                if ui.checkbox(&mut on, label).changed() {
-                    selected.insert(*id, on);
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut on, label).changed() {
+                        selected.insert(*id, on);
+                    }
+                    if detection_methods(ui, *id, methods_off) {
+                        // A file names the methods inside the type's entry.
+                        selected.entry(*id).or_insert(on);
+                    }
+                });
+            }
+        });
+}
+
+/// The ways WebProbe finds issue type `id` that can be left out one by one.
+/// True when a switch was changed.
+fn detection_methods(
+    ui: &mut Ui,
+    id: u32,
+    off: &mut std::collections::BTreeSet<(u32, String)>,
+) -> bool {
+    use webprobe_core::scan::{check_method, checks_for_issue_type};
+    let methods: std::collections::BTreeSet<&str> = (checks_for_issue_type(id).into_iter())
+        .filter_map(check_method)
+        .collect();
+    if methods.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    let is_off = |off: &std::collections::BTreeSet<(u32, String)>, method: &str| {
+        off.contains(&(id, method.to_string()))
+    };
+    let on = methods.iter().filter(|m| !is_off(off, m)).count();
+    ui.push_id(id, |ui| {
+        let title = format!("Detection methods: {on} of {}", methods.len());
+        ui.menu_button(title, |ui| {
+            for method in &methods {
+                let mut on = !is_off(off, method);
+                if ui.checkbox(&mut on, *method).changed() {
+                    let entry = (id, method.to_string());
+                    if on {
+                        off.remove(&entry);
+                    } else {
+                        off.insert(entry);
+                    }
+                    changed = true;
                 }
             }
         });
+    });
+    changed
 }
 
 /// Burp's "Issues reported": the scan types, or an individual selection of
@@ -474,6 +520,9 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
         f.selected = individual.then(Default::default);
         // A selection made here starts empty and lists every type it runs.
         f.only_selected = individual;
+        if !individual {
+            f.methods_off.clear();
+        }
     }
     if let Some(sel) = &mut f.selected {
         if !f.only_selected {
@@ -494,7 +543,7 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
                 .color(crate::theme::warn()),
             );
         }
-        individual_issues(ui, sel, f.only_selected);
+        individual_issues(ui, sel, &mut f.methods_off, f.only_selected);
     } else {
         ui.horizontal_wrapped(|ui| {
             for (bit, label) in [
@@ -586,7 +635,7 @@ mod tests {
         webprobe_passive_checks::register();
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let mut selected = Default::default();
+        let (mut selected, mut off) = Default::default();
         let mut shown = |filter: &str, every_type: bool| {
             let mut found: Vec<String> = Vec::new();
             for _ in 0..2 {
@@ -598,7 +647,7 @@ mod tests {
                     egui::CentralPanel::default().show(ui, |ui| {
                         let id = ui.make_persistent_id("issues_filter");
                         ui.data_mut(|d| d.insert_temp(id, filter.to_string()));
-                        individual_issues(ui, &mut selected, every_type);
+                        individual_issues(ui, &mut selected, &mut off, every_type);
                     });
                 });
                 found.clear();
@@ -614,8 +663,81 @@ mod tests {
         let found = shown("sql INJ", true);
         assert!(found.iter().any(|t| t == "SQL injection"), "{found:?}");
         assert!(!found.iter().any(|t| t.contains("ViewState")), "{found:?}");
+        // The types WebProbe finds in more than one way say so.
+        assert!(
+            found.iter().any(|t| t == "Detection methods: 3 of 3"),
+            "{found:?}"
+        );
         let found = shown("", false);
         assert!(!found.iter().any(|t| t == "SQL injection"), "{found:?}");
-        assert!(selected.is_empty(), "showing changes nothing");
+        assert!(
+            selected.is_empty() && off.is_empty(),
+            "showing changes nothing"
+        );
+    }
+
+    /// A method turned off in the menu is one the checks leave out, and it
+    /// goes into a configuration file and back.
+    #[test]
+    fn a_detection_method_can_be_turned_off() {
+        webprobe_active_checks::register();
+        webprobe_passive_checks::register();
+        let sql = webprobe_core::scan::issue_type_id("SQL injection") as u32;
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut off = std::collections::BTreeSet::new();
+        let mut changed = false;
+        let mut frame = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    changed |= detection_methods(ui, sql, &mut off);
+                });
+            });
+            let mut texts = Vec::new();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    let at = t.visual_bounding_rect().center();
+                    texts.push((t.galley.text().to_string(), at));
+                }
+            }
+            out.drop_without_applying_deltas();
+            texts
+        };
+        for label in ["Detection methods: 3 of 3", "Time delays"] {
+            frame(Vec::new());
+            let texts = frame(Vec::new());
+            let found = texts.iter().find(|(t, _)| t == label);
+            let at = found.unwrap_or_else(|| panic!("{label}: {texts:?}")).1;
+            frame(vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }]);
+            }
+            for _ in 0..30 {
+                frame(Vec::new());
+            }
+        }
+        assert!(changed);
+        assert_eq!(off, [(sql, "Time delays".to_string())].into());
+        let config = crate::scan_config::ScanConfig {
+            issues: Some(webprobe_core::scan_library::IssueFilter {
+                types_on: 0xff,
+                selected: Some([(sql, true)].into()),
+                only_selected: true,
+                methods_off: off,
+            }),
+            ..Default::default()
+        };
+        assert!(!config.method_allowed("SQL injection", "Time delays"));
+        assert!(config.method_allowed("SQL injection", "Error messages"));
     }
 }
