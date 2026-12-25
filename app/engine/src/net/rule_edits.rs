@@ -221,19 +221,37 @@ pub(super) fn match_and_replace(
     replacement: &str,
 ) -> Result<Option<Vec<u8>>, &'static str> {
     let spans = payload_spans(ctx, sent, request);
-    let keep = |found: &Range<usize>| {
-        (spans.iter()).any(|span| found.start < span.end && span.start < found.end)
-    };
-    let replaced =
-        webprobe_analysis::rules::replace_in_message(request, pattern, replacement, &keep)?;
-    Ok(replaced.map(|out| {
-        let body = |raw: &[u8]| raw[pieces(raw).2].to_vec();
-        if body(&out) == body(request) {
-            out
-        } else {
-            util::update_content_length(&out)
+    let mut edits = webprobe_analysis::rules::edits_in_message(request, pattern, replacement)?;
+    edits.retain(|(at, _)| !(spans.iter()).any(|span| at.start < span.end && span.start < at.end));
+    if edits.is_empty() {
+        return Ok(None);
+    }
+    let (_, headers, body) = pieces(request);
+    for line in headers {
+        // A header line with nothing left would end the head there: it goes
+        // with its line end, as with the Proxy's match and replace rules.
+        let own = edits
+            .iter()
+            .filter(|(at, _)| line.start <= at.start && at.end <= line.end);
+        let emptied = own.clone().all(|(_, text)| text.is_empty())
+            && own.map(|(at, _)| at.len()).sum::<usize>() == line.len();
+        if emptied {
+            edits.push((line.end..(line.end + 2).min(body.start), Vec::new()));
         }
-    }))
+    }
+    edits.sort_by_key(|(at, _)| (at.start, at.end));
+    let mut out = Vec::with_capacity(request.len());
+    let mut last = 0;
+    for (at, text) in edits {
+        out.extend_from_slice(&request[last..at.start]);
+        out.extend_from_slice(&text);
+        last = at.end;
+    }
+    out.extend_from_slice(&request[last..]);
+    if out[pieces(&out).2] != request[body] {
+        out = util::update_content_length(&out);
+    }
+    Ok(Some(out))
 }
 
 #[cfg(test)]

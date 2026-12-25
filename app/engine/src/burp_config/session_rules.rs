@@ -342,12 +342,8 @@ fn action_from(
         rule.check = text(action, "match").into();
         rule.check_how.regex = flag(action, "is_regex_match", false);
         rule.value = text(action, "replacement").into();
-        if let Err(why) = webprobe_analysis::rules::replace_in_message(
-            b"",
-            (&rule.check, rule.check_how.regex),
-            &rule.value,
-            &|_| true,
-        ) {
+        let pattern = (rule.check.as_str(), rule.check_how.regex);
+        if let Err(why) = webprobe_analysis::rules::edits_in_message(b"", pattern, &rule.value) {
             notes.push(format!("{kind}: {why}; the rule changes nothing"));
         }
     } else {

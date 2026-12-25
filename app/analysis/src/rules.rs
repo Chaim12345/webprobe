@@ -394,45 +394,38 @@ fn apply_with<'a>(
     }
 }
 
-/// `message` with the matches of `pattern` replaced anywhere in it: the
-/// request line, the headers or the body, as Burp's session rule action
-/// "Replace matching parts of the request" does. Literal text and, with
-/// `is_regex`, an expression are read as in [`MrRule`]; `keep` says which
-/// spans of `message` stay as they are. `None` when nothing was replaced.
-pub fn replace_in_message(
+/// The matches of `pattern` anywhere in `message` (the request line, the
+/// headers or the body, as in Burp's session rule action "Replace matching
+/// parts of the request") and what goes in the place of each, in order.
+/// Literal text and, with `is_regex`, an expression are read as in
+/// [`MrRule`], but over the whole message: as in Java, `.` stops at either
+/// byte of a line end.
+pub fn edits_in_message(
     message: &[u8],
     (pattern, is_regex): (&str, bool),
     replacement: &str,
-    keep: &dyn Fn(&Range<usize>) -> bool,
-) -> Result<Option<Vec<u8>>, &'static str> {
+) -> Result<Vec<(Range<usize>, Vec<u8>)>, &'static str> {
     if pattern.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
+    let build = |pattern: &str| {
+        let mut builder = RegexBuilder::new(pattern);
+        builder.unicode(false).crlf(true).build().ok()
+    };
     let (regex, replacement) = if is_regex {
-        let regex = compile(pattern).ok_or("the expression to match is not valid")?;
+        let regex = build(pattern).ok_or("the expression to match is not valid")?;
         let replacement = java_replacement(replacement, regex.captures_len());
         (regex, replacement)
     } else {
-        let regex = compile(&regex::escape(pattern)).ok_or("the text to match is too long")?;
+        let regex = build(&regex::escape(pattern)).ok_or("the text to match is too long")?;
         (regex, replacement.replace('$', "$$"))
     };
-    let mut out = Vec::with_capacity(message.len());
-    let mut last = 0;
-    let mut replaced = false;
-    for found in regex.captures_iter(message) {
-        let Some(span) = found.get(0).map(|m| m.range()) else {
-            continue;
-        };
-        if keep(&span) {
-            continue;
-        }
-        out.extend_from_slice(&message[last..span.start]);
-        found.expand(replacement.as_bytes(), &mut out);
-        last = span.end;
-        replaced = true;
-    }
-    out.extend_from_slice(&message[last..]);
-    Ok(replaced.then_some(out))
+    let edits = regex.captures_iter(message).filter_map(|found| {
+        let mut text = Vec::new();
+        found.expand(replacement.as_bytes(), &mut text);
+        Some((found.get(0)?.range(), text))
+    });
+    Ok(edits.collect())
 }
 
 /// An edit of a rule list from the rules table.

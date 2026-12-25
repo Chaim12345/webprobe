@@ -142,6 +142,45 @@ fn a_match_is_replaced_in_every_part_of_the_request() {
     }
 }
 
+/// An expression with `.` takes a line and not its end, and a header line
+/// that is left empty goes whole: neither ends the head early.
+#[test]
+fn a_replaced_or_emptied_header_leaves_the_others_where_they_are() {
+    let with = |lines: &str, body: &str| format!("POST / HTTP/1.1\r\nHost: h\r\n{lines}\r\n{body}");
+    let one = |pattern: &str, regex: bool, to: &str, request: &str| {
+        sent(vec![replacing(pattern, regex, to)], request)
+    };
+    for body in ["", "a\r\nX-Key: b\r\nc"] {
+        let length = format!("Content-Length: {}\r\n", body.len());
+        for (before, after) in [("", length.as_str()), (length.as_str(), "")] {
+            let request = with(&format!("{before}X-Key: old\r\n{after}"), body);
+            // Once in the head and, at the start of a line, once in the body.
+            for pattern in ["X-Key: .*", "(?m)^X-Key: .*$"] {
+                let body = body.replace("X-Key: b", "X-Key: 1");
+                assert_eq!(
+                    one(pattern, true, "X-Key: 1", &request),
+                    with(&format!("{before}X-Key: 1\r\n{after}"), &body),
+                    "{pattern}"
+                );
+            }
+            let gone = with(&format!("{before}{after}"), body);
+            assert_eq!(one("X-Key: old", false, "", &request), gone);
+            assert_eq!(one("X-Key: o.*", true, "", &request), gone);
+            // In two matches that lie side by side.
+            assert!(!one("X-Key: |old", true, "", &request).contains("old"));
+        }
+    }
+    let request = with("X-A: 1\r\nX-B: 2\r\nCookie: c=1\r\n", "");
+    assert_eq!(
+        one(r"X-[AB]: \d", true, "", &request),
+        with("Cookie: c=1\r\n", "")
+    );
+    assert_eq!(
+        one("1", false, "", &request),
+        with("X-A: \r\nX-B: 2\r\nCookie: c=\r\n", "").replace("HTTP/1.1", "HTTP/.")
+    );
+}
+
 /// Whatever a check put in stays, in every place it can be.
 #[test]
 fn no_rule_changes_an_audits_payload() {
