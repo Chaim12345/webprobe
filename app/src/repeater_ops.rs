@@ -2462,6 +2462,44 @@ fn new_ws_dialog(app: &mut crate::App, ctx: &egui::Context) {
     }
 }
 
+/// A Repeater tab for a WebSocket session that plays a GraphQL subscription
+/// (`ws_repeater::subscription`), selected, and its connection started off
+/// the window's thread. Showing the Repeater is the caller's.
+pub(crate) fn open_subscription_tab(
+    app: &mut crate::App,
+    session: std::sync::Arc<webprobe_core::ws_repeater::WsSession>,
+) {
+    let shared = app.shared.clone();
+    let id = shared.rep.new_tab_id();
+    {
+        let mut reps = shared.repeaters.lock();
+        reps.push(net::RepTab {
+            id,
+            name: format!("WS {id}"),
+            host: session.host.clone(),
+            port: session.port,
+            https: session.tls,
+            request: String::new(),
+            response: None,
+            result_line: String::new(),
+            history: Vec::new(),
+            response_sources: Vec::new(),
+            hist_pos: 0,
+            ws: Some(session.id),
+        });
+        app.repeater.sel = reps.len() - 1;
+    }
+    webprobe_core::util::spawn_contained("graphql_subscribe", move || {
+        if let Err(e) = webprobe_core::ws_repeater::connect(&shared, &session) {
+            crate::feedback::toast(
+                crate::feedback::Level::Error,
+                format!("The subscription's WebSocket was not opened: {e}"),
+            );
+        }
+        shared.wake();
+    });
+}
+
 /// The index of the selected Repeater tab among `len` tabs: the selection
 /// clamped into the list, `None` when there are no tabs.
 pub(crate) fn selected(sel: usize, len: usize) -> Option<usize> {

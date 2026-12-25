@@ -910,3 +910,218 @@ fn websocket_repeater_errors_are_typed_and_keep_their_text() {
     assert_eq!(rep::parse_hex("4g"), Err(rep::WsRepError::NotHex));
     assert_eq!(rep::parse_hex("414"), Err(rep::WsRepError::OddHexDigits));
 }
+
+// ------------------------------------------------------------------ GraphQL subscriptions
+
+fn ticks(port: u16) -> (crate::graphql::Endpoint, crate::graphql::Built) {
+    let endpoint = crate::graphql::Endpoint {
+        https: false,
+        host: "127.0.0.1".into(),
+        port,
+        target: "/graphql".into(),
+        headers: vec![
+            ("Host".into(), format!("127.0.0.1:{port}")),
+            ("Cookie".into(), "sid=abc".into()),
+            ("Accept".into(), "application/json".into()),
+        ],
+    };
+    let built = crate::graphql::Built {
+        kind: crate::graphql::OperationKind::Subscription,
+        name: "ticks".into(),
+        query: "subscription ticks { ticks }".into(),
+        variables: serde_json::json!({}),
+    };
+    (endpoint, built)
+}
+
+fn json_of(payload: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(payload).unwrap()
+}
+
+/// #1752: a subscription opened from the operations window plays its part
+/// of `graphql-transport-ws` by itself. The server here is the test's: it
+/// accepts the connection, pings, and sends two events. (It also echoes
+/// what the client sends, which the protocol's steps must leave alone.)
+#[test]
+fn a_subscription_starts_by_itself_and_its_events_arrive() {
+    use crate::graphql::WsProtocol;
+    let srv = ws_server(101, Vec::new());
+    let shared = Shared::in_memory();
+    let (endpoint, built) = ticks(srv.port);
+    let s = rep::subscription(
+        &shared,
+        &endpoint,
+        &built,
+        WsProtocol::TransportWs,
+        &serde_json::json!({}),
+    );
+    rep::connect(&shared, &s).unwrap();
+
+    // The upgrade names the protocol and carries the session's cookie.
+    let Ev::Handshake(_, head) = srv.wait("handshake", |e| matches!(e, Ev::Handshake(..))) else {
+        unreachable!()
+    };
+    assert!(head.starts_with("GET /graphql HTTP/1.1\r\n"), "{head}");
+    assert!(
+        head.contains("Sec-WebSocket-Protocol: graphql-transport-ws\r\n"),
+        "{head}"
+    );
+    assert!(
+        head.contains("Cookie: sid=abc\r\n") && !head.contains("Accept:"),
+        "{head}"
+    );
+
+    // First the connection's own message, and nothing else before the ack.
+    let (masked, init) = srv.wait_frame(0, 1);
+    assert!(masked);
+    assert_eq!(
+        json_of(&init),
+        serde_json::json!({"type": "connection_init", "payload": {}})
+    );
+    srv.send_raw(
+        0,
+        net::ws_frame(0x81, br#"{"type":"connection_ack"}"#, false),
+    );
+    let (_, subscribe) = srv.wait_frame(0, 1);
+    let subscribe = json_of(&subscribe);
+    assert_eq!(subscribe["type"], "subscribe");
+    assert_eq!(subscribe["id"], "1");
+    assert_eq!(
+        subscribe["payload"]["query"],
+        "subscription ticks { ticks }"
+    );
+
+    // A ping is answered, or the server would close the connection.
+    srv.send_raw(0, net::ws_frame(0x81, br#"{"type":"ping"}"#, false));
+    let (_, pong) = srv.wait_frame(0, 1);
+    assert_eq!(json_of(&pong), serde_json::json!({"type": "pong"}));
+
+    for n in [1, 2] {
+        let event = format!(r#"{{"id":"1","type":"next","payload":{{"data":{{"ticks":{n}}}}}}}"#);
+        srv.send_raw(0, net::ws_frame(0x81, event.as_bytes(), false));
+    }
+    eventually("both events", || {
+        received(&s, "text")
+            .iter()
+            .filter(|m| json_of(m)["type"] == "next")
+            .count()
+            == 2
+    });
+    // What the session sent by itself is in its list, in order.
+    let sent: Vec<String> = msgs(&s)
+        .into_iter()
+        .filter(|(_, to_server, _)| *to_server)
+        .map(|(_, _, payload)| json_of(&payload)["type"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(sent, ["connection_init", "subscribe", "pong"]);
+    assert_eq!(s.state(), WsRepState::Connected);
+    rep::close(&s);
+}
+
+/// The older protocol starts the operation with `start`, and its keep-alive
+/// wants no answer. A reconnect plays the same part again.
+#[test]
+fn a_subscription_over_the_older_protocol_starts_again_on_a_reconnect() {
+    use crate::graphql::WsProtocol;
+    let srv = ws_server(101, Vec::new());
+    let shared = Shared::in_memory();
+    let (endpoint, built) = ticks(srv.port);
+    let s = rep::subscription(
+        &shared,
+        &endpoint,
+        &built,
+        WsProtocol::LegacyWs,
+        &serde_json::json!({"Authorization": "Bearer t0k"}),
+    );
+    for conn in [0, 1] {
+        rep::connect(&shared, &s).unwrap();
+        let Ev::Handshake(_, head) = srv.wait(
+            "handshake",
+            |e| matches!(e, Ev::Handshake(c, _) if *c == conn),
+        ) else {
+            unreachable!()
+        };
+        assert!(
+            head.contains("Sec-WebSocket-Protocol: graphql-ws\r\n"),
+            "{head}"
+        );
+        let (_, init) = srv.wait_frame(conn, 1);
+        // The payload the user gave goes in the first message, each time.
+        assert_eq!(
+            json_of(&init),
+            serde_json::json!({
+                "type": "connection_init",
+                "payload": {"Authorization": "Bearer t0k"},
+            })
+        );
+        srv.send_raw(conn, net::ws_frame(0x81, br#"{"type":"ka"}"#, false));
+        srv.send_raw(
+            conn,
+            net::ws_frame(0x81, br#"{"type":"connection_ack"}"#, false),
+        );
+        let (_, start) = srv.wait_frame(conn, 1);
+        assert_eq!(json_of(&start)["type"], "start");
+    }
+    rep::close(&s);
+}
+
+/// A server may send a message in fragments (RFC 6455, section 5.4): an
+/// ack or a ping put together from two frames is answered like a whole one.
+/// And a second ack on a connection does not start the operation again.
+#[test]
+fn a_fragmented_ack_starts_the_subscription_once() {
+    use crate::graphql::WsProtocol;
+    let srv = ws_server(101, Vec::new());
+    let shared = Shared::in_memory();
+    let (endpoint, built) = ticks(srv.port);
+    let s = rep::subscription(
+        &shared,
+        &endpoint,
+        &built,
+        WsProtocol::TransportWs,
+        &serde_json::json!({}),
+    );
+    rep::connect(&shared, &s).unwrap();
+    let (_, init) = srv.wait_frame(0, 1);
+    assert_eq!(json_of(&init)["type"], "connection_init");
+
+    // The ack: a text frame without FIN, then a continuation with it.
+    let fragmented = |text: &[u8]| {
+        let (a, b) = text.split_at(text.len() / 2);
+        [net::ws_frame(0x01, a, false), net::ws_frame(0x80, b, false)].concat()
+    };
+    srv.send_raw(0, fragmented(br#"{"type":"connection_ack"}"#));
+    let (_, subscribe) = srv.wait_frame(0, 1);
+    assert_eq!(json_of(&subscribe)["type"], "subscribe");
+    srv.send_raw(0, fragmented(br#"{"type":"ping"}"#));
+    let (_, pong) = srv.wait_frame(0, 1);
+    assert_eq!(json_of(&pong)["type"], "pong");
+
+    // A second ack, then a ping: only the ping is answered.
+    srv.send_raw(
+        0,
+        net::ws_frame(0x81, br#"{"type":"connection_ack"}"#, false),
+    );
+    srv.send_raw(0, net::ws_frame(0x81, br#"{"type":"ping"}"#, false));
+    let (_, next) = srv.wait_frame(0, 1);
+    assert_eq!(json_of(&next)["type"], "pong");
+    let sent: Vec<String> = s
+        .messages()
+        .into_iter()
+        .filter(|m| m.to_server)
+        .map(|m| json_of(&m.payload)["type"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(sent, ["connection_init", "subscribe", "pong", "pong"]);
+    // Both fragmented messages are in the list whole.
+    let whole = received(&s, "text");
+    assert!(whole.iter().any(|m| json_of(m)["type"] == "connection_ack"));
+    rep::close(&s);
+}
+
+/// A session without a script sends nothing by itself, as before.
+#[test]
+fn an_ordinary_session_answers_nothing_by_itself() {
+    let (shared, s) = connected(&ws_server(101, Vec::new()));
+    let _ = &shared;
+    assert!(msgs(&s).iter().all(|(_, to_server, _)| !to_server));
+}

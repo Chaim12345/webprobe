@@ -316,10 +316,23 @@ editor, and attacks them.
   `subscriptions_are_listed_built_and_given_their_websocket_messages`
   (`engine/src/graphql/sdl/tests.rs`), `operations_are_added_to_and_taken_out_of_a_batch`
   (`engine/src/graphql/tests.rs`).
-- **Missing:** InQL's attacks beyond what the scan checks do (a generated batch of aliases to
-  get round rate limits, cycle detection in the schema, the points-of-interest report), and
-  opening a WebSocket for a subscription from the operations window (the messages are given to
-  copy into the WebSocket Repeater).
+- **Added (#1752):** a subscription is opened from the operations window: "Subscribe" opens a
+  WebSocket Repeater tab on the endpoint, with its headers and the protocol named, and the
+  session sends the connection's first message, the subscription once the server accepts, and
+  the answers to pings; events arrive as messages (`core/src/ws_repeater.rs` `subscription`,
+  `graphql::WsProtocol::step`; tests `a_subscription_starts_by_itself_and_its_events_arrive`,
+  `subscribe_opens_a_websocket_tab_that_starts_the_subscription`). For agents,
+  `graphql_build_request` returns the arguments that make `websocket_send` open it. The
+  connection's first message can carry a payload (a token), from a field of the window or the
+  tool's `connection_init`; the window's is saved with no project.
+- **Added (#1752):** InQL's two attacks. An alias batch: one request with one query or mutation
+  many times under aliases, each with another value for one argument, 10 copies unless the user
+  raises it and 1,000 at most, built in Repeater or returned by `graphql_build_request` and never
+  sent by itself. And the cycles among a schema's types, listed in the operations window and by
+  `graphql_operations` (`engine/src/graphql/attacks.rs`; tests
+  `one_operation_is_written_once_for_each_value_under_an_alias`,
+  `the_cycles_of_a_schema_are_each_listed_once_shortest_first`).
+- **Missing:** InQL's points-of-interest report, and a query built to follow a cycle.
 
 ### 15. Auth Analyzer: partly
 
