@@ -15,6 +15,8 @@ pub mod bcheck_library;
 #[cfg(feature = "agent")]
 pub use webprobe_engine::agent;
 #[cfg(feature = "agent")]
+pub mod agent_access;
+#[cfg(feature = "agent")]
 pub mod agent_tools;
 pub use webprobe_engine::api_client;
 pub use webprobe_engine::api_defs;
@@ -31,6 +33,7 @@ pub use webprobe_engine::burp_config;
 pub use webprobe_engine::burp_items;
 pub use webprobe_engine::burp_project;
 pub use webprobe_engine::ca_export;
+pub use webprobe_engine::clickbandit;
 pub use webprobe_engine::conversion_tags;
 pub mod collab_pump;
 pub use webprobe_collab::collaborator;
@@ -104,7 +107,7 @@ pub use webprobe_primitives::strict_request;
 // unchanged.
 pub use webprobe_analysis::analysis;
 pub use webprobe_codec::codec;
-pub use webprobe_codec::decoder_ops;
+pub use webprobe_codec::{arg_ops, decoder_ops, steps};
 pub use webprobe_support::{
     body, browser_sandbox, charset, child_env, compare, curl, diagnostics, dns, driven_browser,
     ext, files, graphql_ws, grpc, hash_list, hist, intercept_rules, jdk, jwt, logger, maven,
@@ -139,6 +142,7 @@ mod request_reader_tests;
 pub mod rest_api;
 pub use webprobe_engine::reflection;
 pub use webprobe_engine::resource_pool;
+pub use webprobe_engine::saved_items;
 pub use webprobe_engine::scan;
 pub use webprobe_engine::scan_config;
 pub use webprobe_engine::scan_library;

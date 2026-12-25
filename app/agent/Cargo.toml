@@ -11,13 +11,14 @@ workspace = true
 
 [features]
 # F-26 (#1317): item identity at capture, as in the engine.
-f26 = ["webprobe-engine-base/f26"]
+f26 = ["webprobe-engine-base/f26", "webprobe-project/f26"]
 
 [dependencies]
 webprobe-analysis = { path = "../analysis" }
 webprobe-codec = { path = "../codec" }
 webprobe-engine-base = { path = "../engine", features = ["agent"] }
 webprobe-intruder = { path = "../intruder" }
+webprobe-project = { path = "../project" }
 webprobe-session = { path = "../session" }
 webprobe-support = { path = "../support" }
 base64.workspace = true
@@ -29,3 +30,4 @@ thiserror = "2"
 
 [dev-dependencies]
 webprobe-engine-base = { path = "../engine", features = ["test-ca", "test-support"] }
+webprobe-project = { path = "../project", features = ["test-ca", "test-support"] }

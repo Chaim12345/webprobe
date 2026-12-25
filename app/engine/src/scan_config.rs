@@ -34,6 +34,11 @@ pub struct ProjectScanner {
     /// instead of alone (off: Burp's behaviour).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parallel_timing: bool,
+    /// Scans look for request smuggling and desync (#1767). Off by default:
+    /// the checks can disturb other users of a server that shares its
+    /// connections. "Smuggling probe" on one request does not ask for this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desync_checks: bool,
     /// S-04: "Use static JavaScript analysis" (off unless turned on).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub static_js_analysis: bool,
@@ -542,6 +547,7 @@ impl Default for ProjectScanner {
             pool_name: None,
             disabled_checks: Vec::new(),
             parallel_timing: false,
+            desync_checks: false,
             static_js_analysis: false,
             static_js_seconds: None,
             disabled_insertion_points: Vec::new(),
@@ -775,6 +781,10 @@ pub struct ScanConfig {
     /// probe is in flight, which keeps the measurement clean on a slow or
     /// loaded target.
     pub parallel_timing: bool,
+    /// Scans look for request smuggling and desync (#1767). Off by default:
+    /// the checks can disturb other users of a server that shares its
+    /// connections. "Smuggling probe" on one request does not ask for this.
+    pub desync_checks: bool,
     /// S-04: "Use static JavaScript analysis". Off unless the user turns
     /// it on (Burp's `use_static_analysis`); it gates every check whose id
     /// starts with [`webprobe_js_static::js_static::report::ID_PREFIX`].
@@ -1006,6 +1016,7 @@ impl Default for ScanConfig {
         ScanConfig {
             disabled_checks: BTreeSet::new(),
             parallel_timing: false,
+            desync_checks: false,
             static_js: false,
             static_js_seconds: webprobe_js_static::js_static::report::DEFAULT_SECONDS,
             disabled_insertion: BTreeSet::new(),
@@ -1030,11 +1041,21 @@ impl Default for ScanConfig {
     }
 }
 
+/// The checks that can disturb other users of a target
+/// ([`ScanConfig::desync_checks`]).
+pub const DESYNC_CHECKS: [&str; 2] = [
+    "active.request-smuggling-timeout",
+    "active.client-side-desync",
+];
+
 impl ScanConfig {
     pub fn check_enabled(&self, id: &str) -> bool {
         if id.starts_with(webprobe_js_static::js_static::report::ID_PREFIX)
             && !(self.static_js && self.static_js_seconds > 0)
         {
+            return false;
+        }
+        if DESYNC_CHECKS.contains(&id) && !self.desync_checks {
             return false;
         }
         !self.disabled_checks.contains(id)
@@ -1113,6 +1134,7 @@ impl ScanConfig {
         ScanConfig {
             disabled_checks: s.disabled_checks.iter().cloned().collect(),
             parallel_timing: s.parallel_timing,
+            desync_checks: s.desync_checks,
             static_js: s.static_js_analysis,
             static_js_seconds: s
                 .static_js_seconds
@@ -1180,6 +1202,7 @@ impl ScanConfig {
     pub fn save_into(&self, s: &mut ProjectScanner) {
         s.disabled_checks = self.disabled_checks.iter().cloned().collect();
         s.parallel_timing = self.parallel_timing;
+        s.desync_checks = self.desync_checks;
         s.static_js_analysis = self.static_js;
         s.static_js_seconds = Some(self.static_js_seconds)
             .filter(|n| *n != webprobe_js_static::js_static::report::DEFAULT_SECONDS);
@@ -1582,11 +1605,27 @@ mod tests {
         assert!(!CrawlLimits::default().excluded("http://a.test/admin"));
     }
 
+    /// #1767: they run only when asked for, and an older project that says
+    /// nothing about them has them off.
+    #[test]
+    fn a_scan_looks_for_desync_only_when_told_to() {
+        let mut c = ScanConfig::from_saved(&ProjectScanner::default());
+        for id in DESYNC_CHECKS {
+            assert!(!c.check_enabled(id), "{id}");
+        }
+        assert!(c.check_enabled("active.csrf"));
+        c.desync_checks = true;
+        assert!(c.check_enabled(DESYNC_CHECKS[0]) && c.check_enabled(DESYNC_CHECKS[1]));
+        c.disabled_checks.insert(DESYNC_CHECKS[1].into());
+        assert!(!c.check_enabled(DESYNC_CHECKS[1]));
+    }
+
     #[test]
     fn round_trips_through_a_project_file() {
         let mut c = ScanConfig::default();
         c.disabled_checks.insert("passive.ssn-disclosed".into());
         c.parallel_timing = true;
+        c.desync_checks = true;
         c.disabled_insertion.insert("header".into());
         c.disabled_insertion.insert(NESTED_KEY.into());
         c.crawl = CrawlLimits {

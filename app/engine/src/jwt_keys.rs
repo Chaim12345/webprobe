@@ -47,6 +47,12 @@ pub enum JwtKeyError {
     NotAsymmetric,
     #[error("no key has the id {0}")]
     Unknown(String),
+    #[error("there is no key \"{0}\" in the JWT key store")]
+    NoKeyNamed(String),
+    #[error("write the name of a key after \"key:\"")]
+    NoKeyName,
+    #[error("the key \"{name}\" is of the type {kind}; a secret is needed here")]
+    NotASecret { name: String, kind: String },
     #[error("this key is already in your key store")]
     AlreadyYours,
     #[error("your key store {file} could not be {what}: {reason}. It was left as it is")]
@@ -295,6 +301,25 @@ impl Keys {
             .find(|k| k.id == id_or_name)
             .or_else(|| self.user.find(id_or_name))
             .or_else(|| self.project.find(id_or_name))
+    }
+
+    /// The bytes of the secret called `name`, for an operation that is given
+    /// its key by name. Of two keys with one name the user's. An id is not a
+    /// name here: a name is what the user wrote and sees.
+    pub fn secret_named(&self, name: &str) -> Result<Vec<u8>, JwtKeyError> {
+        if name.is_empty() {
+            return Err(JwtKeyError::NoKeyName);
+        }
+        let key = (self.iter().map(|(_, key)| key))
+            .find(|key| key.name == name)
+            .ok_or_else(|| JwtKeyError::NoKeyNamed(name.into()))?;
+        if !key.is_secret() {
+            return Err(JwtKeyError::NotASecret {
+                name: name.into(),
+                kind: key.kind.clone(),
+            });
+        }
+        key.secret().ok_or(JwtKeyError::NotBase64)
     }
 
     /// Where the key with this id is kept.
@@ -639,6 +664,37 @@ mod tests {
 
     const EC_JWK: &str = r#"{"kty":"EC","crv":"P-256","x":"axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY","y":"T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU","d":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"}"#;
 
+    /// Made up for these tests; no real key.
+    const NAMED_SECRET: &str = "decoder-fixture-secret";
+
+    #[test]
+    fn a_secret_is_found_by_its_name() {
+        let mut user = ProjectJwtKeys::default();
+        let mut project = ProjectJwtKeys::default();
+        user.add("hmac", NAMED_SECRET, true, false).unwrap();
+        user.add("ec", EC_JWK, false, false).unwrap();
+        // The base64 of "hi".
+        user.add("bytes", "aGk", true, true).unwrap();
+        let other = project.add("hmac", "another one", true, false).unwrap();
+        project.add("old", "from a project", true, false).unwrap();
+        let keys = Keys {
+            user: Arc::new(user),
+            project: Arc::new(project),
+        };
+        assert_eq!(keys.secret_named("hmac").unwrap(), NAMED_SECRET.as_bytes());
+        assert_eq!(keys.secret_named("bytes").unwrap(), b"hi");
+        assert_eq!(keys.secret_named("old").unwrap(), b"from a project");
+        let why = |name: &str| keys.secret_named(name).unwrap_err().to_string();
+        assert_eq!(why("gone"), "there is no key \"gone\" in the JWT key store");
+        assert!(why("ec").contains("EC P-256"), "{}", why("ec"));
+        assert!(why("").contains("name"));
+        // An id is not a name.
+        assert!(matches!(
+            keys.secret_named(&other),
+            Err(JwtKeyError::NoKeyNamed(_))
+        ));
+    }
+
     #[test]
     fn keys_are_added_listed_by_their_public_part_and_removed() {
         let mut keys = ProjectJwtKeys::default();
@@ -688,21 +744,6 @@ mod tests {
         let back: ProjectJwtKeys =
             serde_json::from_str(&serde_json::to_string(&keys).unwrap()).unwrap();
         assert_eq!(back, keys);
-    }
-
-    #[test]
-    fn the_store_is_saved_with_the_project_and_left_out_of_exported_settings() {
-        let shared = Shared::in_memory();
-        store(&shared)
-            .update(|k| k.add("s", "abc", true, false))
-            .unwrap();
-        let saved = crate::project::capture_engine(&shared);
-        assert_eq!(saved.jwt_keys.keys.len(), 1);
-        assert!(crate::project::settings_only(&saved).jwt_keys.is_empty());
-
-        let other = Shared::in_memory();
-        crate::project::apply_engine_content(&other, &saved);
-        assert_eq!(current(&other).keys, current(&shared).keys);
     }
 
     /// A directory of this test's own, removed when the test ends.

@@ -339,11 +339,11 @@ def t_s12(ui):
 def t_m01(ui):
     nav(ui, "Dashboard")
     click_label(ui, "WebProbe", role="Button")
-    items = ["Search", "Settings", "Configuration library", "WebProbe Infiltrator",
+    items = ["Locator", "Settings", "Configuration library", "WebProbe Infiltrator",
              "WebProbe Clickbandit", "WebProbe Collaborator client", "Exit"]
     ls = labels(ui)
     missing = [i for i in items if i not in ls]
-    dis = [i for i in ("WebProbe Infiltrator", "WebProbe Clickbandit") if not is_disabled(ui, i)]
+    dis = [i for i in ("WebProbe Infiltrator",) if not is_disabled(ui, i)]
     shot(ui, "test-M01")
     return ok(not missing and not dis, "missing=%s not_disabled=%s" % (missing, dis))
 
@@ -827,7 +827,7 @@ def menu_items(ui, name, expected):
 
 @test("MA1", "WebProbe menu lists its commands", "US-042")
 def t_m01(ui):
-    need = ["Search", "Settings", "Configuration library",
+    need = ["Locator", "Settings", "Configuration library",
             "WebProbe Collaborator client", "Exit"]
     missing = menu_items(ui, "WebProbe", need)
     shot(ui, "test-M01")
@@ -893,11 +893,11 @@ def t_m07(ui):
     click_label(ui, "WebProbe", role="Button", wait=0.9)
     t = ui.tree()
     rows = {n["label"]: n.get("disabled") for n in t["nodes"]
-            if n.get("label") in ("WebProbe Infiltrator", "WebProbe Clickbandit", "Settings")}
+            if n.get("label") in ("WebProbe Infiltrator", "Settings")}
     shot(ui, "test-M07")
     ui.key("Escape", wait=0.3)
     off = [k for k, v in rows.items() if v]
-    return ok(len(off) == 2 and rows.get("Settings") is False,
+    return ok(len(off) == 1 and rows.get("Settings") is False,
               "disabled=%s settings_enabled=%s" % (off, rows.get("Settings") is False))
 
 

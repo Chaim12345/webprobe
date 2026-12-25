@@ -5,10 +5,10 @@
 // The names the files know the engine by.
 use webprobe_engine_base::{
     ai, api_client, api_workbench, authz, body_convert, burp_config, collection_security,
-    crawl_live, cve_list, discovery, ext_ai, ext_calls, fast_send, forbidden_bypass, fuzz, graphql,
-    iis_short_names, intruder_run, js_recon, jwt_editor, jwt_keys, log_expr, logger_export, net,
-    param_discovery, param_issues, port_scan, project, recon, render_page, scan, scan_config,
-    search, sensitive, subdomains, target_analysis, tasks, tech_detect, tool_settings,
+    crawl_live, crawled_pages, cve_list, discovery, ext_ai, ext_calls, fast_send, forbidden_bypass,
+    fuzz, graphql, iis_short_names, intruder_run, js_recon, jwt_editor, jwt_keys, log_expr,
+    logger_export, net, param_discovery, param_issues, port_scan, recon, render_page, scan,
+    scan_config, search, sensitive, subdomains, target_analysis, tasks, tech_detect, tool_settings,
     vhost_discovery, viewstate,
 };
 
@@ -18,10 +18,13 @@ use webprobe_engine_base::signing;
 // The modules whose tests need the tools: those tests are here, under the
 // names they had.
 #[cfg(not(test))]
-use webprobe_engine_base::{burp_project, conversion_tags, ext_host};
+use webprobe_engine_base::{conversion_tags, ext_host};
+#[cfg(not(test))]
+use webprobe_project::burp_project;
+use webprobe_project::project;
 #[cfg(test)]
 mod burp_project {
-    pub use webprobe_engine_base::burp_project::*;
+    pub use webprobe_project::burp_project::*;
     mod tests;
 }
 #[cfg(test)]

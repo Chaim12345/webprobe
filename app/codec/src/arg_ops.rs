@@ -1,7 +1,7 @@
-//! The conversion tags that take arguments: keyed hashes, encryption and
-//! text operations. Each is a pure function of its arguments and the text
-//! between its tags. None reads a file, the clock or the network, so what a
-//! tag makes depends only on the request it is written in.
+//! The operations that take arguments: keyed hashes, encryption and text
+//! operations. Decoder and the conversion tags read the same table. Each is a
+//! pure function of its arguments and the text. None reads a file, the clock
+//! or the network, so a result depends only on what is written.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt};
@@ -9,51 +9,64 @@ use aes_gcm::aes::{Aes128, Aes192, Aes256};
 use base64::Engine;
 use webprobe_support::jwt;
 
-use super::MAX_CONVERTED;
+use crate::decoder_ops::DecodeError;
 
-/// Why a tag could not convert its text, or why something written for it
-/// cannot be read: words for the user.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Refused(pub String);
+/// The most bytes one operation may produce, and all the conversion tags of a
+/// request together.
+pub const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 
-impl From<String> for Refused {
-    fn from(text: String) -> Self {
-        Refused(text)
-    }
-}
-
-/// A [`Refused`] worded like `format!`.
+/// A [`DecodeError`] worded like `format!`.
 macro_rules! refused {
     ($($words:tt)*) => {
-        Refused(format!($($words)*))
+        DecodeError(format!($($words)*))
     };
 }
 
-impl From<&str> for Refused {
-    fn from(text: &str) -> Self {
-        Refused(text.to_string())
-    }
-}
+/// What an operation does: its arguments and the text, to the converted text.
+type Run = fn(&[&[u8]], &[u8]) -> Result<Vec<u8>, DecodeError>;
 
-/// What a tag does: its arguments and the text between its tags, to the
-/// converted text.
-type Run = fn(&[&[u8]], &[u8]) -> Result<Vec<u8>, Refused>;
-
-/// A tag with arguments.
-pub(super) struct BuiltIn {
+/// An operation with arguments.
+pub struct BuiltIn {
     pub name: &'static str,
+    /// Its name in the Decoder's menu.
+    pub label: &'static str,
+    /// What each argument is, for a form that asks for them.
+    pub params: &'static [&'static str],
     /// The fewest and the most arguments.
     pub min: usize,
     pub max: usize,
-    /// How a use is written, for the menu and the documentation.
+    /// How its arguments are written in a tag, for the menu and the documentation.
     pub example: &'static str,
     pub about: &'static str,
     pub run: Run,
 }
 
-pub(super) const BUILT_IN: &[BuiltIn] = &[
+/// What stands before the name of a stored key in an argument that is a key:
+/// `key:signing` is the key called "signing" in the user's key store. Only
+/// Decoder looks names up; in a conversion tag the argument is the text as
+/// written.
+pub const KEY_PREFIX: &str = "key:";
+
+/// The name of the stored key that `arg` stands for, when it is written as
+/// one. `text:key:abc` is the literal text "key:abc".
+pub fn key_name(arg: &str) -> Option<&str> {
+    arg.strip_prefix(KEY_PREFIX).map(str::trim)
+}
+
+impl BuiltIn {
+    /// The position of the argument that is a key, when there is one.
+    pub fn key_param(&self) -> Option<usize> {
+        self.params
+            .iter()
+            .position(|p| matches!(*p, "Key" | "Secret"))
+    }
+}
+
+pub const BUILT_IN: &[BuiltIn] = &[
     BuiltIn {
         name: "hmac-md5",
+        label: "HMAC-MD5",
+        params: &["Key", "Result: hex or raw"],
         min: 1,
         max: 2,
         example: "'key'",
@@ -62,6 +75,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "hmac-sha1",
+        label: "HMAC-SHA-1",
+        params: &["Key", "Result: hex or raw"],
         min: 1,
         max: 2,
         example: "'key'",
@@ -70,6 +85,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "hmac-sha256",
+        label: "HMAC-SHA-256",
+        params: &["Key", "Result: hex or raw"],
         min: 1,
         max: 2,
         example: "'key'",
@@ -78,6 +95,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "hmac-sha384",
+        label: "HMAC-SHA-384",
+        params: &["Key", "Result: hex or raw"],
         min: 1,
         max: 2,
         example: "'key'",
@@ -86,6 +105,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "hmac-sha512",
+        label: "HMAC-SHA-512",
+        params: &["Key", "Result: hex or raw"],
         min: 1,
         max: 2,
         example: "'key'",
@@ -94,6 +115,13 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "aes-encrypt",
+        label: "AES encrypt",
+        params: &[
+            "Key",
+            "Mode",
+            "Initialization vector",
+            "Additional data (GCM)",
+        ],
         min: 1,
         max: 4,
         example: "'key','AES/CBC/PKCS5Padding','iv'",
@@ -102,6 +130,13 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "aes-decrypt",
+        label: "AES decrypt",
+        params: &[
+            "Key",
+            "Mode",
+            "Initialization vector",
+            "Additional data (GCM)",
+        ],
         min: 1,
         max: 4,
         example: "'key','AES/CBC/PKCS5Padding','iv'",
@@ -110,6 +145,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "xor",
+        label: "XOR",
+        params: &["Key"],
         min: 1,
         max: 1,
         example: "'key'",
@@ -118,6 +155,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "jwt",
+        label: "Sign as JWT",
+        params: &["Algorithm", "Secret"],
         min: 1,
         max: 2,
         example: "'HS256','secret'",
@@ -126,6 +165,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "repeat",
+        label: "Repeat",
+        params: &["Times"],
         min: 1,
         max: 1,
         example: "3",
@@ -134,6 +175,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "replace",
+        label: "Replace",
+        params: &["Find", "Replace with"],
         min: 2,
         max: 2,
         example: "'find','with'",
@@ -142,6 +185,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "substring",
+        label: "Substring",
+        params: &["From byte", "To byte"],
         min: 1,
         max: 2,
         example: "0,8",
@@ -150,6 +195,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "uppercase",
+        label: "Upper case",
+        params: &[],
         min: 0,
         max: 0,
         example: "",
@@ -158,6 +205,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "lowercase",
+        label: "Lower case",
+        params: &[],
         min: 0,
         max: 0,
         example: "",
@@ -166,6 +215,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
     BuiltIn {
         name: "length",
+        label: "Length",
+        params: &[],
         min: 0,
         max: 0,
         example: "",
@@ -174,8 +225,8 @@ pub(super) const BUILT_IN: &[BuiltIn] = &[
     },
 ];
 
-/// The tag of this name, in any letter case.
-pub(super) fn find(name: &str) -> Option<usize> {
+/// The operation of this name, in any letter case.
+pub fn find(name: &str) -> Option<usize> {
     BUILT_IN
         .iter()
         .position(|b| b.name.eq_ignore_ascii_case(name))
@@ -196,7 +247,7 @@ fn hex_decode(text: &[u8]) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn hex_encode(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn hex_encode(bytes: &[u8]) -> Vec<u8> {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     bytes
         .iter()
@@ -208,7 +259,7 @@ fn hex_encode(bytes: &[u8]) -> Vec<u8> {
 /// they are the text's own bytes; `hex:` and `base64:` (either alphabet,
 /// padding or not) in front give bytes that cannot be typed, and `text:`
 /// takes the rest as it is.
-fn bytes_of(arg: &[u8], what: &str) -> Result<Vec<u8>, Refused> {
+fn bytes_of(arg: &[u8], what: &str) -> Result<Vec<u8>, DecodeError> {
     if let Some(hex) = arg.strip_prefix(b"hex:") {
         return hex_decode(hex).ok_or_else(|| refused!("the {what} is not hex"));
     }
@@ -233,7 +284,7 @@ fn word(arg: &[u8]) -> String {
     String::from_utf8_lossy(arg).trim().to_ascii_lowercase()
 }
 
-fn hmac(hash: &str, args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, Refused> {
+fn hmac(hash: &str, args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, DecodeError> {
     let key = bytes_of(args[0], "key")?;
     let mac = jwt::hmac_named(hash, &key, text).unwrap_or_default();
     match args.get(1).map(|a| word(a)).as_deref() {
@@ -243,7 +294,7 @@ fn hmac(hash: &str, args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, Refused> {
     }
 }
 
-fn xor(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, Refused> {
+fn xor(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, DecodeError> {
     let key = bytes_of(args[0], "key")?;
     if key.is_empty() {
         return Err("the key is empty".into());
@@ -255,7 +306,7 @@ fn xor(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, Refused> {
         .collect())
 }
 
-fn jwt_of(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, Refused> {
+fn jwt_of(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, DecodeError> {
     const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let alg = String::from_utf8_lossy(args[0]).trim().to_string();
     let header = serde_json::json!({"alg": alg, "typ": "JWT"}).to_string();
@@ -269,27 +320,27 @@ fn jwt_of(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, Refused> {
     Ok(format!("{input}.{}", B64.encode(mac)).into_bytes())
 }
 
-fn number(arg: &[u8], what: &str) -> Result<usize, Refused> {
+fn number(arg: &[u8], what: &str) -> Result<usize, DecodeError> {
     String::from_utf8_lossy(arg)
         .trim()
         .parse()
         .map_err(|_| refused!("the {what} is not a whole number"))
 }
 
-fn repeat(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, Refused> {
+fn repeat(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, DecodeError> {
     let count = number(args[0], "count")?;
-    // Refused before it is made: the limit on converted text would only
+    // DecodeError before it is made: the limit on converted text would only
     // see it afterwards.
-    if text.len().saturating_mul(count) > MAX_CONVERTED {
+    if text.len().saturating_mul(count) > MAX_OUTPUT {
         return Err(refused!(
             "the result would be over the {} MiB limit",
-            MAX_CONVERTED >> 20
+            MAX_OUTPUT >> 20
         ));
     }
     Ok(text.repeat(count))
 }
 
-fn replace(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, Refused> {
+fn replace(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, DecodeError> {
     let (find, with) = (args[0], args[1]);
     if find.is_empty() {
         return Err("the text to find is empty".into());
@@ -298,10 +349,10 @@ fn replace(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, Refused> {
     let mut i = 0;
     while i < text.len() {
         if text[i..].starts_with(find) {
-            if out.len() + with.len() > MAX_CONVERTED {
+            if out.len() + with.len() > MAX_OUTPUT {
                 return Err(refused!(
                     "the result would be over the {} MiB limit",
-                    MAX_CONVERTED >> 20
+                    MAX_OUTPUT >> 20
                 ));
             }
             out.extend_from_slice(with);
@@ -314,7 +365,7 @@ fn replace(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, Refused> {
     Ok(out)
 }
 
-fn substring(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, Refused> {
+fn substring(args: &[&[u8]], text: &[u8]) -> Result<Vec<u8>, DecodeError> {
     let from = number(args[0], "start")?.min(text.len());
     let to = match args.get(1) {
         Some(end) => number(end, "end")?.min(text.len()),
@@ -332,7 +383,7 @@ enum Aes {
 }
 
 impl Aes {
-    fn new(key: &[u8]) -> Result<Aes, Refused> {
+    fn new(key: &[u8]) -> Result<Aes, DecodeError> {
         let made = match key.len() {
             16 => Aes128::new_from_slice(key).ok().map(Aes::K128),
             24 => Aes192::new_from_slice(key).ok().map(Aes::K192),
@@ -370,7 +421,7 @@ enum Mode {
 
 /// Mode and whether the text is padded, from a Java-style transformation
 /// ("AES/CBC/PKCS5Padding") or the mode alone ("CBC").
-fn transformation(text: &str) -> Result<(Mode, bool), Refused> {
+fn transformation(text: &str) -> Result<(Mode, bool), DecodeError> {
     let lower = text.trim().to_ascii_lowercase();
     let mut parts = lower.split('/');
     let first = parts.next().unwrap_or_default();
@@ -413,7 +464,7 @@ fn gcm_with<C: Aead + KeyInit>(
     }
 }
 
-fn gcm(key: &[u8], iv: &[u8], aad: &[u8], msg: &[u8], seal: bool) -> Result<Vec<u8>, Refused> {
+fn gcm(key: &[u8], iv: &[u8], aad: &[u8], msg: &[u8], seal: bool) -> Result<Vec<u8>, DecodeError> {
     use aes_gcm::aead::consts::U12;
     if iv.len() != 12 {
         return Err(refused!(
@@ -430,20 +481,23 @@ fn gcm(key: &[u8], iv: &[u8], aad: &[u8], msg: &[u8], seal: bool) -> Result<Vec<
     };
     out.ok_or_else(|| {
         if seal {
-            Refused::from("AES-GCM encryption failed")
+            DecodeError::from("AES-GCM encryption failed")
         } else {
-            Refused::from("the authentication tag does not match (the wrong key, vector or data)")
+            DecodeError::from(
+                "the authentication tag does not match (the wrong key, vector or data)",
+            )
         }
     })
 }
 
 /// `aes-encrypt(key[, transformation[, iv[, aad]]])` and `aes-decrypt`.
 /// GCM gives the ciphertext followed by its 16-byte tag, and reads that.
-fn aes(args: &[&[u8]], text: &[u8], encrypt: bool) -> Result<Vec<u8>, Refused> {
+fn aes(args: &[&[u8]], text: &[u8], encrypt: bool) -> Result<Vec<u8>, DecodeError> {
     let key = bytes_of(args[0], "key")?;
+    // A mode left empty before a vector is the usual one, like no mode.
     let (mode, padded) = match args.get(1) {
-        Some(t) => transformation(&String::from_utf8_lossy(t))?,
-        None => (Mode::Cbc, true),
+        Some(t) if !t.trim_ascii().is_empty() => transformation(&String::from_utf8_lossy(t))?,
+        _ => (Mode::Cbc, true),
     };
     let iv = bytes_of(
         args.get(2).copied().unwrap_or_default(),

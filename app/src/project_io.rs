@@ -705,13 +705,19 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
                     app.decoder
                         .chain
                         .iter()
-                        .map(|(bytes, hex)| {
-                            let (text, output_b64) = project::ProjectDecoder::encode(bytes);
+                        .map(|stage| {
+                            let (text, output_b64) = project::ProjectDecoder::encode(&stage.bytes);
                             let step = project::ProjectDecoderStep {
                                 input: std::mem::take(&mut prev),
                                 output: text.clone(),
-                                hex: *hex,
+                                hex: stage.hex,
                                 output_b64,
+                                // The operation, and the name of its stored
+                                // key when it has one; never a key.
+                                op: stage
+                                    .step
+                                    .as_ref()
+                                    .map(webprobe_core::steps::Step::saved_op),
                             };
                             prev = text;
                             step
@@ -1008,8 +1014,10 @@ fn clear_session_tools(app: &mut App) {
     app.shared.passive().clear();
     // Applied Bambda filters and columns are verdicts on the old rows.
     app.bambdas.tables.reset_all();
+    // #2102: what was copied is of that project's messages.
+    app.shell.clipboard.clear();
     // Search results point into the old history.
-    app.search.clear_results();
+    app.search.project_changed();
     // A site map comparison is of the old site map: stopped, then gone.
     app.eng.compare.stop();
     app.eng.compare = Default::default();
@@ -1781,16 +1789,22 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.decoder.output =
         project::ProjectDecoder::decode(&data.decoder.output, data.decoder.output_b64.as_deref());
     app.decoder.hex_edit.clear();
+    app.decoder.form = None;
+    // A message, a half-run recipe and what the saved lists said are about
+    // the project that was open before.
+    app.decoder.pending.clear();
+    app.decoder.error.clear();
+    app.decoder.saved.forget();
+    app.shell.saved_actions.forget();
     // Issue #508: the conversion stages below the input come back too.
     app.decoder.chain = data
         .decoder
         .steps
         .iter()
-        .map(|s| {
-            (
-                project::ProjectDecoder::decode(&s.output, s.output_b64.as_deref()),
-                s.hex,
-            )
+        .map(|s| crate::tool_state::DecoderStage {
+            bytes: project::ProjectDecoder::decode(&s.output, s.output_b64.as_deref()),
+            hex: s.hex,
+            step: (s.op.as_deref()).map(webprobe_core::steps::Step::from_saved_op),
         })
         .collect();
     // Organizer.

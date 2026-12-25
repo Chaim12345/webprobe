@@ -20,6 +20,7 @@
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+pub use webprobe_support::files::file_name_for;
 
 use serde_json::{Map, Value};
 
@@ -1153,30 +1154,6 @@ pub fn load_dir(dir: &Path) -> LoadReport {
     }
     rep.configs.sort_by_key(|a| a.name.to_lowercase());
     rep
-}
-
-/// A file name for library entry `name` (path separators and characters
-/// Windows refuses become `_`).
-pub fn file_name_for(name: &str) -> String {
-    let stem: String = name
-        .trim()
-        .chars()
-        .map(|c| {
-            if "/\\:*?\"<>|".contains(c) || c.is_control() {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    format!(
-        "{}.json",
-        if stem.is_empty() || stem == "." || stem == ".." {
-            "_".to_string()
-        } else {
-            stem
-        }
-    )
 }
 
 /// Write `cfg` into `dir` (atomically: temporary file, then rename).

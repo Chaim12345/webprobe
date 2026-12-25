@@ -48,6 +48,7 @@ fn icon(tab: Tab) -> &'static str {
         Tab::Logger => theme::icon::LIST_BULLETS,
         Tab::Organizer => theme::icon::FOLDER_OPEN,
         Tab::Extensions => theme::icon::PUZZLE_PIECE,
+        Tab::Search => theme::icon::LIST_MAGNIFYING_GLASS,
         Tab::Api => theme::icon::BRACKETS_CURLY,
         _ => theme::icon::COMPASS,
     }
@@ -77,6 +78,10 @@ fn in_order(app: &App) -> (Vec<usize>, Vec<(&'static str, Tab)>) {
 
 /// A button that is only an icon, with the name `tip`.
 fn icon_button(ui: &mut Ui, glyph: &str, tip: &str) -> bool {
+    icon_response(ui, glyph, tip).clicked()
+}
+
+fn icon_response(ui: &mut Ui, glyph: &str, tip: &str) -> egui::Response {
     let resp = ui.add(
         egui::Button::new(RichText::new(glyph).size(17.0).color(theme::ink_dim()))
             .frame(false)
@@ -85,7 +90,7 @@ fn icon_button(ui: &mut Ui, glyph: &str, tip: &str) -> bool {
     // An icon is a private-use glyph: without a name a screen reader or an
     // automation client is told nothing (qa/ui-gap-2026-12-22).
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, tip));
-    resp.on_hover_text(tip).clicked()
+    resp.on_hover_text(tip)
 }
 
 fn utility_buttons(app: &mut App, ui: &mut Ui) {
@@ -93,8 +98,15 @@ fn utility_buttons(app: &mut App, ui: &mut Ui) {
     if toolbar("Settings") && icon_button(ui, theme::icon::GEAR, "Settings") {
         app.shell.settings_open = true;
     }
-    if toolbar("Search") && icon_button(ui, theme::icon::MAGNIFYING_GLASS, "Search") {
-        app.search.open = true;
+    if toolbar("Search") {
+        let button = icon_response(ui, theme::icon::MAGNIFYING_GLASS, "Locator");
+        // The way to the Locator when its tab is hidden, so the mark is here.
+        if crate::ui_prefs::tab_hidden("Locator") {
+            super::news_mark(app, ui, &[Tab::Search], button.rect);
+        }
+        if button.clicked() {
+            app.tab = Tab::Search;
+        }
     }
     if toolbar("Command palette")
         && icon_button(ui, theme::icon::TERMINAL, "Command palette (Ctrl+Shift+K)")
@@ -205,6 +217,7 @@ pub(super) fn row(app: &mut App, ui: &mut Ui) {
                             egui::Stroke::new(thick, theme::accent_strong()),
                         );
                     }
+                    super::news_mark(app, ui, &[*tab], rect);
                     if resp.clicked() {
                         app.tab = *tab;
                     }
@@ -285,6 +298,8 @@ pub(super) fn row(app: &mut App, ui: &mut Ui) {
                         ui.ctx().data_mut(|d| d.remove::<egui::Rect>(menu_memory));
                     }
                     overflow_rect = Some(more.rect);
+                    let hidden: Vec<Tab> = ordered[shown..].iter().map(|(_, t)| *t).collect();
+                    super::news_mark(app, ui, &hidden, more.rect);
                     if hidden_selected {
                         let rect = more.rect;
                         ui.painter().line_segment(
@@ -464,6 +479,7 @@ pub(super) fn column(app: &mut App, ui: &mut Ui) {
                                 theme::accent_strong(),
                             );
                         }
+                        super::news_mark(app, ui, &[*tab], rect);
                         if resp.clicked() {
                             app.tab = *tab;
                         }

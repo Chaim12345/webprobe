@@ -13,6 +13,8 @@ pub struct ShellState {
     pub palette: shortcuts::Palette,
     /// Quick search (Ctrl+K, #2097).
     pub quick_search: quick_search::QuickSearch,
+    /// What was copied in this project (Ctrl+Shift+V, #2102).
+    pub clipboard: clipboard_history::ClipboardHistory,
     /// Action index waiting for a key press in the hotkey settings table.
     pub hotkey_capture: Option<usize>,
     /// Last hotkey-settings message (conflict, save error).
@@ -32,6 +34,8 @@ pub struct ShellState {
     /// The session macro editor's name and request text (Settings >
     /// Sessions).
     pub macro_ed: sessions_ui::MacroEditor,
+    /// The saved actions under the session rules (#2111).
+    pub saved_actions: saved_items_ui::SavedItems,
     /// "Load settings": the file being read.
     pub settings_load: background_job::Job<settings_dialog::SettingsRead>,
     /// Menu > Restart was confirmed: the arguments `on_exit` starts the
@@ -53,6 +57,7 @@ impl Default for ShellState {
                 sel: 0,
             },
             quick_search: Default::default(),
+            clipboard: Default::default(),
             hotkey_capture: None,
             hotkey_notice: None,
             settings_open: false,
@@ -63,6 +68,7 @@ impl Default for ShellState {
             event_log: crate::event_log_view::EventLogView::default(),
             port_txt: String::new(),
             macro_ed: Default::default(),
+            saved_actions: Default::default(),
             settings_load: Default::default(),
             restart: None,
             scope_had_entry: None,

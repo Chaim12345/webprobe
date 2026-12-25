@@ -204,6 +204,11 @@ pub(crate) fn scan_config_editor(
         "Time-based probes beside other requests (WebProbe)",
     )
     .on_hover_text("Burp sends nothing else to a host while a time-based probe waits for its answer, so the measurement is not skewed by load. With this on, the host's other scan requests keep going beside the probe: on 40 BurpSy URLs with extra checks the scan took 48 s instead of 113 s with the same issues. Leave it off for a slow or fragile target. To an HTTP/2 server those requests are then streams on the probe's own connection; an Intruder attack on the same host shares that connection too.");
+    ui.checkbox(
+        &mut config.desync_checks,
+        "Request smuggling and desync checks (can disturb other users)",
+    )
+    .on_hover_text("Off by default. These checks leave a connection waiting, a stray byte or a second request behind. On a server that shares its connections, another user's request can then fail or get the wrong answer. Turn this on for a target that nobody else uses, or when the rules of the test allow it. Smuggling probe, on a single request, runs without this setting.");
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(
@@ -230,7 +235,15 @@ pub(crate) fn scan_config_editor(
         .show(ui, |ui| {
             for (id, issue, scope) in crate::scan::check_catalogue() {
                 let mut on = config.check_enabled(id);
-                if ui.checkbox(&mut on, "").changed() {
+                // Its own switch above decides first.
+                let free = config.desync_checks
+                    || !webprobe_core::scan_config::DESYNC_CHECKS.contains(&id);
+                let tick = ui
+                    .add_enabled(free, egui::Checkbox::without_text(&mut on))
+                    .on_disabled_hover_text(
+                        "Turn on \"Request smuggling and desync checks\" above first",
+                    );
+                if tick.changed() {
                     if on {
                         config.disabled_checks.remove(id);
                     } else {

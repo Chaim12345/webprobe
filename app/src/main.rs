@@ -9,12 +9,13 @@
 use webprobe_core::ai;
 use webprobe_core::analysis;
 use webprobe_core::burp_config;
-use webprobe_core::codec;
+
 mod analysis_ui;
 mod api_client;
 mod background_job;
 mod background_view;
 mod backup;
+mod clipboard_history;
 mod compare_view;
 mod diag_state;
 mod disk_view;
@@ -33,7 +34,7 @@ use shell_state::ShellState;
 mod intercept_view;
 use intercept_view::InterceptView;
 mod search_view;
-use search_view::SearchView;
+use search_view::Locator;
 #[cfg(feature = "agent")]
 mod agent_card;
 mod api_workbench_ui;
@@ -149,9 +150,13 @@ use row_cache::RowCache;
 mod rules_ui;
 mod save_as;
 mod save_dir;
+mod saved_items_ui;
 use webprobe_core::scan;
 use webprobe_core::scan_config;
 use webprobe_core::seq_bits;
+#[cfg(feature = "agent")]
+mod agent_access_ui;
+mod clickbandit_ui;
 mod cve_list_ui;
 mod scan_config_ui;
 mod scan_library_ui;
@@ -229,8 +234,8 @@ pub struct App {
     pub hist: HistView,
     /// The Dashboard and scanner tab: tasks, search, new scan dialog, scan library and tables.
     pub dash: DashView,
-    /// The Search window: query, options and results.
-    pub search: SearchView,
+    /// The Locator tab: its searches, their options and results.
+    pub search: Locator,
     /// The Proxy intercept tab: held message, its editor and the forward/drop-all switches.
     pub icpt: InterceptView,
     /// The window's chrome: toasts, shortcuts and the command palette, Settings and onboarding state.
@@ -789,7 +794,7 @@ impl App {
             target: TargetView::default(),
             hist: HistView::default(),
             dash: DashView::default(),
-            search: SearchView::default(),
+            search: Locator::default(),
             icpt: InterceptView::default(),
             shell: ShellState {
                 port_txt,
@@ -1178,6 +1183,9 @@ fn main() {
     webprobe_report::agent_tools::register();
     // The user's JWT keys live in a file of their own, not in a project.
     webprobe_core::jwt_keys::use_user_file(webprobe_core::jwt_keys::default_user_file());
+    // What the user allows a connected agent (#2105).
+    #[cfg(feature = "agent")]
+    webprobe_core::agent_access::use_user_file(webprobe_core::agent_access::default_user_file());
     let shared = net::Shared::new();
     // Upstream and SOCKS proxies from `--user-config-file` need `shared`.
     for f in &user_config_files {
@@ -1331,6 +1339,8 @@ fn main() {
     }
     if api.enabled {
         let defs = webprobe_report::report::KnowledgeBase::discover().rest_api_definitions();
+        #[cfg(feature = "agent")]
+        webprobe_core::agent_access::before_start(&shared, &api);
         match rest_api::start(&shared, &api, defs) {
             Ok(api_address) => {
                 eprintln!("REST API listening on {api_address}");
@@ -1508,7 +1518,7 @@ fn main() {
         "comparer" => ui::Tab::Comparer,
         "sessions" => ui::Tab::Sessions,
         "decoder" => ui::Tab::Decoder,
-        "search" => ui::Tab::Search,
+        "search" | "locator" => ui::Tab::Search,
         "collaborator" => ui::Tab::Collaborator,
         "extensions" => ui::Tab::Extensions,
         "logger" => ui::Tab::Logger,
