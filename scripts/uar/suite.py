@@ -232,10 +232,10 @@ def t_s05(ui):
     return ok(scanner, "scanner_screen=%s active_tabs=%s (empty tab strip is defect D-01)" % (scanner, cur))
 
 
-@test("S06", "Ctrl+K command palette navigates", "US-001")
+@test("S06", "Ctrl+Shift+K command palette navigates", "US-001")
 def t_s06(ui):
     nav(ui, "Dashboard")
-    ui.key("ctrl+k", wait=0.8)
+    ui.key("ctrl+shift+k", wait=0.8)
     t = ui.tree()
     ent = [n for n in t["nodes"] if n["role"] == "Entry"]
     palette = bool(ent)

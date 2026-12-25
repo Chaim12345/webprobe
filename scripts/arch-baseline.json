@@ -4,6 +4,7 @@
     "allow_attributes": 0,
     "app_fields": 24,
     "console_prints_core": 0,
+    "direct_commands": 2,
     "direct_file_moves": 4,
     "history_lock_exposed": 0,
     "history_whole_copies": 2,

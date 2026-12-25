@@ -81,6 +81,30 @@ impl OrgView {
     }
 }
 
+/// Where the status filter is in egui's memory (#271).
+pub fn status_filter_id() -> egui::Id {
+    egui::Id::unique("org_status_filter_value")
+}
+
+impl OrgView {
+    /// Select `item` in its collection, and drop the filters if one of them
+    /// hides it.
+    pub fn show(&mut self, ctx: &egui::Context, item: &crate::organizer::OrganizerItem) {
+        self.coll = item.collection;
+        // Contents: the only tab of the Inbox, the second of a collection.
+        self.tab = usize::from(item.collection != 0);
+        self.tab_coll = item.collection;
+        self.sel = Some(item.id);
+        let id = status_filter_id();
+        let status = ctx.data(|d| d.get_temp::<Option<crate::organizer::Status>>(id));
+        if !self.key(0, status.flatten()).keeps(item) {
+            self.search.clear();
+            self.by_method = Default::default();
+            ctx.data_mut(|d| d.insert_temp(id, None::<crate::organizer::Status>));
+        }
+    }
+}
+
 impl Default for OrgView {
     fn default() -> Self {
         OrgView {

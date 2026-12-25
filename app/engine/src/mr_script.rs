@@ -207,7 +207,7 @@ pub fn build(java: &Path, api: &Path, source: &str, out: &Path) -> Result<(), Sc
     std::fs::create_dir_all(out.join("META-INF/services")).map_err(io)?;
     let file = out.join(format!("{CLASS}.java"));
     std::fs::write(&file, extension_source(source)).map_err(io)?;
-    let done = std::process::Command::new(java)
+    let done = webprobe_support::program::command(java)
         .args([
             "-Xmx256m",
             "-m",

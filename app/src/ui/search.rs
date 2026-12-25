@@ -10,7 +10,7 @@ use webprobe_core::search::{SearchHit, SearchSource};
 
 /// Mark the Locator's name, drawn in `rect` with those of `tabs`, while a
 /// watch has matches nobody has seen: a few flashes, then a dot that stays.
-pub(super) fn news_mark(app: &App, ui: &Ui, tabs: &[Tab], rect: egui::Rect) {
+pub(crate) fn news_mark(app: &App, ui: &Ui, tabs: &[Tab], rect: egui::Rect) {
     if !app.search.has_news() || !tabs.contains(&Tab::Search) {
         return;
     }

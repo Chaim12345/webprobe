@@ -35,9 +35,33 @@ impl Default for Fetch {
     }
 }
 
-/// Give each value in the query of `url` to `each`, which may change it. A
-/// part without a `=` is a value: it may be the key itself.
-pub(super) fn for_each_query_value(url: &mut String, each: &mut dyn FnMut(&mut String)) {
+/// Parameters of a token or authorization URL whose value is not a secret:
+/// it says which version, tenant or flow is asked for. Any other may be one.
+const PLAIN_PARAMETERS: [&str; 18] = [
+    "api-version",
+    "api_version",
+    "aud",
+    "audience",
+    "client_id",
+    "format",
+    "grant_type",
+    "lang",
+    "locale",
+    "prompt",
+    "realm",
+    "redirect_uri",
+    "region",
+    "response_mode",
+    "response_type",
+    "scope",
+    "tenant",
+    "version",
+];
+
+/// Give each value in the query of `url` that may be a secret to `each`,
+/// which may change it. A part without a `=` is a value: it may be the key
+/// itself.
+pub(crate) fn for_each_query_secret(url: &mut String, each: &mut dyn FnMut(&mut String)) {
     let Some((before, query)) = url.split_once('?') else {
         return;
     };
@@ -48,17 +72,20 @@ pub(super) fn for_each_query_value(url: &mut String, each: &mut dyn FnMut(&mut S
                 None => (String::new(), part),
             };
             let mut value = value.to_string();
-            each(&mut value);
+            let plain = name.trim_end_matches('=');
+            if !(PLAIN_PARAMETERS.iter()).any(|known| plain.eq_ignore_ascii_case(known)) {
+                each(&mut value);
+            }
             name + &value
         })
         .collect();
     *url = format!("{before}?{}", parts.join("&"));
 }
 
-/// `url` without the values in its query, for `Debug`.
+/// `url` without the secrets in its query, for `Debug`.
 pub(super) fn shown_url(url: &str) -> String {
     let mut url = url.to_string();
-    for_each_query_value(&mut url, &mut |value| crate::signing::hide(value, "***"));
+    for_each_query_secret(&mut url, &mut |value| crate::signing::hide(value, "***"));
     url
 }
 

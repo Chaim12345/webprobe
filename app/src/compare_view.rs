@@ -52,7 +52,7 @@ pub struct Side {
     job: LayoutJob,
 }
 
-fn background(kind: Kind) -> Color32 {
+pub fn background(kind: Kind) -> Color32 {
     match kind {
         Kind::Same => Color32::TRANSPARENT,
         Kind::Modified => Color32::from_rgb(0x9F, 0xBB, 0xD4),

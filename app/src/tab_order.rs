@@ -137,6 +137,10 @@ impl TabOrder {
 
     /// Best effort: a tab order that cannot be saved still applies now.
     pub fn save(&self, defaults: &[&str]) {
+        // A test that drags a tab must not rewrite the user's own order.
+        if cfg!(test) {
+            return;
+        }
         let path = Self::config_path();
         if self.is_default() {
             let _ = webprobe_core::files::remove(&path);

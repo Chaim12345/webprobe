@@ -50,7 +50,7 @@ pub fn new_window_args(project: Option<&str>) -> Vec<String> {
 /// the arguments `new_window_args` builds.
 pub fn open_in_new_window(project: Option<&str>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this executable: {e}"))?;
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = webprobe_core::program::command(exe);
     webprobe_core::child_env::restore(&mut cmd);
     cmd.args(new_window_args(project))
         .spawn()
@@ -113,6 +113,61 @@ pub fn switcher_menu(app: &mut App, ui: &mut Ui) {
             }
         });
     });
+}
+
+/// The quick search box at the right end of the menu bar `bar` (#2097), when
+/// it fits beside the title. Returns where it begins and its command when it
+/// was clicked.
+pub(crate) fn search_box(
+    ui: &mut Ui,
+    keys: &crate::shortcuts::Shortcuts,
+    bar: egui::Rect,
+    menus_right: f32,
+) -> (f32, Option<usize>) {
+    const WIDTH: f32 = 170.0;
+    // The title is in the middle: its half and the box have to fit.
+    const TITLE: f32 = 220.0;
+    let left = bar.right() - WIDTH - 6.0;
+    let command = crate::shortcuts::index_of("open_quick_search");
+    let Some(command) = command.filter(|_| left > (bar.center().x + TITLE).max(menus_right)) else {
+        return (bar.right(), None);
+    };
+    let size = egui::vec2(WIDTH, 20.0_f32.min(bar.height()));
+    let rect = egui::Rect::from_min_size(egui::pos2(left, bar.center().y - size.y / 2.0), size);
+    let hit = ui.interact(
+        rect,
+        egui::Id::unique("title_quick_search"),
+        egui::Sense::click(),
+    );
+    hit.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Quick search")
+    });
+    let line = if hit.hovered() {
+        theme::line_strong()
+    } else {
+        theme::line()
+    };
+    let stroke = egui::Stroke::new(1.0, line);
+    let kind = egui::StrokeKind::Inside;
+    (ui.painter()).rect(rect, 3.0, theme::surface(), stroke, kind);
+    let text = |align: egui::Align2, at: egui::Pos2, text: String| {
+        let font = egui::FontId::proportional(12.0);
+        ui.painter().text(at, align, text, font, theme::ink_faint());
+    };
+    let inside = rect.shrink2(egui::vec2(6.0, 0.0));
+    let label = format!("{} Quick search", theme::icon::MAGNIFYING_GLASS);
+    text(egui::Align2::LEFT_CENTER, inside.left_center(), label);
+    if let Some(chord) = keys.chord_for(command) {
+        text(
+            egui::Align2::RIGHT_CENTER,
+            inside.right_center(),
+            chord.format(),
+        );
+    }
+    let hit = hit.on_hover_text(
+        "Find a tab or an item in Repeater, Intruder, Collaborator and Organizer, or decode a value",
+    );
+    (left - 6.0, hit.clicked().then_some(command))
 }
 
 /// The user's own buttons (Settings > Appearance, "Title bar actions") at the
