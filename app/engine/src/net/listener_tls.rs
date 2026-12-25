@@ -42,20 +42,20 @@ pub struct ListenerTls {
 /// Why the TLS settings of a listener were not taken.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ListenerTlsError {
-    #[error("give the host name the certificate is for")]
+    #[error("Give the host name the certificate is for")]
     NoHost,
     #[error("\"{0}\" cannot be the host name of a certificate")]
     BadHost(String),
-    #[error("give the full path of the certificate file")]
+    #[error("Give the full path of the certificate file")]
     NoFile,
-    #[error("the certificate file could not be read: it is missing, not a file, or over 1 MiB")]
+    #[error("The certificate file could not be read: it is missing, not a file, or over 1 MiB")]
     Unreadable,
-    #[error("the certificate file could not be opened: the password is wrong or it is not PKCS#12")]
+    #[error("The certificate file could not be opened: the password is wrong or it is not PKCS#12")]
     NotOpened,
-    #[error("the certificate cannot be used: {0}")]
+    #[error("The certificate cannot be used: {0}")]
     Unusable(String),
     #[error(
-        "the certificate file of the listener on port {0} is not open: give its password under Settings > Proxy"
+        "The certificate file of the listener on port {0} is not open: give its password under Settings > Proxy"
     )]
     Waits(u16),
 }

@@ -4,7 +4,7 @@
 use super::*;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, RootCertStore};
-use webprobe_support::tls::ListenerProtocol::{Tls12, Tls13};
+use webprobe_support::tls::ListenerProtocol::Tls13;
 
 /// The password of the PKCS#12 file made for these tests; no real one.
 const FIXTURE_PASSWORD: &str = "listener-fixture-password";
@@ -68,7 +68,7 @@ fn handshake(port: u16, config: Arc<ClientConfig>, name: &str) -> Result<String,
 
 #[test]
 fn a_listener_shows_the_certificate_and_offers_the_protocols_set_for_it() {
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let ca = shared.mitm.ca_der();
     let (old, new) = (&rustls::version::TLS12, &rustls::version::TLS13);
     let (port, serving) = proxy(&shared, 4);
@@ -112,7 +112,7 @@ fn a_listener_shows_the_certificate_and_offers_the_protocols_set_for_it() {
 
 #[test]
 fn a_self_signed_certificate_is_refused_by_a_client_that_checks() {
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let (port, serving) = proxy(&shared, 1);
     let settings = ListenerTls {
         certificate: CertificateMode::SelfSigned,
@@ -127,7 +127,7 @@ fn a_self_signed_certificate_is_refused_by_a_client_that_checks() {
 
 #[test]
 fn settings_that_cannot_be_used_are_refused_and_change_nothing() {
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let with = |certificate| ListenerTls {
         certificate,
         protocols: Vec::new(),
@@ -205,7 +205,7 @@ fn a_certificate_file_is_used_once_its_password_was_given_and_never_replaced() {
     let (chain, _) = webprobe_support::tls::client_identity(&pem, &key).unwrap();
     let own = trusting(chain[0].clone(), rustls::DEFAULT_VERSIONS);
 
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let (port, serving) = proxy(&shared, 3);
     let settings = ListenerTls {
         certificate: CertificateMode::Custom { file },
