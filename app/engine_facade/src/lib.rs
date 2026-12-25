@@ -12,9 +12,9 @@
 pub use webprobe_agent::agent;
 pub use webprobe_engine_base::{
     ai, api_client, api_defs, api_workbench, audit_plan, authn, authz, body_convert, burp_config,
-    burp_items, burp_project, ca_export, collection_security, conversion_tag_defs, conversion_tags,
-    crawl, crawl_confine, crawl_extended, crawl_live, crawl_login, crawled_pages, cve_list,
-    discovery, ext_ai, ext_calls, ext_host, fast_send, forbidden_bypass, fuzz, graphql,
+    burp_items, burp_project, ca_export, clickbandit, collection_security, conversion_tag_defs,
+    conversion_tags, crawl, crawl_confine, crawl_extended, crawl_live, crawl_login, crawled_pages,
+    cve_list, discovery, ext_ai, ext_calls, ext_host, fast_send, forbidden_bypass, fuzz, graphql,
     host_probe_state, iis_short_names, intruder_run, js_recon, jwt_editor, jwt_keys, keystore,
     live_active, log_expr, logger_export, macros, mr_script, net, param_discovery, param_issues,
     port_scan, project, project_files, recon, reflection, render_page, resource_pool, saved_items,

@@ -72,6 +72,8 @@ pub struct State {
     /// Engagement tools > Find sensitive data.
     pub sensitive: crate::sensitive_ui::State,
     pub cve_list: crate::cve_list_ui::State,
+    /// WebProbe menu > WebProbe Clickbandit.
+    pub clickbandit: crate::clickbandit_ui::State,
     /// Engagement tools > Simulate manual testing.
     pub simulate: crate::simulate_ui::State,
 }
@@ -1407,6 +1409,7 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
     crate::smuggling_probe_ui::window(app, ctx);
     crate::short_names_ui::window(app, ctx);
     crate::sensitive_ui::window(app, ctx);
+    crate::clickbandit_ui::window(app, ctx);
     crate::simulate_ui::window(app, ctx);
 }
 

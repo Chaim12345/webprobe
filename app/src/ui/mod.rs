@@ -243,7 +243,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     ui.menu_button("User settings", settings_menu::user_settings_menu);
                     ui.separator();
                     off(ui, "WebProbe Infiltrator");
-                    off(ui, "WebProbe Clickbandit");
+                    if ui.button("WebProbe Clickbandit").clicked() {
+                        app.eng.clickbandit.open();
+                        ui.close();
+                    }
                     if ui.button("WebProbe Collaborator client").clicked() {
                         app.tab = Tab::Collaborator;
                         ui.close();

@@ -14,6 +14,7 @@ mod burp_origin;
 pub mod burp_project;
 pub mod ca_export;
 mod cdp;
+pub mod clickbandit;
 pub mod collection_security;
 pub mod conversion_tag_defs;
 pub mod conversion_tags;
