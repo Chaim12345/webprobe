@@ -98,6 +98,8 @@ pub struct PaneState {
     /// The "Reflections" button (#2101), in a pane whose caller offers it
     /// before each call.
     pub(crate) reflections: crate::reflections_ui::Slot,
+    /// The "Compare" button (#2093), offered in the same way.
+    pub(crate) diff: crate::response_diff::Slot<webprobe_core::body::Body>,
 }
 
 /// What an editable pane keeps until its text, the search or the colours
@@ -157,6 +159,7 @@ impl Default for PaneState {
             edit: EditCache::default(),
             raw: None,
             reflections: Default::default(),
+            diff: Default::default(),
         }
     }
 }
@@ -493,7 +496,7 @@ impl FrameWork {
     }
 }
 
-type Lines = crate::reflections_ui::Lines<LineKind>;
+type Lines = crate::pane_job::Lines<LineKind>;
 type LineRanges = std::sync::Arc<Vec<Vec<(usize, usize)>>>;
 /// #1398 highlight ranges and where they fall in the lines (`None`: nowhere).
 type MarksCache = (Vec<(usize, usize)>, Option<LineRanges>);
@@ -914,15 +917,8 @@ impl ViewCache {
             return lines.clone();
         }
         work.built += bytes.len();
-        let mut lines = message_lines(bytes, pretty);
-        self.kind = crate::syntax::message_kind(lines.iter().map(|(kind, l)| (*kind, l.as_str())));
-        self.hidden = 0;
-        if pretty {
-            let response = lines.first().is_some_and(|(_, l)| l.starts_with("HTTP/"));
-            self.hidden = crate::ui_prefs::with(|p| {
-                hide_headers(&mut lines, p.editor.hidden_headers(response))
-            });
-        }
+        let lines;
+        (lines, self.kind, self.hidden) = view_lines(bytes, pretty);
         let lines = std::sync::Arc::new(lines);
         self.lines = Some((pretty, lines.clone()));
         // These describe the lines that were just replaced.
@@ -1340,6 +1336,23 @@ pub fn message_lines(bytes: &[u8], pretty: bool) -> Vec<(LineKind, String)> {
     out
 }
 
+/// [`message_lines`] as a view shows them, with the format of the body and how
+/// many headers Settings hides in Pretty.
+fn view_lines(
+    bytes: &[u8],
+    pretty: bool,
+) -> (Vec<(LineKind, String)>, crate::body_kind::BodyKind, usize) {
+    let mut lines = message_lines(bytes, pretty);
+    let kind = crate::syntax::message_kind(lines.iter().map(|(kind, l)| (*kind, l.as_str())));
+    let mut hidden = 0;
+    if pretty {
+        let response = lines.first().is_some_and(|(_, l)| l.starts_with("HTTP/"));
+        hidden =
+            crate::ui_prefs::with(|p| hide_headers(&mut lines, p.editor.hidden_headers(response)));
+    }
+    (lines, kind, hidden)
+}
+
 /// F-27 slice 1 (#1318): the Pretty view of a gRPC message is its decoded
 /// messages, read from the raw body bytes (protobuf is binary, so the text
 /// form has already lost bytes). `None` for anything that is not gRPC.
@@ -1450,6 +1463,10 @@ pub(crate) fn mark_line_ranges(
     Some(out)
 }
 
+/// A marked part of a line: its bytes, the colour behind it and that of its
+/// text, where they are not the line's own. A later one goes over an earlier.
+type Mark = ((usize, usize), Option<Color32>, Option<Color32>);
+
 /// The background of a highlighted part of a message (#1398): the payload
 /// position colour the Intruder editor uses.
 fn mark_bg() -> Color32 {
@@ -1486,7 +1503,8 @@ fn line_job(
     marks: &[(usize, usize)],
 ) -> LayoutJob {
     let hits = match_ranges_cs(line, search, cs);
-    let mut job = spans_job(line, font, spans, &hits, marks);
+    let marks: Vec<Mark> = marks.iter().map(|m| (*m, Some(mark_bg()), None)).collect();
+    let mut job = spans_job(line, font, spans, &hits, &marks);
     if line.is_empty() {
         let text = theme::editor_colours().text;
         job.append(" ", 0.0, TextFormat::simple(font.clone(), text));
@@ -1601,6 +1619,10 @@ fn text_view(
     let view = format!("{pretty}|{}", cache.generation);
     let reflected = st.reflections.found(ui.ctx(), &view, Some(&lines));
     let reflected = reflected.filter(|_| !st.show_np);
+    let compared = st.diff.found(ui.ctx(), &view, &lines, move |other| {
+        view_lines(preview_of(other).0, pretty).0
+    });
+    let compared = compared.filter(|_| !st.show_np);
     let suffix = if st.show_np { NP_SUFFIX } else { "" };
     let total_rows = rows.rows();
     // At least as tall as the pane, so a drag or a right-click below a
@@ -1740,7 +1762,7 @@ fn text_view(
         let idle = !st.show_np && !ui.input(|i| i.pointer.any_down());
         let decode = crate::ui_prefs::with(|p| p.editor.decode_on_hover);
         if let Some(at) = hover.filter(|_| idle)
-            && (decode || reflected.is_some())
+            && (decode || reflected.is_some() || compared.is_some())
         {
             let rested = ui.input(|i| i.pointer.time_since_last_movement());
             if rested < HOVER_REST {
@@ -1751,6 +1773,8 @@ fn text_view(
                 let on_mark = reflected.as_ref().is_some_and(|found| {
                     crate::reflections_ui::tooltip(ui, &response, found, at.line, at.byte)
                 });
+                let on_mark = on_mark
+                    || (compared.is_some() && st.diff.tooltip(ui, &response, at.line, at.byte));
                 if decode && !on_mark {
                     decoded_tooltip(ui, &response, &lines[at.line].1, at.byte);
                 }
@@ -1873,17 +1897,21 @@ fn text_view(
             } else {
                 window_hits(text, suffix, (a, b), &st.search, st.case_sensitive)
             };
-            let mut seg_marks = line_marks
-                .as_ref()
-                .and_then(|m| m.get(line))
-                .map(|m| clip_ranges(m, a, b))
-                .unwrap_or_default();
-            if let Some(found) = &reflected {
-                let here = found
-                    .marks(line)
-                    .iter()
-                    .map(|&(s, e, _)| (s.max(a), e.min(b)));
-                seg_marks.extend(here.filter(|(s, e)| s < e).map(|(s, e)| (s - a, e - a)));
+            let mut seg_marks: Vec<Mark> = Vec::new();
+            let mut mark = |s: usize, e: usize, back, ink| {
+                let (s, e) = (s.max(a), e.min(b));
+                if s < e {
+                    seg_marks.push(((s - a, e - a), back, ink));
+                }
+            };
+            for (s, e, (back, ink)) in compared.iter().flat_map(|found| found.marks(line)) {
+                mark(s, e, back, Some(ink));
+            }
+            for &(s, e, _) in reflected.iter().flat_map(|found| found.marks(line)) {
+                mark(s, e, Some(mark_bg()), None);
+            }
+            for &(s, e) in (line_marks.iter()).flat_map(|m| m.get(line).into_iter().flatten()) {
+                mark(s, e, Some(mark_bg()), None);
             }
             let seg_spans: Vec<(usize, usize, Color32)> = match &tokens {
                 Some(tokens) if *kind != LineKind::Header => {
@@ -2010,7 +2038,7 @@ fn spans_job(
     font: &FontId,
     mut spans: &[(usize, usize, Color32)],
     hits: &[(usize, usize)],
-    marks: &[(usize, usize)],
+    marks: &[Mark],
 ) -> LayoutJob {
     let ec = theme::editor_colours();
     let mut cuts: Vec<usize> = vec![0, text.len()];
@@ -2018,7 +2046,7 @@ fn spans_job(
         cuts.push((*s).min(text.len()));
         cuts.push((*e).min(text.len()));
     }
-    for (s, e) in hits.iter().chain(marks) {
+    for (s, e) in hits.iter().chain(marks.iter().map(|(range, ..)| range)) {
         cuts.push((*s).min(text.len()));
         cuts.push((*e).min(text.len()));
     }
@@ -2038,10 +2066,10 @@ fn spans_job(
             .filter(|(s, _, _)| *s <= a)
             .map_or(ec.text, |x| x.2);
         let hit = hits.iter().any(|(s, e)| a >= *s && a < *e);
-        let marked = marks.iter().any(|(s, e)| a >= *s && a < *e);
         let mut fmt = TextFormat::simple(font.clone(), colour);
-        if marked && !hit {
-            fmt.background = mark_bg();
+        for (_, back, ink) in marks.iter().filter(|((s, e), ..)| a >= *s && a < *e) {
+            fmt.background = back.unwrap_or(fmt.background);
+            fmt.color = ink.unwrap_or(if back.is_some() { colour } else { fmt.color });
         }
         if hit {
             fmt.background = ec.search_highlight;
@@ -2178,6 +2206,7 @@ pub fn message_pane_ex(
     st.work = FrameWork::default();
     let page_from = st.page_from.take();
     let reflections = st.reflections.take_offer() && bytes.is_some();
+    let diff = st.diff.take_offer() && bytes.is_some();
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
         egui::Layout::top_down(egui::Align::Min),
@@ -2230,8 +2259,14 @@ pub fn message_pane_ex(
                             .on_hover_text("Show non-printable characters");
                         ui.toggle_value(&mut st.wrap, RichText::new("wrap").size(11.0))
                             .on_hover_text("Wrap lines");
-                        if reflections && room >= 96.0 + crate::reflections_ui::BUTTON_ROOM {
+                        let one = crate::pane_job::BUTTON_ROOM;
+                        let mut room = room - 96.0;
+                        if reflections && room >= one {
                             st.reflections.button(ui);
+                            room -= one;
+                        }
+                        if diff && room >= one {
+                            st.diff.button(ui);
                         }
                     });
                 })
@@ -4133,17 +4168,19 @@ mod tests {
         texts
     }
 
-    /// #2101: in a narrow pane the "Reflections" button is left out before it
-    /// would sit on the last view tab, and the other toggles stay.
+    /// #2101, #2093: in a narrow pane the "Reflections" and "Compare" buttons
+    /// are left out before they would sit on the last view tab, and the other
+    /// toggles stay.
     #[test]
-    fn the_reflections_button_is_never_on_a_tab() {
+    fn the_buttons_of_a_response_are_never_on_a_tab() {
         // As large as the app draws them, in both densities.
         for density in [theme::Density::Compact, theme::Density::Comfortable] {
             let ctx = egui::Context::default();
             theme::install_fonts(&ctx, None);
             theme::apply_as(&ctx, theme::Palette::Light, density, 1.0);
             let mut st = PaneState::default();
-            let (mut with, mut without) = (0, 0);
+            // How many widths have none, one and both of them.
+            let mut seen = [0; 3];
             for width in 250..500 {
                 let size = egui::vec2(width as f32, 400.0);
                 let raw = egui::RawInput {
@@ -4154,6 +4191,8 @@ mod tests {
                 let out = ctx.run_ui(raw, |ui| {
                     st.reflections
                         .offer(|| unreachable!("off"), || unreachable!("off"));
+                    st.diff
+                        .offer(|| unreachable!("off"), |_| unreachable!("off"));
                     message_pane(ui, "narrow", "Response", Some(msg), &mut st, true, 380.0);
                 });
                 let place = |text: &str| {
@@ -4165,18 +4204,17 @@ mod tests {
                     })
                 };
                 let tab = place("Render").expect("the last tab");
-                match place(theme::icon::FLIP_HORIZONTAL) {
-                    Some(button) => {
-                        with += 1;
-                        let frame = button.left() - ctx.global_style().spacing.button_padding.x;
-                        let gap = frame - tab.right();
-                        assert!(gap >= 8.0, "{width}: a gap of {gap}");
-                    }
-                    None => without += 1,
+                let icons = [theme::icon::FLIP_HORIZONTAL, theme::icon::GIT_DIFF];
+                let buttons: Vec<_> = icons.into_iter().filter_map(place).collect();
+                seen[buttons.len()] += 1;
+                for button in buttons {
+                    let frame = button.left() - ctx.global_style().spacing.button_padding.x;
+                    let gap = frame - tab.right();
+                    assert!(gap >= 8.0, "{width}: a gap of {gap}");
                 }
                 out.drop_without_applying_deltas();
             }
-            assert!(with > 0 && without > 0, "{with} {without}");
+            assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
         }
     }
 

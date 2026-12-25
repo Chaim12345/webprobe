@@ -24,6 +24,45 @@ fn response_source(tab: &net::RepTab) -> Option<crate::render_tab::Source> {
     Some(from(tab.https, &tab.host, tab.port, &sent.request))
 }
 
+/// The entry of the tab's history that has the response on screen. One that
+/// streams in, or whose send was cancelled half way, is not in the history: it
+/// answers what the editor sent, and the entry shown before it has another
+/// response.
+fn entry_of(tab: &net::RepTab, response: &net::TabResponse) -> Option<usize> {
+    // A tab of a project just opened is past its last entry, and shows it.
+    let at = tab.hist_pos.min(tab.history.len().checked_sub(1)?);
+    let same = tab.history[at].response.as_ref()?.len() == response.len();
+    same.then_some(at)
+}
+
+/// #2093: the "Compare" button of the response pane, with the tab's other
+/// responses.
+fn offer_compare(app: &mut App, response: &net::TabResponse) {
+    use crate::response_diff::{Asked, MAX_OTHERS, others};
+    let reps = app.shared.repeaters.lock();
+    let Some(tab) = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1))) else {
+        return;
+    };
+    let own = entry_of(tab, response);
+    app.repeater.resp_pane.diff.offer(
+        || {
+            let (version, sent) = (response.identity(), tab.history.len());
+            format!("{}|{own:?}|{sent}|{version:?}", tab.id)
+        },
+        |with| {
+            let have: Vec<bool> = tab.history.iter().map(|e| e.response.is_some()).collect();
+            let mut at = others(with, &have, own);
+            let left_out = at.len().saturating_sub(MAX_OTHERS);
+            at.truncate(MAX_OTHERS);
+            let kept = at.iter().filter_map(|n| tab.history[*n].response.clone());
+            Asked {
+                others: kept.collect(),
+                left_out,
+            }
+        },
+    );
+}
+
 /// #2101: the "Reflections" button of the response pane, for the exchange on
 /// screen and the text selected in the request.
 fn offer_reflections(app: &mut App, response: &net::TabResponse) {
@@ -31,11 +70,7 @@ fn offer_reflections(app: &mut App, response: &net::TabResponse) {
     let Some(tab) = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1))) else {
         return;
     };
-    // The request the response on screen is of. One that streams in, or whose
-    // send was cancelled half way, is not in the history: it answers what the
-    // editor sent, and the entry shown before it has another response.
-    let sent = (tab.history.get(tab.hist_pos))
-        .filter(|e| e.response.as_ref().map(|kept| kept.len()) == Some(response.len()));
+    let sent = entry_of(tab, response).map(|at| &tab.history[at]);
     let request = sent.map_or(&tab.request, |sent| &sent.request);
     let wire = sent
         .and_then(|_| tab.response_sources.get(tab.hist_pos)?.as_ref())
@@ -502,6 +537,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                     });
                     if let Some(response) = &resp {
                         offer_reflections(app, response);
+                        offer_compare(app, response);
                     }
                     app.repeater.resp_pane.editors = app.ext.follow.editors(true);
                     crate::msgpane::message_pane(

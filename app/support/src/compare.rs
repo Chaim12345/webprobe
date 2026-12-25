@@ -202,9 +202,200 @@ fn burp_steps(a: &[&[u8]], b: &[&[u8]]) -> Option<Vec<Step>> {
     Some(steps)
 }
 
+fn myers_steps(a: &[&[u8]], b: &[&[u8]], deadline: std::time::Instant) -> Vec<Step> {
+    use similar::DiffOp;
+    let ops =
+        similar::capture_diff_slices_deadline(similar::Algorithm::Myers, a, b, Some(deadline));
+    let mut steps = Vec::new();
+    for op in ops {
+        match op {
+            DiffOp::Equal {
+                old_index,
+                new_index,
+                len,
+            } => steps.extend((0..len).map(|k| Step::Same(old_index + k, new_index + k))),
+            DiffOp::Delete {
+                old_index, old_len, ..
+            } => steps.extend((old_index..old_index + old_len).map(Step::Del)),
+            DiffOp::Insert {
+                new_index, new_len, ..
+            } => steps.extend((new_index..new_index + new_len).map(Step::Ins)),
+            DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => {
+                steps.extend((old_index..old_index + old_len).map(Step::Del));
+                steps.extend((new_index..new_index + new_len).map(Step::Ins));
+            }
+        }
+    }
+    steps
+}
+
+/// What a run of a text is, next to the texts it is compared with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Against {
+    /// All the others have the same something else here.
+    Modified,
+    /// None of the others has it, nor anything else in its place.
+    Added,
+    /// All the others have the same text here, and this one nothing.
+    Deleted,
+    /// The others do not agree here (a date, a token): it varies anyway.
+    Varies,
+}
+
+/// A run of the text that [`mark_against`] looked at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marked {
+    /// In bytes; empty for [`Against::Deleted`].
+    pub range: std::ops::Range<usize>,
+    pub kind: Against,
+    /// What the others have here; empty for `Added` and `Varies`.
+    pub other: String,
+}
+
+/// What the comparisons said of one place so far.
+#[derive(Clone, Copy, Default)]
+struct Said {
+    /// In how many of them it was changed.
+    changed: u32,
+    /// Which change the first of them was.
+    first: u32,
+    /// Another one was another change.
+    disagree: bool,
+}
+
+impl Said {
+    fn add(&mut self, change: u32) {
+        if self.changed == 0 {
+            self.first = change;
+        }
+        self.disagree |= self.first != change;
+        self.changed += 1;
+    }
+}
+
+/// The marks of a text, in their order, and whether a comparison was cut
+/// short by the time it may take.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Marks {
+    pub marks: Vec<Marked>,
+    pub capped: bool,
+}
+
+/// Compare `here`, word by word, with each of `others`: what differs from
+/// all of them in the same way is a difference, what differs between them
+/// only varies. `budget` is for all of it, and `stop` is asked between two.
+pub fn mark_against(
+    here: &str,
+    others: impl Iterator<Item = String>,
+    budget: std::time::Duration,
+    stop: &dyn Fn() -> bool,
+) -> Marks {
+    let deadline = std::time::Instant::now() + budget;
+    let words = tokens(here.as_bytes(), Unit::Words);
+    let mut said = vec![Said::default(); words.len()];
+    // Where something is missing: before the word of this number.
+    let mut gaps = std::collections::BTreeMap::<usize, Said>::new();
+    // Each change once: which words it takes, and what the other has there.
+    let mut changes: Vec<String> = Vec::new();
+    let mut numbers = std::collections::HashMap::<(usize, usize, Vec<u8>), u32>::new();
+    let mut count = 0;
+    for other in others {
+        if stop() {
+            return Marks::default();
+        }
+        count += 1;
+        let theirs = tokens(other.as_bytes(), Unit::Words);
+        let mut from = 0;
+        let mut to = 0;
+        let mut gone: Vec<u8> = Vec::new();
+        let mut flush = |from: usize, to: usize, gone: &mut Vec<u8>| {
+            if from == to && gone.is_empty() {
+                return;
+            }
+            let next = changes.len() as u32;
+            let change = *(numbers.entry((from, to, std::mem::take(gone)))).or_insert_with_key(
+                |(_, _, gone)| {
+                    changes.push(String::from_utf8_lossy(gone).into_owned());
+                    next
+                },
+            );
+            if from == to {
+                gaps.entry(from).or_default().add(change);
+            }
+            said[from..to].iter_mut().for_each(|s| s.add(change));
+        };
+        for step in myers_steps(&theirs, &words, deadline) {
+            match step {
+                Step::Same(_, j) => {
+                    flush(from, to, &mut gone);
+                    (from, to) = (j + 1, j + 1);
+                }
+                Step::Del(i) => gone.extend_from_slice(theirs[i]),
+                Step::Ins(j) => to = j + 1,
+            }
+        }
+        flush(from, to, &mut gone);
+    }
+    let mut out: Vec<Marked> = Vec::new();
+    let mut last = None;
+    let mut at = 0;
+    let mut gaps = gaps
+        .into_iter()
+        .filter(|(_, s)| s.changed == count && !s.disagree)
+        .peekable();
+    for n in 0..=words.len() {
+        if let Some((_, s)) = gaps.next_if(|(word, _)| *word == n) {
+            out.push(Marked {
+                range: at..at,
+                kind: Against::Deleted,
+                other: changes[s.first as usize].clone(),
+            });
+            last = None;
+        }
+        let (Some(word), Some(s)) = (words.get(n), said.get(n)) else {
+            break;
+        };
+        let end = at + word.len();
+        let what = if s.changed == 0 {
+            None
+        } else if s.changed == count && !s.disagree {
+            Some(Some(s.first))
+        } else {
+            Some(None)
+        };
+        match (what, out.last_mut()) {
+            (None, _) => {}
+            (Some(_), Some(run)) if last == what => run.range.end = end,
+            (Some(change), _) => {
+                let other = change.map_or("", |c| &changes[c as usize]).to_string();
+                let kind = match change {
+                    None => Against::Varies,
+                    Some(_) if other.is_empty() => Against::Added,
+                    Some(_) => Against::Modified,
+                };
+                out.push(Marked {
+                    range: at..end,
+                    kind,
+                    other,
+                });
+            }
+        }
+        last = what;
+        at = end;
+    }
+    Marks {
+        marks: out,
+        capped: std::time::Instant::now() >= deadline,
+    }
+}
+
 /// Compare two items.
 pub fn compare(left: &[u8], right: &[u8], unit: Unit) -> Comparison {
-    use similar::DiffOp;
     let a = tokens(left, unit);
     let b = tokens(right, unit);
     let deadline = std::time::Instant::now() + DIFF_BUDGET;
@@ -215,40 +406,7 @@ pub fn compare(left: &[u8], right: &[u8], unit: Unit) -> Comparison {
     };
     let steps = match burp {
         Some(steps) => steps,
-        None => {
-            let ops = similar::capture_diff_slices_deadline(
-                similar::Algorithm::Myers,
-                &a,
-                &b,
-                Some(deadline),
-            );
-            let mut steps = Vec::new();
-            for op in ops {
-                match op {
-                    DiffOp::Equal {
-                        old_index,
-                        new_index,
-                        len,
-                    } => steps.extend((0..len).map(|k| Step::Same(old_index + k, new_index + k))),
-                    DiffOp::Delete {
-                        old_index, old_len, ..
-                    } => steps.extend((old_index..old_index + old_len).map(Step::Del)),
-                    DiffOp::Insert {
-                        new_index, new_len, ..
-                    } => steps.extend((new_index..new_index + new_len).map(Step::Ins)),
-                    DiffOp::Replace {
-                        old_index,
-                        old_len,
-                        new_index,
-                        new_len,
-                    } => {
-                        steps.extend((old_index..old_index + old_len).map(Step::Del));
-                        steps.extend((new_index..new_index + new_len).map(Step::Ins));
-                    }
-                }
-            }
-            steps
-        }
+        None => myers_steps(&a, &b, deadline),
     };
     let mut out = Comparison {
         capped: std::time::Instant::now() >= deadline,
@@ -405,6 +563,70 @@ mod tests {
         assert!(t.contains("\n00000010  78"), "{t}");
     }
     use super::*;
+
+    /// Each mark as its kind, its text and what the others have.
+    fn marks_of(here: &str, others: &[&str]) -> Vec<(Against, String, String)> {
+        let others = others.iter().map(|o| o.to_string());
+        let found = mark_against(here, others, DIFF_BUDGET, &|| false);
+        assert!(!found.capped);
+        (found.marks.into_iter())
+            .map(|m| (m.kind, here[m.range].to_string(), m.other))
+            .collect()
+    }
+
+    #[test]
+    fn a_text_is_marked_against_one_other() {
+        let mark = |kind, here: &str, other: &str| (kind, here.to_string(), other.to_string());
+        assert!(marks_of("a b c", &["a b c"]).is_empty());
+        assert!(marks_of("a b c", &[]).is_empty());
+        assert_eq!(
+            marks_of("role=admin id=7", &["role=user id=7"]),
+            [mark(Against::Modified, "admin", "user")]
+        );
+        assert_eq!(
+            marks_of("one two", &["one"]),
+            [mark(Against::Added, " two", "")]
+        );
+        assert_eq!(
+            marks_of("one", &["one two"]),
+            [mark(Against::Deleted, "", " two")]
+        );
+        assert_eq!(marks_of("", &["x"]), [mark(Against::Deleted, "", "x")]);
+        assert_eq!(marks_of("x", &[""]), [mark(Against::Added, "x", "")]);
+    }
+
+    /// What the others do not agree on varies; what they do is a difference.
+    #[test]
+    fn what_differs_between_the_others_only_varies() {
+        let page = |date: &str, role: &str| format!("Date {date}; role {role}; end");
+        let others = [page("d1", "user"), page("d2", "user"), page("d3", "user")];
+        let others: Vec<&str> = others.iter().map(String::as_str).collect();
+        let marks = marks_of(&page("d4", "admin"), &others);
+        assert_eq!(
+            marks,
+            [
+                (Against::Varies, "d4".into(), String::new()),
+                (Against::Modified, "admin".into(), "user".into()),
+            ]
+        );
+        // The same as one of the others, and not as the rest.
+        let marks = marks_of(&page("d1", "user"), &others);
+        assert_eq!(marks, [(Against::Varies, "d1".into(), String::new())]);
+        // Missing here in all of them, or in one only.
+        let marks = marks_of("a c", &["a b c", "a b c"]);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].0, Against::Deleted);
+        assert!(marks_of("a c", &["a b c", "a c"]).is_empty());
+    }
+
+    #[test]
+    fn marking_ends_when_it_is_stopped_or_out_of_time() {
+        let others = || ["b".to_string()].into_iter();
+        let none = mark_against("a", others(), DIFF_BUDGET, &|| true);
+        assert_eq!(none, Marks::default());
+        let late = mark_against("a", others(), std::time::Duration::ZERO, &|| false);
+        assert!(late.capped);
+    }
 
     /// #1789: a run was decoded again for each of its bytes, which took
     /// minutes for two messages of this size.
