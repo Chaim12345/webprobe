@@ -7,7 +7,7 @@ use webprobe_support::util;
 
 use super::GraphqlError;
 use super::format::compact_json;
-use crate::scan::checks::{GqlStyle, graphql_query_parsed};
+use crate::scan::{GqlStyle, graphql_query_parsed};
 
 /// Where a request holds its GraphQL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

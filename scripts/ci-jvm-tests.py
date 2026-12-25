@@ -48,7 +48,42 @@ DEMO_TEST = "ext_host::tests::java_sidecar_runs_a_real_montoya_extension"
 # did not run is missed by name, and a filter that matches nothing cannot pass.
 CORPUS_FILTERS = ("ext_host::tests::montoya_", "ext_host::tests::persist_")
 CORPUS_MIN_TESTS = 50
-CORPUS_SOURCE = Path(__file__).resolve().parent.parent / "app/engine/src/ext_host.rs"
+APP = Path(__file__).resolve().parent.parent / "app"
+# The extension host's tests: in the engine and, those that run real scan
+# checks, in the check crate above it. Every run covers both.
+CORPUS_SOURCES = (APP / "engine/src/ext_host.rs", APP / "active_checks/src/ext_host/tests.rs")
+PACKAGES = ("webprobe-engine", "webprobe-active-checks")
+SUMMARY = re.compile(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;")
+
+
+def run_both(args, env):
+    """`cargo test <args>` in each package; (exit status, one log) with the
+    packages' results added up into a single summary line."""
+    log, totals = [], [0, 0, 0]
+    for package in PACKAGES:
+        output = []
+        # Line by line, so a job that times out still shows which test hung.
+        with subprocess.Popen(
+            ["cargo", "test", "-p", package, "--locked", "--lib", *args],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        ) as process:
+            for line in process.stdout:
+                print(line, end="", flush=True)
+                output.append(line)
+        if process.returncode:
+            return process.returncode, ""
+        text = "".join(output)
+        results = SUMMARY.findall(text)
+        if len(results) != 1:
+            raise ValueError(f"expected exactly one test result from {package}")
+        totals = [total + int(n) for total, n in zip(totals, results[0])]
+        log.append(SUMMARY.sub("", text))
+    log.append(f"test result: ok. {totals[0]} passed; {totals[1]} failed; {totals[2]} ignored;\n")
+    return 0, "".join(log)
+
+
+def corpus_source():
+    return "".join(p.read_text(encoding="utf-8") for p in CORPUS_SOURCES)
 
 
 def corpus_tests(source):
@@ -81,21 +116,12 @@ def run_corpus():
     api = Path(os.environ.get("WEBPROBE_BURP_JAR", ""))
     if not api.is_file():
         raise ValueError("WEBPROBE_BURP_JAR must name the pinned Montoya API jar")
-    command = ["cargo", "test", "-p", "webprobe-engine", "--locked", "--lib",
-               "--", "--test-threads=1", *CORPUS_FILTERS]
-    output = []
-    # Line by line, so a job that times out still shows which test hung.
-    with subprocess.Popen(
-        command, env=dict(os.environ, WEBPROBE_REQUIRE_JAVA="1"),
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    ) as process:
-        for line in process.stdout:
-            print(line, end="", flush=True)
-            output.append(line)
-    if process.returncode:
-        return process.returncode
-    source = CORPUS_SOURCE.read_text(encoding="utf-8")
-    validate_corpus_log("".join(output), corpus_tests(source))
+    status, text = run_both(
+        ["--", "--test-threads=1", *CORPUS_FILTERS], dict(os.environ, WEBPROBE_REQUIRE_JAVA="1")
+    )
+    if status:
+        return status
+    validate_corpus_log(text, corpus_tests(corpus_source()))
     return 0
 
 
@@ -168,15 +194,10 @@ def main():
     if not api.is_file():
         raise ValueError("the pinned Montoya API jar is missing")
     env = dict(os.environ, WEBPROBE_JAVA=str(Path(java_home) / "bin/java"))
-    result = subprocess.run(
-        ["cargo", "test", "-p", "webprobe-engine", "--locked", "--lib",
-         "ext_host::tests::stage", "--", "--test-threads=1", "--nocapture"],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
-    print(result.stdout, end="", flush=True)
-    if result.returncode:
-        return result.returncode
-    validate_log(result.stdout)
+    status, text = run_both(["ext_host::tests::stage", "--", "--test-threads=1", "--nocapture"], env)
+    if status:
+        return status
+    validate_log(text)
     # Issue #602: the committed demo-ext.jar contract, separately invoked so
     # its single-test summary validates independently of the stage run.
     result = subprocess.run(
@@ -191,15 +212,10 @@ def main():
     legacy = Path(os.environ.get("WEBPROBE_BURP_LEGACY_JAR", ""))
     if not legacy.is_file():
         raise ValueError("WEBPROBE_BURP_LEGACY_JAR must name the pinned legacy Extender API jar")
-    result = subprocess.run(
-        ["cargo", "test", "-p", "webprobe-engine", "--locked", "--lib",
-         LEGACY_FILTER, "--", "--test-threads=1", "--nocapture"],
-        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-    )
-    print(result.stdout, end="", flush=True)
-    if result.returncode:
-        return result.returncode
-    validate_legacy_log(result.stdout)
+    status, text = run_both([LEGACY_FILTER, "--", "--test-threads=1", "--nocapture"], env)
+    if status:
+        return status
+    validate_legacy_log(text)
     return 0
 
 

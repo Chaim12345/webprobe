@@ -15,6 +15,9 @@ tracing.workspace = true
 signal-hook.workspace = true
 webprobe-browser = { path = "browser" }
 webprobe-core = { path = "core" }
+# The scan checks sit above the engine and are registered at start-up.
+webprobe-active-checks = { path = "active_checks" }
+webprobe-passive-checks = { path = "passive_checks" }
 webprobe-glenv = { path = "glenv" }
 webprobe-report = { path = "report" }
 webprobe-sdk = { path = "sdk" }
@@ -74,7 +77,7 @@ keychain = ["webprobe-core/keychain"]
 # `webprobe-headless tools|tool|openapi|mcp`, the REST API's tool endpoints
 # and `webprobe-mcp`. On by default (owner request, 2026-12-17): a client
 # must be able to drive WebProbe without the window. No new dependencies.
-agent = ["webprobe-core/agent", "webprobe-report/agent"]
+agent = ["webprobe-active-checks/agent", "webprobe-core/agent", "webprobe-report/agent"]
 # F-26 (#1317): team-server item identity at capture and annotation
 # (docs/specs/F-26-collaboration-server-design.md). Off by default.
 f26 = ["webprobe-core/f26", "webprobe-teamclient/f26"]
@@ -127,10 +130,12 @@ debug = "line-tables-only"
 [workspace]
 resolver = "3"
 members = [
+    "active_checks",
     "analysis",
     "bambda",
     "bcheck",
     "browser",
+    "check_tests",
     "codec",
     "collab",
     "core",
@@ -143,6 +148,7 @@ members = [
     "inspector",
     "intruder",
     "js_static",
+    "passive_checks",
     "primitives",
     "repeater_run",
     "report",

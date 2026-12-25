@@ -1,0 +1,228 @@
+active.input-returned-stored|per insertion point
+active.light-probes|per insertion point
+active.external-interaction|per insertion point
+active.os-command-injection|per insertion point
+active.os-command-injection-time|per insertion point
+active.file-path-traversal|per insertion point
+active.link-manipulation|per insertion point
+active.css-injection|per insertion point
+active.client-side-hpp|per insertion point
+active.form-action-hijacking|per insertion point
+active.file-path-manipulation|per insertion point
+active.ssi-injection|per insertion point
+active.server-side-template-injection|per insertion point
+active.xss-reflected|per insertion point
+active.client-side-template-injection|per insertion point
+active.php-code-injection|per insertion point
+active.input-returned-reflected|per insertion point
+active.suspicious-input-transformation|per insertion point
+active.http-response-header-injection|per insertion point
+active.open-redirection|per insertion point
+active.sql-injection-error|per insertion point
+active.sql-injection-boolean|per insertion point
+active.sql-injection-time|per insertion point
+active.code-injection-time|per insertion point
+active.server-side-js-injection|per insertion point
+active.xml-injection-collaborator|per insertion point
+active.xml-injection-error|per insertion point
+active.ldap-injection|per insertion point
+active.smtp-header-injection|per insertion point
+active.stored-echo|per insertion point
+active.jwt|per insertion point
+active.expression-language-injection|per insertion point
+active.xpath-injection|per insertion point
+active.static-js-reflected|per insertion point
+active.weak-crypto-of-input|per insertion point
+active.nosql-injection|per insertion point
+active.insecure-deserialization|per insertion point
+active.server-side-parameter-pollution|per insertion point
+active.llm-prompt-injection|per insertion point
+active.code-eval-echo|per insertion point
+active.json-markup-xss|per insertion point
+active.ssrf-in-band|per insertion point
+active.xss-stored|per insertion point
+active.link-manipulation-stored|per insertion point
+active.css-injection-stored|per insertion point
+active.client-side-hpp-stored|per insertion point
+active.form-action-hijacking-stored|per insertion point
+active.open-redirection-stored|per insertion point
+active.sql-injection-second-order|per insertion point
+active.suspicious-input-transformation-stored|per insertion point
+active.static-js-stored|per insertion point
+active.dom-xss|per request / host
+active.dom-javascript-injection|per request / host
+active.dom-open-redirection|per request / host
+active.dom-cookie-manipulation|per request / host
+active.dom-data-manipulation|per request / host
+active.dom-link-manipulation|per request / host
+active.dom-websocket-poisoning|per request / host
+active.dom-dos|per request / host
+active.dom-ajax-header-manipulation|per request / host
+active.dom-storage-manipulation|per request / host
+active.dom-web-message-manipulation|per request / host
+active.dom-json-injection|per request / host
+active.dom-local-file-path|per request / host
+active.dom-xpath-injection|per request / host
+active.dom-document-domain|per request / host
+active.dom-prototype-pollution|per request / host
+active.cors|per request / host
+active.path-relative-style-sheet-import|per request / host
+active.http-trace-enabled|per request / host
+active.robots-txt|per request / host
+active.react2shell|per request / host
+active.tls-certificate|per request / host
+active.openapi-definition|per request / host
+active.flash-cross-domain-policy|per request / host
+active.silverlight-cross-domain-policy|per request / host
+active.collaborator-everywhere|per request / host
+active.server-trace-echo|per request / host
+active.server-options-methods|per request / host
+active.header-manipulation|per request / host
+active.xxe-file-read|per request / host
+active.xml-entity-expansion|per request / host
+active.csrf|per request / host
+active.http-put-enabled|per request / host
+active.aspnet-tracing|per request / host
+active.aspnet-debugging|per request / host
+active.hidden-http2|per request / host
+active.request-smuggling-timeout|per request / host
+active.jwk-set-disclosed|per request / host
+active.graphql-introspection|per request / host
+active.graphql-suggestions|per request / host
+active.graphql-content-type|per request / host
+active.spoofable-client-ip|per request / host
+active.broken-access-control|per request / host
+active.referer-dependent-response|per request / host
+active.user-agent-dependent-response|per request / host
+active.backup-file|per request / host
+active.graphql-endpoint-discovered|per request / host
+active.web-cache-poisoning|per request / host
+active.web-cache-poisoning-unkeyed|per request / host
+active.web-cache-deception|per request / host
+active.client-side-desync|per request / host
+active.grpc-sql-injection|per request / host
+active.host-header-injection|per request / host
+active.spoofed-ip-access-bypass|per request / host
+active.username-enumeration|per request / host
+active.jwt-handling|per request / host
+active.client-ip-header-shown|per request / host
+active.oauth-authorization|per request / host
+active.password-reset-request|per request / host
+active.password-reset-flow|per request / host
+active.session-management|per request / host
+active.idor|per request / host
+active.forged-client-state|per request / host
+active.server-side-prototype-pollution|per request / host
+active.race-condition|per request / host
+active.graphql-batching|per request / host
+active.graphql-depth|per request / host
+active.graphql-debug|per request / host
+active.cswsh|per request / host
+active.auth-rate-limit|per request / host
+active.mass-assignment|per request / host
+active.uploaded-file|per request / host
+active.tls-deprecated-protocol|per request / host
+active.api-auth-not-enforced|per request / host
+active.api-old-version|per request / host
+active.dom-template-injection|per request / host
+active.shellshock|per request / host
+active.log4shell|per request / host
+active.struts-content-type|per request / host
+passive.csrf-form-token-missing|passive, per response
+passive.content-type-missing|passive, per response
+passive.content-type-multiple|passive, per response
+passive.content-type-incorrectly-stated|passive, per response
+passive.html-no-charset|passive, per response
+passive.html-unrecognized-charset|passive, per response
+passive.openapi-definition|passive, per response
+passive.graphql-endpoint-found|passive, per response
+passive.api-sensitive-fields|passive, per response
+passive.unencrypted-communications|passive, per response
+passive.frame-ancestors-missing|passive, per response
+passive.hsts-missing|passive, per response
+passive.csp-missing|passive, per response
+passive.x-content-type-options-missing|passive, per response
+passive.referrer-policy-missing|passive, per response
+passive.permissions-policy-missing|passive, per response
+passive.server-version|passive, per response
+passive.x-powered-by|passive, per response
+passive.aspnet-version|passive, per response
+passive.cookie-secure-missing|passive, per response
+passive.cookie-httponly-missing|passive, per response
+passive.cookie-samesite-missing|passive, per response
+passive.cookie-samesite-none-insecure|passive, per response
+passive.cookie-prefix-requirements|passive, per response
+passive.session-cookie-samesite|passive, per response
+passive.jwt-in-url|passive, per response
+passive.db-connection-uri|passive, per response
+passive.react2shell-version|passive, per response
+passive.cors-wildcard-origin-credentials|passive, per response
+passive.cors-wildcard-origin|passive, per response
+passive.cors-null-origin|passive, per response
+passive.cors-reflected-origin-credentials|passive, per response
+passive.cors-reflected-origin|passive, per response
+passive.session-cookie-cross-host-redirect|passive, per response
+passive.cacheable-https-response|passive, per response
+passive.error-signatures|passive, per response
+passive.html-comment-secrets|passive, per response
+passive.git-directory-exposed|passive, per response
+passive.env-file-exposed|passive, per response
+passive.directory-listing|passive, per response
+passive.robots-txt|passive, per response
+passive.email-disclosed|passive, per response
+passive.private-ip-disclosed|passive, per response
+passive.credit-card-disclosed|passive, per response
+passive.mixed-content|passive, per response
+passive.login-form-http|passive, per response
+passive.password-autocomplete|passive, per response
+passive.csp-not-enforced|passive, per response
+passive.csp-untrusted-scripts|passive, per response
+passive.csp-untrusted-styles|passive, per response
+passive.csp-allowlisted-scripts|passive, per response
+passive.csp-allows-clickjacking|passive, per response
+passive.csp-allows-form-hijacking|passive, per response
+passive.csp-malformed-syntax|passive, per response
+passive.password-get|passive, per response
+passive.private-key-disclosed|passive, per response
+passive.jwt-weak-hmac-secret|passive, per response
+passive.jwt-private-key-disclosed|passive, per response
+passive.ssn-disclosed|passive, per response
+passive.static-js.xss|passive, per response
+passive.static-js.javascript-injection|passive, per response
+passive.static-js.local-file-path|passive, per response
+passive.static-js.websocket-url|passive, per response
+passive.static-js.xpath-injection|passive, per response
+passive.static-js.json-injection|passive, per response
+passive.static-js.open-redirection|passive, per response
+passive.static-js.cookie-manipulation|passive, per response
+passive.static-js.ajax-header|passive, per response
+passive.static-js.denial-of-service|passive, per response
+passive.static-js.web-message|passive, per response
+passive.static-js.storage|passive, per response
+passive.static-js.link-manipulation|passive, per response
+passive.static-js.document-domain|passive, per response
+passive.static-js.data-manipulation|passive, per response
+passive.vulnerable-js-dependency|passive, per response
+passive.session-token-in-url|passive, per response
+passive.duplicate-cookies|passive, per response
+passive.cross-domain-script|passive, per response
+passive.cross-domain-post|passive, per response
+passive.file-upload|passive, per response
+passive.long-redirection|passive, per response
+passive.cross-domain-referer-leakage|passive, per response
+passive.base64-parameter|passive, per response
+passive.sql-statement-in-parameter|passive, per response
+passive.viewstate-without-mac|passive, per response
+passive.cookie-parent-domain|passive, per response
+passive.password-in-url-query|passive, per response
+passive.password-later-response|passive, per response
+passive.password-in-cookie|passive, per response
+passive.source-code-disclosure|passive, per response
+passive.serialized-object|passive, per response
+passive.db-connection-string|passive, per response
+passive.js-secrets|passive, per response
+passive.js-source-map|passive, per response
+passive.js-npm-packages|passive, per response
+passive.js-cloud-urls|passive, per response
+passive.js-subdomains|passive, per response
+passive.js-endpoints|passive, per response

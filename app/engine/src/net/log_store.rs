@@ -273,8 +273,8 @@ pub(super) fn log_send(
 }
 
 /// The rows of the tools' own sends, oldest first.
-#[cfg(test)]
-pub(crate) fn tool_rows(shared: &Shared) -> Vec<LogEntry> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn tool_rows(shared: &Shared) -> Vec<LogEntry> {
     let store = log_store(shared);
     let state = store.lock();
     let sent = state.logger.entries.iter().filter(|e| e.hist_id.is_none());

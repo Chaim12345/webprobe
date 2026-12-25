@@ -7159,12 +7159,46 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "webprobe-active-checks",
  "webprobe-browser",
  "webprobe-core",
  "webprobe-glenv",
+ "webprobe-passive-checks",
  "webprobe-report",
  "webprobe-sdk",
  "webprobe-teamclient",
+]
+
+[[package]]
+name = "webprobe-active-checks"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "hpack-patched",
+ "rand 0.8.8",
+ "regex",
+ "rustls",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tracing",
+ "webprobe-analysis",
+ "webprobe-codec",
+ "webprobe-collab",
+ "webprobe-engine",
+ "webprobe-h2",
+ "webprobe-intruder",
+ "webprobe-js-static",
+ "webprobe-passive-checks",
+ "webprobe-scan-state",
+ "webprobe-session",
+ "webprobe-stored",
+ "webprobe-support",
+ "webprobe-tls-cert",
+ "webprobe-upstream",
+ "webprobe-url-payloads",
+ "webprobe-variations",
+ "webprobe-xss",
 ]
 
 [[package]]
@@ -7212,6 +7246,21 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "webprobe-core",
+]
+
+[[package]]
+name = "webprobe-check-tests"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "flate2",
+ "hpack-patched",
+ "ring",
+ "serde_json",
+ "webprobe-active-checks",
+ "webprobe-core",
+ "webprobe-passive-checks",
+ "webprobe-report",
 ]
 
 [[package]]
@@ -7312,7 +7361,6 @@ dependencies = [
  "webprobe-support",
  "webprobe-tls-cert",
  "webprobe-upstream",
- "webprobe-url-payloads",
  "webprobe-variations",
  "webprobe-wasmext",
  "webprobe-xss",
@@ -7364,7 +7412,6 @@ dependencies = [
  "webprobe-bcheck",
  "webprobe-codec",
  "webprobe-collab",
- "webprobe-core",
  "webprobe-crawl",
  "webprobe-h2",
  "webprobe-h3",
@@ -7378,9 +7425,7 @@ dependencies = [
  "webprobe-setup-page",
  "webprobe-stored",
  "webprobe-support",
- "webprobe-tls-cert",
  "webprobe-upstream",
- "webprobe-url-payloads",
  "webprobe-variations",
  "webprobe-xss",
  "yaml_serde",
@@ -7470,6 +7515,25 @@ dependencies = [
  "oxc_syntax",
  "regex",
  "url",
+ "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-passive-checks"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "regex",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tracing",
+ "webprobe-analysis",
+ "webprobe-crawl",
+ "webprobe-engine",
+ "webprobe-js-static",
+ "webprobe-scan-state",
+ "webprobe-session",
  "webprobe-support",
 ]
 
