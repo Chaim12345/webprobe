@@ -7576,6 +7576,77 @@ fn a_client_that_refuses_the_certificate_is_passed_through_next_time() {
     assert!(run(false).is_empty());
 }
 
+/// TLS pass through, "Apply to out-of-scope items": a host that can hold
+/// nothing in scope is tunnelled as it is, and only while out-of-scope items
+/// are not logged and no rule needs to read the request.
+#[test]
+fn a_host_out_of_scope_is_tunnelled_only_when_nothing_needs_its_requests() {
+    let tunnelled = |change: &dyn Fn(&Shared, &mut IncomingRequestEdits), rule: &str| -> bool {
+        let shared = Shared::in_memory();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        *shared.scope.lock() = ScopeRules::new(vec![ScopeRule::include(
+            rule.replace("PORT", &port.to_string()),
+            false,
+        )]);
+        let mut edits = IncomingRequestEdits {
+            disable_out_of_scope_logging: true,
+            ..Default::default()
+        };
+        change(&shared, &mut edits);
+        set_incoming_request_edits(&shared, edits);
+        let (client, served) = socket_pair();
+        let proxy = std::thread::spawn(move || {
+            handle_connect_pending(
+                shared,
+                served,
+                "127.0.0.1".into(),
+                port,
+                b"\x16hello".to_vec(),
+            );
+        });
+        // Decrypting, the proxy answers the broken handshake itself and
+        // connects to nobody.
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        server.set_nonblocking(true).unwrap();
+        let reached = loop {
+            let done = proxy.is_finished();
+            // Dropping the server's side ends the tunnel.
+            if server.accept().is_ok() {
+                break true;
+            }
+            if done {
+                break false;
+            }
+            std::thread::park_timeout(Duration::from_millis(5));
+        };
+        proxy.join().unwrap();
+        reached
+    };
+    let as_is = |_: &Shared, _: &mut IncomingRequestEdits| {};
+    assert!(tunnelled(&as_is, "https://app.example/"));
+    assert!(!tunnelled(&as_is, "https://127.0.0.1:PORT/admin"));
+    assert!(!tunnelled(&as_is, "app.example"), "may match any host");
+    assert!(!tunnelled(
+        &|_, e| e.tls_pass_through_out_of_scope = false,
+        "https://app.example/"
+    ));
+    assert!(!tunnelled(
+        &|_, e| e.disable_out_of_scope_logging = false,
+        "https://app.example/"
+    ));
+    let drops = |shared: &Shared, _: &mut IncomingRequestEdits| {
+        set_out_of_scope_requests(
+            shared,
+            OutOfScopeRequests {
+                drop_all: true,
+                ..Default::default()
+            },
+        );
+    };
+    assert!(!tunnelled(&drops, "https://app.example/"));
+}
+
 /// "Set Connection header on incoming requests": on, the server sees the
 /// proxy's header; off, the client's request goes as sent.
 #[test]

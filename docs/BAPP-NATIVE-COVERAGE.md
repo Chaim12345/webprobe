@@ -36,7 +36,7 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 9 | Turbo Intruder | partly | NX-18, NX-19 |
 | 10 | HTTP Request Smuggler | partly | NX-13 |
 | 11 | Logger++ | partly | NX-14, NX-15 |
-| 12 | Content Type Converter | partly | NX-9 |
+| 12 | Content Type Converter | yes | NX-9 |
 | 13 | Hackvertor | partly | NX-10 |
 | 14 | InQL - GraphQL Scanner | partly | NX-16, NX-17 |
 | 15 | Auth Analyzer | partly | NX-7 |
@@ -44,7 +44,7 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 17 | Backslash Powered Scanner | partly | |
 | 18 | 403 Bypasser | yes | |
 | 19 | JWT Scanner | partly | |
-| 20 | IIS Tilde Enumeration Scanner | no | |
+| 20 | IIS Tilde Enumeration Scanner | yes | |
 | 21 | Software Vulnerability Scanner | partly | |
 | 22 | Sensitive Discoverer | partly | |
 | 23 | Bypass Bot Detection | partly | |
@@ -56,8 +56,8 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 29 | Java Deserialization Scanner | partly | |
 | 30 | ViewState Editor | yes | |
 
-7 yes, 22 partly, 1 no. In the top 15: 4 yes (MCP Server, JWT Editor, JSON Web Tokens, Retire.js)
-and 11 partly, each with a task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
+9 yes, 21 partly, 0 no. In the top 15: 5 yes (MCP Server, JWT Editor, JSON Web Tokens, Retire.js, Content Type Converter)
+and 10 partly, each with a task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
 
 ## The top 15
 
@@ -240,7 +240,7 @@ taken from messages, and export to files or a search server.
 - **Missing:** filter expressions over headers and bodies, highlight rules and regex columns
   without Java (a Bambda is Java and needs a JVM), and continuous export.
 
-### 12. Content Type Converter: partly
+### 12. Content Type Converter: yes
 
 Converts a request body between form, JSON and XML so the same input can be tried against other
 parsers.
@@ -248,7 +248,17 @@ parsers.
 - **Exists:** "Change body encoding" swaps URL-encoded and multipart in Repeater
   (`src/repeater_ops.rs`), "Convert body" converts between URL-encoded, JSON and XML in Repeater
   and Intercept (`engine/src/body_convert.rs`), and the `request_convert_body` agent tool.
-- **Missing:** XML attributes and namespaces (such a body is refused).
+- **Added (NX-9):** XML attributes and namespaces. An attribute is a member whose name starts
+  with `@`, the text of an element with attributes is `#text`, and prefixes and `xmlns`
+  declarations stay as they are written, so SOAP, WebDAV and NETCONF bodies convert and come
+  back. Tests `namespaces_of_the_rfc_examples_stay_as_prefixes_and_declarations` (the examples
+  of RFC 4918 section 9.1.3 and RFC 6241 section 4.1),
+  `attributes_text_and_repeated_elements_convert_both_ways` and
+  `a_request_with_attributes_and_namespaces_converts_and_comes_back`
+  (`engine/src/body_convert.rs`).
+- **By design:** a conversion that would lose something is refused with the reason, where the
+  BApp converts and drops it: comments, DOCTYPE, processing instructions, text mixed with
+  elements, and an attribute written after an element's other members.
 
 ### 13. Hackvertor: partly
 
@@ -361,10 +371,29 @@ Runs JWT attacks automatically against tokens in traffic.
 - **Missing:** no psychic-signature (ECDSA zero signature) probe was found, and no `x5c`
   self-signed certificate probe.
 
-### 20. IIS Tilde Enumeration Scanner: no
+### 20. IIS Tilde Enumeration Scanner: yes
 
-Uses the Windows 8.3 short name behaviour of IIS to enumerate file names. Nothing for it was
-found in the discovery or scan code.
+Uses the Windows 8.3 short name behaviour of IIS to enumerate file names.
+
+Checked against the code at `71a7978d` on 2026-12-25: a search of the discovery, scan and
+engagement code for "tilde", "short name" and "8.3" found nothing, so the row was right.
+
+- **Exists:** `engine/src/iis_short_names.rs`: detection (a pattern that matches every short
+  name against one that matches none, over four methods and eight URL endings) and
+  listing of the names of one folder, with numbers after the tilde and extensions. From
+  the site map (**Engagement tools > List IIS short names**, `src/short_names_ui.rs`),
+  `webprobe-headless shortnames` and the agent tool `iis_short_names`
+  (`docs/HEADLESS-API.md` "IIS short names"). A request cap, requests at once, a delay
+  between requests, Pause, Resume and Stop; the scope is asked before each request.
+- **Evidence:** tests `iis_short_names::tests` (a stand-in that shortens names as Windows
+  does and answers as IIS does: the classic 404 and 400, only some methods and endings,
+  pages that differ only in text, no one-character wildcard; a server without the
+  behaviour; scope, cap, pause, stop, delay), `a_loopback_server_s_short_names_are_listed_within_the_task_s_scope`,
+  `tests/headless_shortnames.rs`, `short_names_ui::tests`. Not run against a real IIS,
+  and not compared with the BApp.
+- **Not covered:** a name whose `~1` twin was deleted, and guessing the long name behind a
+  short one. The run is not a Dashboard task and does not use the scan's resource pool,
+  like the other engagement tools.
 
 ### 21. Software Vulnerability Scanner: partly
 

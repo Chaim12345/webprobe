@@ -36,6 +36,9 @@ pub struct ToolSettings {
     pub browser_disable_gpu: bool,
     /// `misc.collaborator_server.poll_over_unencrypted_http`.
     pub collaborator_poll_http: bool,
+    /// `misc.collaborator_server.polling_location`: the host asked for
+    /// interactions when it is not the payload domain.
+    pub collaborator_polling_location: String,
     /// "Don't use Burp Collaborator": `misc.collaborator_server.type`
     /// `none`.
     pub collaborator_off: bool,
@@ -76,6 +79,7 @@ impl Default for ToolSettings {
             browser_without_sandbox: false,
             browser_disable_gpu: false,
             collaborator_poll_http: false,
+            collaborator_polling_location: String::new(),
             collaborator_off: false,
             pause_new_tasks: false,
             default_tab_group: String::new(),
@@ -90,6 +94,14 @@ impl Default for ToolSettings {
 }
 
 impl ToolSettings {
+    /// How a Collaborator server is asked for what it saw.
+    pub fn collaborator_control(&self) -> webprobe_collab::interactsh::Control {
+        webprobe_collab::interactsh::Control {
+            plain: self.collaborator_poll_http,
+            location: self.collaborator_polling_location.clone(),
+        }
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -201,6 +213,10 @@ pub fn add_options(options: &mut Value, settings: &ToolSettings) {
             collaborator.insert(
                 "poll_over_unencrypted_http".into(),
                 settings.collaborator_poll_http.into(),
+            );
+            collaborator.insert(
+                "polling_location".into(),
+                settings.collaborator_polling_location.as_str().into(),
             );
             let kind = if settings.collaborator_off {
                 "none"
@@ -339,6 +355,16 @@ pub fn apply_options(json: &Value, settings: &mut ToolSettings, notes: &mut Vec<
         }
     }
     settings.keep_interim_responses = !remove_interim;
+    let path = "/misc/collaborator_server/polling_location";
+    if let Some(value) = find(path) {
+        match value.as_str() {
+            Some(v) => {
+                settings.collaborator_polling_location = v.trim().to_string();
+                seen = true;
+            }
+            None => notes.push(format!("{} is not text; ignored", dotted(path))),
+        }
+    }
     let path = "/misc/conversion_tags";
     if let Some(value) = find(path) {
         match serde_json::from_value::<Vec<crate::conversion_tag_defs::CustomTag>>(value.clone()) {
@@ -404,6 +430,7 @@ mod tests {
             browser_without_sandbox: true,
             browser_disable_gpu: true,
             collaborator_poll_http: true,
+            collaborator_polling_location: "poll.example:8443".into(),
             collaborator_off: true,
             pause_new_tasks: true,
             default_tab_group: "Login".into(),

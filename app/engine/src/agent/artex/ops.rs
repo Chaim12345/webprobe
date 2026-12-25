@@ -409,7 +409,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "request_convert_body",
-            "Convert a request body between URL-encoded form, JSON and XML, with Content-Type and Content-Length set. Refused, with the reason, when something would be lost. Sends nothing; a Repeater tab given by id is updated.",
+            "Convert a request body between URL-encoded form, JSON and XML, with Content-Type and Content-Length set. An XML attribute is a member whose name starts with @ (written first), the text of an element with attributes is #text, and namespace prefixes and xmlns declarations are kept as written. Refused, with the reason, when something would be lost. Sends nothing; a Repeater tab given by id is updated.",
             schema(
                 json!({
                     "to": str_prop("form, json or xml"),

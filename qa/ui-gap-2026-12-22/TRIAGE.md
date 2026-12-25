@@ -4,8 +4,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 355 |
-| missing | 25 |
+| present | 364 |
+| missing | 16 |
 | not planned | 46 |
 | not a control | 15 |
 
@@ -381,6 +381,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | radio | Use the default Collaborator server | Settings [Settings] > Settings > Project > Collaborator | one field for the server, with the public ones to choose from |
 | present | radio | Use a private Collaborator server: | Settings [Settings] > Settings > Project > Collaborator | one field for the server, with the public ones to choose from |
 | present | label | Server location | Settings [Settings] > Settings > Project > Collaborator | one field for the server, with the public ones to choose from |
+| present | label | Polling location (optional) | Settings [Settings] > Settings > Project > Collaborator | Project > Collaborator |
 | present | label | Schedule tasks | Settings [Settings] > Settings > Project > Tasks | "Schedule task" in the engagement tools |
 | present | button | Open sessions tracer | Settings [Settings] > Settings > Sessions | Sessions: what each rule did to a request, and why one did not act |
 | present | check box | Prompt for credentials on platform authentication failure | Settings [Settings] > Settings > Network > Connections | Settings > Network > Connections; the request is not held up |
@@ -397,6 +398,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | label | Message editor request views | Settings [Settings] > Settings > User interface > Message editor | User interface > Message editor |
 | present | label | Message editor response views | Settings [Settings] > Settings > User interface > Message editor | User interface > Message editor |
 | present | button | Change font ... | Settings [Settings] > Settings > User interface > Message editor | Settings > User interface > Message editor: a font file |
+| present | check box | Hide decoded text on hover | Settings [Settings] > Settings > User interface > Message editor | User interface > Message editor |
 | present | option | 14 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
 | present | option | 15 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
 | present | option | 18 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
@@ -416,6 +418,10 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | label | Table appearance | Settings [Settings] > Settings > User interface > Display | "Shade alternate table rows" |
 | present | radio | Zebra stripe | Settings [Settings] > Settings > User interface > Display | "Shade alternate table rows" |
 | present | radio | No zebra stripe | Settings [Settings] > Settings > User interface > Display | "Shade alternate table rows" |
+| present | radio | Grouped evidence | Settings [Settings] > Settings > User interface > Display | Appearance, "Evidence groups" |
+| present | radio | Ungrouped evidence | Settings [Settings] > Settings > User interface > Display | Appearance, "Evidence groups" |
+| present | label | Evidence groups | Settings [Settings] > Settings > User interface > Display | Appearance, "Evidence groups" |
+| present | radio | Expanded | Settings [Settings] > Settings > User interface > Display | Appearance, "Evidence groups" |
 | present | button | Choose folder ... | Settings [Settings] > Settings > Suite > Performance | the browse button beside the path |
 | present | radio | Use default system temp directory | Settings [Settings] > Settings > Suite > Temporary files location | an empty "Temporary files location" |
 | present | label | Unrecognized project files | Settings [Settings] > Settings > Suite > Startup behavior | Suite > Startup behavior: asks before a project this computer did not save |
@@ -426,6 +432,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | column | Support HTTP/2 | Settings [Settings] > Settings > Tools | Tools > Proxy |
 | present | button | Import / export CA certificate | Settings [Settings] > Settings > Tools | Tools > Proxy |
 | present | column | Item | Settings [Settings] > Settings > Tools | Tools > Proxy |
+| present | check box | Apply to out-of-scope items | Settings [Settings] > Settings > Tools | Tools > Proxy, "TLS pass through" |
 | present | button | Paste URL | Settings [Settings] > Settings > Tools | Project > Scope |
 | present | radio | Edited | Settings [Settings] > Settings > Tools | Tools > Proxy |
 | present | radio | Left | Settings [Settings] > Settings > Tools > Intruder | Tools > Intruder |
@@ -477,29 +484,22 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | option | 2.0 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
 | present | option | 2.5 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
 | present | option | 3.0 | Settings [Settings] > Settings > User interface > Display | the text size in Appearance scales the whole window, on top of the system's scale |
+| present | radio | Collapsed | Settings [Settings] > Settings > User interface > Display | Appearance, "Evidence groups" |
+| present | radio | Auto | Settings [Settings] > Settings > User interface > Display | Appearance, "Evidence groups" |
 | present | label | Service URL | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | button | Change... | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | column | Created | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | button | Select file ... | Settings [Settings] > Settings > Extensions > Core extension settings | the browse button beside the path |
-| missing | label | Polling location (optional) | Settings [Settings] > Settings > Project > Collaborator | UG-19 |
 | missing | column | Wrap text | Settings [Settings] > Settings > User interface > Side panel | UG-19: one switch for all, not one for each widget |
-| missing | check box | Hide decoded text on hover | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | label | HTML rendering | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | check box | Make additional HTTP requests if required to render the page | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
-| missing | radio | Grouped evidence | Settings [Settings] > Settings > User interface > Display | UG-19 |
-| missing | radio | Ungrouped evidence | Settings [Settings] > Settings > User interface > Display | UG-19 |
-| missing | label | Evidence groups | Settings [Settings] > Settings > User interface > Display | UG-19 |
-| missing | radio | Expanded | Settings [Settings] > Settings > User interface > Display | UG-19 |
 | missing | label | Title bar actions | Settings [Settings] > Settings > User interface > Display | UG-19 |
 | missing | button | Add action or separator | Settings [Settings] > Settings > User interface > Display | UG-19 |
 | missing | label | Performance | Settings [Settings] > Settings > Suite > Performance | UG-19 |
 | missing | check box | Log performance data to a local directory: | Settings [Settings] > Settings > Suite > Performance | UG-19 |
 | missing | label | Ruby environment | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | missing | label | Location of JRuby JAR file | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
-| missing | check box | Apply to out-of-scope items | Settings [Settings] > Settings > Tools | UG-19 |
 | missing | button | Clear all | Settings [Settings] > Settings > Tools > Burp's browser | UG-19: Burp's browser data is cleared from its settings page |
-| missing | radio | Collapsed | Settings [Settings] > Settings > User interface > Display | UG-19 |
-| missing | radio | Auto | Settings [Settings] > Settings > User interface > Display | UG-19 |
 | not planned | button | Expand all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |
 | not planned | button | Collapse all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |
 | not planned | check box | Include agent browser traffic in Proxy history | Settings [Settings] > Settings > Tools | Burp's AI agent |
