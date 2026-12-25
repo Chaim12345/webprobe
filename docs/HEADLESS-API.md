@@ -1227,7 +1227,11 @@ introspection answer or from a file in the schema definition language (SDL,
 itself (`schema`) or a file of it (`path`), or the answer to an introspection
 query sent to `url`, which the call's `origins` must name. Queries, mutations
 and subscriptions are listed; a subscription is also built with the WebSocket
-messages that start it. `graphql_build_request` with `"save": "scan"` queues
+messages that start it and, as `websocket_send`, the arguments that make the
+`websocket_send` tool open it (the protocol in the upgrade, then the two
+messages) and collect its events for up to five seconds. In the desktop the
+operations window has "Subscribe", which opens the subscription in a WebSocket
+Repeater tab and keeps it open. `graphql_build_request` with `"save": "scan"` queues
 an active scan of the built requests; a request it returns can go to
 `repeater_create`.
 

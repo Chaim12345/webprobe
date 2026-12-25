@@ -316,10 +316,15 @@ editor, and attacks them.
   `subscriptions_are_listed_built_and_given_their_websocket_messages`
   (`engine/src/graphql/sdl/tests.rs`), `operations_are_added_to_and_taken_out_of_a_batch`
   (`engine/src/graphql/tests.rs`).
+- **Added (#1752):** a subscription is opened from the operations window: "Subscribe" opens a
+  WebSocket Repeater tab on the endpoint, with its headers and the protocol named, and the
+  session sends the connection's first message, the subscription once the server accepts, and
+  the answers to pings; events arrive as messages (`core/src/ws_repeater.rs` `subscription`,
+  `graphql::WsProtocol::step`; tests `a_subscription_starts_by_itself_and_its_events_arrive`,
+  `subscribe_opens_a_websocket_tab_that_starts_the_subscription`). For agents,
+  `graphql_build_request` returns the arguments that make `websocket_send` open it.
 - **Missing:** InQL's attacks beyond what the scan checks do (a generated batch of aliases to
-  get round rate limits, cycle detection in the schema, the points-of-interest report), and
-  opening a WebSocket for a subscription from the operations window (the messages are given to
-  copy into the WebSocket Repeater).
+  get round rate limits, cycle detection in the schema, the points-of-interest report).
 
 ### 15. Auth Analyzer: partly
 

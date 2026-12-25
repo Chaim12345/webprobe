@@ -74,7 +74,27 @@ pub struct WsSession {
     /// Identifies the current owned connection; stale reader threads must
     /// not close a later reconnect.
     generation: AtomicU64,
+    /// What the session sends by itself, when it has such a part to play.
+    script: Mutex<Option<Script>>,
 }
+
+/// The part of a protocol a session plays by itself on a connection of its
+/// own, so that the tester does not have to answer by hand in time: a
+/// GraphQL subscription's first message, its start once the server has
+/// accepted the connection, and the answers to the server's pings. What it
+/// sends is in the message list like anything else sent.
+pub struct Script {
+    /// Asked each time a connection is open: the text messages to send
+    /// first. A script that keeps count of a connection starts again here.
+    pub on_open: Opened,
+    /// The text messages to send for one the server sent.
+    pub answer: Answer,
+}
+
+/// What to send first on a new connection.
+pub type Opened = Box<dyn FnMut() -> Vec<String> + Send>;
+/// What to send for a text message from the server.
+pub type Answer = Box<dyn FnMut(&[u8]) -> Vec<String> + Send>;
 
 impl WsSession {
     pub fn state(&self) -> WsRepState {
@@ -127,6 +147,14 @@ impl WsSession {
         self.stamp.fetch_add(1, Ordering::SeqCst);
     }
 
+    /// What the session's script sends for a text message from the server.
+    fn answers(&self, message: &[u8]) -> Vec<String> {
+        match self.script.lock().as_mut() {
+            Some(script) => (script.answer)(message),
+            None => Vec::new(),
+        }
+    }
+
     /// Whether messages can go to the client (only on a proxied connection).
     pub fn can_send_to_client(&self) -> bool {
         self.attached.is_some()
@@ -171,6 +199,7 @@ pub fn new_session(
         out: Mutex::new(None),
         stop: Mutex::new(None),
         generation: AtomicU64::new(0),
+        script: Mutex::new(None),
     });
     let mut all = sessions(shared);
     all.push(Arc::clone(&s));
@@ -198,6 +227,46 @@ pub fn from_history(shared: &Shared, socket: u64, host: &str, tls_hint: bool) ->
     let (h, port) = net::split_h_p(host, if tls_hint { 443 } else { 80 });
     let handshake = handshake.unwrap_or_else(|| format!("GET / HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"));
     new_session(shared, &h, port, tls_hint || port == 443, &handshake, None)
+}
+
+/// A session that will play a GraphQL subscription once it is connected
+/// ([`connect`]): the upgrade request names the protocol and carries the
+/// endpoint's headers, the connection's first message is sent when it opens,
+/// the operation when the server accepts the connection, and a ping is
+/// answered. The events then arrive as messages of the session. Each
+/// reconnect does the same again.
+pub fn subscription(
+    shared: &Shared,
+    endpoint: &crate::graphql::Endpoint,
+    built: &crate::graphql::Built,
+    protocol: crate::graphql::WsProtocol,
+) -> Arc<WsSession> {
+    use crate::graphql::WsStep;
+    let s = new_session(
+        shared,
+        &endpoint.host,
+        endpoint.port,
+        endpoint.https,
+        &endpoint.websocket_handshake(protocol),
+        None,
+    );
+    let [init, start] = built.websocket_messages(protocol);
+    // The operation is started once on a connection: a server closes one
+    // that sends the same id twice. A new connection starts it again.
+    let started = Arc::new(AtomicBool::new(false));
+    let opened = Arc::clone(&started);
+    *s.script.lock() = Some(Script {
+        on_open: Box::new(move || {
+            opened.store(false, Ordering::SeqCst);
+            vec![init.clone()]
+        }),
+        answer: Box::new(move |message| match protocol.step(message) {
+            WsStep::Start if !started.swap(true, Ordering::SeqCst) => vec![start.clone()],
+            WsStep::Answer(text) => vec![text],
+            WsStep::Start | WsStep::Nothing => Vec::new(),
+        }),
+    });
+    s
 }
 
 /// Burp's "Clone": a new session with the same target and upgrade request,
@@ -270,6 +339,15 @@ pub fn connect(shared: &Arc<Shared>, s: &Arc<WsSession>) -> Result<(), WsRepErro
         }
         match opened {
             Ok(conn) => {
+                // What the session says first is queued before anything the
+                // tester sends on this connection.
+                let first = (s.script.lock().as_mut())
+                    .map(|script| (script.on_open)())
+                    .unwrap_or_default();
+                for text in first {
+                    let _ = tx.send(net::ws_frame(0x81, text.as_bytes(), true));
+                    s.push(sent_text(text.into_bytes()));
+                }
                 *s.out.lock() = Some(tx);
                 *current = Some(Arc::clone(&stop));
                 s.set_state(WsRepState::Connected);
@@ -357,7 +435,11 @@ fn run(
                     return "Closed by the server".into();
                 }
                 0xa => record(opcode, payload),
-                0x1 | 0x2 if fin => record(opcode, payload),
+                0x1 | 0x2 if fin => {
+                    if let Some(why) = received(conn, s, opcode, payload) {
+                        return why;
+                    }
+                }
                 0x1 | 0x2 => partial = Some((opcode, payload)),
                 0x0 => {
                     if let Some((op, mut p)) = partial.take() {
@@ -366,7 +448,9 @@ fn run(
                             return "Message too big".into();
                         }
                         if fin {
-                            record(op, p);
+                            if let Some(why) = received(conn, s, op, p) {
+                                return why;
+                            }
                         } else {
                             partial = Some((op, p));
                         }
@@ -381,6 +465,47 @@ fn run(
         if let Some(wait) = backoff.observe(progressed) {
             std::thread::sleep(wait);
         }
+    }
+}
+
+/// A whole text or binary message from the server, in one frame or put
+/// together from several: record it, and send what the session's script
+/// answers to a text message. Returns why the connection ends, if it does.
+fn received(
+    conn: &mut net::WsClientConn,
+    s: &WsSession,
+    opcode: u8,
+    payload: Vec<u8>,
+) -> Option<String> {
+    let answers = if opcode == 0x1 {
+        s.answers(&payload)
+    } else {
+        Vec::new()
+    };
+    s.push(WsRepMessage {
+        to_server: false,
+        sent: false,
+        opcode: opcode_name(opcode).into(),
+        payload,
+        ts: crate::util::now_secs(),
+    });
+    for text in answers {
+        if let Err(e) = conn.write_frame(&net::ws_frame(0x81, text.as_bytes(), true)) {
+            return Some(format!("write: {e}"));
+        }
+        s.push(sent_text(text.into_bytes()));
+    }
+    None
+}
+
+/// A text message the session sent to the server.
+fn sent_text(payload: Vec<u8>) -> WsRepMessage {
+    WsRepMessage {
+        to_server: true,
+        sent: true,
+        opcode: "text".into(),
+        payload,
+        ts: crate::util::now_secs(),
     }
 }
 

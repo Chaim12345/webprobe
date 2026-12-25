@@ -631,6 +631,40 @@ impl WsProtocol {
     }
 }
 
+/// What to do about a message the server sent on a subscription's
+/// WebSocket.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WsStep {
+    /// The connection is accepted: the operation can be sent now.
+    Start,
+    /// Send this text back (the answer to a ping).
+    Answer(String),
+    /// Nothing to send: an event, a keep-alive, an error, or text that is
+    /// not a message of the protocol.
+    Nothing,
+}
+
+impl WsProtocol {
+    /// The step a message from the server calls for.
+    ///
+    /// Both protocols accept a connection with `connection_ack`. A
+    /// `graphql-transport-ws` server may send `ping` at any time and closes
+    /// a connection that does not answer with `pong`; the keep-alive of
+    /// `graphql-ws` (`ka`) wants no answer.
+    pub fn step(self, message: &[u8]) -> WsStep {
+        let kind = serde_json::from_slice::<Value>(message)
+            .ok()
+            .and_then(|m| m.get("type")?.as_str().map(str::to_string));
+        match (self, kind.as_deref()) {
+            (_, Some("connection_ack")) => WsStep::Start,
+            (WsProtocol::TransportWs, Some("ping")) => {
+                WsStep::Answer(json!({"type": "pong"}).to_string())
+            }
+            _ => WsStep::Nothing,
+        }
+    }
+}
+
 impl Built {
     /// The two text messages that start this operation over a WebSocket:
     /// the connection's first message, then the operation. A server answers
@@ -769,6 +803,31 @@ impl Endpoint {
         } else {
             format!("{scheme}://{host}:{}{}", self.port, self.target)
         }
+    }
+
+    /// The upgrade request that opens a WebSocket to this endpoint for
+    /// `protocol` (RFC 6455, section 4.1): the endpoint's own headers, so
+    /// the session's cookies and authorization go along, without those of
+    /// an HTTP exchange, and a key of this connection's own.
+    pub fn websocket_handshake(&self, protocol: WsProtocol) -> String {
+        let mut head = format!("GET {} HTTP/1.1\r\n", self.target);
+        let not_carried = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            name.starts_with("sec-websocket-")
+                || name.starts_with("content-")
+                || ["connection", "upgrade", "accept", "accept-encoding", "te"]
+                    .contains(&name.as_str())
+        };
+        for (k, v) in self.headers.iter().filter(|(k, _)| !not_carried(k)) {
+            head.push_str(&format!("{k}: {v}\r\n"));
+        }
+        let key = util::b64_encode(&rand::random::<[u8; 16]>());
+        head.push_str(&format!(
+            "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Protocol: {}\r\n\r\n",
+            protocol.subprotocol()
+        ));
+        head
     }
 
     /// A JSON POST of `body`.

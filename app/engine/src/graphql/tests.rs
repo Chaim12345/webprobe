@@ -708,3 +708,105 @@ fn operations_are_added_to_and_taken_out_of_a_batch() {
     assert_eq!(batch_remove(&single, 0), Err(GraphqlError::NoCarrier));
     assert_eq!(batch_copy(&request, 9), Err(GraphqlError::NoCarrier));
 }
+
+/// The steps of the two WebSocket protocols a subscription travels over.
+/// The messages are those of the protocols' own descriptions (the
+/// graphql-ws library's PROTOCOL.md for `graphql-transport-ws`, and
+/// subscriptions-transport-ws's for `graphql-ws`), written out here.
+#[test]
+fn a_subscriptions_websocket_is_started_on_the_ack_and_pings_are_answered() {
+    for protocol in WsProtocol::ALL {
+        assert_eq!(
+            protocol.step(br#"{"type":"connection_ack"}"#),
+            WsStep::Start
+        );
+        assert_eq!(
+            protocol.step(br#"{"type":"connection_ack","payload":{"v":1}}"#),
+            WsStep::Start
+        );
+        for other in [
+            &br#"{"id":"1","type":"next","payload":{"data":{"ticks":1}}}"#[..],
+            br#"{"id":"1","type":"data","payload":{"data":{"ticks":1}}}"#,
+            br#"{"id":"1","type":"error","payload":[{"message":"no"}]}"#,
+            br#"{"id":"1","type":"complete"}"#,
+            br#"{"type":"connection_error","payload":{"message":"no"}}"#,
+            br#"{"type":"ka"}"#,
+            br#"{"type":"pong"}"#,
+            br#"{"type":"connection_init","payload":{}}"#,
+            b"not json",
+            b"[1,2]",
+            br#"{"type":7}"#,
+        ] {
+            assert_eq!(protocol.step(other), WsStep::Nothing, "{protocol:?}");
+        }
+    }
+    assert_eq!(
+        WsProtocol::TransportWs.step(br#"{"type":"ping"}"#),
+        WsStep::Answer(r#"{"type":"pong"}"#.into())
+    );
+    // The older protocol has no ping.
+    assert_eq!(
+        WsProtocol::LegacyWs.step(br#"{"type":"ping"}"#),
+        WsStep::Nothing
+    );
+}
+
+/// RFC 6455, section 4.1: what a client's opening handshake must hold. The
+/// endpoint's own headers go along; those of an HTTP exchange do not.
+#[test]
+fn the_websocket_handshake_of_an_endpoint_carries_its_session() {
+    let endpoint = Endpoint {
+        https: true,
+        host: "api.test".into(),
+        port: 443,
+        target: "/graphql?tenant=1".into(),
+        headers: vec![
+            ("Host".into(), "api.test".into()),
+            ("Authorization".into(), "Bearer t".into()),
+            ("Cookie".into(), "sid=abc".into()),
+            ("Origin".into(), "https://app.test".into()),
+            ("Accept".into(), "application/json".into()),
+            ("Accept-Encoding".into(), "gzip".into()),
+            ("Connection".into(), "keep-alive".into()),
+            ("Sec-WebSocket-Protocol".into(), "old".into()),
+        ],
+    };
+    let one = endpoint.websocket_handshake(WsProtocol::LegacyWs);
+    let lines: Vec<&str> = one.split("\r\n").collect();
+    assert_eq!(lines[0], "GET /graphql?tenant=1 HTTP/1.1");
+    for must in [
+        "Host: api.test",
+        "Authorization: Bearer t",
+        "Cookie: sid=abc",
+        "Origin: https://app.test",
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        "Sec-WebSocket-Version: 13",
+        "Sec-WebSocket-Protocol: graphql-ws",
+    ] {
+        assert_eq!(
+            lines.iter().filter(|l| **l == must).count(),
+            1,
+            "{must}: {one}"
+        );
+    }
+    assert!(!one.contains("Accept") && !one.contains("keep-alive") && !one.contains(": old"));
+    assert!(one.ends_with("\r\n\r\n"));
+    // The key is 16 random bytes in base64, new for each connection.
+    let key = |text: &str| {
+        text.split("\r\n")
+            .find_map(|l| l.strip_prefix("Sec-WebSocket-Key: "))
+            .map(str::to_string)
+            .unwrap()
+    };
+    assert_eq!(
+        webprobe_support::util::b64_decode(&key(&one))
+            .unwrap()
+            .len(),
+        16
+    );
+    assert_ne!(
+        key(&one),
+        key(&endpoint.websocket_handshake(WsProtocol::LegacyWs))
+    );
+}
