@@ -16,6 +16,8 @@ The new tool tab **Locator** replaces the Search window. It searches the whole p
 - Pages found by a crawl are searched too. A page that is in the history as well is listed once.
 - Comments, scripts, references and parameters list a finding once for each URL. They leave out the Scanner's own requests, whose payloads are not the site's; a text search has them.
 
+The agent, API and MCP tool `history_search` takes the same kinds (`kind`) and address (`below`); without them it answers as before.
+
 To go to a tab or an item by its name, use quick search. The Locator looks at what is in the items.
 
 ## Watch

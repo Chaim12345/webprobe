@@ -48,17 +48,21 @@ Two things to know:
   call's `origins` can narrow it but not widen it. `history_rows` and
   `history_read` are not bounded by it: they read what was captured and
   send nothing.
-- **`history_search` is the Search tool's engine.** `q` alone is a
+- **`history_search` is the Locator's engine.** `q` alone is a
   case-insensitive substring over Proxy history requests and responses,
   at most `limit` rows (default 20). Optional: `regex`, `case_sensitive`,
   `negative_match` (rows that do not match), `in_request_headers`,
   `in_request_body`, `in_response_headers`, `in_response_body` (all true
   by default) and `tools`, a list from `proxy`, `repeater`, `scanner`,
-  `websockets` (default `["proxy"]`). Each hit carries `tool`, `id`,
+  `websockets`, `sitemap` (default `["proxy"]`). `kind` says what to find:
+  `text` (default), `comments` or `scripts` (an empty `q` lists them all),
+  `references` (`q` is an address) or `parameters` (`q` is in a name, a value
+  or `name=value`); `below` keeps the search at or below an address, such as
+  `https://host/path`, `host` or `/path`. Each hit carries `tool`, `id`,
   `method`, `host`, `port`, `path`, `url`, `status`, `length`, `item`,
   `location` and `excerpt`; the answer also says how many items were
   `searched` and whether it was `truncated` at the limit. An invalid
-  regular expression or an unknown tool name is an error.
+  regular expression, address, kind or tool name is an error.
 - **History rows have a source.** HTTP history holds the proxied exchanges
   and, while "Add scanner and crawler requests to HTTP history" is on (see
   below), the requests the Scanner and its crawl sent. `history_rows` gives

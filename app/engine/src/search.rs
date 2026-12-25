@@ -174,6 +174,11 @@ impl SearchKind {
         }
     }
 
+    pub fn parse(name: &str) -> Option<SearchKind> {
+        let named = |kind: &SearchKind| kind.label().eq_ignore_ascii_case(name.trim());
+        SearchKind::ALL.into_iter().find(named)
+    }
+
     /// Whether it looks in this tool's items. Only text is in all of them.
     pub fn looks_in(self, source: SearchSource) -> bool {
         self == SearchKind::Text
