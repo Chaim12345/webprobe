@@ -282,7 +282,7 @@ fn send(shared: &Shared, o: &Origin, raw: Vec<u8>) -> Option<Vec<u8>> {
     if let Some(r) = &up.resp {
         remember(shared, &o.host, &path, r);
     }
-    up.resp
+    up.resp.map(webprobe_codec::codec::readable_response)
 }
 
 fn get(shared: &Shared, o: &Origin, path: &str) -> Option<Vec<u8>> {

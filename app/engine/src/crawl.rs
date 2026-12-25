@@ -181,7 +181,8 @@ fn fetch_raw(
     raw: Vec<u8>,
     id: u64,
 ) -> HistEntry {
-    let up = crate::resource_pool::pooled_with(shared, ctx, https, host, port, &raw);
+    let mut up = crate::resource_pool::pooled_with(shared, ctx, https, host, port, &raw);
+    up.resp = up.resp.map(webprobe_codec::codec::readable_response);
     // #1154: a logged-in crawl keeps the cookies the site sets.
     if let Some(r) = &up.resp {
         crate::crawl_login::remember(shared, host, path, r);

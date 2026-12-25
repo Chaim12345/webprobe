@@ -36,6 +36,15 @@ fn lab() -> (u16, Arc<Mutex<Vec<String>>>) {
             ("GET", p) if p.starts_with("/v1/items/") => ("200 OK", "application/json", "{}"),
             _ => ("404 Not Found", "text/plain", "no"),
         };
+        // As a server sends what it writes piece by piece.
+        if path == "/swagger.json" {
+            let (first, rest) = text.split_at(100);
+            return format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{first}\r\n{:x}\r\n{rest}\r\n0\r\n\r\n",
+                first.len(),
+                rest.len()
+            );
+        }
         format!(
             "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
             text.len()

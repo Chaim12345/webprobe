@@ -15,3 +15,7 @@ was only reported, so endpoints no page links to were not tested.
 - Operations on another host are left out unless the Target scope has it.
 - The crawl setting **Parse API definitions** turns this off. It is read from
   and written to Burp scan configurations.
+- **Chunked and compressed answers.** Scans and crawls now read them decoded, as
+  the proxy's history shows them. The chunk sizes used to stay in the body, so a
+  definition sent in chunks was not recognised, and a check could miss a value
+  that two chunks shared.

@@ -71,7 +71,7 @@ pub use registered::*;
 pub use smuggling_send::*;
 pub use stored_base::*;
 mod api_definitions;
-pub use api_definitions::{DefinitionReader, Operation, register_definition_reader};
+pub use api_definitions::{DefinitionReader, Operation, Unreadable, register_definition_reader};
 mod engine;
 mod hooks;
 pub mod moved_params;

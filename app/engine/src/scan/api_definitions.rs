@@ -23,7 +23,12 @@ pub struct Operation {
 
 /// Read a definition (its text and the URL it came from). The reader is above
 /// the engine, with the API client, so it is registered at start-up.
-pub type DefinitionReader = fn(&str, &str) -> Result<Vec<Operation>, String>;
+pub type DefinitionReader = fn(&str, &str) -> Result<Vec<Operation>, Unreadable>;
+
+/// Why a definition cannot be read.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct Unreadable(#[from] pub Box<dyn std::error::Error + Send + Sync>);
 
 static READER: std::sync::OnceLock<DefinitionReader> = std::sync::OnceLock::new();
 

@@ -444,7 +444,8 @@ pub fn register_browser_crawl() {
 /// Register the reader of the API definitions a crawl finds.
 pub fn register_definition_reader() {
     crate::scan::register_definition_reader(|text, url| {
-        let requests = crate::api_defs::requests_at(text, url).map_err(|e| e.to_string())?;
+        let requests = crate::api_defs::requests_at(text, url)
+            .map_err(|why| crate::scan::Unreadable(why.into()))?;
         let operation = |r: crate::api_defs::ApiRequest| crate::scan::Operation {
             name: r.name,
             https: r.https,
