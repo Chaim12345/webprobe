@@ -7298,6 +7298,7 @@ dependencies = [
 name = "webprobe"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "eframe",
  "egui",
  "egui-mcp-client",

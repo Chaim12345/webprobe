@@ -506,12 +506,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .map(|d| d.as_secs())
                                 .unwrap_or(0);
-                            let hms = time_of_day(now);
-                            ui.label(
-                                RichText::new(format!("{} UTC", &hms[..5]))
-                                    .size(12.5)
-                                    .color(theme::ink_dim()),
-                            );
+                            let hm = crate::timefmt::clock(now);
+                            ui.label(RichText::new(hm).size(12.5).color(theme::ink_dim()));
                             ui.add_space(14.0);
                             // Repaint when the minute turns.
                             ui.ctx()

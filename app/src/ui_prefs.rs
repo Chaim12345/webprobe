@@ -295,7 +295,7 @@ impl Default for ToolTabs {
 pub struct StatusBar {
     /// Height in pixels.
     pub height: f32,
-    /// A UTC clock at the right end.
+    /// A clock at the right end, in local time.
     pub clock: bool,
     /// The bar under the tool tabs instead of at the bottom of the window.
     pub at_top: bool,
@@ -677,7 +677,7 @@ pub fn editor_generation() -> u64 {
         .load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// How times show in tables. All are UTC.
+/// How times show in tables. All are local time (#2176).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TimeFormat {

@@ -619,7 +619,7 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
     ui.checkbox(&mut p.hide_status_bar, "Hide the status bar");
     let sb = &mut p.status_bar;
     ui.checkbox(&mut sb.at_top, "Status bar under the tool tabs");
-    ui.checkbox(&mut sb.clock, "Clock (UTC)");
+    ui.checkbox(&mut sb.clock, "Clock");
     slider(ui, "Status bar height", &mut sb.height, 20.0..=60.0, " px");
     reset_section::<StatusBar>(ui, "Reset status bar look", sb);
     ui.horizontal_wrapped(|ui| {

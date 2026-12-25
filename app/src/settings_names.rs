@@ -386,7 +386,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Status bar",
             "Hide the status bar",
             "Status bar under the tool tabs",
-            "Clock (UTC)",
+            "Clock",
             "Text sizes",
             "Target site map",
             "Inspector open at start",

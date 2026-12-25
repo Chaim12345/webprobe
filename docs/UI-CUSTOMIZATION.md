@@ -70,7 +70,7 @@ per-style sizes below scale on top of it.
 | Selected tab marked along the top | Draws the selected tab's underline along its top edge, in the tool row and every sub-tab strip. |
 | Tab names in capitals | Shows tool tab names in capitals. |
 | Status bar under the tool tabs | Moves the status bar from the bottom of the window to just below the tool tabs. |
-| Clock (UTC) | Shows the time (UTC, hours and minutes) at the right end of the status bar. |
+| Clock | Shows the local time (hours and minutes) at the right end of the status bar. |
 | Status bar height | Height of the status bar (20 to 60 px). |
 | Title | The project title in the menu bar; `{project}` is replaced by the project's name and an empty title hides it. |
 | Title bar actions | Your own buttons at the right of the menu bar, in your order: any command that can have a hotkey, and separators (at most 20). Those without room are in a "»" menu at the end. |
@@ -82,7 +82,7 @@ per-style sizes below scale on top of it.
 | Cell text size, Header text size | Text size of table cells and table headers (9 to 20 px). |
 | Shade the row under the pointer | Turns the hover shade of table rows off. |
 | Lines between header cells | Hides the column dividers in table headers; they still show under the pointer for resizing. |
-| Times | Format of time columns on screen (HTTP history, Logger, Organizer, the task audit log, cookie expiry in Sessions): Burp's, ISO, 12-hour or time only, all UTC. Exports keep Burp's format. |
+| Times | Format of time columns on screen (HTTP history, Logger, Organizer, the task audit log, cookie expiry in Sessions): Burp's, ISO, 12-hour or time only. Exports keep Burp's format. Times on screen are the machine's local time; where the zone cannot be read they are UTC and say so. |
 | Reset buttons per group | Shape, motion and controls, text sizes, editor defaults, tab row, status bar, notifications and tables each have their own reset button. |
 | Reset all customizations | Returns every setting on this list to its default. |
 
