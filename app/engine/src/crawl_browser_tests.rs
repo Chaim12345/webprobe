@@ -1,0 +1,185 @@
+//! The shared browser of the crawls, against a live Chromium.
+
+use crate::crawl::{SeenRequest, browser_crawl, contexts_are_apart};
+use crate::crawl_browser::*;
+use crate::net::Shared;
+use std::io::{Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+use webprobe_support::sync::Mutex;
+
+/// Each request's first line and body, in the order they came.
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// A site on a loopback port. `page` gives the body for a first line.
+fn site(page: impl Fn(&str) -> String + Send + Sync + 'static) -> (String, Log) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (log, page) = (Log::default(), Arc::new(page));
+    let seen = log.clone();
+    std::thread::spawn(move || {
+        for mut client in listener.incoming().flatten() {
+            let (page, log) = (page.clone(), log.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0; 8192];
+                let n = client.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let first = request.lines().next().unwrap_or("").to_string();
+                log.lock().push(first.clone());
+                let body = page(&first);
+                let _ = client.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            });
+        }
+    });
+    (origin, seen)
+}
+
+fn shared_with_chromium() -> Option<Arc<Shared>> {
+    webprobe_support::paths::chromium().ok()?;
+    let shared = Shared::in_memory();
+    // Not the automatic choice, which may be Obscura.
+    crate::scan_config::shared_config(&shared)
+        .lock()
+        .crawl
+        .engine = "Chromium".into();
+    Some(shared)
+}
+
+fn pid(shared: &Shared) -> Option<u32> {
+    hold(shared).pids().first().copied()
+}
+
+fn started(shared: &Shared) -> usize {
+    let events = shared.events.lock();
+    (events.iter())
+        .filter(|e| e.contains("crawl.browser.started"))
+        .count()
+}
+
+fn paths(seen: &[SeenRequest]) -> Vec<String> {
+    let path = |r: &SeenRequest| r.url.splitn(4, '/').nth(3).unwrap_or("").to_string();
+    let mut paths: Vec<String> = seen.iter().map(path).collect();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+/// What Obscura is asked before it is shared; the browser WebProbe trusts
+/// without asking has to pass it as well.
+#[test]
+fn chromium_keeps_contexts_apart_against_live_browser() {
+    let Some(shared) = shared_with_chromium() else {
+        return;
+    };
+    let bin = webprobe_support::paths::chromium().unwrap();
+    let running = Running::start(&shared, &bin, &Engine::Chromium).unwrap();
+    assert!(contexts_are_apart(&running));
+}
+
+/// Two start URLs of one site, one after the other and at the same time:
+/// neither has what the other left in the browser, and one browser did
+/// all of it.
+#[test]
+fn start_urls_share_the_browser_and_not_the_session_against_live_browser() {
+    let Some(shared) = shared_with_chromium() else {
+        return;
+    };
+    let (origin, log) = site(|first| {
+        if first.contains("/told") {
+            return String::new();
+        }
+        "<script>const had = document.cookie + '-' + localStorage.getItem('mark');\
+         document.cookie = 'mark=1; path=/'; localStorage.setItem('mark', '1');\
+         fetch('/told?had=' + encodeURIComponent(had));</script>"
+            .into()
+    });
+    let held = hold(&shared);
+    browser_crawl(&shared, &format!("{origin}/one")).unwrap();
+    let first = pid(&shared).unwrap();
+    browser_crawl(&shared, &format!("{origin}/two")).unwrap();
+    std::thread::scope(|scope| {
+        for n in 0..3 {
+            let url = format!("{origin}/beside{n}");
+            let shared = &shared;
+            scope.spawn(move || browser_crawl(shared, &url).unwrap());
+        }
+    });
+    assert_eq!((pid(&shared), started(&shared)), (Some(first), 1));
+    let told: Vec<String> = (log.lock().iter())
+        .filter(|l| l.contains("/told"))
+        .cloned()
+        .collect();
+    assert_eq!(told.len(), 5, "{told:?}");
+    for line in &told {
+        assert!(line.contains("had=-null"), "{line}");
+    }
+    drop(held);
+    assert!(!webprobe_support::util::process_exists(first));
+}
+
+/// The browser is killed while a page loads: the start URL is crawled
+/// again in a new one, and once only.
+#[test]
+fn a_browser_that_dies_is_replaced_once_against_live_browser() {
+    let Some(shared) = shared_with_chromium() else {
+        return;
+    };
+    for deaths in [1, 2] {
+        let left = Arc::new(AtomicUsize::new(deaths));
+        let scan = shared.clone();
+        let (origin, _) = site(move |first| {
+            let dies = first.contains("/next")
+                && left
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok();
+            if dies && let Some(pid) = pid(&scan) {
+                webprobe_support::util::kill_process_tree(pid, None, Duration::from_secs(1));
+            }
+            "<a href=/next>next</a>".into()
+        });
+        let before = started(&shared);
+        let began = Instant::now();
+        let crawled = browser_crawl(&shared, &format!("{origin}/"));
+        assert_eq!(started(&shared) - before, 2, "{deaths} deaths");
+        assert!(began.elapsed() < Duration::from_secs(25), "no long wait");
+        if deaths == 1 {
+            assert!(paths(&crawled.unwrap()).contains(&"next".to_string()));
+        }
+    }
+}
+
+#[test]
+fn a_stop_ends_the_crawl_and_the_browser_against_live_browser() {
+    let Some(shared) = shared_with_chromium() else {
+        return;
+    };
+    let scan = shared.clone();
+    let running = Arc::new(Mutex::new(None));
+    let noted = running.clone();
+    let (origin, log) = site(move |first| {
+        if first.contains("/2") {
+            *noted.lock() = pid(&scan);
+            scan.scan.run().stop.store(true, Ordering::SeqCst);
+        }
+        "<a href=/2>2</a><a href=/3>3</a><a href=/4>4</a>".into()
+    });
+    let held = hold(&shared);
+    let began = Instant::now();
+    let _ = browser_crawl(&shared, &format!("{origin}/"));
+    assert!(began.elapsed() < Duration::from_secs(20));
+    assert!(!log.lock().iter().any(|l| l.contains("/4")), "{log:?}");
+    drop(held);
+    let pid_then = running.lock().expect("the browser asked for the page");
+    assert!(!webprobe_support::util::process_exists(pid_then));
+    assert_eq!(pid(&shared), None);
+}
