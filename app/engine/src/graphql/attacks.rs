@@ -39,6 +39,14 @@ pub struct AliasBatch {
     pub left_out: usize,
 }
 
+/// The "field" of a step from a union or interface to one of its members.
+const MEMBER: &str = "... on";
+
+/// Where each type's fields lead: made once for a search, which asks at
+/// every step. A type with hundreds of fields would otherwise have its
+/// list built again each time.
+type Ways<'s> = HashMap<&'s str, Vec<(&'s str, &'s str)>>;
+
 /// One step of a cycle: the field of a type that leads on.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CycleStep {
@@ -52,10 +60,15 @@ pub struct CycleStep {
 pub struct Cycle(pub Vec<CycleStep>);
 
 impl std::fmt::Display for Cycle {
-    /// `User.posts > Post.author > User`.
+    /// `User.posts > Post.author > User`; a step to a member of a union or
+    /// interface reads `Node ... on Folder`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for step in &self.0 {
-            write!(f, "{}.{} > ", step.type_name, step.field)?;
+            if step.field == MEMBER {
+                write!(f, "{} {MEMBER} ", step.type_name)?;
+            } else {
+                write!(f, "{}.{} > ", step.type_name, step.field)?;
+            }
         }
         write!(f, "{}", self.0.first().map_or("", |s| s.type_name.as_str()))
     }
@@ -157,20 +170,31 @@ impl Schema {
                 self.placeholder(&a.ty, &mut stack, &mut budget),
             );
         }
+        // The copies' variables are `<argument>_1`, `<argument>_2`, ...; an
+        // underscore is added until no other argument's name starts so,
+        // or two variables of the document would share a name.
+        let mut prefix = format!("{vary}_");
+        while field
+            .args
+            .iter()
+            .any(|a| a.name != vary && a.name.starts_with(&prefix))
+        {
+            prefix.push('_');
+        }
         let mut lines = String::new();
         let returned = field.ty.named();
         let composite = self.types.get(returned).is_some_and(TypeDef::composite);
         let fragment = format!("{name}Fields");
         for (i, text) in values.iter().take(aliases).enumerate() {
             let n = i + 1;
-            declared.push(format!("${vary}_{n}: {}", varied.ty.written()));
-            variables.insert(format!("{vary}_{n}"), value_of(&varied.ty, self, text)?);
+            declared.push(format!("${prefix}{n}: {}", varied.ty.written()));
+            variables.insert(format!("{prefix}{n}"), value_of(&varied.ty, self, text)?);
             let passed: Vec<String> = field
                 .args
                 .iter()
                 .map(|a| {
                     if a.name == vary {
-                        format!("{vary}: ${vary}_{n}")
+                        format!("{vary}: ${prefix}{n}")
                     } else {
                         format!("{0}: ${0}", a.name)
                     }
@@ -224,7 +248,7 @@ impl Schema {
             def.possible
                 .iter()
                 .filter(|p| composite(p))
-                .map(|p| ("... on", p.as_str())),
+                .map(|p| (MEMBER, p.as_str())),
         );
         out
     }
@@ -233,17 +257,16 @@ impl Schema {
     /// in one group when each can be reached from the other (the strongly
     /// connected components, by Kosaraju's two walks). A cycle stays inside
     /// one group, so a walk never has to leave it.
-    fn groups(&self) -> HashMap<&str, usize> {
+    fn groups<'s>(&'s self, all: &Ways<'s>) -> HashMap<&'s str, usize> {
         let nodes: Vec<&str> = self
             .types
             .iter()
             .filter(|(name, def)| def.composite() && !name.starts_with("__"))
             .map(|(name, _)| name.as_str())
             .collect();
-        let ways = |name: &str| -> Vec<&str> {
-            self.types
-                .get(name)
-                .map(|def| self.leads_to(def).into_iter().map(|(_, to)| to).collect())
+        let ways = |name: &str| -> Vec<&'s str> {
+            all.get(name)
+                .map(|ways| ways.iter().map(|(_, to)| *to).collect())
                 .unwrap_or_default()
         };
         // First walk: the order in which types are finished.
@@ -295,6 +318,7 @@ impl Schema {
     /// whose name comes first, and whether a walk was cut short.
     fn cycles_within(
         &self,
+        ways: &Ways<'_>,
         groups: &HashMap<&str, usize>,
         longest: usize,
         steps: &mut usize,
@@ -319,8 +343,7 @@ impl Schema {
                 if *steps > CYCLE_STEPS {
                     return (found, true);
                 }
-                let ways = self.types.get(at).map(|def| self.leads_to(def));
-                let Some((field, to)) = ways.and_then(|w| w.get(tried).copied()) else {
+                let Some((field, to)) = ways.get(at).and_then(|w| w.get(tried).copied()) else {
                     path.pop();
                     taken.pop();
                     continue;
@@ -361,11 +384,15 @@ impl Schema {
     /// looked for first, so that a schema with more cycles than are listed
     /// shows its shortest.
     pub fn cycles(&self) -> Cycles {
-        let groups = self.groups();
+        let ways: Ways<'_> = (self.types.iter())
+            .filter(|(name, def)| def.composite() && !name.starts_with("__"))
+            .map(|(name, def)| (name.as_str(), self.leads_to(def)))
+            .collect();
+        let groups = self.groups(&ways);
         let mut steps = 0usize;
         let mut out = Cycles::default();
         for longest in 1..=MAX_CYCLE_LEN {
-            let (found, cut) = self.cycles_within(&groups, longest, &mut steps);
+            let (found, cut) = self.cycles_within(&ways, &groups, longest, &mut steps);
             let stopped = steps > CYCLE_STEPS;
             // A search that ran out of steps saw less than the one before.
             if !stopped || found.len() >= out.found.len() {

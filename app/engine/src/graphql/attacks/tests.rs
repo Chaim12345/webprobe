@@ -203,7 +203,7 @@ fn a_schema_without_a_cycle_has_none_and_a_union_leads_to_its_members() {
     .unwrap();
     assert_eq!(
         written(&through_union.cycles()),
-        ["Folder.children > Node.... on > Folder"]
+        ["Folder.children > Node ... on Folder"]
     );
 }
 
@@ -247,4 +247,77 @@ fn a_cycle_in_a_large_schema_is_found_without_walking_all_of_it() {
     assert_eq!(written(&cycles), ["T2998.next > T2999.next > T2998"]);
     assert!(!cycles.more);
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+/// A wide schema, of the shape a generator such as PostGraphile makes: a
+/// `Query` with two fields for each table, and each table with a field
+/// back to `Query` and one relation. The search asks where a type's fields
+/// lead at every step; with 2,000 tables that list has 4,000 entries.
+#[test]
+fn a_wide_schema_is_searched_without_building_its_lists_again_at_each_step() {
+    let tables = 2000;
+    let mut sdl = String::from("type Query {\n");
+    for n in 0..tables {
+        sdl.push_str(&format!("  one{n}: Table{n:04}\n  all{n}: [Table{n:04}]\n"));
+    }
+    sdl.push_str("}\n");
+    for n in 0..tables {
+        let next = (n + 1) % tables;
+        sdl.push_str(&format!(
+            "type Table{n:04} {{ id: ID query: Query other: Table{next:04} }}\n"
+        ));
+    }
+    let schema = Schema::from_sdl(sdl.as_bytes()).unwrap();
+    let started = std::time::Instant::now();
+    let cycles = schema.cycles();
+    let took = started.elapsed();
+    // Query and any table name each other: the shortest are found.
+    assert_eq!(cycles.found.len(), MAX_CYCLES);
+    assert_eq!(
+        cycles.found[0].to_string(),
+        "Query.all0 > Table0000.query > Query"
+    );
+    assert!(cycles.more);
+    // Seconds before the lists were made once, also in an unoptimised
+    // build; well under one now.
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+}
+
+/// Two variables of a document may not share a name: an operation with the
+/// arguments `line` and `line_1` gets another prefix for the copies.
+#[test]
+fn the_copies_variables_never_take_the_name_of_another_argument() {
+    let schema = Schema::from_sdl(
+        b"type Query { v: Int } \
+          type Mutation { add(line: String!, line_1: String, line__2: Int): Int }",
+    )
+    .unwrap();
+    let batch = schema
+        .alias_batch(
+            OperationKind::Mutation,
+            "add",
+            1,
+            "line",
+            &lines(&["a", "b"]),
+            5,
+        )
+        .unwrap();
+    assert_eq!(
+        batch.built.query,
+        "mutation add_batch($line_1: String, $line__2: Int, $line___1: String!, $line___2: String!) {
+  add_1: add(line: $line___1, line_1: $line_1, line__2: $line__2)
+  add_2: add(line: $line___2, line_1: $line_1, line__2: $line__2)
+}"
+    );
+    let declared: Vec<&str> = batch.built.query[..batch.built.query.find(')').unwrap()]
+        .split('$')
+        .skip(1)
+        .map(|v| v.split(':').next().unwrap())
+        .collect();
+    let distinct: std::collections::BTreeSet<&str> = declared.iter().copied().collect();
+    assert_eq!(declared.len(), distinct.len(), "{declared:?}");
+    assert_eq!(
+        batch.built.variables.as_object().unwrap().len(),
+        declared.len()
+    );
 }
