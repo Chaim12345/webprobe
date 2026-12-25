@@ -345,6 +345,7 @@ fn apply_settings_args(
     }
     if dom_invader {
         args.insert(at, dom_invader::PIPE_FLAG.into());
+        args.insert(at, dom_invader::NOT_A_ROBOT_FLAG.into());
     }
 }
 
@@ -633,6 +634,7 @@ mod tests {
         assert!(!plain.iter().any(|a| a.contains("remote-debugging")));
         apply_settings_args(&mut plain, &browser_profile(4001), false, None, true);
         assert!(plain.contains(&"--remote-debugging-pipe".to_string()));
+        assert!(plain.contains(&"--disable-blink-features=AutomationControlled".to_string()));
         assert!(!plain.iter().any(|a| a.contains("remote-debugging-port")));
         assert_eq!(plain.last().map(String::as_str), Some("about:blank"));
         // Held by a live process that is not one of ours.

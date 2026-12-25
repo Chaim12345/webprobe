@@ -26,6 +26,11 @@ pub use script::{SINKS, SOURCES};
 /// descriptors 3 and 4 it is started with.
 pub(crate) const PIPE_FLAG: &str = "--remote-debugging-pipe";
 
+/// With a DevTools connection Chromium tells pages that it is driven by a
+/// program (`navigator.webdriver`), and sites that look for robots then
+/// behave differently. A person drives this browser, so that is switched off.
+pub(crate) const NOT_A_ROBOT_FLAG: &str = "--disable-blink-features=AutomationControlled";
+
 /// Whether this build can connect to the browser it starts. On Windows the
 /// pipe is passed in another way, which is not written yet.
 pub const SUPPORTED: bool = cfg!(unix);
@@ -105,6 +110,9 @@ pub struct Visit {
     /// the reporting function itself. They are counted and never shown as
     /// results.
     pub forged: u64,
+    /// The page had loaded before it could be watched: the browser opened
+    /// the tab directly on its address. Reloading it makes it watched.
+    pub missed: bool,
     /// Reports of the script that were left out: they came from a document
     /// WebProbe had not checked (one that was open before DOM Invader was
     /// switched on, or that came back with the Back button), or did not
