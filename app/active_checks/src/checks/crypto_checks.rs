@@ -277,8 +277,12 @@ impl PointCheck for WeakCryptoOfInput {
         {
             let wrong_value = format!("Wp{}9", util::rnd_id(10));
             if let Some(wrong) = send(&wrong_value)
-                && let Some((issue, confidence, detail)) =
-                    stored_password_verdict(&ip.value, &cx.baseline.body, &wrong_value, &wrong)
+                && let Some((issue, confidence, detail)) = stored_password_verdict(
+                    &ip.decoded_value(),
+                    &cx.baseline.body,
+                    &wrong_value,
+                    &wrong,
+                )
                 && cx.runs(issue)
             {
                 let original = ScanEvidence::new(cx.req.as_bytes(), cx.baseline.resp.as_deref());
