@@ -804,7 +804,9 @@ impl RequestCheck for AuthAttemptsNotRateLimited {
         };
         // The original request timed the same way as the guesses: the
         // stored baseline's time includes waiting behind other requests.
-        let (_, base_probe) = cx.exchange_timed(cx.req.as_bytes(), AUTH_TIMEOUT);
+        let Some((_, base_probe)) = cx.exchange_timed(cx.req.as_bytes(), AUTH_TIMEOUT) else {
+            return;
+        };
         let base_ms = u128::from(base_probe.elapsed_ms.min(cx.baseline.elapsed_ms.max(1)));
         let mut answers = Vec::new();
         let mut ms = Vec::new();
@@ -820,7 +822,9 @@ impl RequestCheck for AuthAttemptsNotRateLimited {
             };
             // The transport's own measurement: time spent queued behind the
             // scan's other requests is not the server's delay.
-            let (up, probe) = cx.exchange_timed(req.as_bytes(), AUTH_TIMEOUT);
+            let Some((up, probe)) = cx.exchange_timed(req.as_bytes(), AUTH_TIMEOUT) else {
+                return;
+            };
             let Some(r) = up.resp else {
                 return;
             };

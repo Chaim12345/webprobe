@@ -831,6 +831,28 @@ fn wait_idle(shared: &Shared) {
     shared.scan.wait_idle(None);
 }
 
+/// A crawl and audit learns how many items it audits when its crawl ends:
+/// task `id` has `more` audit items. A task that was queued with its items
+/// knows its number from the start and does not come here.
+pub(crate) fn audit_items_found(shared: &Shared, id: u64, more: usize) {
+    if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
+        t.total = Some(t.total.unwrap_or(0) + more);
+    }
+    shared.wake();
+}
+
+/// One of the items of [`audit_items_found`] is audited. The task's card
+/// counts it while the task runs and after it ended, and the project keeps
+/// the number.
+pub(crate) fn audit_item_done(shared: &Shared, id: u64) {
+    if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id)
+        && t.state != TaskState::Cancelled
+    {
+        t.done += 1;
+    }
+    shared.wake();
+}
+
 /// Run task `id` and end it.
 fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     run_to_the_end(shared, id, || work(shared, id, kind));
@@ -1383,7 +1405,7 @@ mod tests {
         let (port, hits) = origin();
         shared.scan.engine_paused.store(true, Ordering::SeqCst);
         assert!(shared.scan.held());
-        let up = crate::scan_send::exchange_one_gated_with(
+        let (up, _) = crate::scan_send::exchange_one_gated_with(
             &shared,
             &crate::net::SendContext::capture(),
             false,

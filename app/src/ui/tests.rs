@@ -3408,7 +3408,7 @@ fn the_customize_list_paints_every_section() {
         "Notifications",
         "Tables",
         "Hand pointer over buttons and links",
-        "Clock (UTC)",
+        "Clock",
         "Reset all customizations",
     ] {
         assert!(texts.iter().any(|t| t == want), "{want} painted: {texts:?}");

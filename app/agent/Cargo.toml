@@ -15,6 +15,7 @@ f26 = ["webprobe-engine-base/f26", "webprobe-project/f26"]
 
 [dependencies]
 webprobe-analysis = { path = "../analysis" }
+webprobe-api-client = { path = "../api_client" }
 webprobe-codec = { path = "../codec" }
 webprobe-engine-base = { path = "../engine", features = ["agent"] }
 webprobe-intruder = { path = "../intruder" }
@@ -29,5 +30,6 @@ serde_json.workspace = true
 thiserror = "2"
 
 [dev-dependencies]
+webprobe-api-client = { path = "../api_client", features = ["test-support"] }
 webprobe-engine-base = { path = "../engine", features = ["test-ca", "test-support"] }
 webprobe-project = { path = "../project", features = ["test-ca", "test-support"] }

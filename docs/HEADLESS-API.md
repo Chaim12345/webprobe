@@ -961,25 +961,38 @@ the scan went from 66 s to 0.6 s, with the same issues.
 
 ## Time-based probes beside other requests
 
-While a time-based probe (SQL, OS command or code injection by delay)
-waits for its answer, Burp sends nothing else to that host, so load cannot
-skew the measurement. WebProbe does the same by default. On a target that
-answers quickly, that wait is most of a scan's time. To let the host's
-other scan requests run beside the probes, set:
+A time-based probe (SQL, OS command or code injection by delay) is sent
+twice when it may have found something. The first time it goes beside the
+host's other scan requests. Most answers are not late, and that is the end of
+it. When the answer is late, or does not come, or is a 429, 502, 503 or 504,
+the original request is sent with the host to itself, to compare with, then
+the probe again, and so are the control and attack pairs that confirm a
+finding: load can then neither hide nor fake a delay. A target that works on
+one request at a time is first given time to finish the probes whose answers
+were given up. The time of an answer is counted from when the request got its
+place in the resource pool.
+
+Burp sends nothing else to a host while any timed probe waits, the first one
+included. The number of requests in flight stays within the resource pool's
+limit, but a scan reaches that limit more of the time than before.
+
+To let the confirming probes go beside other requests as well, set:
 - desktop: scan configuration, "Time-based probes beside other requests"
 - `webprobe-headless scan --parallel-timing`
 - `settings_set` with `parallel_timing`
 
 It is saved in the project as `parallel_timing`. On 40 BurpSy URLs with
-extra checks, the scan took 48 s instead of 113 s, with the same 101 issues.
+extra checks, the scan took 48 s instead of 113 s, with the same 101 issues. (That
+was measured when the first probe still had the host to itself.)
 Leave it off for a slow, loaded or fragile target, where concurrent load
 can hide or fake a delay.
 
 ### What shares a connection with a timed probe
 
 Scanner and Intruder requests to one HTTP/2 server share a connection, apart
-from the one Proxy and Repeater use. By default a timed probe is the only
-Scanner request to its host, so it has that connection to itself. Two
+from the one Proxy and Repeater use. By default a timed probe that confirms a
+finding is the only Scanner request to its host, so it has that connection to
+itself. Two
 settings a person chooses can put other streams beside it, and a server
 that is slow to serve them can then delay the probe's answer:
 - "Time-based probes beside other requests": the host's other scan requests
@@ -1545,7 +1558,7 @@ optional `delay_ms` between them).
 | `api_request_get` | One saved request and the variables in force, secrets masked. |
 | `api_request_send` | Send one saved request to a host named in the call's origins. |
 | `api_stream_run` | Open a saved WebSocket or server-sent events request, send its messages and list what comes back. |
-| `authz_identities_set` | Replace the authorization matrix's identities (name, cookies, headers, headers to remove, login request and value rules). |
+| `authz_identities_set` | Replace the authorization matrix's identities (name, cookies, headers, headers to remove, login request and value rules) and the rule for what a refusal looks like. |
 | `authz_results` | The authorization matrix's verdicts, or one request and response of it, credentials hidden. |
 | `authz_run` | Send history items or a scope branch again as every identity and with no credential, and compare. In scope only; GET, HEAD and OPTIONS unless state-changing methods are included. |
 | `bcheck_import` | Add a BCheck script to the scanner. Returns Burp's load status and any errors. |

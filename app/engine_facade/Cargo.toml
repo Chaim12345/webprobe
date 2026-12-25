@@ -21,5 +21,6 @@ agent = ["dep:webprobe-agent"]
 
 [dependencies]
 webprobe-agent = { path = "../agent", optional = true }
+webprobe-api-client = { path = "../api_client" }
 webprobe-engine-base = { path = "../engine" }
 webprobe-project = { path = "../project" }

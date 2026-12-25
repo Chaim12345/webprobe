@@ -190,6 +190,7 @@ impl SiteFilter {
                 ));
             }
         }
+        crate::history_filter::note_extensions("target.filter", v, notes);
         if v.pointer("/filter_mode")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|m| m != "SETTINGS")

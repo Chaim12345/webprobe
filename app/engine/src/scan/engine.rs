@@ -1202,6 +1202,7 @@ impl Drop for StoredBatch {
     fn drop(&mut self) {
         // Host scope stays open through the stored stage; only its owner closes it.
         if self.opened {
+            let _phase = crate::net::check_stats::phase(&self.shared, "stored input");
             run_stored_stage_claimed_for(&self.shared, self.collect_gen);
             self.shared.scan.run().stored.close_batch();
         }
@@ -1440,6 +1441,9 @@ fn crawl_run(
     // is crawled: run them up front, several browsers at a time, and let the
     // loop below take each result. Not with a recorded login, whose session
     // must exist before its origin is crawled.
+    let phase = crate::net::check_stats::phase(shared, "crawl");
+    // The browser stays between these crawls, and ends with the last.
+    let browser = crate::crawl_browser::hold(shared);
     let mut prefetched = prefetch_browser_crawls(shared, &starts, audit_only, login.is_some());
     while next < starts.len() {
         let url = &starts[next].clone();
@@ -1625,12 +1629,15 @@ fn crawl_run(
             return;
         }
     }
+    drop(phase);
+    drop(browser);
     if !audit_only
         && crate::scan_config::run_config(shared)
             .lock()
             .crawl
             .discover_content
     {
+        let _phase = crate::net::check_stats::phase(shared, "content discovery");
         let found =
             discovered_content_items(shared, &starts, &mut audited, &mut expanded, &mut memory);
         if crawl_only {
@@ -1650,6 +1657,7 @@ fn crawl_run(
             .crawl
             .discover_params
     {
+        let _phase = crate::net::check_stats::phase(shared, "parameter guessing");
         let found = guessed_param_items(shared, &pending, &mut audited);
         shared.add_crawl_items(found.iter().cloned());
         pending.extend(found);
@@ -1938,6 +1946,7 @@ fn audit_items(
     collect_gen: u64,
     listed: bool,
 ) -> bool {
+    let _phase = crate::net::check_stats::phase(shared, "audit");
     shared.event(
         Level::Info,
         "crawl.finished",
@@ -1963,6 +1972,9 @@ fn audit_items(
         .into_iter()
         .filter(|e| crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs))
         .collect();
+    // #2175: the task's card counts these items, with one worker or several.
+    let task = shared.scan.current_task();
+    crate::tasks::audit_items_found(shared, task, audited.len());
     // #1031: every item is queued for both phases before the first runs.
     let records = super::audit_record::AuditRecords::of(shared);
     let analyses_scripts = {
@@ -2012,7 +2024,7 @@ fn audit_items(
         }
         shared.scan.collect(collect_gen, &passive);
         // The task's own findings (#1483): its card counts them.
-        let owner = shared.scan.is_busy().then(|| shared.scan.current_task());
+        let owner = shared.scan.owner();
         super::passive_merge::add_passive_issues_owned(shared, passive, owner);
         records.update(e.id, |r| {
             r.passive = Some(super::audit_record::Phase::Done);
@@ -2055,6 +2067,7 @@ fn audit_items(
             start_active_scan_collecting(shared.clone(), retry, &oob, &smtp, collect_gen);
             shared.scan.wait_idle(None);
         }
+        crate::tasks::audit_item_done(shared, task);
         true
     };
     let workers = parallel_items(shared, audited.len());

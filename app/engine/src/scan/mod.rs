@@ -3,7 +3,7 @@
 use crate::net::{self, HistEntry, Shared};
 pub use insertion::{
     InsertionPoint, IpKind, audit_points, burp_point_count, inject, inject_payload,
-    inject_payload_bytes,
+    inject_payload_bytes, inject_written,
 };
 pub mod audit_log;
 pub mod audit_ranges;

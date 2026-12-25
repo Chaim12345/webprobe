@@ -9,11 +9,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use webprobe_scan_state::scan_run::Counting;
 
 pub use crate::cdp::CdpError;
 use crate::cdp::http_get_local;
+use crate::crawl_browser::{Running, StartError};
 use crate::crawled_pages::Way;
 pub use crate::net::origin_key;
 use crate::net::{self, HistEntry, Shared, split_scheme};
@@ -1764,7 +1765,7 @@ impl SeenRequest {
     }
 }
 
-struct Cdp {
+pub(crate) struct Cdp {
     ws: tungstenite::WebSocket<std::net::TcpStream>,
     /// The flat-mode session every command is sent to, when the browser
     /// serves pages only through `Target.attachToTarget` (Obscura).
@@ -1776,6 +1777,8 @@ struct Cdp {
     gate: Option<Gate>,
     /// Whose stopped scan ends every wait here (#1988): the browser crawl's.
     ends_with: Option<Arc<Shared>>,
+    /// The connection has ended: the browser is gone.
+    closed: bool,
     /// The page's load event fired since the last [`Cdp::settle`] began.
     loaded: bool,
     /// When the last network event arrived.
@@ -2236,7 +2239,7 @@ pub fn browser_response(head: &str, body: &[u8]) -> Vec<u8> {
 }
 
 impl Cdp {
-    fn connect(ws_url: &str) -> Result<Cdp, CdpError> {
+    pub(crate) fn connect(ws_url: &str) -> Result<Cdp, CdpError> {
         let ws = crate::cdp::open(ws_url)?;
         Ok(Cdp {
             ws,
@@ -2246,6 +2249,7 @@ impl Cdp {
             dom_route: None,
             gate: None,
             ends_with: None,
+            closed: false,
             loaded: false,
             last_net: std::time::Instant::now(),
             settled: std::collections::HashSet::new(),
@@ -2266,10 +2270,12 @@ impl Cdp {
     /// Open a page through the browser endpoint and send every later command
     /// to it (flat sessions): Obscura serves no page socket of its own.
     fn attach_new_page(&mut self) -> Result<(), CdpError> {
-        let target = self.call(
-            "Target.createTarget",
-            serde_json::json!({"url": "about:blank"}),
-        )?;
+        self.attach_page(serde_json::json!({"url": "about:blank"}))
+    }
+
+    /// [`Cdp::attach_new_page`] with the page `target` describes.
+    pub(crate) fn attach_page(&mut self, target: serde_json::Value) -> Result<(), CdpError> {
+        let target = self.call("Target.createTarget", target)?;
         let id = target["targetId"].as_str().unwrap_or("").to_string();
         let attached = self.call(
             "Target.attachToTarget",
@@ -2280,6 +2286,17 @@ impl Cdp {
             .ok_or_else(|| CdpError::Protocol("no sessionId from Target.attachToTarget".into()))?;
         self.session = Some(session.to_string());
         Ok(())
+    }
+
+    /// Dispose of the browser context the page is in, stopped or not.
+    pub(crate) fn leave_context(&mut self, context: &str) {
+        self.session = None;
+        self.post(
+            "Target.disposeBrowserContext",
+            serde_json::json!({"browserContextId": context}),
+        );
+        let _ = self.ws.close(None);
+        let _ = self.ws.flush();
     }
 
     /// The scan this browser works for was stopped.
@@ -2434,11 +2451,27 @@ impl Cdp {
     fn read_one(&mut self) -> Option<serde_json::Value> {
         match self.ws.read() {
             Ok(tungstenite::Message::Text(t)) => serde_json::from_str(t.as_str()).ok(),
-            _ => None,
+            Ok(_) => None,
+            // Nothing came in the time a read waits.
+            Err(tungstenite::Error::Io(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) =>
+            {
+                None
+            }
+            Err(tungstenite::Error::Capacity(_)) => None,
+            Err(_) => {
+                self.closed = true;
+                None
+            }
         }
     }
 
-    fn call(
+    pub(crate) fn call(
         &mut self,
         method: &str,
         params: serde_json::Value,
@@ -2471,6 +2504,9 @@ impl Cdp {
             if self.stopped() {
                 return Err(CdpError::Stopped);
             }
+            if self.closed {
+                return Err(CdpError::Send("the browser has ended".into()));
+            }
         }
         // A script that never ends holds the page: stop it, so the next
         // command does not wait as long.
@@ -2483,11 +2519,11 @@ impl Cdp {
     /// still in flight, and the network has been quiet for
     /// [`SETTLE_QUIET_MS`]. Never shorter than [`SETTLE_MIN_MS`] nor longer
     /// than `max_ms`, the fixed wait this replaces.
-    fn settle(&mut self, max_ms: u64, after_navigation: bool) {
+    pub(crate) fn settle(&mut self, max_ms: u64, after_navigation: bool) {
         let start = std::time::Instant::now();
         let deadline = start + std::time::Duration::from_millis(max_ms);
         let first = self.mark;
-        while std::time::Instant::now() < deadline && !self.stopped() {
+        while std::time::Instant::now() < deadline && !self.stopped() && !self.closed {
             if let Some(v) = self.read_one() {
                 self.handle_event(&v);
                 continue;
@@ -2509,7 +2545,7 @@ impl Cdp {
     /// Keep collecting events for `ms` milliseconds (the page settles).
     fn pump(&mut self, ms: u64) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < deadline && !self.closed {
             if let Some(v) = self.read_one() {
                 self.handle_event(&v);
             }
@@ -2934,118 +2970,269 @@ fn set_cookies_params(
 /// [`browser_crawl`] with Obscura (`obscura`) or Chromium, driven over the
 /// same DevTools protocol.
 fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> BrowserCrawl {
-    let scope = Arc::new(CrawlScope::of(shared, start_url));
-    let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
+    use crate::crawl_browser::{Engine, Unavailable, hold};
     let bin = if obscura {
         webprobe_support::paths::obscura()
     } else {
         webprobe_support::paths::chromium()
     }
-    .map_err(|m| m.to_string())?
-    .display()
-    .to_string();
-    let any_certificate = !obscura || obscura_ignores_cert_errors(&bin);
+    .map_err(|m| m.to_string())?;
+    let any_certificate = !obscura || obscura_ignores_cert_errors(&bin.display().to_string());
+    let engine = match obscura {
+        true => Engine::Obscura { any_certificate },
+        false => Engine::Chromium,
+    };
+    let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
+    let crawl = Crawl {
+        shared,
+        start_url,
+        obscura,
+        any_certificate,
+    };
+    let own = |crawl: &Crawl| crawl.with(|proxy| own_obscura(shared, &bin, any_certificate, proxy));
+    let held = hold(shared);
+    let ask = |browser: &Running| contexts_are_apart(shared, browser);
+    let browser = match held.browser(shared, &bin, &engine, ask) {
+        Ok(browser) => browser,
+        // Stopped before the first page: a crawl that found nothing, not a
+        // browser that failed, for which another would be started.
+        Err(Unavailable::Failed(_)) if stopped() => return Ok(Vec::new()),
+        Err(Unavailable::Failed(why)) => return Err(why.to_string()),
+        Err(Unavailable::NotShared) => return own(&crawl).0,
+    };
+    let (crawled, lost) = crawl.with(|proxy| Ok(open_tab(shared, &browser, proxy)?));
+    if !lost && browser.is_running() || stopped() {
+        return crawled;
+    }
+    // The browser died under it or answers no more. The start URL once more,
+    // in a browser of its own: the page that ended this one may be here, and
+    // must not end the next one for the others as well.
+    held.forget(&browser);
+    drop(browser);
+    shared.event(
+        webprobe_support::diagnostics::Level::Warn,
+        "crawl.browser.lost",
+        "The crawl's browser was lost; the start URL is crawled again in one of its own",
+        &[],
+    );
+    if obscura {
+        return own(&crawl).0;
+    }
+    match Running::start(shared, &bin, &engine) {
+        Ok(browser) => crawl.with(|proxy| Ok(open_tab(shared, &browser, proxy)?)).0,
+        Err(_) if stopped() => Ok(Vec::new()),
+        Err(why) => Err(why.to_string()),
+    }
+}
+
+/// An empty page in a new context of `browser` whose requests go to the proxy
+/// on `proxy_port`.
+fn open_tab(shared: &Arc<Shared>, browser: &Running, proxy_port: u16) -> Result<Tab, CdpError> {
+    let mut cdp = Cdp::connect(browser.endpoint())?;
+    cdp.ends_with = Some(shared.clone());
+    let context = cdp.call(
+        "Target.createBrowserContext",
+        crate::crawl_browser::context(proxy_port),
+    )?;
+    let context = context["browserContextId"]
+        .as_str()
+        .ok_or_else(|| CdpError::Protocol("no browserContextId".into()))?
+        .to_string();
+    // A window of its own: a page behind another one is not drawn.
+    cdp.attach_page(serde_json::json!({
+        "url": "about:blank",
+        "browserContextId": context,
+        "newWindow": true,
+        "width": 1280,
+        "height": 800,
+    }))?;
+    Ok(Tab { cdp, context })
+}
+
+/// Whether a context keeps its cookies and storage from the next one, and
+/// sends its requests to the proxy it was given: asked of the browser with
+/// a page of our own. `None` when it gave no answer.
+pub(crate) fn contexts_are_apart(shared: &Arc<Shared>, browser: &Running) -> Option<bool> {
+    const PAGE: &str = "http://context.invalid/";
+    const LEAVE: &str = "document.cookie = 'mark=1; path=/'; localStorage.setItem('mark', '1');";
+    const LOOK: &str = "document.cookie + '|' + localStorage.getItem('mark')";
+    let visit = |leave: &str| -> Option<(Tab, String)> {
+        let proxy = OwnPage::serve().ok()?;
+        let mut tab = open_tab(shared, browser, proxy.port).ok()?;
+        tab.cdp.call("Page.enable", serde_json::json!({})).ok()?;
+        tab.cdp
+            .call("Page.navigate", serde_json::json!({"url": PAGE}))
+            .ok()?;
+        tab.cdp.settle(2500, true);
+        let asked = serde_json::json!({
+            "expression": format!("{leave}{LOOK}"),
+            "returnByValue": true,
+        });
+        let answer = tab.cdp.call("Runtime.evaluate", asked).ok()?;
+        let found = answer.pointer("/result/value")?.as_str()?.to_string();
+        (proxy.asked.load(Ordering::SeqCst) > 0).then_some((tab, found))
+    };
+    // The first context stays open meanwhile, as another crawl's would.
+    let (_first, left) = visit(LEAVE)?;
+    let (_, next) = visit("")?;
+    (left == "mark=1|1").then_some(next == "|null")
+}
+
+/// A proxy that answers every request with an empty page of its own.
+struct OwnPage {
+    port: u16,
+    asked: Arc<AtomicUsize>,
+    done: Arc<AtomicBool>,
+}
+
+impl OwnPage {
+    fn serve() -> std::io::Result<OwnPage> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let own = OwnPage {
+            port: listener.local_addr()?.port(),
+            asked: Default::default(),
+            done: Default::default(),
+        };
+        let (asked, done) = (own.asked.clone(), own.done.clone());
+        webprobe_support::util::spawn_contained("crawl-browser-check", move || {
+            for client in listener.incoming() {
+                if done.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut client) = client else { continue };
+                let _ = client.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                // A connection opened in advance sends nothing.
+                if client.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    let _ = client.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>",
+                    );
+                }
+            }
+        });
+        Ok(own)
+    }
+}
+
+impl Drop for OwnPage {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::SeqCst);
+        // Wake the blocking accept.
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
+    }
+}
+
+/// A crawl's page and the conversation with it.
+struct Tab {
+    cdp: Cdp,
+    context: String,
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        // Told, not only cut off: the proxy waits for the connections of the
+        // context to end.
+        self.cdp.leave_context(&self.context);
+    }
+}
+
+/// Obscura for one crawl alone, whose every request goes to the proxy on
+/// `proxy`: a build whose contexts are not apart from each other.
+fn own_obscura(
+    shared: &Arc<Shared>,
+    bin: &std::path::Path,
+    any_certificate: bool,
+    proxy: u16,
+) -> Result<OwnBrowser, StartError> {
+    let port = crate::crawl_browser::free_port()?;
+    let profile = driven_browser::profile(driven_browser::Kind::Crawl, port);
+    let mut cmd = webprobe_support::program::command(bin);
+    webprobe_support::child_env::restore(&mut cmd);
+    cmd.args(crate::crawl_browser::obscura_args(
+        port,
+        &profile,
+        &format!("http://127.0.0.1:{proxy}"),
+        any_certificate,
+    ));
+    let mut browser = DrivenBrowser::start(cmd, profile)?;
+    let running = std::cell::RefCell::new(&mut browser);
+    let address =
+        crate::crawl_browser::devtools_address(shared, port, || running.borrow_mut().is_running())?;
+    let mut cdp = Cdp::connect(&address)?;
+    cdp.attach_new_page()?;
+    Ok(OwnBrowser {
+        cdp,
+        _browser: browser,
+    })
+}
+
+struct OwnBrowser {
+    cdp: Cdp,
+    _browser: DrivenBrowser,
+}
+
+/// A browser page a crawl can use. Dropping it ends its connections.
+trait CrawlPage {
+    fn cdp(&mut self) -> &mut Cdp;
+}
+
+impl CrawlPage for OwnBrowser {
+    fn cdp(&mut self) -> &mut Cdp {
+        &mut self.cdp
+    }
+}
+
+impl CrawlPage for Tab {
+    fn cdp(&mut self) -> &mut Cdp {
+        &mut self.cdp
+    }
+}
+
+/// The crawl of one start URL.
+struct Crawl<'a> {
+    shared: &'a Arc<Shared>,
+    start_url: &'a str,
+    obscura: bool,
+    any_certificate: bool,
+}
+
+impl Crawl<'_> {
+    /// Crawl in the page `open` gives, whose requests go to the proxy on the
+    /// port it is told. Also whether the browser was lost: it gave no page,
+    /// or the connection to it ended.
+    fn with<P: CrawlPage>(
+        &self,
+        open: impl FnOnce(u16) -> Result<P, StartError>,
+    ) -> (BrowserCrawl, bool) {
+        let mut lost = false;
+        let crawled = crawl_in(self, open, &mut lost);
+        (crawled, lost)
+    }
+}
+
+fn crawl_in<P: CrawlPage>(
+    crawl: &Crawl<'_>,
+    open: impl FnOnce(u16) -> Result<P, StartError>,
+    lost: &mut bool,
+) -> BrowserCrawl {
+    let Crawl {
+        shared,
+        start_url,
+        obscura,
+        any_certificate,
+    } = *crawl;
+    let scope = Arc::new(CrawlScope::of(shared, start_url));
+    let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let confine = crate::crawl_confine::Confine::new(shared, start_url, !obscura, any_certificate)
         .map_err(|e| e.to_string())?;
-    let proxy = format!("http://127.0.0.1:{}", confine.port());
     let started = std::time::Instant::now();
     let (scheme, rest) = start_url.split_once("://").unwrap_or(("http", start_url));
     let authority = rest.split('/').next().unwrap_or("").to_string();
     let origin = format!("{scheme}://{authority}");
-    let dport = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| e.to_string())?
-        .local_addr()
-        .map_err(|e| e.to_string())?
-        .port();
-    let profile = driven_browser::profile(driven_browser::Kind::Crawl, dport);
-    let mut cmd = webprobe_support::program::command(&bin);
-    webprobe_support::child_env::restore(&mut cmd);
-    if obscura {
-        // Never --stealth (it fakes the fingerprint and blocks trackers);
-        // private targets need --allow-private-network.
-        cmd.args([
-            "serve",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &dport.to_string(),
-            "--allow-private-network",
-            "--quiet",
-            "--storage-dir",
-            &profile.display().to_string(),
-            "--proxy",
-            &proxy,
-        ]);
-        // The WebProbe build of Obscura (third_party/obscura) accepts the
-        // self-signed and internal-CA certificates test targets present, as
-        // Chromium does with --ignore-certificate-errors; upstream refuses them.
-        if any_certificate {
-            cmd.arg("--ignore-certificate-errors");
-        }
-    } else {
-        // The pages of the target load in this browser: it keeps its
-        // sandbox unless that cannot work here (browser_sandbox).
-        cmd.args(webprobe_support::browser_sandbox::args_for(
-            std::path::Path::new(&bin),
-        ));
-        cmd.args([
-            "--headless=new",
-            "--disable-gpu",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-background-networking",
-            "--disable-component-update",
-            "--disable-sync",
-            "--disable-default-apps",
-            "--disable-extensions",
-            "--disable-domain-reliability",
-            "--disable-client-side-phishing-detection",
-            "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,CertificateTransparencyComponentUpdater,SafeBrowsing",
-            "--metrics-recording-only",
-            "--ignore-certificate-errors",
-            // A desktop-sized page: sites lay out for it, and the live
-            // view's pictures (#1665) are readable.
-            "--window-size=1280,800",
-            // #1828: everything goes through the proxy, a loopback target
-            // too, and what would go round it (WebRTC) stays in.
-            &format!("--proxy-server={proxy}"),
-            "--proxy-bypass-list=<-loopback>",
-            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-            &format!("--remote-debugging-port={dport}"),
-            &format!("--user-data-dir={}", profile.display()),
-            "about:blank",
-        ]);
-    }
-    let browser = DrivenBrowser::start(cmd, profile).map_err(|e| format!("browser start: {e}"))?;
     let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
-    let run = || {
-        let mut ws_url = None;
-        for _ in 0..75 {
-            if stopped() {
-                return Err(CdpError::Stopped.into());
-            }
-            if obscura {
-                ws_url = http_get_local(dport, "/json/version")
-                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                    .and_then(|v| v["webSocketDebuggerUrl"].as_str().map(str::to_string));
-            } else if let Some(list) = http_get_local(dport, "/json/list") {
-                let v: serde_json::Value = serde_json::from_str(&list).unwrap_or_default();
-                ws_url = v
-                    .as_array()
-                    .and_then(|a| a.iter().find(|t| t["type"] == "page"))
-                    .and_then(|t| t["webSocketDebuggerUrl"].as_str().map(str::to_string));
-            }
-            if ws_url.is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-        let mut cdp = Cdp::connect(&ws_url.ok_or("browser DevTools endpoint did not come up")?)?;
+    let run = |cdp: &mut Cdp| {
         cdp.ends_with = Some(shared.clone());
-        if obscura {
-            cdp.attach_new_page()?;
-        }
         cdp.call("Page.enable", serde_json::json!({}))?;
         cdp.call("Network.enable", serde_json::json!({}))?;
         crate::crawl_live::start(shared, if obscura { "Obscura" } else { "Chromium" });
@@ -3192,7 +3379,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             // Where the page's links are found: its own address, which a
             // redirect or a script can have changed.
             let here = page_loaded(
-                &mut cdp,
+                cdp,
                 shared,
                 &queue,
                 &next,
@@ -3260,10 +3447,10 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             // captured, and the page is reloaded so the form and click
             // passes start from a clean page.
             if limits.extended_links {
-                let opened: Vec<String> = eval_json(&mut cdp, EVENTS_JS).unwrap_or_default();
+                let opened: Vec<String> = eval_json(cdp, EVENTS_JS).unwrap_or_default();
                 cdp.settle(1000, false);
                 cdp.collect_bodies(&origin);
-                let revealed: Vec<String> = eval_json(&mut cdp, LINKS_JS).unwrap_or_default();
+                let revealed: Vec<String> = eval_json(cdp, LINKS_JS).unwrap_or_default();
                 for l in opened.into_iter().chain(revealed) {
                     queue.offer(&l, depth + 1, Way::Script, &here);
                 }
@@ -3336,19 +3523,12 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                         from: here.clone(),
                     };
                     let counts = (pages, queue.waiting.len());
-                    let led_to = page_loaded(
-                        &mut cdp,
-                        shared,
-                        &queue,
-                        &result,
-                        first_request,
-                        action,
-                        counts,
-                    );
+                    let led_to =
+                        page_loaded(cdp, shared, &queue, &result, first_request, action, counts);
                     // The page the submission leads to: its links join the
                     // queue (a "thanks, see your comment" page is often the
                     // only way to the page that shows what was stored).
-                    let revealed: Vec<String> = eval_json(&mut cdp, LINKS_JS).unwrap_or_default();
+                    let revealed: Vec<String> = eval_json(cdp, LINKS_JS).unwrap_or_default();
                     for l in revealed {
                         match &led_to {
                             Some(page) => queue.offer(&l, depth + 1, Way::Link, page),
@@ -3361,7 +3541,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             // (by tag + label, across the whole crawl) is clicked on a fresh
             // load of the page; the requests it triggers are captured, and the
             // route and links it reveals join the queue.
-            let sigs: Vec<String> = eval_json(&mut cdp, CLICKABLES_JS).unwrap_or_default();
+            let sigs: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
             let mut done = 0;
             for (idx, sig) in sigs.iter().enumerate() {
                 if done >= MAX_CLICKS_PER_PAGE || shared.scan.run().stop.load(Ordering::SeqCst) {
@@ -3380,7 +3560,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 cdp.settle(1500, true);
                 // Re-list on the fresh page and click the same position if it
                 // still carries the same signature.
-                let now: Vec<String> = eval_json(&mut cdp, CLICKABLES_JS).unwrap_or_default();
+                let now: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
                 if now.get(idx) != Some(sig) {
                     continue;
                 }
@@ -3391,7 +3571,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 cdp.settle(1500, false);
                 cdp.collect_bodies(&origin);
                 live_update(
-                    &mut cdp,
+                    cdp,
                     shared,
                     "Clicked a control",
                     (pages, queue.waiting.len()),
@@ -3407,7 +3587,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                             .and_then(|x| x.as_str())
                             .map(str::to_string)
                     });
-                let revealed: Vec<String> = eval_json(&mut cdp, LINKS_JS).unwrap_or_default();
+                let revealed: Vec<String> = eval_json(cdp, LINKS_JS).unwrap_or_default();
                 for l in led_to.into_iter().chain(revealed) {
                     queue.offer(&l, depth + 1, Way::Click, &here);
                 }
@@ -3448,10 +3628,19 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
     };
     std::thread::scope(|scope| {
         scope.spawn(|| confine.serve());
-        let mut result = run();
-        // The browser goes first, so no tunnel it holds keeps the proxy's
-        // scope open.
-        drop(browser);
+        // The page goes first, so no tunnel it holds keeps the proxy's scope
+        // open.
+        let mut result = match open(confine.port()) {
+            Ok(mut page) => {
+                let result = run(page.cdp());
+                *lost = page.cdp().closed;
+                result
+            }
+            Err(why) => {
+                *lost = true;
+                Err(why.to_string())
+            }
+        };
         confine.stop();
         // Stopped before the first page: a crawl that found nothing, not a
         // browser that failed, for which another would be started.

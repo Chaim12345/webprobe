@@ -30,6 +30,7 @@ pub enum Risk {
     HostnameOverrides,
     NetworkListeners,
     ListenerRedirects,
+    ListenerTls,
     MatchReplace,
     WebSocketRules,
     ResponseModification,
@@ -49,6 +50,9 @@ impl std::fmt::Display for Risk {
             Risk::HostnameOverrides => "Host names sent to addresses the project chose",
             Risk::NetworkListeners => "Proxy listeners that other computers can connect to",
             Risk::ListenerRedirects => "Proxy listeners that redirect to another host",
+            Risk::ListenerTls => {
+                "Proxy listeners with a certificate or TLS protocols the project chose"
+            }
             Risk::MatchReplace => "Match and replace rules that are on",
             Risk::WebSocketRules => "WebSocket match and replace rules that are on",
             Risk::ResponseModification => "Changes to the responses the browser gets",
@@ -109,6 +113,9 @@ pub fn risks(data: &ProjectData) -> Vec<Risk> {
                     .any(|l| l.running && reachable(&l.bind)),
         ),
         (Risk::ListenerRedirects, !proxy.redirects.is_empty()),
+        // It could name a certificate file of this computer, or switch a
+        // TLS protocol off.
+        (Risk::ListenerTls, !proxy.listener_tls.is_empty()),
         (
             Risk::MatchReplace,
             data.match_request
@@ -155,6 +162,7 @@ pub fn held(held: &HeldBack) -> Vec<Risk> {
     [
         (Risk::UpstreamProxy, held.upstream.is_some()),
         (Risk::ListenerRedirects, !held.redirects.is_empty()),
+        (Risk::ListenerTls, !held.listener_tls.is_empty()),
         (
             Risk::ResponseModification,
             held.response_modification.is_some(),

@@ -17,13 +17,6 @@ pub use crate::authn::{Grant, OAuth2};
 pub use crate::signing::{AwsSigV4, aws_sign};
 use crate::signing::{EdgeGrid, Hawk, Head, OAuth1, Signing, hmac_sha256, sha256_hex};
 
-impl OAuth2 {
-    /// Every text field with `{{variables}}` replaced.
-    pub fn resolved(&self, vars: &Vars) -> OAuth2 {
-        self.resolved_with(&|s| resolve(s, vars))
-    }
-}
-
 /// An HMAC over a message made from the request, for the schemes APIs make
 /// up for themselves.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

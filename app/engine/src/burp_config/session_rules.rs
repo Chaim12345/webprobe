@@ -72,6 +72,30 @@ pub(crate) fn is_jar_rule(rule: &Value) -> bool {
         && !flag(rule, "restrict_scope_to_named_params", false)
 }
 
+/// What the jar's rule says beside the tools that use it. WebProbe keeps the
+/// tools only (`cookie_jar::apply_to`), so the rest is named.
+pub(crate) fn jar_rule_notes(at: &str, rule: &Value, notes: &mut Vec<String>) {
+    let filled = |key: &str| {
+        let list = rule.get(key).and_then(Value::as_array);
+        list.is_some_and(|list| !list.is_empty())
+    };
+    if !["", JAR_RULE].contains(&text(rule, "description")) {
+        notes.push(format!("{at}.description is not kept"));
+    }
+    for key in ["include_in_scope", "exclude_from_scope", "named_params"] {
+        if filled(key) {
+            notes.push(format!(
+                "{at}.{key} is not kept: the rule is for every URL and parameter"
+            ));
+        }
+    }
+    if flag(rule, "url_scope_advanced_mode", false) {
+        notes.push(format!(
+            "{at}.url_scope_advanced_mode is not kept: the rule is for every URL"
+        ));
+    }
+}
+
 /// The macros a file's or the project's serial numbers stand for.
 pub(crate) fn macro_serials(json: &Value, macros: &[Macro]) -> Vec<(i64, String)> {
     let listed = section(json, "macros").and_then(|m| m.get("macros"));

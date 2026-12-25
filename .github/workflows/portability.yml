@@ -109,7 +109,7 @@ jobs:
         id: engine
         run: |
           set -o pipefail
-          cargo test --locked -p webprobe-engine-base -p webprobe-agent -p webprobe-project -p webprobe-active-checks -p webprobe-passive-checks --lib -- --test-threads=4 2>&1 | tee engine-tests.log
+          cargo test --locked -p webprobe-engine-base -p webprobe-agent -p webprobe-project -p webprobe-api-client -p webprobe-active-checks -p webprobe-passive-checks --lib -- --test-threads=4 2>&1 | tee engine-tests.log
       # #1783: the desktop crate's own tests, on Windows, where a file that is
       # open cannot be replaced.
       - name: Desktop tests

@@ -35,6 +35,11 @@ rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
+# The machine's time zone, for times on screen (#2176). No new crate: the
+# NTLM client brings chrono with its clock already. It reads the zone's file
+# itself on Unix and asks the system on Windows, so it is safe with threads,
+# where the `time` crate refuses to say the local offset.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Burp-clone UI helpers: Render tab text, status-bar memory gauge.
 # Vendored: upstream 0.15 targets egui 0.37 only (no 0.38 release yet), which
 # split epaint into two incompatible versions. Path dep on the fork in
@@ -140,6 +145,7 @@ members = [
     "active_checks",
     "agent",
     "analysis",
+    "api_client",
     "bambda",
     "bcheck",
     "browser",

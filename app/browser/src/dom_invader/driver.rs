@@ -17,12 +17,15 @@ use serde_json::{Value, json};
 use webprobe_core::net::Shared;
 
 use super::script::{self, Names};
-use super::{Finding, Kind, MAX_FINDINGS, SINKS, SOURCES, Settings, Slot};
+use super::{DataKind, Finding, Kind, MAX_FINDINGS, Message, Read, SINKS, SOURCES, Settings, Slot};
 
 /// The addresses of documents found in scope that a session remembers.
 const MAX_ALLOWED: usize = 64;
 /// The held requests in scope that may wait for their document at a time.
 const MAX_APPROVED: usize = 256;
+/// The web messages kept for one page, and those that can be sent again.
+const MAX_MESSAGES: usize = 200;
+const MAX_KNOWN_MESSAGES: usize = 2000;
 /// The calls of the reporting function by a page itself that are counted for
 /// one page before WebProbe stops listening to that tab.
 pub(crate) const MAX_FORGED: u64 = 1000;
@@ -37,6 +40,8 @@ enum Added {
     Watcher,
     /// One that names addresses in scope.
     Allow,
+    /// The one of a gadget run, for one load of the page.
+    Gadgets,
 }
 
 /// A page or a frame the driver is attached to.
@@ -54,6 +59,9 @@ struct Session {
     /// The addresses this session's documents are told are in scope, oldest
     /// first, each with its script once DevTools has named it.
     allowed: Vec<(String, Option<String>)>,
+    /// A gadget run: its script once DevTools has named it, and whether the
+    /// page it was for has loaded, so that the script can go.
+    gadgets: Option<(Option<String>, bool)>,
     /// The script contexts alive in this session, each with its frame. A
     /// context is forgotten when its frame loads another document.
     contexts: HashMap<i64, String>,
@@ -79,6 +87,10 @@ pub(crate) struct Driver {
     approved: HashMap<String, String>,
     /// The document each frame shows.
     documents: HashMap<String, Document>,
+    /// The web messages that can be sent again: the key, the session, the
+    /// script context that got it, and the number the script gave it.
+    messages: std::collections::VecDeque<(u64, String, i64, u64)>,
+    next_message: u64,
     /// Commands whose answer names a script: the id, the session, the kind
     /// and, for [`Added::Allow`], the address.
     adding: HashMap<u64, (String, Added, String)>,
@@ -145,6 +157,10 @@ enum Report {
     NotTaken,
     /// A result, and whether the script says it is its last.
     Finding(Finding, bool),
+    /// A web message the document got, with the number the script gave it.
+    Message(Message, u64),
+    /// What the page's handlers read of the message with that number.
+    Handled(u64, Read),
 }
 
 impl Driver {
@@ -163,6 +179,8 @@ impl Driver {
             sessions: HashMap::new(),
             approved: HashMap::new(),
             documents: HashMap::new(),
+            messages: std::collections::VecDeque::new(),
+            next_message: 0,
             adding: HashMap::new(),
             next: 0,
             send,
@@ -219,7 +237,8 @@ impl Driver {
     pub(crate) fn apply_settings(&mut self) {
         let new = self.slot.settings.lock().clone();
         let was_on = self.settings.on;
-        let canary_changed = self.settings.canary != new.canary;
+        let canary_changed =
+            (&self.settings.canary, self.settings.clobbering) != (&new.canary, new.clobbering);
         self.settings = new;
         let on = self.settings.on && super::valid_canary(&self.settings.canary);
         self.settings.on = on;
@@ -242,7 +261,8 @@ impl Driver {
                 if let Some(old) = old {
                     self.remove_script(&session, &old);
                 }
-                let source = script::build(&self.names, &self.settings.canary);
+                let source =
+                    script::build(&self.names, &self.settings.canary, self.settings.clobbering);
                 self.add_script(&session, Added::Watcher, "", source);
             }
         }
@@ -347,6 +367,14 @@ impl Driver {
         };
         let old = match kind {
             Added::Watcher => state.watcher.replace(new.to_string()),
+            Added::Gadgets => match state.gadgets.as_mut() {
+                // The page has loaded already: the script is not needed.
+                Some((_, true)) | None => {
+                    state.gadgets = None;
+                    Some(new.to_string())
+                }
+                Some((script, false)) => script.replace(new.to_string()),
+            },
             Added::Allow => match state.allowed.iter_mut().find(|(known, _)| known == url) {
                 Some((_, script)) => script.replace(new.to_string()),
                 // The address was dropped while the answer was on its way.
@@ -403,7 +431,7 @@ impl Driver {
         // start.
         let name = json!({"name": self.names.binding});
         self.call(Some(session), "Runtime.addBinding", name);
-        let source = script::build(&self.names, &self.settings.canary);
+        let source = script::build(&self.names, &self.settings.canary, self.settings.clobbering);
         self.add_script(session, Added::Watcher, "", source);
         if let Some(expected) = expected {
             self.allow(session, &expected);
@@ -503,10 +531,23 @@ impl Driver {
         state.contexts.retain(|_, of| of != id);
         state.frames.insert(id.to_string());
         // A frame inside the page has a parent; the page itself has none.
+        let mut over = None;
         if frame["parentId"].is_null() {
             let fragment = frame["urlFragment"].as_str().unwrap_or("");
             state.url = format!("{url}{fragment}");
             state.visit = None;
+            // A gadget run is for this one load.
+            over = match state.gadgets.take() {
+                Some((Some(script), _)) => Some(script),
+                Some((None, _)) => {
+                    state.gadgets = Some((None, true));
+                    None
+                }
+                None => None,
+            };
+        }
+        if let Some(script) = over {
+            self.remove_script(session, &script);
         }
         let checked = self.approved.remove(id).as_deref() == Some(url);
         let document = Document {
@@ -534,6 +575,27 @@ impl Driver {
             Report::Finding(finding, last) => {
                 visit.cut_short |= last;
                 add(&mut visit.findings, finding);
+            }
+            Report::Message(mut message, number) => {
+                if visit.messages.len() < MAX_MESSAGES {
+                    self.next_message += 1;
+                    message.key = self.next_message;
+                    visit.messages.push(message);
+                    if self.messages.len() >= MAX_KNOWN_MESSAGES {
+                        self.messages.pop_front();
+                    }
+                    let from = (session.to_string(), context.unwrap_or(0));
+                    (self.messages).push_back((self.next_message, from.0, from.1, number));
+                }
+            }
+            Report::Handled(number, read) => {
+                let from = (session, context.unwrap_or(0));
+                let key = (self.messages.iter().rev())
+                    .find(|(_, s, c, n)| (s.as_str(), *c, *n) == (from.0, from.1, number))
+                    .map(|(key, ..)| *key);
+                if let Some(message) = (visit.messages.iter_mut()).find(|m| Some(m.key) == key) {
+                    message.read = Some(read);
+                }
             }
         }
         let (id, flood) = (visit.id, visit.forged + visit.not_taken >= MAX_FORGED);
@@ -568,44 +630,134 @@ impl Driver {
             .and_then(|state| state.contexts.get(&context?))
             .and_then(|frame| self.documents.get(frame))
             .filter(|document| document.checked && self.in_scope(&document.url));
-        match document.and_then(|document| self.finding(body, document)) {
-            Some((finding, last)) => Report::Finding(finding, last),
-            None => Report::NotTaken,
-        }
+        document
+            .and_then(|document| self.parse(body, document))
+            .unwrap_or(Report::NotTaken)
     }
 
     /// What a message of the script says about `document`. None when it
     /// does not hold: a name that is not known, a value without the canary,
-    /// or another address than the document's.
-    fn finding(&self, body: &str, document: &Document) -> Option<(Finding, bool)> {
+    /// or an address the document cannot have.
+    fn parse(&self, body: &str, document: &Document) -> Option<Report> {
         let message: Value = serde_json::from_str(body).ok()?;
-        let name = message["n"].as_str()?;
-        let kind = match message["k"].as_str()? {
-            "sink" if SINKS.contains(&name) => Kind::Sink,
-            "source" if SOURCES.contains(&name) => Kind::Source,
-            _ => return None,
-        };
-        let value = message["v"].as_str()?;
-        let frame_url = message["u"].as_str()?;
+        let number = |key: &str| message[key].as_u64().unwrap_or(0);
+        let kind = message["k"].as_str()?;
+        if kind == "handled" {
+            let read = Read {
+                data: number("d") == 1,
+                origin: number("o") == 1,
+                source: number("s") == 1,
+            };
+            return Some(Report::Handled(number("i"), read));
+        }
         // A document can change its own address (`history.pushState`), but
         // never the site it is on, and it has to stay in scope.
+        let frame_url = message["u"].as_str()?;
         let moved = without_fragment(frame_url) != document.url;
-        if !value.contains(&self.settings.canary)
-            || origin(frame_url) != origin(&document.url)
+        if origin(frame_url) != origin(&document.url)
             || moved && !self.in_scope(without_fragment(frame_url))
         {
+            return None;
+        }
+        let value = message["v"].as_str()?;
+        let at_ms = webprobe_core::util::now_millis();
+        if kind == "message" {
+            let got = Message {
+                key: 0,
+                data: capped(value, 16_000),
+                length: number("l") as usize,
+                kind: match message["t"].as_str()? {
+                    "text" => DataKind::Text,
+                    "json" => DataKind::Json,
+                    _ => DataKind::Other,
+                },
+                origin: capped(message["g"].as_str().unwrap_or(""), MAX_URL),
+                source: capped(message["r"].as_str().unwrap_or(""), 40),
+                trusted: number("w") == 1,
+                listeners: number("h").min(9999) as u32,
+                read: None,
+                frame_url: capped(frame_url, MAX_URL),
+                at_ms,
+            };
+            return Some(Report::Message(got, number("i")));
+        }
+        let name = message["n"].as_str()?;
+        let gadget = format!("{}{}", self.settings.canary, super::GADGET_MARK);
+        let kind = match kind {
+            "sink" if SINKS.contains(&name) && value.contains(&gadget) => Kind::Gadget,
+            "sink" if SINKS.contains(&name) => Kind::Sink,
+            "source" if SOURCES.contains(&name) => Kind::Source,
+            "pollution" if name == "Object.prototype" => Kind::Pollution,
+            "clobber" if SINKS.contains(&name) && self.settings.clobbering => Kind::Clobber,
+            _ => return None,
+        };
+        // An element that was given to a sink has no canary in it.
+        if kind != Kind::Clobber && !value.contains(&self.settings.canary) {
             return None;
         }
         let finding = Finding {
             kind,
             name: name.to_string(),
             value: capped(value, 1600),
-            offset: message["o"].as_u64().unwrap_or(0) as usize,
-            length: message["l"].as_u64().unwrap_or(0) as usize,
+            offset: number("o") as usize,
+            length: number("l") as usize,
             frame_url: capped(frame_url, MAX_URL),
             stack: capped(message["s"].as_str().unwrap_or(""), MAX_STACK),
-            at_ms: webprobe_core::util::now_millis(),
+            at_ms,
         };
-        Some((finding, message["m"].as_u64() == Some(1)))
+        Some(Report::Finding(finding, number("m") == 1))
+    }
+
+    /// Load the page of `visit` again with the gadget script in place for
+    /// that one load.
+    pub(crate) fn look_for_gadgets(&mut self, visit: u64) {
+        let page = (self.sessions.iter())
+            .find(|(_, state)| state.visit == Some(visit) && state.parent.is_none())
+            .map(|(session, _)| session.clone());
+        let Some(session) = page else {
+            *self.slot.notice.lock() =
+                "The page is no longer in its tab. Load it again.".to_string();
+            self.slot.revision.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        if let Some(state) = self.sessions.get_mut(&session) {
+            state.gadgets = Some((None, false));
+        }
+        let source = script::gadgets(&self.settings.canary);
+        self.add_script(&session, Added::Gadgets, "", source);
+        self.call(Some(&session), "Page.reload", json!({}));
+    }
+
+    /// Send the message `key` to its document again: an event with `data`
+    /// that says it comes from `origin`. The document has to be the one
+    /// that got the message, still there.
+    pub(crate) fn resend(&mut self, key: u64, data: &str, kind: DataKind, origin: &str) {
+        let Some((_, session, context, _)) = (self.messages.iter())
+            .find(|(known, ..)| *known == key)
+            .cloned()
+        else {
+            // Another browser's message, or one too old to be known.
+            return;
+        };
+        let there = (self.sessions.get(&session))
+            .is_some_and(|state| state.contexts.contains_key(&context));
+        if !there {
+            *self.slot.notice.lock() =
+                "The document that got this message is gone. Load the page again.".to_string();
+            self.slot.revision.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let text = |value: &str| Value::from(value).to_string();
+        let data = match kind {
+            DataKind::Text => text(data),
+            // Parsed in the page, so that no key of it is taken as code.
+            _ => format!("JSON.parse({})", text(data)),
+        };
+        let expression = format!(
+            "window.dispatchEvent(new MessageEvent(\"message\", {{data: {data}, origin: {}, source: window}}))",
+            text(origin)
+        );
+        let params = json!({"expression": expression, "contextId": context});
+        self.call(Some(&session), "Runtime.evaluate", params);
     }
 }

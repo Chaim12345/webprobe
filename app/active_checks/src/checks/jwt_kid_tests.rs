@@ -101,7 +101,8 @@ fn a_kid_that_reaches_a_shell_is_found_by_its_delay() {
     // nothing but wait.
     for kid in seen.lock().iter() {
         assert!(kid.starts_with("key-1"), "{kid}");
-        assert!(kid.contains("ping -"), "{kid}");
+        // The original request goes out too, to measure the delay against.
+        assert!(kid == "key-1" || kid.contains("ping -"), "{kid}");
         assert!(!kid.contains(['>', '<']), "nothing is written: {kid}");
     }
 }

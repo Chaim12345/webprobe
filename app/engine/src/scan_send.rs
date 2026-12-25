@@ -40,7 +40,7 @@ pub fn exchange_one_with(
     port: u16,
     raw: &[u8],
 ) -> net::Upstream {
-    exchange_one_inner(shared, ctx, https, host, port, raw, true)
+    exchange_one_inner(shared, ctx, https, host, port, raw, true).0
 }
 
 /// [`exchange_one_with`] for a caller that holds the host's timing gate:
@@ -48,6 +48,7 @@ pub fn exchange_one_with(
 /// one while holding it, or a paused task would keep every other task's
 /// requests to this host waiting until it is resumed. A pause that lands
 /// after the gate was taken lets this one request finish as in flight.
+/// The time is what the exchange took once it had its place in the pool.
 pub fn exchange_one_gated_with(
     shared: &Arc<Shared>,
     ctx: &net::SendContext,
@@ -55,7 +56,7 @@ pub fn exchange_one_gated_with(
     host: &str,
     port: u16,
     raw: &[u8],
-) -> net::Upstream {
+) -> (net::Upstream, std::time::Duration) {
     exchange_one_inner(shared, ctx, https, host, port, raw, false)
 }
 
@@ -67,20 +68,20 @@ fn exchange_one_inner(
     port: u16,
     raw: &[u8],
     wait_for_pause: bool,
-) -> net::Upstream {
+) -> (net::Upstream, std::time::Duration) {
     #[cfg(test)]
     if let Some(context) = crate::scan_lifecycle::captured() {
         // Check the inherited owner before entering legacy pause machinery.
         // Never allow a reset shared stop flag to revive a retired owner.
         loop {
             if context.validate(shared).is_err() {
-                return net::Upstream::default();
+                return Default::default();
             }
             let wait = match &context {
                 crate::scan_lifecycle::ExecutionContext::Budgeted(p) => {
                     match p.ledger().remaining(std::time::Duration::from_millis(10)) {
                         Ok(wait) => wait,
-                        Err(_) => return net::Upstream::default(),
+                        Err(_) => return Default::default(),
                     }
                 }
                 crate::scan_lifecycle::ExecutionContext::Legacy(_) => {
@@ -88,7 +89,7 @@ fn exchange_one_inner(
                 }
             };
             if shared.scan.run().stop.load(Ordering::SeqCst) {
-                return net::Upstream::default();
+                return Default::default();
             }
             if !wait_for_pause || !shared.scan.held() {
                 break;
@@ -110,9 +111,9 @@ fn exchange_one_inner(
             .stop
             .load(std::sync::atomic::Ordering::SeqCst)
     {
-        return net::Upstream::default();
+        return Default::default();
     }
-    crate::resource_pool::pooled_with(shared, ctx, https, host, port, raw)
+    crate::resource_pool::pooled_timed(shared, ctx, https, host, port, raw)
 }
 
 pub use crate::resource_pool::{

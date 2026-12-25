@@ -79,10 +79,6 @@ sha2.workspace = true
 # 1.0a, Hawk). The version `webprobe-support` has.
 sha1 = "0.10"
 thiserror = "2"
-yaml_serde = "0.10.7"
-# Collection scripts. No features: `rust-alloc` and `allocator` would turn
-# the scripts' memory limit off, and `loader` would give them modules.
-rquickjs = { version = "0.15.0", default-features = false }
 quick-xml = "0.41"
 time.workspace = true
 tokio.workspace = true

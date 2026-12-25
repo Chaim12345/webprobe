@@ -863,12 +863,17 @@ fn url_pairs(content: &str) -> Vec<(&str, &str, usize)> {
 fn nested_children(node: &InsertionPoint, array_limit: usize) -> Vec<InsertionPoint> {
     let content = node.nested_content();
     if node.parent.is_none() && node.name.eq_ignore_ascii_case("query") {
-        let args = graphql_string_args(&content);
+        let args = graphql_value_args(&content, array_limit);
         if !args.is_empty() {
             return args
                 .into_iter()
-                .map(|(name, start, end, value)| {
-                    InsertionPoint::nested(node, IpKind::GraphqlArg { start, end }, name, value)
+                .map(|arg| {
+                    let kind = IpKind::GraphqlArg {
+                        start: arg.start,
+                        end: arg.end,
+                        bare: arg.bare,
+                    };
+                    InsertionPoint::nested(node, kind, arg.name, arg.value)
                 })
                 .collect();
         }
@@ -1238,6 +1243,360 @@ pub fn graphql_string_escape(s: &str) -> String {
     out
 }
 
+/// Whether `text` is a GraphQL Int or Float literal.
+fn is_graphql_number(text: &str) -> bool {
+    let b = text.as_bytes();
+    let digits = |from: usize| b[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let mut i = usize::from(b.first() == Some(&b'-'));
+    let whole = digits(i);
+    // No leading zero before another digit.
+    if whole == 0 || (whole > 1 && b[i] == b'0') {
+        return false;
+    }
+    i += whole;
+    if b.get(i) == Some(&b'.') {
+        let frac = digits(i + 1);
+        if frac == 0 {
+            return false;
+        }
+        i += 1 + frac;
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(b.get(i + 1), Some(b'+' | b'-')));
+        let exp = digits(i + 1 + sign);
+        if exp == 0 {
+            return false;
+        }
+        i += 1 + sign + exp;
+    }
+    i == b.len()
+}
+
+/// `value` as it can stand between a GraphQL string's quotes. A value that
+/// is escaped already stays as it is. In one that is not, a quote, a line
+/// end and a backslash at the very end are escaped: any of them would end
+/// the string early or run past its closing quote, and the server would
+/// refuse the whole document.
+fn graphql_string_kept(value: &str) -> std::borrow::Cow<'_, str> {
+    let b = value.as_bytes();
+    let last_is_lone_backslash = {
+        let run = b.iter().rev().take_while(|c| **c == b'\\').count();
+        run % 2 == 1
+    };
+    if !last_is_lone_backslash && !b.iter().any(|c| matches!(c, b'"' | b'\n' | b'\r')) {
+        return value.into();
+    }
+    let mut out = String::with_capacity(value.len() + 8);
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // An escape, kept with what it escapes; alone at the end it is
+            // a backslash that was meant.
+            '\\' => match chars.next() {
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                None => out.push_str("\\\\"),
+            },
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out.into()
+}
+
+/// The request with `value` at the insertion point, written for the
+/// document the point is in. For a check that builds the whole value itself
+/// and so places it with [`inject`]: inside a GraphQL document that value
+/// still has to be written as GraphQL, or the server reads none of it. For
+/// every other kind this is [`inject`].
+pub fn inject_written(req: &str, ip: &InsertionPoint, value: &str) -> String {
+    match &ip.kind {
+        IpKind::GraphqlArg { .. } => inject_payload(req, ip, value),
+        _ => inject(req, ip, value),
+    }
+}
+
+/// Whether `text` is one whole GraphQL string literal in quotes, as
+/// [`graphql_written`] makes it.
+fn is_graphql_string(text: &str) -> bool {
+    let b = text.as_bytes();
+    if b.len() < 2 || b[0] != b'"' || b[b.len() - 1] != b'"' {
+        return false;
+    }
+    let inner = &b[1..b.len() - 1];
+    let mut i = 0;
+    while i < inner.len() {
+        match inner[i] {
+            // An escape takes the next byte with it; one at the very end
+            // would take the closing quote.
+            b'\\' if i + 1 < inner.len() => i += 2,
+            b'\\' | b'"' | b'\n' | b'\r' => return false,
+            _ => i += 1,
+        }
+    }
+    true
+}
+
+/// A payload as it is written into a GraphQL document. In a string's
+/// quotes it is escaped. In place of a number (`bare`) a number stays as it
+/// is and anything else becomes a quoted string: an `ID` and many scalars
+/// of a server's own take a string, and the document can still be read.
+pub fn graphql_written(payload: &str, bare: bool) -> String {
+    if !bare {
+        graphql_string_escape(payload)
+    } else if is_graphql_number(payload) {
+        payload.to_string()
+    } else {
+        format!("\"{}\"", graphql_string_escape(payload))
+    }
+}
+
+/// An argument value of a GraphQL document that a payload can take the
+/// place of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GraphqlValueArg {
+    /// The argument or input object field the value belongs to; for an item
+    /// of a list, the one that holds the list.
+    pub name: String,
+    /// The range in the document: inside the quotes of a string, the whole
+    /// literal of a number.
+    pub start: usize,
+    pub end: usize,
+    /// The value, unescaped.
+    pub value: String,
+    /// A number, written without quotes.
+    pub bare: bool,
+}
+
+/// The values in a GraphQL document that a payload can take the place of:
+/// the strings [`graphql_string_args`] gives, the numbers written as
+/// argument values (`id: 5`), and the strings and numbers of a list
+/// (`tags: ["a", "b"]`), in the order they stand. Enum values, booleans,
+/// variables and the default values of variables are not among them: a
+/// server takes nothing else in their place. Empty for text that does not
+/// start like an operation or a selection set.
+///
+/// Of a list, only the first `array_limit` elements are looked at, as for
+/// an array of a JSON body: a list of thousands of ids is not thousands of
+/// points. What is inside a later element (an input object's fields, a
+/// list in the list) is left out with it.
+pub fn graphql_value_args(doc: &str, array_limit: usize) -> Vec<GraphqlValueArg> {
+    if !starts_like_graphql(doc) {
+        return Vec::new();
+    }
+    let b = doc.as_bytes();
+    let mut out = Vec::new();
+    // The name before the last `:`, until a value or anything else follows.
+    let mut named: Option<String> = None;
+    // For each open `[`: the argument that holds the list, how deep in
+    // braces its elements stand, and how many elements began so far.
+    struct List {
+        name: Option<String>,
+        braces: usize,
+        elements: usize,
+    }
+    let mut lists: Vec<List> = Vec::new();
+    let mut braces = 0usize;
+    let mut last_name: Option<(usize, usize)> = None;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        // A value, an object or a list that stands directly in a list
+        // begins an element of it.
+        if let Some(list) = lists.last_mut()
+            && list.braces == braces
+            && !(c.is_ascii_whitespace() || matches!(c, b',' | b']' | b'#' | b'}'))
+        {
+            list.elements += 1;
+        }
+        // The argument a value at this place belongs to; none inside an
+        // element past the limit of any list around it.
+        let owner = |named: &Option<String>, lists: &[List]| {
+            if lists.iter().any(|l| l.elements > array_limit) {
+                return None;
+            }
+            named
+                .clone()
+                .or_else(|| lists.last().and_then(|l| l.name.clone()))
+        };
+        match c {
+            b'#' => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'"' => {
+                let (end, value, block) = graphql_string_end(doc, i);
+                // A string that does not close: nothing after it can be
+                // told from its content.
+                if !block && end == i {
+                    break;
+                }
+                if let (Some(name), false) = (owner(&named, &lists), block) {
+                    out.push(GraphqlValueArg {
+                        name,
+                        start: i + 1,
+                        end,
+                        value,
+                        bare: false,
+                    });
+                }
+                named = None;
+                last_name = None;
+                i = if block { end } else { end + 1 };
+            }
+            b':' => {
+                named = last_name.take().map(|(s, e)| doc[s..e].to_string());
+                i += 1;
+            }
+            b'[' => {
+                let name = named
+                    .clone()
+                    .or_else(|| lists.last().and_then(|l| l.name.clone()));
+                lists.push(List {
+                    name,
+                    braces,
+                    elements: 0,
+                });
+                named = None;
+                last_name = None;
+                i += 1;
+            }
+            b']' => {
+                lists.pop();
+                named = None;
+                last_name = None;
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let mut j = i + 1;
+                while j < b.len()
+                    && (b[j].is_ascii_alphanumeric() || matches!(b[j], b'.' | b'+' | b'-' | b'_'))
+                {
+                    // A sign belongs to the number only after an exponent.
+                    if matches!(b[j], b'+' | b'-') && !matches!(b[j - 1], b'e' | b'E') {
+                        break;
+                    }
+                    j += 1;
+                }
+                let text = &doc[i..j];
+                if let Some(name) = owner(&named, &lists)
+                    && is_graphql_number(text)
+                {
+                    out.push(GraphqlValueArg {
+                        name,
+                        start: i,
+                        end: j,
+                        value: text.to_string(),
+                        bare: true,
+                    });
+                }
+                named = None;
+                last_name = None;
+                i = j;
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' => {
+                let mut j = i + 1;
+                while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                    j += 1;
+                }
+                // A name after `:` is a type, an enum value or an aliased
+                // field: not a value to replace.
+                named = None;
+                last_name = Some((i, j));
+                i = j;
+            }
+            c if c.is_ascii_whitespace() || c == b',' => i += 1,
+            // A variable, with its name: one value, and never a point.
+            b'$' => {
+                i += 1;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                named = None;
+                last_name = None;
+            }
+            b'{' | b'}' => {
+                braces = if c == b'{' {
+                    braces + 1
+                } else {
+                    braces.saturating_sub(1)
+                };
+                named = None;
+                last_name = None;
+                i += 1;
+            }
+            _ => {
+                named = None;
+                last_name = None;
+                i += doc[i..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    }
+    out
+}
+
+/// Where the string that opens at `at` ends: the index of its closing
+/// quote (or of the text's end when it does not close), its unescaped
+/// value, and whether it is a block string, for which the index is the
+/// first byte after it.
+fn graphql_string_end(doc: &str, at: usize) -> (usize, String, bool) {
+    let b = doc.as_bytes();
+    if doc[at..].starts_with("\"\"\"") {
+        let end = doc[at + 3..]
+            .find("\"\"\"")
+            .map_or(b.len(), |e| at + 3 + e + 3);
+        return (end, String::new(), true);
+    }
+    let mut j = at + 1;
+    let mut value = String::new();
+    while j < b.len() {
+        match b[j] {
+            b'"' => return (j, value, false),
+            b'\\' if j + 1 < b.len() => {
+                match b[j + 1] {
+                    b'n' => value.push('\n'),
+                    b'r' => value.push('\r'),
+                    b't' => value.push('\t'),
+                    b'u' if j + 5 < b.len() => {
+                        if let Some(c) = doc
+                            .get(j + 2..j + 6)
+                            .and_then(|h| u32::from_str_radix(h, 16).ok())
+                            .and_then(char::from_u32)
+                        {
+                            value.push(c);
+                        }
+                        j += 4;
+                    }
+                    c => value.push(c as char),
+                }
+                j += 2;
+            }
+            b'\n' => return (at, value, false),
+            _ => {
+                let c = doc[j..].chars().next().unwrap_or('\0');
+                value.push(c);
+                j += c.len_utf8().max(1);
+            }
+        }
+    }
+    (at, value, false)
+}
+
+/// Whether `doc` starts like an operation or a selection set.
+fn starts_like_graphql(doc: &str) -> bool {
+    let t = doc.trim_start();
+    let lead = t
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or("");
+    t.starts_with('{') || matches!(lead, "query" | "mutation" | "subscription")
+}
+
 /// The string arguments of a GraphQL document: `(name, start, end,
 /// value)` for each `name: "..."` (an argument or an input object field),
 /// with the raw range inside the quotes and the unescaped value. Empty for
@@ -1340,7 +1699,28 @@ fn place_in_content(content: &str, ip: &InsertionPoint, value: &str) -> String {
         }
         IpKind::XmlTag { close, end } => open_tag(content, *close, *end, &ip.name, value),
         // The value arrives GraphQL-escaped (inject_payload).
-        IpKind::GraphqlArg { start, end } => splice(content, *start, *end, value),
+        // Inside a string's quotes. The value arrives GraphQL-escaped
+        // (inject_payload), or as a check wrote it; what would end the
+        // string early in the second case is escaped here.
+        IpKind::GraphqlArg {
+            start,
+            end,
+            bare: false,
+        } => splice(content, *start, *end, &graphql_string_kept(value)),
+        // In a number's place. A check that places its value as it is, with
+        // no encoding for the point, would leave a document no server
+        // reads: such a value is written as a string here.
+        IpKind::GraphqlArg {
+            start,
+            end,
+            bare: true,
+        } => {
+            if is_graphql_number(value) || is_graphql_string(value) {
+                splice(content, *start, *end, value)
+            } else {
+                splice(content, *start, *end, &graphql_written(value, true))
+            }
+        }
         // burp.Zg16 / Zmqa: the whole content, re-encoded (padded).
         IpKind::Base64 { url } => base64_engine(*url).encode(value.as_bytes()),
         // The builder never nests these kinds.
@@ -1376,7 +1756,7 @@ fn compose_into_parent(req: &str, parent: &InsertionPoint, content: &str) -> Str
         IpKind::Multipart { .. } | IpKind::Base64 { .. } => inject(req, parent, content),
         IpKind::MultipartFilename { .. } => inject(req, parent, &multipart_name_escape(content)),
         // A GraphQL argument holds no further points.
-        IpKind::GraphqlArg { .. } => inject(req, parent, &graphql_string_escape(content)),
+        IpKind::GraphqlArg { bare, .. } => inject(req, parent, &graphql_written(content, *bare)),
         // Not parents in Burp's builder (no nested pass over them).
         IpKind::PathFolder(_)
         | IpKind::PathFilename(_)
@@ -1454,7 +1834,7 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
             IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => xml_text_escape(payload),
             IpKind::XmlAttr { .. } => xml_attr_escape(payload),
             IpKind::Json(_) => json_escape(payload),
-            IpKind::GraphqlArg { .. } => graphql_string_escape(payload),
+            IpKind::GraphqlArg { bare, .. } => graphql_written(payload, *bare),
             IpKind::Base64 { .. } => payload.to_string(),
             IpKind::MultipartFilename { .. } => multipart_name_escape(payload),
             IpKind::Body
@@ -1480,7 +1860,7 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
         ),
         IpKind::Header => inject(req, ip, &encode_query_payload(payload)),
         IpKind::EntireBody | IpKind::Base64 { .. } => inject(req, ip, payload),
-        IpKind::GraphqlArg { .. } => inject(req, ip, &graphql_string_escape(payload)),
+        IpKind::GraphqlArg { bare, .. } => inject(req, ip, &graphql_written(payload, *bare)),
         IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => {
             inject(req, ip, &xml_text_escape(payload))
         }
@@ -1635,7 +2015,17 @@ fn encode_payload_bytes(kind: &IpKind, payload: &[u8]) -> Vec<u8> {
             by_runs(&encode_url_param, High::Percent)
         }
         IpKind::Json(_) => escape_text(json_escape),
-        IpKind::GraphqlArg { .. } => escape_text(graphql_string_escape),
+        IpKind::GraphqlArg { bare: false, .. } => escape_text(graphql_string_escape),
+        // In place of a number: a number as it is, anything else quoted.
+        IpKind::GraphqlArg { bare: true, .. } => match std::str::from_utf8(payload) {
+            Ok(text) if is_graphql_number(text) => payload.to_vec(),
+            _ => {
+                let mut out = vec![b'"'];
+                out.extend(escape_text(graphql_string_escape));
+                out.push(b'"');
+                out
+            }
+        },
         IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => escape_text(xml_text_escape),
         IpKind::XmlAttr { .. } => escape_text(xml_attr_escape),
         IpKind::ParamName(NameSite::Multipart) | IpKind::MultipartFilename { .. } => {
@@ -2186,6 +2576,410 @@ mod tests {
             "query{book(title:\"seed' and \\\"1\\\"='1\"){title author}}"
         );
         assert!(out.contains(&format!("Content-Length: {}", body.len())));
+    }
+
+    fn graphql_points(req: &str) -> Vec<(String, String, bool)> {
+        audit_points(req, &ScanConfig::default())
+            .iter()
+            .filter_map(|p| match p.kind {
+                IpKind::GraphqlArg { bare, .. } => Some((p.name.clone(), p.value.clone(), bare)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn graphql_post(query: &str) -> String {
+        let body = serde_json::json!({ "query": query }).to_string();
+        format!(
+            "POST /gql HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// The query a request holds after a payload went into a point.
+    fn query_after(req: &str, name: &str, value: &str, payload: &str) -> String {
+        let pts = audit_points(req, &ScanConfig::default());
+        let point = pts
+            .iter()
+            .find(|p| {
+                matches!(p.kind, IpKind::GraphqlArg { .. }) && p.name == name && p.value == value
+            })
+            .unwrap_or_else(|| panic!("no point {name} = {value}"));
+        let out = inject_payload(req, point, payload);
+        let body = &out[out.find("\r\n\r\n").unwrap() + 4..];
+        assert!(out.contains(&format!("Content-Length: {}", body.len())));
+        let v: serde_json::Value = serde_json::from_str(body).expect("still JSON");
+        v["query"].as_str().unwrap().to_string()
+    }
+
+    /// #1752 (GraphQL Raider): a number written into a query is a point.
+    /// It was passed by: `user(id:5)` had no point inside the query.
+    #[test]
+    fn a_number_in_a_graphql_query_is_a_point() {
+        let req = graphql_post("query{user(id:5){name}}");
+        assert_eq!(
+            graphql_points(&req),
+            [("id".to_string(), "5".to_string(), true)]
+        );
+        let pts = audit_points(&req, &ScanConfig::default());
+        let id = pts
+            .iter()
+            .find(|p| matches!(p.kind, IpKind::GraphqlArg { .. }))
+            .unwrap();
+        assert_eq!(
+            id.describe(),
+            "value of the id GraphQL argument within the query JSON parameter"
+        );
+        // A number takes the number's place as it is.
+        assert_eq!(query_after(&req, "id", "5", "6"), "query{user(id:6){name}}");
+        assert_eq!(
+            query_after(&req, "id", "5", "-1.5e3"),
+            "query{user(id:-1.5e3){name}}"
+        );
+        // Anything else goes in as a string, so that the server can still
+        // read the query: an ID takes a string.
+        assert_eq!(
+            query_after(&req, "id", "5", "5' or \"1\"='1"),
+            "query{user(id:\"5' or \\\"1\\\"='1\"){name}}"
+        );
+        assert_eq!(
+            query_after(&req, "id", "5", "5 "),
+            "query{user(id:\"5 \"){name}}"
+        );
+    }
+
+    #[test]
+    fn numbers_and_strings_stand_side_by_side_in_their_order() {
+        let req = graphql_post(
+            "mutation{add(input:{name:\"x\",age:3,ratio:0.5},first:10,order:DESC,ok:true,after:null){id}}",
+        );
+        let found: Vec<(String, String, bool)> = graphql_points(&req);
+        let want = [
+            ("name", "x", false),
+            ("age", "3", true),
+            ("ratio", "0.5", true),
+            ("first", "10", true),
+        ];
+        assert_eq!(found.len(), want.len(), "{found:?}");
+        for (got, want) in found.iter().zip(want) {
+            assert_eq!((got.0.as_str(), got.1.as_str(), got.2), want);
+        }
+        // One point is changed and the rest of the query stays as it was.
+        assert_eq!(
+            query_after(&req, "age", "3", "x"),
+            "mutation{add(input:{name:\"x\",age:\"x\",ratio:0.5},first:10,order:DESC,ok:true,after:null){id}}"
+        );
+        assert_eq!(
+            query_after(&req, "name", "x", "y\"z"),
+            "mutation{add(input:{name:\"y\\\"z\",age:3,ratio:0.5},first:10,order:DESC,ok:true,after:null){id}}"
+        );
+    }
+
+    #[test]
+    fn the_items_of_a_list_are_points_of_the_argument_that_holds_it() {
+        let req = graphql_post(
+            "query{find(tags:[\"a\",\"b\"],ids:[1, 2],grid:[[7]],by:[{k:\"v\",n:4}]){id}}",
+        );
+        let found: Vec<(String, String)> = graphql_points(&req)
+            .into_iter()
+            .map(|(name, value, _)| (name, value))
+            .collect();
+        let want = [
+            ("tags", "a"),
+            ("tags", "b"),
+            ("ids", "1"),
+            ("ids", "2"),
+            ("grid", "7"),
+            ("k", "v"),
+            ("n", "4"),
+        ];
+        assert_eq!(found.len(), want.len(), "{found:?}");
+        for (got, want) in found.iter().zip(want) {
+            assert_eq!((got.0.as_str(), got.1.as_str()), want);
+        }
+        assert_eq!(
+            query_after(&req, "tags", "b", "c"),
+            "query{find(tags:[\"a\",\"c\"],ids:[1, 2],grid:[[7]],by:[{k:\"v\",n:4}]){id}}"
+        );
+        assert_eq!(
+            query_after(&req, "ids", "2", "'"),
+            "query{find(tags:[\"a\",\"b\"],ids:[1, \"'\"],grid:[[7]],by:[{k:\"v\",n:4}]){id}}"
+        );
+    }
+
+    /// As for the arrays of a JSON body: a list of thousands of ids is not
+    /// thousands of points.
+    #[test]
+    fn a_long_list_gives_points_for_its_first_elements_only() {
+        let ids: Vec<String> = (1..=5000).map(|n| n.to_string()).collect();
+        let doc = format!("query{{find(ids:[{}], after: 7){{id}}}}", ids.join(", "));
+        let found = graphql_value_args(&doc, 10);
+        let values: Vec<&str> = found.iter().map(|a| a.value.as_str()).collect();
+        // The first ten of the list, and the argument after it.
+        assert_eq!(
+            values,
+            ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "7"]
+        );
+        assert_eq!(found[10].name, "after");
+        // Commas are not needed between the elements, and are not counted.
+        let spaced = "{find(tags:[\"a\" \"b\",,\"c\" \"d\"])}";
+        let values: Vec<String> = graphql_value_args(spaced, 3)
+            .into_iter()
+            .map(|a| a.value)
+            .collect();
+        assert_eq!(values, ["a", "b", "c"]);
+        // What is not a point counts as an element too.
+        let mixed = "{find(xs:[RED, $v, null, 4, 5])}";
+        let values: Vec<String> = graphql_value_args(mixed, 4)
+            .into_iter()
+            .map(|a| a.value)
+            .collect();
+        assert_eq!(values, ["4"]);
+        assert!(graphql_value_args("{find(ids:[1, 2])}", 0).is_empty());
+        // The scan's own setting decides, through the scan's points.
+        let req = graphql_post(&doc);
+        let limit = array_limit(&ScanConfig::default());
+        let points = graphql_points(&req);
+        assert_eq!(points.len(), limit + 1, "{limit}");
+    }
+
+    #[test]
+    fn a_list_of_input_objects_stops_at_the_limit_with_all_inside_it() {
+        let doc = "mutation{add(items:[{id:1,tags:[\"a\",\"b\",\"c\"]},{id:2,tags:[\"d\"]},{id:3,sub:{n:9}},{id:4}],note:\"n\"){id}}";
+        let got = |limit: usize| -> Vec<(String, String)> {
+            graphql_value_args(doc, limit)
+                .into_iter()
+                .map(|a| (a.name, a.value))
+                .collect()
+        };
+        let pair = |n: &str, v: &str| (n.to_string(), v.to_string());
+        // Two objects of the outer list, and two tags of each inner one.
+        assert_eq!(
+            got(2),
+            [
+                pair("id", "1"),
+                pair("tags", "a"),
+                pair("tags", "b"),
+                pair("id", "2"),
+                pair("tags", "d"),
+                pair("note", "n")
+            ]
+        );
+        // The third object is in, with the object inside it; the fourth is
+        // out with its field.
+        assert_eq!(
+            got(3),
+            [
+                pair("id", "1"),
+                pair("tags", "a"),
+                pair("tags", "b"),
+                pair("tags", "c"),
+                pair("id", "2"),
+                pair("tags", "d"),
+                pair("id", "3"),
+                pair("n", "9"),
+                pair("note", "n")
+            ]
+        );
+        assert_eq!(got(100).len(), 10);
+        // A list in a list: each has its own count.
+        let grid = "{g(rows:[[1,2,3],[4,5,6],[7,8,9]])}";
+        let values: Vec<String> = graphql_value_args(grid, 2)
+            .into_iter()
+            .map(|a| a.value)
+            .collect();
+        assert_eq!(values, ["1", "2", "4", "5"]);
+    }
+
+    #[test]
+    fn what_a_server_takes_nothing_else_for_is_not_a_point() {
+        // Variables, their types and defaults, enum values, booleans, null,
+        // aliases, directives' flags, comments and descriptions.
+        let doc = "query Q($n: Int = 5, $s: String = \"d\") @live(rate: 2) {\n  # limit: 9\n  a: user(id: $n, role: ADMIN, on: true, off: null) @include(if: true) { f2 }\n  \"\"\"text: 3\"\"\"\n}";
+        let found = graphql_value_args(doc, 10);
+        let got: Vec<(&str, &str)> = found
+            .iter()
+            .map(|a| (a.name.as_str(), a.value.as_str()))
+            .collect();
+        // The one number that is an argument's value: the directive's.
+        assert_eq!(got, [("rate", "2")]);
+        // Not numbers: nothing is taken for one.
+        for odd in [
+            "{a(x: 05)}",
+            "{a(x: 1.)}",
+            "{a(x: -)}",
+            "{a(x: 1e)}",
+            "{a(x: 5px)}",
+            "{a(x: 0x1F)}",
+        ] {
+            assert!(graphql_value_args(odd, 10).is_empty(), "{odd}");
+        }
+        assert!(graphql_value_args("not graphql: 5", 10).is_empty());
+        // Text that ends in the middle of anything does not panic.
+        let whole = "query{a(x:\"s\\u00e9\",y:[1,\"é\"],z:-2.5e+3){b}}";
+        for end in 0..=whole.len() {
+            if whole.is_char_boundary(end) {
+                let _ = graphql_value_args(&whole[..end], 10);
+            }
+        }
+    }
+
+    /// Every string the older search finds is still found, at the same
+    /// place and with the same value.
+    #[test]
+    fn the_strings_found_before_are_all_still_found() {
+        for doc in [
+            r#"query{book(title:"seed"){title author}}"#,
+            r#"mutation { add(input: { name: "a"b", note: "x
+y" }) { id } }"#,
+            r#"{ a(x: "1") b(y : "2", z:"3") }"#,
+            "query($t: String = \"d\") { a(x: \"\\u0041\") # c: \"no\"\n }",
+            r#"{ a(x: """block""", y: "after") }"#,
+        ] {
+            let now = graphql_value_args(doc, 10);
+            for (name, start, end, value) in graphql_string_args(doc) {
+                assert!(
+                    now.iter().any(|a| !a.bare
+                        && a.name == name
+                        && (a.start, a.end) == (start, end)
+                        && a.value == value),
+                    "{name} of {doc}"
+                );
+            }
+        }
+    }
+
+    /// Some checks place a value as it is, without the point's encoding
+    /// (`inject`). In a number's place that left `user(id:http://x/)`, which
+    /// no server reads: seen in a scan of a loopback server.
+    #[test]
+    fn a_value_placed_as_it_is_in_a_numbers_place_still_leaves_a_query() {
+        let req = graphql_post("query{user(id:5){name}}");
+        let pts = audit_points(&req, &ScanConfig::default());
+        let id = pts
+            .iter()
+            .find(|p| matches!(p.kind, IpKind::GraphqlArg { .. }))
+            .unwrap();
+        let query = |value: &str| {
+            let out = inject(&req, id, value);
+            let body = &out[out.find("\r\n\r\n").unwrap() + 4..];
+            let v: serde_json::Value = serde_json::from_str(body).expect("still JSON");
+            v["query"].as_str().unwrap().to_string()
+        };
+        assert_eq!(
+            query("http://a.test/?5"),
+            "query{user(id:\"http://a.test/?5\"){name}}"
+        );
+        assert_eq!(
+            query("5wbfq001z'\"<"),
+            "query{user(id:\"5wbfq001z'\\\"<\"){name}}"
+        );
+        // A value that ends in a backslash cannot take the closing quote.
+        assert_eq!(query("a\\"), "query{user(id:\"a\\\\\"){name}}");
+        assert_eq!(query("\"a\\\""), "query{user(id:\"\\\"a\\\\\\\"\"){name}}");
+        // What is a number or a whole string already stays as it is.
+        assert_eq!(query("7"), "query{user(id:7){name}}");
+        assert_eq!(query("\"a b\""), "query{user(id:\"a b\"){name}}");
+        // The span of the point in the request is the number.
+        let span = crate::scan::audit_ranges::span_of(&req, id).expect("a span");
+        assert_eq!(&req[span.0..span.1], "5");
+    }
+
+    /// The fault: a check that places its value as it is put `seed'"<`
+    /// between a string's quotes, and the `"` ended the string. The server
+    /// refused the document, so the check tested nothing there.
+    #[test]
+    fn a_value_placed_as_it_is_cannot_end_a_graphql_string() {
+        let req = graphql_post("query{book(title:\"seed\",n:1){title}}");
+        let pts = audit_points(&req, &ScanConfig::default());
+        let title = pts
+            .iter()
+            .find(|p| matches!(p.kind, IpKind::GraphqlArg { bare: false, .. }))
+            .unwrap();
+        let query = |out: String| {
+            let body = &out[out.find("\r\n\r\n").unwrap() + 4..];
+            let v: serde_json::Value = serde_json::from_str(body).expect("still JSON");
+            v["query"].as_str().unwrap().to_string()
+        };
+        // Every string of the document must still be the one argument's
+        // value: the document has the same points afterwards.
+        let still_one_string = |q: &str| {
+            let args = graphql_value_args(q, 10);
+            assert_eq!(args.len(), 2, "{q}");
+            assert_eq!(
+                (args[0].name.as_str(), args[1].value.as_str()),
+                ("title", "1"),
+                "{q}"
+            );
+            args[0].value.clone()
+        };
+        for value in [
+            "seedwbfq001z'\"<",
+            "a\"b\"c",
+            "line\nend",
+            "cr\rend",
+            "tail\\",
+            "\"",
+            "x\\\"y",
+        ] {
+            let q = query(inject(&req, title, value));
+            still_one_string(&q);
+        }
+        // The quick scan's value arrives whole.
+        let q = query(inject(&req, title, "seedwbfq001z'\"<"));
+        assert_eq!(q, "query{book(title:\"seedwbfq001z'\\\"<\",n:1){title}}");
+        assert_eq!(still_one_string(&q), "seedwbfq001z'\"<");
+        // What inject_payload escaped is not escaped a second time.
+        for payload in ["a\"b", "a\\b", "a\nb", "tail\\", "plain", ""] {
+            let direct = query(inject_payload(&req, title, payload));
+            assert_eq!(still_one_string(&direct), payload, "{payload:?}");
+            let written = query(inject_written(&req, title, payload));
+            assert_eq!(written, direct);
+        }
+        // For a point that is not in a GraphQL document nothing changes.
+        let plain = "GET /a?x=1 HTTP/1.1\r\nHost: h\r\n\r\n";
+        let pts = audit_points(plain, &ScanConfig::default());
+        let x = pts.iter().find(|p| p.name == "x").unwrap();
+        assert_eq!(inject_written(plain, x, "a\"b"), inject(plain, x, "a\"b"));
+    }
+
+    #[test]
+    fn a_string_that_is_escaped_already_is_kept() {
+        for kept in [
+            "", "plain", r#"a\"b"#, r"a\\", r"a\nb", r"\u0041", "é", r#"\\\""#,
+        ] {
+            assert_eq!(graphql_string_kept(kept), kept, "{kept}");
+        }
+        assert_eq!(graphql_string_kept("a\"b"), r#"a\"b"#);
+        assert_eq!(graphql_string_kept("a\\"), r"a\\");
+        assert_eq!(graphql_string_kept("a\\\\\\"), r"a\\\\");
+        assert_eq!(graphql_string_kept("a\nb\r"), r"a\nb\r");
+        // Doing it twice changes nothing more.
+        for value in ["a\"b", "x\\", "l\n", r#"a\"b"c"#] {
+            let once = graphql_string_kept(value).into_owned();
+            assert_eq!(graphql_string_kept(&once), once);
+        }
+    }
+
+    #[test]
+    fn a_payload_in_a_numbers_place_is_a_number_or_a_string() {
+        for number in ["0", "7", "-7", "1.5", "-0.25", "1e9", "2E-3", "6.02e+23"] {
+            assert_eq!(graphql_written(number, true), number);
+        }
+        for text in [
+            "", " 1", "1 ", "01", "1.", ".5", "+1", "1e", "0x10", "1;drop", "true", "ADMIN", "1\n2",
+        ] {
+            let written = graphql_written(text, true);
+            assert!(
+                written.starts_with('"') && written.ends_with('"'),
+                "{text}: {written}"
+            );
+            assert!(!written[1..written.len() - 1].contains('\n'));
+        }
+        assert_eq!(graphql_written("a\"b", true), r#""a\"b""#);
+        // In a string's quotes nothing is added.
+        assert_eq!(graphql_written("5", false), "5");
+        assert_eq!(graphql_written("a\"b", false), r#"a\"b"#);
     }
 
     #[test]

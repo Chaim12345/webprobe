@@ -61,13 +61,17 @@ pub enum IpKind {
     Base64 {
         url: bool,
     },
-    /// A string argument of a GraphQL document held by the parent (a JSON
-    /// `query` value or a `query` parameter): the literal's content, raw
-    /// range `start..end` inside its quotes. Always nested; the payload is
-    /// written GraphQL-escaped.
+    /// An argument value of a GraphQL document held by the parent (a JSON
+    /// `query` value or a `query` parameter). For a string it is the
+    /// literal's content, raw range `start..end` inside its quotes, and the
+    /// payload is written GraphQL-escaped. For a number (`bare`) the range
+    /// is the whole literal: a payload that is a number takes its place as
+    /// it is, any other as a quoted string, so that the document stays one
+    /// the server can read. Always nested.
     GraphqlArg {
         start: usize,
         end: usize,
+        bare: bool,
     },
 }
 

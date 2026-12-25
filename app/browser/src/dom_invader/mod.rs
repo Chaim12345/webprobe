@@ -47,6 +47,9 @@ pub struct Settings {
     pub on: bool,
     /// The marker text to follow. See [`valid_canary`].
     pub canary: String,
+    /// Also report a sink that is given an element where it expects text:
+    /// the sign of DOM clobbering. Off by default.
+    pub clobbering: bool,
 }
 
 /// A canary is 4 to 64 letters, digits, `-` or `_`: it has to pass through
@@ -75,7 +78,84 @@ pub enum Kind {
     Source,
     /// A call that took a value with the canary in it.
     Sink,
+    /// `Object.prototype` got a property with the canary in its name or
+    /// value: the page can be made to pollute the prototype.
+    Pollution,
+    /// A sink took the value of a property that only `Object.prototype`
+    /// had, in a run of [`look_for_gadgets`].
+    Gadget,
+    /// A sink was given an element, or a list of elements, where it expects
+    /// text: a name the page read was an element of the document.
+    Clobber,
 }
+
+/// The property names [`look_for_gadgets`] puts on `Object.prototype`: names
+/// that scripts often read from an options object without asking whether
+/// the object has them itself.
+pub const GADGET_NAMES: &[&str] = &[
+    "action",
+    "allowedTags",
+    "attributes",
+    "baseURL",
+    "baseUrl",
+    "body",
+    "callback",
+    "cdn",
+    "className",
+    "code",
+    "content",
+    "context",
+    "data",
+    "dataType",
+    "defaultValue",
+    "domain",
+    "endpoint",
+    "errorPage",
+    "file",
+    "host",
+    "hostname",
+    "href",
+    "html",
+    "id",
+    "innerHTML",
+    "jsonp",
+    "link",
+    "location",
+    "markup",
+    "message",
+    "name",
+    "onerror",
+    "onload",
+    "origin",
+    "path",
+    "prefix",
+    "redirect",
+    "redirectUrl",
+    "returnUrl",
+    "script",
+    "scriptUrl",
+    "selector",
+    "sequence",
+    "source",
+    "src",
+    "srcdoc",
+    "style",
+    "tag",
+    "target",
+    "template",
+    "text",
+    "title",
+    "transport_url",
+    "type",
+    "uri",
+    "url",
+    "value",
+    "view",
+];
+
+/// What stands between the canary and the property's name in the value a
+/// gadget run gives a property.
+pub const GADGET_MARK: &str = "-gadget-";
 
 /// One place the canary was seen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +176,53 @@ pub struct Finding {
     pub at_ms: u64,
 }
 
+/// What a web message carried.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DataKind {
+    /// A string.
+    #[default]
+    Text,
+    /// A value that is shown, and can be sent again, as JSON.
+    Json,
+    /// Something that is neither (a function's result, a cycle): not shown.
+    Other,
+}
+
+/// Which parts of a message the page's handlers read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Read {
+    pub data: bool,
+    /// Where the message comes from. A handler that uses the data without
+    /// reading this trusts every sender.
+    pub origin: bool,
+    pub source: bool,
+}
+
+/// A web message a watched document got (`postMessage`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Message {
+    /// The name [`resend`] knows the message by.
+    pub key: u64,
+    /// At most 4000 characters of the data, as text or as JSON.
+    pub data: String,
+    pub length: usize,
+    pub kind: DataKind,
+    /// The origin of the sender, as the browser gave it.
+    pub origin: String,
+    /// Which window sent it, seen from the one that got it.
+    pub source: String,
+    /// The browser delivered it. False for one a script made up, which is
+    /// what [`resend`] does.
+    pub trusted: bool,
+    /// The message handlers the page had when it arrived.
+    pub listeners: u32,
+    /// None until the handlers have run.
+    pub read: Option<Read>,
+    /// The document that got it: the page, or a frame of it.
+    pub frame_url: String,
+    pub at_ms: u64,
+}
+
 /// One page loaded in a tab, with what was found on it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Visit {
@@ -104,6 +231,8 @@ pub struct Visit {
     pub url: String,
     pub at_ms: u64,
     pub findings: Vec<Finding>,
+    /// The web messages its documents got, oldest first.
+    pub messages: Vec<Message>,
     /// The script stopped reporting: it sends at most 300 results a document.
     pub cut_short: bool,
     /// Messages that did not come from WebProbe's script: the page called
@@ -159,6 +288,16 @@ pub(crate) enum Input {
     Closed,
     /// The settings changed.
     Settings,
+    /// Load the page of the visit again with [`GADGET_NAMES`] on
+    /// `Object.prototype`.
+    Gadgets(u64),
+    /// Send the message `key` again, changed.
+    Resend {
+        key: u64,
+        data: String,
+        kind: DataKind,
+        origin: String,
+    },
     /// A command of a test's own, written to the browser as it is.
     #[cfg(test)]
     Raw(String),
@@ -174,6 +313,8 @@ pub(crate) struct State {
     connected: AtomicUsize,
     /// The last document that was found in scope and is watched.
     watching: Mutex<String>,
+    /// Why the last [`resend`] did nothing; empty when it went out.
+    notice: Mutex<String>,
     /// The connections, to tell them of new settings.
     #[cfg(unix)]
     links: Mutex<Vec<std::sync::mpsc::Sender<Input>>>,
@@ -224,6 +365,70 @@ pub fn status(shared: &Shared) -> Status {
         connected: slot.connected.load(Ordering::Relaxed),
         watching: slot.watching.lock().clone(),
     }
+}
+
+/// Send the message `key` to its document again, with other `data` and as if
+/// from `origin`. The page gets it as an event a script made (`isTrusted` is
+/// false), which is the one thing a handler can tell it by. Nothing is sent
+/// when the document is gone; [`resend_notice`] then says so.
+pub fn resend(shared: &Shared, key: u64, data: &str, kind: DataKind, origin: &str) {
+    let slot = slot(shared);
+    let problem = match kind {
+        DataKind::Json if serde_json::from_str::<serde_json::Value>(data).is_err() => {
+            "The data is not JSON."
+        }
+        DataKind::Other => "This message cannot be sent again.",
+        _ if origin.contains(['\r', '\n']) => "The origin is not one line.",
+        _ if !SUPPORTED || slot.connected.load(Ordering::Relaxed) == 0 => {
+            "Not connected to a browser."
+        }
+        _ => "",
+    };
+    *slot.notice.lock() = problem.to_string();
+    slot.revision.fetch_add(1, Ordering::Relaxed);
+    #[cfg(unix)]
+    if problem.is_empty() {
+        (slot.links.lock()).retain(|link| {
+            let input = Input::Resend {
+                key,
+                data: data.to_string(),
+                kind,
+                origin: origin.to_string(),
+            };
+            link.send(input).is_ok()
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = key;
+}
+
+/// Load the page of `visit` again, once, with each of [`GADGET_NAMES`] as a
+/// property of `Object.prototype` that holds the canary and its own name. A
+/// sink that then takes such a value is a gadget: a place where a polluted
+/// prototype ends in a dangerous call. This sends the page's request again,
+/// so it is only done when asked for.
+pub fn look_for_gadgets(shared: &Shared, visit: u64) {
+    let slot = slot(shared);
+    let connected = SUPPORTED && slot.connected.load(Ordering::Relaxed) > 0;
+    *slot.notice.lock() = if connected {
+        ""
+    } else {
+        "Not connected to a browser."
+    }
+    .to_string();
+    slot.revision.fetch_add(1, Ordering::Relaxed);
+    #[cfg(unix)]
+    if connected {
+        (slot.links.lock()).retain(|link| link.send(Input::Gadgets(visit)).is_ok());
+    }
+    #[cfg(not(unix))]
+    let _ = visit;
+}
+
+/// Why the last [`resend`] or [`look_for_gadgets`] did nothing; empty when
+/// it went out.
+pub fn resend_notice(shared: &Shared) -> String {
+    slot(shared).notice.lock().clone()
 }
 
 /// A number that changes whenever the results do.

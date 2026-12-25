@@ -30,6 +30,7 @@
   var slice = String.prototype.slice;
   var lower = String.prototype.toLowerCase;
   var listen = EventTarget.prototype.addEventListener;
+  var realTimeout = window.setTimeout;
 
   var SECRET = %SECRET%;
   var CANARY = %CANARY%;
@@ -117,6 +118,51 @@
     function sink(name, value) {
       var text = textOf(value);
       if (text !== null) { report("sink", name, text, true); }
+      else if (CLOBBERING) { clobbered(name, value); }
+    }
+
+    // DOM clobbering, only when it was asked for. A page that reads a name
+    // of `window` or `document` that it did not define gets an element
+    // instead, when the document has one with that id or name. Such a read
+    // cannot be watched, but its end can: a sink that is given an element,
+    // or a list of elements, where it expects text.
+    var CLOBBERING = %CLOBBERING%;
+    var nodeType = getOwn(Node.prototype, "nodeType").get;
+    var nodeNameOf = getOwn(Node.prototype, "nodeName").get;
+    var attribute = Element.prototype.getAttribute;
+    var listLength = getOwn(HTMLCollection.prototype, "length").get;
+    var clobbers = 0;
+    function clobbered(name, value) {
+      try {
+        if (value === null || typeof value !== "object" || clobbers >= 50) { return; }
+        var what = null;
+        try {
+          if (apply(nodeType, value, []) === 1) {
+            var id = apply(attribute, value, ["id"]);
+            var named = apply(attribute, value, ["name"]);
+            what = "<" + apply(lower, apply(nodeNameOf, value, []), [])
+              + (typeof id === "string" ? " id=\"" + cut(id, 0, 80) + "\"" : "")
+              + (typeof named === "string" ? " name=\"" + cut(named, 0, 80) + "\"" : "") + ">";
+          }
+        } catch (e) {}
+        if (what === null) {
+          try { what = "a list of " + apply(listLength, value, []) + " elements"; } catch (e) { return; }
+        }
+        var key = "clobber\n" + name + "\n" + what;
+        if (seen[key]) { return; }
+        seen[key] = 1;
+        clobbers++;
+        var message = create(null);
+        message.k = "clobber";
+        message.n = name;
+        message.v = what;
+        message.o = 0;
+        message.l = what.length;
+        message.u = location.href;
+        message.s = stack();
+        message.m = 0;
+        send(SECRET + stringify(message));
+      } catch (e) {}
     }
 
     // Replace the method `name` of `owner`: argument `which` is the sink value.
@@ -318,6 +364,98 @@
       define(element, "setAttribute", d3);
     } catch (e) {}
 
+    // --- Web messages. ---
+    // Each message this window gets is told to WebProbe, and after the
+    // page's own handlers have run, which parts of it they read. A handler
+    // that never reads where a message comes from trusts every sender.
+    try {
+      var MAX_MESSAGES = 100;
+      var messages = 0;
+      var listeners = 0;
+      // The message being handled now, and what was read of it.
+      var handled = null;
+      var read = null;
+      var part = function (name, flag) {
+        var d = getOwn(MessageEvent.prototype, name);
+        var original = d.get;
+        d.get = function () {
+          if (handled !== null && this === handled) { read[flag] = 1; }
+          return apply(original, this, []);
+        };
+        define(MessageEvent.prototype, name, d);
+        return original;
+      };
+      var realData = part("data", "d");
+      var realOrigin = part("origin", "o");
+      var realSource = part("source", "s");
+      var later = window.setTimeout;
+      var tell = function (message) {
+        try { send(SECRET + stringify(message)); } catch (e) {}
+      };
+      apply(listen, window, ["message", function (event) {
+        try {
+          if (messages >= MAX_MESSAGES) { return; }
+          messages++;
+          var data = apply(realData, event, []);
+          var kind = typeof data === "string" ? "text" : "json";
+          var text = kind === "text" ? data : stringify(data);
+          if (typeof text !== "string") { kind = "other"; text = ""; }
+          var from = apply(realSource, event, []);
+          var message = create(null);
+          message.k = "message";
+          message.i = messages;
+          message.v = cut(text, 0, 4000);
+          message.l = text.length;
+          message.t = kind;
+          message.g = apply(realOrigin, event, []);
+          message.r = from === window ? "this window" : from === null ? "none"
+            : from === window.parent ? "the frame around it" : from === window.opener ? "the window that opened it" : "another window";
+          // No script can change this property of an event.
+          message.w = event.isTrusted ? 1 : 0;
+          message.h = listeners;
+          message.u = location.href;
+          tell(message);
+          var mine = create(null);
+          mine.k = "handled"; mine.i = messages; mine.d = 0; mine.o = 0; mine.s = 0;
+          handled = event;
+          read = mine;
+          // After every handler of the page has had the message.
+          apply(later, window, [function () {
+            if (handled === event) { handled = null; }
+            tell(mine);
+          }, 0]);
+        } catch (e) {}
+      }, true]);
+      // How many handlers the page has for messages.
+      var d5 = getOwn(EventTarget.prototype, "addEventListener");
+      var realListen = d5.value;
+      d5.value = function (type) {
+        if (type === "message" && (this === window || this === undefined)) { listeners++; }
+        return apply(realListen, this, arguments);
+      };
+      define(EventTarget.prototype, "addEventListener", d5);
+      var d6 = getOwn(window, "onmessage");
+      if (d6 && d6.set && d6.configurable) {
+        var realOnMessage = d6.set;
+        d6.set = function (handler) {
+          if (typeof handler === "function") { listeners++; }
+          return apply(realOnMessage, this, [handler]);
+        };
+        define(window, "onmessage", d6);
+      }
+      // A message this window sends to itself with the canary in it.
+      var d7 = getOwn(window, "postMessage");
+      var realPost = d7.value;
+      d7.value = function (message) {
+        try {
+          var text = typeof message === "string" ? message : stringify(message);
+          if (typeof text === "string") { report("sink", "postMessage", text, true); }
+        } catch (e) {}
+        return apply(realPost, this, arguments);
+      };
+      define(window, "postMessage", d7);
+    } catch (e) {}
+
     // --- Sources. ---
     // Read by the page: the place of the read is known.
     getter(doc, "cookie", "document.cookie");
@@ -348,6 +486,7 @@
       } catch (e) {}
     }
     function look() {
+      polluted();
       held("location.search", function () { return location.search; });
       held("location.hash", function () { return location.hash; });
       held("location.pathname", function () { return location.pathname; });
@@ -368,6 +507,40 @@
         } catch (e) {}
       }
     }
+    // --- Client-side prototype pollution. ---
+    // A page that copies a part of its address into an object, key by key,
+    // can be made to write to the object every other object inherits from.
+    // The sign is a new property there with the canary in its name or
+    // value. It is looked for when the sources are, and a few times after
+    // the document's start: there is no call to watch.
+    var rootNames = Object.getOwnPropertyNames;
+    var root = Object.prototype;
+    var rootKnown = create(null);
+    function polluted() {
+      try {
+        var names = rootNames(root);
+        for (var n = 0; n < names.length; n++) {
+          var name = names[n];
+          if (rootKnown[name] === 1) { continue; }
+          rootKnown[name] = 1;
+          var d = getOwn(root, name);
+          var value = d && typeof d.value === "string" ? d.value : "";
+          // What a gadget run put there itself is not the page's doing.
+          if (has(value, CANARY + "%GADGET%")) { continue; }
+          if (typeof name === "string" && (has(name, CANARY) || has(value, CANARY))) {
+            report("pollution", "Object.prototype", name + "=" + value, false);
+          }
+        }
+      } catch (e) {}
+    }
+    try {
+      // What is there at the start is the browser's own.
+      var first = rootNames(root);
+      for (var f = 0; f < first.length; f++) { rootKnown[first[f]] = 1; }
+      var again = [0, 300, 1500];
+      for (var t = 0; t < again.length; t++) { apply(realTimeout, window, [polluted, again[t]]); }
+    } catch (e) {}
+
     look();
     var events = ["DOMContentLoaded", "load", "hashchange", "popstate"];
     for (var v = 0; v < events.length; v++) {

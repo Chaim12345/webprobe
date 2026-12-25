@@ -10,7 +10,9 @@ proved it.
 
 **Rows 2 and 4 were checked again** for NX-3 and NX-4 against the code that added the user's key
 store and JWE (`docs/JWT-EDITOR.md`). For these two the tests named were run. Rows 12, 13 and 14
-were read against the code at `71a7978d` and are right as they stand.
+were read against the code at `71a7978d` and are right as they stand. Rows 14 and 24 were checked
+against the code at `53b5e897` by running the scanner's insertion points over seven shapes of
+GraphQL request: row 14 is right, row 24 named nothing missing and now does.
 
 **About the BApp descriptions.** They are written from general knowledge of each extension, not
 copied from the BApp Store, and no store page was read for them. Where the knowledge is thin the
@@ -153,15 +155,22 @@ poisoning.
 While the tester browses as a privileged user, repeats each request with a low-privileged
 session and with none, and marks which ones are not enforced.
 
-- **Exists:** Target > Compare site maps can request a site map again in another session context
-  set up with session handling rules and compare the answers (`core/src/sitemap_compare.rs`
-  `rerequest`, `src/sitemap_compare_ui.rs`; tests `rerequest_fetches_fresh_responses`,
-  `site_maps_pair_up_and_report_added_deleted_modified`). With "WebProbe extra checks" on, the
-  scanner retries administrative paths as other sessions of the batch and anonymously
-  (`engine/src/scan_checks/access_checks.rs`; test `r10_broken_access_control_against_a_live_lab`).
-- **Missing:** live replay of proxied traffic, a per-request enforced / bypassed verdict across
-  several identities and none, and any headless or agent form of the comparison. The API client's
-  auth matrix (`docs/specs/API-CLIENT-plan.md` phase 5, ledger AC-5) is planned, not built.
+- **Native:** Target > Authorization (`engine/src/authz/mod.rs`, `src/authz_view.rs`): each request
+  again as up to 8 identities and with no credential, a verdict per identity, the lowest one that
+  still gets the answer. For history items, a URL prefix, or live as proxied traffic arrives
+  (`engine/src/authz/follow.rs`). `webprobe-headless authz` and the `authz_*` agent tools run it on
+  items and prefixes. The user's own sign of a refusal is an expression over status, headers, body
+  and length (`engine/src/authz/refusal.rs`), as Autorize's enforcement detectors.
+- **Evidence:** `the_matrix_marks_public_per_user_and_admin_only_pages`,
+  `following_is_off_until_switched_on_and_takes_only_what_comes_after`,
+  `an_answer_the_rule_is_true_of_is_a_refusal_whatever_its_status_and_length`,
+  `switching_on_lists_proxied_requests_with_verdicts_and_a_cell_opens_its_messages`,
+  `the_refusal_rule_decides_the_verdict_and_is_kept_in_the_project`.
+- **Missing, in order of use:** a filter for what live replay takes besides the scope (methods,
+  paths, file types, status); live replay from `webprobe-headless proxy` and the agent tools; a
+  refusal rule for one identity alone; export of the matrix as CSV and HTML; "Send to
+  Authorization" on a site map branch.
+- **Not compared:** the BApp was not run on the same site.
 
 ### 7. Active Scan++: partly
 
@@ -314,19 +323,19 @@ editor, and attacks them.
   (`engine/src/insertion.rs`; test `graphql_arguments_are_nested_points`).
 - **Exists too:** a schema read from an introspection answer or JSON file into a list of queries
   and mutations, with a request for each to Repeater, Intruder, a scan, the site map or an API
-  collection (`engine/src/graphql`, Engagement tools > GraphQL operations, the tools
+  collection (`api_client/src/graphql`, Engagement tools > GraphQL operations, the tools
   `graphql_operations` and `graphql_build_request`), and a "GraphQL" tab in the message editor.
 - **Added (NX-16, NX-17):** schema files in the schema definition language
-  (`engine/src/graphql/sdl.rs`; a file is told from JSON by its first character), subscriptions
+  (`api_client/src/graphql/sdl.rs`; a file is told from JSON by its first character), subscriptions
   in the list and as built requests, with the WebSocket messages that start one
   (`graphql-transport-ws` and the older `graphql-ws`), and batched requests in the "GraphQL"
   tab: each operation of a JSON array is shown and edited in its place, and operations are
-  added and removed (`engine/src/graphql/message.rs`). Tests
+  added and removed (`api_client/src/graphql/message.rs`). Tests
   `every_schema_example_of_the_specification_is_read`,
   `a_schema_file_and_an_introspection_answer_of_one_schema_agree` and
   `subscriptions_are_listed_built_and_given_their_websocket_messages`
-  (`engine/src/graphql/sdl/tests.rs`), `operations_are_added_to_and_taken_out_of_a_batch`
-  (`engine/src/graphql/tests.rs`).
+  (`api_client/src/graphql/sdl/tests.rs`), `operations_are_added_to_and_taken_out_of_a_batch`
+  (`api_client/src/graphql/tests.rs`).
 - **Added (#1752):** a subscription is opened from the operations window: "Subscribe" opens a
   WebSocket Repeater tab on the endpoint, with its headers and the protocol named, and the
   session sends the connection's first message, the subscription once the server accepts, and
@@ -340,7 +349,7 @@ editor, and attacks them.
   many times under aliases, each with another value for one argument, 10 copies unless the user
   raises it and 1,000 at most, built in Repeater or returned by `graphql_build_request` and never
   sent by itself. And the cycles among a schema's types, listed in the operations window and by
-  `graphql_operations` (`engine/src/graphql/attacks.rs`; tests
+  `graphql_operations` (`api_client/src/graphql/attacks.rs`; tests
   `one_operation_is_written_once_for_each_value_under_an_alias`,
   `the_cycles_of_a_schema_are_each_listed_once_shortest_first`).
 - **Missing:** InQL's points-of-interest report, and a query built to follow a cycle.
@@ -350,9 +359,15 @@ editor, and attacks them.
 Repeats traffic under several user sessions, taking each session's changing values (CSRF tokens,
 cookies) from its own responses, and compares the results.
 
-- **Exists:** macros and session handling rules update tokens for one session context at a time,
-  and Compare site maps (see Autorize) compares one other context.
-- **Missing:** several named sessions side by side, each with its own extracted values.
+- **Native:** the identities of Target > Authorization (see Autorize) sign themselves in with a
+  login request, sign in again when the session has expired, and take values from their own answers
+  (cookie, header, regular expression, JSON pointer, form field) into a cookie, header, parameter or
+  placeholder of their replays (`engine/src/authz/values.rs`, `src/authz_session_ui.rs`).
+- **Evidence:** `two_identities_log_in_and_their_replays_carry_their_own_values`,
+  `an_identity_that_signs_in_shows_nothing_secret_in_a_tool_answer`.
+- **Missing, in order of use:** what Autorize's list says of filters, live replay without the
+  desktop and export; a fixed value for a parameter, and taking a parameter out, for one identity.
+- **Not compared:** the BApp was not run on the same site.
 
 ## Ranks 16 to 30
 
@@ -500,8 +515,22 @@ limited.
 
 A message editor tab for GraphQL queries and variables, and scan insertion points inside them.
 
-- **Exists:** the insertion points (see InQL).
+- **Exists:** the insertion points (see InQL): quoted string arguments, also inside input
+  objects, in batched bodies and in a GET `query` parameter, and every value of `variables`.
 - **Exists too:** the editor tab (NX-17).
+- **Added (#1752):** a number written into a query is an insertion point (`user(id: 5)` had none
+  inside the query), and so are the strings and numbers of a list (`tags: ["a", "b"]`), the first
+  five of a long one, as for a JSON array. A payload
+  that is a number takes a number's place as it is; any other goes in as a quoted string, which
+  an `ID` and many scalars take, so the server can still read the query
+  (`engine/src/insertion.rs` `graphql_value_args`, `graphql_written`; tests
+  `a_number_in_a_graphql_query_is_a_point`,
+  `the_items_of_a_list_are_points_of_the_argument_that_holds_it`,
+  `a_long_list_gives_points_for_its_first_elements_only`,
+  `what_a_server_takes_nothing_else_for_is_not_a_point`). These tests were run.
+- **Missing:** a query sent as the whole body with `Content-Type: application/graphql` gets no
+  point inside it. Enum values and booleans are not points, by choice: a server takes nothing
+  else in their place.
 
 ### 25. Bypass WAF: partly
 

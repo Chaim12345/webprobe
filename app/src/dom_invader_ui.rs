@@ -12,7 +12,9 @@ use webprobe_active_checks::checks as scanner;
 use webprobe_core::net::{HistEntry, Shared};
 use webprobe_core::sync::Mutex;
 
-use webprobe_browser::dom_invader::{self as invader, Finding, Kind, Results, Visit};
+use webprobe_browser::dom_invader::{
+    self as invader, DataKind, Finding, Kind, Message, Results, Visit,
+};
 
 use crate::{theme, ui_prefs};
 
@@ -30,6 +32,13 @@ struct View {
     finding: usize,
     /// The canary as it is being typed; it is used once it is valid.
     canary: Option<String>,
+    /// "Messages" is chosen, not "Sources and sinks".
+    messages: bool,
+    /// The selected message of the page.
+    message: usize,
+    /// The message being changed to be sent again: its key, the data and
+    /// the origin as typed.
+    edit: Option<(u64, String, String)>,
 }
 
 webprobe_core::net::tool_slot!(
@@ -55,19 +64,30 @@ enum Click {
 /// there is none and it is needed: DOM Invader is on, or the tab that shows
 /// the canary is on screen (`shown`). Off and unseen, nothing is written.
 pub(crate) fn apply_prefs(shared: &Shared, shown: bool) {
-    let (on, mut canary) =
-        ui_prefs::with(|p| (p.tools.dom_invader, p.tools.dom_invader_canary.clone()));
+    let (on, mut canary, clobbering) = ui_prefs::with(|p| {
+        let tools = &p.tools;
+        (
+            tools.dom_invader,
+            tools.dom_invader_canary.clone(),
+            tools.dom_invader_clobbering,
+        )
+    });
     if (on || shown) && !invader::valid_canary(&canary) {
         canary = invader::new_canary();
         let made = canary.clone();
         ui_prefs::update(|p| p.tools.dom_invader_canary = made);
     }
-    invader::set(shared, invader::Settings { on, canary });
+    let settings = invader::Settings {
+        on,
+        canary,
+        clobbering,
+    };
+    invader::set(shared, settings);
 }
 
 /// The vulnerability class a sink belongs to, from the scanner's tables.
 fn family(sink: &str) -> &'static str {
-    let families: [(&[&str], &str); 12] = [
+    let families: [(&[&str], &str); 13] = [
         (scanner::DOM_XSS_SINKS, "Cross-site scripting"),
         (scanner::DOM_JS_INJECTION_SINKS, "JavaScript injection"),
         (scanner::DOM_OPEN_REDIRECTION_SINKS, "Open redirection"),
@@ -101,6 +121,7 @@ fn family(sink: &str) -> &'static str {
             scanner::DOM_DATA_MANIPULATION_SINKS,
             "DOM data manipulation",
         ),
+        (scanner::DOM_WEB_MESSAGE_SINKS, "Web message manipulation"),
     ];
     (families.iter())
         .find(|(sinks, _)| sinks.contains(&sink))
@@ -176,6 +197,57 @@ fn warning(ui: &mut Ui, text: &str) {
     });
 }
 
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Sink => "Sink",
+        Kind::Source => "Source",
+        Kind::Pollution => "Pollution",
+        Kind::Gadget => "Gadget",
+        Kind::Clobber => "Clobbering",
+    }
+}
+
+fn kind_colour(kind: Kind) -> egui::Color32 {
+    match kind {
+        Kind::Source => theme::accent(),
+        _ => theme::bad(),
+    }
+}
+
+/// What a result is, in a few words.
+fn class_of(finding: &Finding, canary: &str) -> String {
+    match finding.kind {
+        Kind::Sink => family(&finding.name).to_string(),
+        Kind::Source if finding.stack.is_empty() => "holds the canary".into(),
+        Kind::Source => "read by the page".into(),
+        Kind::Pollution => "the address wrote this property".into(),
+        Kind::Gadget => {
+            let mark = format!("{canary}{}", invader::GADGET_MARK);
+            let after = finding.value.split(&mark).nth(1).unwrap_or("");
+            let property = after.split('-').next().unwrap_or("");
+            format!("reached by the polluted property \"{property}\"")
+        }
+        Kind::Clobber => "was given an element, not text".into(),
+    }
+}
+
+/// The address of `url` with a query or a fragment that tries to write the
+/// property `canary` to `Object.prototype`.
+fn pollution_address(url: &str, canary: &str, in_query: bool) -> String {
+    let (address, fragment) = url.split_once('#').unwrap_or((url, ""));
+    let attempt = format!("__proto__[{canary}]={canary}");
+    if !in_query {
+        return format!("{address}#{attempt}");
+    }
+    let joint = if address.contains('?') { '&' } else { '?' };
+    let fragment = if fragment.is_empty() {
+        String::new()
+    } else {
+        format!("#{fragment}")
+    };
+    format!("{address}{joint}{attempt}{fragment}")
+}
+
 /// "1 sink", "2 sinks".
 fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
@@ -234,6 +306,13 @@ impl View {
             }
             if !valid {
                 ui.label(RichText::new("4 to 64 letters, digits, - or _").size(12.5).color(theme::bad()));
+            }
+            ui.add_space(10.0);
+            let mut clobbering = settings.clobbering;
+            let tip = "Also report a sink that is given an element of the page where it expects text: the sign of DOM clobbering. Pages that are loaded after the change follow it.";
+            if ui.checkbox(&mut clobbering, "DOM clobbering").on_hover_text(tip).changed() {
+                ui_prefs::update(|p| p.tools.dom_invader_clobbering = clobbering);
+                apply_prefs(shared, true);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let open = format!("{}  Open browser", theme::icon::GLOBE);
@@ -310,7 +389,7 @@ impl View {
                     let sinks = visit
                         .findings
                         .iter()
-                        .filter(|f| f.kind == Kind::Sink)
+                        .filter(|f| f.kind != Kind::Source)
                         .count();
                     let sources = visit.findings.len() - sinks;
                     let odd = visit.forged > 0;
@@ -355,7 +434,7 @@ impl View {
     }
 
     /// The results of the page on show, and the selected one in full.
-    fn findings(&mut self, canary: &str, ui: &mut Ui) -> Option<Click> {
+    fn findings(&mut self, shared: &Shared, canary: &str, ui: &mut Ui) -> Option<Click> {
         let Some(visit) = self.shown().cloned() else {
             ui.add_space(ui.available_height() * 0.3);
             ui.vertical_centered(|ui| {
@@ -364,7 +443,33 @@ impl View {
             });
             return None;
         };
-        ui.add(egui::Label::new(RichText::new(&visit.url).strong().color(theme::ink())).truncate());
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let polluted = visit.findings.iter().any(|f| f.kind == Kind::Pollution);
+                let tip = "Load this page once more with marked properties on Object.prototype, and list the sinks that take one. Enabled when the page was seen to pollute the prototype. The page's request is sent again.";
+                let gadgets = ui.add_enabled(polluted, egui::Button::new("Look for gadgets"));
+                if gadgets.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                    invader::look_for_gadgets(shared, visit.id);
+                }
+                ui.menu_button("Pollution test", |ui| {
+                    ui.label(dim("Copy this page's address with a try to pollute the prototype"));
+                    for (label, in_query) in [("In the query", true), ("In the fragment", false)] {
+                        if ui.button(label).clicked() {
+                            ui.ctx().copy_text(pollution_address(&visit.url, canary, in_query));
+                            ui.close();
+                        }
+                    }
+                });
+                let notice = invader::resend_notice(shared);
+                if !notice.is_empty() && !self.messages {
+                    ui.label(RichText::new(notice).size(12.5).color(theme::warn()));
+                }
+                let url = RichText::new(&visit.url).strong().color(theme::ink());
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(url).truncate());
+                });
+            });
+        });
         if visit.forged > 0 {
             let many = if visit.forged >= 1000 {
                 "1000 times or more".to_string()
@@ -399,7 +504,20 @@ impl View {
                 "A document reports at most 300 results. This page had more.",
             );
         }
+        let labels = [
+            format!("Sources and sinks ({})", visit.findings.len()),
+            format!("Messages ({})", visit.messages.len()),
+        ];
+        let labels = [labels[0].as_str(), labels[1].as_str()];
+        let chosen = usize::from(self.messages);
+        if let Some(tab) = crate::msgpane::underline_tabs(ui, &labels, chosen, 13.0) {
+            self.messages = tab == 1;
+        }
         ui.add_space(4.0);
+        if self.messages {
+            self.message_pane(shared, &visit, canary, ui);
+            return None;
+        }
         self.finding = self.finding.min(visit.findings.len().saturating_sub(1));
         let mut action = None;
         if let Some(finding) = visit.findings.get(self.finding) {
@@ -418,6 +536,129 @@ impl View {
                     .show(ui, |ui| self.table(&visit, canary, ui));
             });
         action
+    }
+
+    /// The web messages of the page, and the selected one with the fields
+    /// to change it and send it again.
+    fn message_pane(&mut self, shared: &Shared, visit: &Visit, canary: &str, ui: &mut Ui) {
+        if visit.messages.is_empty() {
+            ui.label(dim(
+                "No document of this page has got a web message (postMessage).",
+            ));
+            return;
+        }
+        self.message = self.message.min(visit.messages.len() - 1);
+        let message = &visit.messages[self.message];
+        egui::Panel::bottom("dom_invader_message")
+            .resizable(true)
+            .default_size(260.0)
+            .size_range(160.0..=520.0)
+            .show(ui, |ui| self.message_detail(shared, message, ui));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::default())
+            .show(ui, |ui| {
+                egui::ScrollArea::both()
+                    .id_salt("dom_invader_messages")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.message_table(visit, canary, ui));
+            });
+    }
+
+    fn message_table(&mut self, visit: &Visit, canary: &str, ui: &mut Ui) {
+        egui::Grid::new("dom_invader_message_grid")
+            .striped(true)
+            .spacing([18.0, 5.0])
+            .show(ui, |ui| {
+                for title in ["Time", "From", "Sent by", "Data", "The page read"] {
+                    let head = RichText::new(title).size(12.0).strong();
+                    ui.label(head.color(theme::ink_dim()));
+                }
+                ui.end_row();
+                for (at, message) in visit.messages.iter().enumerate() {
+                    let time = RichText::new(clock(message.at_ms)).size(12.5);
+                    if ui.selectable_label(at == self.message, time).clicked() {
+                        self.message = at;
+                    }
+                    ui.label(dim(&message.origin));
+                    let by = if message.trusted {
+                        message.source.as_str()
+                    } else {
+                        "a script, as an event"
+                    };
+                    ui.label(dim(by));
+                    let short = one_line(&message.data, canary, 70);
+                    ui.label(marked(&short, canary, theme::mono_size()));
+                    let (text, colour) = read_text(message);
+                    ui.label(RichText::new(text).size(12.5).color(colour));
+                    ui.end_row();
+                }
+            });
+    }
+
+    fn message_detail(&mut self, shared: &Shared, message: &Message, ui: &mut Ui) {
+        ui.add_space(4.0);
+        if (self.edit.as_ref()).is_none_or(|(key, ..)| *key != message.key) {
+            self.edit = Some((message.key, message.data.clone(), message.origin.clone()));
+        }
+        let Some((_, data, origin)) = self.edit.as_mut() else {
+            return;
+        };
+        let (text, colour) = read_text(message);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Message").strong().color(theme::ink()));
+            ui.label(dim(format!("to {}", message.frame_url)));
+        });
+        ui.label(
+            RichText::new(format!("The page read: {text}"))
+                .size(12.5)
+                .color(colour),
+        );
+        if message.length > message.data.chars().count() {
+            let kept = format!(
+                "Only the first 4000 of {} characters are kept.",
+                message.length
+            );
+            ui.label(dim(kept));
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(dim("Origin"));
+            let field = egui::TextEdit::singleline(origin)
+                .font(egui::FontId::monospace(theme::mono_size()))
+                .desired_width(320.0);
+            ui.add(field)
+                .on_hover_text("Where the message says it comes from when it is sent again");
+            let can = message.kind != DataKind::Other;
+            let send = ui.add_enabled(can, egui::Button::new("Send again")).on_hover_text(
+                "Give the document this message again, with the data and the origin as they stand here. It arrives as an event a script made (isTrusted is false).",
+            );
+            if send.clicked() {
+                invader::resend(shared, message.key, data, message.kind, origin);
+            }
+            let notice = invader::resend_notice(shared);
+            if !notice.is_empty() {
+                ui.label(RichText::new(notice).size(12.5).color(theme::warn()));
+            }
+        });
+        let label = match message.kind {
+            DataKind::Text => "Data (text)",
+            DataKind::Json => "Data (JSON)",
+            DataKind::Other => {
+                "Data: not text or JSON, so it is not shown and cannot be sent again"
+            }
+        };
+        ui.label(dim(label));
+        egui::ScrollArea::vertical()
+            .id_salt("dom_invader_message_data")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(data)
+                        .font(egui::FontId::monospace(theme::mono_size()))
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(5),
+                );
+            });
     }
 
     fn table(&mut self, visit: &Visit, canary: &str, ui: &mut Ui) {
@@ -442,10 +683,7 @@ impl View {
                 }
                 ui.end_row();
                 for (at, finding) in visit.findings.iter().enumerate() {
-                    let (kind, colour) = match finding.kind {
-                        Kind::Sink => ("Sink", theme::bad()),
-                        Kind::Source => ("Source", theme::accent()),
-                    };
+                    let (kind, colour) = (kind_name(finding.kind), kind_colour(finding.kind));
                     let chosen = at == self.finding;
                     let name = RichText::new(&finding.name)
                         .monospace()
@@ -454,12 +692,7 @@ impl View {
                     if ui.selectable_label(chosen, name).clicked() {
                         self.finding = at;
                     }
-                    let class = match finding.kind {
-                        Kind::Sink => family(&finding.name),
-                        Kind::Source if finding.stack.is_empty() => "holds the canary",
-                        Kind::Source => "read by the page",
-                    };
-                    ui.label(dim(class));
+                    ui.label(dim(class_of(finding, canary)));
                     let short: String = one_line(&finding.value, canary, 90);
                     let value = ui.add(
                         egui::Label::new(marked(&short, canary, theme::mono_size()))
@@ -478,6 +711,34 @@ impl View {
                     ui.end_row();
                 }
             });
+    }
+}
+
+/// Which parts of `message` the page's handlers read, and the colour that
+/// says whether that is a warning.
+fn read_text(message: &Message) -> (String, egui::Color32) {
+    let Some(read) = message.read else {
+        return ("not known yet".into(), theme::ink_dim());
+    };
+    if message.listeners == 0 && !read.data {
+        return ("nothing: the page has no handler".into(), theme::ink_dim());
+    }
+    let parts: Vec<&str> = [
+        (read.data, "data"),
+        (read.origin, "origin"),
+        (read.source, "source"),
+    ]
+    .iter()
+    .filter_map(|(was, name)| was.then_some(*name))
+    .collect();
+    match (read.data, read.origin) {
+        // The handler used what came without asking who sent it.
+        (true, false) => (
+            format!("{}, and never the origin", parts.join(", ")),
+            theme::warn(),
+        ),
+        _ if parts.is_empty() => ("nothing".into(), theme::ink_dim()),
+        _ => (parts.join(", "), theme::ink_dim()),
     }
 }
 
@@ -505,10 +766,7 @@ fn detail(finding: &Finding, canary: &str, ui: &mut Ui) -> Option<Click> {
     let mut action = None;
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        let kind = match finding.kind {
-            Kind::Sink => "Sink",
-            Kind::Source => "Source",
-        };
+        let kind = kind_name(finding.kind);
         ui.label(
             RichText::new(format!("{kind}  {}", finding.name))
                 .strong()
@@ -569,7 +827,8 @@ fn detail(finding: &Finding, canary: &str, ui: &mut Ui) -> Option<Click> {
             if frames.is_empty() {
                 let why = match finding.kind {
                     Kind::Source => "No call stack: the source holds the canary, and the page was not seen reading it.",
-                    Kind::Sink => "No call stack: the page formats its own stacks, so none was taken.",
+                    Kind::Pollution => "No call stack: the property was found after it was written.",
+                    _ => "No call stack: the page formats its own stacks, so none was taken.",
                 };
                 ui.label(dim(why));
             } else {
@@ -615,7 +874,8 @@ pub(crate) fn show(shared: &Arc<Shared>, ui: &mut Ui) -> Option<Action> {
     egui::CentralPanel::default()
         .frame(egui::Frame::default().inner_margin(egui::Margin::symmetric(8, 4)))
         .show(ui, |ui| {
-            click = click.take().or(view.findings(&settings.canary, ui));
+            let found = view.findings(shared, &settings.canary, ui);
+            click = click.take().or(found);
         });
     match click? {
         Click::OpenBrowser => Some(Action::OpenBrowser),
@@ -719,6 +979,23 @@ mod tests {
                 ),
                 finding(Kind::Source, "location.search", &format!("?q={canary}"), ""),
             ],
+            messages: vec![Message {
+                key: 7,
+                data: format!("{{\"cmd\":\"{canary}\"}}"),
+                length: 20,
+                kind: DataKind::Json,
+                origin: "http://other.test".into(),
+                source: "another window".into(),
+                trusted: true,
+                listeners: 1,
+                read: Some(invader::Read {
+                    data: true,
+                    origin: false,
+                    source: false,
+                }),
+                frame_url: "http://shop.test/search?q=x".into(),
+                at_ms: 0,
+            }],
             forged: 2,
             missed: true,
             ..Visit::default()
@@ -744,9 +1021,58 @@ mod tests {
         ] {
             assert!(shown.contains(text), "{text} is not in:\n{shown}");
         }
+        // The other tab of the page: its web messages.
+        assert!(shown.contains("Sources and sinks (2)") && shown.contains("Messages (1)"));
+        {
+            let slot: ViewSlot = shared.tool_state.get_or_insert();
+            slot.lock().messages = true;
+        }
+        let messages = texts(&shared).join("\n");
+        for text in [
+            "http://other.test",
+            "another window",
+            "data, and never the origin",
+            "Send again",
+            "Data (JSON)",
+        ] {
+            assert!(messages.contains(text), "{text} is not in:\n{messages}");
+        }
         assert!(
             !shown.contains("webprobe-dom-invader.js"),
             "the script's own frames are left out"
+        );
+    }
+
+    #[test]
+    fn the_new_kinds_have_a_name_and_a_class() {
+        let finding = |kind, value: &str| Finding {
+            kind,
+            name: "element.innerHTML".into(),
+            value: value.into(),
+            offset: 0,
+            length: 0,
+            frame_url: String::new(),
+            stack: String::new(),
+            at_ms: 0,
+        };
+        let gadget = finding(Kind::Gadget, "<b>canary-gadget-html-</b>");
+        assert_eq!(
+            class_of(&gadget, "canary"),
+            "reached by the polluted property \"html\""
+        );
+        assert_eq!(kind_name(Kind::Clobber), "Clobbering");
+        assert!(class_of(&finding(Kind::Clobber, "<a id=\"x\">"), "canary").contains("element"));
+        assert_eq!(
+            pollution_address("http://a.test/p?x=1#top", "wp1", true),
+            "http://a.test/p?x=1&__proto__[wp1]=wp1#top"
+        );
+        assert_eq!(
+            pollution_address("http://a.test/p#top", "wp1", false),
+            "http://a.test/p#__proto__[wp1]=wp1"
+        );
+        assert_eq!(
+            pollution_address("http://a.test/p", "wp1", true),
+            "http://a.test/p?__proto__[wp1]=wp1"
         );
     }
 

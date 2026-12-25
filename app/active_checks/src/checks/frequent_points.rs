@@ -82,7 +82,9 @@ pub fn quick_scan_shows_processing(cx: &ScanCtx, idx: usize, ip: &InsertionPoint
         return true;
     };
     let marker = format!("wbfq{idx:03}z");
-    let req = inject(&cx.req, ip, &format!("{}{marker}'\"<", ip.raw_value()));
+    // In a GraphQL document the value is written as GraphQL: placed as it
+    // is, its quote ended the string and the server read nothing (#1752).
+    let req = inject_written(&cx.req, ip, &format!("{}{marker}'\"<", ip.raw_value()));
     let Some(resp) = cx.send(req.as_bytes()) else {
         return false;
     };

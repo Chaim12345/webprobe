@@ -14,6 +14,13 @@ fn upstream() -> serde_json::Value {
     })
 }
 
+/// A listener that shows the certificate of a file and offers TLS 1.2 only.
+fn listener_tls(file: &str) -> crate::net::ListenerTls {
+    json(serde_json::json!({
+        "certificate": {"mode": "custom", "file": file}, "protocols": ["TLSv1.2"]
+    }))
+}
+
 /// A project with one of everything [`risks`] lists.
 fn loaded() -> ProjectData {
     let mut data = ProjectData::new_project();
@@ -28,6 +35,7 @@ fn loaded() -> ProjectData {
         {"bind": "0.0.0.0", "port": 9001}, {"bind": "127.0.0.1", "port": 9002}
     ]));
     data.proxy.redirects = vec![(9002, "elsewhere.example".into(), 443)];
+    data.proxy.listener_tls = vec![(9002, listener_tls("/keys/of/this/computer.p12"))];
     data.match_response = json(serde_json::json!([{
         "enabled": true, "kind": "response", "match_text": "a", "replacement": "b",
         "comment": "", "is_regex": false
@@ -91,6 +99,7 @@ fn everything_that_acts_by_itself_is_listed_and_held_back() {
             Risk::HostnameOverrides,
             Risk::NetworkListeners,
             Risk::ListenerRedirects,
+            Risk::ListenerTls,
             Risk::MatchReplace,
             Risk::WebSocketRules,
             Risk::ResponseModification,
@@ -133,6 +142,7 @@ fn what_was_taken_out_is_kept_and_can_be_put_back() {
     let all = [
         Risk::UpstreamProxy,
         Risk::ListenerRedirects,
+        Risk::ListenerTls,
         Risk::ResponseModification,
         Risk::ClientCertificates,
         Risk::SavedClientKeys,
@@ -147,6 +157,7 @@ fn what_was_taken_out_is_kept_and_can_be_put_back() {
     }
     assert_eq!(data.upstream, before.upstream);
     assert_eq!(data.proxy.redirects, before.proxy.redirects);
+    assert_eq!(data.proxy.listener_tls, before.proxy.listener_tls);
     assert_eq!(data.collaborator.server, before.collaborator.server);
     assert!(data.tool_settings.collaborator_poll_http);
     assert!(!risks(&data).contains(&Risk::Tasks), "switched off is off");
@@ -181,6 +192,7 @@ fn what_the_user_set_since_wins_over_what_was_held_back() {
     data.upstream = json(upstream());
     data.upstream.host = "mine.example".into();
     data.proxy.redirects = vec![(9002, "mine.example".into(), 80)];
+    data.proxy.listener_tls = vec![(9002, listener_tls("/mine.p12"))];
     data.collaborator.server = Some("mine.example".into());
     data.proxy.client_certificates =
         json(serde_json::json!([{"host": "mine.example", "certificate_pem": ""}]));
@@ -189,6 +201,11 @@ fn what_the_user_set_since_wins_over_what_was_held_back() {
     assert_eq!(
         data.proxy.redirects,
         [(9002, "mine.example".to_string(), 80)]
+    );
+    assert_eq!(
+        data.proxy.listener_tls,
+        [(9002, listener_tls("/mine.p12"))],
+        "the user's own stays"
     );
     assert_eq!(data.collaborator.server.as_deref(), Some("mine.example"));
     assert!(!data.tool_settings.collaborator_poll_http);

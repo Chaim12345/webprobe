@@ -29,8 +29,9 @@ fn cell(ui: &mut Ui, width: f32, text: &str, colour: egui::Color32) {
 
 /// Burp's proxy listeners table: Running, Interface, Invisible, Redirect,
 /// Certificate, TLS protocols, with Add / Edit / Remove. WebProbe listeners
-/// are plain forward proxies with a per-host certificate, so Invisible and
-/// Redirect are always empty.
+/// take plain HTTP that is not written for a proxy, so Invisible says
+/// "HTTP". The certificate and the TLS protocols of the selected listener
+/// are set below the table (#2157).
 pub fn listeners_table(app: &mut App, ui: &mut Ui) {
     heading(ui, "Proxy listeners");
     let sel_id = egui::Id::unique("proxy_listener_selected");
@@ -131,8 +132,18 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                         .unwrap_or_default(),
                     theme::ink(),
                 );
-                cell(ui, W[4], "Per-host", theme::ink_dim());
-                cell(ui, W[5], "Default", theme::ink_dim());
+                let tls = listener_port.map(|lp| {
+                    let waits = net::listener_certificate_waits(&app.shared, lp);
+                    (net::listener_tls(&app.shared, lp), waits)
+                });
+                let (tls, waits) = tls.unwrap_or_default();
+                let certificate_colour = if waits {
+                    theme::bad()
+                } else {
+                    theme::ink_dim()
+                };
+                cell(ui, W[4], &certificate_cell(&tls, waits), certificate_colour);
+                cell(ui, W[5], &protocols_cell(&tls), theme::ink_dim());
                 // Burp's per-listener "Support HTTP/2".
                 let mut h2 = net::listener_supports_http2(
                     &app.shared,
@@ -286,6 +297,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
             app.shared.listen.redirects.lock().remove(&lp);
         }
     });
+    listener_tls_rows(app, ui, selected_port);
     ui.data_mut(|d| {
         d.insert_temp(sel_id, selected);
         d.insert_temp(draft_id, (bind, port));
@@ -293,8 +305,204 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// A listener left port `was`, for port `now` or for good: its redirect goes
-/// with it, unless another listener still has the old port.
+/// What the "Certificate" column says of a listener.
+fn certificate_cell(tls: &net::ListenerTls, waits: bool) -> String {
+    match &tls.certificate {
+        net::CertificateMode::PerHost => "Per-host".into(),
+        net::CertificateMode::SelfSigned => "Self-signed".into(),
+        net::CertificateMode::FixedHost { host } => host.clone(),
+        net::CertificateMode::Custom { .. } if waits => "File, not open".into(),
+        net::CertificateMode::Custom { .. } => "File".into(),
+    }
+}
+
+/// What the "TLS protocols" column says of a listener.
+fn protocols_cell(tls: &net::ListenerTls) -> String {
+    if tls.protocols.is_empty() {
+        return "Default".into();
+    }
+    let names: Vec<&str> = tls.protocols.iter().map(|p| protocol_label(*p)).collect();
+    names.join(", ")
+}
+
+fn protocol_label(protocol: webprobe_core::tls::ListenerProtocol) -> &'static str {
+    match protocol {
+        webprobe_core::tls::ListenerProtocol::Tls12 => "TLS 1.2",
+        webprobe_core::tls::ListenerProtocol::Tls13 => "TLS 1.3",
+    }
+}
+
+/// The certificate modes in the order of the menu.
+const CERTIFICATE_MODES: [&str; 4] = [
+    "One for each host, signed by WebProbe's CA",
+    "Self-signed",
+    "One host name, signed by WebProbe's CA",
+    "From a PKCS#12 file",
+];
+
+/// The TLS settings of a listener while they are edited.
+#[derive(Clone)]
+struct TlsDraft {
+    /// The listener port the draft was read from.
+    of: Option<u16>,
+    /// An index of [`CERTIFICATE_MODES`].
+    mode: usize,
+    host: String,
+    file: String,
+    /// Used once to open the file, then emptied.
+    password: String,
+    tls12: bool,
+    tls13: bool,
+}
+
+impl TlsDraft {
+    fn of(port: Option<u16>, tls: &net::ListenerTls) -> TlsDraft {
+        use webprobe_core::tls::ListenerProtocol::{Tls12, Tls13};
+        let (mode, host, file) = match &tls.certificate {
+            net::CertificateMode::PerHost => (0, "", ""),
+            net::CertificateMode::SelfSigned => (1, "", ""),
+            net::CertificateMode::FixedHost { host } => (2, host.as_str(), ""),
+            net::CertificateMode::Custom { file } => (3, "", file.as_str()),
+        };
+        let usual = tls.protocols.is_empty();
+        TlsDraft {
+            of: port,
+            mode,
+            host: host.to_string(),
+            file: file.to_string(),
+            password: String::new(),
+            tls12: usual || tls.protocols.contains(&Tls12),
+            tls13: usual || tls.protocols.contains(&Tls13),
+        }
+    }
+
+    /// The settings the draft stands for; None with no protocol ticked.
+    fn settings(&self) -> Option<net::ListenerTls> {
+        use webprobe_core::tls::ListenerProtocol::{Tls12, Tls13};
+        let certificate = match self.mode {
+            1 => net::CertificateMode::SelfSigned,
+            2 => net::CertificateMode::FixedHost {
+                host: self.host.clone(),
+            },
+            3 => net::CertificateMode::Custom {
+                file: self.file.trim().to_string(),
+            },
+            _ => net::CertificateMode::PerHost,
+        };
+        let protocols = match (self.tls12, self.tls13) {
+            (false, false) => return None,
+            // Both is the usual set, which is kept as no list.
+            (true, true) => Vec::new(),
+            (true, false) => vec![Tls12],
+            (false, true) => vec![Tls13],
+        };
+        Some(net::ListenerTls {
+            certificate,
+            protocols,
+        })
+    }
+}
+
+/// The certificate and the TLS protocols of the selected listener (Burp:
+/// Edit listener > Certificate, and > TLS protocols).
+fn listener_tls_rows(app: &mut App, ui: &mut Ui, selected_port: Option<u16>) {
+    let id = egui::Id::unique("proxy_listener_tls_draft");
+    let mut draft: TlsDraft = ui
+        .data_mut(|d| d.get_temp(id))
+        .unwrap_or_else(|| TlsDraft::of(None, &net::ListenerTls::default()));
+    if draft.of != selected_port {
+        let tls = selected_port.map(|lp| net::listener_tls(&app.shared, lp));
+        draft = TlsDraft::of(selected_port, &tls.unwrap_or_default());
+    }
+    let faint = |text: &str| RichText::new(text).size(12.0).color(theme::ink_faint());
+    ui.horizontal_wrapped(|ui| {
+        ui.label(faint("Certificate of the selected listener"));
+        egui::ComboBox::from_id_salt("proxy_listener_certificate")
+            .width(270.0)
+            .selected_text(CERTIFICATE_MODES[draft.mode.min(3)])
+            .show_ui(ui, |ui| {
+                for (i, name) in CERTIFICATE_MODES.iter().enumerate() {
+                    ui.selectable_value(&mut draft.mode, i, *name);
+                }
+            });
+        match draft.mode {
+            2 => {
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.host)
+                        .hint_text("host name")
+                        .desired_width(170.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+            }
+            3 => {
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.file)
+                        .hint_text("full path of the .p12 or .pfx file")
+                        .desired_width(260.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.password)
+                        .password(true)
+                        .hint_text("its password")
+                        .desired_width(120.0),
+                )
+                .on_hover_text("Used once to open the file. It is not kept.");
+            }
+            _ => {}
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(faint("TLS protocols it offers"));
+        ui.checkbox(&mut draft.tls12, "TLS 1.2");
+        ui.checkbox(&mut draft.tls13, "TLS 1.3");
+        if ui
+            .add_enabled(
+                selected_port.is_some(),
+                egui::Button::new("Set certificate and protocols"),
+            )
+            .on_disabled_hover_text("Select a listener first")
+            .on_hover_text("New connections use them at once; open ones stay as they are")
+            .clicked()
+            && let Some(lp) = selected_port
+        {
+            match draft.settings() {
+                None => feedback::toast(Level::Error, "Tick at least one TLS protocol"),
+                Some(settings) => {
+                    match net::set_listener_tls(&app.shared, lp, settings, &draft.password) {
+                        Ok(()) => {
+                            feedback::toast(
+                                Level::Success,
+                                format!("Listener {lp} has its certificate and TLS protocols"),
+                            );
+                            // Read back, and with the password gone.
+                            draft.of = None;
+                        }
+                        Err(e) => feedback::toast(Level::Error, e.to_string()),
+                    }
+                }
+            }
+        }
+    });
+    if selected_port.is_some_and(|lp| net::listener_certificate_waits(&app.shared, lp)) {
+        ui.label(
+            RichText::new(
+                "The certificate file of this listener is not open, so TLS to it fails. Give its password and set it again.",
+            )
+            .size(12.0)
+            .color(theme::bad()),
+        );
+    }
+    ui.label(faint("A listener offers TLS 1.2 and 1.3 only."));
+    ui.label(faint(
+        "The project keeps both, and the path of a certificate file. It never keeps the password: give it again after the project is opened.",
+    ));
+    ui.data_mut(|d| d.insert_temp(id, draft));
+}
+
+/// A listener left port `was`, for port `now` or for good: its redirect and
+/// its TLS settings go with it, unless another listener still has the old
+/// port.
 fn move_redirect(shared: &std::sync::Arc<net::Shared>, was: u16, now: Option<u16>) {
     let used = net::listener_specs(shared).iter().any(|s| s.port == was)
         || shared
@@ -305,6 +513,7 @@ fn move_redirect(shared: &std::sync::Arc<net::Shared>, was: u16, now: Option<u16
     if used || now == Some(was) {
         return;
     }
+    net::move_listener_tls(shared, was, now);
     let mut redirects = shared.listen.redirects.lock();
     if let (Some(target), Some(now)) = (redirects.remove(&was), now) {
         redirects.insert(now, target);
@@ -1311,6 +1520,117 @@ mod tests {
         assert_eq!(shared.listen.redirects.lock().len(), 1);
         super::move_redirect(&shared, 18_082, None);
         assert!(shared.listen.redirects.lock().is_empty());
+    }
+
+    /// #2157: what the form holds is what is set, and what is set is shown.
+    #[test]
+    fn the_tls_form_of_a_listener_gives_back_what_it_was_filled_from() {
+        use crate::net::{CertificateMode, ListenerTls};
+        use webprobe_core::tls::ListenerProtocol::{Tls12, Tls13};
+        let host = "app.test".to_string();
+        let file = "/keys/app.p12".to_string();
+        for (certificate, protocols, cells) in [
+            (CertificateMode::PerHost, vec![], ("Per-host", "Default")),
+            (
+                CertificateMode::SelfSigned,
+                vec![Tls13],
+                ("Self-signed", "TLS 1.3"),
+            ),
+            (
+                CertificateMode::FixedHost { host },
+                vec![Tls12],
+                ("app.test", "TLS 1.2"),
+            ),
+            (
+                CertificateMode::Custom { file },
+                vec![],
+                ("File", "Default"),
+            ),
+        ] {
+            let tls = ListenerTls {
+                certificate,
+                protocols,
+            };
+            let draft = super::TlsDraft::of(Some(8080), &tls);
+            assert_eq!(draft.settings().as_ref(), Some(&tls));
+            assert!(draft.password.is_empty());
+            let shown = (
+                super::certificate_cell(&tls, false),
+                super::protocols_cell(&tls),
+            );
+            assert_eq!((shown.0.as_str(), shown.1.as_str()), cells);
+        }
+        // No protocol ticked is no setting; a file that waits says so.
+        let mut none = super::TlsDraft::of(None, &ListenerTls::default());
+        (none.tls12, none.tls13) = (false, false);
+        assert_eq!(none.settings(), None);
+        let file = CertificateMode::Custom {
+            file: "/a.p12".into(),
+        };
+        let waits = ListenerTls {
+            certificate: file,
+            protocols: vec![],
+        };
+        assert_eq!(super::certificate_cell(&waits, true), "File, not open");
+    }
+
+    /// #2157: the project keeps the TLS settings of a listener. A certificate
+    /// file comes back without its password and waits.
+    #[test]
+    fn the_tls_settings_of_a_listener_are_saved_with_the_project() {
+        use crate::net::{CertificateMode, ListenerTls};
+        let mut app = crate::App::new(crate::net::Shared::in_memory());
+        let fixed = ListenerTls {
+            certificate: CertificateMode::FixedHost {
+                host: "app.test".into(),
+            },
+            protocols: vec![webprobe_core::tls::ListenerProtocol::Tls13],
+        };
+        crate::net::set_listener_tls(&app.shared, 18_093, fixed.clone(), "").unwrap();
+        let mut data = crate::project_io::project_snapshot(&mut app);
+        assert_eq!(data.proxy.listener_tls, [(18_093, fixed.clone())]);
+        let file = ListenerTls {
+            certificate: CertificateMode::Custom {
+                file: "/nowhere/app.p12".into(),
+            },
+            protocols: Vec::new(),
+        };
+        data.proxy.listener_tls.push((18_094, file.clone()));
+        // An older project has no such list.
+        let mut json = serde_json::to_value(&data.proxy).unwrap();
+        json.as_object_mut().unwrap().remove("listener_tls");
+        let old: webprobe_core::project::ProjectProxy = serde_json::from_value(json).unwrap();
+        assert!(old.listener_tls.is_empty());
+
+        let mut other = crate::App::new(crate::net::Shared::in_memory());
+        crate::project_io::apply_project(&mut other, &data, true);
+        assert_eq!(
+            crate::net::listeners_tls(&other.shared),
+            [(18_093, fixed), (18_094, file)]
+        );
+        assert!(!crate::net::listener_certificate_waits(
+            &other.shared,
+            18_093
+        ));
+        assert!(crate::net::listener_certificate_waits(
+            &other.shared,
+            18_094
+        ));
+    }
+
+    /// #2157: the TLS settings of a listener that moves go with it.
+    #[test]
+    fn the_tls_settings_follow_their_listener() {
+        let shared = crate::net::Shared::in_memory();
+        let tls = crate::net::ListenerTls {
+            certificate: crate::net::CertificateMode::SelfSigned,
+            protocols: Vec::new(),
+        };
+        crate::net::set_listener_tls(&shared, 18_091, tls.clone(), "").unwrap();
+        super::move_redirect(&shared, 18_091, Some(18_092));
+        assert_eq!(crate::net::listeners_tls(&shared), [(18_092, tls)]);
+        super::move_redirect(&shared, 18_092, None);
+        assert!(crate::net::listeners_tls(&shared).is_empty());
     }
 
     #[test]

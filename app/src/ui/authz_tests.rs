@@ -207,6 +207,67 @@ fn a_typed_identity_counts_when_its_field_is_left() {
     assert!(name(&app).contains("XY"), "{}", name(&app));
 }
 
+/// What a refusal looks like counts when its field is left; one that cannot
+/// be read is explained and the last good one stays.
+#[test]
+fn a_typed_refusal_rule_counts_on_enter_and_a_wrong_one_is_explained() {
+    use crate::authz_view::REFUSAL_HINT;
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.load_failed = true;
+    app.tab = crate::ui::Tab::Target;
+    app.target.sub = SUB_TAB;
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut app, Vec::new());
+    let rule = |app: &App| authz::current(&app.shared).refused_if.clone();
+    let enter = |ctx: &egui::Context, app: &mut App| {
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        frame(ctx, app, vec![key(true), key(false)]);
+        frame(ctx, app, Vec::new())
+    };
+    click(&ctx, &mut app, REFUSAL_HINT);
+    frame(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Text("status == 200".into())],
+    );
+    frame(&ctx, &mut app, Vec::new());
+    assert_eq!(rule(&app), "", "still typing");
+    enter(&ctx, &mut app);
+    assert_eq!(rule(&app), "status == 200");
+
+    click(&ctx, &mut app, "status == 200");
+    let end = egui::Event::Key {
+        key: egui::Key::End,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    frame(&ctx, &mut app, vec![end]);
+    frame(&ctx, &mut app, vec![egui::Event::Text(" AND".into())]);
+    let texts = enter(&ctx, &mut app);
+    assert_eq!(rule(&app), "status == 200", "the last good one");
+    assert!(
+        texts.iter().any(|(t, _)| t.starts_with("Not applied")),
+        "{texts:?}"
+    );
+    assert!(texts.iter().any(|(t, _)| t == "status == 200 AND"));
+
+    // Set elsewhere (an agent) meanwhile: that wins over what is typed.
+    authz::set_refused_if(&app.shared, "length < 300").unwrap();
+    frame(&ctx, &mut app, Vec::new());
+    let texts = frame(&ctx, &mut app, Vec::new());
+    assert!(texts.iter().any(|(t, _)| t == "length < 300"), "{texts:?}");
+    assert!(!texts.iter().any(|(t, _)| t.starts_with("Not applied")));
+    assert_eq!(rule(&app), "length < 300");
+}
+
 #[test]
 fn history_item_numbers_and_ranges_are_read() {
     assert_eq!(parse_ids("3, 5-7"), Some(vec![3, 5, 6, 7]));

@@ -253,6 +253,9 @@ pub struct MitmAuthority {
     /// fresh 2048-bit RSA key per host cost a key generation on every new
     /// site (Burp's generated certificates share one key too).
     leaf_key: std::sync::OnceLock<KeyPair>,
+    /// The one certificate of a listener that shows a self-signed one, made
+    /// on first use.
+    self_signed: std::sync::OnceLock<CertificateDer<'static>>,
     /// False for a CA held only in memory (tests): it touched no path.
     persisted: bool,
     problem: Option<String>,
@@ -460,6 +463,7 @@ impl MitmAuthority {
             next_serial: AtomicI32::new(leaf_seed),
             hosts: Mutex::new(HashMap::new()),
             leaf_key: std::sync::OnceLock::new(),
+            self_signed: std::sync::OnceLock::new(),
             persisted: false,
             problem: None,
         })
@@ -486,6 +490,7 @@ impl MitmAuthority {
             next_serial: AtomicI32::new(leaf_seed),
             hosts: Mutex::new(HashMap::new()),
             leaf_key: std::sync::OnceLock::new(),
+            self_signed: std::sync::OnceLock::new(),
             persisted: false,
             problem: None,
         })
@@ -529,12 +534,7 @@ impl MitmAuthority {
         if let Some(config) = hosts.get(&key) {
             return Ok(config.clone());
         }
-        let alpn = if http2 {
-            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
-        } else {
-            Vec::new()
-        };
-        let config = self.build_config(host, alpn)?;
+        let config = self.build_config(host, alpn_of(http2))?;
         // Bounded: a crawl over many hosts must not grow this forever.
         if hosts.len() >= MAX_CACHED_HOSTS {
             hosts.clear();
@@ -618,10 +618,28 @@ impl MitmAuthority {
     }
 
     fn build_config(&self, host: &str, alpn: Vec<Vec<u8>>) -> Result<Arc<ServerConfig>, String> {
+        let chain = self.host_chain(host).map_err(|e| e.0)?;
+        self.config_of(chain, alpn, &[]).map_err(|e| e.0)
+    }
+
+    /// The key of every certificate this authority makes for a host.
+    fn leaf_key(&self) -> Result<&KeyPair, ServerIdentityError> {
+        match self.leaf_key.get() {
+            Some(k) => Ok(k),
+            None => {
+                let k = generate_rsa_key().map_err(ServerIdentityError)?;
+                let _ = self.leaf_key.set(k);
+                let made = self.leaf_key.get();
+                made.ok_or_else(|| ServerIdentityError("leaf key unavailable".into()))
+            }
+        }
+    }
+
+    /// What a certificate for `host` holds, before it is signed.
+    fn leaf_params(&self, host: &str) -> Result<CertificateParams, ServerIdentityError> {
         let mut params = CertificateParams::new(vec![host.to_string()])
-            .map_err(|e| format!("invalid host for certificate: {e}"))?;
+            .map_err(|e| ServerIdentityError(format!("invalid host for certificate: {e}")))?;
         params.distinguished_name.push(DnType::CommonName, host);
-        params.use_authority_key_identifier_extension = true;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         let not_before = OffsetDateTime::now_utc() - Duration::days(LEAF_BACKDATE_DAYS);
@@ -634,25 +652,189 @@ impl MitmAuthority {
             .fetch_add(1, Ordering::Relaxed)
             .unsigned_abs();
         params.serial_number = Some(SerialNumber::from(u64::from(serial)));
-        let leaf_key = match self.leaf_key.get() {
-            Some(k) => k,
-            None => {
-                let k = generate_rsa_key()?;
-                let _ = self.leaf_key.set(k);
-                self.leaf_key.get().ok_or("leaf key unavailable")?
+        Ok(params)
+    }
+
+    /// A certificate for `host` signed by this authority, and the
+    /// authority's own after it.
+    fn host_chain(&self, host: &str) -> Result<Vec<CertificateDer<'static>>, ServerIdentityError> {
+        let mut params = self.leaf_params(host)?;
+        params.use_authority_key_identifier_extension = true;
+        let leaf = params
+            .signed_by(self.leaf_key()?, &self.ca_cert, &self.ca_key)
+            .map_err(|e| ServerIdentityError(format!("sign host certificate: {e}")))?;
+        Ok(vec![leaf.der().clone(), self.ca_der.clone()])
+    }
+
+    /// The one certificate that no authority signed, for a listener set to
+    /// show a self-signed certificate. A client that checks certificates
+    /// refuses it, whatever it trusts.
+    fn self_signed_chain(&self) -> Result<Vec<CertificateDer<'static>>, ServerIdentityError> {
+        if self.self_signed.get().is_none() {
+            let made = self
+                .leaf_params(SELF_SIGNED_NAME)?
+                .self_signed(self.leaf_key()?)
+                .map_err(|e| {
+                    ServerIdentityError(format!("sign the self-signed certificate: {e}"))
+                })?;
+            let _ = self.self_signed.set(made.der().clone());
+        }
+        let cert = (self.self_signed.get())
+            .ok_or_else(|| ServerIdentityError("no self-signed certificate".into()))?;
+        Ok(vec![cert.clone()])
+    }
+
+    /// A server config that shows `chain` with the key of this authority's
+    /// host certificates. No `protocols` means the usual ones.
+    fn config_of(
+        &self,
+        chain: Vec<CertificateDer<'static>>,
+        alpn: Vec<Vec<u8>>,
+        protocols: &[ListenerProtocol],
+    ) -> Result<Arc<ServerConfig>, ServerIdentityError> {
+        let key = PrivatePkcs8KeyDer::from(self.leaf_key()?.serialize_der());
+        server_config_of(chain, key.into(), alpn, protocols)
+    }
+
+    /// The config for a client of a proxy listener that does not use the
+    /// usual certificate or the usual protocols. See
+    /// [`listener_config`](Self::listener_config) for `http2`.
+    pub fn listener_config_with(
+        &self,
+        host: &str,
+        http2: bool,
+        certificate: &ListenerCertificate,
+        protocols: &[ListenerProtocol],
+    ) -> Result<Arc<ServerConfig>, ServerIdentityError> {
+        let (name, tag) = match certificate {
+            ListenerCertificate::PerHost if protocols.is_empty() => {
+                return self
+                    .listener_config(host, http2)
+                    .map_err(ServerIdentityError);
+            }
+            ListenerCertificate::PerHost => (host, "host"),
+            ListenerCertificate::FixedHost(name) => (name.as_str(), "fixed"),
+            ListenerCertificate::SelfSigned => ("", "self"),
+            ListenerCertificate::Custom(identity) => {
+                let (chain, key) = &**identity;
+                return server_config_of(chain.clone(), key.clone_key(), alpn_of(http2), protocols);
             }
         };
-        let leaf = params
-            .signed_by(leaf_key, &self.ca_cert, &self.ca_key)
-            .map_err(|e| format!("sign host certificate: {e}"))?;
-        let chain = vec![leaf.der().clone(), self.ca_der.clone()];
-        let key = PrivatePkcs8KeyDer::from(leaf_key.serialize_der());
-        let mut config = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(chain, key.into())
-            .map_err(|e| format!("configure host TLS: {e}"))?;
-        config.alpn_protocols = alpn;
-        Ok(Arc::new(config))
+        let offered: Vec<&str> = protocols.iter().map(|p| p.name()).collect();
+        let key = format!("{name}\0{tag}\0{http2}\0{}", offered.join(","));
+        let mut hosts = self.hosts.lock();
+        if let Some(config) = hosts.get(&key) {
+            return Ok(config.clone());
+        }
+        let chain = match certificate {
+            ListenerCertificate::SelfSigned => self.self_signed_chain()?,
+            _ => self.host_chain(name)?,
+        };
+        let config = self.config_of(chain, alpn_of(http2), protocols)?;
+        if hosts.len() >= MAX_CACHED_HOSTS {
+            hosts.clear();
+        }
+        hosts.insert(key, config.clone());
+        Ok(config)
+    }
+}
+
+/// The name in a listener's self-signed certificate.
+const SELF_SIGNED_NAME: &str = "WebProbe self-signed";
+
+/// What a listener offers with "Support HTTP/2" on, and off.
+fn alpn_of(http2: bool) -> Vec<Vec<u8>> {
+    if http2 {
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    } else {
+        Vec::new()
+    }
+}
+
+fn server_config_of(
+    chain: Vec<CertificateDer<'static>>,
+    key: rustls::pki_types::PrivateKeyDer<'static>,
+    alpn: Vec<Vec<u8>>,
+    protocols: &[ListenerProtocol],
+) -> Result<Arc<ServerConfig>, ServerIdentityError> {
+    let versions: Vec<&'static rustls::SupportedProtocolVersion> = if protocols.is_empty() {
+        rustls::DEFAULT_VERSIONS.to_vec()
+    } else {
+        protocols.iter().map(|p| p.version()).collect()
+    };
+    let mut config = ServerConfig::builder_with_protocol_versions(&versions)
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .map_err(|e| ServerIdentityError(format!("configure host TLS: {e}")))?;
+    config.alpn_protocols = alpn;
+    Ok(Arc::new(config))
+}
+
+/// A TLS protocol a proxy listener can offer its clients. The names are
+/// Burp's (`custom_tls_protocols`). Older protocols are not here: the
+/// listener's TLS library has none of them.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum ListenerProtocol {
+    #[serde(rename = "TLSv1.2")]
+    Tls12,
+    #[serde(rename = "TLSv1.3")]
+    Tls13,
+}
+
+impl ListenerProtocol {
+    pub const ALL: [ListenerProtocol; 2] = [ListenerProtocol::Tls12, ListenerProtocol::Tls13];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ListenerProtocol::Tls12 => "TLSv1.2",
+            ListenerProtocol::Tls13 => "TLSv1.3",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<ListenerProtocol> {
+        Self::ALL.into_iter().find(|p| p.name() == name)
+    }
+
+    fn version(self) -> &'static rustls::SupportedProtocolVersion {
+        match self {
+            ListenerProtocol::Tls12 => &rustls::version::TLS12,
+            ListenerProtocol::Tls13 => &rustls::version::TLS13,
+        }
+    }
+}
+
+/// A certificate chain, the leaf first, and its private key.
+pub type ServerIdentity = (
+    Vec<CertificateDer<'static>>,
+    rustls::pki_types::PrivateKeyDer<'static>,
+);
+
+/// The certificate a proxy listener shows a TLS client.
+#[derive(Clone, Default)]
+pub enum ListenerCertificate {
+    /// One for each host the client asks for, signed by the authority.
+    #[default]
+    PerHost,
+    /// One that no authority signed, the same for every host.
+    SelfSigned,
+    /// One for this host name, signed by the authority, whatever host the
+    /// client asks for.
+    FixedHost(String),
+    /// The user's own certificate and key.
+    Custom(Arc<ServerIdentity>),
+}
+
+/// Without the key.
+impl std::fmt::Debug for ListenerCertificate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ListenerCertificate::PerHost => f.write_str("PerHost"),
+            ListenerCertificate::SelfSigned => f.write_str("SelfSigned"),
+            ListenerCertificate::FixedHost(name) => write!(f, "FixedHost({name})"),
+            ListenerCertificate::Custom(_) => f.write_str("Custom"),
+        }
     }
 }
 
@@ -1545,6 +1727,85 @@ mod tests {
             }
         }
         false
+    }
+
+    /// #2157: what a listener shows in each certificate mode.
+    #[test]
+    fn a_listener_shows_the_certificate_of_its_mode() {
+        use super::ListenerCertificate::{Custom, FixedHost, PerHost, SelfSigned};
+        let ca = super::MitmAuthority::in_memory().unwrap();
+        let trusting = |ca: &super::MitmAuthority| {
+            let roots = super::upstream_roots(Some(ca.ca_pem())).unwrap();
+            super::verified_client_config_with_roots(roots)
+        };
+        let client = trusting(&ca);
+        let config = |mode| {
+            ca.listener_config_with("asked.test", true, mode, &[])
+                .unwrap()
+        };
+        assert!(handshake(config(&PerHost), client.clone(), "asked.test"));
+        // One name, whatever host is asked for.
+        let fixed = FixedHost("fixed.test".into());
+        assert!(handshake(config(&fixed), client.clone(), "fixed.test"));
+        assert!(!handshake(config(&fixed), client.clone(), "asked.test"));
+        // Signed by nobody: a client that checks refuses it.
+        assert!(!handshake(
+            config(&SelfSigned),
+            client.clone(),
+            "asked.test"
+        ));
+        assert!(std::sync::Arc::ptr_eq(
+            &config(&SelfSigned),
+            &config(&SelfSigned)
+        ));
+        // The user's own: here one of another authority.
+        let other = super::MitmAuthority::in_memory().unwrap();
+        let chain = other.host_chain("mine.test").unwrap();
+        let key = other.leaf_key().unwrap().serialize_der();
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key).into();
+        let own = Custom(std::sync::Arc::new((chain, key)));
+        assert!(handshake(config(&own), trusting(&other), "mine.test"));
+        assert!(!handshake(config(&own), client, "mine.test"));
+        assert_eq!(format!("{own:?}"), "Custom");
+    }
+
+    /// #2157: a listener offers the protocols chosen for it and no other.
+    #[test]
+    fn a_listener_offers_only_the_protocols_chosen() {
+        use super::ListenerProtocol::{Tls12, Tls13};
+        let ca = super::MitmAuthority::in_memory().unwrap();
+        let client = |version: &'static rustls::SupportedProtocolVersion| {
+            let roots = super::upstream_roots(Some(ca.ca_pem())).unwrap();
+            let config = rustls::ClientConfig::builder_with_protocol_versions(&[version])
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            std::sync::Arc::new(config)
+        };
+        let listener = |protocols: &[super::ListenerProtocol]| {
+            let mode = super::ListenerCertificate::PerHost;
+            ca.listener_config_with("a.test", true, &mode, protocols)
+                .unwrap()
+        };
+        let (old, new) = (&rustls::version::TLS12, &rustls::version::TLS13);
+        assert!(handshake(listener(&[Tls13]), client(new), "a.test"));
+        assert!(!handshake(listener(&[Tls13]), client(old), "a.test"));
+        assert!(handshake(listener(&[Tls12]), client(old), "a.test"));
+        assert!(!handshake(listener(&[Tls12]), client(new), "a.test"));
+        for version in [old, new] {
+            assert!(handshake(listener(&[]), client(version), "a.test"));
+            assert!(handshake(
+                listener(&[Tls12, Tls13]),
+                client(version),
+                "a.test"
+            ));
+        }
+        for protocol in super::ListenerProtocol::ALL {
+            assert_eq!(
+                super::ListenerProtocol::from_name(protocol.name()),
+                Some(protocol)
+            );
+        }
+        assert_eq!(super::ListenerProtocol::from_name("TLSv1.1"), None);
     }
 
     #[test]

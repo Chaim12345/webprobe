@@ -2187,6 +2187,11 @@ pub struct ProjectProxy {
     /// Listener redirects: (listener port, target host, target port).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<(u16, String, u16)>,
+    /// The certificate and TLS protocols of the listeners that have their
+    /// own, by listener port (#2157). The password of a certificate file is
+    /// never here. Absent in older files: the usual ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listener_tls: Vec<(u16, crate::net::ListenerTls)>,
     /// Response interception rules (absent: Burp's defaults, off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_rules: Option<crate::net::ResponseInterceptRules>,
@@ -2270,6 +2275,7 @@ impl Default for ProjectProxy {
             ws_intercept_client: true,
             ws_intercept_server: true,
             redirects: Vec::new(),
+            listener_tls: Vec::new(),
             listener_off: false,
             listener_all_interfaces: false,
             response_rules: None,
@@ -6086,6 +6092,15 @@ mod tests {
                 ws_intercept_client: false,
                 ws_intercept_server: true,
                 redirects: vec![(18_090, "127.0.0.1".into(), 3001)],
+                listener_tls: vec![(
+                    18_090,
+                    crate::net::ListenerTls {
+                        certificate: crate::net::CertificateMode::FixedHost {
+                            host: "app.test".into(),
+                        },
+                        protocols: vec![webprobe_support::tls::ListenerProtocol::Tls13],
+                    },
+                )],
                 response_rules: Some(crate::net::ResponseInterceptRules {
                     enabled: true,
                     ..Default::default()
@@ -6363,6 +6378,42 @@ mod tests {
         );
         let old: ProjectScanTask = serde_json::from_str(r#"{"name":"t"}"#).unwrap();
         assert!(old.config_name.is_none());
+    }
+
+    /// #2175: an ended crawl and audit comes back with the number of audit
+    /// items it had and how many it audited.
+    #[test]
+    fn an_ended_crawl_and_audit_keeps_its_audit_item_numbers() {
+        use crate::tasks::{ScanTask, TaskKind, TaskScanSettings, TaskState};
+        let shared = crate::net::Shared::in_memory();
+        let task = ScanTask {
+            id: 0,
+            name: "crawl and audit".into(),
+            kind: TaskKind::CrawlAudit {
+                urls: vec!["http://127.0.0.1:1/".into()],
+                audit_only: false,
+            },
+            state: TaskState::Finished,
+            done: 6,
+            total: Some(7),
+            issues_found: 3,
+            errors: 0,
+            created: 10,
+            finished: Some(20),
+            config_name: None,
+        };
+        let settings = TaskScanSettings::current(&shared);
+        crate::tasks::insert_ended(&shared, task, settings);
+        let saved = ProjectScanTask::save_all(&shared);
+        let text = serde_json::to_string(&saved).unwrap();
+        let saved: Vec<ProjectScanTask> = serde_json::from_str(&text).unwrap();
+
+        let opened = crate::net::Shared::in_memory();
+        ProjectScanTask::restore_all(&saved, &opened);
+        let tasks = opened.tasks.lock();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!((tasks[0].done, tasks[0].total), (6, Some(7)));
+        assert_eq!(tasks[0].state, TaskState::Finished);
     }
 
     /// #1028: added live tasks survive the project file; an older file has
