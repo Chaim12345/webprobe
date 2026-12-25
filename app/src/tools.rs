@@ -4205,9 +4205,26 @@ mod save_restore_tests {
         assert!(!fresh.comparer.hex);
         assert_eq!(fresh.comparer.window, Some((0, 1, false)));
         assert!(
-            fresh.comparer.result.is_some(),
-            "the open comparison is rebuilt"
+            fresh.comparer.result.is_none() && !fresh.comparer.is_comparing(),
+            "opening a project does not wait for the comparison"
         );
+        assert!(
+            project_snapshot(&mut fresh).comparer_view.window_open,
+            "a save before the Comparer is looked at keeps the window"
+        );
+        fresh
+            .comparer
+            .compare_reopened(&eframe::egui::Context::default());
+        crate::background_job::tests::wait_for(|| {
+            fresh.comparer.take_compared();
+            fresh.comparer.result.as_ref().map(|_| ())
+        });
+        assert_eq!(fresh.comparer.window, Some((0, 1, false)));
+        assert!(
+            fresh.comparer.sync && !fresh.comparer.hex,
+            "the saved view is kept"
+        );
+        assert_eq!(fresh.comparer.unit_label, "Characters");
     }
 
     /// A restore is a project switch: when the saved project had no comparison
