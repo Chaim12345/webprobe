@@ -233,6 +233,10 @@ pub fn start(
             "REST API: not loopback and no TLS; mutation endpoints are refused, the listener is GET-only until TLS lands",
         );
     }
+    // Before the first request: these can be paused though the settings
+    // change while the server runs.
+    #[cfg(feature = "agent")]
+    agent_access::access(shared).serve(agent_access::connections(api));
     let state = Arc::new(Mutex::new(ApiState::default()));
     let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
     *crate::burp_config::api_state(shared).stop.lock() = Some((stopping.clone(), bound));
@@ -310,6 +314,8 @@ pub fn stop(shared: &net::Shared) -> bool {
         let _ = s.set_read_timeout(Some(wait));
         let _ = std::io::Read::read(&mut s, &mut [0u8; 1]);
     }
+    #[cfg(feature = "agent")]
+    agent_access::access(shared).serve(Vec::new());
     state
         .started
         .store(false, std::sync::atomic::Ordering::SeqCst);

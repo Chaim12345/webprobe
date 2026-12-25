@@ -2195,7 +2195,7 @@ pub(crate) fn load_user_options(app: &mut App, path: &str) {
                 let defs =
                     webprobe_report::report::KnowledgeBase::discover().rest_api_definitions();
                 #[cfg(feature = "agent")]
-                webprobe_core::agent_access::hold_new(&app.shared, &api);
+                webprobe_core::agent_access::before_start(&app.shared, &api);
                 match webprobe_core::rest_api::start(&app.shared, &api, defs) {
                     Ok(p) => toast(
                         Level::Success,

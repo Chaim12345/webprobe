@@ -334,8 +334,17 @@ fn no_text_of_any_tool_reaches_the_list() {
         "S3cretMarker",
         "GET /S3cretMarker?a=S3cretMarker HTTP/1.1\r\nAuthorization: Bearer S3cretMarker\r\n\r\nS3cretMarker",
         "https://user:S3cretMarker@a.test/x?token=S3cretMarker#S3cretMarker",
-        "https://a.test/reset/S3cretMarker0123456789abcdef/S3cretMarkerS3cretMarker",
+        "https://a.test/S3cretMarker/x",
+        // As short as a code, letters alone, and no word of a schema.
+        "https://a.test/verify/QX7ZKW",
+        "https://a.test/invite/qxzkwjvq",
     ];
+    let secret = |text: &str| {
+        let text = text.to_lowercase();
+        ["s3cretmarker", "qx7zkw", "qxzkwjvq"]
+            .iter()
+            .any(|m| text.contains(m))
+    };
     let mut texts = 0;
     for spec in catalog::specs() {
         for marker in markers {
@@ -343,7 +352,7 @@ fn no_text_of_any_tool_reaches_the_list() {
             texts += args.to_string().matches("S3cretMarker").count();
             for (name, value) in shown(&args) {
                 assert!(
-                    !name.contains("S3cret") && !value.contains("S3cret"),
+                    !secret(&name) && !secret(&value),
                     "{}: {name} = {value}",
                     spec.name
                 );
@@ -368,7 +377,7 @@ fn what_is_harmless_is_shown() {
         "note": "shop.test",
     });
     let shown: BTreeMap<String, String> = shown(&args).into_iter().collect();
-    assert_eq!(shown["url"], "https://shop.test:8443/api/v1/users/42?...");
+    assert_eq!(shown["url"], "https://shop.test:8443/...");
     assert_eq!((&*shown["id"], &*shown["deep"]), ("7", "true"));
     assert_eq!(shown["method"], "POST");
     assert_eq!(shown["kind"], "text, 20 characters", "no short word");
@@ -412,41 +421,144 @@ fn read_only_is_what_changes_and_sends_nothing() {
     }
 }
 
+const TOOLS: &[&str] = &["issues_list"];
+
+fn key(key: &str) -> Connection {
+    Connection::of_key(key)
+}
+
 /// A key in place of a limited one does not start with every tool.
 #[test]
 fn a_new_key_waits_for_the_user_when_a_limited_one_is_gone() {
     let access = AgentAccess::with_file(None);
-    let (old, new) = (Connection::of_key("old"), Connection::of_key("new"));
-    let present = [new.clone(), Connection::Keyless];
+    let (before, after) = (api(&["old"], false), api(&["new"], false));
     // Nothing was limited: as before.
-    access.set(&old, Some(Setup::default())).unwrap();
-    access.hold_new(&present).unwrap();
-    assert_eq!(access.check(&new, "fuzz"), Ok(()));
-    assert_eq!(access.setup(&new), None);
+    access.hold_new(&after).unwrap();
+    assert_eq!(access.setup(&key("new")), None);
 
-    // The old key is limited and there: another one is simply another one.
-    access.set(&old, Some(only(&["issues_list"]))).unwrap();
-    access.hold_new(&[old.clone(), new.clone()]).unwrap();
-    assert_eq!(access.check(&new, "fuzz"), Ok(()));
-
-    // It is gone.
-    access.hold_new(&present).unwrap();
-    assert_eq!(access.check(&new, "issues_list"), Err(Refusal::Undecided));
-    let keyless = access.check(&Connection::Keyless, "issues_list");
-    assert_eq!(keyless, Err(Refusal::Undecided));
-    let left = access.left_over(&present);
-    assert_eq!(left.len(), 1);
+    access.set(&key("old"), Some(only(TOOLS))).unwrap();
+    access.hold_new(&api(&["old", "new"], false)).unwrap();
+    assert_eq!(access.check(&key("new"), "fuzz"), Ok(()), "another one");
+    // It is gone from the settings, and the service still lets it in.
+    access.serve(connections(&before));
+    assert!(access.left_over(&after).is_empty());
+    access.serve(Vec::new());
+    access.hold_new(&after).unwrap();
+    assert_eq!(
+        access.check(&key("new"), "issues_list"),
+        Err(Refusal::Undecided)
+    );
     // The user gives it the old limits.
-    access.take_over(&new, &left[0].0).unwrap();
-    assert_eq!(access.check(&new, "issues_list"), Ok(()));
-    assert!(access.check(&new, "fuzz").is_err());
-    assert!(access.left_over(&present).is_empty());
-    // Or all tools, which is a choice and is not asked for again.
-    let all = Connection::Keyless;
-    access.set(&all, Some(Setup::default())).unwrap();
-    access.set(&old, Some(paused())).unwrap();
-    access.hold_new(&present).unwrap();
-    assert_eq!(access.check(&all, "fuzz"), Ok(()));
-    access.forget(&key_id("old")).unwrap();
-    assert!(access.left_over(&present).is_empty());
+    let left = access.left_over(&after);
+    assert_eq!(left.len(), 1);
+    access.take_over(&key("new"), &left[0].0).unwrap();
+    assert_eq!(access.check(&key("new"), "issues_list"), Ok(()));
+    assert!(access.check(&key("new"), "fuzz").is_err());
+    assert!(access.left_over(&after).is_empty());
+}
+
+/// Removing a limited key does not lock out another that has worked.
+#[test]
+fn a_key_that_has_worked_is_not_new() {
+    let access = AgentAccess::with_file(None);
+    access.set(&key("a"), Some(only(TOOLS))).unwrap();
+    let both = api(&["a", "b"], false);
+    access.hold_new(&both).unwrap();
+    access.settle(&both).unwrap();
+    // "c" was made after that and never let in.
+    let later = api(&["b", "c"], false);
+    access.hold_new(&later).unwrap();
+    access.settle(&later).unwrap();
+    assert_eq!(access.check(&key("b"), "fuzz"), Ok(()));
+    assert_eq!(access.check(&key("c"), "fuzz"), Err(Refusal::Undecided));
+    // Keys come and go; only what says something is kept of them.
+    access.settle(&api(&["d"], false)).unwrap();
+    assert_eq!(access.setup(&key("b")), None);
+    assert!(access.setup(&key("a")).is_some_and(|s| s.limits()));
+}
+
+/// Without a needed key the limits of the keys stay, whatever is clicked.
+#[test]
+fn access_without_a_key_does_not_take_the_limits_of_a_key() {
+    let access = AgentAccess::with_file(None);
+    access.set(&key("a"), Some(only(TOOLS))).unwrap();
+    let open = api(&["a"], true);
+    access.hold_new(&open).unwrap();
+    // It is held back, and no limit is offered to be moved or forgotten.
+    assert_eq!(
+        access.check(&Connection::Keyless, "fuzz"),
+        Err(Refusal::Undecided)
+    );
+    assert!(access.left_over(&open).is_empty());
+    let all = Some(Setup::default());
+    access.set(&Connection::Keyless, all).unwrap();
+    access.hold_new(&open).unwrap();
+    assert_eq!(access.check(&Connection::Keyless, "fuzz"), Ok(()));
+    assert!(access.check(&key("a"), "fuzz").is_err());
+}
+
+/// What the desktop does at its start, on a running server.
+#[test]
+fn the_server_says_whom_it_lets_in() {
+    let shared = Shared::in_memory();
+    let config = api(&["one"], false);
+    before_start(&shared, &config);
+    let address = crate::rest_api::start(&shared, &config, Vec::new()).unwrap();
+    assert_eq!(access(&shared).serving(), [key("one")]);
+    assert_eq!(
+        call(address.port(), "/one", "project_info", &json!({}))["ok"],
+        true
+    );
+    crate::rest_api::stop(&shared);
+    assert!(access(&shared).serving().is_empty());
+}
+
+/// A client that waits for a long call gets its answer when the user
+/// pauses it.
+#[test]
+fn a_pause_ends_a_long_call_of_a_real_client() {
+    let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}/", target.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut s in target.incoming().flatten() {
+            std::thread::spawn(move || {
+                let _ = s.read(&mut [0u8; 65536]);
+                std::thread::park_timeout(std::time::Duration::from_millis(20));
+                let _ = s.write_all(b"HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n");
+            });
+        }
+    });
+    let (shared, port) = server(&api(&["one"], false));
+    let words: Vec<String> = (0..50_000).map(|i| format!("w{i}")).collect();
+    let body = json!({"tool": "discover_content", "origins": [origin],
+        "args": {"url": origin, "words": words, "threads": 2}})
+    .to_string();
+    let client = std::thread::spawn(move || request(port, "POST", "/one/v0.1/tools/call", &body));
+    let started = Instant::now();
+    let access = access(&shared);
+    while access.calls(1).is_empty() {
+        assert!(started.elapsed().as_secs() < 30);
+        std::thread::yield_now();
+    }
+    assert_eq!(access.calls(1)[0].ended, Ended::Running);
+    access.set(&key("one"), Some(paused())).unwrap();
+    assert_eq!(client.join().unwrap().0, 200);
+    // 50,000 words at this pace would take minutes.
+    assert!(started.elapsed().as_secs() < 60);
+    assert_ne!(access.calls(1)[0].ended, Ended::Running);
+}
+
+/// A page that asks every few seconds does not fill the list.
+#[test]
+fn the_same_refusal_again_is_counted() {
+    let shared = Shared::in_memory();
+    let access = access(&shared);
+    access.set(&key("one"), Some(paused())).unwrap();
+    for _ in 0..200 {
+        assert!(gate(&shared, &key("one"), "scan_status").is_err());
+    }
+    assert!(gate(&shared, &key("one"), "issue_read").is_err());
+    let calls = access.calls(MAX_CALLS);
+    assert_eq!(calls.len(), 2);
+    assert_eq!((calls[0].times, calls[1].times), (1, 200));
 }

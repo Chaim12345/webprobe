@@ -240,6 +240,9 @@ pub struct Call {
     pub args: Vec<(String, String)>,
     pub ended: Ended,
     pub ms: u64,
+    /// How often in a row it was refused like this, for a page that asks
+    /// again every few seconds.
+    pub times: u32,
 }
 
 struct Running {
@@ -253,6 +256,9 @@ pub struct AccessState {
     setups: Mutex<Setups>,
     calls: Mutex<VecDeque<Call>>,
     running: Mutex<Vec<Running>>,
+    /// The connections the running API lets in. The settings can change
+    /// meanwhile: a key that is gone there still signs in until a restart.
+    serving: Mutex<Vec<Connection>>,
     last_id: AtomicU64,
 }
 
@@ -268,6 +274,7 @@ impl AccessState {
             setups: Mutex::new(Setups::open(file)),
             calls: Mutex::default(),
             running: Mutex::default(),
+            serving: Mutex::default(),
             last_id: AtomicU64::new(0),
         }
     }
@@ -363,38 +370,78 @@ impl AgentAccess {
         }
     }
 
-    /// The setups that limit a connection that is not among `present`: of a
-    /// key that was removed.
-    pub fn left_over(&self, present: &[Connection]) -> Vec<(String, Setup)> {
-        let setups = self.setups.lock();
-        left_over(&setups.by_id, present)
+    /// The limits of keys that were removed: neither in the settings `api`,
+    /// whether they are asked for at the moment or not, nor let in by the
+    /// running API.
+    pub fn left_over(&self, api: &ApiConfig) -> Vec<(String, Setup)> {
+        let there = self.there(api);
+        left_over(&self.setups.lock().by_id, &there)
     }
 
-    /// Hold back each of `present` that nobody has set up, when limits of a
-    /// key that is gone are left over: the new one may be in its place, and
-    /// must not start with every tool without a word. Where nothing was
+    fn there(&self, api: &ApiConfig) -> Vec<Connection> {
+        let mut there: Vec<Connection> = api.keys.iter().map(|k| Connection::of_key(k)).collect();
+        there.extend(self.serving());
+        there
+    }
+
+    /// Hold back a connection that nobody has set up and that may be in the
+    /// place of a limited one, which must not start with every tool without
+    /// a word: a new key when limits of a removed one are left over, and
+    /// access without a key when any key is limited. Where nothing is
     /// limited, a new connection may do all, as before. For a program with a
     /// window, where the user can choose.
-    pub fn hold_new(&self, present: &[Connection]) -> Result<(), FileError> {
-        let new = |by_id: &BTreeMap<String, Setup>| -> Vec<String> {
-            if left_over(by_id, present).is_empty() {
-                return Vec::new();
-            }
-            let ids = present.iter().map(Connection::id);
-            ids.filter(|id| !by_id.contains_key(*id))
-                .map(str::to_string)
+    pub fn hold_new(&self, api: &ApiConfig) -> Result<(), FileError> {
+        let there = self.there(api);
+        let hold = |by_id: &BTreeMap<String, Setup>| -> Vec<String> {
+            let removed = !left_over(by_id, &there).is_empty();
+            let limited = by_id
+                .iter()
+                .any(|(id, setup)| id.starts_with(KEY_ID) && setup.limits());
+            connections(api)
+                .iter()
+                .filter(|c| match c {
+                    Connection::Key(_) => removed,
+                    Connection::Keyless => limited,
+                    Connection::Local => false,
+                })
+                .map(|c| c.id().to_string())
+                .filter(|id| !by_id.contains_key(id))
                 .collect()
         };
-        if new(&self.setups.lock().by_id).is_empty() {
+        if hold(&self.setups.lock().by_id).is_empty() {
             return Ok(());
         }
         self.change(|by_id| {
-            for id in new(by_id) {
+            for id in hold(by_id) {
                 let held = Setup {
                     undecided: true,
                     ..Setup::default()
                 };
                 by_id.insert(id, held);
+            }
+        })
+    }
+
+    /// Note that each connection of `api` which is not held back may do all,
+    /// as it does from now on: it is not new any more when a limited key is
+    /// removed later. What was noted so for keys that are gone is dropped.
+    fn settle(&self, api: &ApiConfig) -> Result<(), FileError> {
+        let there = self.there(api);
+        let plain = |setup: &Setup| *setup == Setup::default();
+        let gone = |id: &str| id.starts_with(KEY_ID) && there.iter().all(|c| c.id() != id);
+        let present = connections(api);
+        let settled = {
+            let setups = self.setups.lock();
+            present.iter().all(|c| setups.by_id.contains_key(c.id()))
+                && !setups.by_id.iter().any(|(id, s)| plain(s) && gone(id))
+        };
+        if settled {
+            return Ok(());
+        }
+        self.change(|by_id| {
+            by_id.retain(|id, setup| !(plain(setup) && gone(id)));
+            for connection in &present {
+                by_id.entry(connection.id().to_string()).or_default();
             }
         })
     }
@@ -446,6 +493,35 @@ impl AgentAccess {
         self.calls.lock().retain(|c| c.ended == Ended::Running);
     }
 
+    /// Count a refusal that is the same as this connection's last entry
+    /// there, so that a page which keeps asking does not push the calls out
+    /// of the list.
+    fn again(&self, connection: &Connection, tool: &str, ended: &Ended) -> bool {
+        let mut calls = self.calls.lock();
+        let last = calls.iter_mut().rev().find(|c| c.connection == *connection);
+        let Some(last) = last.filter(|c| {
+            matches!(ended, Ended::Refused(_))
+                && c.tool == tool
+                && c.args.is_empty()
+                && c.ended == *ended
+        }) else {
+            return false;
+        };
+        last.times = last.times.saturating_add(1);
+        last.at = crate::util::now_secs();
+        true
+    }
+
+    /// The API has started and lets these in, or has stopped.
+    pub(crate) fn serve(&self, connections: Vec<Connection>) {
+        *self.serving.lock() = connections;
+    }
+
+    /// The connections the running API lets in.
+    pub fn serving(&self) -> Vec<Connection> {
+        self.serving.lock().clone()
+    }
+
     /// Put a call on the list, and on the one a pause stops.
     fn begin(
         &self,
@@ -472,6 +548,7 @@ impl AgentAccess {
             args,
             ended: Ended::Running,
             ms: 0,
+            times: 1,
         });
         Begun {
             access: self,
@@ -510,12 +587,14 @@ pub fn connections(api: &ApiConfig) -> Vec<Connection> {
     api.keys.iter().map(|k| Connection::of_key(k)).collect()
 }
 
-/// [`AgentAccess::hold_new`] for the connections of `api`, before a program
-/// with a window starts it.
-pub fn hold_new(shared: &Shared, api: &ApiConfig) {
-    if let Err(e) = access(shared).hold_new(&connections(api)) {
+/// For a program with a window, before it starts the API with `api`: hold
+/// back who is new in the place of a limited key ([`AgentAccess::hold_new`]).
+/// All others are known from now on.
+pub fn before_start(shared: &Shared, api: &ApiConfig) {
+    let access = access(shared);
+    if let Err(e) = access.hold_new(api).and_then(|()| access.settle(api)) {
         shared.log(&format!(
-            "Connected agents: a new API key is held back, which was not saved: {e}"
+            "Connected agents: what holds for a new API key was not saved: {e}"
         ));
     }
 }
@@ -568,9 +647,11 @@ pub fn gate(shared: &Shared, connection: &Connection, tool: &str) -> Result<(), 
         Ok(()) if tool == "scan_start" => Ended::Ok,
         Ok(()) => return answer,
     };
-    access
-        .begin(connection, tool, Vec::new(), &Arc::default())
-        .ended = ended;
+    if !access.again(connection, tool, &ended) {
+        access
+            .begin(connection, tool, Vec::new(), &Arc::default())
+            .ended = ended;
+    }
     answer
 }
 
@@ -632,8 +713,8 @@ const PLAIN_ARGS: &[&str] = &[
 /// The arguments of a call as the list shows them. Secrets can stand in any
 /// text (a raw request, a cookie, a key, a word list), so this names what is
 /// shown and leaves out the rest: numbers and switches, a few short words
-/// ([`PLAIN_ARGS`]), and of an address the server and the plain part of its
-/// path. Of any other text only its length.
+/// ([`PLAIN_ARGS`]), a server's name, and of an address the server. Of any
+/// other text only its length.
 pub fn shown(args: &Value) -> Vec<(String, String)> {
     let Some(args) = args.as_object() else {
         return Vec::new();
@@ -715,31 +796,21 @@ fn host(text: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
 }
 
-/// `text` when it is an address: without user, password, query and fragment,
-/// and without a part of the path that could be a key or a token.
+/// Of an address the server alone. Its path can hold a code, a key or a
+/// token of any form, and its user, password and query too.
 fn shown_url(text: &str) -> Option<String> {
     let url = url::Url::parse(text).ok()?;
     if !matches!(url.scheme(), "http" | "https" | "ws" | "wss") {
         return None;
     }
-    let mut out = format!("{}://{}", url.scheme(), url.host_str()?);
-    if let Some(port) = url.port() {
-        out.push_str(&format!(":{port}"));
-    }
-    for part in url.path_segments()? {
-        let plain = part.len() <= 20
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphabetic() || matches!(b, b'.' | b'-' | b'_'));
-        // A short number is an id or a version.
-        let short = part.len() <= 6 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.');
-        out.push('/');
-        out.push_str(if plain || short { part } else { "..." });
-    }
-    if url.query().is_some() {
-        out.push_str("?...");
-    }
-    Some(cut(&out))
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let bare = url.path() == "/" && url.query().is_none() && url.fragment().is_none();
+    let rest = if bare { "/" } else { "/..." };
+    Some(cut(&format!(
+        "{}://{}{port}{rest}",
+        url.scheme(),
+        url.host_str()?
+    )))
 }
 
 fn cut(text: &str) -> String {

@@ -1336,7 +1336,7 @@ fn main() {
     if api.enabled {
         let defs = webprobe_report::report::KnowledgeBase::discover().rest_api_definitions();
         #[cfg(feature = "agent")]
-        webprobe_core::agent_access::hold_new(&shared, &api);
+        webprobe_core::agent_access::before_start(&shared, &api);
         match rest_api::start(&shared, &api, defs) {
             Ok(api_address) => {
                 eprintln!("REST API listening on {api_address}");

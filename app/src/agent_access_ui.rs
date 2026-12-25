@@ -33,13 +33,12 @@ pub(crate) fn show(shared: &Shared, ui: &mut Ui, api: &ApiConfig) {
             "Put the file right or delete it, then change a setting here to read it again.",
         );
     }
-    let connections = connections(api);
+    let connections = connections(api, &access.serving());
     if connections.is_empty() {
         hint(ui, "Make an API key above for each agent.");
     }
-    agent_access::hold_new(shared, api);
-    let present: Vec<Connection> = connections.iter().map(|(c, _)| c.clone()).collect();
-    let left = access.left_over(&present);
+    saved(access.hold_new(api));
+    let left = access.left_over(api);
     for (connection, label) in &connections {
         ui.push_id(connection, |ui| one(&access, ui, connection, label, &left));
     }
@@ -52,20 +51,32 @@ pub(crate) fn show(shared: &Shared, ui: &mut Ui, api: &ApiConfig) {
     }
     hint(
         ui,
-        "An agent is known by its API key, not by the name it gives. A change here holds from its next call on. A pause also stops the calls that are running; a scan that was started goes on and is stopped in the Dashboard. Some tools run code or write files (extension_load, project_save, report_write): an agent that may use them can do more than its list says.",
+        "An agent is known by its API key, not by the name it gives. A change here holds from its next call on. A pause also stops the calls that are running. What a call started in the background goes on: a scan, a crawl, a high-rate attack. Some tools run code (extension_load) or write files (project_save, report_write, the exports): an agent that may use them can do more than its list says.",
     );
     calls(&access, ui, &connections);
 }
 
-/// The connections there can be, with what the page calls them.
-fn connections(api: &ApiConfig) -> Vec<(Connection, String)> {
+/// The connections there can be, with what the page calls them: those of the
+/// settings, and those the running service lets in though the settings have
+/// changed.
+fn connections(api: &ApiConfig, serving: &[Connection]) -> Vec<(Connection, String)> {
     let label = |i: usize| match api.keys.get(i).filter(|_| !api.insecure_mode) {
         // As the list of keys above shows it.
         Some(key) => format!("{}...", key.chars().take(4).collect::<String>()),
         None => "without a key".to_string(),
     };
     let all = agent_access::connections(api).into_iter().enumerate();
-    all.map(|(i, c)| (c, label(i))).collect()
+    let mut out: Vec<(Connection, String)> = all.map(|(i, c)| (c, label(i))).collect();
+    for connection in serving {
+        if out.iter().all(|(c, _)| c != connection) {
+            let label = match connection {
+                Connection::Keyless => "without a key, until the service is stopped",
+                _ => "a key no longer listed, until the service is stopped",
+            };
+            out.push((connection.clone(), label.to_string()));
+        }
+    }
+    out
 }
 
 fn saved(result: Result<(), agent_access::FileError>) {
@@ -269,7 +280,12 @@ fn choose(ui: &mut Ui, tools: &mut BTreeSet<String>) {
 
 /// What the list says of the end of a call.
 fn ended(call: &Call) -> String {
-    match &call.ended {
+    let again = if call.times > 1 {
+        format!(", {} times", call.times)
+    } else {
+        String::new()
+    };
+    let how = match &call.ended {
         Ended::Running => "running".into(),
         Ended::Ok => format!("done, {} ms", call.ms),
         Ended::Failed => format!("failed, {} ms", call.ms),
@@ -279,7 +295,8 @@ fn ended(call: &Call) -> String {
         Ended::Refused(agent_access::Refusal::Unreadable(_)) => {
             "refused: the settings cannot be read".into()
         }
-    }
+    };
+    how + &again
 }
 
 /// Who made a call, as the user named it.
@@ -344,15 +361,18 @@ mod tests {
             ..Default::default()
         };
         let labels = |api: &ApiConfig| -> Vec<String> {
-            connections(api)
+            connections(api, &[])
                 .into_iter()
                 .map(|(_, label)| label)
                 .collect()
         };
         assert_eq!(labels(&api), ["abcd...", "ijkl..."]);
         api.insecure_mode = true;
-        assert_eq!(connections(&api)[0].0, Connection::Keyless);
-        assert_eq!(connections(&api).len(), 1);
+        assert_eq!(connections(&api, &[])[0].0, Connection::Keyless);
+        assert_eq!(connections(&api, &[]).len(), 1);
+        // A key that still signs in stays in reach.
+        let old = Connection::of_key("old");
+        assert_eq!(connections(&api, std::slice::from_ref(&old))[1].0, old);
     }
 
     /// The page holds a new key back before the service hears from it.
@@ -371,7 +391,7 @@ mod tests {
             keys: vec!["new-key".into()],
             ..Default::default()
         };
-        agent_access::hold_new(&shared, &api);
+        agent_access::before_start(&shared, &api);
         let new = access.setup(&Connection::of_key("new-key")).unwrap();
         assert!(new.undecided);
     }
