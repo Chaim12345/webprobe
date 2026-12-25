@@ -129,6 +129,7 @@ pub(crate) fn event_log_table(
         .id_salt(salt)
         .max_height(table_h.max(120.0))
         .show(ui, |ui| {
+            let shown = view.table.clone();
             table::data_table(
                 ui,
                 salt,
@@ -150,22 +151,14 @@ pub(crate) fn event_log_table(
                     };
                     let row = ui
                         .horizontal(|ui| {
-                            for (k, cell) in [
-                                crate::timefmt::history_time(e.ts),
-                                e.kind.label().to_string(),
-                                e.source.to_string(),
-                                e.message.clone(),
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            {
-                                let c = if k == 1 {
-                                    colour
-                                } else {
-                                    Some(theme::ink_dim())
-                                };
-                                table::cell(ui, &columns[k], cell, c, row_h);
-                            }
+                            let dim = Some(theme::ink_dim());
+                            let cells = [
+                                (0, crate::timefmt::history_time(e.ts), dim),
+                                (1, e.kind.label().to_string(), colour),
+                                (2, e.source.to_string(), dim),
+                                (3, e.message.clone(), dim),
+                            ];
+                            table::cells(ui, &columns, &shown, row_h, &cells);
                         })
                         .response
                         .interact(egui::Sense::click());

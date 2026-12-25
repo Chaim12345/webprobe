@@ -1454,6 +1454,9 @@ impl Protection {
                 "Protected by a MAC of {n} bytes ({}). A changed value is refused unless it is signed with the validation key.",
                 MacAlg::by_len(n).map_or("", MacAlg::label)
             ),
+            Protection::Unknown(1) => {
+                "1 byte follows the data. That is not the length of a MAC.".into()
+            }
             Protection::Unknown(n) => {
                 format!("{n} bytes follow the data. That is not the length of a MAC.")
             }
