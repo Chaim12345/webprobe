@@ -358,6 +358,7 @@ pub(crate) fn own_tags_window(app: &App, ctx: &egui::Context) {
     let library = tags::library(&app.shared);
     let mut open = true;
     crate::dialog::window("My conversion tags")
+        .default_pos(crate::theme::window_pos(ctx))
         .default_size([720.0, 480.0])
         .show_dialog(ctx, &mut open, |ui| {
             ui.label(
