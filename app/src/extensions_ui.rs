@@ -1270,6 +1270,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         let mut auto_toggle = None;
         crate::table::keyboard_select(ui.ctx(), &rows, &mut app.ext.sel, &mut st, 6, |r| r.index);
         let sel = app.ext.sel;
+        let shown = st.view();
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width() - 16.0, 160.0),
             egui::Layout::top_down(egui::Align::Min),
@@ -1301,27 +1302,22 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                         let row = ui
                             .horizontal(|ui| {
                                 let mut on = *en;
-                                ui.allocate_ui(
-                                    egui::vec2(60.0 + crate::table::DIVIDER, 19.0),
-                                    |ui| {
+                                if shown.is_visible(0) {
+                                    let width = shown.width_of(&cols, 0) + crate::table::DIVIDER;
+                                    ui.allocate_ui(egui::vec2(width, 19.0), |ui| {
+                                        // The checkbox alone is narrower.
+                                        ui.set_min_width(width);
                                         if ui.checkbox(&mut on, "").changed() {
                                             toggle = Some((*i, on));
                                         }
-                                    },
-                                );
-                                crate::table::cell_w(ui, &cols[1], 70.0, ty.clone(), None, 19.0);
-                                ui.add_space(crate::table::DIVIDER);
-                                crate::table::cell_w(ui, &cols[2], 360.0, name.clone(), None, 19.0);
-                                ui.add_space(crate::table::DIVIDER);
-                                crate::table::cell_w(
-                                    ui,
-                                    &cols[3],
-                                    300.0,
-                                    hooks.clone(),
-                                    None,
-                                    19.0,
-                                );
-                                ui.add_space(crate::table::DIVIDER);
+                                    });
+                                }
+                                let texts = [
+                                    (1, ty.clone(), None),
+                                    (2, name.clone(), None),
+                                    (3, hooks.clone(), None),
+                                ];
+                                crate::table::cells(ui, &cols, &shown, 19.0, &texts);
                                 // #1003: "Reload extension automatically when
                                 // file changes" (#1002); built-in extensions
                                 // have no file to watch.
