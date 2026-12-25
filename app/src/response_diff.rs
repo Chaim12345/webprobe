@@ -4,13 +4,17 @@
 
 use crate::background_view::Stop;
 use crate::pane_job::{Job, Lines, MAX_MARKS, Text};
-use crate::{compare_view, theme};
+use crate::{compare_view, pane_job, theme};
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::sync::Arc;
 use webprobe_core::compare::{self, Against, Kind};
 
 /// The responses compared with at most: the ones nearest to the one shown.
 pub const MAX_OTHERS: usize = 50;
+
+/// Bytes, of all the responses together, that are compared within a frame:
+/// two texts with little in common take far longer than reading them.
+const FRAME_BYTES: usize = 4 * 1024;
 
 /// Characters of another response that a tooltip shows.
 const MAX_SHOWN: usize = 300;
@@ -247,6 +251,12 @@ impl<B: AsRef<[u8]> + Send + Sync + 'static> Slot<B> {
         );
     }
 
+    /// Offer the button for a response that is still coming in, which is not
+    /// compared before it is complete: each part of it would start over.
+    pub fn offer_later(&mut self) {
+        self.job.offer_later();
+    }
+
     pub fn take_offer(&mut self) -> bool {
         self.job.take_offer()
     }
@@ -264,8 +274,9 @@ impl<B: AsRef<[u8]> + Send + Sync + 'static> Slot<B> {
         let mine = lines.clone();
         let bytes = |asked: &Asked<B>| -> usize {
             let shown: usize = lines.iter().map(|(_, line)| line.len()).sum();
-            // How long the others are is not known without reading them.
-            shown * (1 + asked.others.len())
+            let others = asked.others.iter().map(|other| other.as_ref().len());
+            // As if that much more were read.
+            (shown + others.sum::<usize>()) * (pane_job::FRAME_BYTES / FRAME_BYTES)
         };
         self.job
             .get(ctx, "response-diff", view, bytes, move |asked, stop| {
@@ -307,6 +318,9 @@ impl<B: AsRef<[u8]> + Send + Sync + 'static> Slot<B> {
                 Some(lines) => lines.into_iter().for_each(|line| {
                     ui.label(line);
                 }),
+                None if !self.job.is_asked() => {
+                    ui.label("The response is compared when it is complete.");
+                }
                 None => {
                     ui.label("Comparing...");
                 }
@@ -380,6 +394,45 @@ mod tests {
             summary.contains(&"1 missing here".to_string()),
             "{summary:?}"
         );
+    }
+
+    /// However small the response on screen is, a large other one is compared
+    /// on a worker.
+    #[test]
+    fn a_large_other_response_does_not_hold_up_the_frame() {
+        let ctx = egui::Context::default();
+        let mut slot = Slot::<String> {
+            with: Some(With::First),
+            ..Slot::default()
+        };
+        let mine: Lines<()> = Arc::new(lines("small"));
+        let offer = |slot: &mut Slot<String>, other: String| {
+            let key = other.len().to_string();
+            let others = vec![other];
+            slot.offer(
+                || key,
+                |_| Asked {
+                    others,
+                    left_out: 0,
+                },
+            );
+            slot.found(&ctx, "raw", &mine, |other| {
+                lines(&String::from_utf8_lossy(other))
+            })
+        };
+        assert!(offer(&mut slot, "smaller".into()).is_some(), "at once");
+        let large = "word ".repeat(FRAME_BYTES);
+        assert!(offer(&mut slot, large.clone()).is_none(), "on a worker");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while offer(&mut slot, large.clone()).is_none() {
+            assert!(std::time::Instant::now() < end, "it never ended");
+            std::thread::yield_now();
+        }
+        // While one comes in there is no comparison, and none is started.
+        slot.offer_later();
+        assert!(slot.take_offer() && slot.shown().is_none());
+        let none = slot.found(&ctx, "raw", &mine, |_| unreachable!("not asked"));
+        assert!(none.is_none());
     }
 
     #[test]

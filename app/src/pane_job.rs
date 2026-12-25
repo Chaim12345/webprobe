@@ -122,7 +122,17 @@ impl<A: Send + Sync + 'static, F: Send + 'static> Job<A, F> {
         }
     }
 
-    pub fn forget(&mut self) {
+    /// Offer the button with nothing asked yet.
+    pub fn offer_later(&mut self) {
+        self.offered = true;
+        self.forget();
+    }
+
+    pub fn is_asked(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    fn forget(&mut self) {
         self.asked = None;
         self.found = None;
         self.build.cancel();

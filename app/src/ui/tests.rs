@@ -7130,8 +7130,8 @@ fn repeater_compares_a_response_with_the_others_of_its_tab() {
         shown(&mut app, With::First, 1),
         ["Compared with the first response:", "2 changed"]
     );
-    // One that streams in comes after all that was sent, whichever entry was
-    // on screen before.
+    // One whose send was cancelled half way is not in the history: it comes
+    // after all that was sent, whichever entry was on screen before.
     app.shared.repeaters.lock()[0].response = Some(page("d3", "admin and more").into());
     app.repeater.resp_pane.diff.with = Some(With::Previous);
     painted_frame(&ctx, Vec::new(), &mut app, draw);

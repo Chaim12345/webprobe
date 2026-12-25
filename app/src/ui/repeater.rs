@@ -537,7 +537,11 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                     });
                     if let Some(response) = &resp {
                         offer_reflections(app, response);
-                        offer_compare(app, response);
+                        if busy {
+                            app.repeater.resp_pane.diff.offer_later();
+                        } else {
+                            offer_compare(app, response);
+                        }
                     }
                     app.repeater.resp_pane.editors = app.ext.follow.editors(true);
                     crate::msgpane::message_pane(
