@@ -1544,8 +1544,12 @@ fn db_key(b: &[u8]) -> String {
 /// keys). A string with at least one known key is reported, one issue per
 /// distinct string. Severity follows what all strings in the response
 /// revealed (burp.Zxgi.Zr): a password medium, other parts low, else info.
-pub fn db_strings(b: &[u8]) -> (Vec<String>, u32) {
-    let (mut out, mut flags) = (Vec::new(), 0u32);
+///
+/// The first `most` different strings are returned, with whether there were
+/// more; what the others revealed still counts.
+pub fn db_strings(b: &[u8], most: usize) -> (Vec<String>, u32, bool) {
+    let (mut out, mut flags, mut more) = (Vec::new(), 0u32, false);
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let n = b.len();
     let stop = |c: u8| {
         c == b'\''
@@ -1607,16 +1611,23 @@ pub fn db_strings(b: &[u8]) -> (Vec<String>, u32) {
             }
             p += 1;
         }
-        if known > 0 {
+        // Once the list is full, only whether another one follows is kept.
+        if known > 0 && !(more && out.len() == most) {
             let s = db_key(&b[start..end]);
-            if !out.contains(&s) {
+            if out.len() == most {
+                more |= !seen.contains(&s);
+            } else if seen.insert(s.clone()) {
                 out.push(s);
             }
         }
         i = end.max(start + 1);
     }
-    (out, flags)
+    (out, flags, more)
 }
+
+/// How many database connection strings of one response are reported: each
+/// is an issue of its own, and a body can be made of them.
+pub const MAX_DB_STRINGS: usize = 100;
 
 /// Database connection string disclosed (burp.Zbjg, factory burp.Zxgi.ZN,
 /// text burp.Zwf2).
@@ -1624,7 +1635,8 @@ pub fn db_connection_string(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     if cx.binary {
         return;
     }
-    let (strings, flags) = db_strings(scanned(cx));
+    let (strings, flags, more) = db_strings(scanned(cx), MAX_DB_STRINGS);
+    let last = strings.len().saturating_sub(1);
     let sev = if flags & 8 != 0 {
         "medium"
     } else if flags != 0 {
@@ -1633,7 +1645,7 @@ pub fn db_connection_string(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
         "info"
     };
     let c = CH_DB_CONNECTION;
-    for s in strings {
+    for (n, s) in strings.into_iter().enumerate() {
         let mut t = format!(
             "The following database connection string was disclosed in the response:<ul><li>{}</li></ul>",
             util::html_encode(&s)
@@ -1651,6 +1663,11 @@ pub fn db_connection_string(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
                 }
             }
             t.push_str("</ul>");
+        }
+        if more && n == last {
+            t.push_str(&format!(
+                "The response has more database connection strings than these {MAX_DB_STRINGS}. The others are not reported one by one."
+            ));
         }
         v.push(issue(c, cx, sev, c.confidence, s, t));
     }

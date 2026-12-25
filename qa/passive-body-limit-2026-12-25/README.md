@@ -12,6 +12,7 @@ response costs before and after.
 | HTML page, 2 MB | 64.9 ms | 81.4 to 84.6 ms | 6 | 6 |
 | JSON export, 2 MB | 14.8 ms | 20.0 to 20.1 ms | 2,053 | 104 |
 | Log, 2 MB | 3.0 ms | 17.8 to 17.9 ms | 1 | 1 |
+| Connection strings only, 2 MB | not taken | 23.8 ms | not taken | 101 |
 
 - A body of 2 MB costs 5 to 20 ms more than before, for reading eight times
   as much of it. The time grows with the length, not faster.
@@ -23,6 +24,13 @@ response costs before and after.
   the first 256 KB of it gave 2,050 issues, one for each social security
   number. Now a response gives at most 100 of those, and the last says that
   there are more.
+
+- The last row is a body made of 110,000 different database connection
+  strings (`server=h<n>;uid=a"`), found in review. That check reported every
+  string as an issue and looked each one up in a list: with the 2 MB limit
+  and without a limit of its own it took the reviewer about 49 s on such a
+  body, and 1.2 s on the 256 KB it read before. It now reports at most 100,
+  kept in a set, like the social security numbers.
 
 The checks that now read 2 MB, slowest first, on the 2 MB page: database
 connection strings 5.1 ms, social security numbers 2.5 ms, card numbers

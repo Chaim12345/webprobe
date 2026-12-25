@@ -1804,6 +1804,10 @@ mod tests {
         }
         export.push_str("{}]");
         cost("JSON export of 2 MB", "application/json", &export);
+        let strings: String = (0..2 * 1024 * 1024 / 20)
+            .map(|n| format!("server=h{n};uid=a\"\n"))
+            .collect();
+        cost("connection strings, 2 MB", "text/plain", &strings);
         let line = "2026-12-25 12:00:00 INFO request 4711 from 203.0.113.5 took 12 ms, 200 OK\n";
         cost(
             "log of 2 MB",
@@ -1971,6 +1975,52 @@ mod tests {
         assert_eq!(report(&many).len(), MAX_SSNS);
         let (all, more) = find_ssns(many.as_bytes(), usize::MAX);
         assert!(all.len() > 90_000 && !more, "{}", all.len());
+    }
+
+    /// #2053: a body can be made of connection strings. The first hundred
+    /// different ones are reported, the last says that there are more, and
+    /// what the others reveal still sets the severity.
+    #[test]
+    fn a_response_reports_at_most_a_hundred_database_connection_strings() {
+        let strings = |count: usize| -> String {
+            (0..count)
+                .map(|n| format!("server=h{n};uid=a\"\n"))
+                .collect()
+        };
+        let report = |body: &str| only(&ex("/dump", true, HTML, body), pack::CH_DB_CONNECTION);
+        let said_more = |i: &ScanIssue| i.detail.contains("more database connection strings");
+        let most = pack::MAX_DB_STRINGS;
+
+        let v = report(&(strings(most) + &strings(most)));
+        assert_eq!(v.len(), most);
+        assert!(
+            !v.iter().any(said_more),
+            "a repeated string is no other one"
+        );
+
+        let mut body = strings(most + 1);
+        body.push_str("server=last;pwd=hunter2\"");
+        let v = report(&body);
+        assert_eq!(v.len(), most);
+        assert_eq!(
+            (v[0].ident.as_str(), v[most - 1].ident.as_str()),
+            ("server=h0;uid=a", "server=h99;uid=a")
+        );
+        assert!(said_more(&v[most - 1]) && !v[..most - 1].iter().any(said_more));
+        // The password is in a string that is not reported one by one.
+        assert!(
+            v.iter()
+                .all(|i| i.sev == "medium" && i.detail.contains("<li>Password</li>"))
+        );
+
+        // As many as 2 MB hold, in well under the time the list took.
+        let many = strings(MAX_BYTE_SCAN / 20);
+        assert!(many.len() > MAX_BYTE_SCAN - MAX_BYTE_SCAN / 8);
+        let began = std::time::Instant::now();
+        assert_eq!(report(&many).len(), most);
+        let (all, _, more) = pack::db_strings(many.as_bytes(), usize::MAX);
+        assert!(all.len() > 90_000 && !more, "{}", all.len());
+        assert!(began.elapsed() < std::time::Duration::from_secs(20));
     }
 
     /// An error signature is found whatever its case, in a body that is
@@ -3589,7 +3639,7 @@ mod tests {
                 "{neg}"
             );
         }
-        assert_eq!(pack::db_strings(b"provider=sqloledb;data source=srv;initial catalog=x;uid=u;pwd= ;'....................").1, 2 | 4, "the first pair (provider=) is skipped; an empty pwd counts but adds no flag");
+        assert_eq!(pack::db_strings(b"provider=sqloledb;data source=srv;initial catalog=x;uid=u;pwd= ;'....................", usize::MAX).1, 2 | 4, "the first pair (provider=) is skipped; an empty pwd counts but adds no flag");
     }
 
     #[test]
