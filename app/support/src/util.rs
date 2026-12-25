@@ -1056,7 +1056,7 @@ pub fn kill_process_tree(pid: u32, marker: Option<&str>, grace: std::time::Durat
         // name is run.
         let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
         let taskkill = std::path::Path::new(&system).join("System32\\taskkill.exe");
-        let _ = std::process::Command::new(taskkill)
+        let _ = crate::program::command(taskkill)
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .output();
     }
@@ -1092,7 +1092,7 @@ fn processes_with(marker: &str) -> Vec<u32> {
             })
             .collect();
     }
-    let Ok(out) = std::process::Command::new("ps")
+    let Ok(out) = crate::program::command("ps")
         .args(["-axo", "pid=,command="])
         .output()
     else {

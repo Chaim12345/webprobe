@@ -482,7 +482,7 @@ fn a_screen_left_alone_does_no_work_that_grows_with_its_data() {
     // Test names leave the crate's name out.
     let name = name.split_once("::").map_or(name, |(_, rest)| rest);
     let exe = std::env::current_exe().expect("the test binary");
-    let out = std::process::Command::new(exe)
+    let out = webprobe_core::program::command(exe)
         .args([name, "--exact", "--nocapture", "--test-threads=1"])
         .env(GUARD_CHILD, "1")
         .output()

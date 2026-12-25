@@ -2727,7 +2727,7 @@ fn obscura_ignores_cert_errors(bin: &str) -> bool {
     if let Some(&v) = known.lock().get(bin) {
         return v;
     }
-    let v = std::process::Command::new(bin)
+    let v = webprobe_support::program::command(bin)
         .arg("--help")
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -2840,7 +2840,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         .map_err(|e| e.to_string())?
         .port();
     let profile = driven_browser::profile(driven_browser::Kind::Crawl, dport);
-    let mut cmd = std::process::Command::new(&bin);
+    let mut cmd = webprobe_support::program::command(&bin);
     webprobe_support::child_env::restore(&mut cmd);
     if obscura {
         // Never --stealth (it fakes the fingerprint and blocks trackers);
@@ -4585,7 +4585,7 @@ fn dom_probe_with_binary(
     // Kept until the browser has ended, so that nobody else gets the port.
     let dead_proxy = webprobe_support::io_traits::DeadPort::reserve()
         .map_err(|e| DomProbeError::Port(e.to_string()))?;
-    let mut cmd = std::process::Command::new(&bin);
+    let mut cmd = webprobe_support::program::command(&bin);
     webprobe_support::child_env::restore(&mut cmd);
     cmd.args(webprobe_support::browser_sandbox::args_for(
         std::path::Path::new(&bin),
