@@ -748,7 +748,7 @@ pub fn rfc3339(ts: u64) -> String {
 }
 
 /// A UTC date, `YYYY-MM-DD` with an optional `HH:MM[:SS]`, as Unix seconds.
-fn parse_utc(text: &str) -> Option<u64> {
+pub(crate) fn parse_utc(text: &str) -> Option<u64> {
     let text = text.trim().trim_end_matches('Z');
     let (date, time) = text.split_once([' ', 'T']).unwrap_or((text, "00:00"));
     let numbers =

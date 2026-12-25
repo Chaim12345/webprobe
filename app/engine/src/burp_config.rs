@@ -3360,6 +3360,7 @@ pub fn apply_project_options(
                 | "sessions"
                 | "sequencer"
                 | "logger"
+                | "organiser"
                 | "repeater"
         ) {
             notes.push(format!("unsupported section `{section}` ignored"));

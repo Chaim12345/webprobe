@@ -20,6 +20,8 @@ pub mod retirejs;
 pub mod passive_library;
 pub use passive_library::*;
 
+pub mod known_cves;
+
 #[cfg(test)]
 mod passive_library_tests;
 
@@ -27,8 +29,8 @@ mod passive_library_tests;
 static CHECKS: PassiveChecks = PassiveChecks {
     library: passive_checks::check_library,
     run_budgeted: passive_checks::run_passive_budgeted,
-    is_mining_check: js_mining::is_mining_check,
-    check_note: retirejs::check_note,
+    is_extra_work: |id| js_mining::is_mining_check(id) || id == known_cves::CH_KNOWN_CVES.id,
+    check_note: |id| retirejs::check_note(id).or_else(|| known_cves::check_note(id)),
 };
 
 /// Register the passive checks; call once at start-up, before the first

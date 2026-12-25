@@ -19,6 +19,9 @@ pub struct DisplayFilters {
     pub http_history: Value,
     pub web_sockets_history: Value,
     pub site_map: Value,
+    /// Only the `by_method` of these two is written and read.
+    pub logger: Value,
+    pub organizer: Value,
 }
 
 /// The display filters as the extension bridge sees them, as for Repeater:
@@ -42,10 +45,12 @@ pub fn display_filters(shared: &Shared) -> DisplayFiltersSlot {
 }
 
 /// Where the filters are in the tree, by section and key.
-const FILTERS: [(&str, &str); 3] = [
+const FILTERS: [(&str, &str); 5] = [
     ("proxy", "http_history_display_filter"),
     ("proxy", "web_sockets_history_display_filter"),
     ("target", "filter"),
+    ("logger", "display_filter"),
+    ("organiser", "display_filter"),
 ];
 
 /// Write the desktop's display filters into an export; nothing without a
@@ -59,6 +64,8 @@ pub fn add_display_filters(options: &mut Value, shared: &Shared) {
         filters.http_history,
         filters.web_sockets_history,
         filters.site_map,
+        filters.logger,
+        filters.organizer,
     ];
     for ((section, key), value) in FILTERS.into_iter().zip(values) {
         merge(options, &json!({ section: { key: value } }));

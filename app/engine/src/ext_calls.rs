@@ -1956,8 +1956,10 @@ pub fn dispatch(
             if listener != current_listener {
                 notes.push("proxy listener settings are not changed by an extension".to_string());
             }
-            if tree.get("logger").is_some() || tree.pointer("/project_options/logger").is_some() {
-                notes.push("unsupported section `logger` ignored: the Logger's capture filter is set in the desktop app".to_string());
+            if tree.pointer("/logger/capture_filter").is_some()
+                || tree.pointer("/project_options/logger/capture_filter").is_some()
+            {
+                notes.push("unsupported setting `logger.capture_filter` ignored: the Logger's capture filter is set in the desktop app".to_string());
             }
             crate::scan_config::apply_http_options(shared, &http);
             let streaming_line = {

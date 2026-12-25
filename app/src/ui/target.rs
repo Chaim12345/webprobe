@@ -2357,6 +2357,8 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         ui.checkbox(&mut r.show_other_binary, "Other binary");
                     });
                     ui.add_space(16.0);
+                    crate::history_filter::method_ticks(ui, &mut r.by_method);
+                    ui.add_space(16.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Filter by file extension").strong());
                         ui.checkbox(&mut r.hide_specific, "Hide:");
@@ -4620,6 +4622,7 @@ pub(crate) fn site_filter_summary(r: &webprobe_core::project::SiteFilterRules) -
     if !status.is_empty() {
         parts.push(format!("hiding {} responses", join_and(&status)));
     }
+    parts.extend(r.by_method.summary());
     if r.hide_specific && !r.hide_items.trim().is_empty() {
         parts.push("hiding specific extensions".into());
     }

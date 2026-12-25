@@ -2594,10 +2594,13 @@ fn a_response_kept_as_http2_reaches_an_http1_client_as_http1() {
         &response_as_http1(b"HTTP/2.0 404 Not Found\r\n\r\n")[..],
         b"HTTP/1.1 404 Not Found\r\n\r\n"
     );
+    assert_eq!(
+        &response_as_http1(b"HTTP/3 200 OK\r\n\r\nHTTP/3 ")[..],
+        b"HTTP/1.1 200 OK\r\n\r\nHTTP/3 "
+    );
     for same in [
         &b"HTTP/1.1 200 OK\r\n\r\n"[..],
         b"HTTP/1.0 200 OK\r\n\r\n",
-        b"HTTP/3 200\r\n\r\n",
         b"HTTP/2",
         b"",
     ] {

@@ -1266,6 +1266,10 @@ pub struct ProjectSessionRule {
     /// a build from before leaves the rule without effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign: Option<crate::signing::Signing>,
+    /// #2098: the method of an "apply authentication" rule with its
+    /// settings, kept as `sign` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<crate::authn::Authentication>,
 }
 
 impl ProjectSessionRule {
@@ -1291,6 +1295,7 @@ impl ProjectSessionRule {
             cookies: rule.cookies.clone(),
             params: rule.params.clone(),
             sign: rule.sign.clone(),
+            auth: rule.auth.clone(),
         }
     }
 
@@ -1313,6 +1318,7 @@ impl ProjectSessionRule {
             cookies: self.cookies.clone(),
             params: self.params.clone(),
             sign: self.sign.clone(),
+            auth: self.auth.clone(),
         }
     }
 }
@@ -2102,6 +2108,10 @@ pub struct Appearance {
     /// `dark`, `light` or `high_contrast`.
     #[serde(default = "default_palette")]
     pub palette: String,
+    /// Use the desktop's light or dark mode instead (#2103). Off in a project
+    /// from before, whose palette stays.
+    #[serde(default)]
+    pub follow_system: bool,
     /// `compact` or `comfortable`.
     #[serde(default = "default_density")]
     pub density: String,
@@ -2126,6 +2136,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             palette: default_palette(),
+            follow_system: true,
             density: default_density(),
             font_scale: default_font_scale(),
         }
@@ -2859,6 +2870,9 @@ pub struct ProjectHistoryFilter {
     /// saved before sources existed shows every row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_sources: Vec<String>,
+    /// The "Filter by method" ticks (#2104); all on in an older project.
+    #[serde(default)]
+    pub by_method: webprobe_support::method_filter::MethodFilter,
 }
 
 impl Default for ProjectHistoryFilter {
@@ -2887,6 +2901,7 @@ impl Default for ProjectHistoryFilter {
             hide_without_response: false,
             only_parameterized: false,
             hidden_sources: Vec::new(),
+            by_method: Default::default(),
         }
     }
 }
@@ -2915,6 +2930,9 @@ pub struct ProjectLoggerFilter {
         skip_serializing_if = "crate::log_expr::LoggerRules::is_empty"
     )]
     pub rules: crate::log_expr::LoggerRules,
+    /// The "Filter by method" ticks (#2104); all on in an older project.
+    #[serde(default)]
+    pub by_method: webprobe_support::method_filter::MethodFilter,
 }
 
 impl Default for ProjectLoggerFilter {
@@ -2927,6 +2945,7 @@ impl Default for ProjectLoggerFilter {
             logging_on: true,
             capture: None,
             rules: Default::default(),
+            by_method: Default::default(),
         }
     }
 }
@@ -2977,6 +2996,8 @@ pub struct SiteFilterRules {
     /// filtered out is not shown.
     #[serde(default = "site_filter_true")]
     pub hide_empty_folders: bool,
+    /// by_method (#2104)
+    pub by_method: webprobe_support::method_filter::MethodFilter,
 }
 
 fn site_filter_true() -> bool {
@@ -3002,6 +3023,7 @@ impl Default for SiteFilterRules {
             only_commented: false,
             only_highlighted: false,
             hide_empty_folders: true,
+            by_method: Default::default(),
         }
     }
 }
@@ -3075,6 +3097,9 @@ pub struct ProjectOrganizerView {
     /// 0 = About on a custom collection (Contents on the Inbox); 1 = Contents.
     #[serde(default)]
     pub tab: usize,
+    /// The "Filter by method" ticks (#2104); all on in an older project.
+    #[serde(default)]
+    pub by_method: webprobe_support::method_filter::MethodFilter,
 }
 
 /// Comparer view (issue #508). The items themselves live in `editors`.
@@ -5676,6 +5701,7 @@ mod tests {
             recovered: 0,
             appearance: Appearance {
                 palette: "light".into(),
+                follow_system: true,
                 density: "compact".into(),
                 font_scale: 1.1,
             },
@@ -5767,6 +5793,7 @@ mod tests {
                 },
                 params: Default::default(),
                 sign: None,
+                auth: None,
             }],
             cookie_jar: Some(ProjectCookieJar {
                 cookies: vec![
@@ -6161,6 +6188,10 @@ mod tests {
                 hide_without_response: true,
                 only_parameterized: true,
                 hidden_sources: vec!["scanner".into()],
+                by_method: webprobe_support::method_filter::MethodFilter {
+                    show_options: false,
+                    ..Default::default()
+                },
             },
             logger_filter: ProjectLoggerFilter {
                 text: "api".into(),
@@ -6176,6 +6207,10 @@ mod tests {
                 }),
                 rules: crate::log_expr::LoggerRules {
                     expression: "status >= 400".into(),
+                    ..Default::default()
+                },
+                by_method: webprobe_support::method_filter::MethodFilter {
+                    show_get: false,
                     ..Default::default()
                 },
             },
@@ -6194,6 +6229,10 @@ mod tests {
                 selected: Some(19),
                 search: "login".into(),
                 tab: 1,
+                by_method: webprobe_support::method_filter::MethodFilter {
+                    show_other: false,
+                    ..Default::default()
+                },
             },
             comparer_view: ProjectComparerView {
                 sel1: Some(0),
@@ -6634,6 +6673,28 @@ mod tests {
     /// Issue #508: a file written before tab history, the Logger row's
     /// tool/source link, the Decoder step's hex flag, saved Intruder
     /// results and Repeater options existed still loads, with defaults.
+    #[test]
+    fn a_project_from_before_keeps_its_palette_and_a_new_one_follows_the_system() {
+        let old: Appearance = serde_json::from_str(r#"{"palette":"dark"}"#).unwrap();
+        assert_eq!(old.palette, "dark");
+        assert!(!old.follow_system);
+        assert!(Appearance::default().follow_system);
+    }
+
+    #[test]
+    fn a_project_with_the_old_method_field_shows_every_other_method() {
+        let old: ProjectHistoryFilter =
+            serde_json::from_str(r#"{"method":"POST","show_css":true}"#).unwrap();
+        assert_eq!(old.method, "POST");
+        assert!(old.by_method.is_all() && old.show_css);
+        let old: ProjectLoggerFilter = serde_json::from_str(r#"{"mime":"json"}"#).unwrap();
+        assert!(old.by_method.is_all());
+        let old: SiteFilterRules = serde_json::from_str(r#"{"show_css":true}"#).unwrap();
+        assert!(old.by_method.is_all());
+        let old: ProjectOrganizerView = serde_json::from_str(r#"{"tab":1}"#).unwrap();
+        assert!(old.by_method.is_all());
+    }
+
     #[test]
     fn older_project_loads_without_the_issue_508_fields() {
         let mut v = serde_json::to_value(sample()).unwrap();

@@ -561,6 +561,7 @@ fn insomnia_auth(r: &Value, of: &str, notes: &mut Notes) -> Auth {
             scope: get("scope"),
             refresh_token: get("refreshToken"),
             client_in_body: a.get("credentialsInBody").and_then(Value::as_bool) == Some(true),
+            ..OAuth2::default()
         })),
         "" => Auth::Inherit,
         "none" => Auth::None,
@@ -866,6 +867,7 @@ fn bruno_auth(request: &Value, of: &str, notes: &mut Notes) -> Auth {
             scope: get("scope"),
             refresh_token: String::new(),
             client_in_body: get("credentialsPlacement") == "body",
+            ..OAuth2::default()
         })),
         "" | "inherit" => Auth::Inherit,
         kind => unknown_auth(kind, of, notes),

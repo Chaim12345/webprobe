@@ -23,7 +23,7 @@ fn a_request_goes_over_http3_and_returns_a_raw_response() {
     )
     .expect("HTTP/3 exchange");
     let text = String::from_utf8(out).unwrap();
-    assert!(text.starts_with("HTTP/1.1 200\r\n"), "{text}");
+    assert!(text.starts_with("HTTP/3 200 OK\r\n"), "{text}");
     assert!(
         text.contains("content-length: 10\r\n") || text.contains("Content-Length: 10\r\n"),
         "{text}"
@@ -101,7 +101,7 @@ fn the_response_drops_framing_and_connection_headers() {
     let raw = render_response(&head, b"gone");
     assert_eq!(
         raw,
-        b"HTTP/1.1 404\r\nx-kept: 1\r\nContent-Length: 4\r\n\r\ngone"
+        b"HTTP/3 404 Not Found\r\nx-kept: 1\r\nContent-Length: 4\r\n\r\ngone"
     );
 }
 
@@ -272,7 +272,7 @@ impl<'a> Events<'a> {
 
 impl ResponseSink for Events<'_> {
     fn head(&mut self, head: &[u8]) -> BodyMode {
-        assert!(head.starts_with(b"HTTP/1.1 200\r\n"));
+        assert!(head.starts_with(b"HTTP/3 200 OK\r\n"));
         assert!(head.ends_with(b"\r\n\r\n"));
         self.mode
     }

@@ -147,7 +147,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "identify_technologies",
-            "Technology fingerprinting (Wappalyzer style): servers, languages, frameworks, CMSs, JavaScript libraries, CDNs and WAFs, with versions where they show. Reads the captured responses of an origin without sending anything, or fetches the given URLs.",
+            "Technology fingerprinting (Wappalyzer style): servers, languages, frameworks, CMSs, JavaScript libraries, CDNs and WAFs, with versions where they show and, when the user downloaded the CVE List, the known vulnerabilities of that version. Reads the captured responses of an origin without sending anything, or fetches the given URLs.",
             schema(
                 json!({
                     "origin": str_prop("scheme://host[:port] whose captured responses are read"),
@@ -445,12 +445,12 @@ pub fn specs() -> Vec<ToolSpec> {
         ).destroys(),
         ToolSpec::new(
             "session_rules_get",
-            "The session handling rules in force, in the form session_rules_set takes. The secrets of a signing rule are left out.",
+            "The session handling rules in force, in the form session_rules_set takes. The secrets of signing and authentication rules are left out.",
             schema(json!({}), &[]),
         ).reads(),
         ToolSpec::new(
             "session_rules_set",
-            "Put session handling rules in force: a rule with the description of one that is there replaces it, others are added. Each rule is an object as in a settings file's sessions.session_handling_rules.rules: {description, enabled, tools_scope: [Target|Proxy|Scanner|Repeater|Intruder|Sequencer|Extensions], url_scope: all|suite|custom, include_in_scope, exclude_from_scope, actions: [...]}. To sign requests (AWS Signature Version 4, OAuth 1.0a, Hawk, Akamai EdgeGrid) use the action {type: sign_request, enabled: true, signing: {scheme: aws_sigv4, access_key, secret_key, session_token, region, service} | {scheme: oauth1, consumer_key, consumer_secret, token, token_secret, signature_method: HMAC-SHA1|HMAC-SHA256|RSA-SHA256|PLAINTEXT, private_key, realm, version, body_hash, in_query} | {scheme: hawk, id, key, algorithm: sha256|sha1, payload_hash, ext, app, dlg} | {scheme: edgegrid, client_token, client_secret, access_token, headers_to_sign: [names], max_body}}. The signature is made after every other rule, with a new time and nonce for each request. A signing secret left empty keeps the one the replaced rule has. remove: descriptions of rules to take out.",
+            "Put session handling rules in force: a rule with the description of one that is there replaces it, others are added. Each rule is an object as in a settings file's sessions.session_handling_rules.rules: {description, enabled, tools_scope: [Target|Proxy|Scanner|Repeater|Intruder|Sequencer|Extensions], url_scope: all|suite|custom, include_in_scope, exclude_from_scope, actions: [...]}. To sign requests (AWS Signature Version 4, OAuth 1.0a, Hawk, Akamai EdgeGrid) use the action {type: sign_request, enabled: true, signing: {scheme: aws_sigv4, access_key, secret_key, session_token, region, service} | {scheme: oauth1, consumer_key, consumer_secret, token, token_secret, signature_method: HMAC-SHA1|HMAC-SHA256|RSA-SHA256|PLAINTEXT, private_key, realm, version, body_hash, in_query} | {scheme: hawk, id, key, algorithm: sha256|sha1, payload_hash, ext, app, dlg} | {scheme: edgegrid, client_token, client_secret, access_token, headers_to_sign: [names], max_body}}. The signature is made after every other rule, with a new time and nonce for each request. To log requests in use {type: authentication, enabled: true, label, authentication_type: ...} with: bearer {token_source: static, token} | bearer {token_source: fetched, token_request_url, token_request_method, token_request_headers: [{name, value}], token_request_body, token_extract_path: a JSON field or dotted path, an XPath, a header name or empty for the whole body, refresh_interval_seconds} | api_key {name, location: header|query, token_source and its keys as for bearer} | basic {username, password} | oauth2_client_credentials {token_url, client_id, client_secret, client_authentication: request_body|basic_auth_header, parameters: [{name: scope, value}], refresh_interval_seconds} | oauth2_password {the same and username, password} | oauth2_refresh_token {the same and refresh_token} | ws_security_username_token {username, password, password_digest, timestamp_required} | jwt {algorithm: HS256|HS384|HS512|RS256|RS384|RS512|PS256|PS384|PS512|ES256|ES384, secret, secret_base64_encoded, payload and jwt_headers: JSON objects as text, lifetime_seconds, destination: header|query, header_prefix, query_parameter_name} | asap {algorithm, private_key, key_id, issuer, subject, audience, additional_claims, expiry_seconds}; an OAuth 2.0 or fetched token is asked for once, kept and renewed. A secret left empty keeps the one the replaced rule has, when nothing else of its scope and settings changes. remove: descriptions of rules to take out.",
             schema(
                 json!({
                     "rules": {"type": "array", "items": {"type": "object"}, "description": "rules to add or replace"},
@@ -1137,6 +1137,11 @@ fn identify_technologies(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     } else {
         return ToolOutcome::err("identify_technologies needs origin or urls".into());
     };
+    let index = crate::cve_list::installed().ok();
+    let found: Vec<Value> = found
+        .iter()
+        .map(|t| t.with_known(index.as_deref()))
+        .collect();
     ToolOutcome::ok(json!({ "technologies": found }).to_string())
 }
 
@@ -1993,6 +1998,18 @@ fn session_rules_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         return ToolOutcome::err(format!(
             "session_rules_set: none of the rules could be read, nothing was changed: {}",
             notes.join("; ")
+        ));
+    }
+    // A token request leaves by itself: it is held to the call's hosts, as
+    // the sending tools are.
+    let elsewhere = read.iter().find(|rule| {
+        let source = rule.auth.as_ref().and_then(|a| a.method.token_source());
+        !ctx.origins.is_empty() && source.is_some_and(|s| !ctx.scope.in_scope(s.url()))
+    });
+    if let Some(rule) = elsewhere {
+        return ToolOutcome::err(format!(
+            "session_rules_set: the token URL of {:?} is not one of the hosts this call may reach; nothing was changed",
+            rule.name
         ));
     }
     let (removed, in_force) = {

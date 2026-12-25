@@ -191,6 +191,9 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
         ],
         SettingsPane::Tasks => &[
             "Live passive audit of proxied traffic",
+            "Known vulnerabilities (CVE List)",
+            "Download the CVE List",
+            "Show the terms of use",
             "Audit speed",
             "Audit accuracy",
             "Crawl limits",

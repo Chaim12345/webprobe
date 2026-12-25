@@ -4,14 +4,21 @@ name: Portability (Windows, macOS)
 # platforms CI otherwise never compiles for. Every step fails the job on a
 # failure; making the job a required check is the owner's decision.
 
-# Hosted macOS runners are scarce, so a draft gets the Windows job only. Marking
-# it ready for review starts the macOS job, and so does every later push to it.
-# It is an Intel machine: GitHub often has no Arm one free and then cancels the
-# job without a verdict ("not acquired by Runner", CI-2).
+# A draft gets neither platform; marking it ready for review starts both, and so
+# does every later push to it. Both run on the integration branch too: a pull
+# request may be merged before they end, and only a run there can save a cache
+# that every pull request may restore.
+# The macOS machine is an Intel one: GitHub often has no Arm one free and then
+# cancels the job without a verdict ("not acquired by Runner", CI-2).
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "app/**"
+      - ".github/workflows/portability.yml"
+  push:
+    branches: ["parity/**"]
     paths:
       - "app/**"
       - ".github/workflows/portability.yml"
@@ -34,19 +41,16 @@ jobs:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    # Per platform, so that marking a draft ready leaves its Windows job running.
+    if: ${{ !github.event.pull_request.draft }}
+    # A newer push to a pull request replaces its run. On the integration
+    # branch the running one ends, and of those waiting only the newest stays.
     concurrency:
       group: portability-${{ github.ref }}-${{ matrix.os }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:
-        # Marked ready: the draft already had its Windows job, so macOS only.
-        os: >-
-          ${{ fromJSON(
-          github.event.action == 'ready_for_review' && '["macos-15-intel"]'
-          || github.event.pull_request.draft && '["windows-latest"]'
-          || '["windows-latest", "macos-15-intel"]') }}
+        os: [windows-latest, macos-15-intel]
     defaults:
       run:
         working-directory: app
@@ -57,7 +61,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app
-          save-if: ${{ github.event_name != 'pull_request' }}
+          # Windows only: the repository's 10 GB hold no macOS cache as well.
+          save-if: ${{ github.event_name == 'push' && matrix.os == 'windows-latest' }}
+          # The dependencies are as good when one of our tests fails.
+          cache-on-failure: true
       # Default features: `mcp` is a Linux QA feature (Unix sockets).
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo build --locked --bin webprobe-headless --bin webprobe

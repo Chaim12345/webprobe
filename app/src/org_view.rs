@@ -9,6 +9,8 @@ pub struct OrgView {
     /// Selected Organizer collection; 0 is the Inbox.
     pub coll: u64,
     pub search: String,
+    /// The "Filter by method" ticks (#2104).
+    pub by_method: webprobe_core::method_filter::MethodFilter,
     pub table: table::TableState,
     pub req_pane: msgpane::PaneState,
     pub resp_pane: msgpane::PaneState,
@@ -46,7 +48,37 @@ pub struct OrgKey {
     pub collection: u64,
     pub status: Option<crate::organizer::Status>,
     pub search: String,
+    pub by_method: webprobe_core::method_filter::MethodFilter,
     pub sort: (usize, bool),
+}
+
+impl OrgKey {
+    /// Whether the Contents table shows `item`: the CSV export asks the same.
+    pub fn keeps(&self, item: &crate::organizer::OrganizerItem) -> bool {
+        item.collection == self.collection
+            && self.status.is_none_or(|s| item.status == s)
+            && (self.search.is_empty()
+                || item.name.to_ascii_lowercase().contains(&self.search)
+                || item.note.to_ascii_lowercase().contains(&self.search))
+            && (self.by_method.is_all()
+                || self
+                    .by_method
+                    .shows(&crate::util::parse_http(item.request.as_bytes()).method))
+    }
+}
+
+impl OrgView {
+    /// What the Contents table shows now, at the Organizer's `revision`.
+    pub fn key(&self, revision: u64, status: Option<crate::organizer::Status>) -> OrgKey {
+        OrgKey {
+            revision,
+            collection: self.coll,
+            status,
+            search: self.search.to_ascii_lowercase(),
+            by_method: self.by_method,
+            sort: (self.table.sort_col, self.table.sort_asc),
+        }
+    }
 }
 
 impl Default for OrgView {
@@ -55,6 +87,7 @@ impl Default for OrgView {
             sel: None,
             coll: 0,
             search: String::new(),
+            by_method: Default::default(),
             table: table::TableState::sorted(),
             req_pane: msgpane::PaneState::default(),
             resp_pane: msgpane::PaneState::default(),
@@ -69,5 +102,42 @@ impl Default for OrgView {
             columns: Default::default(),
             rows: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::organizer::{Organizer, Status};
+
+    /// #2104: the table and the CSV export ask [`OrgKey::keeps`].
+    #[test]
+    fn methods_that_are_not_ticked_are_hidden() {
+        let mut org = Organizer::default();
+        for method in ["GET", "OPTIONS", "PROPFIND"] {
+            let request = format!("{method} / HTTP/1.1\r\nHost: a.test\r\n\r\n");
+            org.add(method, "", &request, "", 1);
+        }
+        let mut view = OrgView::default();
+        let shown = |view: &OrgView, status| -> Vec<String> {
+            let key = view.key(1, status);
+            let items = org.items.iter().filter(|i| key.keeps(i));
+            items.map(|i| i.name.clone()).collect()
+        };
+        assert_eq!(shown(&view, None), ["GET", "OPTIONS", "PROPFIND"]);
+        let before = view.key(1, None);
+        view.by_method.show_options = false;
+        assert!(view.key(1, None) != before, "the rows are built again");
+        assert_eq!(shown(&view, None), ["GET", "PROPFIND"]);
+        view.by_method.show_other = false;
+        assert_eq!(shown(&view, None), ["GET"]);
+        view.search = "options".into();
+        assert!(shown(&view, None).is_empty());
+        view = OrgView::default();
+        view.search = "OPTIONS".into();
+        assert_eq!(shown(&view, None), ["OPTIONS"]);
+        assert!(shown(&view, Some(Status::Done)).is_empty());
+        view.coll = 7;
+        assert!(shown(&view, None).is_empty());
     }
 }

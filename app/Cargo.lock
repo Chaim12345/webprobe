@@ -7326,6 +7326,7 @@ dependencies = [
  "webprobe-report",
  "webprobe-sdk",
  "webprobe-teamclient",
+ "zbus",
 ]
 
 [[package]]

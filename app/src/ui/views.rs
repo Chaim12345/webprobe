@@ -997,6 +997,7 @@ pub(crate) fn logger_view_summary(q: &crate::logger::LogQuery) -> String {
     if !q.mime.trim().is_empty() {
         parts.push(format!("MIME type containing \"{}\"", q.mime.trim()));
     }
+    parts.extend(q.methods.summary());
     if parts.is_empty() {
         "Showing all items".into()
     } else {
@@ -1054,8 +1055,11 @@ fn logger_filter_popup(app: &mut App, ui: &mut Ui) {
                     .hint_text("for example json")
                     .desired_width(160.0),
             );
+            ui.add_space(4.0);
+            crate::history_filter::method_ticks(ui, &mut app.log.filter.methods);
             ui.add_space(6.0);
             if ui.button("Show all").clicked() {
+                app.log.filter.methods = Default::default();
                 app.log.filter.tool = None;
                 app.log.filter.status_class = None;
                 app.log.filter.mime.clear();
@@ -1818,15 +1822,13 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             if ui.button("Export as CSV").clicked()
                                 && crate::export_guard::may_write(ui.ctx(), "organizer", &path)
                             {
-                                let q = app.org.search.to_ascii_lowercase();
                                 let organizer_slot = app.shared.organizer();
                                 let org = organizer_slot.lock();
+                                let key = app.org.key(org.rev(), org_status_filter);
                                 let shown: Vec<&crate::organizer::OrganizerItem> = org
                                     .list()
                                     .into_iter()
-                                    .filter(|i| i.collection == app.org.coll)
-                                    .filter(|i| org_status_filter.is_none_or(|s| i.status == s))
-                                    .filter(|i| q.is_empty() || i.name.to_ascii_lowercase().contains(&q) || i.note.to_ascii_lowercase().contains(&q))
+                                    .filter(|i| key.keeps(i))
                                     .collect();
                                 let csv = crate::organizer::to_csv(&shown, history_time);
                                 match std::fs::write(&path, csv) {
@@ -1852,6 +1854,21 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         if picked != org_status_filter {
                             org_status_filter = picked;
                             ui.data_mut(|d| d.insert_temp(org_status_id, picked));
+                        }
+                        let methods = if app.org.by_method.is_all() {
+                            "Any method"
+                        } else {
+                            "Some methods"
+                        };
+                        let button = egui::menu::MenuButton::new(methods).config(
+                            egui::menu::MenuConfig::new()
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                        );
+                        let (response, _) = button.ui(ui, |ui| {
+                            crate::history_filter::method_ticks(ui, &mut app.org.by_method);
+                        });
+                        if let Some(hiding) = app.org.by_method.summary() {
+                            response.on_hover_text(hiding);
                         }
                         if !is_inbox
                             && ui
@@ -1915,30 +1932,44 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                 let items = {
                     let organizer_slot = app.shared.organizer();
                     let org = organizer_slot.lock();
-                    let key = crate::org_view::OrgKey {
-                        revision: org.rev(),
-                        collection: app.org.coll,
-                        status: org_status_filter,
-                        search: app.org.search.to_ascii_lowercase(),
-                        sort: (app.org.table.sort_col, app.org.table.sort_asc),
-                    };
-                    let q = key.search.clone();
+                    let key = app.org.key(org.rev(), org_status_filter);
+                    let shown = key.clone();
                     app.org.rows.rows_for(key, || {
                         let items: Vec<crate::organizer::OrganizerItem> = org
                             .list()
                             .into_iter()
-                            .filter(|i| i.collection == app.org.coll)
-                            .filter(|i| org_status_filter.is_none_or(|s| i.status == s))
-                            .filter(|i| {
-                                q.is_empty()
-                                    || i.name.to_ascii_lowercase().contains(&q)
-                                    || i.note.to_ascii_lowercase().contains(&q)
-                            })
+                            .filter(|i| shown.keeps(i))
                             .cloned()
                             .collect();
                         organizer_rows(items, &app.org.table, &mut app.org.columns)
                     })
                 };
+                let hidden = items.is_empty()
+                    && app
+                        .shared
+                        .organizer()
+                        .lock()
+                        .items
+                        .iter()
+                        .any(|i| i.collection == app.org.coll);
+                if hidden {
+                    ui.add_space(ui.available_height() * 0.25);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("All items are hidden by the current filter or search.")
+                                .size(12.5)
+                                .color(theme::ink_dim()),
+                        );
+                        if ui.button("Show all items").clicked() {
+                            app.org.search.clear();
+                            app.org.by_method = Default::default();
+                            ui.data_mut(|d| {
+                                d.insert_temp(org_status_id, None::<crate::organizer::Status>);
+                            });
+                        }
+                    });
+                    return;
+                }
                 if items.is_empty() {
                     ui.add_space(ui.available_height() * 0.25);
                     ui.vertical_centered(|ui| {

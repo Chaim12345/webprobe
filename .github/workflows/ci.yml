@@ -4,15 +4,17 @@ on:
   push:
     branches: [master, "parity/**", "roadmap/**"]
   pull_request:
+    # ready_for_review: marking a draft ready starts the full suite.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
 
-# A newer push to a pull request supersedes the run in flight. Pushes to a
-# long-lived branch each get a group of their own (the run id), so none is
-# cancelled or dropped while queued: every merged commit keeps its result.
+# A newer push to a pull request supersedes the run in flight. On a long-lived
+# branch the run in flight ends, and of those waiting only the newest stays: it
+# has the merges of the others in it. One run for each merge filled the queue.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Pin the runner to the plain toolchain and linker even when a developer's
@@ -37,6 +39,7 @@ jobs:
       contents: read
     outputs:
       run_ci: ${{ steps.scope.outputs.run_ci }}
+      full: ${{ steps.scope.outputs.full }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,6 +65,11 @@ jobs:
   core:
     needs: changes
     # Expand both toolchains even for docs-only changes, preserving check names.
+    # stable lints and runs the JVM tests. 1.95.0, the oldest toolchain the
+    # workspace promises to build with, only has to compile it: its Clippy
+    # reported lints that later versions dropped, and nothing else.
+    # A draft pull request gets the lint; the rest runs once it is ready
+    # (outputs.full is empty, and so not 'false', when the scope job failed).
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     # A run without a cache takes close to 30 minutes, and only a run that ends
@@ -78,21 +86,15 @@ jobs:
       fail-fast: false
       matrix:
         toolchain: ["1.95.0", stable]
-        include:
-          # #[expect] is checked on stable only. An older compiler flags
-          # less dead code, so on the MSRV toolchain an expectation that
-          # stable fulfils is reported as unfulfilled.
-          - toolchain: "1.95.0"
-            clippy_extra: "-A unfulfilled_lint_expectations"
-          - toolchain: stable
-            clippy_extra: ""
     steps:
       - uses: actions/checkout@v4
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        if: ${{ needs.changes.outputs.full != 'false' || matrix.toolchain == 'stable' && needs.changes.outputs.run_ci != 'false' }}
       - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component clippy && rustup default ${{ matrix.toolchain }}
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        if: ${{ needs.changes.outputs.full != 'false' || matrix.toolchain == 'stable' && needs.changes.outputs.run_ci != 'false' }}
       - uses: Swatinem/rust-cache@v2
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        # 1.95.0 only checks, which is quick enough without: the repository's
+        # 10 GB are for the jobs that build and run.
+        if: ${{ matrix.toolchain == 'stable' && needs.changes.outputs.run_ci != 'false' }}
         with:
           workspaces: app
           # Long-lived branches save the cache; pull requests restore the one
@@ -100,23 +102,26 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
       # Clippy type-checks everything it lints, so no separate cargo check
       # runs first. Zero-warning policy (issue #33): clippy is blocking.
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings ${{ matrix.clippy_extra }}
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        if: ${{ matrix.toolchain == 'stable' && (needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false') }}
+      - name: The oldest supported toolchain compiles the workspace
+        run: cargo check --workspace --all-targets --all-features --locked
+        if: ${{ matrix.toolchain != 'stable' && needs.changes.outputs.full != 'false' }}
       # The engine on its own, without the features the desktop crate turns
       # on: it must build and lint clean with no UI dependency.
-      - run: cargo clippy -p webprobe-core --locked --all-targets -- -D warnings ${{ matrix.clippy_extra }}
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+      - run: cargo clippy -p webprobe-core --locked --all-targets -- -D warnings
+        if: ${{ matrix.toolchain == 'stable' && needs.changes.outputs.full != 'false' }}
       # These tests must run in a real JVM, not pass by skipping prerequisites.
       - uses: actions/setup-java@v4
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        if: ${{ matrix.toolchain == 'stable' && needs.changes.outputs.full != 'false' }}
         with:
           distribution: temurin
           java-version: '21'
       - name: Restore and verify pinned Montoya test API
         uses: ./.github/actions/montoya-api
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        if: ${{ matrix.toolchain == 'stable' && needs.changes.outputs.full != 'false' }}
       - name: Montoya public API and persistence regressions (required)
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        if: ${{ matrix.toolchain == 'stable' && needs.changes.outputs.full != 'false' }}
         env:
           WEBPROBE_REQUIRE_JAVA: '1'
           WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
@@ -124,7 +129,7 @@ jobs:
           python3 ../scripts/test-ci-jvm-tests.py
           python3 ../scripts/ci-jvm-tests.py corpus
       - name: Active Bambda scan check in a real JVM (required)
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        if: ${{ matrix.toolchain == 'stable' && needs.changes.outputs.full != 'false' }}
         env:
           WEBPROBE_REQUIRE_JAVA: '1'
           WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
@@ -134,7 +139,7 @@ jobs:
       # SHA256 and cross-run cached like the Montoya jar, so the legacy shim
       # and the headless staged-jar tests run in CI instead of skipping.
       - name: Restore and verify pinned legacy extender API
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        if: ${{ matrix.toolchain == 'stable' && needs.changes.outputs.full != 'false' }}
         uses: ./.github/actions/montoya-api
         with:
           url: https://repo1.maven.org/maven2/net/portswigger/burp/extender/burp-extender-api/2.3/burp-extender-api-2.3.jar
@@ -142,14 +147,14 @@ jobs:
           name: burp-extender-api
           dest: ${{ runner.temp }}/burp-extender-api.jar
       - name: Legacy extension shim in a real JVM (required)
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        if: ${{ matrix.toolchain == 'stable' && needs.changes.outputs.full != 'false' }}
         env:
           WEBPROBE_REQUIRE_JAVA: '1'
           WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
           WEBPROBE_BURP_LEGACY_JAR: ${{ runner.temp }}/burp-extender-api.jar
         run: cargo test -p webprobe-engine -p webprobe-active-checks --locked ext_host::tests::legacy_ -- --test-threads=1
       - name: Staged extension jars in a headless scan (required, #964)
-        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        if: ${{ matrix.toolchain == 'stable' && needs.changes.outputs.full != 'false' }}
         env:
           WEBPROBE_REQUIRE_JAVA: '1'
           WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
@@ -159,30 +164,22 @@ jobs:
   # crates are reported as warnings and do not fail it.
   advisories:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false') }}
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      # The released binaries: compiling the two took five minutes a run.
+      - uses: taiki-e/install-action@v2
         with:
-          path: ~/.cargo/bin/cargo-audit
-          key: cargo-audit-${{ runner.os }}-0.23.0
-      - name: Install cargo-audit
-        run: command -v cargo-audit || cargo install cargo-audit --version 0.23.0 --locked
+          tool: cargo-audit@0.23.0,cargo-deny@0.22.2
       - run: cargo audit
       # Licence, source and banned-crate policy (app/deny.toml).
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/cargo-deny
-          key: cargo-deny-${{ runner.os }}-0.22.2
-      - name: Install cargo-deny
-        run: command -v cargo-deny || cargo install cargo-deny --version 0.22.2 --locked
       - run: cargo deny --locked check bans licenses sources
 
   bambda:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false') }}
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

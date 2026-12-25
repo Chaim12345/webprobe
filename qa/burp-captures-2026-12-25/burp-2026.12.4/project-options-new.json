@@ -1,0 +1,58 @@
+{
+ "proxy": {
+  "http_history_display_filter": {
+   "by_method": {
+    "show_delete": true,
+    "show_get": true,
+    "show_head": true,
+    "show_options": true,
+    "show_other": true,
+    "show_patch": true,
+    "show_post": true,
+    "show_put": true
+   }
+  }
+ },
+ "target": {
+  "filter": {
+   "by_method": {
+    "show_delete": true,
+    "show_get": true,
+    "show_head": true,
+    "show_options": true,
+    "show_other": true,
+    "show_patch": true,
+    "show_post": true,
+    "show_put": true
+   }
+  }
+ },
+ "logger": {
+  "display_filter": {
+   "by_method": {
+    "show_delete": true,
+    "show_get": true,
+    "show_head": true,
+    "show_options": true,
+    "show_other": true,
+    "show_patch": true,
+    "show_post": true,
+    "show_put": true
+   }
+  }
+ },
+ "organiser": {
+  "display_filter": {
+   "by_method": {
+    "show_delete": true,
+    "show_get": true,
+    "show_head": true,
+    "show_options": true,
+    "show_other": true,
+    "show_patch": true,
+    "show_post": true,
+    "show_put": true
+   }
+  }
+ }
+}

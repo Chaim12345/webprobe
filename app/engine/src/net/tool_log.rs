@@ -129,11 +129,11 @@ pub fn as_http1(req: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     req.into()
 }
 
-/// An HTTP/1.1 status line for a response recorded as `HTTP/2` (#2077)
+/// An HTTP/1.1 status line for a response recorded as `HTTP/2` (#2077) or `HTTP/3`
 /// that goes to a client over HTTP/1: the version alone changes. A stream
 /// of an HTTP/2 client takes either form.
 pub fn response_as_http1(resp: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    for v in [b"HTTP/2 ".as_slice(), b"HTTP/2.0 ".as_slice()] {
+    for v in [b"HTTP/2 ".as_slice(), b"HTTP/2.0 ", b"HTTP/3 "] {
         if let Some(rest) = resp.strip_prefix(v) {
             let mut out = Vec::with_capacity(resp.len() + 2);
             out.extend_from_slice(b"HTTP/1.1 ");

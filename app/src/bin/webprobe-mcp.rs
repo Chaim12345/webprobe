@@ -5,6 +5,7 @@
 fn main() {
     webprobe_active_checks::register();
     webprobe_passive_checks::register();
+    webprobe_core::cve_list::use_installed();
     webprobe_core::register_runtime();
     // The user's JWT keys: one file for the desktop app and these programs.
     webprobe_core::jwt_keys::use_user_file(webprobe_core::jwt_keys::default_user_file());

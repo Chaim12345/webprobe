@@ -679,7 +679,8 @@ impl Palette {
     pub fn parse(s: &str) -> Self {
         match s {
             "light" => Palette::Light,
-            "high_contrast" => Palette::HighContrast,
+            // Project files have the label, theme files the name.
+            "high_contrast" | "high contrast" => Palette::HighContrast,
             _ => Palette::Dark,
         }
     }
@@ -1126,20 +1127,49 @@ fn base_text_styles() -> std::collections::BTreeMap<egui::TextStyle, egui::FontI
 
 // ---------- live appearance state (M-05) ----------
 
-use std::sync::atomic::{AtomicU8, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32};
 
 // Burp default: user_options.display.user_interface.look_and_feel = Light (UserDefaults.json).
 static PALETTE: AtomicU8 = AtomicU8::new(1); // 0 dark, 1 light, 2 high contrast
+/// Use the desktop's light or dark mode, and [`PALETTE`] only where that is
+/// not known (#2103). Burp's default since 2026.12.4.
+static FOLLOW_SYSTEM: AtomicBool = AtomicBool::new(true);
 // Burp's Swing UI is compact: ~20 px rows and menu items.
 static DENSITY: AtomicU8 = AtomicU8::new(0); // 0 compact, 1 comfortable
 static FONT_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 
-pub fn appearance() -> (Palette, Density, f32) {
-    let palette = match PALETTE.load(std::sync::atomic::Ordering::Relaxed) {
+/// The palette the user chose, whatever the desktop's mode is.
+pub fn chosen_palette() -> Palette {
+    match PALETTE.load(std::sync::atomic::Ordering::Relaxed) {
         1 => Palette::Light,
         2 => Palette::HighContrast,
         _ => Palette::Dark,
-    };
+    }
+}
+
+pub fn follows_system() -> bool {
+    FOLLOW_SYSTEM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_follow_system(follow: bool) {
+    FOLLOW_SYSTEM.store(follow, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn palette_in_use(chosen: Palette, follow: bool, system: Option<Palette>) -> Palette {
+    system.filter(|_| follow).unwrap_or(chosen)
+}
+
+/// The appearance in use: the palette is the desktop's while that is
+/// followed.
+pub fn appearance() -> (Palette, Density, f32) {
+    let palette = palette_in_use(
+        chosen_palette(),
+        follows_system(),
+        crate::system_theme::is_dark().map(|dark| match dark {
+            true => Palette::Dark,
+            false => Palette::Light,
+        }),
+    );
     let density = match DENSITY.load(std::sync::atomic::Ordering::Relaxed) {
         0 => Density::Compact,
         _ => Density::Comfortable,
@@ -1173,6 +1203,7 @@ pub fn set_appearance(palette: Palette, density: Density, font_scale: f32) {
 
 /// Apply the live appearance (call once per frame; cheap).
 pub fn apply_current(ctx: &egui::Context) {
+    crate::system_theme::from_window(ctx);
     let (palette, density, scale) = appearance();
     // Called every frame. Rebuilding the style clones it, rebuilds every
     // colour and text style and makes egui recompute what depends on it, so
@@ -1485,6 +1516,25 @@ mod tests {
                 assert!(ratio >= least, "{name} in {palette:?}: {ratio}");
             }
         }
+    }
+
+    /// #2103: the desktop's mode counts only while it is followed and known.
+    #[test]
+    fn the_systems_mode_is_used_while_it_is_followed() {
+        use Palette::{Dark, HighContrast, Light};
+        assert_eq!(palette_in_use(Light, true, Some(Dark)), Dark);
+        assert_eq!(palette_in_use(Dark, true, Some(Light)), Light);
+        assert_eq!(palette_in_use(HighContrast, true, None), HighContrast);
+        assert_eq!(palette_in_use(Light, false, Some(Dark)), Light);
+    }
+
+    /// A project file keeps the palette by its label.
+    #[test]
+    fn a_palette_is_read_back_from_its_label() {
+        for palette in [Palette::Dark, Palette::Light, Palette::HighContrast] {
+            assert_eq!(Palette::parse(palette.label()), palette);
+        }
+        assert_eq!(Palette::parse("high_contrast"), Palette::HighContrast);
     }
 
     /// Light text has to be dark ink on light surfaces, or the palette is a

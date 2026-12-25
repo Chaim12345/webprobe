@@ -41,6 +41,7 @@ pub mod jwt;
 pub mod logger;
 pub mod math;
 pub mod maven;
+pub mod method_filter;
 pub mod mime;
 pub mod notice;
 pub mod organizer;

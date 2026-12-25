@@ -37,12 +37,13 @@ impl SiteFilter {
         if self.rules.only_highlighted && e.highlight().is_none() {
             return false;
         }
-        self.rules.keeps(
-            crate::net::burp_mime_of(e),
-            e.status(),
-            e.extension(),
-            e.params(),
-        )
+        self.rules.by_method.shows(e.method())
+            && self.rules.keeps(
+                crate::net::burp_mime_of(e),
+                e.status(),
+                e.extension(),
+                e.params(),
+            )
     }
 }
 
@@ -72,6 +73,7 @@ impl SiteFilter {
                 "show_only_specific": false
             },
             "by_folders": { "hide_empty_folders": r.hide_empty_folders },
+            "by_method": r.by_method.to_burp_options(),
             "by_mime_type": {
                 "show_css": r.show_css,
                 "show_flash": r.show_flash,
@@ -135,6 +137,7 @@ impl SiteFilter {
                 .join(",");
         }
         set(&mut r.hide_empty_folders, "/by_folders/hide_empty_folders");
+        r.by_method.apply_burp_options(v);
         set(&mut r.show_css, "/by_mime_type/show_css");
         set(&mut r.show_flash, "/by_mime_type/show_flash");
         set(&mut r.show_html, "/by_mime_type/show_html");
@@ -586,8 +589,27 @@ mod tests {
     use crate::net::HistEntry;
     use crate::site_nodes::MAX_LEVELS;
 
-    /// Burp 2026.11.3's default `target.filter`, read into a fresh filter
-    /// and written again, gives the same object.
+    /// #2104: the methods that are not ticked are not in the map.
+    #[test]
+    fn methods_that_are_not_ticked_are_hidden() {
+        let row = |method: &str| HistEntry {
+            method: method.into(),
+            ..Default::default()
+        };
+        let mut f = SiteFilter::default();
+        assert!(f.keeps_entry(&row("OPTIONS")) && f.keeps_entry(&row("PROPFIND")));
+        f.rules.by_method.show_options = false;
+        assert!(!f.keeps_entry(&row("OPTIONS")));
+        assert!(f.keeps_entry(&row("GET")) && f.keeps_entry(&row("PROPFIND")));
+        f.rules.by_method.show_other = false;
+        assert!(!f.keeps_entry(&row("PROPFIND")));
+        f.rules = webprobe_core::project::SiteFilterRules::show_all();
+        assert!(f.keeps_entry(&row("OPTIONS")));
+    }
+
+    /// Burp's default `target.filter` (2026.11.3, with the methods of
+    /// 2026.12.4), read into a fresh filter and written again, gives the
+    /// same object.
     #[test]
     fn burp_default_target_filter_round_trips() {
         let burp = serde_json::json!({
@@ -599,6 +621,10 @@ mod tests {
                 "show_only_specific": false
             },
             "by_folders": {"hide_empty_folders": true},
+            "by_method": {
+                "show_get": true, "show_post": true, "show_put": true, "show_patch": true,
+                "show_delete": true, "show_head": true, "show_options": true, "show_other": true
+            },
             "by_mime_type": {
                 "show_css": false, "show_flash": true, "show_html": true, "show_images": false,
                 "show_other_binary": false, "show_other_text": true, "show_script": true, "show_xml": true

@@ -233,6 +233,8 @@ fn display_filters_travel_between_the_desktop_and_an_extension() {
         http_history: json!({"filter_disabled": false}),
         web_sockets_history: json!({"filter_mode": "SETTINGS"}),
         site_map: json!({"by_search": {"term": "seen"}}),
+        logger: json!({"by_method": {"show_head": false}}),
+        organizer: json!({"by_method": {"show_other": false}}),
     };
     *slot.current.lock() = Some(filters);
     let tree = export(&shared);
@@ -249,6 +251,14 @@ fn display_filters_travel_between_the_desktop_and_an_extension() {
         Some(&json!("seen"))
     );
     assert!(tree.pointer("/target/scope").is_some(), "beside the scope");
+    assert_eq!(
+        tree.pointer("/logger/display_filter/by_method/show_head"),
+        Some(&json!(false))
+    );
+    assert_eq!(
+        tree.pointer("/organiser/display_filter/by_method/show_other"),
+        Some(&json!(false))
+    );
     import(&shared, &ask);
     assert_eq!(slot.imported.lock().take(), Some(ask));
 }

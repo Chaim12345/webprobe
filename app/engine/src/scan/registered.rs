@@ -48,8 +48,9 @@ pub struct PassiveChecks {
     /// The fixed record of every check, in run order.
     pub library: fn() -> &'static [CheckDef],
     pub run_budgeted: RunPassive,
-    /// Whether `id` is one of the script mining checks (WebProbe's own).
-    pub is_mining_check: fn(&str) -> bool,
+    /// Whether `id` is one of WebProbe's own checks whose work is not done
+    /// at all without the extra checks: script mining, version lookup.
+    pub is_extra_work: fn(&str) -> bool,
     /// What a check needs and lacks, for the Settings check list.
     pub check_note: fn(&str) -> Option<String>,
 }
