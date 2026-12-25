@@ -160,14 +160,17 @@ threshold and no description of the light audit, so WebProbe chose:
 - Same point means the same task, origin, insertion point type, name and
   base value. A value inside another value goes by the point that carries
   it.
-- A point is frequent after 3 full audits in the task that raised no issue.
+- A point is frequent after 3 full audits in the task that raised no issue;
+  the value of a query or body parameter after 20 (#2183: `id=1` belongs to
+  its page, and three pages that ignore it hid a flaw on the fourth).
   An issue during a point's audit marks it as never frequent. With points
   audited side by side, an issue from another point can be credited to this
   one; that only makes WebProbe audit more, never less.
 - The light audit is one request with a marker and `'"<` appended to the
-  value. A reflected marker, a different status, or a body length that
-  moves more than 10% (and 64 bytes) from the base response counts as
-  processing, and the point gets its full audit.
+  value. A reflected marker, a different status, or a different body counts
+  as processing, and the point gets its full audit. A page that changes by
+  itself (the base request is sent again to see) counts only when its length
+  moves by more than 10% and 64 bytes.
 
 ## Audit optimization switches
 

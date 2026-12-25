@@ -272,6 +272,25 @@ pub fn follows(last: &str, next: &str, index: usize, step: i128) -> bool {
     (1..=MAX_SKIPPED_STEPS).any(|k| predict_next(last, index, step * k) == next)
 }
 
+/// Whether one more login can settle the step. Other checks log in between
+/// ours, so two gaps can both be, say, an even number of steps: the step
+/// taken from them is twice the real one, and the token that follows does
+/// not fit it although the tokens do count (#2183).
+pub fn step_unsettled(tokens: &[String], issued_us: &[u128]) -> bool {
+    let n = tokens.len();
+    if n < 4 {
+        return false;
+    }
+    let Some(Pattern::Step { index, step }) = pattern(&tokens[..n - 1], &issued_us[..n - 1]) else {
+        return false;
+    };
+    !follows(&tokens[n - 2], &tokens[n - 1], index, step)
+        && matches!(pattern(tokens, issued_us), Some(Pattern::Step { .. }))
+}
+
+/// Logins sent beyond the first five while [`step_unsettled`].
+const FURTHER_LOGINS: usize = 4;
+
 /// The token predicted to follow `last` under a step pattern.
 pub fn predict_next(last: &str, index: usize, step: i128) -> String {
     let (_, mut nums) = shape(last);
@@ -395,7 +414,10 @@ impl RequestCheck for SessionManagement {
         // Predictable token.
         let mut tokens = vec![value.clone()];
         let mut issued = vec![0u128];
-        for _ in 0..4 {
+        for sent in 0..4 + FURTHER_LOGINS {
+            if sent >= 4 && !step_unsettled(&tokens[1..], &issued[1..]) {
+                break;
+            }
             let Some((r, t)) = login(None) else {
                 return;
             };
@@ -579,6 +601,23 @@ mod tests {
         SessionManagement.run(&cx);
         let issues = shared.issues.lock();
         issues.iter().map(|i| i.name.clone()).collect()
+    }
+
+    /// #2183: a counter that other checks also move. The first two gaps are
+    /// even, so the step looks like 2 until more logins are seen.
+    #[test]
+    fn a_step_taken_from_even_gaps_is_settled_by_more_logins() {
+        let tokens =
+            |numbers: &[u32]| -> Vec<String> { numbers.iter().map(|n| format!("S-{n}")).collect() };
+        // Any time that the numbers are far from: they count, not tell it.
+        let clock = [1_800_000_000_000_000u128; 6];
+        let unsettled = |numbers: &[u32]| step_unsettled(&tokens(numbers), &clock[..numbers.len()]);
+        assert!(unsettled(&[4031, 4033, 4037, 4040]));
+        assert!(!unsettled(&[4031, 4033, 4037, 4040, 4045]), "settled at 1");
+        assert!(!unsettled(&[4031, 4033, 4037, 4039]), "it fits already");
+        assert!(!unsettled(&[4031, 4033, 4037]), "too few to say");
+        let random = ["S-81", "S-7", "S-90", "S-3"].map(String::from);
+        assert!(!step_unsettled(&random, &clock[..4]), "no direction");
     }
 
     /// #1837: most logins answer with a redirect.

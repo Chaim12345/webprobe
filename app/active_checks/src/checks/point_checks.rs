@@ -1082,6 +1082,26 @@ pub const XPATH_ERRORS: [(&str, u8); 20] = [
     ("xmlXPathCompOpEval", 4),
 ];
 
+/// What a command shell says of a quote that is never closed: dash and
+/// BusyBox, bash, zsh and csh, PowerShell.
+const SHELL_QUOTE_ERRORS: [&str; 5] = [
+    "syntax error: unterminated quoted string",
+    "unexpected eof while looking for matching",
+    "unmatched '",
+    "unmatched \"",
+    "the string is missing the terminator",
+];
+
+/// Whether `body` has a shell's message about an open quote that the
+/// baseline does not have.
+pub fn shell_quote_error_in(body: &[u8], baseline: &[u8]) -> bool {
+    let (body, baseline) = (body.to_ascii_lowercase(), baseline.to_ascii_lowercase());
+    SHELL_QUOTE_ERRORS.iter().any(|error| {
+        let has = |text: &[u8]| util::find_sub(text, error.as_bytes()).is_some();
+        has(&body) && !has(&baseline)
+    })
+}
+
 /// The first XPath error signature in `body` the baseline does not have.
 pub fn xpath_error_in(body: &[u8], baseline: &[u8]) -> Option<(&'static str, u8)> {
     XPATH_ERRORS
@@ -1938,6 +1958,21 @@ mod tests {
         // Once known they are kept.
         up.store(false, Ordering::SeqCst);
         assert_eq!(jwt_public_keys(&cx, &token).len(), 1);
+    }
+
+    #[test]
+    fn a_shells_complaint_about_an_open_quote_is_known() {
+        for error in [
+            "sh: 1: Syntax error: Unterminated quoted string",
+            "bash: -c: line 1: unexpected EOF while looking for matching `''",
+            "zsh:1: unmatched '",
+            "The string is missing the terminator: '.",
+        ] {
+            assert!(shell_quote_error_in(error.as_bytes(), b"ok"), "{error}");
+            assert!(!shell_quote_error_in(error.as_bytes(), error.as_bytes()));
+        }
+        let sql = b"unterminated quoted string at or near \"'\"";
+        assert!(!shell_quote_error_in(sql, b"ok"), "PostgreSQL's message");
     }
 
     #[test]

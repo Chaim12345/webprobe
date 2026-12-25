@@ -428,6 +428,28 @@ impl RequestCheck for SpoofableClientIp {
             }
             (last_a, last_b) = (a, b);
         }
+        // #2183: a page that lists the request's headers changes with any of
+        // them, and uses none. The same value in a header nobody knows has
+        // to leave the page as it was.
+        let unknown = format!("X-{}", random_alnum(12));
+        let control =
+            webprobe_support::util::replace_or_add_header(&without, &unknown, "127.0.0.1");
+        let mut other: Option<webprobe_variations::Comparator> = None;
+        for _ in 0..cx.settings.accuracy.rounds() {
+            if cx.stopped() {
+                return;
+            }
+            let (Some(a), Some(b)) = (burp_send(cx, &without), burp_send(cx, &control)) else {
+                return;
+            };
+            let other = other
+                .get_or_insert_with(|| webprobe_variations::Comparator::new(&fp(&last_a), &fp(&b)));
+            other.add_a(&fp(&a));
+            other.add_b(&fp(&b));
+        }
+        if other.is_some_and(|other| other.distinguishable()) {
+            return;
+        }
         // Burp runs the check on every request but keeps one issue per
         // path: two requests to /search with different queries give one
         // issue (Burp 52685, qa/burp-captures-2026-12-11/spoofable-ip/).
@@ -2778,15 +2800,39 @@ impl PointCheck for SqlErrorInjection {
         let hit = run_sql_error_check(&ip.value, &baseline_full, cx.settings.speed, send);
         // #2183: an XPath exception is the XPath check's finding. The quote
         // breaks out of an XPath string there, not out of SQL, and the other
-        // SQL tests would read the same expression as theirs.
-        let of_xpath = hit.as_ref().is_some_and(|hit| {
-            let answer = rec.last(&hit.payload).and_then(|e| e.response);
-            let (_, base) = status_body(&cx.baseline.raw);
-            hit.database == "General"
-                && answer.is_some_and(|r| xpath_error_in(status_body(&r).1, base).is_some())
-        });
-        if of_xpath {
+        // SQL tests would read the same expression as theirs. A shell that
+        // misses a closing quote read the value as part of its command.
+        let general = |test: &dyn Fn(&[u8], &[u8]) -> bool| {
+            hit.as_ref().is_some_and(|hit| {
+                let answer = rec.last(&hit.payload).and_then(|e| e.response);
+                let (_, base) = status_body(&cx.baseline.raw);
+                hit.database == "General" && answer.is_some_and(|r| test(status_body(&r).1, base))
+            })
+        };
+        if general(&|body, base| xpath_error_in(body, base).is_some()) {
             pt.sqli_reported = true;
+        } else if let Some(hit) = &hit
+            && general(&shell_quote_error_in)
+        {
+            pt.sqli_reported = true;
+            if hit.confirmed && !pt.cmd_reported {
+                pt.cmd_reported = true;
+                let i = mk_point(
+                    "OS command injection",
+                    "high",
+                    "Firm",
+                    &cx.entry,
+                    ip,
+                    format!(
+                        "A single quote was submitted in the {}, and a command shell answered that a quoted string is not closed. Two single quotes were then submitted and the error message disappeared. The shell reads the value as part of its command line, so a command placed in it would run. No injected command was seen to run: its output may not be shown, or the application may filter commands.",
+                        ip.describe()
+                    ),
+                );
+                cx.report(vec![i.with_evidence(evidence([
+                    rec.last(&hit.payload),
+                    rec.next_after(&hit.payload),
+                ]))]);
+            }
         } else if let Some(hit) = hit {
             // burp.Zh6 issue text: flag 32 (database error) / 64 (general error).
             let general = hit.database == "General";

@@ -105,6 +105,13 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+/// Whether `visit` is of the page at `path`. The page a tab starts from has
+/// that path in its query, and on a busy machine a row of its own (#2186).
+fn shows(visit: &Visit, path: &str) -> bool {
+    let after_host = visit.url.splitn(4, '/').nth(3).unwrap_or("");
+    after_host.starts_with(&path[1..])
+}
+
 /// Open `url` in a new tab the way a person does: the tab is there first
 /// and then goes to the address (here from a page out of scope).
 fn open_tab(shared: &Shared, url: &str) {
@@ -177,14 +184,16 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     };
     set(&shared, on);
 
-    // A tab the browser opens on an address out of scope has started
-    // before it could be set up, so this one page can find the reporting
-    // function. What it sends with it is counted and is not a result. The
-    // page in scope it goes to is watched and finds nothing.
-    open_direct(&shared, &format!("{origin}/out/forger"));
+    // The page that was open before can find the reporting function. What it
+    // sends with it is counted and is not a result.
     wait_for("the forged calls", || {
-        (results(&shared).visits.iter()).any(|v| v.url.contains("/out/forger") && v.forged > 0)
+        (results(&shared).visits.iter()).any(|v| shows(v, "/in/before") && v.forged > 0)
     });
+
+    // So can a tab the browser opens on an address out of scope, when its
+    // page starts before it is set up. The page in scope it goes to is
+    // watched and finds nothing.
+    open_direct(&shared, &format!("{origin}/out/forger"));
     wait_for("the page it went to", || seen("/in/slow", true));
     assert!(
         (results(&shared).visits.iter())
@@ -204,7 +213,7 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     };
     let visit = || {
         (results(&shared).visits.into_iter())
-            .find(|v| v.url.contains("/in/page"))
+            .find(|v| shows(v, "/in/page"))
             .unwrap_or_default()
     };
     wait_for("the results", || {
@@ -233,7 +242,7 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     open_tab(&shared, &format!("{origin}/in/again"));
     wait_for("the cookie the page read", || {
         (results(&shared).visits.iter())
-            .filter(|v| v.url.contains("/in/again"))
+            .filter(|v| shows(v, "/in/again"))
             .flat_map(|v| &v.findings)
             .any(|f| f.name == "document.cookie" && !f.stack.is_empty())
     });
@@ -246,7 +255,7 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
         seen("/in/once", false)
     });
     wait_for("its row", || {
-        (results(&shared).visits.iter()).any(|v| v.url.contains("/in/once") && v.missed)
+        (results(&shared).visits.iter()).any(|v| shows(v, "/in/once") && v.missed)
     });
     std::thread::sleep(Duration::from_millis(500));
     let asked = (got.lock().iter())
@@ -255,7 +264,7 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     assert_eq!(asked, 1, "a link may work only once");
     assert!(
         (results(&shared).visits.iter())
-            .filter(|v| v.url.contains("/in/once"))
+            .filter(|v| shows(v, "/in/once"))
             .all(|v| v.findings.is_empty())
     );
 
@@ -275,7 +284,7 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     open_tab(&shared, &format!("{origin}/in/parent"));
     wait_for("the frame of another site", || {
         (results(&shared).visits.iter())
-            .filter(|v| v.url.contains("/in/parent"))
+            .filter(|v| shows(v, "/in/parent"))
             .flat_map(|v| &v.findings)
             .any(|f| f.name == "element.innerHTML" && f.frame_url.starts_with(&other_site))
     });
@@ -286,7 +295,7 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     open_tab(&shared, &format!("{origin}/in/messages"));
     let messages = || {
         (results(&shared).visits.into_iter())
-            .find(|v| v.url.contains("/in/messages"))
+            .find(|v| shows(v, "/in/messages"))
             .unwrap_or_default()
     };
     wait_for("the message", || {
@@ -335,7 +344,7 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     );
     let merges = || {
         (results(&shared).visits.into_iter())
-            .filter(|v| v.url.contains("/in/merge"))
+            .filter(|v| shows(v, "/in/merge"))
             .collect::<Vec<Visit>>()
     };
     wait_for("the polluted prototype", || {
@@ -404,10 +413,14 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
             .all(|v| !v.url.contains("/out/"))
     );
 
-    // Off again: a new page in scope is left alone.
-    clear(&shared);
+    // Off again: a new page in scope is left alone. The pages still open may
+    // have sent something just before.
     set(&shared, Settings::default());
-    std::thread::sleep(Duration::from_millis(300));
+    wait_for("the last calls", || {
+        clear(&shared);
+        std::thread::sleep(Duration::from_millis(300));
+        results(&shared).visits.is_empty()
+    });
     open_tab(&shared, &format!("{origin}/in/after#canary77"));
     wait_for("the page loaded after", || seen("/in/after", false));
     assert!(results(&shared).visits.is_empty());
