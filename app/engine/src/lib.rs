@@ -60,6 +60,7 @@ pub mod recon;
 pub mod reflection;
 pub mod render_page;
 pub mod resource_pool;
+pub mod saved_items;
 pub mod scan;
 #[cfg(test)]
 mod scan_budget;

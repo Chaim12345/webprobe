@@ -189,6 +189,18 @@ pub const OP_NAMES: &[(&str, Op)] = &[
     ("smart-decode", Op::SmartDecode),
 ];
 
+/// The command-line name of an operation: what [`parse_op`] reads.
+pub fn op_name(op: Op) -> String {
+    match op {
+        Op::Hash(spec) => format!("hash:{}", spec.label),
+        _ => OP_NAMES
+            .iter()
+            .find(|(_, o)| *o == op)
+            .map(|(name, _)| (*name).to_string())
+            .unwrap_or_default(),
+    }
+}
+
 /// An operation by its command-line name: one of `OP_NAMES`, or
 /// `hash:LABEL` for an entry of Burp's Hash menu (`hash:SHA-384`). Names are
 /// case-insensitive. `None` for anything else.
@@ -908,7 +920,16 @@ fn smart_decode(input: &str) -> Result<String, String> {
     if input.is_empty() {
         return Err("nothing to decode".into());
     }
+    // The reason never repeats the input: it may be a secret, and the message
+    // goes to logs and terminals.
+    smart_layer(input)
+        .map(|(_, text)| text)
+        .ok_or_else(|| "no decoder layer recognised".into())
+}
 
+/// The layer Smart decode sees on the outside of `input`: the operation that
+/// undoes it, and the text inside.
+fn smart_layer(input: &str) -> Option<(Op, String)> {
     // Burp decodes both the shortest form (`a%20b`) and the fully
     // encoded one (`%61%20%62`).
     let url = url_decode(input);
@@ -916,12 +937,12 @@ fn smart_decode(input: &str) -> Result<String, String> {
         && (url_encode_minimal(&url).eq_ignore_ascii_case(input)
             || url_encode(&url).eq_ignore_ascii_case(input))
     {
-        return Ok(url);
+        return Some((Op::UrlDecode, url));
     }
 
     let html = util::html_decode(input);
     if html != input && util::html_encode(&html) == input {
-        return Ok(html);
+        return Some((Op::HtmlDecode, html));
     }
 
     let cleaned: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
@@ -937,7 +958,7 @@ fn smart_decode(input: &str) -> Result<String, String> {
         && text != input
         && util::b64_encode(&bytes) == cleaned
     {
-        return Ok(text);
+        return Some((Op::Base64Decode, text));
     }
 
     if input.len() >= 2
@@ -949,12 +970,50 @@ fn smart_decode(input: &str) -> Result<String, String> {
         && text != input
         && util::hex_encode(&bytes) == input.to_ascii_lowercase()
     {
-        return Ok(text);
+        return Some((Op::AsciiHexDecode, text));
     }
 
-    // The reason never repeats the input: it may be a secret, and the message
-    // goes to logs and terminals.
-    Err("no decoder layer recognised".into())
+    None
+}
+
+/// The most layers [`smart_layers`] undoes.
+pub const MAX_LAYERS: usize = 8;
+
+/// Undo encoding layers one after the other, as long as Smart decode sees
+/// one: each with the operation that undid it and the text it gave. Empty
+/// when there is none.
+///
+/// The user asked for the first layer. The next ones are taken only when
+/// they cannot well be chance: a short word or a number that happens to be
+/// valid Base64 or hex is the text that was looked for.
+pub fn smart_layers(input: &str) -> Vec<(Op, String)> {
+    let mut layers: Vec<(Op, String)> = Vec::new();
+    while layers.len() < MAX_LAYERS {
+        let from = layers.last().map_or(input, |(_, text)| text.as_str());
+        let Some((op, text)) = smart_layer(from) else {
+            break;
+        };
+        if !layers.is_empty() && !is_sure(op, from, &text) {
+            break;
+        }
+        layers.push((op, text));
+    }
+    layers
+}
+
+/// Whether `op` on `from` undid an encoding and not a coincidence.
+fn is_sure(op: Op, from: &str, text: &str) -> bool {
+    let readable = || {
+        text.chars()
+            .all(|c| !c.is_control() || matches!(c, '\r' | '\n' | '\t'))
+    };
+    match op {
+        Op::Base64Decode => from.len() >= 8 && readable(),
+        Op::AsciiHexDecode => {
+            from.len() >= 8 && !from.bytes().all(|b| b.is_ascii_digit()) && readable()
+        }
+        _ => true,
+    }
 }
 
 #[cfg(test)]
@@ -1248,6 +1307,52 @@ mod tests {
             "not canonical URL encoding"
         );
         assert!(apply(Op::SmartDecode, "").is_err());
+    }
+
+    #[test]
+    fn smart_layers_go_on_until_the_text() {
+        let ops = |input: &str| {
+            smart_layers(input)
+                .into_iter()
+                .map(|(op, _)| op)
+                .collect::<Vec<_>>()
+        };
+        let input = pipeline(
+            "user=admin&id=7",
+            &[Op::AsciiHexEncode, Op::Base64Encode, Op::UrlEncode],
+        );
+        // Escapes such as \\x41 are not a layer Smart decode reads (#925).
+        assert_eq!(ops(&input.unwrap()), [Op::UrlDecode, Op::Base64Decode]);
+        let hex = util::hex_encode(b"user=admin");
+        let layers = smart_layers(&util::b64_encode(hex.as_bytes()));
+        assert_eq!(
+            layers,
+            [
+                (Op::Base64Decode, hex),
+                (Op::AsciiHexDecode, "user=admin".to_string())
+            ]
+        );
+        assert!(smart_layers("plain text").is_empty());
+        assert!(smart_layers("").is_empty());
+    }
+
+    #[test]
+    fn smart_layers_stop_at_a_word_or_a_number() {
+        // The number is valid hex of text, and the word valid Base64 of text.
+        for inner in ["20262122", "SGVs"] {
+            assert!(smart_layer(inner).is_some(), "{inner}");
+            let layers = smart_layers(&util::b64_encode(inner.as_bytes()));
+            assert_eq!(layers, [(Op::Base64Decode, inner.to_string())]);
+        }
+    }
+
+    #[test]
+    fn smart_layers_are_limited() {
+        let mut text = "a b".to_string();
+        for _ in 0..12 {
+            text = url_encode_minimal(&text);
+        }
+        assert_eq!(smart_layers(&text).len(), MAX_LAYERS);
     }
 
     #[test]

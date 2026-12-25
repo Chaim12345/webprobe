@@ -1,11 +1,13 @@
 //! Session handling: the cookie jar, session rules and macros.
 
 use eframe::egui::{self, RichText, Ui};
+use webprobe_core::saved_items::{Kind, SavedAction, has_fixed_value};
 
 use crate::App;
 use crate::background_job::Job;
 use crate::net;
 use crate::net::session_trace::{MAX_TRACES, Step, Trace};
+use crate::saved_items_ui::{Act, SavedItems};
 use crate::theme::{self};
 use crate::tools::hint;
 use crate::widgets::{RowAct, RowMenu, settled, typed};
@@ -591,6 +593,45 @@ fn request_text(ui: &mut Ui, title: &str, request: &[u8]) {
     });
 }
 
+/// #2111: give the rule an action from the library, or save the one it has.
+fn saved_actions_of(
+    ui: &mut Ui,
+    saved: &mut SavedItems,
+    at: usize,
+    rule: &mut net::SessionRule,
+    macros: &[String],
+) {
+    const KIND: Kind = Kind::SessionAction;
+    match saved.show(ui, KIND, at, has_fixed_value(rule)) {
+        Some(Act::Use(name)) => {
+            saved.status = match saved.library().load::<SavedAction>(KIND, &name) {
+                Ok(action) => {
+                    action.put_into(rule);
+                    let mut lines = vec![format!("The rule has the action \"{name}\".")];
+                    lines.extend(action.to_do(macros).iter().map(|line| sentence(line)));
+                    lines.join("\n")
+                }
+                Err(e) => e.to_string(),
+            };
+        }
+        Some(Act::Save { name, keep_value }) => {
+            let action = SavedAction::of(rule, keep_value);
+            let result = saved.library().save(KIND, &name, &action);
+            saved.saved(&name, &action.left_out, result);
+        }
+        None => {}
+    }
+}
+
+/// A line as a sentence: a capital first letter and a full stop.
+fn sentence(line: &str) -> String {
+    let mut letters = line.chars();
+    match letters.next() {
+        Some(first) => format!("{}{}.", first.to_uppercase(), letters.as_str()),
+        None => String::new(),
+    }
+}
+
 pub fn sessions(app: &mut App, ui: &mut Ui) {
     ui.heading(
         RichText::new("Session handling")
@@ -611,6 +652,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         .map(|m| m.name.clone())
         .collect();
     let shared = app.shared.clone();
+    let saved_actions = &mut app.shell.saved_actions;
     let fields = |ui: &mut Ui, rules: &mut Vec<net::SessionRule>| {
         let mut remove = None;
         // Burp applies the rules in order, so order is editable (Up/Down), and
@@ -815,6 +857,12 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                     });
                     check_how(ui, rule, &macro_names);
                 }
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    ui.collapsing("Saved actions", |ui| {
+                        saved_actions_of(ui, saved_actions, i, rule, &macro_names);
+                    });
+                });
                 ui.add_space(4.0);
             });
         }
@@ -1080,6 +1128,90 @@ mod tracer_tests {
             "{shown:?}"
         );
         assert!(!shown.iter().any(|t| t.contains(SECRET)), "{shown:?}");
+    }
+
+    /// #2111: an action saved from one rule is used in another project's.
+    #[test]
+    fn a_saved_action_is_used_in_another_project() {
+        use webprobe_core::saved_items::Library;
+        let at = std::env::temp_dir().join(format!("wp-saved-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        let from = net::SessionRule {
+            action: "run macro".into(),
+            value: "log in".into(),
+            ..net::SessionRule::new()
+        };
+        let library = Library::at(at.clone());
+        let saved = SavedAction::of(&from, false);
+        library.save(Kind::SessionAction, "login", &saved).unwrap();
+
+        let mut app = App::new(net::Shared::in_memory());
+        app.shell.saved_actions.library = Some(library);
+        app.shared.session.rules.lock().push(net::SessionRule {
+            name: "mine".into(),
+            ..net::SessionRule::new()
+        });
+        let ctx = egui::Context::default();
+        for label in ["Saved actions", "login"] {
+            // The section opens over some frames.
+            for _ in 0..40 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+            let at = frame(&mut app, &ctx, Vec::new())
+                .into_iter()
+                .find(|(text, _)| text == label)
+                .unwrap_or_else(|| panic!("no {label}"))
+                .1;
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+            frame(&mut app, &ctx, vec![press(true)]);
+            frame(&mut app, &ctx, vec![press(false)]);
+        }
+        let shown = frame(&mut app, &ctx, Vec::new());
+        let _ = std::fs::remove_dir_all(&at);
+        let rules = app.shared.session.rules.lock();
+        assert_eq!(rules[0].name, "mine");
+        assert_eq!(rules[0].action, "run macro");
+        assert_eq!(rules[0].value, "log in");
+        assert!(
+            shown
+                .iter()
+                .any(|(t, _)| t.contains("This project has no macro \"log in\".")),
+            "{shown:?}"
+        );
+    }
+
+    /// One frame of the page: its texts and where each one is.
+    fn frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1600.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| sessions(app, ui));
+        });
+        let texts = (out.shapes.iter())
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => {
+                    let at = t.pos + t.galley.size() / 2.0;
+                    Some((t.galley.text().to_string(), at))
+                }
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        texts
     }
 
     /// #2025: a "sign request" rule shows its scheme and that scheme's
