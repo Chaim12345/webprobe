@@ -19,6 +19,6 @@ pub use webprobe_engine_base::{
     live_active, log_expr, logger_export, macros, mr_script, net, param_discovery, param_issues,
     port_scan, project, project_files, recon, reflection, render_page, resource_pool, saved_items,
     scan, scan_config, scan_library, scan_library_builtin, scan_send, search, semantic_diff,
-    sensitive, signing, steady, subdomains, target_analysis, tasks, tech_detect, tool_settings,
-    traffic_log, vhost_discovery, viewstate,
+    sensitive, signing, simulate_testing, steady, subdomains, target_analysis, tasks, tech_detect,
+    tool_settings, traffic_log, vhost_discovery, viewstate,
 };

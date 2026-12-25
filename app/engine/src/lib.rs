@@ -76,6 +76,7 @@ pub mod search;
 pub mod semantic_diff;
 pub mod sensitive;
 pub mod signing;
+pub mod simulate_testing;
 pub mod steady;
 pub mod subdomains;
 pub mod target_analysis;

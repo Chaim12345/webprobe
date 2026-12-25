@@ -165,6 +165,7 @@ mod settings_names;
 mod settings_pages;
 mod short_names_ui;
 mod shortcuts;
+mod simulate_ui;
 mod site_index;
 mod site_map;
 mod site_nodes;

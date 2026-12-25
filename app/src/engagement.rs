@@ -72,6 +72,8 @@ pub struct State {
     /// Engagement tools > Find sensitive data.
     pub sensitive: crate::sensitive_ui::State,
     pub cve_list: crate::cve_list_ui::State,
+    /// Engagement tools > Simulate manual testing.
+    pub simulate: crate::simulate_ui::State,
 }
 
 /// (URL, text) rows of the Find results window.
@@ -861,6 +863,8 @@ pub enum Tool {
     Analyze,
     Discover,
     Schedule,
+    /// Opens its own window, which says what it sends before it starts.
+    SimulateTesting,
     /// A Contents row only; the caller has the row's messages and makes it.
     CsrfPoc,
     GraphqlOperations,
@@ -911,6 +915,11 @@ pub(crate) const ENGAGEMENT_TOOLS: &[(&str, Tool, &str)] = &[
         "Schedule task",
         Tool::Schedule,
         "Scan this URL, pause or resume tasks, or save the project at a set time",
+    ),
+    (
+        crate::simulate_ui::LABEL,
+        Tool::SimulateTesting,
+        "Send common test inputs in the parameters of this branch's recorded requests, at irregular intervals. In scope only; a window says what it sends before it starts.",
     ),
     ("Generate CSRF PoC", Tool::CsrfPoc, ""),
     (
@@ -1016,6 +1025,7 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
         }
         Tool::Discover => app.eng.discovery.open_for(origin, branch),
         Tool::Schedule => app.eng.schedule.open_for(&url),
+        Tool::SimulateTesting => app.eng.simulate.open_for(&app.shared, origin, branch),
         // The caller has the row's request and opens these itself.
         Tool::CsrfPoc | Tool::SmugglingProbe => {}
         Tool::GraphqlOperations => {
@@ -1397,6 +1407,7 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
     crate::smuggling_probe_ui::window(app, ctx);
     crate::short_names_ui::window(app, ctx);
     crate::sensitive_ui::window(app, ctx);
+    crate::simulate_ui::window(app, ctx);
 }
 
 /// Burp's in-browser session recovery prompt: a "check session" rule found
