@@ -89,7 +89,7 @@ impl std::fmt::Debug for OAuth2 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let shown: [(&str, &dyn std::fmt::Debug); 6] = [
             ("grant", &self.grant),
-            ("token_url", &self.token_url),
+            ("token_url", &super::fetch::shown_url(&self.token_url)),
             ("auth_url", &self.auth_url),
             ("client_id", &self.client_id),
             ("username", &self.username),
