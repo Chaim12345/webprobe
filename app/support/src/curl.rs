@@ -23,6 +23,28 @@ impl CurlError {
     pub fn is_not_found(&self) -> bool {
         matches!(self, CurlError::Failed(said) if said.contains("404"))
     }
+
+    /// The server was reached and failed, or the connection broke: the same
+    /// request can succeed a moment later. Not a download that ran into its
+    /// time limit, which would take as long again, and not a name that
+    /// cannot be resolved, which is what a machine without a network says.
+    pub fn may_pass(&self) -> bool {
+        let CurlError::Failed(said) = self else {
+            return false;
+        };
+        let code = said.strip_prefix('(').and_then(|s| s.split_once(')'));
+        match code.and_then(|(code, _)| code.parse::<u8>().ok()) {
+            // --fail: the status is the last word.
+            Some(22) => {
+                let status = said.rsplit(' ').next().and_then(|s| s.parse::<u16>().ok());
+                status.is_some_and(|s| matches!(s, 408 | 429 | 500..=599))
+            }
+            // Refused, cut short, the TLS handshake broken off, no answer,
+            // not sent or not received, an HTTP/2 connection or stream ended.
+            Some(7 | 16 | 18 | 35 | 52 | 55 | 56 | 92) => true,
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for CurlError {
@@ -168,9 +190,56 @@ fn failed(said: &[u8]) -> CurlError {
     CurlError::Failed(said.to_string())
 }
 
+/// [`get`] over plain HTTP, straight to a server of a test.
+#[cfg(test)]
+pub(crate) fn get_plain(url: &str) -> Result<Vec<u8>, CurlError> {
+    let limit = Limit {
+        bytes: 1 << 20,
+        seconds: 20,
+    };
+    let https = command(url, None, limit);
+    let mut cmd = Command::new(https.get_program());
+    let plain = |a: &std::ffi::OsStr| {
+        if a == "=https" {
+            "=http".into()
+        } else {
+            a.to_owned()
+        }
+    };
+    cmd.args(["--disable", "--noproxy", "*"])
+        .args(https.get_args().skip(1).map(plain))
+        .stdin(Stdio::null());
+    run(cmd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_can_pass_is_told_from_what_stays() {
+        let may_pass = |said: &str| failed(format!("curl: {said}\n").as_bytes()).may_pass();
+        for passes in [
+            "(22) The requested URL returned error: 503",
+            "(22) The requested URL returned error: 429",
+            "(7) Failed to connect to a.test port 443: Couldn't connect to server",
+            "(56) Recv failure: Connection reset by peer",
+        ] {
+            assert!(may_pass(passes), "{passes}");
+        }
+        for stays in [
+            "(22) The requested URL returned error: 403",
+            // Whoever asks knows whether the file is there.
+            "(22) The requested URL returned error: 404",
+            "(6) Could not resolve host: a.test",
+            "(28) Operation timed out after 600000 milliseconds",
+            "(63) Maximum file size exceeded",
+            "",
+        ] {
+            assert!(!may_pass(stays), "{stays}");
+        }
+        assert!(!CurlError::NotInstalled.may_pass());
+    }
 
     /// A stand-in for curl.
     #[cfg(unix)]

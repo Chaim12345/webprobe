@@ -78,7 +78,7 @@ fn scan_ops() -> Option<&'static ScanOps> {
 #[derive(Clone, Default)]
 struct TaskSignal(Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>);
 
-pub(crate) fn notify_change(shared: &Shared) {
+pub fn notify_change(shared: &Shared) {
     let signal: TaskSignal = shared.tool_state.get_or_insert();
     let (count, changed) = &*signal.0;
     *count
@@ -90,7 +90,7 @@ pub(crate) fn notify_change(shared: &Shared) {
 /// Wait for the next queue or task-state change, at most `at_most`. The
 /// bound covers what is not signalled here: the scanner going idle and the
 /// stop flag, which other modules set.
-pub(crate) fn wait_for_change(shared: &Shared, at_most: Duration) {
+pub fn wait_for_change(shared: &Shared, at_most: Duration) {
     let signal: TaskSignal = shared.tool_state.get_or_insert();
     let (count, changed) = &*signal.0;
     let guard = count

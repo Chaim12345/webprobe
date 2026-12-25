@@ -2,9 +2,6 @@ use std::io::{Read, Write};
 use std::sync::mpsc;
 use std::time::Duration;
 
-#[cfg(feature = "agent")]
-use serde_json::{Value, json};
-
 use super::*;
 use crate::tool_settings::{self, ToolSettings};
 
@@ -193,79 +190,6 @@ fn server() -> (u16, mpsc::Receiver<String>) {
     (port, rx)
 }
 
-#[cfg(feature = "agent")]
-fn tagged_post(port: u16) -> String {
-    format!(
-        "POST /a HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 40\r\nConnection: close\r\n\r\nv=<@base64-encode>hello</@base64-encode>"
-    )
-}
-
-#[cfg(feature = "agent")]
-fn tool(shared: &std::sync::Arc<Shared>, port: u16, name: &str, args: Value) -> Value {
-    let origin = format!("http://127.0.0.1:{port}");
-    crate::agent::artex::catalog::call(
-        shared,
-        1,
-        "test",
-        "goal",
-        std::slice::from_ref(&origin),
-        name,
-        args,
-    )
-}
-
-#[cfg(feature = "agent")]
-#[test]
-fn the_agent_repeater_send_expands_only_with_the_switch_on() {
-    let (port, rx) = server();
-    let shared = Shared::in_memory();
-    let send = || {
-        tool(
-            &shared,
-            port,
-            "repeater_send",
-            json!({"host": "127.0.0.1", "port": port, "request": tagged_post(port)}),
-        )
-    };
-    assert_eq!(send()["ok"], true);
-    let seen = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(
-        seen.ends_with("v=<@base64-encode>hello</@base64-encode>"),
-        "{seen}"
-    );
-
-    let set = tool(
-        &shared,
-        port,
-        "settings_set",
-        json!({"repeater_expand_tags": true}),
-    );
-    assert_eq!(set["ok"], true, "{set}");
-    assert!(switched_on(&shared, TagTool::Repeater));
-    assert!(!switched_on(&shared, TagTool::Intruder));
-    let sent = send();
-    assert_eq!(sent["ok"], true, "{sent}");
-    let seen = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(seen.contains("Content-Length: 10\r\n"), "{seen}");
-    assert!(seen.ends_with("\r\n\r\nv=aGVsbG8="), "{seen}");
-    let rows = shared.history.proxied_snapshot();
-    assert!(
-        rows.iter()
-            .any(|e| e.note.as_deref().is_some_and(|n| n.ends_with(MARK))),
-        "the history row is marked"
-    );
-
-    let bad = tool(
-        &shared,
-        port,
-        "repeater_send",
-        json!({"host": "127.0.0.1", "port": port, "request": "GET /<@nope> HTTP/1.1\r\n\r\n"}),
-    );
-    assert_eq!(bad["ok"], false, "{bad}");
-    assert!(bad.to_string().contains("unknown conversion tag"), "{bad}");
-    assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
-}
-
 #[test]
 fn an_intruder_attack_converts_the_payload_inside_a_tag() {
     use crate::intruder_run::{AttackSettings, RetryConfig};
@@ -339,23 +263,6 @@ fn a_payload_is_never_read_as_a_tag_and_a_bad_template_does_not_start() {
     ));
     switch(&shared, false, false);
     assert!(check_template(&shared, &bad).is_ok());
-}
-
-#[cfg(feature = "agent")]
-#[test]
-fn the_tags_expand_tool_converts_text_without_sending() {
-    let shared = Shared::in_memory();
-    let done = tool(
-        &shared,
-        1,
-        "tags_expand",
-        json!({"text": "a <@base64-encode>hi</@base64-encode>"}),
-    );
-    assert_eq!(done["ok"], true, "{done}");
-    let content: Value = done["content"].as_str().unwrap().parse().unwrap();
-    assert_eq!(content["result"], "a aGk=");
-    let bad = tool(&shared, 1, "tags_expand", json!({"text": "<@md5>"}));
-    assert_eq!(bad["ok"], false, "{bad}");
 }
 
 // ---------- Tags with arguments ----------
@@ -861,63 +768,4 @@ fn the_projects_tags_are_read_from_a_file_without_running_and_used_by_a_send() {
     // A project saved before there were custom tags has none.
     let old: ToolSettings = serde_json::from_str(r#"{"repeater_expand_tags":true}"#).unwrap();
     assert!(old.custom_tags.is_empty() && old.repeater_expand_tags);
-}
-
-#[cfg(feature = "agent")]
-#[test]
-fn the_tools_define_list_use_and_remove_a_tag() {
-    let shared = Shared::in_memory();
-    let call = |name: &str, args: Value| {
-        let done = tool(&shared, 1, name, args);
-        let content = done["content"].as_str().unwrap_or_default().to_string();
-        (
-            done["ok"] == true,
-            content.parse::<Value>().unwrap_or(Value::String(content)),
-        )
-    };
-    let (ok, defined) = call(
-        "conversion_tags_edit",
-        json!({"action": "set", "name": "sign", "params": ["key"],
-               "body": "<@hmac-md5($key)>$input</@hmac-md5>", "note": "request signature"}),
-    );
-    assert!(ok, "{defined}");
-    let (ok, listed) = call("conversion_tags_edit", json!({"action": "list"}));
-    assert!(ok, "{listed}");
-    assert_eq!(listed["tags"][0]["use"], "<@sign('key')>text</@sign>");
-    assert_eq!(listed["tags"][0]["note"], "request signature");
-    let with_arguments = listed["tags_with_arguments"].to_string();
-    assert!(
-        with_arguments
-            .contains("<@aes-encrypt('key','AES/CBC/PKCS5Padding','iv')>text</@aes-encrypt>")
-    );
-    assert!(with_arguments.contains("<@uppercase>text</@uppercase>"));
-
-    let (ok, expanded) = call(
-        "tags_expand",
-        json!({"text": "<@sign(Jefe)>what do ya want for nothing?</@sign>"}),
-    );
-    assert!(ok, "{expanded}");
-    assert_eq!(expanded["result"], "750c783e6ab0b503eaa86e310a5db738");
-
-    // What cannot be used is not saved.
-    for (name, body, why) in [
-        ("md5", "$input", "built-in tag"),
-        ("again", "<@again>$input</@again>", "uses itself"),
-        ("bad", "<@nope>$input</@nope>", "unknown conversion tag"),
-    ] {
-        let (ok, refused) = call(
-            "conversion_tags_edit",
-            json!({"action": "set", "name": name, "body": body}),
-        );
-        assert!(!ok && refused.to_string().contains(why), "{refused}");
-    }
-    assert_eq!(tool_settings::get(&shared).custom_tags.len(), 1);
-    let (ok, removed) = call(
-        "conversion_tags_edit",
-        json!({"action": "remove", "name": "SIGN"}),
-    );
-    assert!(ok, "{removed}");
-    assert!(tool_settings::get(&shared).custom_tags.is_empty());
-    let (ok, _) = call("tags_expand", json!({"text": "<@sign(k)>x</@sign>"}));
-    assert!(!ok);
 }

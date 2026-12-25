@@ -5,7 +5,7 @@ use crate::net::{LiveCrawlOptions, LiveKind, SendContext, observe_exchange};
 use crate::net::{LiveTask, LiveUrlScope, live_tasks};
 use std::io::{Read, Write};
 use std::time::Duration;
-use webprobe_engine::live_active::*;
+use webprobe_engine_base::live_active::*;
 use webprobe_support::sync::Mutex;
 
 /// A loopback site that records each request line.

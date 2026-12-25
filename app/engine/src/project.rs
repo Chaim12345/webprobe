@@ -18,6 +18,9 @@ pub mod hold;
 pub mod kept;
 pub mod recovery_log;
 pub(crate) mod session_tools;
+/// For the test of the agent's Burp import, in the crate above.
+#[cfg(any(test, feature = "test-support"))]
+pub use session_tools::repeaters_of;
 
 pub use crate::burp_origin::ProjectBurpOrigin;
 pub use crate::scan_config::{ProjectLibraryConfig, ProjectScanner};

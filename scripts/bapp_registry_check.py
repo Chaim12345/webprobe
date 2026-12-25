@@ -31,7 +31,7 @@ so no credentials are in reach of the jar. --no-sandbox disables this (the
 report says so); when bwrap is unavailable or cannot create the sandbox the
 run falls back to a cleared environment and the report names the gap.
 
-Needs the engine lib test binary (cargo test -p webprobe-engine --locked
+Needs the engine lib test binary (cargo test -p webprobe-engine-base --locked
 --lib --no-run), a JDK 21 java, the pinned Montoya API jar and the pinned
 legacy Extender API jar (the same two .github/actions/montoya-api verifies
 for the jvm-bridge job).
@@ -353,7 +353,7 @@ def main():
     p.add_argument("--currentlist", default=None,
                    help="use this saved store list instead of fetching it")
     p.add_argument("--test-binary", required=True,
-                   help="the engine lib test binary (webprobe_engine-*)")
+                   help="the engine lib test binary (webprobe_engine_base-*)")
     p.add_argument("--java", default=os.environ.get("WEBPROBE_JAVA", "java"))
     p.add_argument("--montoya-jar", default=os.environ.get("WEBPROBE_BURP_JAR"))
     p.add_argument("--legacy-jar", default=os.environ.get("WEBPROBE_BURP_LEGACY_JAR"))

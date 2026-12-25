@@ -72,7 +72,8 @@ class ScopeTests(unittest.TestCase):
 class DraftTests(unittest.TestCase):
     def test_a_path_belongs_to_the_nearest_member(self):
         for path, crate in {
-            "app/engine/src/net.rs": "webprobe-engine",
+            "app/engine/src/net.rs": "webprobe-engine-base",
+            "app/agent/src/agent/mod.rs": "webprobe-agent",
             "app/h3up/src/lib.rs": "webprobe-h3",
             "app/src/main.rs": "webprobe",
             "app/tests/fixture.md": "webprobe",
@@ -91,7 +92,7 @@ class DraftTests(unittest.TestCase):
     def test_the_filter_names_each_changed_crate_once(self):
         self.assertEqual(
             scope.test_filter(["app/src/a.rs", "app/src/b.rs", "app/engine/src/net.rs", "docs/x.md"]),
-            "package(=webprobe) or package(=webprobe-engine)")
+            "package(=webprobe) or package(=webprobe-engine-base)")
 
     def outputs(self, event, paths):
         with tempfile.TemporaryDirectory() as d:
@@ -103,7 +104,7 @@ class DraftTests(unittest.TestCase):
 
     def test_only_a_draft_leaves_out_the_full_suite(self):
         code, docs = [["app/engine/src/net.rs"]], [["README.md"]]
-        engine = "package(=webprobe-engine)"
+        engine = "package(=webprobe-engine-base)"
         for event, paths, want in [
             ({"pull_request": {"draft": True}}, code, ("true", "false", engine)),
             ({"pull_request": {"draft": False}}, code, ("true", "true", "all()")),

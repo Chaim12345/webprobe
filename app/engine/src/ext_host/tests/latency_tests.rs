@@ -6,7 +6,7 @@
 //! and there are pauses between them in which every thread goes to sleep. These
 //! are measured here, through the same four functions the proxy calls. Not a
 //! pass/fail check; run it on a quiet machine:
-//! `cargo test -p webprobe-engine --release -- --ignored m0_dispatch --nocapture`
+//! `cargo test -p webprobe-engine-base --release -- --ignored m0_dispatch --nocapture`
 
 use super::*;
 use std::fmt::Write as _;

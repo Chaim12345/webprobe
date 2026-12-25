@@ -39,7 +39,7 @@ webprobe-xss = { path = "../xss" }
 webprobe-js-static = { path = "../js_static" }
 webprobe-intruder = { path = "../intruder" }
 webprobe-codec = { path = "../codec" }
-webprobe-engine = { path = "../engine" }
+webprobe-engine = { path = "../engine_facade" }
 webprobe-collab = { path = "../collab" }
 webprobe-upstream = { path = "../upstream" }
 webprobe-tls-cert = { path = "../tls_cert" }
@@ -108,7 +108,7 @@ oxc_syntax = "=0.146.0"
 # only under engine's cfg(test) or test-ca feature; core test builds link the
 # normal engine copy, so enable test-ca here or plain
 # `cargo test -p webprobe-core` would load/create the real user CA.
-webprobe-engine = { path = "../engine", features = ["test-ca"] }
+webprobe-engine = { path = "../engine_facade", features = ["test-ca"] }
 # The Wasm adapter tests build guests from WAT (already in the tree as
 # wasmext's dev-dependency; licence table is in the slice PR).
 wat = "1"

@@ -425,7 +425,7 @@ fn history_search_keeps_its_old_arguments_and_takes_the_search_options() {
 /// Run the native loop with a real OpenAI-compatible model. Ignored by
 /// default: set `WEBPROBE_AGENT_AI_ENDPOINT`, `WEBPROBE_AGENT_AI_MODEL` and
 /// `WEBPROBE_AGENT_AI_KEY`, then run
-/// `cargo test -p webprobe-engine --features agent --lib --locked \
+/// `cargo test -p webprobe-engine-base --features agent --lib --locked \
 ///  agent::artex::tests::real_model -- --ignored --nocapture`.
 /// The loopback fixture reflects the query, so a capable model can read the
 /// history, record the fact and prove the goal without crafting base64.

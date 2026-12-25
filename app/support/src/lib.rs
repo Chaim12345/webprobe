@@ -52,6 +52,7 @@ pub mod program;
 #[cfg(test)]
 mod property_tests;
 pub mod redirect;
+pub mod retry;
 pub mod sandbox;
 pub mod scan_filter;
 pub mod seq_bits;

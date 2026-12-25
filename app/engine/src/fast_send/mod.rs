@@ -287,5 +287,7 @@ pub fn start(shared: &Arc<Shared>, plan: Plan) -> Result<Arc<Run>, FastSendError
     Ok(run)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod site_tests;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

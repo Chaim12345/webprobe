@@ -1,7 +1,7 @@
 // Tests of `net::intercept_all_tests` that run real checks, and the helpers they use.
 
 use crate::checks::*;
-use webprobe_engine::net::*;
+use webprobe_engine_base::net::*;
 
 /// A response the rules select is held in the Intercept queue; Forward
 /// with an edit delivers the edited response to the client.
