@@ -38,6 +38,7 @@ pub const SINKS: &[&str] = &[
     "xhr.setRequestHeader.name",
     "xhr.setRequestHeader.value",
     "websocket",
+    "postMessage",
     "script.text",
     "input.value",
     "anchor.href",

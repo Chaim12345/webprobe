@@ -318,6 +318,98 @@
       define(element, "setAttribute", d3);
     } catch (e) {}
 
+    // --- Web messages. ---
+    // Each message this window gets is told to WebProbe, and after the
+    // page's own handlers have run, which parts of it they read. A handler
+    // that never reads where a message comes from trusts every sender.
+    try {
+      var MAX_MESSAGES = 100;
+      var messages = 0;
+      var listeners = 0;
+      // The message being handled now, and what was read of it.
+      var handled = null;
+      var read = null;
+      var part = function (name, flag) {
+        var d = getOwn(MessageEvent.prototype, name);
+        var original = d.get;
+        d.get = function () {
+          if (handled !== null && this === handled) { read[flag] = 1; }
+          return apply(original, this, []);
+        };
+        define(MessageEvent.prototype, name, d);
+        return original;
+      };
+      var realData = part("data", "d");
+      var realOrigin = part("origin", "o");
+      var realSource = part("source", "s");
+      var later = window.setTimeout;
+      var tell = function (message) {
+        try { send(SECRET + stringify(message)); } catch (e) {}
+      };
+      apply(listen, window, ["message", function (event) {
+        try {
+          if (messages >= MAX_MESSAGES) { return; }
+          messages++;
+          var data = apply(realData, event, []);
+          var kind = typeof data === "string" ? "text" : "json";
+          var text = kind === "text" ? data : stringify(data);
+          if (typeof text !== "string") { kind = "other"; text = ""; }
+          var from = apply(realSource, event, []);
+          var message = create(null);
+          message.k = "message";
+          message.i = messages;
+          message.v = cut(text, 0, 4000);
+          message.l = text.length;
+          message.t = kind;
+          message.g = apply(realOrigin, event, []);
+          message.r = from === window ? "this window" : from === null ? "none"
+            : from === window.parent ? "the frame around it" : from === window.opener ? "the window that opened it" : "another window";
+          // No script can change this property of an event.
+          message.w = event.isTrusted ? 1 : 0;
+          message.h = listeners;
+          message.u = location.href;
+          tell(message);
+          var mine = create(null);
+          mine.k = "handled"; mine.i = messages; mine.d = 0; mine.o = 0; mine.s = 0;
+          handled = event;
+          read = mine;
+          // After every handler of the page has had the message.
+          apply(later, window, [function () {
+            if (handled === event) { handled = null; }
+            tell(mine);
+          }, 0]);
+        } catch (e) {}
+      }, true]);
+      // How many handlers the page has for messages.
+      var d5 = getOwn(EventTarget.prototype, "addEventListener");
+      var realListen = d5.value;
+      d5.value = function (type) {
+        if (type === "message" && (this === window || this === undefined)) { listeners++; }
+        return apply(realListen, this, arguments);
+      };
+      define(EventTarget.prototype, "addEventListener", d5);
+      var d6 = getOwn(window, "onmessage");
+      if (d6 && d6.set && d6.configurable) {
+        var realOnMessage = d6.set;
+        d6.set = function (handler) {
+          if (typeof handler === "function") { listeners++; }
+          return apply(realOnMessage, this, [handler]);
+        };
+        define(window, "onmessage", d6);
+      }
+      // A message this window sends to itself with the canary in it.
+      var d7 = getOwn(window, "postMessage");
+      var realPost = d7.value;
+      d7.value = function (message) {
+        try {
+          var text = typeof message === "string" ? message : stringify(message);
+          if (typeof text === "string") { report("sink", "postMessage", text, true); }
+        } catch (e) {}
+        return apply(realPost, this, arguments);
+      };
+      define(window, "postMessage", d7);
+    } catch (e) {}
+
     // --- Sources. ---
     // Read by the page: the place of the read is known.
     getter(doc, "cookie", "document.cookie");
