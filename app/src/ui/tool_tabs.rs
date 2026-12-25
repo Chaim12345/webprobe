@@ -397,6 +397,8 @@ pub(super) fn column(app: &mut App, ui: &mut Ui) {
     };
     egui::Panel::left("tool_column")
         .resizable(false)
+        // Drawn below, in the colour of the other lines.
+        .show_separator_line(false)
         .exact_size(width)
         .frame(egui::Frame::default().fill(theme::surface()))
         .show(ui, |ui| {
@@ -491,11 +493,14 @@ pub(super) fn column(app: &mut App, ui: &mut Ui) {
                     }
                 });
             let foot = egui::Rect::from_min_max(
-                egui::pos2(all.left() + 8.0, all.bottom() - buttons + 6.0),
-                egui::pos2(all.right() - 4.0, all.bottom()),
+                egui::pos2(
+                    all.left() + if narrow { 0.0 } else { 8.0 },
+                    all.bottom() - buttons + 6.0,
+                ),
+                all.right_bottom(),
             );
             let layout = if narrow {
-                egui::Layout::top_down(egui::Align::Min)
+                egui::Layout::top_down(egui::Align::Center)
             } else {
                 egui::Layout::left_to_right(egui::Align::Min)
             };

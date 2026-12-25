@@ -4,8 +4,8 @@
 use crate::theme;
 use crate::ui_prefs::{
     Colors, Corner, Editor, EditorTheme, EditorView, EvidenceTabs, Feel, Fonts, Rgb, STATUS_ITEMS,
-    StatusBar, TOOLBAR_ITEMS, TabStyle, Tables, TimeFormat, Toasts, ToolTabs, UiPrefs, export_theme, get,
-    read_theme, update, write_theme,
+    StatusBar, TOOLBAR_ITEMS, TabStyle, Tables, TimeFormat, Toasts, ToolTabs, UiPrefs,
+    export_theme, get, read_theme, update, write_theme,
 };
 
 /// "Title bar actions": the user's own buttons in the menu bar, in order.
