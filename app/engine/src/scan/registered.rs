@@ -109,3 +109,14 @@ pub fn audit_can_run(shared: &Shared) -> bool {
     shared.event(Level::Error, "scan.no_checks", NOT_REGISTERED, &[]);
     false
 }
+
+/// Whether proxied exchanges can be audited. With checks missing the log says
+/// so once, not for every exchange.
+pub fn live_audit_can_run(shared: &Shared) -> bool {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    if checks_registered() {
+        return true;
+    }
+    SAID.call_once(|| shared.event(Level::Error, "scan.no_checks", NOT_REGISTERED, &[]));
+    false
+}

@@ -264,6 +264,14 @@ final class Bridge {
         return fallback;
     }
 
+    private static String exportOptions(String op, Object[] a) {
+        if (a.length == 1 && a[0] == null) throw new NullPointerException("Cannot read the array length because \"<local4>\" is null");
+        StringBuilder paths = new StringBuilder("{\"paths\":[");
+        Object[] given = a.length == 1 && a[0] instanceof String[] s ? s : a;
+        for (int i = 0; i < given.length; i++) paths.append(i > 0 ? "," : "").append(Wire.Json.esc(String.valueOf(given[i])));
+        return String.valueOf(Wire.call(op, paths.append("]}").toString()));
+    }
+
     /** Options import: Burp refuses null and text that is not JSON with one
      *  message. */
     private static void importOptions(String call, Object json) {
@@ -318,13 +326,7 @@ final class Bridge {
                 .on("commandLineArguments", a -> List.of())
                 // Only what WebProbe models in Burp's shape: the proxy
                 // listener and the HTTP/2 switch. Other paths come back empty.
-                .on("exportProjectOptionsAsJson", a -> {
-                    if (a.length == 1 && a[0] == null) throw new NullPointerException("Cannot read the array length because \"<local4>\" is null");
-                    StringBuilder paths = new StringBuilder("{\"paths\":[");
-                    Object[] given = a.length == 1 && a[0] instanceof String[] s ? s : a;
-                    for (int i = 0; i < given.length; i++) paths.append(i > 0 ? "," : "").append(Wire.Json.esc(String.valueOf(given[i])));
-                    return String.valueOf(Wire.call("suite.project-options", paths.append("]}").toString()));
-                })
+                .on("exportProjectOptionsAsJson", a -> exportOptions("suite.project-options", a))
                 // Applies what WebProbe models (the HTTP/2 switch); proxy
                 // listener changes and every other setting are reported in
                 // the event log and left as they are. Invalid JSON throws.
@@ -336,13 +338,7 @@ final class Bridge {
                 // (user_options.misc.api). Import stores them; the running
                 // API server is not rebound by an extension. Invalid JSON
                 // throws, as for project options.
-                .on("exportUserOptionsAsJson", a -> {
-                    if (a.length == 1 && a[0] == null) throw new NullPointerException("Cannot read the array length because \"<local4>\" is null");
-                    StringBuilder paths = new StringBuilder("{\"paths\":[");
-                    Object[] given = a.length == 1 && a[0] instanceof String[] s ? s : a;
-                    for (int i = 0; i < given.length; i++) paths.append(i > 0 ? "," : "").append(Wire.Json.esc(String.valueOf(given[i])));
-                    return String.valueOf(Wire.call("suite.user-options", paths.append("]}").toString()));
-                })
+                .on("exportUserOptionsAsJson", a -> exportOptions("suite.user-options", a))
                 .on("importUserOptionsFromJson", a -> {
                     importOptions("suite.import-user-options", a[0]);
                     return null;

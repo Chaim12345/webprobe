@@ -4,8 +4,9 @@
 //! it is Swing in the extension's own window, so the message goes there by
 //! itself: selecting one in Repeater, Proxy history or Intercept hands it to
 //! the editors, the pane lists the ones that handle it, and a request edited
-//! there comes back. An edit is of the text the editor was given: when the
-//! text has been changed here since, the edit is dropped.
+//! there comes back when the user leaves the editor. An edit is of the text
+//! the editor was given: when the text has been changed here since, the edit
+//! is dropped.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -16,8 +17,9 @@ use webprobe_core::ext_host::{MenuMessage, ProxyHooks};
 use webprobe_core::net::Shared;
 use webprobe_core::sync::Mutex;
 
-/// How often a window that is open is asked for an edit.
-const POLL: Duration = Duration::from_millis(300);
+/// How often a window that is open is asked for an edit. It tells one when
+/// the user leaves it, and they may be on their way to Send or Forward.
+const POLL: Duration = Duration::from_millis(100);
 /// How often it is looked whether a window was opened.
 const LOOK: Duration = Duration::from_secs(1);
 /// Text being typed goes to the editors once it rests for this long.
@@ -315,7 +317,7 @@ fn work(shared: &Shared, ctx: &egui::Context, jobs: &Receiver<Job>, found: &Mute
         let mut news = false;
         // Before another message takes its place in the editors.
         if let Some(now) = &mut current {
-            news |= now.ask(found);
+            news |= now.ask(found, message.is_some());
         }
         if let Some(new) = message {
             current = hand_over(shared, new, found);
@@ -377,8 +379,9 @@ fn hand_over(shared: &Shared, new: Message, found: &Mutex<Found>) -> Option<Curr
 }
 
 impl Current {
-    /// Ask the open windows for an edit; whether there is one.
-    fn ask(&mut self, found: &Mutex<Found>) -> bool {
+    /// Ask the open windows for an edit; whether there is one. It is the `last`
+    /// time when another message takes the place of this one.
+    fn ask(&mut self, found: &Mutex<Found>, last: bool) -> bool {
         let Some(target) = self.target.clone() else {
             return false;
         };
@@ -391,7 +394,7 @@ impl Current {
             if !(open || was_open) {
                 continue;
             }
-            let Some(request) = hook.edited_request() else {
+            let Some(request) = hook.edited_request(last) else {
                 continue;
             };
             any = true;

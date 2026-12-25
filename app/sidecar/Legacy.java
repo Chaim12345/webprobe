@@ -1568,7 +1568,6 @@ final class Legacy {
     @SuppressWarnings("unchecked")
     private static Object variations(List<Object> initial) {
         List<java.util.Map<burp.api.montoya.http.message.responses.analysis.AttributeType, Object>> seen = new ArrayList<>();
-        Runnable[] noop = {};
         Api.Obj[] self = new Api.Obj[1];
         Api.Obj o = Api.obj();
         java.util.function.Consumer<Object[]> add = rs -> {
@@ -1719,36 +1718,29 @@ final class Legacy {
                 .text(name + "=" + value));
     }
 
-    private static String paramName(Object p) { return invokeString(p, "getName"); }
+    private static String paramName(Object p) { return (String) ofParam(p, "getName"); }
 
-    private static String paramValue(Object p) { return invokeString(p, "getValue"); }
+    private static String paramValue(Object p) { return (String) ofParam(p, "getValue"); }
 
-    private static String invokeString(Object o, String m) {
-        try { return (String) cls("burp.IParameter").getMethod(m).invoke(o); } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
+    private static Object ofParam(Object p, String getter) {
+        try { return cls("burp.IParameter").getMethod(getter).invoke(p); } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
     }
 
     private static byte[] editParam(byte[] raw, Object legacyParam, char mode) {
-        try {
-            Class<?> c = cls("burp.IParameter");
-            String name = (String) c.getMethod("getName").invoke(legacyParam);
-            String value = (String) c.getMethod("getValue").invoke(legacyParam);
-            byte type = (Byte) c.getMethod("getType").invoke(legacyParam);
-            HttpRequest req = (HttpRequest) Messages.request(raw, new Messages.Svc("", 80, false), null, HttpRequest.class);
-            var hp = Messages.parameter(name, value, typeOf(type));
-            HttpRequest out = switch (mode) {
-                case 'a' -> req.withAddedParameters(hp);
-                // Burp's updateParameter adds a missing parameter (Param Miner's
-                // bulk guess relies on that), and moves an updated parameter to
-                // the end; Montoya's update does neither (#631, #1018).
-                case 'u' -> req.hasParameter(name, typeOf(type))
-                        ? req.withRemovedParameters(hp).withAddedParameters(hp)
-                        : req.withAddedParameters(hp);
-                default -> req.withRemovedParameters(hp);
-            };
-            return out.toByteArray().getBytes();
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        HttpRequest req = (HttpRequest) Messages.request(raw, new Messages.Svc("", 80, false), null, HttpRequest.class);
+        var type = typeOf((Byte) ofParam(legacyParam, "getType"));
+        var hp = Messages.parameter(paramName(legacyParam), paramValue(legacyParam), type);
+        HttpRequest out = switch (mode) {
+            case 'a' -> req.withAddedParameters(hp);
+            // Burp's updateParameter adds a missing parameter (Param Miner's
+            // bulk guess relies on that), and moves an updated parameter to
+            // the end; Montoya's update does neither (#631, #1018).
+            case 'u' -> req.hasParameter(hp.name(), type)
+                    ? req.withRemovedParameters(hp).withAddedParameters(hp)
+                    : req.withAddedParameters(hp);
+            default -> req.withRemovedParameters(hp);
+        };
+        return out.toByteArray().getBytes();
     }
 
     private static byte[] toggleMethod(byte[] raw) {

@@ -43,7 +43,7 @@ impl ProxyHooks for Fake {
         (self.1.got.lock()).push((request, show.map(str::to_string)));
         tabs
     }
-    fn edited_request(&self) -> Option<Vec<u8>> {
+    fn edited_request(&self, _now: bool) -> Option<Vec<u8>> {
         self.1.edit.lock().take()
     }
 }
