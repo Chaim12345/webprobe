@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, Ui};
 use webprobe_core::inspector::Section;
 
 use crate::App;
-use crate::msgpane::{InspectorState, PaneState, inspector, message_pane};
+use crate::msgpane::{InspectorState, PaneState, editable_pane, inspector, message_pane};
 use crate::net;
 use crate::ui_prefs::{self, EditorView, UiPrefs};
 
@@ -196,6 +196,82 @@ fn syntax_highlighting_colours_a_message_only_while_switched_on() {
             }
         }
     }
+}
+
+/// The rectangles filled with `fill` and the colours of the header line, of a
+/// read-only pane and of an editable one.
+fn themed_panes(fill: Color32) -> Vec<(usize, Vec<Color32>)> {
+    let request = "GET / HTTP/1.1\r\nX-Probe: value\r\n\r\n";
+    [false, true]
+        .into_iter()
+        .map(|editable| {
+            let ctx = egui::Context::default();
+            let mut pane = PaneState {
+                view: EditorView::Raw.index(),
+                ..Default::default()
+            };
+            let mut text = request.replace('\r', "");
+            let mut run = || {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 600.0),
+                    )),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    if editable {
+                        editable_pane(ui, "et", "Request", &mut text, &mut pane, 500.0);
+                    } else {
+                        let bytes = Some(request.as_bytes());
+                        message_pane(ui, "et", "Request", bytes, &mut pane, false, 500.0);
+                    }
+                });
+                let mut found = (0, Vec::new());
+                for cs in &out.shapes {
+                    match &cs.shape {
+                        egui::epaint::Shape::Rect(r)
+                            if r.fill == fill && r.rect.height() > 300.0 =>
+                        {
+                            found.0 += 1;
+                        }
+                        egui::epaint::Shape::Text(t) if t.galley.text().contains("X-Probe") => {
+                            let used = t.galley.job.sections.iter().map(|s| s.format.color);
+                            found.1.extend(used);
+                        }
+                        _ => {}
+                    }
+                }
+                out.drop_without_applying_deltas();
+                found
+            };
+            run();
+            run()
+        })
+        .collect()
+}
+
+/// #2103: messages can be dark in a light window, and nothing else changes.
+#[test]
+fn a_message_editor_can_have_a_theme_of_its_own() {
+    use crate::theme::{Palette, Tokens, editor_colours, is_light};
+    use crate::ui_prefs::EditorTheme;
+    assert!(is_light(), "a test's window is light");
+    let dark = Tokens::for_palette(Palette::Dark).surface;
+    let _prefs = Prefs::with(|p| p.editor.theme = EditorTheme::Window);
+    let light_name = editor_colours().header_name;
+    for (areas, colours) in themed_panes(dark) {
+        assert_eq!(areas, 0);
+        assert!(colours.contains(&light_name), "{colours:?}");
+    }
+    let _prefs = Prefs::with(|p| p.editor.theme = EditorTheme::Dark);
+    for (areas, colours) in themed_panes(dark) {
+        assert_eq!(areas, 1);
+        assert!(!colours.contains(&light_name), "{colours:?}");
+    }
+    // The window is as it was.
+    assert!(is_light());
+    assert_eq!(editor_colours().header_name, light_name);
 }
 
 /// UG-14: "Pretty print by default".

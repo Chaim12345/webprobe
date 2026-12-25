@@ -898,6 +898,7 @@ mod logger_menu_tests {
     /// project title is painted only when it clears the menus.
     #[test]
     fn tool_tabs_overflow_and_the_title_yields_when_the_window_is_narrow() {
+        use super::tool_tabs::tabs_that_fit;
         let widths = [60.0, 70.0, 80.0, 90.0];
         assert_eq!(tabs_that_fit(&widths, 1000.0), 4, "all fit: no overflow");
         assert_eq!(tabs_that_fit(&widths, 300.0), 4, "exactly enough");
@@ -6970,4 +6971,79 @@ fn the_organizer_hides_methods_and_says_so() {
     let texts = click_text(&ctx, &mut app, draw, "Show all items", left);
     assert!(app.org.by_method.is_all());
     assert!(!has(&texts, HIDDEN) && has(&texts, "Any method"));
+}
+
+/// #2101: the "Reflections" button of Repeater's response pane looks for what
+/// was sent for the response, not for what the editor has since, and for the
+/// text selected in the editor.
+#[test]
+fn repeater_marks_the_reflections_of_the_request_on_screen() {
+    let mut app = App::new(net::Shared::in_memory());
+    let at = |value: &str| format!("GET /?q={value} HTTP/1.1\r\nHost: a.test\r\n\r\n");
+    let page = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>typed and edited</p>";
+    {
+        let mut reps = app.shared.repeaters.lock();
+        reps.clear();
+        reps.push(net::RepTab {
+            id: 1,
+            name: "1".into(),
+            host: "a.test".into(),
+            port: 80,
+            https: false,
+            request: at("edited"),
+            response: Some(page.to_vec().into()),
+            result_line: String::new(),
+            history: vec![std::sync::Arc::new(net::RepHistoryEntry {
+                request: at("typed"),
+                response: net::RepHistoryEntry::kept(Some(page)),
+                status: String::new(),
+                request_body: None,
+            })],
+            response_sources: Vec::new(),
+            hist_pos: 0,
+            ws: None,
+        });
+    }
+    let ctx = egui::Context::default();
+    let draw: fn(&mut App, &mut egui::Ui) = repeater::repeater;
+    let left = egui::PointerButton::Primary;
+    assert!(app.repeater.resp_pane.reflections.shown().is_none());
+    click_text(&ctx, &mut app, draw, theme::icon::FLIP_HORIZONTAL, left);
+    assert!(app.repeater.resp_pane.reflections.on);
+    let shown = |app: &App| {
+        app.repeater
+            .resp_pane
+            .reflections
+            .shown()
+            .expect("searched")
+    };
+    assert_eq!(shown(&app), ["q (URL): 1 match"]);
+    let from = at("edited").find("edited").unwrap();
+    app.repeater.req_pane.sel = Some((from, from + "edited".len()));
+    painted_frame(&ctx, Vec::new(), &mut app, draw);
+    assert_eq!(shown(&app), ["Selected text: 1 match", "q (URL): 1 match"]);
+    // The next send streams in: its request is not in the history yet, and
+    // the entry before it is not what this response answers.
+    app.repeater.req_pane.sel = None;
+    let next = b"HTTP/1.1 200 OK\r\n\r\nedited, edited, sent";
+    app.shared.repeaters.lock()[0].response = Some(next.to_vec().into());
+    painted_frame(&ctx, Vec::new(), &mut app, draw);
+    assert_eq!(shown(&app), ["q (URL): 2 matches"]);
+    // It is done, and a rule had changed the value on the way out: what was
+    // sent is looked for now, though the response is the same.
+    {
+        let mut reps = app.shared.repeaters.lock();
+        reps[0].history[0] = std::sync::Arc::new(net::RepHistoryEntry {
+            request: at("edited"),
+            response: net::RepHistoryEntry::kept(Some(next)),
+            status: String::new(),
+            request_body: None,
+        });
+        reps[0].response_sources = vec![Some(net::RepResponseSource {
+            request: at("sent"),
+            service: webprobe_core::ext_host::HttpService::new("a.test", 80, false),
+        })];
+    }
+    painted_frame(&ctx, Vec::new(), &mut app, draw);
+    assert_eq!(shown(&app), ["q (URL): 1 match"]);
 }

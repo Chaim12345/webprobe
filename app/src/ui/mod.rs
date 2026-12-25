@@ -10,7 +10,6 @@ use crate::net;
 pub(crate) use crate::net::history_host;
 pub(crate) use crate::reqfmt::{links_in_response, request_for_tools, update_content_length};
 use crate::scan;
-use crate::tab_order::{TabDrop, tab_drop_index};
 use crate::table;
 use crate::theme::{self, c};
 pub(crate) use crate::timefmt::{history_time, time_of_day};
@@ -57,6 +56,7 @@ mod search;
 pub(crate) use search::*;
 
 pub(crate) mod title_bar;
+mod tool_tabs;
 
 #[cfg(test)]
 mod authz_tests;
@@ -96,31 +96,6 @@ pub fn tab_by_name(name: &str) -> Option<Tab> {
     TABS.iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
         .map(|(_, t)| *t)
-}
-
-/// Width the right-hand utilities of the tool bar take (the AI pill, four
-/// icon buttons, their gaps and margins), reserved before tabs are laid out.
-const UTILITIES_WIDTH: f32 = 290.0;
-/// Width of the "»" button that holds the tabs that did not fit.
-const OVERFLOW_WIDTH: f32 = 34.0;
-
-/// How many of the tabs, with these widths, fit in `room`. When not all do,
-/// the "»" button's width comes out of the room first.
-fn tabs_that_fit(widths: &[f32], room: f32) -> usize {
-    let all: f32 = widths.iter().sum();
-    if all <= room {
-        return widths.len();
-    }
-    let mut used = OVERFLOW_WIDTH;
-    let mut shown = 0;
-    for w in widths {
-        if used + w > room {
-            break;
-        }
-        used += w;
-        shown += 1;
-    }
-    shown
 }
 
 /// Whether a title `width` wide, centred in `bar`, clears the menus that
@@ -438,286 +413,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         run_shortcut(app, idx);
     }
 
-    // The tool tab row's look (Settings > Appearance).
-    let tabs_style = crate::ui_prefs::with(|p| p.tool_tabs.clone());
-    egui::Panel::top("main_bar")
-        .exact_size(tabs_style.row_height)
-        .frame(
-            egui::Frame::default()
-                .fill(theme::surface())
-                .inner_margin(egui::Margin::symmetric(0, 0)),
-        )
-        .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                // Burp's tool tabs: plain labels, orange[1] underline on the
-                // active one, no branding in the row.
-                // Tabs that do not fit beside the utilities go to a "»"
-                // menu (#379): measured first, so the utilities never
-                // overlap them.
-                // In the user's order: a tab is dragged to a new place.
-                let order = app.shell.tab_order.indices(TABS.len());
-                // Tabs the user hid (Settings > Appearance) leave the row;
-                // `full_pos` maps a shown tab back to its place in the full
-                // order, which is what a drag moves.
-                let full_pos: Vec<usize> = (0..order.len())
-                    .filter(|k| !crate::ui_prefs::tab_hidden(TABS[order[*k]].0))
-                    .collect();
-                let ordered: Vec<(&str, Tab)> = full_pos.iter().map(|k| TABS[order[*k]]).collect();
-                let mut rects = Vec::with_capacity(ordered.len());
-                let galleys: Vec<_> = ordered
-                    .iter()
-                    .map(|(name, tab)| {
-                        // The user's own name for the tab, if any.
-                        ui.painter().layout_no_wrap(
-                            crate::ui_prefs::tab_label(name),
-                            egui::FontId::proportional(tabs_style.font_size),
-                            theme::tab_label_ink(app.tab == *tab),
-                        )
-                    })
-                    .collect();
-                let widths: Vec<f32> = galleys
-                    .iter()
-                    .map(|g| g.size().x + 2.0 * tabs_style.padding)
-                    .collect();
-                let shown = tabs_that_fit(&widths, ui.available_width() - UTILITIES_WIDTH);
-                for (index, (name, tab)) in ordered.iter().enumerate().take(shown) {
-                    let sel = app.tab == *tab;
-                    let galley = galleys[index].clone();
-                    let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(widths[index], tabs_style.row_height),
-                        egui::Sense::click_and_drag(),
-                    );
-                    rects.push(rect);
-                    if resp.drag_started() {
-                        app.shell.tab_order.drag_from = Some(index);
-                    }
-                    // Painted by hand, so name it for accessibility / UI automation.
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, sel, *name)
-                    });
-                    if resp.hovered() && !sel && tabs_style.hover_highlight {
-                        ui.painter().rect_filled(rect, 0.0, theme::tab_hover());
-                    }
-                    ui.painter().galley(
-                        egui::pos2(
-                            rect.left() + tabs_style.padding + 0.5,
-                            rect.center().y - galley.size().y / 2.0,
-                        ),
-                        galley,
-                        theme::tab_label_ink(sel),
-                    );
-                    let thick = theme::tab_underline();
-                    if sel && thick > 0.0 {
-                        let y = theme::tab_underline_y(rect, thick);
-                        ui.painter().line_segment(
-                            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                            egui::Stroke::new(thick, theme::accent_strong()),
-                        );
-                    }
-                    if resp.clicked() {
-                        app.tab = *tab;
-                    }
-                }
-                let mut overflow_rect: Option<egui::Rect> = None;
-                let mut overflow_rows: Vec<(usize, egui::Rect)> = Vec::new();
-                let mut menu_rect: Option<egui::Rect> = None;
-                if shown < ordered.len() {
-                    let hidden_selected = ordered[shown..].iter().any(|(_, t)| app.tab == *t);
-                    let drag_from = app.shell.tab_order.drag_from;
-                    let pointer = crate::widgets::tab_drag::drag_pointer(ui);
-                    let more = ui
-                        .add(egui::Button::new(
-                            RichText::new("\u{bb}")
-                                .size(15.0)
-                                .strong()
-                                .color(theme::ink()),
-                        ))
-                        .on_hover_text("More tools");
-                    // menu_button opens only on click, and a drag starts with a
-                    // press outside the popup, which closes it. While the pointer
-                    // is on "»" or inside the menu, keep the popup open so a row
-                    // can be the drop target.
-                    let popup_id = egui::Popup::default_response_id(&more);
-                    let menu_memory = more.id.with("overflow_drag_menu");
-                    let last_menu = ui.ctx().data(|d| d.get_temp::<egui::Rect>(menu_memory));
-                    let over_button = pointer.is_some_and(|p| more.rect.contains(p));
-                    let over_menu =
-                        pointer.is_some_and(|p| last_menu.is_some_and(|rect| rect.contains(p)));
-                    let hold_open = drag_from.is_some() && (over_button || over_menu);
-                    if hold_open {
-                        egui::Popup::open_id(ui.ctx(), popup_id);
-                    } else if drag_from.is_some() {
-                        egui::Popup::close_id(ui.ctx(), popup_id);
-                    }
-                    let mut popup = egui::Popup::menu(&more);
-                    if hold_open {
-                        // `.open(true)` ignores the click-outside close for this frame.
-                        popup = popup.open(true);
-                    }
-                    let _ = popup.show(|ui| {
-                        for (offset, (name, tab)) in ordered[shown..].iter().enumerate() {
-                            let index = shown + offset;
-                            let resp = ui.selectable_label(
-                                app.tab == *tab,
-                                crate::ui_prefs::tab_label(name),
-                            );
-                            // A row in the open menu is a drop target at
-                            // its index in the full ordered list.
-                            if let Some(from) = drag_from {
-                                overflow_rows.push((index, resp.rect));
-                                if pointer.is_some_and(|p| resp.rect.contains(p))
-                                    && let Some(to) = tab_drop_index(
-                                        from,
-                                        TabDrop::Slot(index),
-                                        shown,
-                                        ordered.len(),
-                                    )
-                                {
-                                    crate::widgets::tab_drag::drop_hline(ui, resp.rect, from, to);
-                                }
-                            }
-                            if resp.clicked() {
-                                app.tab = *tab;
-                                ui.close();
-                            }
-                        }
-                        menu_rect = Some(ui.min_rect());
-                    });
-                    if let Some(rect) = menu_rect {
-                        // The union covers the gap between the button and the rows.
-                        let union = rect.union(more.rect);
-                        ui.ctx().data_mut(|d| d.insert_temp(menu_memory, union));
-                    } else {
-                        ui.ctx().data_mut(|d| d.remove::<egui::Rect>(menu_memory));
-                    }
-                    overflow_rect = Some(more.rect);
-                    if hidden_selected {
-                        let rect = more.rect;
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(rect.left(), rect.bottom() - 1.5),
-                                egui::pos2(rect.right(), rect.bottom() - 1.5),
-                            ],
-                            egui::Stroke::new(3.0, theme::accent_strong()),
-                        );
-                    }
-                }
-                // Drop on a visible tab, on the "»" button (first overflow
-                // slot), or on a row of the open "»" menu.
-                if let Some(from) = app.shell.tab_order.drag_from {
-                    let pointer = crate::widgets::tab_drag::drag_pointer(ui);
-                    let on_row = pointer.and_then(|p| {
-                        overflow_rows
-                            .iter()
-                            .find(|(_, rect)| rect.contains(p))
-                            .map(|(index, _)| *index)
-                    });
-                    let on_button =
-                        pointer.is_some_and(|p| overflow_rect.is_some_and(|rect| rect.contains(p)));
-                    let in_menu =
-                        pointer.is_some_and(|p| menu_rect.is_some_and(|rect| rect.contains(p)));
-                    // The tab's own rect, not the tool pane under it.
-                    let on_visible = if in_menu {
-                        None
-                    } else {
-                        crate::widgets::tab_drag::tab_under(&rects, pointer)
-                    };
-                    let drop_on = if let Some(index) = on_row {
-                        Some(TabDrop::Slot(index))
-                    } else if on_button {
-                        Some(TabDrop::OverflowButton)
-                    } else {
-                        on_visible.map(TabDrop::Slot)
-                    };
-                    let landed = drop_on.and_then(|drop_on| {
-                        tab_drop_index(from, drop_on, shown, ordered.len()).map(|to| (drop_on, to))
-                    });
-                    if let Some((drop_on, to)) = landed {
-                        let rect = match drop_on {
-                            TabDrop::OverflowButton => overflow_rect,
-                            TabDrop::Slot(index) if index < rects.len() => Some(rects[index]),
-                            // The menu row draws its own line, on the menu layer.
-                            TabDrop::Slot(_) => None,
-                        };
-                        if let Some(rect) = rect {
-                            crate::widgets::tab_drag::drop_line(ui, rect, from, to);
-                        }
-                    }
-                    // A drop on the "»" button can land the tab on its own
-                    // slot index, so compare indices here, not in release().
-                    let ended = ui.input(|i| i.pointer.any_released());
-                    let _ = crate::widgets::tab_drag::release(
-                        ui,
-                        &mut app.shell.tab_order.drag_from,
-                        None,
-                    );
-                    if ended
-                        && let Some((_, to)) = landed
-                        && let (Some(&from), Some(&to)) = (full_pos.get(from), full_pos.get(to))
-                        && app.shell.tab_order.move_tab(from, to)
-                    {
-                        app.shell.tab_order.save(&tab_names());
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.add_space(10.0);
-                    // The AI pill (Burp AT). WebProbe's assistant view.
-                    let pill = egui::Button::new(
-                        RichText::new(format!("{}  WebProbe AI", theme::icon::LIGHTNING))
-                            .strong()
-                            .size(12.5)
-                            .color(theme::ink()),
-                    )
-                    .fill(theme::surface())
-                    .stroke(egui::Stroke::new(1.5, c(0xFFB090)))
-                    .corner_radius(6.0)
-                    .min_size(egui::vec2(112.0, 26.0));
-                    let toolbar = crate::ui_prefs::toolbar_shown;
-                    if toolbar("WebProbe AI") && ui.add(pill).clicked() {
-                        app.tab = Tab::BurpAi;
-                    }
-                    ui.add_space(8.0);
-                    let icon_btn = |ui: &mut Ui, glyph: &str, tip: &str| {
-                        let resp = ui.add(
-                            egui::Button::new(
-                                RichText::new(glyph).size(17.0).color(theme::ink_dim()),
-                            )
-                            .frame(false)
-                            .min_size(egui::vec2(24.0, 24.0)),
-                        );
-                        // An icon is a private-use glyph: without a name a
-                        // screen reader or an automation client is told
-                        // nothing (qa/ui-gap-2026-12-22).
-                        resp.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, tip)
-                        });
-                        resp.on_hover_text(tip).clicked()
-                    };
-                    if toolbar("Settings") && icon_btn(ui, theme::icon::GEAR, "Settings") {
-                        app.shell.settings_open = true;
-                    }
-                    if toolbar("Search") && icon_btn(ui, theme::icon::MAGNIFYING_GLASS, "Search") {
-                        app.search.open = true;
-                    }
-                    if toolbar("Command palette")
-                        && icon_btn(ui, theme::icon::TERMINAL, "Command palette (Ctrl+Shift+K)")
-                    {
-                        app.shell.palette.open = true;
-                    }
-                    if toolbar("Browser") && icon_btn(ui, theme::icon::GLOBE, "Open browser") {
-                        crate::browser_launch_task::launch_preconfigured_browser(&app.shared);
-                    }
-                });
-            });
-            let r = ui.max_rect();
-            ui.painter().hline(
-                r.x_range(),
-                r.bottom() - 0.5,
-                egui::Stroke::new(1.0, theme::line()),
-            );
-        });
+    tool_tabs::row(app, ui);
 
     // Status bar, as Burp draws it: "Event log" and "All issues" on the left,
     // the memory gauge on the right. WebProbe adds the listener and intercept
@@ -878,6 +574,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 });
             });
     }
+    // After the bars: it stands between them.
+    tool_tabs::column(app, ui);
 
     event_log_window(app, ctx);
     search_window(app, ctx);

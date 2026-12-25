@@ -121,6 +121,7 @@ mod project_trust;
 mod proxy_settings;
 mod quick_search;
 mod recovery;
+mod reflections_ui;
 mod render_tab;
 mod repaint;
 mod repeater_groups;

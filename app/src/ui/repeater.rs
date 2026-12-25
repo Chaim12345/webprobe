@@ -24,6 +24,45 @@ fn response_source(tab: &net::RepTab) -> Option<crate::render_tab::Source> {
     Some(from(tab.https, &tab.host, tab.port, &sent.request))
 }
 
+/// #2101: the "Reflections" button of the response pane, for the exchange on
+/// screen and the text selected in the request.
+fn offer_reflections(app: &mut App, response: &net::TabResponse) {
+    let reps = app.shared.repeaters.lock();
+    let Some(tab) = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1))) else {
+        return;
+    };
+    // The request the response on screen is of. One that streams in, or whose
+    // send was cancelled half way, is not in the history: it answers what the
+    // editor sent, and the entry shown before it has another response.
+    let sent = (tab.history.get(tab.hist_pos))
+        .filter(|e| e.response.as_ref().map(|kept| kept.len()) == Some(response.len()));
+    let request = sent.map_or(&tab.request, |sent| &sent.request);
+    let wire = sent
+        .and_then(|_| tab.response_sources.get(tab.hist_pos)?.as_ref())
+        .map(|source| &source.request);
+    let sel = app.repeater.req_pane.sel;
+    app.repeater.resp_pane.reflections.offer(
+        || {
+            let print = |text: &String| crate::msgpane::fingerprint(text.as_bytes());
+            let read = (print(request), wire.map(print));
+            let version = response.identity();
+            // The selection is in the text of the editor.
+            let selected = crate::repeater_ops::selected_text(&tab.request, sel);
+            format!(
+                "{}|{}|{version:?}|{read:?}|{selected:?}",
+                tab.id, tab.hist_pos
+            )
+        },
+        || crate::reflections_ui::Asked {
+            request: request.clone(),
+            wire: wire.cloned(),
+            selected: crate::repeater_ops::selected_text(&tab.request, sel),
+            response: response.clone(),
+            read: |bytes| crate::msgpane::display_text(bytes).into_owned(),
+        },
+    );
+}
+
 pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
     // Burp's Repeater: a strip of numbered tabs (close cross, "+"), a toolbar
     // (orange Send, settings, Cancel, history arrows ... Target on the
@@ -461,6 +500,9 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         let r = reps.get(sel.min(reps.len().saturating_sub(1)))?;
                         response_source(r)
                     });
+                    if let Some(response) = &resp {
+                        offer_reflections(app, response);
+                    }
                     app.repeater.resp_pane.editors = app.ext.follow.editors(true);
                     crate::msgpane::message_pane(
                         ui,
