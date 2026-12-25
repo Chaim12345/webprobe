@@ -215,6 +215,51 @@ fn a_checked_send_reaches_only_a_trusted_server() {
     }
 }
 
+/// The same for a host with a client certificate, whose rule is the same for
+/// both kinds of send: the kept connection of an unchecked send is not the
+/// checked one's.
+#[test]
+fn a_checked_send_with_a_client_certificate_has_a_connection_of_its_own() {
+    for alpn in ["http/1.1", "h2"] {
+        let shared = Shared::in_memory();
+        shared.conn.keep_alive.store(true, Ordering::SeqCst);
+        let (cert_pem, key_pem) = shared.mitm.client_certificate("client").unwrap();
+        shared.egress.client_certs.lock().push(ClientCertRule {
+            host_pattern: "localhost".into(),
+            cert_pem,
+            key_pem,
+            cert_path: String::new(),
+            key_path: String::new(),
+            key_from_project_path: false,
+            key_keychain: String::new(),
+        });
+        let lab = Lab::new(&shared, alpn);
+        for path in ["/one", "/two"] {
+            let plain = lab.get(&shared, &SendContext::capture(), path);
+            assert!(plain.resp.is_some(), "{alpn}: {:?}", plain.error);
+        }
+        let opened = || lab.opened.load(Ordering::SeqCst);
+        assert_eq!(opened(), 1, "{alpn}: the unchecked connection is kept");
+        let refused = lab.get(&shared, &checked(), "/secret");
+        assert!(refused.resp.is_none(), "{alpn}");
+        let error = refused.error.unwrap_or_default();
+        assert!(error.contains("certificate"), "{alpn}: {error}");
+        assert_eq!(lab.requests.load(Ordering::SeqCst), 2, "{alpn}");
+
+        // Trusted, under one set of roots: still two connections.
+        trust_own_ca(&shared);
+        let plain = lab.get(&shared, &SendContext::capture(), "/three");
+        assert!(plain.resp.is_some(), "{alpn}: {:?}", plain.error);
+        let before = opened();
+        let up = lab.get(&shared, &checked(), "/four");
+        assert!(up.resp.is_some(), "{alpn}: {:?}", up.error);
+        assert_eq!(opened(), before + 1, "{alpn}");
+        let up = lab.get(&shared, &checked(), "/five");
+        assert!(up.resp.is_some(), "{alpn}: {:?}", up.error);
+        assert_eq!(opened(), before + 1, "{alpn}: the checked one is kept");
+    }
+}
+
 /// An extension's `HttpMode` that asks for HTTP/2 sends no Connection
 /// header: a server that keeps to RFC 9113 resets a request that has one.
 #[test]
