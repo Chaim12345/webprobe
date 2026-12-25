@@ -506,7 +506,7 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
     });
     ui.label(
         egui::RichText::new(
-            "Shown in the tab row (a hidden tab stays in the command palette, Ctrl+K):",
+            "Shown in the tab row (a hidden tab stays in the command palette, Ctrl+Shift+K):",
         )
         .color(theme::ink_hint()),
     );

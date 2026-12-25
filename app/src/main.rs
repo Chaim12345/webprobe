@@ -119,6 +119,7 @@ mod project_io;
 mod project_start;
 mod project_trust;
 mod proxy_settings;
+mod quick_search;
 mod recovery;
 mod render_tab;
 mod repaint;

@@ -52,7 +52,8 @@ const fn a(
     }
 }
 
-/// Burp's 50 default hotkeys, in the order the reference file lists them.
+/// Burp's 50 default hotkeys, in the order the reference file lists them, and
+/// what later versions added.
 pub const ACTIONS: &[ActionDef] = &[
     a(
         "send_to_repeater",
@@ -170,7 +171,7 @@ pub const ACTIONS: &[ActionDef] = &[
         "open_command_palette",
         "Open command palette",
         "Open",
-        "Ctrl+K",
+        "Ctrl+Shift+K",
         Support::Wired,
     ),
     a("editor_cut", "Cut", "Edit", "Ctrl+X", Support::EditorNative),
@@ -396,6 +397,14 @@ pub const ACTIONS: &[ActionDef] = &[
         "Go to WebProbe AI",
         "WebProbe AI",
         "Ctrl+Shift+G",
+        Support::Wired,
+    ),
+    // Burp 2026.12 (#2097); its id there is not known.
+    a(
+        "open_quick_search",
+        "Quick search",
+        "Open",
+        "Ctrl+K",
         Support::Wired,
     ),
 ];
@@ -843,6 +852,16 @@ impl Shortcuts {
         let known: std::collections::HashSet<&str> =
             saved.hotkeys.iter().map(|(id, _)| id.as_str()).collect();
         let defaults = Self::with_defaults();
+        // #2097: Ctrl+K was the palette's default and is quick search's now. A
+        // file from before has it for the palette unless the user gave the
+        // palette another one, which stays. When something else has the
+        // palette's new hotkey, the palette keeps the old one.
+        if !known.contains("open_quick_search")
+            && let Some(palette) = index_of("open_command_palette")
+            && s.bindings[palette] == Chord::parse("Ctrl+K").ok()
+        {
+            let _ = s.set(palette, defaults.bindings[palette].clone());
+        }
         for (idx, action) in ACTIONS.iter().enumerate() {
             if !known.contains(action.id) && s.set(idx, defaults.bindings[idx].clone()).is_err() {
                 s.bindings[idx] = None;
@@ -1208,14 +1227,16 @@ mod tests {
 
     #[test]
     fn table_matches_burp_user_defaults() {
-        // 50 pairs in UserDefaults.json → user_options.misc.hotkeys.
-        assert_eq!(ACTIONS.len(), 50);
+        // 50 pairs in UserDefaults.json → user_options.misc.hotkeys, and
+        // quick search of 2026.12, which took Ctrl+K from the palette.
+        assert_eq!(ACTIONS.len(), 51);
         let want = [
             ("send_to_repeater", "Ctrl+R"),
             ("toggle_proxy_interception", "Ctrl+T"),
             ("forward_intercepted_proxy_message", "Ctrl+F"),
             ("issue_repeater_request", "Ctrl+Space"),
-            ("open_command_palette", "Ctrl+K"),
+            ("open_command_palette", "Ctrl+Shift+K"),
+            ("open_quick_search", "Ctrl+K"),
             ("go_to_previous_tab", "Ctrl+Minus"),
             ("go_to_next_tab", "Ctrl+Equals"),
             ("editor_copy_prettified", "Ctrl+Alt+C"),
@@ -1320,6 +1341,33 @@ mod tests {
             format(&Shortcuts::with_defaults(), "send_to_organizer")
         );
         assert!(Shortcuts::from_own_file("{ damaged").is_none());
+    }
+
+    /// #2097: a file from before quick search gets the new defaults, and a
+    /// hotkey the user changed stays.
+    #[test]
+    fn an_older_hotkeys_file_gives_ctrl_k_to_quick_search() {
+        let read = |hotkeys: &str| {
+            let text = format!(r#"{{"hotkeys":[{hotkeys}]}}"#);
+            let s = Shortcuts::from_own_file(&text).unwrap();
+            ["open_command_palette", "open_quick_search"].map(|id| {
+                let chord = s.chord_for(index_of(id).unwrap());
+                chord.map(Chord::format).unwrap_or_default()
+            })
+        };
+        let palette = |chord: &str| format!(r#"["open_command_palette","{chord}"]"#);
+        assert_eq!(read(&palette("Ctrl+K")), ["Ctrl+Shift+K", "Ctrl+K"]);
+        assert_eq!(read(&palette("Ctrl+Alt+P")), ["Ctrl+Alt+P", "Ctrl+K"]);
+        assert_eq!(read(&palette("")), ["", "Ctrl+K"], "unbound by the user");
+        // The user has something else on either of them.
+        let other = |chord: &str| format!(r#"["switch_to_proxy","{chord}"]"#);
+        let both = format!("{},{}", palette("Ctrl+K"), other("Ctrl+Shift+K"));
+        assert_eq!(read(&both), ["Ctrl+K", ""]);
+        let both = format!("{},{}", palette("Ctrl+Alt+P"), other("Ctrl+K"));
+        assert_eq!(read(&both), ["Ctrl+Alt+P", ""]);
+        // A file of now is taken as it is.
+        let now = format!(r#"{},["open_quick_search",""]"#, palette("Ctrl+K"));
+        assert_eq!(read(&now), ["Ctrl+K", ""]);
     }
 
     #[test]

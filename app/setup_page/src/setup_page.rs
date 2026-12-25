@@ -28,7 +28,7 @@ WebProbe's built-in browser already trusts it. For any other browser or device, 
 <h2>3. Verify</h2>\
 <p>Visit any HTTPS URL. The browser should load it with no security warning, and the request appears in Proxy &gt; HTTP history with the padlock marked.</p>\
 <h2>4. Interception</h2>\
-<p>Press <code>Ctrl+T</code> to hold messages, <code>Ctrl+F</code> to forward a held request, and <code>Ctrl+K</code> for the command palette.</p>\
+<p>Press <code>Ctrl+T</code> to hold messages, <code>Ctrl+F</code> to forward a held request, <code>Ctrl+K</code> to find a tab or an item, and <code>Ctrl+Shift+K</code> for the command palette.</p>\
 <hr><p style=\"color:#666\">Reference documentation for the original tool: \
 <a href=\"https://portswigger.net/burp/documentation/desktop/external-browser-config/certificate\">installing a CA certificate</a>, \
 <a href=\"https://portswigger.net/burp/documentation/desktop/settings/ui/hotkeys.html\">hotkeys</a>.</p>\
