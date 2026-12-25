@@ -1,0 +1,42 @@
+{
+ "source": "Made with the OpenSSL 3.0.13 command line from the EC P-256 key whose private scalar is 1 (the SEC1_256 of support/src/jose.rs), password \"test\". Not from an RFC: no RFC has an example of these forms.",
+ "password": "test",
+ "keys": {
+  "legacy-aes256": {
+   "made_with": "openssl ec -aes256",
+   "label": "EC PRIVATE KEY",
+   "headers": [
+    "Proc-Type: 4,ENCRYPTED",
+    "DEK-Info: AES-256-CBC,A48DCED7124D5441FF14E3F8720B9DB5"
+   ],
+   "base64": "iczIAncDLBzArSLmNLDj9MkbJBpdI9LLKByqsG1Yx8QnKxob8I4c12SeQSv3Fa2ReNCW1xSy4ZNWAfie7+546Dgc63EQbxakDj7SPgG/Bf4HW+McuVAp0mCJP+/D38slk8CJJQp+NCI9C7F2yqGEJb3vScyFqQzQ7U7giK9NOh8="
+  },
+  "legacy-des3": {
+   "made_with": "openssl ec -des3",
+   "label": "EC PRIVATE KEY",
+   "headers": [
+    "Proc-Type: 4,ENCRYPTED",
+    "DEK-Info: DES-EDE3-CBC,088838B1485AFC2A"
+   ],
+   "base64": "AkHoPEkakmtaPW/Irw9drbZ/Q+JhQcn/J0NzqMJA9kPAJqXAhR/7LxvnWjiCReuMS1rKjyxzAyFg3OicYxFfIz9SWs3Ljx7I1NxYCuZKA7/zKbu8rEZDgqZZHc8JP+5Ay0O1GDcRFeLEW4BbduigA3Y/0eN7yx+a711oCXUo2UA="
+  },
+  "pbes2-pbkdf2": {
+   "made_with": "openssl pkcs8 -topk8 -v2 aes-256-cbc -v2prf hmacWithSHA256 -iter 2048",
+   "label": "ENCRYPTED PRIVATE KEY",
+   "headers": [],
+   "base64": "MIHsMFcGCSqGSIb3DQEFDTBKMCkGCSqGSIb3DQEFDDAcBAhoIdgphLHWQAICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEENm3wuOa6xOT298AR/b91MgEgZDiURMJqk6Mzp3KUi92rR2pqF7VY3MKOReosWKV5YCTqj845S3hcdcDIhGjs9ZiMHBzx0ER0TkNHrnbqVPYkYYXoFy37uaCqZFa8R8VTB7AmGNMc5TTpBwLMwvL/pKiuyECqmAXMjb+ZvMB54prC/5jybGx3SwEvdZGQEu78MGjSltf71BX+rGZk60nYk/+LMs="
+  },
+  "pbes2-des3-sha1": {
+   "made_with": "openssl pkcs8 -topk8 -v2 des3 -v2prf hmacWithSHA1 -iter 2048",
+   "label": "ENCRYPTED PRIVATE KEY",
+   "headers": [],
+   "base64": "MIHVMEAGCSqGSIb3DQEFDTAzMBsGCSqGSIb3DQEFDDAOBAi5ePcojiOAfAICCAAwFAYIKoZIhvcNAwcECNi81WG4yR/DBIGQW7StyUVOjoTc/FUyfrp11uj4KAX3vAuhCz7vjDQElgvVcLBiq+hACxTTV0mU/6AxfnUtlT9mBCVO6rWI3g8vZQsRZ1CrL2x+OJzkkacF4Oeqo7MFv2DemU31VjflvgDsNaeL6s4sV7CB3n2xeHVi6qyfeE4RRydGLQQpOkRx4zHZztTo61VMq+XaoGXLMd8+"
+  },
+  "pbes1": {
+   "made_with": "openssl pkcs8 -topk8 -v1 PBE-SHA1-3DES",
+   "label": "ENCRYPTED PRIVATE KEY",
+   "headers": [],
+   "base64": "MIGxMBwGCiqGSIb3DQEMAQMwDgQIHEL/V8Ocvt8CAggABIGQvv3fuGRh/gDheXu4FIzd0MCK33Tu7bQeaMnOueBGyDH85FdzSNdd6xIvKTpGGcakw2NZR5th6IqsWo80z4uxDyZcdOtdY3i6EVmhqG9w9atiGV5xY+gTxWSQLdRtR6+JDddviSD0sgGdVyTZF9dntpWhMYCd/zkCDdAwqHnTKJiEAHoPu3Y2nco4JG7zJntA"
+  }
+ }
+}
