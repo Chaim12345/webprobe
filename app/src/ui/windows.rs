@@ -241,19 +241,3 @@ pub(crate) fn event_log_window(app: &mut App, ctx: &egui::Context) {
         app.shell.event_log_open = false;
     }
 }
-
-/// Burp's Search (top-right magnifier / Burp > Search) opens in its own window.
-pub(crate) fn search_window(app: &mut App, ctx: &egui::Context) {
-    if !app.search.open {
-        return;
-    }
-    let mut open = true;
-    // A tool window kept open beside the work: a floating panel.
-    crate::dialog::panel("Search")
-        .default_pos(crate::theme::window_pos(ctx))
-        .default_size(egui::vec2(820.0, 520.0))
-        .show_panel(ctx, &mut open, |ui| search_view(app, ui));
-    if !open {
-        app.search.open = false;
-    }
-}

@@ -4157,12 +4157,6 @@ mod dialog_key_tests {
                 |a, _| a.shell.event_log_open,
             ),
             case(
-                "Search",
-                Tab::Dashboard,
-                |a, _| a.search.open = true,
-                |a, _| a.search.open,
-            ),
-            case(
                 "Show in browser",
                 Tab::Dashboard,
                 |a, _| a.hist.browser_url = Some(("Show in browser".into(), "http://x/".into())),
@@ -4214,9 +4208,9 @@ mod dialog_key_tests {
                 Tab::Dashboard,
                 |a, _| {
                     a.eng.find = Some(crate::engagement::FindResults {
-                        title: "Find comments".into(),
-                        column: "Comment",
-                        rows: vec![("http://h.test/".into(), "a comment".into())],
+                        title: "Technologies".into(),
+                        column: "Technology",
+                        rows: vec![("http://h.test/".into(), "Nginx".into())],
                         sel: None,
                     })
                 },

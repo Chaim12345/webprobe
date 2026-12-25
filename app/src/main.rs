@@ -9,7 +9,7 @@
 use webprobe_core::ai;
 use webprobe_core::analysis;
 use webprobe_core::burp_config;
-use webprobe_core::codec;
+
 mod analysis_ui;
 mod api_client;
 mod background_job;
@@ -33,7 +33,7 @@ use shell_state::ShellState;
 mod intercept_view;
 use intercept_view::InterceptView;
 mod search_view;
-use search_view::SearchView;
+use search_view::Locator;
 #[cfg(feature = "agent")]
 mod agent_card;
 mod api_workbench_ui;
@@ -231,8 +231,8 @@ pub struct App {
     pub hist: HistView,
     /// The Dashboard and scanner tab: tasks, search, new scan dialog, scan library and tables.
     pub dash: DashView,
-    /// The Search window: query, options and results.
-    pub search: SearchView,
+    /// The Locator tab: its searches, their options and results.
+    pub search: Locator,
     /// The Proxy intercept tab: held message, its editor and the forward/drop-all switches.
     pub icpt: InterceptView,
     /// The window's chrome: toasts, shortcuts and the command palette, Settings and onboarding state.
@@ -791,7 +791,7 @@ impl App {
             target: TargetView::default(),
             hist: HistView::default(),
             dash: DashView::default(),
-            search: SearchView::default(),
+            search: Locator::default(),
             icpt: InterceptView::default(),
             shell: ShellState {
                 port_txt,
@@ -1515,7 +1515,7 @@ fn main() {
         "comparer" => ui::Tab::Comparer,
         "sessions" => ui::Tab::Sessions,
         "decoder" => ui::Tab::Decoder,
-        "search" => ui::Tab::Search,
+        "search" | "locator" => ui::Tab::Search,
         "collaborator" => ui::Tab::Collaborator,
         "extensions" => ui::Tab::Extensions,
         "logger" => ui::Tab::Logger,

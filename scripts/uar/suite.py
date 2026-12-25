@@ -339,7 +339,7 @@ def t_s12(ui):
 def t_m01(ui):
     nav(ui, "Dashboard")
     click_label(ui, "WebProbe", role="Button")
-    items = ["Search", "Settings", "Configuration library", "WebProbe Infiltrator",
+    items = ["Locator", "Settings", "Configuration library", "WebProbe Infiltrator",
              "WebProbe Clickbandit", "WebProbe Collaborator client", "Exit"]
     ls = labels(ui)
     missing = [i for i in items if i not in ls]
@@ -827,7 +827,7 @@ def menu_items(ui, name, expected):
 
 @test("MA1", "WebProbe menu lists its commands", "US-042")
 def t_m01(ui):
-    need = ["Search", "Settings", "Configuration library",
+    need = ["Locator", "Settings", "Configuration library",
             "WebProbe Collaborator client", "Exit"]
     missing = menu_items(ui, "WebProbe", need)
     shot(ui, "test-M01")
