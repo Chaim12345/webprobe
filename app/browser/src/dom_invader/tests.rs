@@ -1,0 +1,484 @@
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+
+use serde_json::{Value, json};
+use webprobe_core::net::Shared;
+
+use super::driver::{Driver, MAX_FORGED};
+use super::*;
+
+#[test]
+fn a_canary_is_plain_and_not_too_short() {
+    for good in ["abcd", "wp-Canary_42", &new_canary(), &"x".repeat(64)] {
+        assert!(valid_canary(good), "{good}");
+    }
+    for bad in [
+        "",
+        "abc",
+        "has space",
+        "quote\"s",
+        "a<b>c",
+        "ünïcode",
+        &"x".repeat(65),
+    ] {
+        assert!(!valid_canary(bad), "{bad}");
+    }
+    assert_ne!(new_canary(), new_canary());
+}
+
+#[test]
+fn the_page_frames_of_a_stack_leave_out_the_script_itself() {
+    let stack = "Error\n    at stack (webprobe-dom-invader.js:60:18)\n    at HTMLDivElement.set (webprobe-dom-invader.js:130:9)\n    at show (http://a.test/app.js:3:40)\n    at http://a.test/:9:1";
+    assert_eq!(
+        page_frames(stack),
+        ["show (http://a.test/app.js:3:40)", "http://a.test/:9:1"]
+    );
+    assert!(page_frames("").is_empty());
+}
+
+/// A driver without a browser: what it would send is collected.
+struct Bench {
+    shared: Arc<Shared>,
+    driver: Driver,
+    sent: Receiver<String>,
+    /// The script context of the document that was loaded last.
+    context: i64,
+}
+
+impl Bench {
+    /// DOM Invader on, with `http://in.test/` in scope, and a tab attached
+    /// as session "S".
+    fn new() -> Bench {
+        let shared = Shared::in_memory();
+        shared.scope.lock().add_url("http://in.test/", true);
+        let settings = Settings {
+            on: true,
+            canary: "canary77".into(),
+        };
+        set(&shared, settings);
+        let (send, sent) = channel();
+        let driver = Driver::new(&shared, Box::new(move |m| drop(send.send(m))));
+        let mut bench = Bench {
+            shared,
+            driver,
+            sent,
+            context: 0,
+        };
+        bench.driver.apply_settings();
+        bench.attach("S", None, "page", "about:blank", true);
+        bench
+    }
+
+    /// What was sent since the last call.
+    fn sent(&self) -> Vec<Value> {
+        (self.sent.try_iter())
+            .map(|m| serde_json::from_str(&m).unwrap())
+            .collect()
+    }
+
+    fn methods(&self) -> Vec<String> {
+        (self.sent().iter())
+            .map(|m| m["method"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn event(&mut self, session: Option<&str>, method: &str, params: Value) {
+        let mut message = json!({"method": method, "params": params});
+        if let Some(session) = session {
+            message["sessionId"] = session.into();
+        }
+        self.driver.message(message.to_string().as_bytes());
+    }
+
+    fn attach(
+        &mut self,
+        session: &str,
+        parent: Option<&str>,
+        kind: &str,
+        url: &str,
+        waiting: bool,
+    ) {
+        let target = json!({"sessionId": session, "waitingForDebugger": waiting,
+            "targetInfo": {"type": kind, "url": url, "targetId": session}});
+        self.event(parent, "Target.attachedToTarget", target);
+    }
+
+    /// The browser asks for the document at `url` for the tab's frame.
+    fn request(&mut self, url: &str) {
+        let url = url.split('#').next().unwrap();
+        let request = json!({"requestId": "R1", "frameId": "F", "request": {"url": url}});
+        self.event(Some("S"), "Fetch.requestPaused", request);
+    }
+
+    /// The tab's frame shows the document at `url`, in a new script context.
+    fn commit(&mut self, url: &str) {
+        let (address, fragment) = url.split_once('#').unwrap_or((url, ""));
+        let mut frame = json!({"id": "F", "url": address});
+        if !fragment.is_empty() {
+            frame["urlFragment"] = format!("#{fragment}").into();
+        }
+        self.event(Some("S"), "Page.frameNavigated", json!({"frame": frame}));
+        self.context += 1;
+        let context = json!({"id": self.context, "auxData": {"frameId": "F", "isDefault": true}});
+        self.event(
+            Some("S"),
+            "Runtime.executionContextCreated",
+            json!({"context": context}),
+        );
+    }
+
+    /// The tab loads `url`. What was sent before the request went on.
+    fn load(&mut self, url: &str) -> Vec<Value> {
+        self.sent();
+        self.request(url);
+        let sent = self.sent();
+        assert_eq!(sent.last().unwrap()["method"], "Fetch.continueRequest");
+        assert_eq!(sent.last().unwrap()["params"]["requestId"], "R1");
+        self.commit(url);
+        sent
+    }
+
+    /// The reporting function is called in the newest context with `payload`.
+    fn report(&mut self, payload: &str) {
+        let name = self.driver.names().binding.clone();
+        let call = json!({"name": name, "payload": payload, "executionContextId": self.context});
+        self.event(Some("S"), "Runtime.bindingCalled", call);
+    }
+
+    /// The script reports `message`, with the secret.
+    fn script_reports(&mut self, message: &str) {
+        let secret = self.driver.names().secret.clone();
+        self.report(&format!("{secret}{message}"));
+    }
+
+    fn visit(&self) -> Visit {
+        results(&self.shared).visits[0].clone()
+    }
+}
+
+fn message(kind: &str, name: &str, value: &str, url: &str) -> String {
+    json!({"k": kind, "n": name, "v": value, "o": 0, "l": value.len(), "u": url, "s": "", "m": 0})
+        .to_string()
+}
+
+#[test]
+fn a_new_tab_is_set_up_before_it_runs() {
+    let shared = Shared::in_memory();
+    let (send, sent) = channel();
+    let mut driver = Driver::new(&shared, Box::new(move |m| drop(send.send(m))));
+    driver.apply_settings();
+    assert!(sent.try_iter().next().is_none(), "off: nothing is sent");
+
+    let mut bench = Bench::new();
+    let sent = bench.sent();
+    let methods: Vec<&str> = sent.iter().map(|m| m["method"].as_str().unwrap()).collect();
+    assert_eq!(
+        methods,
+        [
+            "Target.setAutoAttach",
+            "Page.enable",
+            "Runtime.enable",
+            "Runtime.addBinding",
+            "Page.addScriptToEvaluateOnNewDocument",
+            "Fetch.enable",
+            "Target.setAutoAttach",
+            "Runtime.runIfWaitingForDebugger"
+        ]
+    );
+    assert!(sent[0]["sessionId"].is_null());
+    assert!(sent[1..].iter().all(|m| m["sessionId"] == "S"));
+    // Only documents are held, never what a page loads.
+    assert_eq!(
+        sent[5]["params"]["patterns"],
+        json!([{"resourceType": "Document", "requestStage": "Request"}])
+    );
+    // A worker is let run and let go at once.
+    bench.attach("W", Some("S"), "worker", "http://in.test/w.js", true);
+    let sent = bench.sent();
+    assert_eq!(sent[0]["method"], "Runtime.runIfWaitingForDebugger");
+    assert_eq!(sent[0]["sessionId"], "W");
+    assert_eq!(sent[1]["method"], "Target.detachFromTarget");
+    assert_eq!(
+        (&sent[1]["sessionId"], &sent[1]["params"]["sessionId"]),
+        (&json!("S"), &json!("W"))
+    );
+}
+
+/// "Open link in new tab": the browser has asked for the document before
+/// the tab could be set up.
+#[test]
+fn a_tab_that_opens_on_an_address_in_scope_is_sent_there_again() {
+    let mut bench = Bench::new();
+    bench.sent();
+    bench.attach("T", None, "page", "http://in.test/page#x", true);
+    let sent = bench.sent();
+    let n = sent.len();
+    assert_eq!(sent[n - 2]["method"], "Page.navigate");
+    assert_eq!(sent[n - 2]["params"]["url"], "http://in.test/page#x");
+    assert_eq!(sent[n - 1]["method"], "Runtime.runIfWaitingForDebugger");
+    // Out of scope it is left as it is, and so is a tab that was open.
+    bench.attach("U", None, "page", "http://out.test/page", true);
+    bench.attach("V", None, "page", "http://in.test/page", false);
+    assert!(bench.methods().iter().all(|m| m != "Page.navigate"));
+}
+
+#[test]
+fn a_document_in_scope_is_told_so_before_its_request_goes_on() {
+    let mut bench = Bench::new();
+    let sent = bench.load("http://in.test/page?x=1#frag");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["method"], "Page.addScriptToEvaluateOnNewDocument");
+    let source = sent[0]["params"]["source"].as_str().unwrap();
+    assert!(
+        source.contains(r#"{detail: ["http://in.test/page?x=1"]}"#),
+        "{source}"
+    );
+    assert!(source.contains(&bench.driver.names().signal));
+    assert!(!source.contains(&bench.driver.names().secret));
+    assert_eq!(status(&bench.shared).watching, "http://in.test/page?x=1");
+    // The same address again needs no second script.
+    assert_eq!(bench.load("http://in.test/page?x=1").len(), 1);
+
+    // Out of scope: the request goes on and nothing else happens.
+    let mut bench = Bench::new();
+    assert_eq!(bench.load("http://out.test/page").len(), 1);
+    assert_eq!(status(&bench.shared).watching, "");
+
+    // A page that leaves the scope is no longer told, once its script has
+    // a name.
+    let mut bench = Bench::new();
+    let sent = bench.load("http://in.test/page");
+    let answer = json!({"id": sent[0]["id"], "sessionId": "S", "result": {"identifier": "7"}});
+    bench.driver.message(answer.to_string().as_bytes());
+    bench
+        .shared
+        .scope
+        .lock()
+        .add_url("http://in.test/page", false);
+    let sent = bench.load("http://in.test/page");
+    assert_eq!(
+        sent[0]["method"],
+        "Page.removeScriptToEvaluateOnNewDocument"
+    );
+    assert_eq!(sent[0]["params"]["identifier"], "7");
+    assert_eq!(sent.len(), 2);
+}
+
+/// A frame that gets a process of its own: its request is held in the
+/// page's session, and its document starts in a new one.
+#[test]
+fn a_frame_in_a_process_of_its_own_is_watched_from_its_start() {
+    let mut bench = Bench::new();
+    bench.load("http://in.test/page");
+    let request =
+        json!({"requestId": "R2", "frameId": "FRAME", "request": {"url": "http://in.test/frame"}});
+    bench.event(Some("S"), "Fetch.requestPaused", request);
+    bench.sent();
+    bench.attach("FRAME", Some("S"), "iframe", "", true);
+    let sent = bench.sent();
+    let scripts: Vec<&str> = (sent.iter())
+        .filter(|m| m["method"] == "Page.addScriptToEvaluateOnNewDocument")
+        .map(|m| m["params"]["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(scripts.len(), 2);
+    assert!(scripts[0].contains("webprobe-dom-invader.js"));
+    assert!(scripts[1].contains(r#"{detail: ["http://in.test/frame"]}"#));
+    assert_eq!(
+        sent.last().unwrap()["method"],
+        "Runtime.runIfWaitingForDebugger"
+    );
+    // Its results go to the page's visit.
+    let frame = json!({"id": "FRAME", "parentId": "F", "url": "http://in.test/frame"});
+    bench.event(
+        Some("FRAME"),
+        "Page.frameNavigated",
+        json!({"frame": frame}),
+    );
+    let context = json!({"id": 1, "auxData": {"frameId": "FRAME", "isDefault": true}});
+    bench.event(
+        Some("FRAME"),
+        "Runtime.executionContextCreated",
+        json!({"context": context}),
+    );
+    let secret = bench.driver.names().secret.clone();
+    let found = message("sink", "eval", "canary77", "http://in.test/frame");
+    let call = json!({"name": bench.driver.names().binding, "payload": format!("{secret}{found}"),
+        "executionContextId": 1});
+    bench.event(Some("FRAME"), "Runtime.bindingCalled", call);
+    let visit = bench.visit();
+    assert_eq!(visit.url, "http://in.test/page");
+    assert_eq!(visit.findings[0].frame_url, "http://in.test/frame");
+}
+
+#[test]
+fn a_result_counts_only_with_the_secret_a_known_name_the_canary_and_the_scope() {
+    let mut bench = Bench::new();
+    let page = "http://in.test/page#canary77";
+    bench.load(page);
+    let good = message("sink", "element.innerHTML", "<b>canary77</b>", page);
+    // What a page can send by itself: the same text without the secret, or
+    // with a guess at it.
+    bench.report(&good);
+    bench.report(&format!("{}{good}", "0".repeat(32)));
+    bench.report("");
+    let visit = bench.visit();
+    assert_eq!(visit.url, page);
+    assert_eq!((visit.forged, visit.not_taken), (3, 0));
+    assert!(visit.findings.is_empty(), "nothing forged is a result");
+
+    // From the script, but not to be believed.
+    for odd in [
+        message("sink", "made.up", "canary77", page),
+        message("source", "element.innerHTML", "canary77", page),
+        message("sink", "element.innerHTML", "no marker here", page),
+        message(
+            "sink",
+            "element.innerHTML",
+            "canary77",
+            "http://in.test/other",
+        ),
+        "not json".to_string(),
+    ] {
+        bench.script_reports(&odd);
+    }
+    let visit = bench.visit();
+    assert_eq!((visit.forged, visit.not_taken), (3, 5));
+    assert!(visit.findings.is_empty());
+
+    bench.script_reports(&good);
+    bench.script_reports(&good);
+    bench.script_reports(&message("source", "location.hash", "#canary77", page));
+    let visit = bench.visit();
+    assert_eq!((visit.forged, visit.not_taken), (3, 5));
+    assert_eq!(visit.findings.len(), 2, "the same result twice is one");
+    assert_eq!(visit.findings[0].kind, Kind::Sink);
+    assert_eq!(visit.findings[0].name, "element.innerHTML");
+    assert_eq!(visit.findings[0].value, "<b>canary77</b>");
+    assert_eq!(visit.findings[1].kind, Kind::Source);
+
+    // Another function's name is not this driver's.
+    let before = revision(&bench.shared);
+    let call = json!({"name": "other", "payload": good, "executionContextId": bench.context});
+    bench.event(Some("S"), "Runtime.bindingCalled", call);
+    assert_eq!(revision(&bench.shared), before);
+
+    // The next page in the tab is a visit of its own.
+    let next = "http://in.test/next";
+    bench.load(next);
+    let held = message("source", "document.cookie", "a=canary77", next);
+    let read = held.replace(
+        r#""s":"""#,
+        r#""s":"Error\n at f (http://in.test/a.js:1:1)""#,
+    );
+    for report in [&held, &read, &held] {
+        bench.script_reports(report);
+    }
+    let all = results(&bench.shared);
+    assert_eq!(all.visits.len(), 2);
+    assert_eq!(all.visits[1].url, next);
+    assert_eq!(
+        all.visits[1].findings.len(),
+        1,
+        "held, then read: one source"
+    );
+    assert!(all.visits[1].findings[0].stack.contains("a.js"));
+    clear(&bench.shared);
+    assert!(results(&bench.shared).visits.is_empty());
+}
+
+/// The secret alone is not enough: the browser has to say that the report
+/// comes from a document whose request was held and found in scope.
+#[test]
+fn a_report_is_taken_only_from_a_document_that_was_checked() {
+    let page = "http://in.test/page";
+    let good = message("sink", "eval", "canary77", page);
+    let taken = |bench: &Bench| {
+        let visit = bench.visit();
+        (visit.findings.len(), visit.not_taken)
+    };
+
+    // The document was shown without its request being held: it was open
+    // before, or the browser had asked for it before the tab was set up.
+    let mut bench = Bench::new();
+    bench.commit(page);
+    bench.script_reports(&good);
+    assert_eq!(taken(&bench), (0, 1));
+
+    // Another address was asked for than the one that is shown.
+    let mut bench = Bench::new();
+    bench.request("http://in.test/first");
+    bench.commit(page);
+    bench.script_reports(&good);
+    assert_eq!(taken(&bench), (0, 1));
+
+    // The context is not the document's own: it is older than the document
+    // (a window that was kept), or not known at all.
+    let mut bench = Bench::new();
+    bench.load("http://in.test/before");
+    let old = bench.context;
+    bench.request(page);
+    let frame = json!({"id": "F", "url": page});
+    bench.event(Some("S"), "Page.frameNavigated", json!({"frame": frame}));
+    bench.context = old;
+    bench.script_reports(&good);
+    bench.context = 99;
+    bench.script_reports(&good);
+    assert_eq!(taken(&bench), (0, 2));
+
+    // The page left the scope after it was loaded.
+    let mut bench = Bench::new();
+    bench.load(page);
+    bench.script_reports(&good);
+    assert_eq!(taken(&bench), (1, 0));
+    bench.shared.scope.lock().add_url(page, false);
+    bench.script_reports(&message("sink", "Function", "canary77", page));
+    assert_eq!(taken(&bench), (1, 1));
+}
+
+#[test]
+fn a_page_that_floods_is_no_longer_listened_to() {
+    let mut bench = Bench::new();
+    bench.load("http://in.test/");
+    for _ in 0..MAX_FORGED - 1 {
+        bench.report("x");
+    }
+    assert!(bench.methods().is_empty());
+    bench.report("x");
+    assert_eq!(bench.methods(), ["Runtime.removeBinding"]);
+    assert_eq!(bench.visit().forged, MAX_FORGED);
+}
+
+#[test]
+fn switched_off_every_page_is_let_go() {
+    let mut bench = Bench::new();
+    bench.load("http://in.test/");
+    let mut settings = settings(&bench.shared);
+    // Another canary: new documents get a script with it.
+    settings.canary = "other-canary".into();
+    set(&bench.shared, settings.clone());
+    bench.driver.apply_settings();
+    let sent = bench.sent();
+    assert_eq!(sent.len(), 1);
+    let source = sent[0]["params"]["source"].as_str().unwrap();
+    assert!(source.contains(r#"var CANARY = "other-canary";"#));
+    settings.on = false;
+    set(&bench.shared, settings.clone());
+    bench.driver.apply_settings();
+    let sent = bench.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["method"], "Target.setAutoAttach");
+    assert_eq!(sent[0]["params"]["autoAttach"], false);
+    assert!(sent[0]["sessionId"].is_null());
+    // What still arrives from a page is not taken.
+    bench.report("x");
+    assert!(results(&bench.shared).visits.is_empty());
+    // A canary that is not valid is the same as off.
+    settings.on = true;
+    settings.canary = "a b".into();
+    set(&bench.shared, settings);
+    bench.driver.apply_settings();
+    assert!(bench.methods().is_empty());
+}
+
+#[cfg(unix)]
+mod live;

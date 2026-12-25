@@ -1,5 +1,7 @@
 //! Launching the embedded browser: finding Burp's bundled Chromium or Chrome, a private profile with the proxy CA, and its command line.
 
+pub mod dom_invader;
+
 use webprobe_core::tool_settings::BrowserUserOptions;
 
 /// Where Burp's own embedded Chromium lives, if the Burp installation is
@@ -319,12 +321,14 @@ fn chosen_profile(
 }
 
 /// Put the Embedded browser settings on the command line: the profile, "Use
-/// the GPU" off, and "Log browser communication" as Chromium's network log.
+/// the GPU" off, "Log browser communication" as Chromium's network log, and
+/// the DevTools pipe when DOM Invader is on.
 fn apply_settings_args(
     args: &mut Vec<String>,
     profile: &std::path::Path,
     disable_gpu: bool,
     net_log: Option<&std::path::Path>,
+    dom_invader: bool,
 ) {
     for arg in args.iter_mut() {
         if arg.starts_with("--user-data-dir=") {
@@ -338,6 +342,9 @@ fn apply_settings_args(
     }
     if let Some(file) = net_log {
         args.insert(at, format!("--log-net-log={}", file.display()));
+    }
+    if dom_invader {
+        args.insert(at, dom_invader::PIPE_FLAG.into());
     }
 }
 
@@ -427,12 +434,15 @@ pub fn launch_preconfigured_browser(
             dir.display()
         ));
     }
+    // Off, the browser starts as it always did: no pipe, no thread.
+    let invader = dom_invader::SUPPORTED && dom_invader::settings(shared).on;
     let mut args = browser_args(port, no_sandbox, start);
     apply_settings_args(
         &mut args,
         &profile,
         settings.browser_disable_gpu,
         net_log.as_deref(),
+        invader,
     );
     // The profile holds the session cookies of the sites that are tested.
     if profile == browser_profile(port) {
@@ -455,6 +465,15 @@ pub fn launch_preconfigured_browser(
         webprobe_core::child_env::restore(&mut cmd);
         webprobe_core::util::own_process_group(&mut cmd);
         cmd.args(&args).stdout(std::process::Stdio::null());
+        #[cfg(unix)]
+        let pipe = match invader.then(|| webprobe_core::util::debug_pipe(&mut cmd)) {
+            Some(Err(e)) => {
+                tried.push(format!("{name}: no pipe for DOM Invader ({e})"));
+                continue;
+            }
+            Some(Ok(pipe)) => Some(pipe),
+            None => None,
+        };
         if let Some(h) = &home {
             // The X server cookie is found through HOME by default; keep it.
             if std::env::var_os("XAUTHORITY").is_none()
@@ -504,6 +523,9 @@ pub fn launch_preconfigured_browser(
                 shared.log(&format!(
                     "Opened a new window in the browser already running for proxy 127.0.0.1:{port}"
                 ));
+                if invader && dom_invader::status(shared).connected == 0 {
+                    shared.log("DOM Invader: the browser that is open was started without it. Close that browser and open it again.");
+                }
             }
             None => {
                 // Closed with WebProbe, like Burp's browser (App::on_exit).
@@ -515,6 +537,13 @@ pub fn launch_preconfigured_browser(
                 webprobe_core::util::spawn_contained("tools", move || {
                     let _ = child.wait();
                 });
+                #[cfg(unix)]
+                if let Some(pipe) = pipe {
+                    // The browser's ends of the pipe are closed here, so
+                    // that the reader sees the browser close its own.
+                    drop(cmd);
+                    dom_invader::drive(shared, pipe);
+                }
                 shared.log(&format!(
                     "Launched {name} with the proxy preconfigured (127.0.0.1:{port}){}",
                     if is_burp {
@@ -592,14 +621,20 @@ mod tests {
         };
         assert_eq!(chosen_profile(&on, 4001, &[]).0, dir);
         let mut args = browser_args(4001, false, "about:blank");
-        apply_settings_args(&mut args, &dir, true, Some(&dir.join("net.json")));
+        apply_settings_args(&mut args, &dir, true, Some(&dir.join("net.json")), false);
         assert!(args.contains(&format!("--user-data-dir={}", dir.display())));
         assert!(args.contains(&"--disable-gpu".to_string()));
         assert!(args.iter().any(|a| a.starts_with("--log-net-log=")));
         assert_eq!(args.last().map(String::as_str), Some("about:blank"));
         let mut plain = browser_args(4001, false, "about:blank");
-        apply_settings_args(&mut plain, &browser_profile(4001), false, None);
+        apply_settings_args(&mut plain, &browser_profile(4001), false, None, false);
         assert_eq!(plain, browser_args(4001, false, "about:blank"));
+        // DOM Invader: a pipe and never a port, and only when it is on.
+        assert!(!plain.iter().any(|a| a.contains("remote-debugging")));
+        apply_settings_args(&mut plain, &browser_profile(4001), false, None, true);
+        assert!(plain.contains(&"--remote-debugging-pipe".to_string()));
+        assert!(!plain.iter().any(|a| a.contains("remote-debugging-port")));
+        assert_eq!(plain.last().map(String::as_str), Some("about:blank"));
         // Held by a live process that is not one of ours.
         let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
             .unwrap_or_default()

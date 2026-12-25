@@ -7422,6 +7422,7 @@ dependencies = [
 name = "webprobe-browser"
 version = "0.1.0"
 dependencies = [
+ "rand 0.8.8",
  "serde_json",
  "webprobe-core",
 ]
