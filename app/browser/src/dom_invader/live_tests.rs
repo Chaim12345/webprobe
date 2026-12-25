@@ -10,7 +10,7 @@ use webprobe_core::driven_browser::{self, DrivenBrowser, Kind as BrowserKind};
 use webprobe_core::net::Shared;
 use webprobe_core::sync::Mutex;
 
-use super::super::*;
+use super::*;
 
 /// What every page of the test site does with its address, and what it
 /// tells the site about itself at `/seen`.

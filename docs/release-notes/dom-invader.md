@@ -1,0 +1,35 @@
+# DOM Invader: follow a canary in the browser
+
+Proxy > DOM Invader helps to find DOM-based flaws by hand in the browser WebProbe opens. It is off by default.
+
+## How to use it
+
+1. Put the site into the target scope. Only pages in scope are watched; with an empty scope nothing is.
+2. Tick "DOM Invader" and press "Open browser". A browser that was opened while DOM Invader was off has to be closed first: the connection is made when the browser starts.
+3. Copy the canary and put it where the page may read it: a form field, a part of the address, a cookie.
+4. The tab lists, for each page, the sources that hold the canary and the sinks it reached. A sink shows the value around the canary and the call stack, without the frames of WebProbe's own script. "Send to" makes a GET request for the document's address in Repeater, Intruder or Organizer.
+
+The canary can be changed or made anew; pages loaded after the change follow the new one. The switch and the canary are user settings.
+
+## What it does to the browser
+
+- On: the browser is started with a DevTools pipe (`--remote-debugging-pipe`). A pipe is two file handles that only the browser and WebProbe hold. No port is opened, so no other user or program on the machine can connect.
+- Off: the browser starts exactly as before. Switched off while the browser runs, WebProbe lets go of every page.
+- Each document request of the browser is held for a moment and its address is checked against the scope. In a page out of scope nothing of the page is replaced.
+- "Open link in new tab" on an address in scope asks the site for the page twice: the browser has sent the first request before the tab can be set up, so the tab is sent there again.
+
+## What a page can and cannot do
+
+- A page cannot read the results: nothing is kept in the page.
+- A page cannot pass off a result of its own. WebProbe takes a result only from a document it checked before it started, in the script context the browser made for that document. A call that does not come from WebProbe's script is counted, and the page is marked with "sent results of its own". After 1000 such calls WebProbe stops listening to that tab.
+- A page can notice that it is watched, and it can undo the watching for itself. It then hides its own sinks; it cannot make up others.
+- A page that formats its own call stacks (`Error.prepareStackTrace`) gets no stack shown.
+
+## Limits
+
+- Linux and macOS. On Windows the switch is greyed out.
+- Not watched: frames without an address of their own (`about:blank`, `srcdoc`), `blob:` and `data:` documents, a page that was open before DOM Invader was switched on (load it again), and a page that comes back with the Back button.
+- While a page is watched, `eval` called through its usual name runs in the global scope. A page that relies on `eval` seeing the local names of the function it is called in can behave differently.
+- Direct changes of `location` are seen through the browser's Navigation API, so only where the browser has it. Sinks of jQuery are seen as the browser calls they end in; the call stack shows the jQuery frames.
+- The results are kept until WebProbe closes or "Clear" is pressed. They are not saved in the project file.
+- Web messages, client-side prototype pollution and DOM clobbering are not there yet (#2147).

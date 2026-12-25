@@ -6,6 +6,7 @@
 //! of them hold. Nothing is passed to the browser and no thread runs unless
 //! DOM Invader was on when the browser started.
 
+#[cfg(unix)]
 mod driver;
 #[cfg(unix)]
 mod pipe;
@@ -30,7 +31,9 @@ pub(crate) const PIPE_FLAG: &str = "--remote-debugging-pipe";
 pub const SUPPORTED: bool = cfg!(unix);
 
 /// The pages kept, and the results kept for one page.
+#[cfg(unix)]
 const MAX_VISITS: usize = 200;
+#[cfg(unix)]
 const MAX_FINDINGS: usize = 500;
 
 /// What the user chose.
@@ -113,9 +116,11 @@ pub struct Visit {
 #[derive(Clone, Debug, Default)]
 pub struct Results {
     pub visits: VecDeque<Visit>,
+    #[cfg(unix)]
     next_id: u64,
 }
 
+#[cfg(unix)]
 impl Results {
     /// The visit `id`, or a new one of `url` when `id` is none or was dropped.
     fn visit(&mut self, id: Option<u64>, url: &str) -> &mut Visit {
@@ -138,6 +143,7 @@ impl Results {
 }
 
 /// What a running connection is told.
+#[cfg(unix)]
 pub(crate) enum Input {
     /// One DevTools message from the browser.
     Message(Vec<u8>),
@@ -160,6 +166,8 @@ pub(crate) struct State {
     connected: AtomicUsize,
     /// The last document that was found in scope and is watched.
     watching: Mutex<String>,
+    /// The connections, to tell them of new settings.
+    #[cfg(unix)]
     links: Mutex<Vec<std::sync::mpsc::Sender<Input>>>,
 }
 
@@ -189,6 +197,7 @@ pub fn set(shared: &Shared, settings: Settings) {
         }
         *now = settings;
     }
+    #[cfg(unix)]
     (slot.links.lock()).retain(|link| link.send(Input::Settings).is_ok());
 }
 
@@ -238,5 +247,7 @@ pub fn page_frames(stack: &str) -> Vec<&str> {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
+mod live_tests;
+#[cfg(all(test, unix))]
 mod tests;

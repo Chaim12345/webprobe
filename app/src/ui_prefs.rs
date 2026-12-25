@@ -845,6 +845,10 @@ pub struct ToolPrefs {
     pub browser_log: bool,
     /// Empty: the default folder.
     pub browser_log_folder: String,
+    /// DOM Invader is on for the browser WebProbe opens (#2147).
+    pub dom_invader: bool,
+    /// The text DOM Invader follows. Empty: one is made when it is needed.
+    pub dom_invader_canary: String,
 }
 
 impl ToolPrefs {

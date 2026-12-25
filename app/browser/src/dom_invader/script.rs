@@ -3,6 +3,7 @@
 /// The name the script has in a call stack.
 pub(crate) const SOURCE_NAME: &str = "webprobe-dom-invader.js";
 
+#[cfg(unix)]
 const HOOK_JS: &str = include_str!("hook.js");
 
 /// Every sink the script can name. They are the names the scanner's DOM
@@ -66,10 +67,12 @@ pub const SOURCES: &[&str] = &[
 ];
 
 /// What stands before the attribute's name in a `setAttribute` sink.
+#[cfg(unix)]
 const SET_ATTRIBUTE: &str = "element.setAttribute.";
 
 /// The names and secrets of one connection: random, and in no place a page
 /// can read.
+#[cfg(unix)]
 pub(crate) struct Names {
     /// The function the script reports with.
     pub binding: String,
@@ -81,6 +84,7 @@ pub(crate) struct Names {
 
 /// The script every new document gets. It watches nothing until [`allow`]
 /// names the document's address.
+#[cfg(unix)]
 pub(crate) fn build(names: &Names, canary: &str) -> String {
     let text = |value: &str| serde_json::Value::from(value).to_string();
     let attributes: Vec<&str> = (SINKS.iter())
@@ -96,6 +100,7 @@ pub(crate) fn build(names: &Names, canary: &str) -> String {
 
 /// The small script that runs after [`build`]'s and tells it that the
 /// documents at `addresses` are in scope.
+#[cfg(unix)]
 pub(crate) fn allow(names: &Names, addresses: &[String]) -> String {
     format!(
         "try {{ window.dispatchEvent(new CustomEvent(\"{}\", {{detail: {}}})); }} catch (e) {{}}",
@@ -104,7 +109,7 @@ pub(crate) fn allow(names: &Names, addresses: &[String]) -> String {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

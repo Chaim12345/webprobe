@@ -479,6 +479,3 @@ fn switched_off_every_page_is_let_go() {
     bench.driver.apply_settings();
     assert!(bench.methods().is_empty());
 }
-
-#[cfg(unix)]
-mod live;
