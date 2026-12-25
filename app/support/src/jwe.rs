@@ -312,14 +312,12 @@ fn cbc_encrypt(aes: &Aes, iv: &[u8; 16], plain: &[u8]) -> Vec<u8> {
     let mut data = plain.to_vec();
     data.resize(plain.len() + pad, pad as u8);
     let mut previous = *iv;
-    for chunk in data.chunks_exact_mut(16) {
-        let mut block = [0u8; 16];
-        for (i, b) in block.iter_mut().enumerate() {
-            *b = chunk[i] ^ previous[i];
+    for block in data.as_chunks_mut::<16>().0 {
+        for (b, p) in block.iter_mut().zip(previous) {
+            *b ^= p;
         }
-        aes.encrypt(&mut block);
-        chunk.copy_from_slice(&block);
-        previous = block;
+        aes.encrypt(block);
+        previous = *block;
     }
     data
 }
@@ -331,12 +329,11 @@ fn cbc_decrypt(aes: &Aes, iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>, SignErr
     }
     let mut out = Vec::with_capacity(data.len());
     let mut previous = *iv;
-    for chunk in data.chunks_exact(16) {
-        let mut block = [0u8; 16];
-        block.copy_from_slice(chunk);
+    for chunk in data.as_chunks::<16>().0 {
+        let mut block = *chunk;
         aes.decrypt(&mut block);
         out.extend(block.iter().zip(previous).map(|(b, p)| b ^ p));
-        previous.copy_from_slice(chunk);
+        previous = *chunk;
     }
     let pad = usize::from(*out.last().ok_or_else(bad)?);
     if pad == 0
