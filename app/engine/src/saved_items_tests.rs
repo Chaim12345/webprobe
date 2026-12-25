@@ -184,6 +184,18 @@ fn a_recipe_asks_for_the_keys_it_left_out() {
     assert_eq!(recipe.steps[1].args, ["", "ECB", "", ""]);
     assert_eq!(recipe.steps[2].args, ["a", "b"]);
     assert!(!serde_json::to_string(&recipe).unwrap().contains(SECRET));
+    // The name of a stored key is no secret: it stays and nothing is asked.
+    let named = [
+        step("hmac-sha256", &["key:signing", "raw"]),
+        step("jwt", &["HS256", "key:signing"]),
+        step("hmac-sha256", &["text:key:signing"]),
+    ];
+    let recipe = Recipe::of(&named).unwrap();
+    let asks: Vec<bool> = recipe.steps.iter().map(|s| s.ask).collect();
+    assert_eq!(asks, [false, false, true]);
+    assert_eq!(recipe.steps[0].args, ["key:signing", "raw"]);
+    assert_eq!(recipe.steps[1].args, ["HS256", "key:signing"]);
+    assert_eq!(recipe.steps[2].args, [""]);
     let many = vec![Step::plain("md5"); MAX_STEPS + 1];
     assert!(matches!(Recipe::of(&many), Err(SavedError::TooLong)));
 }

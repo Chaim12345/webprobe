@@ -326,18 +326,21 @@ impl Recipe {
     }
 }
 
+/// The step as a recipe keeps it. A key that is written out is left out and
+/// asked for; the name of a stored key (`key:name`) stays, since it is no
+/// secret.
 fn without_keys(step: &Step) -> RecipeStep {
     let mut args = step.args.clone();
     let mut ask = false;
-    if let Some(op) = arg_ops::find(&step.op).map(|i| &arg_ops::BUILT_IN[i]) {
-        for (i, name) in op.params.iter().enumerate() {
-            if matches!(*name, "Key" | "Secret") {
-                let given = args.get(i).is_some_and(|a| !a.is_empty());
-                ask |= given || i < op.min;
-                if let Some(arg) = args.get_mut(i) {
-                    arg.clear();
-                }
-            }
+    let op = arg_ops::find(&step.op).map(|i| &arg_ops::BUILT_IN[i]);
+    if let Some(op) = op
+        && let Some(i) = op.key_param()
+        && step.key_name().is_none()
+    {
+        let given = args.get(i).is_some_and(|a| !a.is_empty());
+        ask = given || i < op.min;
+        if let Some(arg) = args.get_mut(i) {
+            arg.clear();
         }
     }
     RecipeStep {

@@ -294,6 +294,9 @@ pub struct DecoderState {
     pub pending: Vec<webprobe_core::saved_items::RecipeStep>,
     /// The saved recipes (#2095).
     pub saved: crate::saved_items_ui::SavedItems,
+    /// The key store, for an operation whose key is given by its name. The
+    /// page sets it; None (a test) has no stored key.
+    pub keys: Option<webprobe_core::jwt_keys::JwtKeyStore>,
     pub input: Vec<u8>,
     pub results: Vec<(String, String)>,
     /// Latest Decoder output (P-07).

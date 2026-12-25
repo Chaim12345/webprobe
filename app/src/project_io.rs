@@ -712,7 +712,12 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
                                 output: text.clone(),
                                 hex: stage.hex,
                                 output_b64,
-                                op: stage.step.as_ref().map(|s| s.op.clone()),
+                                // The operation, and the name of its stored
+                                // key when it has one; never a key.
+                                op: stage
+                                    .step
+                                    .as_ref()
+                                    .map(webprobe_core::steps::Step::saved_op),
                             };
                             prev = text;
                             step
@@ -1790,7 +1795,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .map(|s| crate::tool_state::DecoderStage {
             bytes: project::ProjectDecoder::decode(&s.output, s.output_b64.as_deref()),
             hex: s.hex,
-            step: s.op.clone().map(webprobe_core::steps::Step::plain),
+            step: (s.op.as_deref()).map(webprobe_core::steps::Step::from_saved_op),
         })
         .collect();
     // Organizer.

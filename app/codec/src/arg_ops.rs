@@ -41,6 +41,27 @@ pub struct BuiltIn {
     pub run: Run,
 }
 
+/// What stands before the name of a stored key in an argument that is a key:
+/// `key:signing` is the key called "signing" in the user's key store. Only
+/// Decoder looks names up; in a conversion tag the argument is the text as
+/// written.
+pub const KEY_PREFIX: &str = "key:";
+
+/// The name of the stored key that `arg` stands for, when it is written as
+/// one. `text:key:abc` is the literal text "key:abc".
+pub fn key_name(arg: &str) -> Option<&str> {
+    arg.strip_prefix(KEY_PREFIX).map(str::trim)
+}
+
+impl BuiltIn {
+    /// The position of the argument that is a key, when there is one.
+    pub fn key_param(&self) -> Option<usize> {
+        self.params
+            .iter()
+            .position(|p| matches!(*p, "Key" | "Secret"))
+    }
+}
+
 pub const BUILT_IN: &[BuiltIn] = &[
     BuiltIn {
         name: "hmac-md5",
@@ -226,7 +247,7 @@ fn hex_decode(text: &[u8]) -> Option<Vec<u8>> {
         .collect()
 }
 
-fn hex_encode(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn hex_encode(bytes: &[u8]) -> Vec<u8> {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     bytes
         .iter()

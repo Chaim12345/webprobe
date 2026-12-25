@@ -17,6 +17,13 @@ directory), so secrets stay out of it:
   always saved.
 - The keys of Decoder operations are not saved. The recipe stops at such an
   operation, asks for the key, and goes on when it is applied.
+- A Decoder operation can take its key from the JWT key store by name: write
+  `key:` and the name in the field of the key (`key:signing`), or choose it
+  under "Stored key ...". Only the name is saved, in the project and in a
+  recipe. A recipe whose key is not in the key store says so and asks for a
+  key. Only a secret can be used, not an RSA or EC key. For a key that
+  itself starts with `key:`, write `text:` in front of it. Conversion tags do
+  not look names up.
 - An action names a macro but does not bring it along. The page says when the
   project has no macro of that name.
 
