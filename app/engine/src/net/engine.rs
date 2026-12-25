@@ -1801,7 +1801,9 @@ pub(super) fn deliver<S: ProxyIo>(
     let mr_on = !dropped && mr_applies(shared, &host, port, use_tls, &req_session);
     let req_rules = shared.mr.request.lock().clone();
     let mut req_out = if mr_on {
-        req_rules.apply_in(
+        // With conversion tags on for these rules, they make the replacements.
+        let tags = rule_text().and_then(|tags| tags.replacements(shared));
+        req_rules.apply_made(
             &req_session,
             &webprobe_analysis::rules::MessageContext {
                 host: &host,
@@ -1809,6 +1811,7 @@ pub(super) fn deliver<S: ProxyIo>(
                 secure: use_tls,
                 request: None,
             },
+            tags.as_deref(),
         )
     } else {
         req_session.clone()

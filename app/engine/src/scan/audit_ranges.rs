@@ -304,6 +304,8 @@ pub enum MarkedAuditError {
     NoMarkers,
     #[error("the request got no response: {0}")]
     NoResponse(String),
+    #[error("{0}")]
+    Tags(String),
 }
 
 /// Intruder's "Scan defined insertion points": the request with its `§`
@@ -350,7 +352,11 @@ pub fn queue_marked_audit(
     mode: crate::audit_plan::Mode,
     response: Option<Vec<u8>>,
 ) -> Result<u64, MarkedAuditError> {
-    let (req, ranges) = marked_request(marked)?;
+    // With Intruder's "Expand conversion tags" on, the request's tags are
+    // expanded here: the scan places its payloads in what it is given.
+    let marked = crate::conversion_tags::marked_template(shared, marked)
+        .map_err(MarkedAuditError::Tags)?;
+    let (req, ranges) = marked_request(&marked)?;
     let mut first = req.split("\r\n").next().unwrap_or("").split(' ');
     let method = first.next().unwrap_or("GET").to_string();
     let path = first.next().unwrap_or("/").to_string();

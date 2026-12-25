@@ -61,6 +61,11 @@ pub(crate) fn proxy_match_replace(app: &mut App, ui: &mut Ui) {
             {
                 crate::net::set_mr_in_scope_only(&app.shared, in_scope);
             }
+            crate::conversion_tags_ui::switch(
+                app,
+                ui,
+                webprobe_core::conversion_tags::TagTool::MatchReplace,
+            );
             mr_table(ui, app, true);
             ui.add_space(6.0);
             mr_table(ui, app, false);

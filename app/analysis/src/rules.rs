@@ -139,6 +139,51 @@ pub fn register_script_runner(runner: ScriptRunner) {
     let _ = SCRIPT_RUNNER.set(runner);
 }
 
+/// Another way to make the text a Settings-mode rule puts in a message
+/// than taking its replacement as written: the engine's conversion tags.
+pub trait Replacements {
+    /// `replacement` as it goes into the message. `fill` writes one run of
+    /// the replacement's plain text with its blanks filled (the groups of a
+    /// regex match); what it writes did not come from the user. `None` when
+    /// the text cannot be made: the rule then changes nothing.
+    fn make(&self, replacement: &[u8], fill: &dyn Fn(&[u8], &mut Vec<u8>)) -> Option<Vec<u8>>;
+}
+
+/// A rule's replacement, and how it is made.
+struct Replacement<'a> {
+    text: &'a [u8],
+    made: Option<&'a dyn Replacements>,
+    /// `made` could not make it for one of the matches.
+    failed: std::cell::Cell<bool>,
+    /// What `made` gave for a literal rule: the same for every match.
+    literal: std::cell::OnceCell<Option<Vec<u8>>>,
+}
+
+impl<'a> Replacement<'a> {
+    fn new(text: &'a [u8], made: Option<&'a dyn Replacements>) -> Self {
+        Self {
+            text,
+            made,
+            failed: std::cell::Cell::new(false),
+            literal: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The replacement with no blank to fill; `None` when it cannot be made.
+    fn whole(&self) -> Option<&[u8]> {
+        let Some(made) = self.made else {
+            return Some(self.text);
+        };
+        let whole = self
+            .literal
+            .get_or_init(|| made.make(self.text, &|run, out| out.extend_from_slice(run)));
+        if whole.is_none() {
+            self.failed.set(true);
+        }
+        whole.as_deref()
+    }
+}
+
 impl MrRule {
     /// New enabled literal rule with empty match, replacement, and comment.
     pub fn new(scope: MrScope) -> Self {
@@ -196,7 +241,7 @@ impl Default for MrRule {
 /// restamped to the new body length (as Burp does), unless the message is
 /// chunked or never had a body.
 pub fn apply_rules(bytes: &[u8], rules: &[MrRule]) -> Vec<u8> {
-    apply_with(bytes, rules.iter().map(|r| (r, None)), None)
+    apply_with(bytes, rules.iter().map(|r| (r, None)), None, None)
 }
 
 /// A rule list with each regex compiled once, when the list is edited.
@@ -237,16 +282,32 @@ impl CompiledMrRules {
     }
 
     pub fn apply(&self, bytes: &[u8]) -> Vec<u8> {
-        self.apply_ctx(bytes, None)
+        self.apply_ctx(bytes, None, None)
     }
 
     /// As [`apply`](Self::apply), telling Script-mode rules where the
     /// message goes (and, for a response, its request).
     pub fn apply_in(&self, bytes: &[u8], ctx: &MessageContext) -> Vec<u8> {
-        self.apply_ctx(bytes, Some(ctx))
+        self.apply_ctx(bytes, Some(ctx), None)
     }
 
-    fn apply_ctx(&self, bytes: &[u8], ctx: Option<&MessageContext>) -> Vec<u8> {
+    /// As [`apply_in`](Self::apply_in), with the replacements of the
+    /// Settings-mode rules made by `made` when there is one.
+    pub fn apply_made(
+        &self,
+        bytes: &[u8],
+        ctx: &MessageContext,
+        made: Option<&dyn Replacements>,
+    ) -> Vec<u8> {
+        self.apply_ctx(bytes, Some(ctx), made)
+    }
+
+    fn apply_ctx(
+        &self,
+        bytes: &[u8],
+        ctx: Option<&MessageContext>,
+        made: Option<&dyn Replacements>,
+    ) -> Vec<u8> {
         apply_with(
             bytes,
             self.rules
@@ -254,6 +315,7 @@ impl CompiledMrRules {
                 .zip(&self.regexes)
                 .map(|(r, re)| (r, re.as_ref())),
             ctx,
+            made,
         )
     }
 }
@@ -276,12 +338,13 @@ fn apply_with<'a>(
     bytes: &[u8],
     rules: impl Iterator<Item = (&'a MrRule, Option<&'a Regex>)>,
     ctx: Option<&MessageContext>,
+    made: Option<&dyn Replacements>,
 ) -> Vec<u8> {
     let mut current: Option<Vec<u8>> = None;
     let mut body_edited = false;
     for (rule, precompiled) in rules {
         let input = current.as_deref().unwrap_or(bytes);
-        if let Some(next) = apply_rule_with(input, rule, precompiled, ctx) {
+        if let Some(next) = apply_rule_with(input, rule, precompiled, ctx, made) {
             // A script returns the whole message as Montoya built it.
             body_edited |= rule.script.is_none()
                 && matches!(
@@ -361,6 +424,7 @@ fn apply_rule_with(
     rule: &MrRule,
     precompiled: Option<&Regex>,
     ctx: Option<&MessageContext>,
+    made: Option<&dyn Replacements>,
 ) -> Option<Vec<u8>> {
     if !rule.enabled {
         return None;
@@ -376,62 +440,79 @@ fn apply_rule_with(
         let run = SCRIPT_RUNNER.get()?;
         return run(source, bytes, parts.is_response, ctx).filter(|out| out != bytes);
     }
+    let replacement = Replacement::new(rule.replacement.as_bytes(), made);
     if rule.adds_header() {
-        return Some(add_header(bytes, &parts, rule.replacement.as_bytes()));
+        return Some(add_header(bytes, &parts, replacement.whole()?));
     }
     let engine = match precompiled {
         Some(re) => MatchEngine::Regex(re.clone()),
         None => MatchEngine::new(rule)?,
     };
 
-    match rule.scope {
+    let out = match rule.scope {
         MrScope::RequestFirstLine => {
-            let replaced = replace_target(
-                &bytes[..parts.first_line_end],
-                &engine,
-                rule.replacement.as_bytes(),
-            )?;
-            Some(replace_span(bytes, 0, parts.first_line_end, &replaced))
+            replace_target(&bytes[..parts.first_line_end], &engine, &replacement)
+                .map(|replaced| replace_span(bytes, 0, parts.first_line_end, &replaced))
         }
         MrScope::RequestHeader | MrScope::ResponseHeader => {
-            apply_header(bytes, &parts, &engine, rule.replacement.as_bytes())
+            apply_header(bytes, &parts, &engine, &replacement)
         }
         MrScope::RequestBody | MrScope::ResponseBody => {
             if parts.body_start >= bytes.len() {
                 return None;
             }
-            let replaced = replace_target(
-                &bytes[parts.body_start..],
-                &engine,
-                rule.replacement.as_bytes(),
-            )?;
-            Some(replace_span(
-                bytes,
-                parts.body_start,
-                bytes.len(),
-                &replaced,
-            ))
+            replace_target(&bytes[parts.body_start..], &engine, &replacement)
+                .map(|replaced| replace_span(bytes, parts.body_start, bytes.len(), &replaced))
         }
         MrScope::RequestParamName | MrScope::RequestParamValue => apply_params(
             bytes,
             &parts,
             rule.scope == MrScope::RequestParamName,
             &engine,
-            rule.replacement.as_bytes(),
+            &replacement,
         ),
-    }
+    };
+    // A replacement that could not be made for one match is put nowhere.
+    out.filter(|_| !replacement.failed.get())
 }
 
-fn replace_target(target: &[u8], engine: &MatchEngine<'_>, replacement: &[u8]) -> Option<Vec<u8>> {
-    match engine {
-        MatchEngine::Literal(needle) => replace_literal_all(target, needle, replacement),
-        MatchEngine::Regex(regex) => {
-            let rep = java_replacement(&String::from_utf8_lossy(replacement), regex.captures_len());
-            match regex.replace_all(target, rep.as_bytes()) {
-                Cow::Owned(bytes) => Some(bytes),
-                Cow::Borrowed(_) => None,
-            }
+fn replace_target(
+    target: &[u8],
+    engine: &MatchEngine<'_>,
+    replacement: &Replacement<'_>,
+) -> Option<Vec<u8>> {
+    let groups = |run: &[u8], regex: &Regex| {
+        java_replacement(&String::from_utf8_lossy(run), regex.captures_len())
+    };
+    let replaced = match (engine, replacement.made) {
+        (MatchEngine::Literal(needle), None) => {
+            return replace_literal_all(target, needle, replacement.text);
         }
+        (MatchEngine::Literal(needle), Some(_)) => {
+            // Made once, and only for a message the rule matches.
+            find_subslice(target, needle)?;
+            return replace_literal_all(target, needle, replacement.whole()?);
+        }
+        (MatchEngine::Regex(regex), None) => {
+            regex.replace_all(target, groups(replacement.text, regex).as_bytes())
+        }
+        (MatchEngine::Regex(regex), Some(made)) => {
+            regex.replace_all(target, |found: &regex::bytes::Captures<'_>| {
+                // The groups are filled into the plain text only, after the
+                // replacement was read: a group is never read as part of it.
+                let fill = |run: &[u8], out: &mut Vec<u8>| {
+                    found.expand(groups(run, regex).as_bytes(), out);
+                };
+                made.make(replacement.text, &fill).unwrap_or_else(|| {
+                    replacement.failed.set(true);
+                    found[0].to_vec()
+                })
+            })
+        }
+    };
+    match replaced {
+        Cow::Owned(bytes) => Some(bytes),
+        Cow::Borrowed(_) => None,
     }
 }
 
@@ -471,7 +552,7 @@ fn apply_header(
     bytes: &[u8],
     parts: &HttpParts,
     engine: &MatchEngine<'_>,
-    replacement: &[u8],
+    replacement: &Replacement<'_>,
 ) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(bytes.len());
     out.extend_from_slice(&bytes[..parts.header_start]);
@@ -552,7 +633,7 @@ fn apply_params(
     parts: &HttpParts,
     want_name: bool,
     engine: &MatchEngine<'_>,
-    replacement: &[u8],
+    replacement: &Replacement<'_>,
 ) -> Option<Vec<u8>> {
     if parts.is_response {
         return None;
@@ -598,7 +679,7 @@ fn collect_param_edits(
     base_offset: usize,
     want_name: bool,
     engine: &MatchEngine<'_>,
-    replacement: &[u8],
+    replacement: &Replacement<'_>,
     edits: &mut Vec<Edit>,
 ) {
     let mut start = 0;

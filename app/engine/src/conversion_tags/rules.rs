@@ -1,0 +1,230 @@
+//! Conversion tags in text the user wrote into a rule: the replacement of a
+//! match and replace rule, the value a session rule sets, and the request of
+//! Intruder's "Scan defined insertion points".
+//!
+//! A rule's text has blanks: the groups of a regex match, the `{name}` of a
+//! value a macro read from a response, a part of the request the rule works
+//! on. What fills a blank did not come from the user, and some of it came
+//! from a target. So the tags are read from the rule's text first, and the
+//! blanks are filled afterwards, into the plain text between the tags
+//! ([`Tagged::expand_filled`](super::Tagged::expand_filled)): what is filled
+//! in is converted by the user's tags, and is never read for tags itself.
+
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+use webprobe_analysis::rules::Replacements;
+use webprobe_support::sync::Mutex;
+use webprobe_support::util;
+
+use super::{Library, TagError, TagTool, has_tags, library, parse_with, switched_on};
+use crate::net::{Named, RuleText, Shared};
+
+/// The most problems of rules that are written to the event log: a rule
+/// that cannot be used fails for every message.
+const MAX_REPORTED: usize = 256;
+
+#[derive(Default)]
+pub struct Reported(Mutex<HashSet<u64>>);
+
+crate::net::tool_slot!(
+    /// The problems already written to the event log.
+    ReportedSlot(Reported)
+);
+
+/// Say once why the text of a rule was not used.
+fn report(shared: &Shared, whose: &str, text: &[u8], why: &TagError) {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (whose, text, why.to_string()).hash(&mut hasher);
+    let slot: ReportedSlot = shared.tool_state.get_or_insert();
+    let mut seen = slot.0.0.lock();
+    if seen.len() < MAX_REPORTED && seen.insert(hasher.finish()) {
+        let shown: String = String::from_utf8_lossy(text).chars().take(80).collect();
+        shared.log(&format!("{whose} \"{shown}\" was not used: {why}"));
+    }
+}
+
+/// Makes the replacements of match and replace rules with their tags
+/// expanded.
+pub struct RuleTags<'a> {
+    shared: &'a Shared,
+    library: Arc<Library>,
+}
+
+impl Replacements for RuleTags<'_> {
+    fn make(&self, replacement: &[u8], fill: &dyn Fn(&[u8], &mut Vec<u8>)) -> Option<Vec<u8>> {
+        parse_with(replacement, &self.library)
+            .and_then(|tagged| tagged.expand_filled(fill))
+            .map_err(|why| {
+                report(
+                    self.shared,
+                    "The match and replace replacement",
+                    replacement,
+                    &why,
+                );
+            })
+            .ok()
+    }
+}
+
+/// What makes the replacements of the request rules; None unless the user
+/// switched conversion tags on for match and replace.
+pub fn rule_tags(shared: &Shared) -> Option<RuleTags<'_>> {
+    switched_on(shared, TagTool::MatchReplace).then(|| RuleTags {
+        shared,
+        library: library(shared),
+    })
+}
+
+/// The part of `request` a `{request:...}` blank names: `method`, `path`
+/// (with the query), `body`, `header:Name` and `param:name`.
+fn request_part<'a>(request: &'a [u8], name: &str) -> Option<Cow<'a, [u8]>> {
+    let what = name.strip_prefix("request:")?;
+    let parts = util::parse_http(request);
+    let owned = |text: String| Some(Cow::Owned(text.into_bytes()));
+    match what {
+        "method" => owned(parts.method),
+        "path" => owned(parts.path),
+        "body" => Some(Cow::Borrowed(
+            &request[parts.head_len.min(request.len())..],
+        )),
+        _ => {
+            if let Some(header) = what.strip_prefix("header:") {
+                util::get_header(&parts.headers, header).and_then(|v| owned(v.to_string()))
+            } else {
+                let param = what.strip_prefix("param:")?;
+                crate::macros::param_location(request, param).and_then(|(_, value)| owned(value))
+            }
+        }
+    }
+}
+
+/// `run` with each `{name}` replaced by what `named` gives for it, written
+/// to `out`; a blank it has nothing for stays as written.
+fn fill_blanks(run: &[u8], out: &mut Vec<u8>, named: &dyn Fn(&str) -> Option<Vec<u8>>) {
+    let mut rest = run;
+    while let Some(open) = rest.iter().position(|b| *b == b'{') {
+        let Some(len) = rest[open..].iter().position(|b| *b == b'}') else {
+            break;
+        };
+        let close = open + len;
+        out.extend_from_slice(&rest[..open]);
+        let name = std::str::from_utf8(&rest[open + 1..close]).unwrap_or_default();
+        match (!name.is_empty()).then(|| named(name)).flatten() {
+            Some(value) => out.extend_from_slice(&value),
+            None => out.extend_from_slice(&rest[open..=close]),
+        }
+        rest = &rest[close + 1..];
+    }
+    out.extend_from_slice(rest);
+}
+
+/// The text a session rule sets (a header, a cookie, a parameter), from
+/// `value` as the rule holds it. Its tags are expanded; a `{name}` is filled
+/// from `named` (what a macro read from a response) and a `{request:...}`
+/// from `request`, both as text to convert, never as tags. None unless the
+/// user switched conversion tags on for session rules.
+pub fn session_value(
+    shared: &Shared,
+    value: &str,
+    request: &[u8],
+    named: &Named<'_>,
+) -> Option<Result<String, String>> {
+    if !switched_on(shared, TagTool::SessionRules) {
+        return None;
+    }
+    let library = library(shared);
+    let fill = |run: &[u8], out: &mut Vec<u8>| {
+        fill_blanks(run, out, &|name| {
+            request_part(request, name)
+                .map(Cow::into_owned)
+                .or_else(|| named(name).map(String::into_bytes))
+        });
+    };
+    let made = parse_with(value.as_bytes(), &library)
+        .and_then(|tagged| tagged.expand_filled(&fill))
+        .map_err(|why| why.to_string())
+        .and_then(|bytes| {
+            String::from_utf8(bytes).map_err(|_| {
+                "its conversion tags give bytes that are not text: \
+                 put them in base64-encode or ascii-hex-encode"
+                    .to_string()
+            })
+        })
+        .and_then(|text| {
+            if text.contains(['\r', '\n']) {
+                Err("with its conversion tags expanded it holds a line break".to_string())
+            } else {
+                Ok(text)
+            }
+        });
+    Some(made)
+}
+
+/// Intruder's request for "Scan defined insertion points", its `§` markers
+/// still in it, with the tags expanded when Intruder's switch is on. A scan
+/// puts its payloads into the request it is given, so a tag is expanded
+/// once, here, and cannot hold a payload position.
+pub fn marked_template<'a>(shared: &Shared, marked: &'a str) -> Result<Cow<'a, str>, String> {
+    const MARKER: char = '\u{a7}';
+    if !switched_on(shared, TagTool::Intruder) || !has_tags(marked.as_bytes()) {
+        return Ok(Cow::Borrowed(marked));
+    }
+    let library = library(shared);
+    let mut out = String::with_capacity(marked.len());
+    for (at, part) in marked.split(MARKER).enumerate() {
+        if at > 0 {
+            out.push(MARKER);
+        }
+        let expanded = parse_with(part.as_bytes(), &library)
+            .and_then(|tagged| tagged.expand().map(Cow::into_owned))
+            .map_err(|why| match why {
+                TagError::Unclosed { .. } | TagError::Unopened { .. } => format!(
+                    "{why}. A payload position inside a conversion tag cannot be scanned: \
+                     a scan places its payloads itself. Let a session rule for the Scanner \
+                     convert that part of the request"
+                ),
+                other => other.to_string(),
+            })?;
+        let text = String::from_utf8(expanded).map_err(|_| {
+            "a conversion tag gives bytes that are not text: a scan needs a request of text"
+                .to_string()
+        })?;
+        if text.contains(MARKER) {
+            return Err(format!(
+                "a conversion tag gives a {MARKER}, which would be read as a payload position"
+            ));
+        }
+        out.push_str(&text);
+    }
+    Ok(Cow::Owned(out))
+}
+
+struct Registered;
+
+impl RuleText for Registered {
+    fn replacements<'a>(&self, shared: &'a Shared) -> Option<Box<dyn Replacements + 'a>> {
+        rule_tags(shared).map(|tags| Box::new(tags) as Box<dyn Replacements + 'a>)
+    }
+
+    fn session_value(
+        &self,
+        shared: &Shared,
+        value: &str,
+        request: &[u8],
+        named: &Named<'_>,
+    ) -> Option<Result<String, String>> {
+        session_value(shared, value, request, named)
+    }
+}
+
+/// Let the proxy's rules and the session rules expand conversion tags where
+/// the user switched that on. Once per process; every entry point calls it.
+pub fn install() {
+    crate::net::set_rule_text(&Registered);
+}
+
+#[cfg(test)]
+mod tests;

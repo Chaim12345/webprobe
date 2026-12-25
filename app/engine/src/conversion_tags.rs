@@ -24,6 +24,8 @@ use webprobe_support::util;
 use crate::net::Shared;
 
 mod ops;
+mod rules;
+pub use rules::{RuleTags, install, marked_template, rule_tags, session_value};
 
 pub use crate::conversion_tag_defs::CustomTag;
 
@@ -506,8 +508,13 @@ struct Call<'a> {
     args: &'a [Vec<u8>],
 }
 
+/// Writes one run of a template's plain text, with its blanks filled, to
+/// the end of the given bytes ([`Tagged::expand_filled`]).
+pub type Fill<'f> = dyn Fn(&[u8], &mut Vec<u8>) + 'f;
+
 /// Expand `pieces` over `input`. `call` and `depth` are those of the custom
-/// tag whose body `input` is.
+/// tag whose body `input` is. `fill` writes the plain text of a template;
+/// a custom tag's body has none.
 fn run(
     input: &[u8],
     pieces: &[Piece],
@@ -515,6 +522,7 @@ fn run(
     call: Option<&Call<'_>>,
     depth: usize,
     budget: &mut Budget,
+    fill: Option<&Fill<'_>>,
 ) -> Result<Vec<u8>, TagError> {
     let mut current = Vec::new();
     let mut outer: Vec<(Vec<u8>, usize)> = Vec::new();
@@ -528,7 +536,17 @@ fn run(
     };
     for (index, piece) in pieces.iter().enumerate() {
         match piece {
-            Piece::Text(range) => current.extend_from_slice(&input[range.clone()]),
+            Piece::Text(range) => match fill {
+                Some(fill) => {
+                    let before = current.len();
+                    fill(&input[range.clone()], &mut current);
+                    // What was filled in is not the user's text: it counts.
+                    if !budget.add(current.len() - before) {
+                        return Err(TagError::TooLarge { at: here(&outer) });
+                    }
+                }
+                None => current.extend_from_slice(&input[range.clone()]),
+            },
             Piece::Input | Piece::Param(_) => {
                 let value = match (piece, call) {
                     (Piece::Input, Some(call)) => call.input,
@@ -600,7 +618,7 @@ fn run(
                             input: &current,
                             args: &args,
                         };
-                        run(&tag.body, body, library, Some(&call), depth + 1, budget).map_err(
+                        run(&tag.body, body, library, Some(&call), depth + 1, budget, None).map_err(
                             |inner| match inner {
                                 // A limit is the request's, wherever it was met.
                                 TagError::TooLarge { .. } => TagError::TooLarge { at },
@@ -633,7 +651,40 @@ impl<'a> Tagged<'a> {
             converted: 0,
             steps: 0,
         };
-        run(self.input, &self.pieces, self.library, None, 0, &mut budget).map(Cow::Owned)
+        run(
+            self.input,
+            &self.pieces,
+            self.library,
+            None,
+            0,
+            &mut budget,
+            None,
+        )
+        .map(Cow::Owned)
+    }
+
+    /// [`expand`](Self::expand) of a template: text the user wrote with
+    /// blanks for text from elsewhere (a regex group, a value a macro read
+    /// from a response). `fill` is given each run of the template's plain
+    /// text and writes it with its blanks filled.
+    ///
+    /// The tags were read before anything is filled in, and what `fill`
+    /// writes is never read for tags: it is converted as it is. Arguments
+    /// are not filled.
+    pub fn expand_filled(&self, fill: &Fill<'_>) -> Result<Vec<u8>, TagError> {
+        let mut budget = Budget {
+            converted: 0,
+            steps: 0,
+        };
+        run(
+            self.input,
+            &self.pieces,
+            self.library,
+            None,
+            0,
+            &mut budget,
+            Some(fill),
+        )
     }
 }
 
@@ -652,7 +703,7 @@ pub fn expand_with<'a>(input: &'a [u8], library: &Library) -> Result<Cow<'a, [u8
         converted: 0,
         steps: 0,
     };
-    run(input, &pieces, library, None, 0, &mut budget).map(Cow::Owned)
+    run(input, &pieces, library, None, 0, &mut budget, None).map(Cow::Owned)
 }
 
 // ---------- The user's own tags ----------
@@ -918,11 +969,15 @@ pub fn wrap(op: Op, text: &str) -> String {
 
 // ---------- The send hook ----------
 
-/// The tools whose sends expand tags, each with a switch of its own.
+/// The places that expand tags, each with a switch of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TagTool {
     Repeater,
     Intruder,
+    /// The replacements of the match and replace rules for requests.
+    MatchReplace,
+    /// The values session rules set: a header, a cookie, a parameter.
+    SessionRules,
 }
 
 /// The tool's "Expand conversion tags" project setting.
@@ -930,6 +985,8 @@ pub fn switched_on(shared: &Shared, tool: TagTool) -> bool {
     crate::tool_settings::with(shared, |settings| match tool {
         TagTool::Repeater => settings.repeater_expand_tags,
         TagTool::Intruder => settings.intruder_expand_tags,
+        TagTool::MatchReplace => settings.match_replace_expand_tags,
+        TagTool::SessionRules => settings.session_rules_expand_tags,
     })
 }
 

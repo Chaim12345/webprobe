@@ -51,6 +51,12 @@ pub struct ToolSettings {
     /// `misc.intruder_expand_conversion_tags`.
     pub repeater_expand_tags: bool,
     pub intruder_expand_tags: bool,
+    /// The same for the replacements of the match and replace rules for
+    /// requests, and for the values session rules set:
+    /// `misc.match_replace_expand_conversion_tags` and
+    /// `misc.session_rules_expand_conversion_tags`.
+    pub match_replace_expand_tags: bool,
+    pub session_rules_expand_tags: bool,
     /// The conversion tags the user defined from other tags. WebProbe's own
     /// key, `misc.conversion_tags`. They are data, not programs
     /// (`conversion_tag_defs::CustomTag`).
@@ -75,6 +81,8 @@ impl Default for ToolSettings {
             default_tab_group: String::new(),
             repeater_expand_tags: false,
             intruder_expand_tags: false,
+            match_replace_expand_tags: false,
+            session_rules_expand_tags: false,
             custom_tags: Vec::new(),
             keep_interim_responses: true,
         }
@@ -210,6 +218,14 @@ pub fn add_options(options: &mut Value, settings: &ToolSettings) {
             "intruder_expand_conversion_tags".into(),
             settings.intruder_expand_tags.into(),
         );
+        misc.insert(
+            "match_replace_expand_conversion_tags".into(),
+            settings.match_replace_expand_tags.into(),
+        );
+        misc.insert(
+            "session_rules_expand_conversion_tags".into(),
+            settings.session_rules_expand_tags.into(),
+        );
         if !settings.custom_tags.is_empty() {
             misc.insert(
                 "conversion_tags".into(),
@@ -301,6 +317,14 @@ pub fn apply_options(json: &Value, settings: &mut ToolSettings, notes: &mut Vec<
             &mut settings.intruder_expand_tags,
         ),
         (
+            "/misc/match_replace_expand_conversion_tags",
+            &mut settings.match_replace_expand_tags,
+        ),
+        (
+            "/misc/session_rules_expand_conversion_tags",
+            &mut settings.session_rules_expand_tags,
+        ),
+        (
             "/http/status_100_responses/remove_100_continue_responses",
             &mut remove_interim,
         ),
@@ -385,6 +409,8 @@ mod tests {
             default_tab_group: "Login".into(),
             repeater_expand_tags: true,
             intruder_expand_tags: true,
+            match_replace_expand_tags: true,
+            session_rules_expand_tags: true,
             custom_tags: vec![crate::conversion_tag_defs::CustomTag {
                 name: "sign".into(),
                 params: vec!["key".into()],

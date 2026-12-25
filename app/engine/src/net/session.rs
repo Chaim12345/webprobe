@@ -282,6 +282,12 @@ pub fn expand_placeholders(shared: &Shared, value: &str) -> String {
 
 /// [`expand_placeholders`] from one macro response.
 fn expand_from(last: &crate::macros::Answer, value: &str) -> String {
+    fill_placeholders(value, &|name| last.value(name))
+}
+
+/// `value` with each `{name}` replaced by what `named` gives for it; a
+/// placeholder it has nothing for is left as written.
+pub fn fill_placeholders(value: &str, named: &Named<'_>) -> String {
     let mut out = String::new();
     let mut rest = value;
     while let Some(open) = rest.find('{') {
@@ -289,7 +295,7 @@ fn expand_from(last: &crate::macros::Answer, value: &str) -> String {
         match rest[open..].find('}') {
             Some(close) => {
                 let name = &rest[open + 1..open + close];
-                match (!name.is_empty()).then(|| last.value(name)).flatten() {
+                match (!name.is_empty()).then(|| named(name)).flatten() {
                     Some(v) => out.push_str(&v),
                     None => out.push_str(&rest[open..=open + close]),
                 }
@@ -486,9 +492,33 @@ pub fn apply_session_rules_for(
     let own = std::cell::RefCell::new(None::<crate::macros::Answer>);
     // What it sent and got, for an extension action that comes after it.
     let sent = std::cell::RefCell::new(Vec::<MenuMessage>::new());
-    let fill = |value: &str| match own.borrow().as_ref() {
-        Some(answer) => expand_from(answer, value),
-        None => expand_placeholders(shared, value),
+    // The value a rule sets. With conversion tags on for session rules it
+    // is made by them, and a value that cannot be made sets nothing.
+    let fill = |rule: &SessionRule, out: &[u8]| {
+        let value = rule.value.as_str();
+        let named = |name: &str| match own.borrow().as_ref() {
+            Some(answer) => answer.value(name),
+            None => {
+                let last = shared.tool_state.get_or_insert::<MacroLastResponse>();
+                let last = last.lock();
+                last.value(name)
+            }
+        };
+        let made = rule_text().and_then(|tags| tags.session_value(shared, value, out, &named));
+        match made {
+            Some(Ok(text)) => Some(text),
+            Some(Err(why)) => {
+                say(format!(
+                    "Session rule '{}' changed nothing: {why}",
+                    rule.name
+                ));
+                None
+            }
+            None => Some(match own.borrow().as_ref() {
+                Some(answer) => expand_from(answer, value),
+                None => expand_placeholders(shared, value),
+            }),
+        }
     };
     // Run the rule's macro and update the request from what it left.
     let after_macro = |rule: &SessionRule, out: &[u8]| {
@@ -576,7 +606,9 @@ pub fn apply_session_rules_for(
         }
         match rule.action.as_str() {
             "set header" => {
-                let filled = fill(&rule.value);
+                let Some(filled) = fill(&rule, &out) else {
+                    continue;
+                };
                 if let Some((name, value)) = filled.split_once(':') {
                     out = webprobe_support::util::replace_or_add_header(
                         &out,
@@ -591,7 +623,9 @@ pub fn apply_session_rules_for(
                 }
             }
             "set cookie" => {
-                let filled = fill(&rule.value);
+                let Some(filled) = fill(&rule, &out) else {
+                    continue;
+                };
                 if let Some((name, value)) = filled.split_once('=')
                     && ctx.sets_cookie(&out, name.trim())
                 {
@@ -604,7 +638,9 @@ pub fn apply_session_rules_for(
                 }
             }
             "set parameter" => {
-                let filled = fill(&rule.value);
+                let Some(filled) = fill(&rule, &out) else {
+                    continue;
+                };
                 if let Some((name, value)) = filled.split_once('=')
                     && ctx.sets_param(&out, name.trim())
                 {
