@@ -7,6 +7,45 @@ use crate::ui_prefs::{
     write_theme,
 };
 
+/// The font file for messages and code: typed, checked when "Use this font" is
+/// pressed, and only then put in force.
+fn editor_font(ui: &mut egui::Ui, font: &mut String) {
+    let id = egui::Id::unique("ui_prefs_editor_font");
+    let mut draft: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| font.clone());
+    ui.horizontal(|ui| {
+        let label = ui.label("Font");
+        ui.add(
+            egui::TextEdit::singleline(&mut draft)
+                .hint_text("Source Code Pro (built in), or a .ttf or .otf file")
+                .desired_width(320.0),
+        )
+        .labelled_by(label.id);
+        let typed = draft.trim();
+        let new = !typed.is_empty() && typed != font.as_str();
+        if ui
+            .add_enabled(new, egui::Button::new("Use this font"))
+            .on_hover_text("It must be monospaced.")
+            .clicked()
+        {
+            match theme::read_code_font(typed) {
+                Ok(_) => *font = typed.to_string(),
+                Err(why) => crate::feedback::toast(
+                    crate::feedback::Level::Warn,
+                    format!("This font cannot be used: {why}"),
+                ),
+            }
+        }
+        if ui
+            .add_enabled(!font.is_empty(), egui::Button::new("Built-in font"))
+            .clicked()
+        {
+            font.clear();
+            draft.clear();
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, draft));
+}
+
 /// A labelled slider on one row.
 fn slider(
     ui: &mut egui::Ui,
@@ -374,6 +413,7 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
                 .color(theme::ink_hint()),
         );
     });
+    editor_font(ui, &mut p.editor_font);
 
     heading(ui, "New message editors");
     let ed = &mut p.editor;

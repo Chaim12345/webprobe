@@ -55,7 +55,7 @@ present | Dashboard|Target|Proxy|Intruder|Decoder|Comparer|Logger|Organizer|Exte
 
 not planned | Settings | (Expand|Collapse) all | the list of settings pages is always open
 present | Settings | Master interception is turned off | Proxy > Intercept says it
-missing | Settings | Remove tags | UG-19: script and object tags have a switch, others do not
+present | Settings | Remove tags | Burp says "Remove <object> tags"; Proxy > Response modification has it
 present | Settings | Host / IP range|WebSocket messages|Support HTTP/2|Import / export CA certificate|Item|Edited | Tools > Proxy
 present | Settings | Restore the settings that was selected.* | Settings > Proxy: the default interception state can be the last one
 not planned | Settings | Include agent browser traffic in Proxy history | Burp's AI agent
@@ -87,7 +87,7 @@ present | Settings | Allowed redirect types | "Redirections"
 present | Settings | Remove 100 Continue headers|Understand 100 Continue responses | "Keep interim responses" is the opposite of the first; they are always understood
 missing | Settings | Wrap text | UG-19: one switch for all, not one for each widget
 present | Settings | Message editor (request|response) views|Header | User interface > Message editor
-missing | Settings | Change font \.\.\.|Font | UG-19: the size can be chosen, not the font
+present | Settings | Change font \.\.\.|Font | Settings > User interface > Message editor: a font file
 missing | Settings | Hide decoded text on hover | UG-19
 missing | Settings | HTML rendering|Make additional HTTP requests if required to render the page | UG-19
 present | Settings | Action|Category | User interface > Hotkeys

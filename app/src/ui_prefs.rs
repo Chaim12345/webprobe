@@ -746,6 +746,8 @@ pub struct UiPrefs {
     pub colors: Colors,
     /// Message editor font size, a multiple of the default (13 px).
     pub editor_font_scale: f32,
+    /// The font file for messages and code; empty for the built-in font.
+    pub editor_font: String,
     /// Tool tabs left out of the tab row (still reachable from the command
     /// palette and the View menu).
     pub hidden_tabs: Vec<String>,
@@ -791,6 +793,7 @@ impl Default for UiPrefs {
             accent: None,
             colors: Colors::default(),
             editor_font_scale: 1.0,
+            editor_font: String::new(),
             hidden_tabs: Vec::new(),
             hidden_status: Vec::new(),
             striped_rows: true,
