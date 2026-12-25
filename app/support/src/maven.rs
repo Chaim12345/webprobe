@@ -39,6 +39,9 @@ pub struct Artifact {
     pub group: &'static str,
     pub artifact: &'static str,
     pub version: &'static str,
+    /// Which jar of the artifact: empty for the classes, else `sources` or
+    /// `javadoc`.
+    pub classifier: &'static str,
     /// Lower-case hex SHA-256 of the jar.
     pub sha256: &'static str,
 }
@@ -48,7 +51,22 @@ pub const MONTOYA_API: Artifact = Artifact {
     group: "net/portswigger/burp/extensions",
     artifact: "montoya-api",
     version: "2026.7",
+    classifier: "",
     sha256: "cb852b7b883290fcc1d21b13d80fa10f5b13a0f57335d710d2b1e5956ecb2a94",
+};
+
+/// The Java source of [`MONTOYA_API`], to write extensions with.
+pub const MONTOYA_SOURCES: Artifact = Artifact {
+    classifier: "sources",
+    sha256: "31dbf68437b69a276690c8d4d3542cdfe6cff2963968cc1f4312d4f31bc46da0",
+    ..MONTOYA_API
+};
+
+/// The documentation of [`MONTOYA_API`].
+pub const MONTOYA_JAVADOC: Artifact = Artifact {
+    classifier: "javadoc",
+    sha256: "0d0c185935dffcba752722317f9eafa8bff0d3736c3fd42a53966c20a2d978de",
+    ..MONTOYA_API
 };
 
 /// The legacy burp.* interfaces (IBurpExtender and friends) for legacy Java
@@ -57,6 +75,7 @@ pub const LEGACY_EXTENDER_API: Artifact = Artifact {
     group: "net/portswigger/burp/extender",
     artifact: "burp-extender-api",
     version: "2.3",
+    classifier: "",
     sha256: "0b9b16048e1a3d10bb8f36219bb7dfa637dad2d54e116199d3506b4174518e54",
 };
 
@@ -66,6 +85,7 @@ pub const JYTHON_STANDALONE: Artifact = Artifact {
     group: "org/python",
     artifact: "jython-standalone",
     version: "2.7.4",
+    classifier: "",
     sha256: "1fba1769effcc8b19f5e10436bc8274a158ce988559f257927c24c73bb137f3c",
 };
 
@@ -78,7 +98,9 @@ static FETCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl Artifact {
     pub fn file_name(&self) -> String {
-        format!("{}-{}.jar", self.artifact, self.version)
+        let dash = if self.classifier.is_empty() { "" } else { "-" };
+        let (artifact, version) = (self.artifact, self.version);
+        format!("{artifact}-{version}{dash}{}.jar", self.classifier)
     }
 
     pub fn url(&self) -> String {
@@ -185,6 +207,15 @@ mod tests {
             MONTOYA_API.url(),
             "https://repo1.maven.org/maven2/net/portswigger/burp/extensions/montoya-api/2026.7/montoya-api-2026.7.jar"
         );
+        assert_eq!(
+            MONTOYA_SOURCES.file_name(),
+            "montoya-api-2026.7-sources.jar"
+        );
+        assert!(
+            MONTOYA_JAVADOC
+                .url()
+                .ends_with("/2026.7/montoya-api-2026.7-javadoc.jar")
+        );
         assert!(
             LEGACY_EXTENDER_API
                 .cached_path()
@@ -208,6 +239,7 @@ mod tests {
             group: "org/test",
             artifact: "empty",
             version: "1",
+            classifier: "",
             // Of no bytes at all.
             sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         };

@@ -8,9 +8,11 @@
 //! A row for traffic that is in the HTTP history keeps the number of its item
 //! there and reads the exchange from it ([`Items`], #1696). Only when the item
 //! leaves the history does the row get a copy of what it showed
-//! ([`Logger::detach`]). Any other row keeps its exchange itself, with the
+//! ([`Logger::detach`]), and handles to the item's two messages in the on-disk
+//! store (#2044). Any other row keeps its exchange itself, with the
 //! texts that rows share (tool, method, host, status, MIME type) kept once.
 
+use crate::body::Body;
 use std::collections::VecDeque;
 
 /// Default number of entries retained before the oldest is dropped.
@@ -78,8 +80,8 @@ pub struct LogEntry {
     /// The messages of a tool row (Repeater, Intruder, Scanner, ...). Each is
     /// cut at the capture cap, and the oldest rows drop them once the stored
     /// messages pass the memory limit.
-    pub request: Option<std::sync::Arc<[u8]>>,
-    pub response: Option<std::sync::Arc<[u8]>>,
+    pub request: Option<Body>,
+    pub response: Option<Body>,
     /// The user's note on this row (Burp's "Notes" column). Empty for none.
     pub note: String,
     /// The user's row highlight, an index into Burp's nine highlight colours.
@@ -467,6 +469,13 @@ pub trait Items {
     /// `row`: time, method, host, port, scheme, path, status, response
     /// length, MIME type and timing. False when there is no such item.
     fn fill(&self, hist_id: u64, row: &mut LogEntry) -> bool;
+
+    /// The request and the response of the history item, as handles to
+    /// where they are stored: for a row whose item leaves the history
+    /// (#2044). Nothing is read for them.
+    fn messages(&self, _hist_id: u64) -> (Option<Body>, Option<Body>) {
+        (None, None)
+    }
 }
 
 /// No history at hand: only what the Logger keeps itself is read.
@@ -511,8 +520,10 @@ struct Own {
     resp_len: usize,
     timing: Option<crate::hist::Timing>,
     path: Box<str>,
-    request: Option<std::sync::Arc<[u8]>>,
-    response: Option<std::sync::Arc<[u8]>>,
+    request: Option<Body>,
+    response: Option<Body>,
+    /// Bytes of the two messages that count against the memory limit.
+    held: usize,
     tool: u32,
     method: u32,
     host: u32,
@@ -525,8 +536,15 @@ struct Own {
 
 impl Own {
     fn body_len(&self) -> usize {
-        self.request.as_ref().map_or(0, |b| b.len()) + self.response.as_ref().map_or(0, |b| b.len())
+        self.held
     }
+}
+
+/// What a message counts against the memory limit. One that would have to
+/// be read from a project file counts nothing: the engine hands in none
+/// (it would hold the file open), and none is read here.
+fn held(msg: &Option<Body>) -> usize {
+    (msg.as_ref().filter(|b| b.is_at_hand())).map_or(0, |b| b.len())
 }
 
 /// What few rows have: the user's note and the row's stable identity.
@@ -601,10 +619,12 @@ pub struct Logger {
     pub revision: u64,
 }
 
-/// `msg` cut to `cap` bytes; the flag says whether it was cut.
-fn capped(msg: Option<std::sync::Arc<[u8]>>, cap: usize) -> (Option<std::sync::Arc<[u8]>>, bool) {
+/// `msg` cut to `cap` bytes; the flag says whether it was cut. A message in
+/// the on-disk store is not copied for it, and one still in a project file
+/// is left whole: it is not read for this.
+fn capped(msg: Option<Body>, cap: usize) -> (Option<Body>, bool) {
     match msg {
-        Some(b) if b.len() > cap => (Some(std::sync::Arc::from(&b[..cap])), true),
+        Some(b) if b.is_at_hand() && b.len() > cap => (Some(b.part(0, cap)), true),
         other => (other, false),
     }
 }
@@ -726,23 +746,28 @@ impl Logger {
         if size > 0 {
             self.with_bodies.push_back(id);
             self.body_bytes += size;
-            // Past the memory limit the oldest rows stay listed but lose
-            // their messages, newest kept (Burp's memory limit, #1206).
-            while self.body_bytes > self.memory_limit && self.with_bodies.len() > 1 {
-                let Some(old) = self.with_bodies.pop_front() else {
-                    break;
-                };
-                if let Some(i) = self.place(old)
-                    && let Some(own) = &mut self.rows[i].own
-                {
-                    self.body_bytes = self.body_bytes.saturating_sub(own.body_len());
-                    own.request = None;
-                    own.response = None;
-                }
-            }
+            self.shed_messages();
         }
         if self.names.texts.len() > self.names_limit {
             self.drop_unused_names();
+        }
+    }
+
+    /// Past the memory limit the oldest rows stay listed but lose their
+    /// messages, newest kept (Burp's memory limit, #1206).
+    fn shed_messages(&mut self) {
+        while self.body_bytes > self.memory_limit && self.with_bodies.len() > 1 {
+            let Some(old) = self.with_bodies.pop_front() else {
+                break;
+            };
+            if let Some(i) = self.place(old)
+                && let Some(own) = &mut self.rows[i].own
+            {
+                self.body_bytes = self.body_bytes.saturating_sub(own.body_len());
+                own.request = None;
+                own.response = None;
+                own.held = 0;
+            }
         }
     }
 
@@ -787,6 +812,7 @@ impl Logger {
             resp_len: entry.resp_len,
             timing: entry.timing,
             path: entry.path.into(),
+            held: held(&entry.request) + held(&entry.response),
             request: entry.request,
             response: entry.response,
             tool: names.number(&entry.tool),
@@ -964,13 +990,31 @@ impl Logger {
             if row.own.is_some() || !leaving(row.hist_id) {
                 continue;
             }
-            let entry = self.entry(row, items);
+            let mut entry = self.entry(row, items);
+            // The messages too, where they are stored (#2044). The item is
+            // gone, and its number may be given to another: the row no
+            // longer has it.
+            let (request, response) = items.messages(row.hist_id);
+            let (request, cut_req) = capped(request, self.request_cap);
+            let (response, cut_resp) = capped(response, self.response_cap);
+            entry.request = request;
+            entry.response = response;
+            entry.truncated |= cut_req || cut_resp;
+            entry.hist_id = None;
             let (id, extra) = (row.id, self.rows[i].extra.take());
             let mut kept = self.kept(id, entry);
             // The identity is the row's, with or without the feature.
             kept.extra = extra;
             self.rows[i] = kept;
             detached += 1;
+        }
+        if detached > 0 {
+            // Rows in the middle of the list hold messages now: both lists
+            // are in the order of the ids.
+            let holding = self.rows.iter().filter(|row| row.body_len() > 0);
+            self.with_bodies = holding.clone().map(|row| row.id).collect();
+            self.body_bytes = holding.map(Row::body_len).sum();
+            self.shed_messages();
         }
         if self.names.texts.len() > self.names_limit {
             self.drop_unused_names();
@@ -1224,6 +1268,14 @@ mod tests {
             row.mime = "text/html".into();
             true
         }
+
+        fn messages(&self, hist_id: u64) -> (Option<Body>, Option<Body>) {
+            let request = format!("GET /item/{hist_id} HTTP/1.1\r\n\r\n");
+            (
+                Some(request.into()),
+                Some("HTTP/1.1 200 OK\r\n\r\nhello".into()),
+            )
+        }
     }
 
     /// #1696: a proxied row is read from its history item, and keeps what
@@ -1287,8 +1339,16 @@ mod tests {
             m.note = "look".into();
             m.highlight = Some(3);
         });
-        let before = log.get(first, &history).unwrap();
+        let mut before = log.get(first, &history).unwrap();
+        log.response_cap = 20;
         assert_eq!(log.detach(&history, |hist_id| hist_id == 7), 1);
+        // #2044: the row has the item's messages now, cut at the capture
+        // sizes, and no longer the item's number, which another may get.
+        before.hist_id = None;
+        before.request = Some("GET /item/7 HTTP/1.1\r\n\r\n".into());
+        before.response = Some("HTTP/1.1 200 OK\r\n\r\nh".into());
+        before.truncated = true;
+        assert_eq!((log.with_bodies.len(), log.body_bytes), (1, 24 + 20));
         let gone = History(vec![(8, "/pay", "302")]);
         assert_eq!(log.get(first, &gone).unwrap(), before);
         assert_eq!(log.get(first, &()).unwrap(), before);
@@ -1335,7 +1395,7 @@ mod tests {
     #[test]
     fn a_row_is_small() {
         assert!(size_of::<Row>() <= 48, "{}", size_of::<Row>());
-        assert!(size_of::<Own>() <= 144, "{}", size_of::<Own>());
+        assert!(size_of::<Own>() <= 168, "{}", size_of::<Own>());
     }
 
     #[test]
@@ -1390,7 +1450,7 @@ mod tests {
     fn past_the_memory_limit_the_oldest_tool_rows_lose_their_messages() {
         let mut log = Logger::new(0);
         log.memory_limit = 100;
-        let body: std::sync::Arc<[u8]> = std::sync::Arc::from(&[b'x'; 30][..]);
+        let body = Body::from(&[b'x'; 30][..]);
         let proxy = log.push(LogEntry {
             hist_id: Some(9),
             ..sample()
@@ -1426,9 +1486,8 @@ mod tests {
     #[test]
     fn a_message_past_the_capture_cap_is_stored_cut_and_marked() {
         let mut log = Logger::new(0);
-        let two_mb: std::sync::Arc<[u8]> =
-            std::sync::Arc::from(vec![b'a'; 2 * DEFAULT_MESSAGE_CAP]);
-        let small: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"GET / HTTP/1.1\r\n\r\n"[..]);
+        let two_mb = Body::from(vec![b'a'; 2 * DEFAULT_MESSAGE_CAP]);
+        let small = Body::from(&b"GET / HTTP/1.1\r\n\r\n"[..]);
         let id = log.push(LogEntry {
             tool: "Repeater".into(),
             request: Some(small.clone()),
@@ -1492,7 +1551,7 @@ mod tests {
     #[test]
     fn evicted_rows_leave_the_list_of_messages() {
         let mut log = Logger::new(2);
-        let body: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"x"[..]);
+        let body = Body::from(&b"x"[..]);
         for _ in 0..5 {
             log.push(LogEntry {
                 request: Some(body.clone()),

@@ -282,17 +282,27 @@ pub struct Layout {
     /// The title in the menu bar; `{project}` becomes the project's name.
     /// Empty hides it.
     pub title_format: String,
+    /// The user's own buttons at the right of the menu bar: ids of commands
+    /// (`shortcuts::ACTIONS`), and [`SEPARATOR`] for a line.
+    pub title_actions: Vec<String>,
     /// The Target site map's Inspector starts open.
     pub target_inspector_open: bool,
 }
 
 pub const DEFAULT_TITLE: &str = "WebProbe - {project}";
 
+/// The line between two title bar buttons, in `title_actions`.
+pub const SEPARATOR: &str = "-";
+
+/// Most entries `title_actions` keeps.
+pub const TITLE_ACTIONS_MAX: usize = 20;
+
 impl Default for Layout {
     fn default() -> Self {
         Layout {
             content_margin: 10.0,
             title_format: DEFAULT_TITLE.to_string(),
+            title_actions: Vec::new(),
             target_inspector_open: true,
         }
     }
@@ -532,6 +542,8 @@ pub struct Suite {
     /// Where temporary files go; empty is the default directory. Read at
     /// start.
     pub temp_dir: String,
+    /// Where the performance log goes; empty is no log.
+    pub perf_dir: String,
     pub backup_enabled: bool,
     pub backup_minutes: u32,
     pub backup_in_scope_only: bool,
@@ -545,6 +557,7 @@ impl Default for Suite {
             trust_projects: false,
             confirm_close: true,
             temp_dir: String::new(),
+            perf_dir: String::new(),
             backup_enabled: false,
             backup_minutes: 30,
             backup_in_scope_only: false,
@@ -1026,6 +1039,8 @@ fn sanitized(mut p: UiPrefs) -> UiPrefs {
         .filter(|c| !c.is_control())
         .take(80)
         .collect();
+    l.title_actions.retain(|id| id.len() <= 80);
+    l.title_actions.truncate(TITLE_ACTIONS_MAX);
     p.toasts.seconds = finite_or(p.toasts.seconds, 6.0).clamp(1.0, 60.0);
     p.toasts.max = p.toasts.max.clamp(1, 10);
     let tb = &mut p.tables;
@@ -1295,6 +1310,7 @@ mod tests {
             },
             layout: Layout {
                 title_format: "{project}".into(),
+                title_actions: vec!["open_command_palette".into(), SEPARATOR.into()],
                 ..Default::default()
             },
             toasts: Toasts {
@@ -1312,6 +1328,7 @@ mod tests {
             },
             suite: Suite {
                 temp_dir: "/var/tmp/wp".into(),
+                perf_dir: "/var/tmp/wp-perf".into(),
                 ..Default::default()
             },
             tables: Tables {
@@ -1391,6 +1408,10 @@ mod tests {
         p.status_bar.height = 500.0;
         p.layout.content_margin = -1.0;
         p.layout.title_format = format!("a\nb{}", "x".repeat(200));
+        p.layout.title_actions = vec!["x".repeat(81)];
+        p.layout
+            .title_actions
+            .extend(vec![SEPARATOR.to_string(); 40]);
         p.toasts.seconds = 0.0;
         p.toasts.max = 0;
         p.tables.font_size = 1.0;
@@ -1410,6 +1431,10 @@ mod tests {
         assert_eq!(p.layout.content_margin, 0.0);
         assert_eq!(p.layout.title_format.chars().count(), 80);
         assert!(!p.layout.title_format.contains('\n'));
+        assert_eq!(
+            p.layout.title_actions,
+            vec![SEPARATOR.to_string(); TITLE_ACTIONS_MAX]
+        );
         assert_eq!(p.toasts.seconds, 1.0);
         assert_eq!(p.toasts.max, 1);
         assert_eq!(p.tables.font_size, 9.0);

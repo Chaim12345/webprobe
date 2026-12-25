@@ -4033,6 +4033,7 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
         out.proxy.http1_keep_alive = kept.http1_keep_alive;
         out.proxy.http3 = kept.http3;
         out.proxy.redirections = kept.redirections;
+        out.tool_settings.match_replace_expand_tags = false;
     }
     if reset.covers(ProjectReset::Repeater) {
         out.repeater_options = None;
@@ -4047,6 +4048,7 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
     }
     if reset.covers(ProjectReset::Other) {
         out.tool_settings.intruder_expand_tags = false;
+        out.tool_settings.session_rules_expand_tags = false;
         for section in [
             SettingsSection::Sessions,
             SettingsSection::Network,

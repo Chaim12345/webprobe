@@ -47,6 +47,7 @@ mod schedule;
 use hist_view::HistView;
 mod target_view;
 use target_view::TargetView;
+mod ext_downloads;
 mod ext_view;
 use ext_view::ExtView;
 mod intruder_view;
@@ -98,6 +99,7 @@ mod message_search;
 mod msgpane;
 mod nav;
 mod param_guess_ui;
+mod perf_log;
 mod reqfmt;
 mod timefmt;
 mod viewstate_tab;
@@ -391,8 +393,11 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
+        self.diag
+            .perf_log
+            .frame(&self.shared, frame.info().cpu_usage);
         self.diag.mcp.begin_frame();
         // SIGTERM / SIGINT: close through the normal path, so on_exit saves
         // the project and the next start shows no crash-recovery prompt.
