@@ -2006,6 +2006,15 @@ fn proxy(mut args: Vec<String>) {
         eprintln!("--config-file: proxy listeners: {e}");
         std::process::exit(1);
     }
+    // Stop on end of standard input (Ctrl+D, or the parent closing it), and
+    // on Ctrl+C / SIGTERM: the run then ends normally, so --project is saved.
+    // The signals are taken before the proxy listens: whoever waits for
+    // "proxy listening" may stop the run right after it, and a signal nobody
+    // takes ends the process without a save.
+    let stdin_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        let _ = signal_hook::flag::register(sig, stdin_closed.clone());
+    }
     net::start_proxy(shared.clone());
     // UG-2: a project's live active audits run in this long-lived mode.
     webprobe_core::live_active::ensure_feeder(&shared);
@@ -2027,12 +2036,6 @@ fn proxy(mut args: Vec<String>) {
         }
         on.for_each(|((address, ..), _)| eprintln!("proxy listening on {address}"));
         break;
-    }
-    // Stop on end of standard input (Ctrl+D, or the parent closing it), and
-    // on Ctrl+C / SIGTERM: the run then ends normally, so --project is saved.
-    let stdin_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
-        let _ = signal_hook::flag::register(sig, stdin_closed.clone());
     }
     if seconds.is_none() && !daemon {
         let flag = stdin_closed.clone();
