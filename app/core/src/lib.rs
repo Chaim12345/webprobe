@@ -140,6 +140,7 @@ pub use webprobe_engine::scan_library;
 pub use webprobe_engine::scan_library_builtin;
 pub use webprobe_engine::scan_send;
 pub use webprobe_engine::search;
+pub use webprobe_engine::signing;
 pub use webprobe_rt::rt;
 pub use webprobe_scan_state::scan_run;
 pub mod send_group;

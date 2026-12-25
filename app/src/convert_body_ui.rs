@@ -24,7 +24,13 @@ pub(crate) fn menu(ui: &mut Ui, picked: &mut Option<BodyFormat>) {
 /// Convert the request in an editor, or say why it was left as it is.
 /// Returns whether the text changed.
 pub(crate) fn apply(request: &mut String, to: BodyFormat) -> bool {
-    if crate::util::binary_body_of(request.as_bytes()).is_some() {
+    let binary = crate::util::binary_body_of(request.as_bytes()).is_some();
+    convert(request, to, binary)
+}
+
+/// As [`apply`], for a caller that knows whether the body is `binary`.
+pub(crate) fn convert(request: &mut String, to: BodyFormat, binary: bool) -> bool {
+    if binary {
         toast(Level::Warn, "The request body is binary");
         return false;
     }

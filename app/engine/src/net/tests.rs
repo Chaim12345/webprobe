@@ -3354,7 +3354,7 @@ fn ws_intercept_queues_edits_and_drops() {
                     let edited = if verdict.is_empty() {
                         None
                     } else {
-                        Some(verdict.to_string())
+                        Some(verdict.as_bytes().to_vec())
                     };
                     item.tx.send(edited).unwrap();
                     break;
@@ -3980,10 +3980,16 @@ fn invisible_proxying_uses_host_header() {
     pt.join().unwrap();
 }
 
-/// A-08: an absolute-form request is converted to origin-form upstream.
+/// A-08: an absolute-form request is converted to origin-form upstream, and
+/// a rule for the request line sees it that way too (#2050).
 #[test]
 fn absolute_form_forwarded_as_origin_form() {
+    use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
     let shared = Shared::new();
+    let mut rule = MrRule::new(MrScope::RequestFirstLine);
+    (rule.enabled, rule.is_regex) = (true, true);
+    (rule.match_, rule.replacement) = ("^GET /abs ".into(), "GET /ruled ".into());
+    *shared.mr.request.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin_port = origin.local_addr().unwrap().port();
     let ot = std::thread::spawn(move || {
@@ -4018,10 +4024,14 @@ fn absolute_form_forwarded_as_origin_form() {
     let upstream_req = ot.join().unwrap();
     let text = String::from_utf8_lossy(&upstream_req);
     assert!(
-        text.starts_with("GET /abs HTTP/1.1"),
+        text.starts_with("GET /ruled HTTP/1.1"),
         "upstream got: {text}"
     );
     pt.join().unwrap();
+    let entry = shared.history.last().unwrap();
+    assert!(entry.req_raw.starts_with(b"GET /ruled HTTP/1.1\r\n"));
+    let original = entry.orig_req.as_ref().unwrap();
+    assert!(original.starts_with(b"GET /abs HTTP/1.1\r\n"));
 }
 
 #[test]

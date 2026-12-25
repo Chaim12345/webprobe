@@ -1255,18 +1255,6 @@ pub fn serve_h2_client<S: ProxyIo>(
     let _ = tls.flush();
 }
 
-/// What Forward sends for a held message: the original bytes when the text
-/// is unchanged from what was shown, else those bytes with the user's edit
-/// ([`webprobe_support::text_edit`]): a file in the body, or a raw byte in
-/// the path, is not touched by an edit beside it. Returns the bytes and
-/// whether the user changed the message.
-pub fn forwarded(original: Vec<u8>, shown: &str, edited: String) -> (Vec<u8>, bool) {
-    if edited == shown {
-        return (original, false);
-    }
-    (webprobe_support::text_edit::apply(&original, &edited), true)
-}
-
 /// The Proxy's response sink: a streaming response is written to the
 /// client as it arrives, and kept for history in a bounded [`Tee`] when
 /// "Store streaming responses" is on.
@@ -1890,6 +1878,19 @@ pub(super) fn deliver<S: ProxyIo>(
     } else {
         req_session.clone()
     };
+    // #2025: a "sign request" rule for the Proxy signs what the session
+    // rules and match and replace have left.
+    if !dropped {
+        match sign_proxied(shared, &req_out, default_port, use_tls) {
+            Ok(Some(signed)) => req_out = signed,
+            Ok(None) => {}
+            Err(error) => {
+                // Not sent unsigned; closed like a failed session rule.
+                shared.log(&error.0);
+                return true;
+            }
+        }
+    }
     // The "to be sent" hooks run after the built-in chain (session rules,
     // M&R); the "received" ones ran before interception.
     // Burp returns a local HTML error page when an extension drops a request;

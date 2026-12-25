@@ -513,6 +513,43 @@ fn insomnia_auth(r: &Value, of: &str, notes: &mut Notes) -> Auth {
             region: get("region"),
             service: get("service"),
         })),
+        // #2025: the signature schemes Insomnia has.
+        "oauth1" => {
+            let method = get("signatureMethod");
+            Auth::OAuth1(Box::new(crate::signing::OAuth1 {
+                consumer_key: get("consumerKey"),
+                consumer_secret: get("consumerSecret"),
+                token: get("tokenKey"),
+                token_secret: get("tokenSecret"),
+                signature_method: if method.is_empty() {
+                    "HMAC-SHA1".into()
+                } else {
+                    method
+                },
+                private_key: get("privateKey"),
+                realm: get("realm"),
+                version: true,
+                body_hash: a.get("includeBodyHash").and_then(Value::as_bool) == Some(true),
+                in_query: false,
+                callback: get("callback"),
+                verifier: get("verifier"),
+            }))
+        }
+        "hawk" => {
+            let algorithm = get("algorithm");
+            Auth::Hawk(Box::new(crate::signing::Hawk {
+                id: get("id"),
+                key: get("key"),
+                algorithm: if algorithm.is_empty() {
+                    "sha256".into()
+                } else {
+                    algorithm
+                },
+                payload_hash: a.get("validatePayload").and_then(Value::as_bool) == Some(true),
+                ext: get("ext"),
+                ..crate::signing::Hawk::default()
+            }))
+        }
         "oauth2" => Auth::OAuth2(Box::new(OAuth2 {
             grant: grant(&get("grantType"), of, notes),
             token_url: get("accessTokenUrl"),
@@ -1145,7 +1182,7 @@ mod tests {
             {"_id": "g", "_type": "request_group", "parentId": "w", "name": "Users",
                 "environment": {"a": 1}, "headers": [{"name": "X-A", "value": "1"}],
                 "authentication": {"type": "bearer", "token": "{{ _.grant }}"}},
-            request("signed", "g", "hawk"),
+            request("signed", "g", "asap"),
             request("open", "g", "none"),
             request("plain", "g", ""),
             request("orphan", "gone", ""),
@@ -1162,13 +1199,49 @@ mod tests {
         assert_eq!(c.variables, [Param::new("b", "2")]);
         let notes = c.import_notes.join("\n");
         for said in [
-            "hawk auth is not supported, so no credential is sent: signed",
+            "asap auth is not supported, so no credential is sent: signed",
             "the environment of a folder was not carried over: Users",
             "Environments: Staging",
             "were left out: 1",
         ] {
             assert!(notes.contains(said), "{said} in {notes}");
         }
+    }
+
+    /// #2025: Insomnia's Hawk and OAuth 1 auths are kept, not dropped.
+    #[test]
+    fn an_insomnia_import_keeps_hawk_and_oauth_1() {
+        let doc = serde_json::json!({"_type": "export", "__export_format": 4, "resources": [
+            {"_id": "w", "_type": "workspace", "name": "Shop"},
+            {"_id": "h", "_type": "request", "parentId": "w", "name": "h", "method": "GET",
+                "url": "https://api.test/a", "authentication": {"type": "hawk", "id": "dh37",
+                "key": "{{ _.hawk }}", "algorithm": "sha256", "ext": "x", "validatePayload": true}},
+            {"_id": "o", "_type": "request", "parentId": "w", "name": "o", "method": "GET",
+                "url": "https://api.test/a", "authentication": {"type": "oauth1",
+                "consumerKey": "ck", "consumerSecret": "cs", "tokenKey": "tk",
+                "tokenSecret": "ts", "signatureMethod": "HMAC-SHA256", "realm": "r"}},
+        ]})
+        .to_string();
+        let c = import_collection(&doc, ImportFormat::Insomnia).unwrap();
+        let all = all_requests(&c);
+        let Auth::Hawk(hawk) = &all[0].request.auth else {
+            panic!("{:?}", all[0].request.auth)
+        };
+        assert_eq!((hawk.id.as_str(), hawk.ext.as_str()), ("dh37", "x"));
+        assert!(hawk.payload_hash && hawk.key.contains("hawk"), "{hawk:?}");
+        let Auth::OAuth1(oauth) = &all[1].request.auth else {
+            panic!("{:?}", all[1].request.auth)
+        };
+        assert_eq!(
+            (oauth.consumer_key.as_str(), oauth.token.as_str()),
+            ("ck", "tk")
+        );
+        assert_eq!(oauth.signature_method, "HMAC-SHA256");
+        assert_eq!(
+            (oauth.token_secret.as_str(), oauth.realm.as_str()),
+            ("ts", "r")
+        );
+        assert!(!c.import_notes.join("\n").contains("not supported"));
     }
 
     /// Folders that share an id and are inside themselves: read again at

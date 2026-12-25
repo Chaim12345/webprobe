@@ -16,12 +16,13 @@ pub fn client_gone<S: ProxyIo>(stream: &S) -> bool {
     gone
 }
 
-/// A client's request with Burp's proxy.miscellaneous edits of incoming
-/// requests, which come first: the extensions, interception, history and the
-/// server all see the edited request.
+/// A client's request without the address a proxy gets
+/// ([`without_proxy_address`]) and with Burp's proxy.miscellaneous edits of
+/// incoming requests, which come first: the extensions, interception, history
+/// and the server all see the edited request.
 pub fn incoming_request(shared: &Shared, req: Vec<u8>) -> Vec<u8> {
     let edits = incoming_request_edits(shared);
-    let req = edits.apply(req);
+    let req = edits.apply(without_proxy_address(req));
     let unpacked = edits.unpack_requests.then(|| unpacked_request(&req));
     unpacked.flatten().unwrap_or(req)
 }
@@ -95,21 +96,20 @@ pub fn hold_request(
         return (Some(req), ReqState::default());
     }
     let (host, port, https) = (&service.host, service.port, service.secure);
-    let (tx, rx) = mpsc::channel::<Option<String>>();
+    let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
     let id = shared.next_queue_item_id();
-    let shown = String::from_utf8_lossy(&req).into_owned();
     shared.intercept.queue.lock().push(InterceptItem::new(
         id,
         host,
         port,
-        shown.clone(),
+        req.clone(),
         tx,
         InterceptKind::Request { https },
     ));
     shared.wake();
     match intercept_wait(shared, id, &rx, alive) {
-        Some(edited) => {
-            let (bytes, changed) = forwarded(req, &shown, edited);
+        Some(bytes) => {
+            let changed = bytes != req;
             // Read again: the switches may have changed while it was held.
             let bytes = if changed {
                 incoming_request_edits(shared).edited_request(bytes)
@@ -167,15 +167,14 @@ pub fn intercept_response(
     if !decided.unwrap_or_else(selected) {
         return Some(resp);
     }
-    let (tx, rx) = mpsc::channel::<Option<String>>();
+    let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
     let id = shared.next_queue_item_id();
-    let shown = String::from_utf8_lossy(&resp).into_owned();
     shared.intercept.queue.lock().push(
         InterceptItem::new(
             id,
             host,
             port,
-            shown.clone(),
+            resp.clone(),
             tx,
             InterceptKind::Response { https },
         )
@@ -183,8 +182,8 @@ pub fn intercept_response(
     );
     shared.wake();
     match intercept_wait(shared, id, &rx, alive) {
-        Some(edited) => {
-            let (bytes, changed) = forwarded(resp, &shown, edited);
+        Some(bytes) => {
+            let changed = bytes != resp;
             // A response that carries no body by rule (to HEAD, 1xx, 204,
             // 304) keeps the length it names.
             let code = util::parse_http(&bytes)
@@ -232,9 +231,9 @@ pub fn set_intercept(shared: &Shared, on: bool) -> usize {
 pub fn intercept_wait(
     shared: &Shared,
     id: u64,
-    rx: &mpsc::Receiver<Option<String>>,
+    rx: &mpsc::Receiver<Option<Vec<u8>>>,
     alive: &dyn Fn() -> bool,
-) -> Option<String> {
+) -> Option<Vec<u8>> {
     loop {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(v) => return v,
@@ -256,12 +255,7 @@ pub fn intercept_release_all(shared: &Shared, drop: bool) -> usize {
     let items: Vec<_> = shared.intercept.queue.lock().drain(..).collect();
     let n = items.len();
     for item in items {
-        let payload = if drop {
-            None
-        } else {
-            Some(item.edited.clone())
-        };
-        let _ = item.tx.send(payload);
+        let _ = item.tx.send((!drop).then_some(item.bytes));
     }
     n
 }
@@ -273,30 +267,24 @@ pub fn intercept_forward(shared: &Arc<Shared>, drop: bool) {
         return;
     }
     let item = q.remove(0);
-    let payload = if drop {
-        None
-    } else {
-        Some(item.edited.clone())
-    };
-    let _ = item.tx.send(payload);
+    let _ = item.tx.send((!drop).then_some(item.bytes));
 }
 
 /// Release one held message by id (the row selected in the intercept table):
-/// forwarded with `edited` when given (else its stored content), or dropped.
+/// forwarded with its text changed to `edited` when given (else its stored
+/// content), or dropped.
 /// False when the message is no longer held.
 pub fn intercept_release(shared: &Shared, id: u64, drop: bool, edited: Option<String>) -> bool {
-    let item = {
+    let mut item = {
         let mut q = shared.intercept.queue.lock();
         match q.iter().position(|i| i.id == id) {
             Some(pos) => q.remove(pos),
             None => return false,
         }
     };
-    let payload = if drop {
-        None
-    } else {
-        Some(edited.unwrap_or(item.edited))
-    };
-    let _ = item.tx.send(payload);
+    if let Some(text) = edited {
+        item.set_text(text);
+    }
+    let _ = item.tx.send((!drop).then_some(item.bytes));
     true
 }

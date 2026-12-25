@@ -40,9 +40,9 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
         },
         "forward_intercepted_proxy_message" => {
             // The message on screen, with its edits (Burp forwards the selection).
-            let done = app.icpt.cur.take().is_some_and(|id| {
-                net::intercept_release(&app.shared, id, false, Some(app.icpt.text.clone()))
-            });
+            app.icpt.store(&app.shared);
+            let done = (app.icpt.cur.take())
+                .is_some_and(|id| net::intercept_release(&app.shared, id, false, None));
             if !done {
                 net::intercept_forward(&app.shared, false);
             }
