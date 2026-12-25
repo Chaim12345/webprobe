@@ -16,7 +16,7 @@ tool_slot!(
 /// header, set a cookie value, use the cookie jar, run a macro, check the
 /// session is valid, run a post-request macro). "use cookie" is WebProbe's
 /// older "reuse the newest Set-Cookie value from history".
-pub const SESSION_ACTIONS: [&str; 10] = [
+pub const SESSION_ACTIONS: [&str; 11] = [
     "set header",
     "set cookie",
     "set parameter",
@@ -26,6 +26,7 @@ pub const SESSION_ACTIONS: [&str; 10] = [
     "check session",
     "post-request macro",
     "invoke extension",
+    AUTH_ACTION,
     SIGN_ACTION,
 ];
 
@@ -551,6 +552,8 @@ pub(super) fn rules_need_body(
 ///   macro, and look for the rule's expression in the response; when that
 ///   shows the session is invalid, run the named macro (a login) and update
 ///   the request's cookies. When it is valid, `stop_if_valid` ends the rules
+/// * apply authentication: write the rule's credential into the request
+///   (`rule_auth`); a request whose credential cannot be made is not sent
 /// * sign request: after all the rules above, whatever its place among
 ///   them, and also when a valid session ended them: the rule's scheme
 ///   signs the request as it then is ([`SIGN_ACTION`])
@@ -610,8 +613,9 @@ fn apply_rules(
     let own = std::cell::RefCell::new(None::<crate::macros::Answer>);
     // What it sent and got, for an extension action that comes after it.
     let sent = std::cell::RefCell::new(Vec::<MenuMessage>::new());
-    // A `{name}` in the settings of a signing rule. Conversion tags are not
-    // read there: the settings hold keys, which must stay as they are.
+    // A `{name}` in the settings of a signing or authentication rule.
+    // Conversion tags are not read there: the settings hold keys, which
+    // must stay as they are.
     let fill_signing = |value: &str| match own.borrow().as_ref() {
         Some(answer) => expand_from(answer, value),
         None => expand_placeholders(shared, value),
@@ -792,6 +796,38 @@ fn apply_rules(
                 }
             }
             "use cookie jar" => out = from_jar(&rule, &out),
+            AUTH_ACTION => {
+                let Some(credential) = &rule.auth else {
+                    say(format!(
+                        "Session rule '{}' has no authentication method: the request is sent without",
+                        rule.name
+                    ));
+                    continue;
+                };
+                let filled = credential.resolved(&fill_signing);
+                match super::rule_auth::apply(shared, ctx, &filled, &out) {
+                    // Never the settings themselves: they hold the secrets.
+                    Ok(super::rule_auth::Applied::Put(request)) => {
+                        out = request;
+                        say(format!(
+                            "Session rule '{}' applied {} authentication",
+                            rule.name,
+                            credential.label()
+                        ));
+                    }
+                    Ok(super::rule_auth::Applied::Payload) => trace.note(
+                        "The scan's payload is where the credential goes: it was left as it is",
+                    ),
+                    Err(why) => {
+                        let why = format!(
+                            "Session rule '{}' could not apply authentication: {why}",
+                            rule.name
+                        );
+                        trace.failed(&why);
+                        return Err(Refused(why));
+                    }
+                }
+            }
             "invoke extension" => {
                 let exts = shared.ext_hooks.lock().active_hooks();
                 let svc = webprobe_support::ext::HttpService::new(&host, port, https);

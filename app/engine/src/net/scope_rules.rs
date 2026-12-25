@@ -629,6 +629,9 @@ pub struct SessionRule {
     /// secrets: whatever shows or exports a rule hides them
     /// (`Signing::hide_secrets`), and nothing logs them.
     pub sign: Option<crate::signing::Signing>,
+    /// #2098: "apply authentication": the method and its settings, which
+    /// hold secrets as `sign` does.
+    pub auth: Option<crate::authn::Credential>,
 }
 
 /// Burp's default tool scope for a new session rule: everything except the
@@ -668,6 +671,7 @@ impl SessionRule {
             cookies: NameFilter::default(),
             params: NameFilter::default(),
             sign: None,
+            auth: None,
         }
     }
 }

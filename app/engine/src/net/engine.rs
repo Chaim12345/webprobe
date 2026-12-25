@@ -2201,6 +2201,7 @@ pub(super) fn deliver<S: ProxyIo>(
             // Rules, hooks and interception may edit what the client gets;
             // the incomplete record keeps the bytes as received.
             let received = incomplete_note.is_some().then(|| resp.clone());
+            super::rule_auth::proxied(shared, &req_out, &resp);
             // Proxy > Miscellaneous "Unpack gzip / deflate in responses":
             // a complete response is unpacked before anything reads it.
             let resp = if incomplete_note.is_none()

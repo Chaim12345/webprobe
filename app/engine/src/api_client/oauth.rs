@@ -1,276 +1,77 @@
 //! OAuth 2.0: getting an access token and keeping it. The token request is
 //! sent through the same path as any other request, after the caller's scope
-//! check, and what comes back is held in memory only: never in the project
-//! file or an export. The authorization code grant opens the system browser
-//! and takes the code on a loopback listener.
+//! check, but not through the session rules: one of them may need the very
+//! token. What comes back is held in memory only (`crate::authn::oauth2`):
+//! never in the project file or an export. The authorization code grant opens
+//! the system browser and takes the code on a loopback listener.
 
-use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use webprobe_support::cancel::CancelToken;
-use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
-use super::send::wire;
-use super::{Auth, Body, Grant, OAuth2, Param, Prepared, SavedRequest, prepare, set_url};
-use crate::api_workbench::Vars;
-use crate::net::{Shared, tool_slot};
+use super::send::TOOL;
+use super::{OAuth2, Prepared};
+pub use crate::authn::OAuthError;
+use crate::authn::oauth2::{Ask, TokenAnswer, TokenRequest};
+use crate::net::{Shared, oauth_tokens};
 
-/// A token is renewed this long before the server says it ends.
-const SKEW: Duration = Duration::from_secs(30);
 /// The most bytes of the redirect request read.
 const REDIRECT_CAP: usize = 16 * 1024;
 
-/// Why there is no token.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum OAuthError {
-    #[error("OAuth 2.0 needs {0}")]
-    Missing(&'static str),
-    #[error("the token request was not sent: {0}")]
-    Refused(String),
-    #[error("the token endpoint gave no response: {0}")]
-    NoResponse(String),
-    #[error("the token endpoint answered {status}: {why}")]
-    Status { status: u16, why: String },
-    #[error("the token endpoint's answer has no access_token")]
-    NoToken,
-    #[error("sign in first: Auth, Get new access token")]
-    SignIn,
-    #[error("the sign-in listener failed: {0}")]
-    Listener(String),
-    #[error("the authorization server refused: {0}")]
-    Denied(String),
-    #[error("the sign-in was cancelled")]
-    Cancelled,
-    #[error("no answer from the browser in time")]
-    TimedOut,
-}
-
-#[derive(Clone)]
-struct Token {
-    access: String,
-    refresh: String,
-    until: Option<Instant>,
-}
-
-impl Token {
-    fn fresh(&self) -> bool {
-        self.until.is_none_or(|u| Instant::now() < u)
-    }
-}
-
-#[derive(Default)]
-struct Tokens {
-    held: Mutex<BTreeMap<String, Token>>,
-}
-
-tool_slot!(
-    /// The OAuth 2.0 tokens held in memory, as a tool-state slot of `Shared`.
-    TokenSlot(Tokens)
-);
-
-fn slot(shared: &Shared) -> TokenSlot {
-    shared.tool_state.get_or_insert()
-}
-
-/// What a token belongs to: the environment and every setting that went
-/// into asking for it.
-fn key(cfg: &OAuth2, environment: &str) -> String {
-    let parts = [
-        environment,
-        cfg.grant.label(),
-        &cfg.token_url,
-        &cfg.auth_url,
-        &cfg.client_id,
-        &cfg.client_secret,
-        &cfg.username,
-        &cfg.password,
-        &cfg.scope,
-        &cfg.refresh_token,
-    ];
-    let mut hash = Sha256::new();
-    for p in parts {
-        hash.update((p.len() as u64).to_be_bytes());
-        hash.update(p.as_bytes());
-    }
-    util::hex_encode(&hash.finalize())
-}
-
-fn held(shared: &Shared, key: &str) -> Option<Token> {
-    slot(shared).held.lock().get(key).cloned()
-}
-
 /// The token in memory for these settings, while it is good.
 pub fn cached_token(shared: &Shared, cfg: &OAuth2, environment: &str) -> Option<String> {
-    held(shared, &key(cfg, environment))
-        .filter(Token::fresh)
-        .map(|t| t.access)
+    oauth_tokens(shared).cached(cfg, environment)
 }
 
 /// Forget every token.
 pub fn forget_tokens(shared: &Shared) {
-    slot(shared).held.lock().clear();
+    oauth_tokens(shared).forget();
 }
 
-/// The token request: a form POST to the token endpoint.
-pub(super) fn token_request(cfg: &OAuth2, mut pairs: Vec<Param>) -> Result<Prepared, OAuthError> {
-    if cfg.token_url.is_empty() {
-        return Err(OAuthError::Missing("a token URL"));
-    }
-    let mut r = SavedRequest {
-        method: "POST".into(),
-        auth: Auth::None,
-        headers: vec![Param::new("Accept", "application/json")],
-        ..SavedRequest::default()
-    };
-    set_url(&mut r, &cfg.token_url);
-    if cfg.client_in_body || cfg.client_secret.is_empty() {
-        pairs.push(Param::new("client_id", cfg.client_id.clone()));
-        if !cfg.client_secret.is_empty() {
-            pairs.push(Param::new("client_secret", cfg.client_secret.clone()));
-        }
-    } else {
-        // RFC 6749 2.3.1: each half is form-encoded first.
-        let pair = format!(
-            "{}:{}",
-            util::encode_url_param(&cfg.client_id),
-            util::encode_url_param(&cfg.client_secret)
-        );
-        r.headers.push(Param::new(
-            "Authorization",
-            format!("Basic {}", util::b64_encode(pair.as_bytes())),
-        ));
-    }
-    r.body = Body::Form { pairs };
-    // The values are resolved already: nothing is substituted again.
-    let no_files = |_: &str| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-    prepare(&r, &Auth::None, &Vars::default(), &no_files)
-        .map_err(|e| OAuthError::Refused(e.to_string()))
-}
-
-fn exchange(
+/// Send a token request as any other request of the API client, when
+/// `allow` has nothing against it.
+fn ask(
     shared: &Shared,
-    cfg: &OAuth2,
-    pairs: Vec<Param>,
+    request: &TokenRequest,
     allow: &dyn Fn(&Prepared) -> Option<String>,
-) -> Result<Token, OAuthError> {
-    let p = token_request(cfg, pairs)?;
+) -> Result<TokenAnswer, OAuthError> {
+    let p = Prepared {
+        https: request.https,
+        host: request.host.clone(),
+        port: request.port,
+        raw: request.raw.clone(),
+        ..Prepared::default()
+    };
     if let Some(why) = allow(&p) {
         return Err(OAuthError::Refused(why));
     }
-    let up = wire(shared, &p);
-    let Some(resp) = up.resp.filter(|r| !r.is_empty()) else {
-        return Err(OAuthError::NoResponse(up.error.unwrap_or_default()));
-    };
-    let status: u16 = util::parse_http(&resp).status.parse().unwrap_or(0);
-    let body = super::decoded_body(&resp);
-    let doc: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let text = |name: &str| doc.get(name).and_then(Value::as_str).unwrap_or_default();
-    if !(200..300).contains(&status) {
-        let mut why = text("error").to_string();
-        let more = text("error_description");
-        if !more.is_empty() {
-            why = format!("{why} {more}");
-        }
-        return Err(OAuthError::Status { status, why });
-    }
-    let access = text("access_token");
-    // It goes into a header line.
-    if access.is_empty() || access.chars().any(char::is_control) {
-        return Err(OAuthError::NoToken);
-    }
-    let seconds = doc.get("expires_in").and_then(|v| {
-        v.as_u64()
-            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-    });
-    Ok(Token {
-        access: access.to_string(),
-        refresh: text("refresh_token").to_string(),
-        until: seconds.map(|s| {
-            let life = Duration::from_secs(s.min(365 * 24 * 3600));
-            Instant::now() + life.saturating_sub(SKEW)
-        }),
-    })
-}
-
-fn refresh_pairs(cfg: &OAuth2, refresh: &str) -> Vec<Param> {
-    let mut pairs = vec![
-        Param::new("grant_type", "refresh_token"),
-        Param::new("refresh_token", refresh),
-    ];
-    if !cfg.scope.is_empty() {
-        pairs.push(Param::new("scope", cfg.scope.clone()));
-    }
-    pairs
-}
-
-fn grant_pairs(cfg: &OAuth2) -> Result<Vec<Param>, OAuthError> {
-    let mut pairs = match cfg.grant {
-        Grant::ClientCredentials => vec![Param::new("grant_type", "client_credentials")],
-        Grant::Password => vec![
-            Param::new("grant_type", "password"),
-            Param::new("username", cfg.username.clone()),
-            Param::new("password", cfg.password.clone()),
-        ],
-        Grant::RefreshToken => {
-            if cfg.refresh_token.is_empty() {
-                return Err(OAuthError::Missing("a refresh token"));
-            }
-            return Ok(refresh_pairs(cfg, &cfg.refresh_token));
-        }
-        Grant::AuthorizationCode => return Err(OAuthError::SignIn),
-    };
-    if !cfg.scope.is_empty() {
-        pairs.push(Param::new("scope", cfg.scope.clone()));
-    }
-    Ok(pairs)
+    let _tool = crate::net::tool_scope(TOOL);
+    crate::net::send_token_request(shared, request)
 }
 
 /// The access token for `cfg`: the one in memory while it is good, else a
-/// refreshed or new one. `renew` skips the one in memory (the server
-/// refused it). `cfg` has its variables resolved.
+/// refreshed or new one. `refused` is the token the server refused, which is
+/// not good any more. `cfg` has its variables resolved.
 pub fn access_token(
     shared: &Shared,
     cfg: &OAuth2,
     environment: &str,
-    renew: bool,
+    refused: Option<&str>,
     allow: &dyn Fn(&Prepared) -> Option<String>,
 ) -> Result<String, OAuthError> {
-    let key = key(cfg, environment);
-    let old = held(shared, &key);
-    if let Some(t) = &old
-        && !renew
-        && t.fresh()
-    {
-        return Ok(t.access.clone());
-    }
-    let mut got = None;
-    if let Some(t) = old.filter(|t| !t.refresh.is_empty()) {
-        match exchange(shared, cfg, refresh_pairs(cfg, &t.refresh), allow) {
-            Ok(mut new) => {
-                if new.refresh.is_empty() {
-                    new.refresh = t.refresh;
-                }
-                got = Some(new);
-            }
-            // A dead refresh token: start over with the grant.
-            Err(OAuthError::Status { .. }) => {}
-            Err(e) => return Err(e),
-        }
-    }
-    let token = match got {
-        Some(t) => t,
-        None => exchange(shared, cfg, grant_pairs(cfg)?, allow)?,
+    let how = Ask {
+        refused,
+        patient: false,
     };
-    let access = token.access.clone();
-    slot(shared).held.lock().insert(key, token);
-    Ok(access)
+    oauth_tokens(shared).access(cfg, environment, how, &|request| {
+        ask(shared, request, allow)
+    })
 }
 
 // -------------------------------------------- the authorization code grant
@@ -438,20 +239,20 @@ impl SignIn {
         allow: &dyn Fn(&Prepared) -> Option<String>,
     ) -> Result<(), OAuthError> {
         let pairs = vec![
-            Param::new("grant_type", "authorization_code"),
-            Param::new("code", code),
-            Param::new("redirect_uri", self.redirect_uri.clone()),
-            Param::new("code_verifier", self.verifier.clone()),
+            ("grant_type", "authorization_code".to_string()),
+            ("code", code.to_string()),
+            ("redirect_uri", self.redirect_uri.clone()),
+            ("code_verifier", self.verifier.clone()),
         ];
-        let token = exchange(shared, &self.cfg, pairs, allow)?;
-        let key = key(&self.cfg, &self.environment);
-        slot(shared).held.lock().insert(key, token);
-        Ok(())
+        oauth_tokens(shared).exchange_code(&self.cfg, &self.environment, pairs, &|request| {
+            ask(shared, request, allow)
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::Grant;
     use super::*;
 
     #[test]
@@ -503,24 +304,5 @@ mod tests {
             "{}",
             s.redirect_uri
         );
-    }
-
-    #[test]
-    fn a_client_is_named_in_a_header_or_in_the_body() {
-        let mut cfg = OAuth2 {
-            token_url: "https://id.test/token".into(),
-            client_id: "app".into(),
-            client_secret: "client-value".into(),
-            ..OAuth2::default()
-        };
-        let pairs = grant_pairs(&cfg).unwrap();
-        let sent = String::from_utf8(token_request(&cfg, pairs.clone()).unwrap().raw).unwrap();
-        assert!(sent.starts_with("POST /token HTTP/1.1\r\n"), "{sent}");
-        assert!(sent.contains("Authorization: Basic "), "{sent}");
-        assert!(sent.ends_with("grant_type=client_credentials"), "{sent}");
-        cfg.client_in_body = true;
-        let sent = String::from_utf8(token_request(&cfg, pairs).unwrap().raw).unwrap();
-        assert!(!sent.contains("Authorization"), "{sent}");
-        assert!(sent.ends_with("client_secret=client-value"), "{sent}");
     }
 }

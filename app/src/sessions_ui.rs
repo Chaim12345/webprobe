@@ -697,6 +697,9 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                     } else if rule.action == net::SIGN_ACTION {
                         // #2025: the scheme here, its settings below.
                         crate::signing_ui::scheme_picker(ui, &mut rule.sign);
+                    } else if rule.action == net::AUTH_ACTION {
+                        // #2098: the same for the authentication method.
+                        crate::rule_auth_ui::method_picker(ui, &mut rule.auth);
                     } else if rule.action != "use cookie jar" {
                         let hint_text = match rule.action.as_str() {
                             "set header" => "Name: value",
@@ -770,6 +773,19 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                                 ui,
                                 "The request is signed last: after the other rules and, for the Proxy, after match and replace, with a new time and nonce for each request. A signature the request already has is replaced. An extension that changes the request afterwards breaks the signature.",
                             );
+                        });
+                    });
+                }
+                if rule.action == net::AUTH_ACTION {
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        ui.vertical(|ui| {
+                            if let Some(credential) = &mut rule.auth {
+                                egui::Grid::new("rule_auth_fields")
+                                    .num_columns(2)
+                                    .show(ui, |ui| crate::rule_auth_ui::fields(ui, credential));
+                            }
+                            hint(ui, crate::rule_auth_ui::HINT);
                         });
                     });
                 }
@@ -987,6 +1003,67 @@ mod tracer_tests {
             shown.iter().any(|t| t.starts_with("No request has gone")),
             "{shown:?}"
         );
+    }
+
+    /// #2098: an "apply authentication" rule shows the fields of each
+    /// method; a secret is a masked field, so it is not painted.
+    #[test]
+    fn an_authentication_rule_shows_its_method_and_no_secret() {
+        use webprobe_core::authn::{Credential, OAuth2};
+        const SECRET: &str = "secret-of-the-test";
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared.session.rules.lock().push(net::SessionRule {
+            name: "log in".into(),
+            action: net::AUTH_ACTION.into(),
+            ..net::SessionRule::new()
+        });
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1600.0));
+        let mut texts = |app: &mut App| {
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| sessions(app, ui));
+                });
+                texts.clear();
+                for cs in &out.shapes {
+                    if let egui::epaint::Shape::Text(t) = &cs.shape {
+                        texts.push(t.galley.text().to_string());
+                    }
+                }
+                out.drop_without_applying_deltas();
+            }
+            texts
+        };
+        assert!(texts(&mut app).iter().any(|t| t == "choose a method"));
+        for (key, field) in [
+            ("basic", "Password"),
+            ("bearer", "Token"),
+            ("api_key", "Value"),
+            ("jwt", "Claims"),
+        ] {
+            let method = Credential::of_key(key).unwrap();
+            let label = method.label();
+            app.shared.session.rules.lock()[0].auth = Some(method);
+            let shown = texts(&mut app);
+            assert!(shown.iter().any(|t| t == label), "{label}: {shown:?}");
+            assert!(shown.iter().any(|t| t == field), "{field}: {shown:?}");
+        }
+        app.shared.session.rules.lock()[0].auth = Some(Credential::OAuth2(Box::new(OAuth2 {
+            token_url: "https://id.test/token".into(),
+            client_secret: SECRET.into(),
+            ..OAuth2::default()
+        })));
+        let shown = texts(&mut app);
+        assert!(
+            shown.iter().any(|t| t == "https://id.test/token"),
+            "{shown:?}"
+        );
+        assert!(!shown.iter().any(|t| t.contains(SECRET)), "{shown:?}");
     }
 
     /// #2025: a "sign request" rule shows its scheme and that scheme's

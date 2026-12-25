@@ -431,8 +431,8 @@ fn an_expired_token_is_refreshed_and_the_password_grant_is_a_form() {
     };
     let shared = Shared::in_memory();
     let allow = |_: &Prepared| None;
-    let one = access_token(&shared, &cfg, "env", false, &allow).unwrap();
-    let two = access_token(&shared, &cfg, "env", false, &allow).unwrap();
+    let one = access_token(&shared, &cfg, "env", None, &allow).unwrap();
+    let two = access_token(&shared, &cfg, "env", None, &allow).unwrap();
     assert_eq!((one.as_str(), two.as_str()), ("old-value", "new-value"));
     let heads = server.join().unwrap();
     assert!(

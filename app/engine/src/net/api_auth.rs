@@ -92,7 +92,9 @@ pub(crate) fn answer(
         .status
         .parse::<u16>()
         .ok()?;
-    let s = session_for(shared, ctx, host)?;
+    let Some(s) = session_for(shared, ctx, host) else {
+        return super::rule_auth::answer(shared, ctx, host, request, up);
+    };
     let again = s.refreshed(request, status)?;
     shared.log(&format!(
         "API session: {host} answered {status}; logged in again and resent the request"
@@ -118,5 +120,7 @@ pub(crate) fn resent(
     };
     if let Some(s) = session_for(shared, ctx, host) {
         s.resent(request, status);
+    } else {
+        super::rule_auth::resent(shared, host, request, up);
     }
 }
