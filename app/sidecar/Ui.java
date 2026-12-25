@@ -35,12 +35,20 @@ import burp.api.montoya.ui.editor.extension.HttpRequestEditorProvider;
 import burp.api.montoya.ui.editor.extension.HttpResponseEditorProvider;
 import burp.api.montoya.ui.editor.extension.WebSocketMessageEditorProvider;
 
+import java.awt.AWTEvent;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Font;
 import java.awt.GraphicsEnvironment;
+import java.awt.KeyboardFocusManager;
+import java.awt.MouseInfo;
+import java.awt.Point;
+import java.awt.Toolkit;
+import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.awt.event.KeyEvent;
+import java.awt.event.MouseEvent;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -48,7 +56,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import javax.swing.AbstractButton;
-import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.JFrame;
 import javax.swing.JMenu;
@@ -731,7 +738,12 @@ final class Ui {
     /** The editors that have the message shown now, and what they got. On the EDT. */
     private static final Map<Object, ExtensionProvidedEditor> CURRENT = new LinkedHashMap<>();
     private static HttpRequestResponse current;
-    private static byte[] lastEdit;
+    /** The message as it was handed over, before any editor changed it. */
+    private static HttpRequestResponse given;
+    /** The providers whose editor had a key or a click since it was asked, and
+     *  where the pointer was then. */
+    private static final java.util.Set<Object> TOUCHED = new java.util.HashSet<>();
+    private static Point pointer;
 
     /** WebProbe sends its selected message to the extension's editors: each
      *  enabled one gets it and has a tab in the window. With "show" the window
@@ -751,8 +763,10 @@ final class Ui {
         if (!ws) onEdt(() -> {
             for (Object p : RESPONSE_EDITORS) if (!providers.contains(p)) hideEditorTab(p, false);
             CURRENT.clear();
-            current = rr;
-            lastEdit = null;
+            current = given = rr;
+            if (pointer == null) Toolkit.getDefaultToolkit().addAWTEventListener(Ui::touch, AWTEvent.KEY_EVENT_MASK | AWTEvent.MOUSE_EVENT_MASK);
+            pointer = new Point();
+            TOUCHED.clear();
         });
         StringBuilder s = new StringBuilder("{\"id\":" + id + ",\"editors\":[");
         for (Object p : providers) {
@@ -782,18 +796,42 @@ final class Ui {
         return s.append("]}").toString();
     }
 
-    /** The request as an editor changed it since the last answer, if one did.
-     *  The other request editors get it too, as if it had been selected. */
-    static String edited(int id) {
+    /** A dialog of an editor counts as the editor: it is on show behind it. */
+    private static void touch(AWTEvent e) {
+        if (e.getID() != KeyEvent.KEY_PRESSED && e.getID() != MouseEvent.MOUSE_PRESSED) return;
+        if (!HEADLESS) pointer = MouseInfo.getPointerInfo().getLocation();
+        synchronized (TABS) {
+            for (Tab t : TABS)
+                if (t.owner != null && (t.component.isShowing() || SwingUtilities.isDescendingFrom((Component) e.getSource(), t.component))) TOUCHED.add(t.owner);
+        }
+    }
+
+    /** Whether the user went from this extension's windows since they touched
+     *  an editor: to a window of WebProbe, or there with the pointer. */
+    private static boolean left() {
+        if (KeyboardFocusManager.getCurrentKeyboardFocusManager().getActiveWindow() == null) return true;
+        Point at = MouseInfo.getPointerInfo().getLocation();
+        for (Window w : Window.getWindows()) if (w.isShowing() && w.getBounds().contains(at)) return false;
+        return !at.equals(pointer);
+    }
+
+    /** The request as an editor changed it, once the user is done there, or
+     *  `now`. The other request editors get it too, as if it had been selected.
+     *  An editor is asked once, and only when it was touched: for some, to be
+     *  asked is to change the request (JWT4B adds its log headers, #2028). */
+    static String edited(int id, boolean now) {
         byte[][] got = new byte[1][];
         onEdt(() -> {
-            for (Object p : new ArrayList<>(CURRENT.keySet())) {
+            if (TOUCHED.isEmpty() || !now && !left()) return;
+            for (Object p : new ArrayList<>(TOUCHED)) {
+                TOUCHED.remove(p);
                 try {
-                    if (!(CURRENT.get(p) instanceof ExtensionProvidedHttpRequestEditor r) || !r.isModified()) continue;
+                    // One that is not modified any more had its edit taken back.
+                    if (!(CURRENT.get(p) instanceof ExtensionProvidedHttpRequestEditor r) || !r.isModified() && current == given) continue;
                     HttpRequest q = r.getRequest();
                     byte[] raw = q == null ? null : Messages.rawOf(q);
-                    if (got[0] != null || raw == null || java.util.Arrays.equals(raw, lastEdit)) continue;
-                    got[0] = lastEdit = raw;
+                    if (raw == null || java.util.Arrays.equals(raw, Messages.rawOf(current.request()))) continue;
+                    got[0] = raw;
                     current = Messages.requestResponse(q, current.response(), current.annotations());
                     for (ExtensionProvidedEditor o : CURRENT.values())
                         if (o != r && o instanceof ExtensionProvidedHttpRequestEditor && o.isEnabledFor(current)) o.setRequestResponse(current);

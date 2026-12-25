@@ -251,7 +251,8 @@ pub trait ProxyHooks: Send + Sync {
     }
     /// The request as an extension editor changed it since the last call, if
     /// one did. Only editors that handle the message handed over last count.
-    fn edited_request(&self) -> Option<Vec<u8>> {
+    /// An edit is told when the user has left the editor, or `now`.
+    fn edited_request(&self, _now: bool) -> Option<Vec<u8>> {
         None
     }
     /// Run the extension's active scan checks on one request of a scan; its

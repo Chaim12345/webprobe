@@ -2319,9 +2319,9 @@ impl ProxyHooks for JavaSidecar {
             .unwrap_or_default()
     }
 
-    fn edited_request(&self) -> Option<Vec<u8>> {
+    fn edited_request(&self, now: bool) -> Option<Vec<u8>> {
         b64_field(
-            &self.ask(serde_json::json!({"type": "editor-get"}))?,
+            &self.ask(serde_json::json!({"type": "editor-get", "now": now}))?,
             "request",
         )
     }
@@ -6465,8 +6465,9 @@ mod tests {
 
     /// #1769: a message goes to the editors without their window coming up.
     /// An edit is told once, reaches the other editors, and is not taken from
-    /// an editor that does not handle the message shown now. A request and a
-    /// response editor of the same name each have a tab.
+    /// an editor that does not handle the message shown now. An editor nobody
+    /// touched is not asked, whatever it says of itself (#2028). A request
+    /// and a response editor of the same name each have a tab.
     #[test]
     fn editors_follow_the_message_and_tell_an_edit_once() {
         let Some(dir) = stage_extension("EditorFollowExtension") else {
@@ -6506,12 +6507,14 @@ mod tests {
                 .filter(|u| titles.iter().all(|t| u.tabs.iter().any(|x| x == t)))
         });
         assert!(!u.visible);
-        let edit = sc.edited_request().expect("one editor changed it");
-        assert!(edit.starts_with(b"GET /a/done HTTP/1.1\r\n"), "{edit:?}");
-        assert_eq!(sc.edited_request(), None, "told once");
+        let edit = eventually(|| sc.edited_request(false));
+        assert!(edit.starts_with(b"GET /a/done1 HTTP/1.1\r\n"), "{edit:?}");
+        assert_eq!(sc.edited_request(true), None, "told once");
+        assert_eq!(enabled(&message("/a/look", None)), titles[..2]);
+        assert_eq!(sc.edited_request(true), None, "nobody touched it");
         // The editor that changed it has nothing to do with the next message.
         assert_eq!(enabled(&message("/b", None)), ["Editor: Other"]);
-        assert_eq!(sc.edited_request(), None);
+        assert_eq!(sc.edited_request(true), None);
         eventually(|| {
             sc.ui()
                 .filter(|u| !u.tabs.iter().any(|t| t.starts_with("Editor: Same")))
@@ -6525,7 +6528,8 @@ mod tests {
             got,
             [
                 "[out] other /a/edit",
-                "[out] other /a/done",
+                "[out] other /a/done1",
+                "[out] other /a/look",
                 "[out] other /b"
             ]
         );
@@ -6694,7 +6698,7 @@ mod tests {
                 request: true
             }]
         );
-        assert_eq!(sc.edited_request(), None, "nothing typed in the editor");
+        assert_eq!(sc.edited_request(true), None, "nothing typed in the editor");
         // M3 (#645): a WebSockets history row goes to the WebSocket message
         // editors only, with its direction, payload and upgrade request.
         let ws_msg = MenuMessage {
