@@ -13,8 +13,9 @@
 //! `__proto__[k]`, `__proto__.k`, `constructor[prototype][k]` and
 //! `constructor.prototype.k`.
 //!
-//! What is set (a [`Technique`]), each with a value of one's own choosing so
-//! that the effect cannot be a coincidence:
+//! What is set (a [`Technique`]). The first three carry a value chosen for
+//! the run, so that the effect cannot be a coincidence (a status sent as
+//! text excepted, which shows only as 500):
 //!
 //! 1. `json spaces`: older Express indents every JSON answer by it.
 //! 2. `status`: a request whose JSON body does not parse is answered with
@@ -455,9 +456,10 @@ fn techniques() -> Vec<Technique> {
     vec![
         // Not 2, 4 or 8, which an application may use itself.
         Technique::Spaces([3, 5, 6, 7, 9][pick(5)]),
+        // Before the status, which as a text shows only as a general 500.
+        Technique::ExposedHeader(format!("wp{}", util::rnd_id(6).to_ascii_lowercase())),
         // Statuses no application answers a broken body with.
         Technique::Status([506, 507, 508, 510][pick(4)]),
-        Technique::ExposedHeader(format!("wp{}", util::rnd_id(6).to_ascii_lowercase())),
         Technique::HeadMethod,
     ]
 }
@@ -550,9 +552,14 @@ impl RequestCheck for ServerSidePrototypePollution {
             })
             .collect();
         let mut i = mk("high", self.issue(), &cx.entry, detail).with_evidence(ev);
-        // A status that only turns into the general 500 could have another
-        // cause; every other effect carries a value of this run's choosing.
-        let exact = !(text && matches!(hit.technique, Technique::Status(_)));
+        // Firm where the effect carries a value of this run's choosing. A
+        // status that only turns into the general 500, and HEAD missing
+        // from Allow, could have another cause.
+        let exact = match hit.technique {
+            Technique::Spaces(_) | Technique::ExposedHeader(_) => true,
+            Technique::Status(_) => !text,
+            Technique::HeadMethod => false,
+        };
         i.confidence = if exact { "Firm" } else { "Tentative" }.into();
         cx.report(vec![i]);
     }

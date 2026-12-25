@@ -198,8 +198,8 @@ const GET: &str = "GET /search?q=1 HTTP/1.1\r\nHost: t\r\n\r\n";
 fn all() -> Vec<Technique> {
     vec![
         Technique::Spaces(7),
-        Technique::Status(510),
         Technique::ExposedHeader("wpmark".into()),
+        Technique::Status(510),
         Technique::HeadMethod,
     ]
 }
@@ -257,6 +257,7 @@ fn the_next_technique_is_tried_where_one_has_no_effect() {
     // which the one technique of before would have missed.
     let mut p = Process::new(Copies::JsonProto);
     p.old_express = false;
+    p.cors = false;
     let hit = run(&mut p, POST, &VECTORS, &all()).unwrap();
     assert_eq!(hit.technique, Technique::Status(510));
     assert_eq!(hit.undone, Undone::Yes);
@@ -274,6 +275,7 @@ fn a_get_request_is_probed_through_its_query_string() {
     // The trigger of the status technique is a POST of a broken body.
     let mut p = Process::new(Copies::Query(0));
     p.old_express = false;
+    p.cors = false;
     let hit = run(&mut p, GET, &[Vector::Query], &all()).unwrap();
     assert_eq!(hit.technique, Technique::Status(510));
     assert!(
@@ -467,6 +469,7 @@ fn the_check_reports_what_it_did_and_a_stopped_scan_puts_back() {
         shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
         let mut process = Process::new(Copies::JsonProto);
         process.old_express = false;
+        process.cors = false;
         let process = Arc::new(Mutex::new(process));
         let (scan, target) = (shared.clone(), process.clone());
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

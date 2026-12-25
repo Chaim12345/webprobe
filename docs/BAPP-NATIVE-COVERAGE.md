@@ -495,11 +495,22 @@ encrypted tokens. Knowledge of this one is limited.
 
 Detects server-side prototype pollution with several non-destructive techniques.
 
-- **Exists:** the JSON indentation probe with clean-up
-  (`engine/src/scan_checks/proto_pollution_checks.rs`; test
-  `a_merge_that_keeps_proto_is_found_and_cleaned_up`).
-- **Missing:** the other techniques (status, charset and similar) and pollution through query
-  parameters.
+Checked against the code at `7bb9265f` on 2026-12-25: only the JSON indentation probe in a JSON
+body's `__proto__` was there, so the row was right. The rest is added since.
+
+- **Exists:** `active_checks/src/checks/proto_pollution_checks.rs` (`active.server-side-prototype-pollution`,
+  one of WebProbe's own checks). Four techniques: JSON indentation, a name in the CORS
+  `Access-Control-Expose-Headers` header, the status of an answer to a body that does not parse,
+  and HEAD missing from `Allow`. Each through `__proto__` and `constructor.prototype` in a JSON
+  body, and through query parameters in four spellings. What was set is set back in the same
+  run, also when the scan is stopped, and the issue says whether the effect is gone.
+- **Evidence:** `each_technique_is_found_through_each_vector_and_put_back`,
+  `a_stop_at_any_request_does_not_leave_a_property_behind`,
+  `a_property_that_cannot_be_put_back_is_said_and_nothing_more_is_set`; by hand against
+  applications on Express 4.17.1 and 4.22.3.
+- **Missing:** the charset technique (`content-type`) and the ones that change how query strings
+  are read (`parameterLimit`, `allowDots`): while set they change what other users' requests
+  mean. Form bodies, and detection through a Collaborator.
 
 ### 29. Java Deserialization Scanner: partly
 
