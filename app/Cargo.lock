@@ -7421,6 +7421,7 @@ dependencies = [
  "webprobe-core",
  "webprobe-passive-checks",
  "webprobe-report",
+ "x509-parser 0.16.0",
 ]
 
 [[package]]
