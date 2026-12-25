@@ -2767,7 +2767,7 @@
       "acceptance": "Ten consecutive pull request runs that were not superseded finish with pass or fail.",
       "effort": "S",
       "status": "done",
-      "notes": "A cancelled run reports no hosted runner acquired; the job limit is 90 minutes. 2026-12-24: pull requests use macos-15-intel, because GitHub cancelled the Arm jobs for lack of machines. Counting ten runs from #1982. 2026-12-25: met. The ten newest runs with a macOS job (#1990 to batch 16, 2026-12-24 20:45 to 2026-12-25 02:42) all finished: nine passed, one failed on a real fault (#1989). No cancelled run in that time had a macOS job; drafts run Windows only."
+      "notes": "A cancelled run reports no hosted runner acquired; the job limit is 90 minutes. 2026-12-24: pull requests use macos-15-intel, because GitHub cancelled the Arm jobs for lack of machines. Counting ten runs from #1982. 2026-12-25: met. The ten newest runs with a macOS job (#1990 to batch 16, 2026-12-24 20:45 to 2026-12-25 02:42) all finished: nine passed, one failed in a test (a_dead_port_refuses_and_stays_taken, run 51672365917) that passes in the later ones. No cancelled run in that time had a macOS job; drafts run Windows only."
     },
     {
       "id": "CI-3",
