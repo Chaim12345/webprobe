@@ -139,6 +139,7 @@ mod request_reader_tests;
 pub mod rest_api;
 pub use webprobe_engine::reflection;
 pub use webprobe_engine::resource_pool;
+pub use webprobe_engine::saved_items;
 pub use webprobe_engine::scan;
 pub use webprobe_engine::scan_config;
 pub use webprobe_engine::scan_library;

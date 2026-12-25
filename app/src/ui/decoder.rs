@@ -2,8 +2,10 @@
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::saved_items_ui::Act;
 use webprobe_core::arg_ops::BUILT_IN;
 use webprobe_core::byte_text;
+use webprobe_core::saved_items::{Kind, Recipe, RecipeStep};
 use webprobe_core::steps::Step;
 
 pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
@@ -11,14 +13,17 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
     // Burp's Decoder (live 52685): a stack of stages; each is a text area
     // with Text/Hex, Decode as / Encode as / Hash and Smart decode on the
     // right. Applying an operation replaces every stage below with its result.
-    let stages = 1 + app.decoder.chain.len();
     let mut apply: Option<(usize, Step)> = None;
+    let mut filled: Option<(usize, Step)> = None;
     let mut smart: Option<usize> = None;
     let mut clear: Option<usize> = None;
     // #1674: a stage was typed in this frame.
     let mut edited = false;
     egui::ScrollArea::vertical().id_salt("decoder_stages").auto_shrink([false, false]).show(ui, |ui| {
-        for k in 0..stages {
+        ui.collapsing("Recipes", |ui| recipes(&mut app.decoder, ui))
+            .header_response
+            .on_hover_text("The operations below, saved to run on another input");
+        for k in 0..app.decoder.chain.len() + 1 {
             if k > 0 && let Some(step) = &app.decoder.chain[k - 1].step {
                 ui.label(RichText::new(format!("{k}. {}", step_label(step))).strong());
             }
@@ -82,13 +87,14 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                                 if op.max == 0 {
                                     apply = Some((k, step));
                                 } else {
+                                    app.decoder.pending.clear();
                                     app.decoder.form = Some((k, step));
                                 }
                             }
                         }
                     });
                     if let Some(step) = arguments_form(&mut app.decoder.form, k, ui) {
-                        apply = Some((k, step));
+                        filled = Some((k, step));
                     }
                     if ui.add_sized([200.0, 22.0], egui::Button::new(RichText::new("Smart decode").strong())).on_hover_text("Undo every encoding that is recognised, one panel for each").clicked() {
                         smart = Some(k);
@@ -111,8 +117,92 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
         clear_stage(&mut app.decoder, k);
     } else if let Some(k) = smart {
         smart_decode(&mut app.decoder, k);
+    } else if let Some((k, step)) = filled {
+        push_filled(&mut app.decoder, k, step);
     } else if let Some((k, step)) = apply {
+        app.decoder.pending.clear();
         push_stage(&mut app.decoder, k, step);
+    }
+}
+
+/// The saved recipes: run one on the input, or save the operations shown.
+fn recipes(state: &mut crate::tool_state::DecoderState, ui: &mut Ui) {
+    match state.saved.show(ui, Kind::Recipe, false) {
+        Some(Act::Use(name)) => match state.saved.library().load::<Recipe>(Kind::Recipe, &name) {
+            Ok(recipe) => {
+                state.saved.status.clear();
+                run_recipe(state, 0, recipe.steps);
+            }
+            Err(e) => state.saved.status = e.to_string(),
+        },
+        Some(Act::Save { name, .. }) => match recipe_of(state) {
+            Ok(recipe) => {
+                let keys = recipe.steps.iter().any(|s| s.ask);
+                let left_out = keys.then(|| "its keys".to_string());
+                let result = state.saved.library().save(Kind::Recipe, &name, recipe);
+                state.saved.saved(&name, left_out.as_slice(), result);
+            }
+            Err(why) => state.saved.status = why,
+        },
+        None => {}
+    }
+}
+
+/// The operations of the stages, in order.
+fn recipe_of(state: &crate::tool_state::DecoderState) -> Result<Recipe, String> {
+    if state.chain.is_empty() {
+        return Err("Apply an operation first: a recipe is the operations shown here".into());
+    }
+    let steps: Option<Vec<&Step>> = state.chain.iter().map(|s| s.step.as_ref()).collect();
+    let steps = steps.ok_or("A stage from an older project does not say its operation")?;
+    Recipe::of(steps).map_err(|e| e.to_string())
+}
+
+/// Run a recipe on stage `stage`. It stops at an operation that fails, and
+/// waits at one whose key was not saved until the user fills it in.
+pub(crate) fn run_recipe(
+    state: &mut crate::tool_state::DecoderState,
+    mut stage: usize,
+    steps: Vec<RecipeStep>,
+) {
+    state.form = None;
+    state.pending.clear();
+    state.error.clear();
+    let mut steps = steps.into_iter();
+    while let Some(next) = steps.next() {
+        let mut step = Step {
+            op: next.op,
+            args: next.args,
+        };
+        if next.ask {
+            if let Some(i) = webprobe_core::arg_ops::find(&step.op) {
+                step.args.resize(BUILT_IN[i].max, String::new());
+            }
+            state.error = format!(
+                "{}: fill in the key and apply it; the recipe goes on from there",
+                step_label(&step)
+            );
+            // What an earlier run left below would look like its result.
+            state.chain.truncate(stage);
+            state.form = Some((stage, step));
+            state.pending = steps.collect();
+            return;
+        }
+        push_stage(state, stage, step);
+        if !state.error.is_empty() {
+            return;
+        }
+        stage += 1;
+    }
+}
+
+/// Apply the operation whose arguments were filled in, and what is left of
+/// the recipe that asked for them.
+fn push_filled(state: &mut crate::tool_state::DecoderState, stage: usize, step: Step) {
+    push_stage(state, stage, step);
+    if state.error.is_empty() && !state.pending.is_empty() {
+        let rest = std::mem::take(&mut state.pending);
+        run_recipe(state, stage + 1, rest);
     }
 }
 
@@ -155,6 +245,8 @@ fn arguments_form(form: &mut Option<(usize, Step)>, k: usize, ui: &mut Ui) -> Op
     });
     let made = run.then(|| step.clone());
     if close {
+        // What waits for it goes with it: `run_recipe` and the menu clear
+        // `pending` before the next form.
         *form = None;
     }
     made
@@ -325,6 +417,46 @@ mod tests {
         // #1674: the message was about the old input; an edit removes it.
         input_edited(&mut state);
         assert!(state.error.is_empty());
+    }
+
+    #[test]
+    fn a_recipe_runs_on_another_input_and_asks_for_its_key() {
+        const KEY: &str = "0123456789abcdef";
+        let mut state = crate::tool_state::DecoderState {
+            input: b"first".to_vec(),
+            ..Default::default()
+        };
+        assert!(recipe_of(&state).is_err());
+        let sign = Step {
+            op: "hmac-md5".into(),
+            args: vec![KEY.into(), String::new()],
+        };
+        push_stage(&mut state, 0, Step::plain("base64-encode"));
+        push_stage(&mut state, 1, sign.clone());
+        push_stage(&mut state, 2, Step::plain("uppercase"));
+        let recipe = recipe_of(&state).unwrap();
+
+        state.input = b"second".to_vec();
+        run_recipe(&mut state, 0, recipe.steps);
+        assert_eq!(state.chain.len(), 1, "it waits for the key");
+        assert_eq!(state.chain[0].bytes, b"c2Vjb25k");
+        assert_eq!(state.pending.len(), 1);
+        let (stage, mut step) = state.form.clone().unwrap();
+        assert_eq!((stage, step.args.len()), (1, 2));
+        assert!(step.args[0].is_empty());
+        step.args[0] = KEY.into();
+        push_filled(&mut state, stage, step);
+        assert_eq!(state.chain.len(), 3);
+        assert!(state.pending.is_empty() && state.form.is_none());
+        let expected = sign.run(b"c2Vjb25k").unwrap().to_ascii_uppercase();
+        assert_eq!(state.output, expected);
+
+        // An operation that fails ends it, and the ones before it stay.
+        let steps = [Step::plain("uppercase"), Step::plain("base64-decode")];
+        state.input = b"no base64!".to_vec();
+        run_recipe(&mut state, 0, Recipe::of(&steps).unwrap().steps);
+        assert_eq!(state.chain.len(), 1);
+        assert!(!state.error.is_empty());
     }
 
     /// #958 acceptance: Base64 "oA==" decodes to the byte a0 (shown as

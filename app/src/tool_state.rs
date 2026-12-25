@@ -290,6 +290,10 @@ pub struct DecoderState {
     /// The operation whose arguments are being filled in, and the stage it
     /// will read.
     pub form: Option<(usize, Step)>,
+    /// The rest of a recipe that waits for the arguments in `form`.
+    pub pending: Vec<webprobe_core::saved_items::RecipeStep>,
+    /// The saved recipes (#2095).
+    pub saved: crate::saved_items_ui::SavedItems,
     pub input: Vec<u8>,
     pub results: Vec<(String, String)>,
     /// Latest Decoder output (P-07).

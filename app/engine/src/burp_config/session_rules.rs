@@ -12,6 +12,7 @@
 use super::{add_scope_options, macro_serial, scope_from_options};
 use crate::net::{AdvancedScopeRule, BROWSER_RECOVERY, Macro, NameFilter, ScopeProtocol};
 use crate::net::{ScopeRules, SessionCheck, SessionRule, Shared, UrlScope};
+use crate::saved_items::{Kind, Library, SavedAction};
 use serde_json::{Map, Value, json};
 
 const KEY: &str = "sessions.session_handling_rules";
@@ -296,6 +297,8 @@ fn action_from(
                 return None;
             }
         }
+    } else if kind == SAVED_TYPE {
+        return saved_action(&Library::user(), text(action, "name"), serials, notes);
     } else if kind == "use_cookies" {
         rule.action = "use cookie jar".into();
         rule.cookies = name_filter(action, "cookies");
@@ -425,6 +428,33 @@ const SIGN_TYPE: &str = "sign_request";
 /// #2098: the `type` of the "apply authentication" action. Its other keys
 /// are Burp's too (`crate::authn`).
 const AUTH_TYPE: &str = "authentication";
+
+/// #2111: the `type` of an action that is in this user's library; its
+/// `name` is the name it was saved under. Only read: an export has the action
+/// itself.
+const SAVED_TYPE: &str = "saved_action";
+
+fn saved_action(
+    library: &Library,
+    name: &str,
+    serials: &[(i64, String)],
+    notes: &mut Vec<String>,
+) -> Option<SessionRule> {
+    match library.load::<SavedAction>(Kind::SessionAction, name) {
+        Ok(saved) => {
+            let macros: Vec<String> = serials.iter().map(|(_, name)| name.clone()).collect();
+            let to_do = saved.to_do(&macros).into_iter();
+            notes.extend(to_do.map(|what| format!("{SAVED_TYPE} {name:?}: {what}")));
+            let mut rule = SessionRule::new();
+            saved.put_into(&mut rule);
+            Some(rule)
+        }
+        Err(why) => {
+            notes.push(format!("{SAVED_TYPE}: {why}; skipped"));
+            None
+        }
+    }
+}
 
 /// Put a file's session handling rules in force: one with the name of a rule
 /// that is there replaces it, the others are added in the file's order. A
