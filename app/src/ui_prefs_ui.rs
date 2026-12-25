@@ -12,7 +12,13 @@ use crate::ui_prefs::{
 fn title_actions(ui: &mut egui::Ui, list: &mut Vec<String>) {
     use crate::shortcuts::{ACTIONS, runnable};
     use crate::ui_prefs::{SEPARATOR, TITLE_ACTIONS_MAX};
-    let name = |id: &str| runnable(id).map_or("Separator", |i| ACTIONS[i].label);
+    let name = |id: &str| match id {
+        SEPARATOR => "Separator".to_string(),
+        id => runnable(id).map_or_else(
+            || format!("{id} (not in this version)"),
+            |i| ACTIONS[i].label.to_string(),
+        ),
+    };
     ui.label("Title bar actions");
     let last = list.len().saturating_sub(1);
     let (mut up, mut remove) = (None, None);

@@ -283,7 +283,7 @@ pub struct Layout {
     /// Empty hides it.
     pub title_format: String,
     /// The user's own buttons at the right of the menu bar: ids of commands
-    /// ([`crate::shortcuts::ACTIONS`]), and [`SEPARATOR`] for a line.
+    /// (`shortcuts::ACTIONS`), and [`SEPARATOR`] for a line.
     pub title_actions: Vec<String>,
     /// The Target site map's Inspector starts open.
     pub target_inspector_open: bool,
@@ -1039,8 +1039,7 @@ fn sanitized(mut p: UiPrefs) -> UiPrefs {
         .filter(|c| !c.is_control())
         .take(80)
         .collect();
-    l.title_actions
-        .retain(|id| id == SEPARATOR || crate::shortcuts::runnable(id).is_some());
+    l.title_actions.retain(|id| id.len() <= 80);
     l.title_actions.truncate(TITLE_ACTIONS_MAX);
     p.toasts.seconds = finite_or(p.toasts.seconds, 6.0).clamp(1.0, 60.0);
     p.toasts.max = p.toasts.max.clamp(1, 10);
@@ -1409,7 +1408,7 @@ mod tests {
         p.status_bar.height = 500.0;
         p.layout.content_margin = -1.0;
         p.layout.title_format = format!("a\nb{}", "x".repeat(200));
-        p.layout.title_actions = vec!["no_such_command".into(), "editor_cut".into()];
+        p.layout.title_actions = vec!["x".repeat(81)];
         p.layout
             .title_actions
             .extend(vec![SEPARATOR.to_string(); 40]);

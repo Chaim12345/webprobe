@@ -5384,7 +5384,7 @@ mod api_tab_tests {
                 p.layout.title_actions = ids.iter().map(ToString::to_string).collect();
             });
         };
-        choose(&["toggle_proxy_interception", "-", "open_command_palette"]);
+        choose(&["toggle_proxy_interception", "-", "no_such_command"]);
         let was = app.shared.intercept.on.load(Ordering::SeqCst);
         click_text(&ctx, &mut app, show, label, egui::PointerButton::Primary);
         assert_ne!(app.shared.intercept.on.load(Ordering::SeqCst), was);
