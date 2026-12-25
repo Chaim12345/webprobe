@@ -280,6 +280,12 @@ pub(crate) fn search_view(app: &mut App, ui: &mut Ui) {
     app.search.poll();
     search_list(app, ui);
     ui.add_space(4.0);
+    // What a widget remembers (undo, scrolling) is its own search's.
+    let number = app.search.number;
+    ui.push_id(number, |ui| one_search(app, ui));
+}
+
+fn one_search(app: &mut App, ui: &mut Ui) {
     let mut go = false;
     ui.horizontal(|ui| {
         let kind = &mut app.search.opts.kind;
