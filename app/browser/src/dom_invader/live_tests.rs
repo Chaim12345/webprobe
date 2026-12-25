@@ -15,6 +15,7 @@ use super::*;
 /// What every page of the test site does with its address, and what it
 /// tells the site about itself at `/seen`.
 const PAGE: &str = r#"<!doctype html><html><body><div id=a></div><script>
+if (location.pathname === '/go') { location = decodeURIComponent(location.search.slice(4)); }
 function show() { document.getElementById('a').innerHTML = decodeURIComponent(location.hash.slice(1)); }
 show();
 var x = new URLSearchParams(location.search).get('x');
@@ -92,8 +93,18 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// Open `url` in a new tab of the browser the test drives.
+/// Open `url` in a new tab the way a person does: the tab is there first
+/// and then goes to the address (here from a page out of scope).
 fn open_tab(shared: &Shared, url: &str) {
+    let (site, path) = url.split_at(url.find("/in/").unwrap());
+    open_direct(
+        shared,
+        &format!("{site}/go?to={}", path.replace('#', "%23")),
+    );
+}
+
+/// Open a new tab directly on `url`, as "Open link in new tab" does.
+fn open_direct(shared: &Shared, url: &str) {
     let command =
         json!({"id": 900_000_000u64, "method": "Target.createTarget", "params": {"url": url}});
     let links = slot(shared).links.lock().clone();
@@ -134,10 +145,12 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     // Off: the connection is there, and no page is touched.
     drive(&shared, pipe);
     wait_for("the connection", || status(&shared).connected == 1);
-    open_tab(&shared, &format!("{origin}/in/before#canary77"));
+    open_direct(&shared, &format!("{origin}/in/before#canary77"));
     let seen = |page: &str, watched: bool| {
+        // A watched page never finds the reporting function.
+        let doors = if watched { "0 " } else { "" };
         let line = format!(
-            "GET /seen?page={}&watched={watched}&doors=0 ",
+            "GET /seen?page={}&watched={watched}&doors={doors}",
             page.replace('/', "%2F")
         );
         got.lock().iter().any(|l| l.starts_with(&line))
@@ -155,7 +168,7 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     // before it could be set up, so this one page can find the reporting
     // function. What it sends with it is counted and is not a result. The
     // page in scope it goes to is watched and finds nothing.
-    open_tab(&shared, &format!("{origin}/out/forger"));
+    open_direct(&shared, &format!("{origin}/out/forger"));
     wait_for("the forged calls", || {
         (results(&shared).visits.iter()).any(|v| v.url.contains("/out/forger") && v.forged > 0)
     });
@@ -211,6 +224,27 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
             .flat_map(|v| &v.findings)
             .any(|f| f.name == "document.cookie" && !f.stack.is_empty())
     });
+
+    // "Open link in new tab": the browser asks for the page before the tab
+    // can be set up. It is asked for once only, is not watched, and is
+    // listed as missed.
+    open_direct(&shared, &format!("{origin}/in/once#canary77"));
+    wait_for("the page that was opened directly", || {
+        seen("/in/once", false)
+    });
+    wait_for("its row", || {
+        (results(&shared).visits.iter()).any(|v| v.url.contains("/in/once") && v.missed)
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let asked = (got.lock().iter())
+        .filter(|l| l.starts_with("GET /in/once"))
+        .count();
+    assert_eq!(asked, 1, "a link may work only once");
+    assert!(
+        (results(&shared).visits.iter())
+            .filter(|v| v.url.contains("/in/once"))
+            .all(|v| v.findings.is_empty())
+    );
 
     // A page that is reached through a redirect, and one that changes its
     // own address before it writes the canary.

@@ -391,9 +391,9 @@ impl Driver {
         let url = (params["targetInfo"]["url"].as_str().unwrap_or("")).to_string();
         // A tab the browser opened on an address ("Open link in new tab")
         // has asked for its document already, before anything could be set
-        // up. In scope, it is sent there again below: the site gets the
-        // request twice, and the second document is the one watched.
-        let again = kind == "page"
+        // up. That document is not watched, and it is not asked for a
+        // second time: a link may work only once. The page's row says so.
+        let missed = kind == "page"
             && params["waitingForDebugger"] == true
             && url.starts_with("http")
             && self.in_scope(without_fragment(&url));
@@ -429,10 +429,12 @@ impl Driver {
         // Frames in a process of their own, and what must be let go again.
         let children = json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true});
         self.call(session, "Target.setAutoAttach", children);
-        if again {
-            self.call(session, "Page.navigate", json!({"url": url}));
-        }
         self.call(session, "Runtime.runIfWaitingForDebugger", json!({}));
+        if missed {
+            let slot = self.slot.clone();
+            slot.results.lock().visit(None, &url).missed = true;
+            slot.revision.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Tell the documents of `session` at `url` that they are in scope: a

@@ -1006,6 +1006,12 @@ pub struct DebugPipe {
 ///
 /// The child's ends stay open in `cmd`. Drop `cmd` after the start, or the
 /// reader never sees the child close its end.
+///
+/// The child writes over whatever it has as descriptors 3 and 4. In a
+/// program with few open files that can be the standard library's own pipe
+/// for telling of a start that failed; the start then looks as if it had
+/// worked. A caller with few open files should watch the child for an early
+/// end, as the browser launch does.
 #[cfg(unix)]
 pub fn debug_pipe(cmd: &mut std::process::Command) -> std::io::Result<DebugPipe> {
     use std::os::fd::{AsFd, FromRawFd, OwnedFd};

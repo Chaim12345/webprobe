@@ -205,21 +205,26 @@ fn a_new_tab_is_set_up_before_it_runs() {
 }
 
 /// "Open link in new tab": the browser has asked for the document before
-/// the tab could be set up.
+/// the tab could be set up. It is not asked for again (a link may work only
+/// once); the page is listed as one that was missed.
 #[test]
-fn a_tab_that_opens_on_an_address_in_scope_is_sent_there_again() {
+fn a_tab_that_opens_on_an_address_is_not_sent_there_again() {
     let mut bench = Bench::new();
     bench.sent();
-    bench.attach("T", None, "page", "http://in.test/page#x", true);
-    let sent = bench.sent();
-    let n = sent.len();
-    assert_eq!(sent[n - 2]["method"], "Page.navigate");
-    assert_eq!(sent[n - 2]["params"]["url"], "http://in.test/page#x");
-    assert_eq!(sent[n - 1]["method"], "Runtime.runIfWaitingForDebugger");
-    // Out of scope it is left as it is, and so is a tab that was open.
+    bench.attach("T", None, "page", "http://in.test/reset?token=1#x", true);
     bench.attach("U", None, "page", "http://out.test/page", true);
-    bench.attach("V", None, "page", "http://in.test/page", false);
-    assert!(bench.methods().iter().all(|m| m != "Page.navigate"));
+    bench.attach("V", None, "page", "http://in.test/open-before", false);
+    let methods = bench.methods();
+    assert!(
+        methods
+            .iter()
+            .all(|m| m != "Page.navigate" && m != "Page.reload"),
+        "{methods:?}"
+    );
+    let all = results(&bench.shared);
+    assert_eq!(all.visits.len(), 1, "only the one in scope is listed");
+    assert_eq!(all.visits[0].url, "http://in.test/reset?token=1#x");
+    assert!(all.visits[0].missed && all.visits[0].findings.is_empty());
 }
 
 #[test]

@@ -16,7 +16,8 @@ The canary can be changed or made anew; pages loaded after the change follow the
 - On: the browser is started with a DevTools pipe (`--remote-debugging-pipe`). A pipe is two file handles that only the browser and WebProbe hold. No port is opened, so no other user or program on the machine can connect.
 - Off: the browser starts exactly as before. Switched off while the browser runs, WebProbe lets go of every page.
 - Each document request of the browser is held for a moment and its address is checked against the scope. In a page out of scope nothing of the page is replaced.
-- "Open link in new tab" on an address in scope asks the site for the page twice: the browser has sent the first request before the tab can be set up, so the tab is sent there again.
+- A tab that the browser opens directly on an address ("Open link in new tab") has loaded before it can be watched. It is not loaded a second time, because a link may work only once. The tab lists the page with "not watched: reload it"; the next page in that tab is watched as usual.
+- The browser is also started with `--disable-blink-features=AutomationControlled`. Without it a browser with a DevTools connection tells every page that a program drives it (`navigator.webdriver`), and sites that look for robots behave differently.
 
 ## What a page can and cannot do
 

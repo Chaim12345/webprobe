@@ -84,41 +84,15 @@ pub(crate) fn check(
     serial: u32,
     signer: &Signer,
 ) -> Result<Vec<u8>, StoreError> {
-    let entries = zip_entries(bundle)?;
-    let mut names = std::collections::HashSet::new();
-    if let Some(twice) = entries.iter().find(|e| !names.insert(e.name.as_str())) {
-        return Err(format!("{}: twice in the bundle", twice.name).into());
-    }
-    let signature = entries
-        .iter()
-        .find(|e| e.name == SIGNATURE)
-        .ok_or("the bundle is not signed by PortSwigger")?;
-    let signature = read_entry(bundle, signature)?;
-    let mut signed = Vec::new();
-    // The files, each with where its contents end in `signed`.
-    let mut files: Vec<(&str, usize)> = Vec::new();
-    for e in &entries {
-        if e.name != SIGNATURE && !e.name.ends_with('/') {
-            append_entry(bundle, e, SIGNED_MAX - signed.len(), &mut signed)?;
-            files.push((&e.name, signed.len()));
+    let contents = Contents::read(bundle)?;
+    match contents.signature(signer) {
+        Signature::Good => {}
+        Signature::Missing => return Err("the bundle is not signed by PortSwigger".into()),
+        Signature::Wrong => {
+            return Err("PortSwigger's signature does not match the bundle: it was changed".into());
         }
     }
-    let key = ring::signature::RsaPublicKeyComponents {
-        n: &signer.modulus[..],
-        e: &[1, 0, 1][..],
-    };
-    // The store signs with 1024 bits.
-    let algorithm = &ring::signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY;
-    key.verify(algorithm, &signed, &signature)
-        .map_err(|_| "PortSwigger's signature does not match the bundle: it was changed")?;
-    let mut clean = ZipWriter::default();
-    let mut from = 0;
-    for (name, to) in files {
-        clean.add(name, &signed[from..to])?;
-        from = to;
-    }
-    clean.add(SIGNATURE, &signature)?;
-    let clean = clean.finish()?;
+    let clean = contents.rewrite()?;
     let manifest = manifest(&clean).ok_or("the bundle has no manifest")?;
     let has = |name| manifest_value(&manifest, name).unwrap_or("none");
     if !has("Uuid").eq_ignore_ascii_case(uuid) || has("SerialVersion") != serial.to_string() {
@@ -130,6 +104,134 @@ pub(crate) fn check(
         .into());
     }
     Ok(clean)
+}
+
+/// What a bundle's signature says. A good one covers the contents of the
+/// files, one after another; their names are not part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signature {
+    Good,
+    Missing,
+    /// There is one, and it is not over these contents.
+    Wrong,
+}
+
+/// The files of a bundle, unpacked.
+struct Contents {
+    /// Each name, with where its contents end in `bytes`.
+    files: Vec<(String, usize)>,
+    bytes: Vec<u8>,
+    signature: Option<Vec<u8>>,
+}
+
+impl Contents {
+    fn read(bundle: &[u8]) -> Result<Contents, StoreError> {
+        let entries = zip_entries(bundle)?;
+        let mut names = std::collections::HashSet::new();
+        if let Some(twice) = entries.iter().find(|e| !names.insert(e.name.as_str())) {
+            return Err(format!("{}: twice in the bundle", twice.name).into());
+        }
+        let mut contents = Contents {
+            files: Vec::new(),
+            bytes: Vec::new(),
+            signature: None,
+        };
+        for e in &entries {
+            if e.name == SIGNATURE {
+                contents.signature = Some(read_entry(bundle, e)?);
+            } else if !e.name.ends_with('/') {
+                let left = SIGNED_MAX - contents.bytes.len();
+                append_entry(bundle, e, left, &mut contents.bytes)?;
+                contents.files.push((e.name.clone(), contents.bytes.len()));
+            }
+        }
+        Ok(contents)
+    }
+
+    fn signature(&self, signer: &Signer) -> Signature {
+        let Some(signature) = &self.signature else {
+            return Signature::Missing;
+        };
+        let key = ring::signature::RsaPublicKeyComponents {
+            n: &signer.modulus[..],
+            e: &[1, 0, 1][..],
+        };
+        // The store signs with 1024 bits.
+        let algorithm = &ring::signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY;
+        match key.verify(algorithm, &self.bytes, signature) {
+            Ok(()) => Signature::Good,
+            Err(_) => Signature::Wrong,
+        }
+    }
+
+    fn files(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        let starts = std::iter::once(0).chain(self.files.iter().map(|(_, end)| *end));
+        let files = self.files.iter().zip(starts);
+        files.map(|((name, end), start)| (name.as_str(), &self.bytes[start..*end]))
+    }
+
+    /// A new zip of these files, the signature last.
+    fn rewrite(&self) -> Result<Vec<u8>, StoreError> {
+        let mut clean = ZipWriter::default();
+        for (name, contents) in self.files() {
+            clean.add(name, contents)?;
+        }
+        if let Some(signature) = &self.signature {
+            clean.add(SIGNATURE, signature)?;
+        }
+        clean.finish()
+    }
+
+    /// A text file of the bundle, by its name in any case.
+    fn text(&self, name: &str) -> Option<String> {
+        let (_, text) = self.files().find(|(n, _)| n.eq_ignore_ascii_case(name))?;
+        let text = &text[..text.len().min(TEXT_MAX)];
+        Some(String::from_utf8_lossy(text).into_owned())
+    }
+}
+
+/// The most of a bundle's manifest or description that is read.
+const TEXT_MAX: usize = 256 << 10;
+
+/// What is in a bundle that nobody has vouched for yet.
+pub(crate) struct Examined {
+    /// A new zip of its files, to keep and load.
+    pub clean: Vec<u8>,
+    pub signature: Signature,
+    pub manifest: Option<String>,
+    pub description_html: String,
+}
+
+/// Read a bundle that does not come from the store. One that is damaged, too
+/// large when unpacked, or that names files outside its folder is refused.
+pub(crate) fn examine(bundle: &[u8], signer: &Signer) -> Result<Examined, StoreError> {
+    let contents = Contents::read(bundle)?;
+    if let Some((name, _)) = contents.files.iter().find(|(n, _)| leaves_folder(n)) {
+        return Err(outside(name));
+    }
+    Ok(Examined {
+        clean: contents.rewrite()?,
+        signature: contents.signature(signer),
+        manifest: contents.text("BappManifest.bmf"),
+        description_html: contents.text("BappDescription.html").unwrap_or_default(),
+    })
+}
+
+/// Whether a file of this name would land outside the folder it is unpacked
+/// into. A colon is a drive or a second stream of a file on Windows.
+fn leaves_folder(name: &str) -> bool {
+    let path = Path::new(name);
+    name.contains([':', '\0'])
+        || path.is_absolute()
+        || path
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+}
+
+fn outside(name: &str) -> StoreError {
+    StoreError(format!(
+        "{name}: the bundle names a file outside its folder"
+    ))
 }
 
 /// The BApp uuid an installed extension's source comes from: the folder
@@ -157,8 +259,14 @@ pub(crate) fn serial_of(source: &str) -> Option<u32> {
 /// that the check returns: one that an older WebProbe installed is there as it
 /// was downloaded. Any other extension passes. One that does not pass must not
 /// start.
-pub(crate) fn check_before_start(source: &str) -> Result<(), StoreError> {
-    check_again(source, &PORTSWIGGER)
+/// Returns the file to load.
+pub(crate) fn check_before_start(source: &str) -> Result<String, StoreError> {
+    let copy = CHECKED.lock().get(source).cloned();
+    if let Some(copy) = copy {
+        return Ok(copy);
+    }
+    check_again(source, &PORTSWIGGER)?;
+    Ok(source.to_string())
 }
 
 /// The uuid and serial of a bundle that the store's install put at `path`,
@@ -180,6 +288,43 @@ fn stored_as(path: &Path) -> Option<(&str, Result<u32, StoreError>)> {
         let bad = |_| StoreError(format!("{}: not a folder of the store", path.display()));
         (uuid, serial.parse().map_err(bad))
     })
+}
+
+/// The bundles outside the store's folders that a run was given, by the path it
+/// was given, with the copy that was checked and is loaded in its place. The
+/// path stays the extension's: its saved data is kept by it.
+static CHECKED: webprobe_support::sync::Mutex<std::collections::BTreeMap<String, String>> =
+    webprobe_support::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Load `copy` when the extension `source` is started.
+pub(crate) fn load_in_place_of(source: &str, copy: String) {
+    CHECKED.lock().insert(source.trim().to_string(), copy);
+}
+
+/// The bundle that a script was unpacked from: only one in a folder that
+/// WebProbe made, `bapps/UUID/SERIAL/files` or `bapp-files/SHA-256/files`.
+pub(crate) fn unpacked_from(script: &Path) -> Option<PathBuf> {
+    let name = |p: Option<&Path>| Some(p?.file_name()?.to_str()?.to_string());
+    let hex = |s: &str, n| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let ours = |files: &&Path| {
+        let folder = files.parent();
+        let above = folder.and_then(Path::parent);
+        let (Some(own), Some(up)) = (name(folder), name(above)) else {
+            return false;
+        };
+        let of_store = own.parse::<u32>().is_ok()
+            && hex(&up, 32)
+            && name(above.and_then(Path::parent)).as_deref() == Some("bapps");
+        files.ends_with("files") && (of_store || (hex(&own, 64) && up == "bapp-files"))
+    };
+    let climbs = |c| matches!(c, std::path::Component::ParentDir);
+    if script.components().any(climbs) {
+        return None;
+    }
+    let files = script.ancestors().skip(1).find(ours)?;
+    let entries = std::fs::read_dir(files.parent()?).ok()?;
+    let mut paths = entries.flatten().map(|e| e.path());
+    paths.find(|p| p.extension().is_some_and(|e| e == "bapp"))
 }
 
 fn check_again(source: &str, signer: &Signer) -> Result<(), StoreError> {
@@ -272,7 +417,7 @@ fn manifest(zip: &[u8]) -> Option<String> {
 }
 
 /// The value of a line `name: value` of a manifest.
-fn manifest_value<'a>(manifest: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn manifest_value<'a>(manifest: &'a str, name: &str) -> Option<&'a str> {
     manifest
         .lines()
         .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))
@@ -443,22 +588,15 @@ pub(crate) fn unzip(zip: &[u8], dest: &Path) -> Result<Vec<PathBuf>, StoreError>
         if e.name.ends_with('/') {
             continue;
         }
-        let rel = Path::new(&e.name);
-        // A colon is a drive or a second stream of a file on Windows.
-        if e.name.contains([':', '\0'])
-            || rel.is_absolute()
-            || rel
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
-            return Err(format!("{}: the bundle names a file outside its folder", e.name).into());
+        if leaves_folder(&e.name) {
+            return Err(outside(&e.name));
         }
         let bytes = read_entry(zip, &e)?;
         total += bytes.len();
         if total > 256 << 20 {
             return Err("the bundle unpacks to more than 256 MB".into());
         }
-        let path = dest.join(rel);
+        let path = dest.join(&e.name);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|err| format!("{}: {err}", parent.display()))?;
@@ -521,17 +659,17 @@ pub(crate) fn zip_of(files: &[(&str, &[u8], bool)]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    pub(super) const UUID: &str = "e2a137ad44984ccb908375fa5b2c618d";
-    pub(super) const MANIFEST: &[u8] =
+    pub(crate) const UUID: &str = "e2a137ad44984ccb908375fa5b2c618d";
+    pub(crate) const MANIFEST: &[u8] =
         b"Uuid: e2a137ad44984ccb908375fa5b2c618d \nSerialVersion: 7\n";
 
     /// A key made for this test, whose private half is not kept, and what it
     /// signed: the manifest above and then "the code".
     #[rustfmt::skip]
-    pub(super) const TEST_KEY: Signer = Signer {
+    pub(crate) const TEST_KEY: Signer = Signer {
         modulus: [
             0xb1, 0x16, 0x5a, 0xb7, 0xb0, 0x11, 0xa8, 0x33, 0xad, 0x2f, 0x21, 0x0c,
             0x79, 0xd9, 0x7f, 0xbe, 0x40, 0x59, 0x1f, 0x82, 0x90, 0x16, 0x98, 0xc1,
@@ -547,7 +685,7 @@ mod tests {
         ],
     };
     #[rustfmt::skip]
-    pub(super) const TEST_SIGNATURE: &[u8] = &[
+    pub(crate) const TEST_SIGNATURE: &[u8] = &[
         0x79, 0x19, 0x13, 0xb7, 0xd7, 0x00, 0xc6, 0x70, 0x7e, 0x3f, 0x0f, 0xa7,
         0x5b, 0xb6, 0x04, 0xc0, 0xa5, 0xb3, 0x04, 0xec, 0x30, 0x59, 0x4c, 0x81,
         0xc9, 0x11, 0xae, 0x00, 0x82, 0xf8, 0xab, 0x0b, 0xdc, 0x30, 0x83, 0x62,
@@ -615,7 +753,7 @@ mod tests {
         files
     }
 
-    pub(super) fn signed_bundle() -> Vec<u8> {
+    pub(crate) fn signed_bundle() -> Vec<u8> {
         zip_of(&[
             ("BappManifest.bmf", MANIFEST, true),
             ("lib/", b"not signed", false),

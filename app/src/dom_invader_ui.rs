@@ -202,7 +202,7 @@ impl View {
             let mut on = settings.on;
             let switch = ui
                 .add_enabled(invader::SUPPORTED, egui::Checkbox::new(&mut on, RichText::new("DOM Invader").strong()))
-                .on_hover_text("Watch where the canary goes in the pages of the browser WebProbe opens. Only pages in the target scope are watched.");
+                .on_hover_text("Watch where the canary goes in the pages of the browser WebProbe opens. Only pages in the target scope are watched. In a watched page, eval runs in the global scope: a page that needs eval to see the local names of a function can behave differently.");
             if switch.changed() {
                 ui_prefs::update(|p| p.tools.dom_invader = on);
                 apply_prefs(shared, true);
@@ -326,9 +326,12 @@ impl View {
                     let counts =
                         format!("\n{}, {}", count(sinks, "sink"), count(sources, "source"));
                     line.append(&counts, 0.0, faint);
+                    let warn = egui::TextFormat::simple(small, theme::warn());
                     if odd {
-                        let warn = egui::TextFormat::simple(small, theme::warn());
-                        line.append("  ·  sent results of its own", 0.0, warn);
+                        line.append("  ·  sent results of its own", 0.0, warn.clone());
+                    }
+                    if visit.missed {
+                        line.append("  ·  not watched: reload it", 0.0, warn);
                     }
                     line.wrap.max_rows = 2;
                     line.wrap.break_anywhere = true;
@@ -382,6 +385,12 @@ impl View {
                 &format!(
                     "{left_out} left out: not from a document WebProbe had checked before it started. Load the page again."
                 ),
+            );
+        }
+        if visit.missed {
+            warning(
+                ui,
+                "This page had loaded before it could be watched. Reload it to watch it.",
             );
         }
         if visit.cut_short {
@@ -711,6 +720,7 @@ mod tests {
                 finding(Kind::Source, "location.search", &format!("?q={canary}"), ""),
             ],
             forged: 2,
+            missed: true,
             ..Visit::default()
         };
         {
@@ -723,6 +733,8 @@ mod tests {
         for text in [
             "1 sink, 1 source",
             "sent results of its own",
+            "not watched: reload it",
+            "This page had loaded before it could be watched. Reload it to watch it.",
             "element.innerHTML",
             "Cross-site scripting",
             "location.search",
