@@ -921,6 +921,58 @@ pub fn cells(
     }
 }
 
+/// Where [`cells`] put column `idx` in a row it drew into `row`: `None`
+/// when the column is hidden. For what a cell needs beside its text, such
+/// as a tooltip of its own.
+pub fn cell_rect(
+    columns: &[Column],
+    state: &TableState,
+    row: egui::Rect,
+    idx: usize,
+) -> Option<egui::Rect> {
+    if !state.is_visible(idx) {
+        return None;
+    }
+    let before: f32 = (0..idx)
+        .filter(|&i| state.is_visible(i))
+        .map(|i| state.width_of(columns, i) + DIVIDER)
+        .sum();
+    let left = row.left() + before;
+    Some(egui::Rect::from_x_y_ranges(
+        left..=left + state.width_of(columns, idx),
+        row.y_range(),
+    ))
+}
+
+/// #1709: the tooltip of a TLS column's cell, column `idx` of the row
+/// `cells` drew as `row`: the protocol and the cipher suite, `agreed`, as
+/// `net::tls_seen` remembers them for the row's server.
+pub fn tls_cell_tooltip(
+    ui: &Ui,
+    columns: &[Column],
+    state: &TableState,
+    row: &egui::Response,
+    idx: usize,
+    agreed: &str,
+) {
+    let Some(cell) = cell_rect(columns, state, row.rect, idx) else {
+        return;
+    };
+    if row.hovered() && ui.rect_contains_pointer(cell) {
+        row.clone().on_hover_ui_at_pointer(|ui| {
+            ui.label(agreed);
+            ui.label(
+                RichText::new(
+                    "The protocol and cipher suite agreed on the last connection to this \
+                     server in this session",
+                )
+                .size(11.5)
+                .color(theme::ink_dim()),
+            );
+        });
+    }
+}
+
 /// Leaves the place of a row that is scrolled out of view empty; the caller
 /// then draws nothing for it. For lists whose rows are `height` high.
 pub fn skip_hidden_row(ui: &mut Ui, height: f32) -> bool {
@@ -1123,6 +1175,29 @@ impl MultiSelect {
 
 #[cfg(test)]
 mod tests {
+    /// #1709: a cell's place follows the widths and the hidden columns
+    /// before it.
+    #[test]
+    fn a_cells_rectangle_follows_the_visible_columns_before_it() {
+        use super::{Column, DIVIDER, TableState, cell_rect};
+        let columns = [
+            Column::new("#", 50.0),
+            Column::new("Host", 200.0),
+            Column::new("TLS", 56.0),
+        ];
+        let row = egui::Rect::from_min_size(egui::pos2(10.0, 40.0), egui::vec2(900.0, 19.0));
+        let mut state = TableState::default();
+        let cell = cell_rect(&columns, &state, row, 2).unwrap();
+        assert_eq!(cell.left(), 10.0 + 50.0 + DIVIDER + 200.0 + DIVIDER);
+        assert_eq!((cell.width(), cell.y_range()), (56.0, row.y_range()));
+        // The user made "#" wider and hid "Host".
+        state.widths = vec![80.0];
+        state.hidden = vec![true, false, true];
+        let cell = cell_rect(&columns, &state, row, 2).unwrap();
+        assert_eq!(cell.left(), 10.0 + 80.0 + DIVIDER);
+        assert_eq!(cell_rect(&columns, &state, row, 1), None, "hidden");
+    }
+
     #[test]
     fn navigation_keys_move_the_selection_and_stop_at_the_ends() {
         use super::{NavKey::*, nav_target};

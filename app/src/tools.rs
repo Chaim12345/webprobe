@@ -1064,17 +1064,7 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
             .size(12.5)
             .color(theme::ink_dim()),
     );
-    hint(
-        ui,
-        if webprobe_core::net::legacy_tls::AVAILABLE {
-            "One host per line (exact, or *.example.com). Requests to these hosts use TLS 1.0 to \
-             1.2 with old cipher suites allowed, over HTTP/1.1, and the server's certificate is \
-             not checked."
-        } else {
-            "This build cannot speak TLS 1.0 or 1.1: it was built without the legacy-tls feature. \
-             Hosts listed here are kept with the project and refused until a build has it."
-        },
-    );
+    hint(ui, &legacy_hosts_hint());
     let fields = |ui: &mut Ui, hosts: &mut Vec<String>| {
         lines_field(ui, "legacy_tls_hosts_text", hosts, |text| {
             egui::TextEdit::multiline(text)
@@ -1094,6 +1084,28 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
     if now != before {
         put_tls_negotiation(&app.shared, now);
     }
+}
+
+/// What the legacy TLS list does in this build, for the text above it.
+fn legacy_hosts_hint() -> String {
+    use webprobe_core::net::legacy_tls;
+    if !legacy_tls::AVAILABLE {
+        return "This build cannot speak TLS 1.0 or 1.1: it was built without the legacy-tls \
+                feature. Hosts listed here are kept with the project and refused until a build \
+                has it."
+            .to_string();
+    }
+    let families = legacy_tls::old_families();
+    let old = if families.is_empty() {
+        "allowed".to_string()
+    } else {
+        format!("allowed ({} among them)", families.join(", "))
+    };
+    format!(
+        "One host per line (exact, or *.example.com). Requests to these hosts use TLS 1.0 to 1.2 \
+         with old cipher suites {old}, over HTTP/1.1, and the server's certificate is not \
+         checked. Those suites are never offered to a host that is not listed."
+    )
 }
 
 fn put_tls_negotiation(shared: &net::Shared, now: webprobe_core::tls::TlsNegotiation) {
@@ -4638,5 +4650,24 @@ mod legacy_tls_host_tests {
             ["old.test", "*.plant.example"]
         );
         assert!(super::legacy_host_lines("\n  \n").is_empty());
+    }
+
+    /// #1709: the text above the list says what the running build can do.
+    #[test]
+    fn the_hint_names_the_old_suites_this_build_has() {
+        let hint = super::legacy_hosts_hint();
+        if webprobe_core::net::legacy_tls::AVAILABLE {
+            assert!(
+                hint.contains("(RC4, 3DES, IDEA, SEED, Camellia among them)"),
+                "{hint}"
+            );
+            assert!(
+                hint.contains("never offered to a host that is not listed"),
+                "{hint}"
+            );
+        } else {
+            assert!(hint.contains("without the legacy-tls feature"), "{hint}");
+            assert!(!hint.contains("RC4"), "{hint}");
+        }
     }
 }
