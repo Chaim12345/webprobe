@@ -157,6 +157,9 @@ pub enum StartError {
     /// The Java sidecar did not load the extension.
     #[error("{0}")]
     Java(crate::ext_host::SidecarError),
+    /// The installed bundle is not what PortSwigger signed.
+    #[error("{0}")]
+    Bapp(crate::bapp_bundle::StoreError),
     /// The process extension did not start or register.
     #[error(transparent)]
     Process(#[from] crate::ext_process::ProcessError),
@@ -308,6 +311,7 @@ pub fn start_with(
 ) -> Result<LoadedExtension, StartError> {
     let mut loaded = match item.kind {
         Kind::Java => {
+            crate::bapp_bundle::check_before_start(item.source.trim()).map_err(StartError::Bapp)?;
             let data = crate::ext_host::with_host(shared, |h| {
                 h.saved_data.get(item.source.trim()).cloned()
             });

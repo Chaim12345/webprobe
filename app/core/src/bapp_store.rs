@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use crate::bapp_bundle::StoreError;
-use crate::bapp_bundle::{entry_point, script_entry, unzip};
+pub use crate::bapp_bundle::{StoreError, uuid_of};
+use crate::bapp_bundle::{entry_point, script_entry, serial_of, unzip};
 use crate::net::Shared;
 
 /// The store's list: a "Version: 0" line, then one base64 record per line.
@@ -354,8 +354,8 @@ type Get<'a> = &'a dyn Fn(&str, u64, u32) -> Result<Vec<u8>, StoreError>;
 type Start<'a> =
     &'a dyn Fn(&Arc<Shared>, crate::ext_store::Installed) -> Result<String, StoreError>;
 
-/// Whether a downloaded bundle is the BApp's.
-type Check<'a> = &'a dyn Fn(&[u8], &Bapp) -> Result<(), StoreError>;
+/// Whether a downloaded bundle is the BApp's, and the bundle to keep of it.
+type Check<'a> = &'a dyn Fn(&[u8], &Bapp) -> Result<Vec<u8>, StoreError>;
 
 /// Where the store's bytes come from, how a bundle is checked and where the
 /// files go: curl, PortSwigger's signature and [`store_dir`], or a test's own.
@@ -377,7 +377,7 @@ impl Source<'static> {
 
 /// The bundle carries PortSwigger's signature and is the version of the BApp
 /// that the list names.
-fn signed(bundle: &[u8], b: &Bapp) -> Result<(), StoreError> {
+fn signed(bundle: &[u8], b: &Bapp) -> Result<Vec<u8>, StoreError> {
     crate::bapp_bundle::check(bundle, &b.uuid, b.serial, &crate::bapp_bundle::PORTSWIGGER)
 }
 
@@ -502,27 +502,6 @@ fn installed_notes(list: &[Bapp], sources: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The BApp uuid an installed extension's source comes from: the folder
-/// after `bapps/` in its path.
-pub fn uuid_of(source: &str) -> Option<&str> {
-    let sep = std::path::MAIN_SEPARATOR;
-    let marker = format!("bapps{sep}");
-    let at = source.find(&marker)? + marker.len();
-    let rest = &source[at..];
-    let end = rest.find(sep)?;
-    (end > 0).then(|| &rest[..end])
-}
-
-/// The serial of the bundle an installed extension's source is in: the
-/// folder after the uuid.
-fn serial_of(source: &str) -> Option<u32> {
-    let sep = std::path::MAIN_SEPARATOR;
-    let uuid = uuid_of(source)?;
-    let marker = format!("bapps{sep}{uuid}{sep}");
-    let rest = &source[source.find(&marker)? + marker.len()..];
-    rest.split(sep).next()?.parse().ok()
-}
-
 /// Whether an installed extension's source is this BApp (any version).
 pub fn is_from(source: &str, uuid: &str) -> bool {
     let marker = format!(
@@ -550,8 +529,9 @@ fn download(
     if !bytes.starts_with(b"PK\x03\x04") {
         return Err("the download is not a BApp bundle (not a zip file)".into());
     }
-    // Before anything of it is kept (#1676).
-    (store.check)(&bytes, b)?;
+    // Before anything of it is kept (#1676). Only `checked` is used from here
+    // on; `bytes` are what the SHA-256 is of.
+    let checked = (store.check)(&bytes, b)?;
     let dir = store.dir.join(&b.uuid).join(b.serial.to_string());
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let bundle = dir.join(format!("{}.bapp", file_safe(&b.name)));
@@ -571,7 +551,7 @@ fn download(
             before.trim()
         ));
     }
-    write_atomic(&bundle, &bytes)?;
+    write_atomic(&bundle, &checked)?;
     write_atomic(&sha_file, sha.as_bytes())?;
     shared.log(&format!(
         "BApp Store: downloaded {} ({} KB, SHA-256 {sha}) to {}",
@@ -588,10 +568,10 @@ fn download(
                 std::fs::remove_dir_all(&unpacked)
                     .map_err(|e| format!("{}: {e}", unpacked.display()))?;
             }
-            let files = unzip(&bytes, &unpacked)?;
+            let files = unzip(&checked, &unpacked)?;
             // The manifest's EntryPoint, else the one script that defines
             // BurpExtender; never a guess by zip order (#1679).
-            let entry = entry_point(&bytes)
+            let entry = entry_point(&checked)
                 .and_then(|e| files.iter().find(|f| f.ends_with(&e)).cloned())
                 .or_else(|| script_entry(&files))
                 .ok_or(
@@ -1164,7 +1144,7 @@ mod tests {
             &Install {
                 store: Source {
                     get,
-                    check: &|_, _| Ok(()),
+                    check: &|bytes, _| Ok(bytes.to_vec()),
                     dir: dir.to_path_buf(),
                 },
                 jython: &|_| Err("no Jython here".into()),
@@ -1189,7 +1169,7 @@ mod tests {
             };
             let store = Source {
                 get: &get,
-                check: &|_, _| Ok(()),
+                check: &|bytes, _| Ok(bytes.to_vec()),
                 dir: folder.0.clone(),
             };
             download(&shared, b, &store)
@@ -1203,6 +1183,17 @@ mod tests {
         let item = fetch(&java, first.clone()).unwrap();
         assert_eq!(std::fs::read(&item.source).unwrap(), first);
         assert!(asked.borrow()[0].ends_with(&format!("/download/{UUID}/7")));
+        // What the check returns is kept, and the SHA-256 is the download's.
+        let checked = zip_of(&[("a.jar", b"checked", false)]);
+        let store = Source {
+            get: &|_, _, _| Ok(first.clone()),
+            check: &|_, _| Ok(checked.clone()),
+            dir: folder.0.clone(),
+        };
+        let item = download(&shared, &java, &store).unwrap();
+        assert_eq!(std::fs::read(&item.source).unwrap(), checked);
+        let sha = Path::new(&item.source).with_file_name("bundle.sha256");
+        assert_eq!(std::fs::read_to_string(sha).unwrap(), sha256_hex(&first));
         // The same uuid and serial with other bytes is reported.
         fetch(&java, zip_of(&[("a.jar", b"two", false)])).unwrap();
         assert!(
@@ -1288,7 +1279,7 @@ mod tests {
                 &shared,
                 &Source {
                     get: &get,
-                    check: &|_, _| Ok(()),
+                    check: &|bytes, _| Ok(bytes.to_vec()),
                     dir: folder.0.clone(),
                 },
             )
@@ -1371,7 +1362,7 @@ mod tests {
         let with = Install {
             store: Source {
                 get: &get,
-                check: &|_, _| Ok(()),
+                check: &|bytes, _| Ok(bytes.to_vec()),
                 dir: folder.0.clone(),
             },
             jython: &|_| Err("no Jython here".into()),
