@@ -24,6 +24,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 
+#[cfg(feature = "agent")]
+use crate::agent_access::{self, Connection};
 use crate::burp_config::ApiConfig;
 use crate::net;
 use crate::scan;
@@ -231,6 +233,10 @@ pub fn start(
             "REST API: not loopback and no TLS; mutation endpoints are refused, the listener is GET-only until TLS lands",
         );
     }
+    // Before the first request: these can be paused though the settings
+    // change while the server runs.
+    #[cfg(feature = "agent")]
+    agent_access::access(shared).serve(agent_access::connections(api));
     let state = Arc::new(Mutex::new(ApiState::default()));
     let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
     *crate::burp_config::api_state(shared).stop.lock() = Some((stopping.clone(), bound));
@@ -308,6 +314,8 @@ pub fn stop(shared: &net::Shared) -> bool {
         let _ = s.set_read_timeout(Some(wait));
         let _ = std::io::Read::read(&mut s, &mut [0u8; 1]);
     }
+    #[cfg(feature = "agent")]
+    agent_access::access(shared).serve(Vec::new());
     state
         .started
         .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -338,7 +346,7 @@ fn handle(
             json!({"error": "the Host header must name a loopback address"}),
         );
     }
-    let Some(rest) = authorized(api, &request.path) else {
+    let Some((rest, key)) = authorized(api, &request.path) else {
         // The error never echoes the attempted path: it may carry a key.
         return respond(
             &mut stream,
@@ -370,6 +378,23 @@ fn handle(
         );
     }
     let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    #[cfg(feature = "agent")]
+    let connection = key.map_or(Connection::Keyless, Connection::of_key);
+    #[cfg(not(feature = "agent"))]
+    let _ = key;
+    // What these routes do, a tool does too: who may not use the tool does
+    // not get it here (#2105).
+    #[cfg(feature = "agent")]
+    for tool in same_as(&segments, &request.method) {
+        if let Err(refusal) = agent_access::gate(shared, &connection, tool) {
+            return respond(
+                &mut stream,
+                403,
+                "Forbidden",
+                json!({"error": refusal.to_string()}),
+            );
+        }
+    }
     match (request.method.as_str(), segments.as_slice()) {
         ("POST", ["v0.1", "scan"]) => start_scan(&mut stream, shared, state, &request.body),
         ("GET", ["v0.1", "scan", id]) => scan_status(&mut stream, shared, state, id),
@@ -378,10 +403,13 @@ fn handle(
         }
         #[cfg(feature = "agent")]
         ("GET", ["v0.1", "tools"]) => {
-            respond(&mut stream, 200, "OK", crate::agent::artex::catalog::list())
+            let tools = agent_access::list(shared, &connection);
+            respond(&mut stream, 200, "OK", tools)
         }
         #[cfg(feature = "agent")]
-        ("POST", ["v0.1", "tools", "call"]) => tools_call(&mut stream, shared, &request.body),
+        ("POST", ["v0.1", "tools", "call"]) => {
+            tools_call(&mut stream, shared, connection, &request.body)
+        }
         #[cfg(feature = "agent")]
         ("GET", ["v0.1", "openapi.json"]) => {
             respond(&mut stream, 200, "OK", crate::openapi::document("/"))
@@ -398,11 +426,29 @@ fn handle(
     }
 }
 
+/// The tools that give what the route `segments` gives.
+#[cfg(feature = "agent")]
+fn same_as(segments: &[&str], method: &str) -> &'static [&'static str] {
+    match (method, segments) {
+        ("POST", ["v0.1", "scan"]) => &["scan_start"],
+        // Its answer holds the issues found, with their evidence.
+        ("GET", ["v0.1", "scan", _]) => &["scan_status", "issues_list", "issue_read"],
+        ("GET", ["v0.1", "dashboard", "data"]) => &["scan_status", "issues_list"],
+        ("GET", ["v0.1", "dashboard", "issue", _]) => &["issue_read"],
+        _ => &[],
+    }
+}
+
 /// POST /v0.1/tools/call: invoke one catalog tool. This is the same
 /// dispatch the native agent, the MCP server and the CLI use, so a
 /// capability is never gated to the desktop UI.
 #[cfg(feature = "agent")]
-fn tools_call(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>, body: &[u8]) {
+fn tools_call(
+    stream: &mut std::net::TcpStream,
+    shared: &Arc<net::Shared>,
+    connection: Connection,
+    body: &[u8],
+) {
     let Ok(value) = serde_json::from_slice::<Value>(body) else {
         return respond(
             stream,
@@ -455,7 +501,7 @@ fn tools_call(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>, body:
             origins: &origins,
             cancel,
         };
-        let result = crate::agent::artex::catalog::run(&shared, &caller, &name, args);
+        let result = agent_access::run(&shared, &connection, &caller, &name, args);
         let _ = answer.send(result);
     });
     let failed = json!({"error": "the tool call ended with an internal error"});
@@ -495,39 +541,39 @@ fn client_gone(stream: &std::net::TcpStream) -> bool {
 }
 
 /// The key is a path prefix (Burp's API style). Returns the path without
-/// the key prefix when authorized. With insecure_mode every path passes.
+/// the key prefix, and the key, when authorized. With insecure_mode every
+/// path passes, without a key.
 /// The key bytes are compared with `ring`'s constant-time equality so a
 /// timing probe cannot walk the key one byte at a time.
 #[expect(
     deprecated,
     reason = "ring 0.17 only offers verify_slices_are_equal on this deprecated module; that is the comparison issue #523 requires"
 )]
-fn authorized(api: &ApiConfig, path: &str) -> Option<String> {
+fn authorized<'a>(api: &'a ApiConfig, path: &str) -> Option<(String, Option<&'a str>)> {
     if api.insecure_mode {
-        return Some(path.to_string());
+        return Some((path.to_string(), None));
     }
     let rest = path.strip_prefix('/')?;
     let (segment, tail) = rest
         .split_once('/')
         .map(|(segment, tail)| (segment, Some(tail)))
         .unwrap_or((rest, None));
-    let mut matched = false;
+    let mut matched = None;
     for key in &api.keys {
         if !crate::burp_config::valid_api_key(key) {
             continue;
         }
         if ring::constant_time::verify_slices_are_equal(segment.as_bytes(), key.as_bytes()).is_ok()
         {
-            matched = true;
+            matched = Some(key.as_str());
         }
     }
-    if !matched {
-        return None;
-    }
-    Some(match tail {
+    let key = matched?;
+    let path = match tail {
         Some(tail) => format!("/{tail}"),
         None => "/".to_string(),
-    })
+    };
+    Some((path, Some(key)))
 }
 
 /// Every `Host` header must be `localhost`, `127.0.0.1` or `[::1]`, with an
@@ -2085,17 +2131,26 @@ mod tests {
         let mut api = keyed_api();
         api.keys.push("second-key".into());
         assert_eq!(
-            authorized(&api, "/test-key/v0.1/scan").as_deref(),
+            authorized(&api, "/test-key/v0.1/scan")
+                .map(|(path, _)| path)
+                .as_deref(),
             Some("/v0.1/scan")
         );
-        assert_eq!(authorized(&api, "/second-key").as_deref(), Some("/"));
+        assert_eq!(
+            authorized(&api, "/second-key")
+                .map(|(path, _)| path)
+                .as_deref(),
+            Some("/")
+        );
         assert!(authorized(&api, "/test-kez/v0.1/scan").is_none());
         assert!(authorized(&api, "/test-key-longer/v0.1/scan").is_none());
         assert!(authorized(&api, "/x/v0.1/scan").is_none());
         assert!(authorized(&api, "test-key/v0.1/scan").is_none());
         api.insecure_mode = true;
         assert_eq!(
-            authorized(&api, "/v0.1/scan").as_deref(),
+            authorized(&api, "/v0.1/scan")
+                .map(|(path, _)| path)
+                .as_deref(),
             Some("/v0.1/scan")
         );
     }

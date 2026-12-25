@@ -15,6 +15,8 @@ pub mod bcheck_library;
 #[cfg(feature = "agent")]
 pub use webprobe_engine::agent;
 #[cfg(feature = "agent")]
+pub mod agent_access;
+#[cfg(feature = "agent")]
 pub mod agent_tools;
 pub use webprobe_engine::api_client;
 pub use webprobe_engine::api_defs;
