@@ -1518,7 +1518,7 @@ mod tests {
 
         let python = bapp(8, BappKind::Python);
         let err = fetch(&python, zip_of(&[("a.py", b"x = 1\n", false)])).unwrap_err();
-        assert!(err.0.contains("no Python entry point"), "{err}");
+        assert!(err.0.contains("no entry point"), "{err}");
         let body = b"class BurpExtender: pass\n";
         let item = fetch(&python, zip_of(&[("main.py", body, true)])).unwrap();
         assert!(item.source.ends_with("main.py"));
@@ -1526,6 +1526,10 @@ mod tests {
             !folder.0.join(UUID).join("8/files/a.py").exists(),
             "a file of the unpacking before is gone"
         );
+        let ruby = bapp(9, BappKind::Ruby);
+        let body = b"class BurpExtender\nend\n";
+        let item = fetch(&ruby, zip_of(&[("main.rb", body, true)])).unwrap();
+        assert!(item.source.ends_with("main.rb"));
     }
 
     /// #1680: Jython is fetched once and set, a jar that is set is used, and

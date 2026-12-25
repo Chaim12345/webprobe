@@ -102,9 +102,7 @@ fn start(dir: String, shared: &Arc<Shared>, every: Duration) -> Running {
     // Weak: the log does not keep a closed project's messages in memory.
     let shared: Weak<Shared> = Arc::downgrade(shared);
     webprobe_core::util::spawn_contained("performance-log", move || {
-        let mut sys = sysinfo::System::new();
-        // The first reading is what the next one's processor time counts from.
-        process_now(&mut sys);
+        let mut usage = Usage::new();
         let mut wrote = append(&path, HEADER);
         loop {
             *said.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -116,7 +114,7 @@ fn start(dir: String, shared: &Arc<Shared>, every: Duration) -> Running {
             let Some(shared) = shared.upgrade() else {
                 return;
             };
-            let line = row(&mut sys, &counts, &shared);
+            let line = row(&mut usage, &counts, &shared);
             drop(shared);
             wrote = append(&path, &line);
         }
@@ -130,20 +128,73 @@ fn start(dir: String, shared: &Arc<Shared>, every: Duration) -> Running {
     }
 }
 
-/// Resident memory in MB and processor time in percent of one core.
-fn process_now(sys: &mut sysinfo::System) -> (f64, f32) {
-    let pid = sysinfo::Pid::from_u32(std::process::id());
-    // Without the list of processors, which only this reads, a process's
-    // share of them stays 0.
-    sys.refresh_cpu_usage();
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
-    sys.process(pid).map_or((0.0, 0.0), |p| {
-        (p.memory() as f64 / 1_048_576.0, p.cpu_usage())
-    })
+/// Reads this process's own use of the machine.
+struct Usage {
+    sys: sysinfo::System,
+    #[cfg(target_os = "linux")]
+    before: Option<(std::time::Instant, f64)>,
 }
 
-fn row(sys: &mut sysinfo::System, frames: &Frames, shared: &Shared) -> String {
-    let (memory, cpu) = process_now(sys);
+impl Usage {
+    /// The first reading is what the next one's processor time counts from.
+    fn new() -> Self {
+        let mut usage = Usage {
+            sys: sysinfo::System::new(),
+            #[cfg(target_os = "linux")]
+            before: None,
+        };
+        usage.now();
+        usage
+    }
+
+    /// Resident memory in MB, and processor time since the last reading in
+    /// percent of one core.
+    fn now(&mut self) -> (f64, f64) {
+        let pid = sysinfo::Pid::from_u32(std::process::id());
+        let only = sysinfo::ProcessesToUpdate::Some(&[pid]);
+        self.sys.refresh_processes(only, true);
+        let Some(process) = self.sys.process(pid) else {
+            return (0.0, 0.0);
+        };
+        let memory = process.memory() as f64 / 1_048_576.0;
+        #[cfg(not(target_os = "linux"))]
+        let cpu = f64::from(process.cpu_usage());
+        #[cfg(target_os = "linux")]
+        let cpu = self.cpu_since_last();
+        (memory, cpu)
+    }
+
+    /// On Linux sysinfo gives a share of the processor only after it has read
+    /// every process of the machine; one line about this one is enough.
+    #[cfg(target_os = "linux")]
+    fn cpu_since_last(&mut self) -> f64 {
+        let Some(used) = cpu_seconds() else {
+            return 0.0;
+        };
+        let now = std::time::Instant::now();
+        let before = self.before.replace((now, used));
+        before.map_or(0.0, |(then, was)| {
+            100.0 * (used - was) / now.duration_since(then).as_secs_f64().max(0.001)
+        })
+    }
+}
+
+/// Processor time of this process so far, its own and the kernel's for it.
+#[cfg(target_os = "linux")]
+fn cpu_seconds() -> Option<f64> {
+    /// What `/proc` counts in, on every Linux there is a build for.
+    const TICKS_A_SECOND: f64 = 100.0;
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The program's name ends at the last bracket; fields 14 and 15 are the
+    // 12th and 13th after it.
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+    let user: f64 = fields.next()?.parse().ok()?;
+    let system: f64 = fields.next()?.parse().ok()?;
+    Some((user + system) / TICKS_A_SECOND)
+}
+
+fn row(usage: &mut Usage, frames: &Frames, shared: &Shared) -> String {
+    let (memory, cpu) = usage.now();
     let (count, mean, longest) = frames.take();
     format!(
         "{},{memory:.1},{cpu:.1},{count},{mean:.2},{longest:.2},{},{}\n",
