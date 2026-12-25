@@ -405,10 +405,10 @@ pub fn side_panel_page(app: &mut App, ui: &mut Ui) {
     ui.radio_value(&mut side.always_collapsed, true, "Always collapsed");
     section(ui, "Inspector widgets");
     egui::Grid::new("inspector_widgets")
-        .num_columns(3)
+        .num_columns(4)
         .spacing([16.0, 4.0])
         .show(ui, |ui| {
-            for heading in ["Widget", "Show", "Open by default"] {
+            for heading in ["Widget", "Show", "Open by default", "Wrap text"] {
                 ui.label(RichText::new(heading).size(12.0).color(theme::ink_faint()));
             }
             ui.end_row();
@@ -422,6 +422,10 @@ pub fn side_panel_page(app: &mut App, ui: &mut Ui) {
                 let mut open = side.open_widgets.iter().any(|w| w == name);
                 if ui.checkbox(&mut open, "").changed() {
                     set_member(&mut side.open_widgets, name, open);
+                }
+                let mut wrap = side.wrapped_widgets.iter().any(|w| w == name);
+                if ui.checkbox(&mut wrap, "").changed() {
+                    set_member(&mut side.wrapped_widgets, name, wrap);
                 }
                 ui.end_row();
             }

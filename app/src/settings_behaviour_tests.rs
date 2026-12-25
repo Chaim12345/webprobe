@@ -240,6 +240,32 @@ fn an_inspector_widget_starts_open_only_when_set_to() {
     }
 }
 
+/// UG-19: a long value takes the lines it needs in the sections set to wrap,
+/// and one line in the others.
+#[test]
+fn an_inspector_widget_wraps_long_values_only_when_set_to() {
+    let long = "v".repeat(2000);
+    let request = format!("GET / HTTP/1.1\r\nHost: h.test\r\nX-Long: {long}\r\nX-Next: 1\r\n\r\n");
+    let headers = Section::Headers.label().to_string();
+    for wrap in [true, false] {
+        let _prefs = Prefs::with(|p| {
+            p.side_panel.open_widgets = vec![headers.clone()];
+            if wrap {
+                p.side_panel.wrapped_widgets = vec![headers.clone()];
+            }
+        });
+        let ctx = egui::Context::default();
+        let mut state = InspectorState::default();
+        let painted = draw(&ctx, &mut |ui| {
+            inspector(ui, "wrap", Some(request.as_bytes()), None, &mut state);
+        });
+        let y = |name: &str| painted.iter().find(|p| p.text == name).unwrap().at.y;
+        let height = y("X-Next") - y("X-Long");
+        assert_eq!(height > 30.0, wrap, "the row is {height} high");
+        assert!(height > 20.0);
+    }
+}
+
 /// UG-19: every section at once.
 #[test]
 fn the_inspector_opens_and_closes_all_its_sections() {
