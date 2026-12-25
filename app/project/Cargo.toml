@@ -19,6 +19,7 @@ test-support = []
 
 [dependencies]
 webprobe-analysis = { path = "../analysis" }
+webprobe-api-client = { path = "../api_client" }
 webprobe-collab = { path = "../collab" }
 webprobe-engine-base = { path = "../engine" }
 webprobe-intruder = { path = "../intruder" }

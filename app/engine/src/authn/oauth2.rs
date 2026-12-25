@@ -214,7 +214,7 @@ impl OAuth2 {
 
 type Pairs = Vec<(String, String)>;
 
-pub(crate) fn pair(name: &str, value: &str) -> (String, String) {
+pub fn pair(name: &str, value: &str) -> (String, String) {
     (name.to_string(), value.to_string())
 }
 

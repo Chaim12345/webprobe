@@ -4,9 +4,10 @@
 //! re-exports the modules.
 
 // The names the files know the engine by.
+use webprobe_api_client::{api_client, authz};
 use webprobe_engine_base::{
-    api_client, authn, authz, ext_calls, intruder_run, keystore, log_expr, resource_pool,
-    scan_config, signing, tool_settings, traffic_log,
+    authn, ext_calls, intruder_run, keystore, log_expr, resource_pool, scan_config, signing,
+    tool_settings, traffic_log,
 };
 #[cfg(not(test))]
 use webprobe_engine_base::{burp_config, crawled_pages, jwt_keys, net, scan, sensitive, tasks};

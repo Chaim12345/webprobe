@@ -298,7 +298,7 @@ pub(crate) fn masked(
 /// that are malformed on purpose (a space in the target, bytes that are
 /// not UTF-8, a header line without a colon, bare line feeds), and a
 /// signature must not repair them.
-pub(crate) struct Head {
+pub struct Head {
     pub method: String,
     /// The request line up to and with the space before the target.
     before_target: Vec<u8>,
@@ -551,11 +551,11 @@ impl Head {
     }
 }
 
-pub(crate) fn sha256_hex(data: &[u8]) -> String {
+pub fn sha256_hex(data: &[u8]) -> String {
     util::hex_encode(&Sha256::digest(data))
 }
 
-pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     jwt::hmac_for("HS256", key, data).unwrap_or_default()
 }
 

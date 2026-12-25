@@ -257,7 +257,7 @@ impl Drop for ToolScope {
 /// where it runs (AR-04: the first, explicit form of the send context).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SendContext {
-    pub(crate) tool: Option<&'static str>,
+    pub tool: Option<&'static str>,
     pub http2: Option<Http2Choice>,
     pub sni: Option<String>,
     pub(crate) in_session: bool,

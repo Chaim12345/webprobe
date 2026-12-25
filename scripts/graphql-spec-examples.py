@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The schema examples of the GraphQL specification, for the tests of the
-schema file reader (app/engine/src/graphql/sdl.rs).
+schema file reader (app/api_client/src/graphql/sdl.rs).
 
 Reads the specification's HTML (https://spec.graphql.org/October2021/) and
-writes app/engine/src/graphql/sdl_spec_examples.json: every numbered example
+writes app/api_client/src/graphql/sdl_spec_examples.json: every numbered example
 that defines or extends a type, a schema or a directive, as the specification
 prints it. Nothing here is written by hand, so the tests check the reader
 against the specification's own text.
@@ -24,7 +24,7 @@ def main(argv):
         raise SystemExit(__doc__)
     page = open(argv[1], encoding="utf-8").read()
     output = argv[2] if len(argv) > 2 else os.path.join(
-        HERE, "..", "app", "engine", "src", "graphql", "sdl_spec_examples.json")
+        HERE, "..", "app", "api_client", "src", "graphql", "sdl_spec_examples.json")
     examples = []
     for block in re.findall(r'<pre id="example-[0-9a-f]+"[^>]*>(.*?)</pre>', page, re.S):
         number = re.search(r"Example № (\d+)", block)

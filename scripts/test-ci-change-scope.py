@@ -74,6 +74,7 @@ class DraftTests(unittest.TestCase):
         for path, crate in {
             "app/engine/src/net.rs": "webprobe-engine-base",
             "app/agent/src/agent/mod.rs": "webprobe-agent",
+            "app/api_client/src/graphql/sdl.rs": "webprobe-api-client",
             "app/project/src/project/db.rs": "webprobe-project",
             "app/h3up/src/lib.rs": "webprobe-h3",
             "app/src/main.rs": "webprobe",

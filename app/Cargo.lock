@@ -7372,6 +7372,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "webprobe-analysis",
+ "webprobe-api-client",
  "webprobe-codec",
  "webprobe-engine-base",
  "webprobe-intruder",
@@ -7390,6 +7391,27 @@ dependencies = [
  "serde_json",
  "similar",
  "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-api-client"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "quick-xml",
+ "rand 0.8.8",
+ "regex",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "time",
+ "webprobe-codec",
+ "webprobe-engine-base",
+ "webprobe-session",
+ "webprobe-support",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -7567,6 +7589,7 @@ name = "webprobe-engine"
 version = "0.1.0"
 dependencies = [
  "webprobe-agent",
+ "webprobe-api-client",
  "webprobe-engine-base",
  "webprobe-project",
 ]
@@ -7586,7 +7609,6 @@ dependencies = [
  "quick-xml",
  "rand 0.8.8",
  "regex",
- "rquickjs",
  "rustls",
  "serde",
  "serde_json",
@@ -7619,7 +7641,6 @@ dependencies = [
  "webprobe-upstream",
  "webprobe-variations",
  "webprobe-xss",
- "yaml_serde",
 ]
 
 [[package]]
@@ -7756,6 +7777,7 @@ dependencies = [
  "time",
  "tracing",
  "webprobe-analysis",
+ "webprobe-api-client",
  "webprobe-collab",
  "webprobe-engine-base",
  "webprobe-intruder",
