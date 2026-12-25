@@ -1864,19 +1864,10 @@ pub(super) fn deliver<S: ProxyIo>(
     // #939: with "Only apply to in-scope items", out-of-scope traffic
     // passes both rule lists untouched.
     let mr_on = !dropped && mr_applies(shared, &host, port, use_tls, &req_session);
-    let req_rules = shared.mr.request.lock().clone();
-    let mut req_out = if mr_on {
-        req_rules.apply_in(
-            &req_session,
-            &webprobe_analysis::rules::MessageContext {
-                host: &host,
-                port,
-                secure: use_tls,
-                request: None,
-            },
-        )
-    } else {
+    let mut req_out = if dropped {
         req_session.clone()
+    } else {
+        request_rules_applied(shared, &host, port, use_tls, &req_session)
     };
     // #2025: a "sign request" rule for the Proxy signs what the session
     // rules and match and replace have left.

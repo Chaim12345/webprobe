@@ -277,8 +277,18 @@ is sent, from any tool.
   `misc.conversion_tags` in project options). Tests `keyed_hashes_match_the_rfc_test_cases`,
   `aes_matches_the_published_vectors`, `a_tag_is_defined_from_other_tags_with_its_text_and_arguments`
   and `tags_that_multiply_work_stop_at_the_limits` (`engine/src/conversion_tags_tests.rs`).
-- **Missing:** expansion in tools other than Repeater and Intruder (Hackvertor also converts
-  proxied and scanned requests), and most of Hackvertor's several hundred tags.
+- **Added (#1752):** tags in the replacement of a match and replace rule for requests and in the
+  value a session rule sets, each with a switch of its own, off by default. Session rules apply to
+  the Scanner too, so a scan can send a parameter encoded or a request signed. A regex group, a
+  value a macro read and a part of the request are filled in after the tags were read and are
+  never read for tags (`engine/src/conversion_tags/rules.rs`; tests
+  `a_regex_group_is_converted_by_the_rules_tags_and_never_read_for_tags`,
+  `what_a_macro_read_from_a_target_is_converted_and_never_read_for_tags`,
+  `the_proxy_expands_the_tags_of_a_request_rule_and_not_those_of_the_request`).
+- **Missing:** most of Hackvertor's several hundred tags. A proxied or scanned message is not
+  read for tags, on purpose: its text can come from a target. Hackvertor expands the tags of any
+  request that passes; here a rule the user wrote does the converting. No session rule replaces
+  a whole body, and rules for responses and WebSocket messages do not expand tags.
 - **Not offered:** scripted tags (Hackvertor runs Python or JavaScript in a custom tag). A tag
   here is text, so a project from someone else cannot carry code.
 

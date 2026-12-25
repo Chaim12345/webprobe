@@ -56,6 +56,35 @@ pub fn mr_applies(shared: &Shared, host: &str, port: u16, https: bool, request: 
         )
 }
 
+/// The proxy's match and replace rules for requests, applied to a request
+/// to `host` that is about to go upstream: an HTTP request or a WebSocket
+/// upgrade. Out of the rules' scope it is returned as it is. With conversion
+/// tags switched on for the rules, the tags make the replacements, so that a
+/// tag never goes to a target as it is written.
+pub fn request_rules_applied(
+    shared: &Shared,
+    host: &str,
+    port: u16,
+    https: bool,
+    request: &[u8],
+) -> Vec<u8> {
+    if !mr_applies(shared, host, port, https, request) {
+        return request.to_vec();
+    }
+    let rules = shared.mr.request.lock().clone();
+    let tags = super::rule_text().and_then(|tags| tags.replacements(shared));
+    rules.apply_made(
+        request,
+        &webprobe_analysis::rules::MessageContext {
+            host,
+            port,
+            secure: https,
+            request: None,
+        },
+        tags.as_deref(),
+    )
+}
+
 pub fn append_cookie(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
     let p = util::parse_http(raw);
     if let Some(existing) = util::get_header(&p.headers, "Cookie") {

@@ -629,6 +629,21 @@ fn proxy_rules_need_proxy_in_their_tool_scope() {
     );
 }
 
+/// #1752: a header made from the body needs the body: the proxy must not
+/// apply such a rule to a request of which it has only the head.
+#[test]
+fn a_header_made_from_the_body_makes_the_proxy_read_the_body() {
+    let shared = Shared::in_memory();
+    let head = b"POST / HTTP/1.1\r\nHost: h.test\r\nContent-Length: 3\r\n\r\n";
+    let needs = |value: &str| {
+        *shared.session.rules.lock() = vec![rule("set header", value, &["Proxy"])];
+        super::session::rules_need_body(&shared, head, 80, false)
+    };
+    assert!(!needs("X-Sig: <@md5>{request:path}</@md5>"));
+    assert!(needs("X-Sig: <@md5>{request:body}</@md5>"));
+    assert!(needs("X-Sig: <@md5>{request:param:a}</@md5>"));
+}
+
 /// Post-request macros send on the same thread as the outer request. Their
 /// exchanges must not change the outer "reusable" outcome the proxy engine
 /// reads (outer non-reusable stays false; outer reusable survives a failing

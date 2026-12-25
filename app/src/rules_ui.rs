@@ -376,10 +376,16 @@ impl RuleDialog {
     /// A script is compiled first, which takes seconds: the dialog does that
     /// on a worker.
     pub fn test(&mut self) {
-        self.tested = Some(self.test_result());
+        self.tested = Some(self.test_result(None));
     }
 
-    fn test_result(&self) -> String {
+    /// [`test`](Self::test) as the proxy of `session` applies the rule: with
+    /// its conversion tags expanded when that is switched on for the rules.
+    pub fn test_in(&mut self, session: &webprobe_core::net::Shared) {
+        self.tested = Some(self.test_result(Some(session)));
+    }
+
+    fn test_result(&self, session: Option<&webprobe_core::net::Shared>) -> String {
         let mut rule = self.draft.clone();
         rule.enabled = true;
         let wire = self.sample.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -401,6 +407,21 @@ impl RuleDialog {
                 request: (!self.request_side).then_some(request.as_bytes()),
             };
             crate::rules::CompiledMrRules::new(vec![rule]).apply_in(wire.as_bytes(), &ctx)
+        } else if let Some(tags) = session
+            .filter(|_| self.request_side)
+            .and_then(webprobe_core::conversion_tags::rule_tags)
+        {
+            let ctx = crate::rules::MessageContext {
+                host: "example.com",
+                port: 80,
+                secure: false,
+                request: None,
+            };
+            crate::rules::CompiledMrRules::new(vec![rule]).apply_made(
+                wire.as_bytes(),
+                &ctx,
+                Some(&tags),
+            )
         } else {
             apply_rules(wire.as_bytes(), std::slice::from_ref(&rule))
         };
@@ -628,7 +649,9 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
                 {
                     if d.draft.script.is_some() && d.trusted {
                         let d = d.clone();
-                        worker.start(row.ctx(), move || Done::Tested(d.test_result()));
+                        worker.start(row.ctx(), move || Done::Tested(d.test_result(None)));
+                    } else if let Some(session) = crate::conversion_tags_ui::session(row.ctx()) {
+                        d.test_in(&session);
                     } else {
                         d.test();
                     }
@@ -691,6 +714,29 @@ mod tests {
         assert!(out.contains("User-Agent: WebProbe\n"), "{out}");
         assert!(!out.contains("Mozilla"), "{out}");
         assert!(out.starts_with("GET /index.html HTTP/1.1\n"), "{out}");
+    }
+
+    /// #1752: Test shows what the Proxy would send: tags expanded only when
+    /// they are switched on for the rules. RFC 4648: BASE64("foobar").
+    #[test]
+    fn the_test_pane_expands_conversion_tags_when_the_rules_do() {
+        let shared = webprobe_core::net::Shared::in_memory();
+        let mut d = RuleDialog::add(true);
+        d.draft.match_ = "^User-Agent:.*$".into();
+        d.draft.replacement = "User-Agent: <@base64-encode>foobar</@base64-encode>".into();
+        d.draft.is_regex = true;
+        d.test_in(&shared);
+        let out = d.tested.clone().unwrap();
+        assert!(
+            out.contains("User-Agent: <@base64-encode>foobar</@base64-encode>\n"),
+            "{out}"
+        );
+        let mut settings = webprobe_core::tool_settings::get(&shared);
+        settings.match_replace_expand_tags = true;
+        webprobe_core::tool_settings::set(&shared, settings);
+        d.test_in(&shared);
+        let out = d.tested.clone().unwrap();
+        assert!(out.contains("User-Agent: Zm9vYmFy\n"), "{out}");
     }
 
     /// #1859: a script that did not start says so in its row, and Retry is
