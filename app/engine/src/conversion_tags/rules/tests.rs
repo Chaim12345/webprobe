@@ -104,10 +104,26 @@ fn a_header_the_rule_adds_and_each_scope_take_the_expanded_text() {
     let request = "POST /p?a=foobar HTTP/1.1\r\nHost: h.test\r\nContent-Length: 6\r\n\r\nfoobar";
     let tag = "<@base64-encode>foobar</@base64-encode>";
     for (scope, match_, want) in [
-        (MrScope::RequestHeader, "", format!("\r\n{FOOBAR}\r\n\r\nfoobar")),
-        (MrScope::RequestBody, "foobar", format!("Content-Length: 8\r\n\r\n{FOOBAR}")),
-        (MrScope::RequestParamValue, "foobar", format!("POST /p?a={FOOBAR} HTTP/1.1")),
-        (MrScope::RequestFirstLine, "/p", format!("POST {FOOBAR}?a=foobar HTTP/1.1")),
+        (
+            MrScope::RequestHeader,
+            "",
+            format!("\r\n{FOOBAR}\r\n\r\nfoobar"),
+        ),
+        (
+            MrScope::RequestBody,
+            "foobar",
+            format!("Content-Length: 8\r\n\r\n{FOOBAR}"),
+        ),
+        (
+            MrScope::RequestParamValue,
+            "foobar",
+            format!("POST /p?a={FOOBAR} HTTP/1.1"),
+        ),
+        (
+            MrScope::RequestFirstLine,
+            "/p",
+            format!("POST {FOOBAR}?a=foobar HTTP/1.1"),
+        ),
     ] {
         let out = replaced(&on, vec![rule(scope, false, match_, tag)], request);
         assert!(out.contains(&want), "{scope:?}: {out}");
@@ -125,9 +141,7 @@ fn a_regex_group_is_converted_by_the_rules_tags_and_never_read_for_tags() {
     );
     // The group is the published text: the rule signs it.
     let request = format!("GET / HTTP/1.1\r\nHost: h.test\r\nX-Data: {DATA}\r\n\r\n");
-    assert!(
-        replaced(&on, vec![signing.clone()], &request).contains(&format!("X-Sig: {HMAC}\r\n"))
-    );
+    assert!(replaced(&on, vec![signing.clone()], &request).contains(&format!("X-Sig: {HMAC}\r\n")));
     // A group that is written like tags stays the text it is. Here it would
     // close the rule's tag early and have the user's key sign text of the
     // sender's choosing; it is signed as one piece of text instead.
@@ -145,8 +159,7 @@ fn a_regex_group_is_converted_by_the_rules_tags_and_never_read_for_tags() {
 #[test]
 fn the_message_itself_is_never_expanded() {
     let on = shared(true, false, false);
-    let request =
-        "POST /?q=<@sign>a</@sign> HTTP/1.1\r\nHost: h.test\r\nCookie: c=<@base64-encode>a</@base64-encode>\r\nContent-Length: 17\r\n\r\n<@sign>a</@sign>!";
+    let request = "POST /?q=<@sign>a</@sign> HTTP/1.1\r\nHost: h.test\r\nCookie: c=<@base64-encode>a</@base64-encode>\r\nContent-Length: 17\r\n\r\n<@sign>a</@sign>!";
     let rules = vec![rule(
         MrScope::RequestHeader,
         false,
@@ -218,26 +231,32 @@ fn a_session_rule_signs_each_request_of_a_scan_when_the_user_switched_it_on() {
     let rules = vec![
         session_rule("set header", "X-Sig: <@sign>{request:body}</@sign>"),
         session_rule(
-            "set parameter",
-            "to=<@base64-encode>{request:param:to}</@base64-encode>",
-        ),
-        session_rule(
             "set cookie",
             "m=<@lowercase>{request:method}{request:path}</@lowercase>",
+        ),
+        session_rule(
+            "set parameter",
+            "to=<@base64-encode>{request:param:to}</@base64-encode>",
         ),
     ];
     // Off, and with only the other places on: the values go as written.
     let off = shared(true, false, true);
     *off.session.rules.lock() = rules.clone();
     let out = sent(&off, &request);
-    assert!(out.contains("X-Sig: <@sign>{request:body}</@sign>\r\n"), "{out}");
+    assert!(
+        out.contains("X-Sig: <@sign>{request:body}</@sign>\r\n"),
+        "{out}"
+    );
     assert!(out.contains("/pay?to=%3c@base64-encode%3e"), "{out}");
 
     let on = shared(false, true, false);
     *on.session.rules.lock() = rules;
     let out = sent(&on, &request);
     assert!(out.contains(&format!("X-Sig: {HMAC}\r\n")), "{out}");
-    assert!(out.starts_with(&format!("POST /pay?to={FOOBAR} HTTP/1.1\r\n")), "{out}");
+    assert!(
+        out.starts_with(&format!("POST /pay?to={FOOBAR} HTTP/1.1\r\n")),
+        "{out}"
+    );
     assert!(out.contains("Cookie: m=post/pay?to=foobar\r\n"), "{out}");
     // The request the rules work on is not expanded, whatever it holds.
     let tagged = "GET /?q=<@sign>a</@sign> HTTP/1.1\r\nHost: h.test\r\n\r\n";
@@ -318,10 +337,12 @@ fn intruders_request_for_a_scan_has_its_tags_expanded_outside_the_positions() {
         format!("GET /?a={FOOBAR}&b=\u{a7}1\u{a7} HTTP/1.1\nHost: h.test\n\n")
     );
     // A position inside a tag: the scan would place its payload unconverted.
-    let inside = "GET /?a=<@base64-encode>\u{a7}1\u{a7}</@base64-encode> HTTP/1.1\nHost: h.test\n\n";
+    let inside =
+        "GET /?a=<@base64-encode>\u{a7}1\u{a7}</@base64-encode> HTTP/1.1\nHost: h.test\n\n";
     let why = marked_template(&on, inside).unwrap_err();
     assert!(why.contains("inside a conversion tag"), "{why}");
     // A tag may not make a position of its own.
-    let makes = "GET /?a=<@url-decode>%C2%A7</@url-decode>&b=\u{a7}1\u{a7} HTTP/1.1\nHost: h.test\n\n";
+    let makes =
+        "GET /?a=<@url-decode>%C2%A7</@url-decode>&b=\u{a7}1\u{a7} HTTP/1.1\nHost: h.test\n\n";
     assert!(marked_template(&on, makes).is_err());
 }

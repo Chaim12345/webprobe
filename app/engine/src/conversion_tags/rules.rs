@@ -87,9 +87,7 @@ fn request_part<'a>(request: &'a [u8], name: &str) -> Option<Cow<'a, [u8]>> {
     match what {
         "method" => owned(parts.method),
         "path" => owned(parts.path),
-        "body" => Some(Cow::Borrowed(
-            &request[parts.head_len.min(request.len())..],
-        )),
+        "body" => Some(Cow::Borrowed(&request[parts.head_len.min(request.len())..])),
         _ => {
             if let Some(header) = what.strip_prefix("header:") {
                 util::get_header(&parts.headers, header).and_then(|v| owned(v.to_string()))

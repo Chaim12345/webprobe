@@ -62,6 +62,11 @@ pub(crate) fn publish(ctx: &egui::Context, shared: &Arc<webprobe_core::net::Shar
     ctx.data_mut(|d| d.insert_temp(session_id(), shared.clone()));
 }
 
+/// The session [`publish`] last gave.
+pub(crate) fn session(ctx: &egui::Context) -> Option<Arc<webprobe_core::net::Shared>> {
+    ctx.data(|d| d.get_temp(session_id()))
+}
+
 /// A tag that is not a Decoder operation, by its place in its list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Named {

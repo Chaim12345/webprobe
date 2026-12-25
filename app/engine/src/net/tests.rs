@@ -6097,6 +6097,76 @@ fn unreachable_websocket_server_gets_a_marked_502() {
     }
 }
 
+/// #1752: with conversion tags switched on for the request rules, the proxy
+/// sends a rule's replacement expanded, and never expands the browser's text.
+#[test]
+fn the_proxy_expands_the_tags_of_a_request_rule_and_not_those_of_the_request() {
+    use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
+    crate::conversion_tags::install();
+    let shared = Shared::in_memory();
+    let mut rule = MrRule::new(MrScope::RequestHeader);
+    rule.match_ = "^X-Probe: (.*)$".into();
+    rule.is_regex = true;
+    // RFC 4648, section 10: BASE64("foobar") is "Zm9vYmFy".
+    rule.replacement = "X-Probe: <@base64-encode>$1</@base64-encode>".into();
+    *shared.mr.request.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    let run = |shared: &Arc<Shared>| {
+        let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let uport = upstream.local_addr().unwrap().port();
+        let (seen, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = upstream.accept() {
+                let mut buf = [0u8; 4096];
+                let mut head = Vec::new();
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match std::io::Read::read(&mut s, &mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = seen.send(String::from_utf8_lossy(&head).into_owned());
+                let _ = std::io::Write::write_all(
+                    &mut s,
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        let client_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = std::net::TcpStream::connect(client_listener.local_addr().unwrap()).unwrap();
+        let (mut accepted, _) = client_listener.accept().unwrap();
+        let req = format!(
+            "GET /x?q=<@base64-encode>foobar</@base64-encode> HTTP/1.1\r\nHost: 127.0.0.1:{uport}\r\nX-Probe: foobar\r\n\r\n"
+        )
+        .into_bytes();
+        engine::upstream_and_deliver(
+            shared,
+            &mut accepted,
+            req,
+            uport,
+            false,
+            ReqState::default(),
+            None,
+        );
+        got.recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    };
+    // Off: the replacement goes out as it is written.
+    let sent = run(&shared);
+    assert!(
+        sent.contains("X-Probe: <@base64-encode>foobar</@base64-encode>\r\n"),
+        "{sent}"
+    );
+    let mut settings = crate::tool_settings::get(&shared);
+    settings.match_replace_expand_tags = true;
+    crate::tool_settings::set(&shared, settings);
+    let sent = run(&shared);
+    assert!(sent.contains("X-Probe: Zm9vYmFy\r\n"), "{sent}");
+    assert!(
+        sent.starts_with("GET /x?q=<@base64-encode>foobar</@base64-encode> HTTP/1.1\r\n"),
+        "{sent}"
+    );
+}
+
 /// #942: a request and a response that match-and-replace rules changed keep
 /// their originals in history, and the item is marked edited; an untouched
 /// exchange keeps none.

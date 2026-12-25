@@ -465,6 +465,8 @@ pub fn specs() -> Vec<ToolSpec> {
                     "scanner_history": bool_prop("also list the Scanner's and its crawl's requests in HTTP history, each with its source (WebProbe; on by default)"),
                     "repeater_expand_tags": bool_prop("Repeater sends expand conversion tags (off by default)"),
                     "intruder_expand_tags": bool_prop("Intruder attacks expand conversion tags, after payload placement (off by default)"),
+                    "match_replace_expand_tags": bool_prop("The replacements of the match and replace rules for requests expand conversion tags; a regex group is converted as text and the message is never read for tags (off by default)"),
+                    "session_rules_expand_tags": bool_prop("The values session rules set (header, cookie, parameter) expand conversion tags, for every tool a rule is for; {name} and {request:body|method|path|header:Name|param:name} are filled in as text (off by default)"),
                     "disabled_checks": {"type": "array", "items": {"type": "string"}, "description": "check ids to leave out (replaces the list; [] runs every check), e.g. active.client-side-desync"},
                 }),
                 &[],
@@ -1949,6 +1951,8 @@ fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
         json!({
             "repeater_expand_tags": tools.repeater_expand_tags,
             "intruder_expand_tags": tools.intruder_expand_tags,
+            "match_replace_expand_tags": tools.match_replace_expand_tags,
+            "session_rules_expand_tags": tools.session_rules_expand_tags,
             "speed": ctx.shared.scan_cfg.speed.load(Ordering::SeqCst),
             "accuracy": ctx.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
             "extra_checks": ctx.shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
@@ -1984,11 +1988,22 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     {
         let mut tools = crate::tool_settings::get(ctx.shared.as_ref());
         let switch = |key: &str| args.get(key).and_then(Value::as_bool);
-        let repeater = switch("repeater_expand_tags");
-        let intruder = switch("intruder_expand_tags");
-        if repeater.is_some() || intruder.is_some() {
-            tools.repeater_expand_tags = repeater.unwrap_or(tools.repeater_expand_tags);
-            tools.intruder_expand_tags = intruder.unwrap_or(tools.intruder_expand_tags);
+        let before = tools.clone();
+        for (key, slot) in [
+            ("repeater_expand_tags", &mut tools.repeater_expand_tags),
+            ("intruder_expand_tags", &mut tools.intruder_expand_tags),
+            (
+                "match_replace_expand_tags",
+                &mut tools.match_replace_expand_tags,
+            ),
+            (
+                "session_rules_expand_tags",
+                &mut tools.session_rules_expand_tags,
+            ),
+        ] {
+            *slot = switch(key).unwrap_or(*slot);
+        }
+        if tools != before {
             crate::tool_settings::set(ctx.shared.as_ref(), tools);
         }
     }

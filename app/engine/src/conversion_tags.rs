@@ -618,15 +618,22 @@ fn run(
                             input: &current,
                             args: &args,
                         };
-                        run(&tag.body, body, library, Some(&call), depth + 1, budget, None).map_err(
-                            |inner| match inner {
-                                // A limit is the request's, wherever it was met.
-                                TagError::TooLarge { .. } => TagError::TooLarge { at },
-                                TagError::TooMuchWork { .. } => TagError::TooMuchWork { at },
-                                TagError::TooDeep { .. } => TagError::TooDeep { at },
-                                other => failed(format!("in its definition, {other}")),
-                            },
-                        )?
+                        run(
+                            &tag.body,
+                            body,
+                            library,
+                            Some(&call),
+                            depth + 1,
+                            budget,
+                            None,
+                        )
+                        .map_err(|inner| match inner {
+                            // A limit is the request's, wherever it was met.
+                            TagError::TooLarge { .. } => TagError::TooLarge { at },
+                            TagError::TooMuchWork { .. } => TagError::TooMuchWork { at },
+                            TagError::TooDeep { .. } => TagError::TooDeep { at },
+                            other => failed(format!("in its definition, {other}")),
+                        })?
                     }
                 };
                 if !budget.add(out.len()) {
