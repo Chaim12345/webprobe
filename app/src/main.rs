@@ -1134,6 +1134,8 @@ fn main() {
     webprobe_core::register_runtime();
     #[cfg(feature = "agent")]
     webprobe_report::agent_tools::register();
+    // The user's JWT keys live in a file of their own, not in a project.
+    webprobe_core::jwt_keys::use_user_file(webprobe_core::jwt_keys::default_user_file());
     let shared = net::Shared::new();
     // Upstream and SOCKS proxies from `--user-config-file` need `shared`.
     for f in &user_config_files {

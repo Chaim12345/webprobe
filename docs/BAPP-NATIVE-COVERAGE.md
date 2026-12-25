@@ -8,6 +8,10 @@ built or run, and no BApp was loaded. The tests named below exist in the tree; t
 for this document. "No" and "missing" mean a search of the code found nothing, not that a run
 proved it.
 
+**Rows 2 and 4 were checked again** for NX-3 and NX-4 against the code that added the user's key
+store and JWE (`docs/JWT-EDITOR.md`). For these two the tests named were run. Rows 12, 13 and 14
+were read against the code at `71a7978d` and are right as they stand.
+
 **About the BApp descriptions.** They are written from general knowledge of each extension, not
 copied from the BApp Store, and no store page was read for them. Where the knowledge is thin the
 entry says so; check the store page before building against it.
@@ -22,9 +26,9 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | # | BApp | Native | Task for the gap |
 |--:|---|---|---|
 | 1 | MCP Server | yes | |
-| 2 | JWT Editor | partly | NX-3, NX-4 |
+| 2 | JWT Editor | yes | NX-3, NX-4 |
 | 3 | JS Miner | partly | NX-11 |
-| 4 | JSON Web Tokens | partly | NX-3 |
+| 4 | JSON Web Tokens | yes | NX-3 |
 | 5 | Param Miner | partly | NX-8 |
 | 6 | Autorize | partly | NX-5, NX-6 |
 | 7 | Active Scan++ | partly | NX-12 |
@@ -52,8 +56,8 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 29 | Java Deserialization Scanner | partly | |
 | 30 | ViewState Editor | no | |
 
-4 yes, 24 partly, 2 no. In the top 15: 2 yes (MCP Server, Retire.js) and 13 partly, each with a
-task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
+6 yes, 22 partly, 2 no. In the top 15: 4 yes (MCP Server, JWT Editor, JSON Web Tokens, Retire.js)
+and 11 partly, each with a task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
 
 ## The top 15
 
@@ -71,20 +75,33 @@ requests, open Repeater and Intruder work, use Collaborator.
 - **Differences:** stdio only (no SSE endpoint). Driving the desktop needs its REST API started,
   which has no on/off control in the window (ledger UG-15 on the 2026-12-22 roadmap).
 
-### 2. JWT Editor: partly
+### 2. JWT Editor: yes
 
 A message editor tab that decodes a JWT, lets the tester edit header and claims, signs or
 encrypts it with keys from a key store, and applies known attacks to the edited token.
 
-- **Exists:** automatic attacks in the active scan (`engine/src/scan_checks/point_checks.rs`
-  `JwtAttacks`): unverified signature, `none`, embedded `jwk`, `jku`/`x5u` through Collaborator,
-  and, with "WebProbe extra checks" on, algorithm confusion and expired tokens. Weak HMAC secrets
-  are found passively (`engine/src/passive_checks.rs` `jwt_weak_secret`). The API workbench
-  signs tokens from a configured key (`src/api_workbench_ui.rs`; signing in
-  `support/src/jwt.rs` `sign_asymmetric`). Test: `a_jwt_rejected_with_a_different_message_is_not_accepted`
-  (`engine/src/scan/tests.rs`); QA record `qa/baseline-2026-12-12/README.md`.
-- **Missing:** any JWT view or editor in the message editor or Inspector, manual signing or
-  re-signing, a key store, JWE.
+- **Exists:** the "JSON Web Token" tab of a message pane (`src/jwt_tab.rs`, logic in
+  `engine/src/jwt_editor.rs`): header and claims as JSON, signing with a secret or an RSA or EC
+  key, verifying, a weak-secret run, and the attacks none, embedded JWK, algorithm confusion,
+  `kid` injection, zero ECDSA signature, empty key and key URL (`jku`, `x5u`). Encrypted tokens
+  (JWE) are decrypted, edited and encrypted again, and a signed token can be wrapped in one
+  (`support/src/jwe.rs`). Keys are the user's: a file only the user can read, outside every
+  project, with key generation (`engine/src/jwt_keys.rs`). The agent tools `jwt_decode`,
+  `jwt_sign`, `jwt_attack`, `jwt_decrypt`, `jwt_encrypt`, `jwt_keys_list` and `jwt_keys_edit` do
+  the same (`engine/src/agent/artex/jwt_ops.rs`). Described in `docs/JWT-EDITOR.md`.
+- **Also:** the automatic attacks of the active scan (`engine/src/scan_checks/point_checks.rs`
+  `JwtAttacks`) and the passive weak-secret check (`engine/src/passive_checks.rs`
+  `jwt_weak_secret`).
+- **Tests:** the RFC vectors in `support/src/jwe_tests.rs`
+  (`the_cookbook_tokens_decrypt_and_are_made_again_byte_for_byte` and others),
+  `an_encrypted_token_is_found_decrypted_and_put_back_encrypted_again` and
+  `the_empty_key_and_key_url_attacks_make_their_tokens` (`engine/src/jwt_editor.rs`),
+  `a_new_key_goes_to_the_users_file_and_not_into_the_project` (`engine/src/jwt_keys.rs`),
+  `a_token_signed_by_the_tool_is_accepted_by_a_loopback_server`
+  (`engine/src/agent/artex/jwt_ops.rs`), and in the tab
+  `an_encrypted_token_is_decrypted_with_a_stored_key_and_encrypted_again` (`src/ui/tests.rs`).
+- **Not covered:** EdDSA and P-521 keys, encrypted PEM files, the JSON serializations, and the
+  certificate an `x5u` or `x5c` attack needs. No comparison with the BApp on one fixture was run.
 
 ### 3. JS Miner: partly
 
@@ -104,13 +121,15 @@ as issues.
 - **Missing:** writing a source map's original files out; a source map is read only when it is in
   the traffic audited.
 
-### 4. JSON Web Tokens: partly
+### 4. JSON Web Tokens: yes
 
 Decodes JWTs in the message editor, checks a signature against a secret or key, and re-signs an
 edited token.
 
-- **Exists:** as for JWT Editor: scan checks and the weak-secret check.
-- **Missing:** the editor tab: decode, edit, verify and re-sign by hand.
+- **Exists:** the "JSON Web Token" tab and the `jwt_*` tools, as for JWT Editor: decode, edit,
+  verify and re-sign by hand. Tests `edited_claims_are_signed_kept_or_left_unsigned` and
+  `a_secret_and_a_key_verify_what_they_signed` (`engine/src/jwt_editor.rs`), and
+  `applying_from_the_tab_writes_the_token_back_and_leaves_an_unchanged_one` (`src/ui/tests.rs`).
 
 ### 5. Param Miner: partly
 
@@ -376,8 +395,9 @@ back-end requests.
 Applies a chosen JWT attack to a chosen token by hand, including key confusion and attacks on
 encrypted tokens. Knowledge of this one is limited.
 
-- **Exists:** the automatic checks (see JWT Editor).
-- **Missing:** choosing and editing an attack by hand, JWE attacks.
+- **Exists:** the automatic checks, and choosing an attack for a token by hand in the "JSON Web
+  Token" tab (see JWT Editor), which also decrypts and encrypts JWE.
+- **Missing:** attacks on encrypted tokens themselves (padding and invalid-curve oracles).
 
 ### 28. Server-Side Prototype Pollution Scanner: partly
 

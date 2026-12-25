@@ -6102,6 +6102,118 @@ mod jwt_tab_tests {
         assert_eq!(found[0].jwt.alg(), "none");
         assert_eq!(found[0].jwt.signature_b64, "");
     }
+
+    /// The token of RFC 7516 appendix A.3, its key (base64url) and plaintext.
+    fn rfc_7516_a3() -> (String, String, String) {
+        let all: serde_json::Value =
+            serde_json::from_str(include_str!("../../support/src/jwe_rfc_vectors.json")).unwrap();
+        let case = &all["rfc7516_a"][2];
+        let text = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+        (
+            text(&case["compact"]),
+            text(&case["jwk"]["k"]),
+            text(&case["plaintext"]),
+        )
+    }
+
+    #[test]
+    fn an_encrypted_token_is_decrypted_with_a_stored_key_and_encrypted_again() {
+        use webprobe_core::jwt_editor::{self as editor, With};
+        let (token, key, plaintext) = rfc_7516_a3();
+        let shared = webprobe_core::net::Shared::in_memory();
+        let store = webprobe_core::jwt_keys::store(&shared);
+        let id = store.add("wrap", &key, true, true).unwrap();
+        let secret = store.all().find(&id).unwrap().secret().unwrap();
+        let ctx = egui::Context::default();
+        crate::jwt_tab::publish(&ctx, &shared);
+        let mut st = PaneState {
+            view: 1,
+            ..Default::default()
+        };
+        let mut text = format!("GET / HTTP/1.1\r\nHost: h.test\r\nCookie: s={token}\r\n\r\n");
+        let mut draw = |ui: &mut egui::Ui| {
+            editable_pane(ui, "jwe", "Request", &mut text, &mut st, 1500.0);
+        };
+        let texts = click(&ctx, "JSON Web Token", &mut draw);
+        assert!(
+            painted(&texts, "cookie s (A128KW, A128CBC-HS256)"),
+            "{texts:?}"
+        );
+        assert!(
+            painted(&texts, "A128KW takes a shared key of 16 bytes"),
+            "{texts:?}"
+        );
+        assert!(!painted(&texts, &plaintext), "{texts:?}");
+        let texts = click(&ctx, "Decrypt", &mut draw);
+        assert!(painted(&texts, &plaintext), "{texts:?}");
+        assert!(painted(&texts, "Decrypted."), "{texts:?}");
+        let texts = click(&ctx, "Encrypt and apply to message", &mut draw);
+        assert!(painted(&texts, "Written into the message."), "{texts:?}");
+        let found = editor::find(text.as_bytes());
+        assert_eq!(found.len(), 1, "{text}");
+        let jwe = found[0]
+            .jwe
+            .as_ref()
+            .expect("an encrypted token was written");
+        assert_ne!(jwe.raw, token, "a new token, with a new content key");
+        assert_eq!(
+            editor::decrypt(jwe, With::Secret(&secret)).unwrap(),
+            plaintext.as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_signed_token_is_wrapped_with_a_stored_key_and_keys_say_where_they_are_kept() {
+        use webprobe_core::jwt_editor::{self as editor, With};
+        let shared = webprobe_core::net::Shared::in_memory();
+        let store = webprobe_core::jwt_keys::store(&shared);
+        let id = store.generate("enc", "EC P-256").unwrap();
+        let old = store
+            .update(|k| k.add("team", "s3cret", true, false))
+            .unwrap();
+        let ctx = egui::Context::default();
+        // A section is open at once, not over several frames.
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        crate::jwt_tab::publish(&ctx, &shared);
+        let mut st = PaneState {
+            view: 1,
+            ..Default::default()
+        };
+        let mut text = request();
+        let mut draw = |ui: &mut egui::Ui| {
+            editable_pane(ui, "jwt", "Request", &mut text, &mut st, 1500.0);
+        };
+        click(&ctx, "JSON Web Token", &mut draw);
+        let texts = click(&ctx, "Keys", &mut draw);
+        assert!(painted(&texts, "enc (EC P-256)"), "{texts:?}");
+        assert!(
+            painted(&texts, "team (secret, in the project file)"),
+            "{texts:?}"
+        );
+        assert!(painted(&texts, "kept for this session only"), "{texts:?}");
+        let texts = click(&ctx, "Move to my keys", &mut draw);
+        assert!(painted(&texts, "team (secret)"), "{texts:?}");
+        assert!(store.keys().is_empty(), "the project's section is empty");
+        assert_eq!(
+            store.all().home(&old),
+            Some(webprobe_core::jwt_keys::Home::User)
+        );
+
+        click(&ctx, "Encrypt (JWE)", &mut draw);
+        click(&ctx, "Encrypt and apply to message", &mut draw);
+        let found = editor::find(text.as_bytes());
+        assert_eq!(found.len(), 1, "{text}");
+        let jwe = found[0]
+            .jwe
+            .as_ref()
+            .expect("an encrypted token was written");
+        assert_eq!(jwe.header().unwrap()["cty"], "JWT");
+        let key = store.all().find(&id).unwrap().asymmetric().unwrap();
+        assert_eq!(
+            editor::decrypt(jwe, With::Key(&key)).unwrap(),
+            ALICE.as_bytes()
+        );
+    }
 }
 
 /// The API tab's split, environments editor, send history and dragging.
