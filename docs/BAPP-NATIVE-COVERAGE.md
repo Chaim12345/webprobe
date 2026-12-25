@@ -153,15 +153,22 @@ poisoning.
 While the tester browses as a privileged user, repeats each request with a low-privileged
 session and with none, and marks which ones are not enforced.
 
-- **Exists:** Target > Compare site maps can request a site map again in another session context
-  set up with session handling rules and compare the answers (`core/src/sitemap_compare.rs`
-  `rerequest`, `src/sitemap_compare_ui.rs`; tests `rerequest_fetches_fresh_responses`,
-  `site_maps_pair_up_and_report_added_deleted_modified`). With "WebProbe extra checks" on, the
-  scanner retries administrative paths as other sessions of the batch and anonymously
-  (`engine/src/scan_checks/access_checks.rs`; test `r10_broken_access_control_against_a_live_lab`).
-- **Missing:** live replay of proxied traffic, a per-request enforced / bypassed verdict across
-  several identities and none, and any headless or agent form of the comparison. The API client's
-  auth matrix (`docs/specs/API-CLIENT-plan.md` phase 5, ledger AC-5) is planned, not built.
+- **Native:** Target > Authorization (`engine/src/authz/mod.rs`, `src/authz_view.rs`): each request
+  again as up to 8 identities and with no credential, a verdict per identity, the lowest one that
+  still gets the answer. For history items, a URL prefix, or live as proxied traffic arrives
+  (`engine/src/authz/follow.rs`). `webprobe-headless authz` and the `authz_*` agent tools run it on
+  items and prefixes. The user's own sign of a refusal is an expression over status, headers, body
+  and length (`engine/src/authz/refusal.rs`), as Autorize's enforcement detectors.
+- **Evidence:** `the_matrix_marks_public_per_user_and_admin_only_pages`,
+  `following_is_off_until_switched_on_and_takes_only_what_comes_after`,
+  `an_answer_the_rule_is_true_of_is_a_refusal_whatever_its_status_and_length`,
+  `switching_on_lists_proxied_requests_with_verdicts_and_a_cell_opens_its_messages`,
+  `the_refusal_rule_decides_the_verdict_and_is_kept_in_the_project`.
+- **Missing, in order of use:** a filter for what live replay takes besides the scope (methods,
+  paths, file types, status); live replay from `webprobe-headless proxy` and the agent tools; a
+  refusal rule for one identity alone; export of the matrix as CSV and HTML; "Send to
+  Authorization" on a site map branch.
+- **Not compared:** the BApp was not run on the same site.
 
 ### 7. Active Scan++: partly
 
@@ -350,9 +357,15 @@ editor, and attacks them.
 Repeats traffic under several user sessions, taking each session's changing values (CSRF tokens,
 cookies) from its own responses, and compares the results.
 
-- **Exists:** macros and session handling rules update tokens for one session context at a time,
-  and Compare site maps (see Autorize) compares one other context.
-- **Missing:** several named sessions side by side, each with its own extracted values.
+- **Native:** the identities of Target > Authorization (see Autorize) sign themselves in with a
+  login request, sign in again when the session has expired, and take values from their own answers
+  (cookie, header, regular expression, JSON pointer, form field) into a cookie, header, parameter or
+  placeholder of their replays (`engine/src/authz/values.rs`, `src/authz_session_ui.rs`).
+- **Evidence:** `two_identities_log_in_and_their_replays_carry_their_own_values`,
+  `an_identity_that_signs_in_shows_nothing_secret_in_a_tool_answer`.
+- **Missing, in order of use:** what Autorize's list says of filters, live replay without the
+  desktop and export; a fixed value for a parameter, and taking a parameter out, for one identity.
+- **Not compared:** the BApp was not run on the same site.
 
 ## Ranks 16 to 30
 
