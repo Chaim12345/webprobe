@@ -408,13 +408,15 @@ engagement code for "tilde", "short name" and "8.3" found nothing, so the row wa
 ### 21. Software Vulnerability Scanner: partly
 
 Takes software versions seen in responses and looks up their known vulnerabilities in an online
-database. Knowledge of this one is limited.
+database (Vulners, which needs a network connection and, for more than a few requests, a key).
 
 - **Exists:** technology and version identification (`engine/src/tech_detect.rs`, "Identify
   technologies", `identify_technologies`, `webprobe-headless tech`; test
   `identify_technologies_reads_captured_responses`), and known vulnerabilities for JavaScript
   libraries (Retire.js) and React2Shell.
 - **Missing:** a vulnerability lookup for server software and other products.
+- **Not built yet:** the owner decided on 2026-12-25 that WebProbe may download and use the CVE
+  List or NVD. See "Software versions: sources of known vulnerabilities" below.
 
 ### 22. Sensitive Discoverer: yes
 
@@ -539,6 +541,55 @@ ViewState only inside the passive "without MAC" check (`engine/src/passive_pack.
   Burp byte for byte. `viewstate::scanner_reports` asks it, so the tab says when the
   check reports the value. Making the check use the new reader waits for the move of
   the checks into their own crate (#2001).
+
+## Software versions: sources of known vulnerabilities
+
+Looked at on 2026-12-25 for row 21, to see whether a lookup can work without a network
+connection and under a licence that allows it. Nothing was built. What "read" means below: the
+text was fetched and read that day; "not read" means the page could not be fetched from the
+build machine, and what is said about it is from memory and has to be checked before anyone
+relies on it.
+
+| Source | What it holds | Offline | Licence |
+|---|---|---|---|
+| Vulners (the BApp's source) | CVEs by software and version | no: an online API with a key | not looked at |
+| CVE List V5 (`CVEProject/cvelistV5`) | every CVE record; `affected` has vendor, product and version ranges | yes: a zip of all records each day (712 MB on 2026-12-25), and hourly changes (0.4 MB) | CVE Terms of Use, **read** in the SPDX copy (`cve-tou`), not on cve.org, whose page needs a browser: free to copy, change and pass on, when MITRE's copyright designation and the licence go with each copy |
+| NVD data feeds | CVE records with CPE names and version ranges | yes, as downloads | **not read** at the source (the site answered 403). Search results that quote it say: public domain; a program that uses the API is asked to show that NVD does not endorse it; changed data may not be called NVD's |
+| CISA Known Exploited Vulnerabilities | about 1,500 CVEs that are exploited, with vendor and product names | yes: one small JSON file | CC0 1.0, **read** in `cisagov/kev-data` `LICENSE` |
+| OSV | advisories for package ecosystems (npm, PyPI, Go, crates, Linux distributions) | yes: a zip for each ecosystem | by source, **read** in OSV's data page: CC-BY 4.0 for most, CC0 or MIT for some |
+
+What follows from it:
+
+- **KEV alone cannot do the job.** It has no version ranges, so it cannot say whether
+  `nginx/1.25.3` is affected. It can add "exploited in the wild" to a CVE found another way.
+- **OSV is the wrong data for this row.** It is about packages a build pulls in, not about
+  the server software a response names. It would suit a lookup for JavaScript and other
+  package names, which Retire.js already covers in part.
+- **The CVE list or NVD could do it**, each as a file the user downloads (hundreds of
+  megabytes), not as data shipped in WebProbe: shipped data is out of date by the next
+  morning. WebProbe already treats the Retire.js repository this way: it is found on disk,
+  not built in (`engine/src/retirejs.rs`).
+
+**Decided (owner, 2026-12-25):** WebProbe may download and use the CVE List or NVD. The CVE
+List is the one to build on: its licence was read, and it needs no key.
+
+What the work has to solve:
+
+1. **Licence.** The index made from the records carries MITRE's copyright designation and the
+   licence text, and the program shows them where it names the source.
+2. **Names.** `tech_detect` calls a product "nginx"; the records call it vendor `f5` or
+   `nginx`, product `nginx`, or a CPE. A table from the roughly 120 technology rules to those
+   names is needed, and it is work that has to be kept up.
+3. **Versions that lie.** Distributions patch old versions without changing the banner
+   (`Apache/2.4.52 (Ubuntu)` is not the 2.4.52 the record means). Every finding would have to
+   be Tentative and say so, or the list drowns the real ones.
+4. **Where the file lives and how it is refreshed**: the data folder, a command to fetch it,
+   and what an air-gapped user does.
+
+A shape that would fit the code: a module beside `tech_detect` that reads a downloaded CVE
+list into an index by product name, a passive check that raises one Tentative issue for each
+product and version with its CVE numbers, and KEV as a flag on them. It is a task of its own
+and has none in `tasks.json` yet.
 
 ## What a tester still needs Java for
 
