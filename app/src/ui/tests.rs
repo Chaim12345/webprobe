@@ -4640,6 +4640,9 @@ mod logger_filter_strip {
             ..Default::default()
         };
         assert_eq!(logger_view_summary(&q), "Status 5xx");
+        let mut q = LogQuery::default();
+        q.methods.show_options = false;
+        assert_eq!(logger_view_summary(&q), "Hiding OPTIONS requests");
     }
 }
 
