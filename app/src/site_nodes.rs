@@ -148,6 +148,13 @@ impl MapNode {
         }
     }
 
+    /// Whether the tree under this host node has `path`.
+    pub fn has(&self, path: &str) -> bool {
+        (path_segments(path).iter())
+            .try_fold(self, |node, segment| node.children.get(segment))
+            .is_some()
+    }
+
     pub fn clear_marks(&mut self) {
         self.worst = None;
         self.children.each_mut(MapNode::clear_marks);

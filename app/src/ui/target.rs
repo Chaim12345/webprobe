@@ -2777,12 +2777,11 @@ pub(crate) fn refresh_site_contents(app: &mut App, ctx: &egui::Context) -> bool 
             .lock()
             .iter()
             .filter(|i| !i.false_positive)
-            .map(|i| {
-                (
-                    i.host.clone(),
-                    i.path.clone(),
-                    crate::report::severity_index(&i.sev),
-                )
+            .map(|i| crate::site_map::IssueMark {
+                host: i.host.clone(),
+                path: i.path.clone(),
+                rank: crate::report::severity_index(&i.sev),
+                place: crate::site_map::Place::of(i),
             })
             .collect();
         app.target.issue_marks = (issues_rev, std::sync::Arc::new(marks));
