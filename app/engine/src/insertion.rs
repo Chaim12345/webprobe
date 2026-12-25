@@ -863,7 +863,7 @@ fn url_pairs(content: &str) -> Vec<(&str, &str, usize)> {
 fn nested_children(node: &InsertionPoint, array_limit: usize) -> Vec<InsertionPoint> {
     let content = node.nested_content();
     if node.parent.is_none() && node.name.eq_ignore_ascii_case("query") {
-        let args = graphql_value_args(&content);
+        let args = graphql_value_args(&content, array_limit);
         if !args.is_empty() {
             return args
                 .into_iter()
@@ -1331,7 +1331,12 @@ pub struct GraphqlValueArg {
 /// variables and the default values of variables are not among them: a
 /// server takes nothing else in their place. Empty for text that does not
 /// start like an operation or a selection set.
-pub fn graphql_value_args(doc: &str) -> Vec<GraphqlValueArg> {
+///
+/// Of a list, only the first `array_limit` elements are looked at, as for
+/// an array of a JSON body: a list of thousands of ids is not thousands of
+/// points. What is inside a later element (an input object's fields, a
+/// list in the list) is left out with it.
+pub fn graphql_value_args(doc: &str, array_limit: usize) -> Vec<GraphqlValueArg> {
     if !starts_like_graphql(doc) {
         return Vec::new();
     }
@@ -1339,15 +1344,36 @@ pub fn graphql_value_args(doc: &str) -> Vec<GraphqlValueArg> {
     let mut out = Vec::new();
     // The name before the last `:`, until a value or anything else follows.
     let mut named: Option<String> = None;
-    // For each open `[`, the argument that holds the list.
-    let mut lists: Vec<Option<String>> = Vec::new();
+    // For each open `[`: the argument that holds the list, how deep in
+    // braces its elements stand, and how many elements began so far.
+    struct List {
+        name: Option<String>,
+        braces: usize,
+        elements: usize,
+    }
+    let mut lists: Vec<List> = Vec::new();
+    let mut braces = 0usize;
     let mut last_name: Option<(usize, usize)> = None;
     let mut i = 0;
     while i < b.len() {
         let c = b[i];
-        // The argument a value at this place belongs to.
-        let owner = |named: &Option<String>, lists: &[Option<String>]| {
-            named.clone().or_else(|| lists.last().cloned().flatten())
+        // A value, an object or a list that stands directly in a list
+        // begins an element of it.
+        if let Some(list) = lists.last_mut()
+            && list.braces == braces
+            && !(c.is_ascii_whitespace() || matches!(c, b',' | b']' | b'#' | b'}'))
+        {
+            list.elements += 1;
+        }
+        // The argument a value at this place belongs to; none inside an
+        // element past the limit of any list around it.
+        let owner = |named: &Option<String>, lists: &[List]| {
+            if lists.iter().any(|l| l.elements > array_limit) {
+                return None;
+            }
+            named
+                .clone()
+                .or_else(|| lists.last().and_then(|l| l.name.clone()))
         };
         match c {
             b'#' => {
@@ -1380,7 +1406,14 @@ pub fn graphql_value_args(doc: &str) -> Vec<GraphqlValueArg> {
                 i += 1;
             }
             b'[' => {
-                lists.push(owner(&named, &lists));
+                let name = named
+                    .clone()
+                    .or_else(|| lists.last().and_then(|l| l.name.clone()));
+                lists.push(List {
+                    name,
+                    braces,
+                    elements: 0,
+                });
                 named = None;
                 last_name = None;
                 i += 1;
@@ -1430,6 +1463,25 @@ pub fn graphql_value_args(doc: &str) -> Vec<GraphqlValueArg> {
                 i = j;
             }
             c if c.is_ascii_whitespace() || c == b',' => i += 1,
+            // A variable, with its name: one value, and never a point.
+            b'$' => {
+                i += 1;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                named = None;
+                last_name = None;
+            }
+            b'{' | b'}' => {
+                braces = if c == b'{' {
+                    braces + 1
+                } else {
+                    braces.saturating_sub(1)
+                };
+                named = None;
+                last_name = None;
+                i += 1;
+            }
             _ => {
                 named = None;
                 last_name = None;
@@ -2604,12 +2656,96 @@ mod tests {
         );
     }
 
+    /// As for the arrays of a JSON body: a list of thousands of ids is not
+    /// thousands of points.
+    #[test]
+    fn a_long_list_gives_points_for_its_first_elements_only() {
+        let ids: Vec<String> = (1..=5000).map(|n| n.to_string()).collect();
+        let doc = format!("query{{find(ids:[{}], after: 7){{id}}}}", ids.join(", "));
+        let found = graphql_value_args(&doc, 10);
+        let values: Vec<&str> = found.iter().map(|a| a.value.as_str()).collect();
+        // The first ten of the list, and the argument after it.
+        assert_eq!(
+            values,
+            ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "7"]
+        );
+        assert_eq!(found[10].name, "after");
+        // Commas are not needed between the elements, and are not counted.
+        let spaced = "{find(tags:[\"a\" \"b\",,\"c\" \"d\"])}";
+        let values: Vec<String> = graphql_value_args(spaced, 3)
+            .into_iter()
+            .map(|a| a.value)
+            .collect();
+        assert_eq!(values, ["a", "b", "c"]);
+        // What is not a point counts as an element too.
+        let mixed = "{find(xs:[RED, $v, null, 4, 5])}";
+        let values: Vec<String> = graphql_value_args(mixed, 4)
+            .into_iter()
+            .map(|a| a.value)
+            .collect();
+        assert_eq!(values, ["4"]);
+        assert!(graphql_value_args("{find(ids:[1, 2])}", 0).is_empty());
+        // The scan's own setting decides, through the scan's points.
+        let req = graphql_post(&doc);
+        let limit = array_limit(&ScanConfig::default());
+        let points = graphql_points(&req);
+        assert_eq!(points.len(), limit + 1, "{limit}");
+    }
+
+    #[test]
+    fn a_list_of_input_objects_stops_at_the_limit_with_all_inside_it() {
+        let doc = "mutation{add(items:[{id:1,tags:[\"a\",\"b\",\"c\"]},{id:2,tags:[\"d\"]},{id:3,sub:{n:9}},{id:4}],note:\"n\"){id}}";
+        let got = |limit: usize| -> Vec<(String, String)> {
+            graphql_value_args(doc, limit)
+                .into_iter()
+                .map(|a| (a.name, a.value))
+                .collect()
+        };
+        let pair = |n: &str, v: &str| (n.to_string(), v.to_string());
+        // Two objects of the outer list, and two tags of each inner one.
+        assert_eq!(
+            got(2),
+            [
+                pair("id", "1"),
+                pair("tags", "a"),
+                pair("tags", "b"),
+                pair("id", "2"),
+                pair("tags", "d"),
+                pair("note", "n")
+            ]
+        );
+        // The third object is in, with the object inside it; the fourth is
+        // out with its field.
+        assert_eq!(
+            got(3),
+            [
+                pair("id", "1"),
+                pair("tags", "a"),
+                pair("tags", "b"),
+                pair("tags", "c"),
+                pair("id", "2"),
+                pair("tags", "d"),
+                pair("id", "3"),
+                pair("n", "9"),
+                pair("note", "n")
+            ]
+        );
+        assert_eq!(got(100).len(), 10);
+        // A list in a list: each has its own count.
+        let grid = "{g(rows:[[1,2,3],[4,5,6],[7,8,9]])}";
+        let values: Vec<String> = graphql_value_args(grid, 2)
+            .into_iter()
+            .map(|a| a.value)
+            .collect();
+        assert_eq!(values, ["1", "2", "4", "5"]);
+    }
+
     #[test]
     fn what_a_server_takes_nothing_else_for_is_not_a_point() {
         // Variables, their types and defaults, enum values, booleans, null,
         // aliases, directives' flags, comments and descriptions.
         let doc = "query Q($n: Int = 5, $s: String = \"d\") @live(rate: 2) {\n  # limit: 9\n  a: user(id: $n, role: ADMIN, on: true, off: null) @include(if: true) { f2 }\n  \"\"\"text: 3\"\"\"\n}";
-        let found = graphql_value_args(doc);
+        let found = graphql_value_args(doc, 10);
         let got: Vec<(&str, &str)> = found
             .iter()
             .map(|a| (a.name.as_str(), a.value.as_str()))
@@ -2625,14 +2761,14 @@ mod tests {
             "{a(x: 5px)}",
             "{a(x: 0x1F)}",
         ] {
-            assert!(graphql_value_args(odd).is_empty(), "{odd}");
+            assert!(graphql_value_args(odd, 10).is_empty(), "{odd}");
         }
-        assert!(graphql_value_args("not graphql: 5").is_empty());
+        assert!(graphql_value_args("not graphql: 5", 10).is_empty());
         // Text that ends in the middle of anything does not panic.
         let whole = "query{a(x:\"s\\u00e9\",y:[1,\"é\"],z:-2.5e+3){b}}";
         for end in 0..=whole.len() {
             if whole.is_char_boundary(end) {
-                let _ = graphql_value_args(&whole[..end]);
+                let _ = graphql_value_args(&whole[..end], 10);
             }
         }
     }
@@ -2649,7 +2785,7 @@ y" }) { id } }"#,
             "query($t: String = \"d\") { a(x: \"\\u0041\") # c: \"no\"\n }",
             r#"{ a(x: """block""", y: "after") }"#,
         ] {
-            let now = graphql_value_args(doc);
+            let now = graphql_value_args(doc, 10);
             for (name, start, end, value) in graphql_string_args(doc) {
                 assert!(
                     now.iter().any(|a| !a.bare

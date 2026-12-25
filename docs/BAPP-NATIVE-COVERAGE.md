@@ -506,12 +506,14 @@ A message editor tab for GraphQL queries and variables, and scan insertion point
   objects, in batched bodies and in a GET `query` parameter, and every value of `variables`.
 - **Exists too:** the editor tab (NX-17).
 - **Added (#1752):** a number written into a query is an insertion point (`user(id: 5)` had none
-  inside the query), and so are the strings and numbers of a list (`tags: ["a", "b"]`). A payload
+  inside the query), and so are the strings and numbers of a list (`tags: ["a", "b"]`), the first
+  five of a long one, as for a JSON array. A payload
   that is a number takes a number's place as it is; any other goes in as a quoted string, which
   an `ID` and many scalars take, so the server can still read the query
   (`engine/src/insertion.rs` `graphql_value_args`, `graphql_written`; tests
   `a_number_in_a_graphql_query_is_a_point`,
   `the_items_of_a_list_are_points_of_the_argument_that_holds_it`,
+  `a_long_list_gives_points_for_its_first_elements_only`,
   `what_a_server_takes_nothing_else_for_is_not_a_point`). These tests were run.
 - **Missing:** a query sent as the whole body with `Content-Type: application/graphql` gets no
   point inside it. Enum values and booleans are not points, by choice: a server takes nothing

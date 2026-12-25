@@ -7,7 +7,9 @@ the items of a list:
   string in it had no insertion point inside the query at all, so an id written
   into the query was never tested.
 - `find(tags: ["a", "b"], ids: [1, 2])`: each item is a point of the argument
-  that holds the list.
+  that holds the list. Of a long list the first five items are points, as for
+  an array of a JSON body; the scan configuration's setting for all array
+  elements lifts that for both.
 
 A payload that is a number takes the number's place as it is. Any other
 payload goes in as a quoted string, so that the server can still read the
