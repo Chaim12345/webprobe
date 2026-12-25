@@ -30,10 +30,15 @@ pub struct UpstreamConfig {
     pub port: String,
     pub username: String,
     pub password: String,
+    /// Hosts that are reached without the proxy (Burp's "Hosts to bypass
+    /// SOCKS proxying"), written as the destination of an [`UpstreamRule`].
+    /// Used for the global SOCKS proxy only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bypass: Vec<String>,
 }
 
 /// One row of Burp's "Upstream proxy servers" table: traffic to hosts
-/// matching `destination` (exact, `*`, or `*.example.com`) goes through
+/// matching `destination` ([`host_matches`]) goes through
 /// `config` (kind None = direct). The first enabled matching rule wins.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpstreamRule {
@@ -43,26 +48,64 @@ pub struct UpstreamRule {
     pub config: UpstreamConfig,
 }
 
-fn host_matches(pattern: &str, host: &str) -> bool {
-    let (p, h) = (
-        pattern.trim().to_ascii_lowercase(),
-        host.to_ascii_lowercase(),
-    );
-    match p.strip_prefix("*.") {
-        _ if p == "*" => true,
-        Some(suffix) => h == suffix || h.ends_with(&format!(".{suffix}")),
-        None => p == h,
+/// Whether `host` is what `pattern` says, in Burp's words for a destination
+/// host: "`*` matches zero or more characters, and `?` matches any character
+/// except a dot". `*.example.com` is also `example.com` itself.
+pub fn host_matches(pattern: &str, host: &str) -> bool {
+    let plain = |text: &str| {
+        let text = text.trim().to_ascii_lowercase();
+        let inner = text.strip_prefix('[').and_then(|t| t.strip_suffix(']'));
+        inner.map_or(text.clone(), str::to_string)
+    };
+    let (pattern, host) = (plain(pattern), plain(host));
+    let bare = pattern.strip_prefix("*.");
+    wildcard(pattern.as_bytes(), host.as_bytes())
+        || bare.is_some_and(|bare| wildcard(bare.as_bytes(), host.as_bytes()))
+}
+
+/// `*` and `?` as [`host_matches`] has them, in time that grows with the
+/// product of the lengths at most.
+fn wildcard(pattern: &[u8], text: &[u8]) -> bool {
+    let (mut p, mut t) = (0, 0);
+    // The last star, and how much of the text it has taken.
+    let mut star = None;
+    while t < text.len() {
+        match pattern.get(p) {
+            Some(b'*') => {
+                star = Some((p, t));
+                p += 1;
+            }
+            Some(b'?') if text[t] != b'.' => (p, t) = (p + 1, t + 1),
+            Some(c) if *c == text[t] => (p, t) = (p + 1, t + 1),
+            _ => {
+                let Some((at, taken)) = star else {
+                    return false;
+                };
+                star = Some((at, taken + 1));
+                (p, t) = (at + 1, taken + 1);
+            }
+        }
     }
+    pattern[p..].iter().all(|c| *c == b'*')
 }
 
 /// The upstream route for `host`: the first enabled rule that matches it,
-/// else the global setting.
+/// else the global setting, which a SOCKS proxy's bypass list may set aside.
 pub fn choose(rules: &[UpstreamRule], default: &UpstreamConfig, host: &str) -> UpstreamConfig {
-    rules
-        .iter()
-        .find(|r| r.enabled && host_matches(&r.destination, host))
-        .map(|r| r.config.clone())
-        .unwrap_or_else(|| default.clone())
+    let rule = (rules.iter()).find(|r| r.enabled && host_matches(&r.destination, host));
+    let bypassed = || {
+        default.kind == UpstreamKind::Socks5
+            && default.bypass.iter().any(|entry| host_matches(entry, host))
+    };
+    match rule {
+        Some(rule) => rule.config.clone(),
+        None if bypassed() => UpstreamConfig::default(),
+        // A route is what connections are kept under: the list is no part.
+        None => UpstreamConfig {
+            bypass: Vec::new(),
+            ..default.clone()
+        },
+    }
 }
 
 /// Why a connection to the target, or to the upstream proxy in front of
@@ -613,6 +656,60 @@ mod tests {
         );
         assert_eq!(choose(&rules, &global, "other.test").host, "global");
     }
+
+    #[test]
+    fn a_destination_host_takes_burps_wildcards() {
+        for (pattern, host, matches) in [
+            ("*", "a.test", true),
+            ("a.test", "A.Test", true),
+            ("a.test", "b.a.test", false),
+            ("*.a.test", "x.y.a.test", true),
+            ("*.a.test", "a.test", true),
+            ("*.a.test", "ba.test", false),
+            ("10.0.*", "10.0.3.4", true),
+            ("10.0.*", "10.1.0.4", false),
+            ("app?.test", "app1.test", true),
+            ("app?.test", "app.test", false),
+            ("a?test", "a.test", false),
+            ("*int*.test", "my-int-2.test", true),
+            ("[::1]", "::1", true),
+            ("", "a.test", false),
+        ] {
+            assert_eq!(host_matches(pattern, host), matches, "{pattern} {host}");
+        }
+        let long = "a".repeat(20_000);
+        assert!(!host_matches(&"*a".repeat(200).replace("a*", "ab*"), &long));
+    }
+
+    #[test]
+    fn a_socks_bypass_list_goes_direct_and_only_for_socks() {
+        let mut global = UpstreamConfig {
+            kind: UpstreamKind::Socks5,
+            host: "s".into(),
+            port: "1080".into(),
+            bypass: vec!["localhost".into(), " *.int.test".into(), String::new()],
+            ..Default::default()
+        };
+        let kind = |rules: &[UpstreamRule], global: &UpstreamConfig, host| {
+            choose(rules, global, host).kind
+        };
+        assert_eq!(kind(&[], &global, "a.int.test"), UpstreamKind::None);
+        assert_eq!(kind(&[], &global, "localhost"), UpstreamKind::None);
+        assert_eq!(kind(&[], &global, "a.test"), UpstreamKind::Socks5);
+        // A rule for the host is asked first.
+        let rule = UpstreamRule {
+            enabled: true,
+            destination: "localhost".into(),
+            config: UpstreamConfig {
+                kind: UpstreamKind::Http,
+                ..Default::default()
+            },
+        };
+        assert_eq!(kind(&[rule], &global, "localhost"), UpstreamKind::Http);
+        global.kind = UpstreamKind::Http;
+        assert_eq!(kind(&[], &global, "localhost"), UpstreamKind::Http);
+    }
+
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
@@ -723,6 +820,7 @@ mod tests {
             port: port.to_string(),
             username: "CORP\\alice".into(),
             password: "s3cret".into(),
+            ..Default::default()
         };
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -792,6 +890,7 @@ mod tests {
             port: port.to_string(),
             username: "u".into(),
             password: "p".into(),
+            ..Default::default()
         };
         let mut stream = connect_tls_target(&config, "example.com", 443).unwrap();
         stream.write_all(b"ping").unwrap();
@@ -911,6 +1010,7 @@ mod tests {
             port: port.to_string(),
             username: "u".into(),
             password: "p".into(),
+            ..Default::default()
         };
         let mut stream = connect_target(&config, "example.com", 443).unwrap();
         stream.write_all(b"ping").unwrap();
@@ -1003,6 +1103,7 @@ mod tests {
             port: "3128".into(),
             username: "u".into(),
             password: "p".into(),
+            ..Default::default()
         };
         let out = absolute_form_request(
             &config,

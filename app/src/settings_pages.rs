@@ -240,8 +240,8 @@ pub(crate) fn interim_responses(app: &mut App, ui: &mut Ui) {
             "Keep interim responses (100 Continue, 103 Early Hints)",
         )
         .on_hover_text(
-            "Shown above the response they came before. The response itself is always the \
-             final one. Burp's \"Remove 100 Continue headers\" is the opposite of this.",
+            "Shown above the response they came before, and passed on to the Proxy's client. \
+             The response itself is always the final one. Burp's \"Remove 100 Continue headers\" is the opposite of this.",
         )
         .changed()
     {

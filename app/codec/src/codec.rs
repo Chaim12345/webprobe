@@ -594,6 +594,9 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
             if let Some(interim) = interim.as_deref_mut() {
                 if interim.heads.len() + head_end <= MAX_INTERIM {
                     interim.heads.extend_from_slice(&buffer[..head_end]);
+                    if let Some(sink) = sink.as_deref_mut() {
+                        sink.interim(&buffer[..head_end]);
+                    }
                 }
                 interim.final_from = last_read.filter(|_| !waiting);
             }
