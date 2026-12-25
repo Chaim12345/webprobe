@@ -885,7 +885,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
         let mut open = true;
         crate::dialog::window("New scan").default_pos(crate::theme::window_pos(ui.ctx()))
             .default_width(560.0)
-            .show_dialog(ui.ctx(), &mut open, |ui| {
+            .show_dialog_buttons(ui.ctx(), &mut open, app, |ui, app| {
                 ui.label(RichText::new("Scan details").strong().size(14.0));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -907,7 +907,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 } else {
                     ui.label(RichText::new("URLs to scan").size(12.5).color(theme::ink_dim()));
                     // #1027: no example host, so nothing is scanned by accident.
-                    ui.add(egui::TextEdit::multiline(&mut app.dash.new_scan_urls).desired_rows(4).desired_width(520.0));
+                    crate::dialog::long_text(ui, "new_scan_urls", &mut app.dash.new_scan_urls, 4, 10, 520.0);
                 }
                 ui.add_space(8.0);
                 // #1027: Burp's Protocol settings, HTTP & HTTPS by default.
@@ -919,7 +919,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(8.0);
                 ui.label(RichText::new("Scan scope").strong().size(14.0));
                 ui.label(RichText::new("Excluded URL prefixes").size(12.5).color(theme::ink_dim()));
-                ui.add(egui::TextEdit::multiline(&mut app.dash.new_scan_exclude).desired_rows(2).desired_width(520.0))
+                crate::dialog::long_text(ui, "new_scan_exclude", &mut app.dash.new_scan_exclude, 2, 6, 520.0)
                     .on_hover_text("One per line. The crawl never requests a URL that starts with one of these; a prefix starting with / matches the path on any host.");
                 ui.add_space(8.0);
                 // #1154: credentials for the site's login form.
@@ -945,6 +945,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 crate::pool_ui::new_scan_step(app, ui);
                 ui.add_space(8.0);
                 crate::scan_library_ui::launch_picker(app, ui);
+            }, |ui, app| {
+                let api_scan = app.dash.new_scan_type == 3;
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let ok = egui::Button::new(RichText::new("OK").strong().color(egui::Color32::WHITE)).fill(theme::accent_strong()).min_size(egui::vec2(70.0, 24.0));
@@ -1004,91 +1006,106 @@ fn new_agent_dialog(app: &mut App, ui: &mut Ui) {
     crate::dialog::window("New agent task")
         .default_pos(crate::theme::window_pos(ui.ctx()))
         .default_width(560.0)
-        .show_dialog(ui.ctx(), &mut open, |ui| {
-            ui.label(RichText::new("Goal").size(12.5).color(theme::ink()));
-            ui.add(
-                egui::TextEdit::multiline(&mut app.dash.new_agent_goal)
-                    .desired_rows(3)
-                    .desired_width(520.0),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("Scope origins, one URL per line (the port is named)")
-                    .size(12.5)
-                    .color(theme::ink()),
-            );
-            ui.add(
-                egui::TextEdit::multiline(&mut app.dash.new_agent_scope)
-                    .desired_rows(3)
-                    .desired_width(520.0),
-            );
-            ui.add_space(4.0);
-            let cfg = webprobe_core::ext_ai::ext_ai().config();
-            let endpoint = if cfg.endpoint.is_empty() {
-                "no AI endpoint configured - the task will fail its first model call".to_string()
-            } else {
-                cfg.endpoint.clone()
-            };
-            ui.label(
-                RichText::new(format!(
-                    "Model: {} at {} - default budgets",
-                    cfg.model, endpoint
-                ))
-                .size(12.0)
-                .color(theme::ink_dim()),
-            );
-            ui.add_space(8.0);
-            let goal = app.dash.new_agent_goal.trim().to_string();
-            let origins: Vec<String> = app
-                .dash
-                .new_agent_scope
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect();
-            if ui
-                .add_enabled(
-                    !goal.is_empty() && !origins.is_empty(),
-                    egui::Button::new("Start task"),
-                )
-                .clicked()
-            {
-                // The base journal path; the engine mints the per-task
-                // <base>-<id>.json from it (#1373 r1).
-                let (journal, project) = if app.proj.path.is_empty() {
-                    let dir =
-                        std::env::temp_dir().join(format!("webprobe-agent-{}", std::process::id()));
-                    if let Err(e) = crate::util::private_dir(&dir) {
-                        app.shared
-                            .log(&format!("Agent journal folder {}: {e}", dir.display()));
-                    }
-                    (dir.join("webprobe.agent.json"), "unsaved".to_string())
-                } else {
-                    let p = std::path::Path::new(&app.proj.path);
-                    (
-                        p.with_extension("agent.json"),
-                        p.file_stem()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "project".to_string()),
-                    )
-                };
-                let spec =
-                    webprobe_core::agent::default_spec(goal, origins, cfg.endpoint, cfg.model);
-                let id = webprobe_core::agent::enqueue(
-                    &app.shared,
-                    "Agent task",
-                    spec,
-                    journal,
-                    project,
+        .show_dialog_buttons(
+            ui.ctx(),
+            &mut open,
+            app,
+            |ui, app| {
+                ui.label(RichText::new("Goal").size(12.5).color(theme::ink()));
+                crate::dialog::long_text(
+                    ui,
+                    "new_agent_goal",
+                    &mut app.dash.new_agent_goal,
+                    3,
+                    10,
+                    520.0,
                 );
-                app.dash.task = crate::dash_view::DashCard::Task(id);
-                started = true;
-            }
-            if ui.button("Cancel").clicked() {
-                app.dash.new_agent_open = false;
-            }
-        });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Scope origins, one URL per line (the port is named)")
+                        .size(12.5)
+                        .color(theme::ink()),
+                );
+                crate::dialog::long_text(
+                    ui,
+                    "new_agent_scope",
+                    &mut app.dash.new_agent_scope,
+                    3,
+                    10,
+                    520.0,
+                );
+                ui.add_space(4.0);
+                let cfg = webprobe_core::ext_ai::ext_ai().config();
+                let endpoint = if cfg.endpoint.is_empty() {
+                    "no AI endpoint configured - the task will fail its first model call"
+                        .to_string()
+                } else {
+                    cfg.endpoint.clone()
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "Model: {} at {} - default budgets",
+                        cfg.model, endpoint
+                    ))
+                    .size(12.0)
+                    .color(theme::ink_dim()),
+                );
+            },
+            |ui, app| {
+                let cfg = webprobe_core::ext_ai::ext_ai().config();
+                ui.add_space(8.0);
+                let goal = app.dash.new_agent_goal.trim().to_string();
+                let origins: Vec<String> = app
+                    .dash
+                    .new_agent_scope
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if ui
+                    .add_enabled(
+                        !goal.is_empty() && !origins.is_empty(),
+                        egui::Button::new("Start task"),
+                    )
+                    .clicked()
+                {
+                    // The base journal path; the engine mints the per-task
+                    // <base>-<id>.json from it (#1373 r1).
+                    let (journal, project) = if app.proj.path.is_empty() {
+                        let dir = std::env::temp_dir()
+                            .join(format!("webprobe-agent-{}", std::process::id()));
+                        if let Err(e) = crate::util::private_dir(&dir) {
+                            app.shared
+                                .log(&format!("Agent journal folder {}: {e}", dir.display()));
+                        }
+                        (dir.join("webprobe.agent.json"), "unsaved".to_string())
+                    } else {
+                        let p = std::path::Path::new(&app.proj.path);
+                        (
+                            p.with_extension("agent.json"),
+                            p.file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "project".to_string()),
+                        )
+                    };
+                    let spec =
+                        webprobe_core::agent::default_spec(goal, origins, cfg.endpoint, cfg.model);
+                    let id = webprobe_core::agent::enqueue(
+                        &app.shared,
+                        "Agent task",
+                        spec,
+                        journal,
+                        project,
+                    );
+                    app.dash.task = crate::dash_view::DashCard::Task(id);
+                    started = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    app.dash.new_agent_open = false;
+                }
+            },
+        );
     if !open || started {
         app.dash.new_agent_open = false;
     }
