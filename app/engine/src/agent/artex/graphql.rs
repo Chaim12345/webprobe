@@ -21,7 +21,7 @@ fn source_props() -> Value {
     json!({
         "history_id": {"type": "integer", "description": "a history row whose response is an introspection answer; its request gives the endpoint and headers"},
         "url": {"type": "string", "description": "the GraphQL endpoint: where the built requests go, and, without another source, where the introspection query is sent (it must be in the call's origins)"},
-        "schema": {"type": "string", "description": "the introspection JSON itself (SDL is not read)"},
+        "schema": {"type": "string", "description": "the schema itself: the introspection JSON, or a schema in the definition language (SDL)"},
         "path": {"type": "string", "description": "or a file holding it on the machine running WebProbe"},
     })
 }
@@ -42,7 +42,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "graphql_build_request",
-            "Build a request for one GraphQL operation, or for each of them, with placeholder variables of the right types and nested selection sets. A subscription also comes with the WebSocket messages that start it (graphql-transport-ws and the older graphql-ws). Needs an endpoint (url, or the history row's). save: api_collection keeps them as a saved API collection, site_map adds them to the site map, scan queues an active scan of them (which sends them, mutations included; the url must be in the call's origins). Without scan no operation is sent.",
+            "Build a request for one GraphQL operation, or for each of them, with placeholder variables of the right types and nested selection sets. A subscription also comes with the WebSocket messages that start it (graphql-transport-ws and the older graphql-ws) and, as websocket_send, the arguments that make the websocket_send tool open it and collect its events. Needs an endpoint (url, or the history row's). save: api_collection keeps them as a saved API collection, site_map adds them to the site map, scan queues an active scan of them (which sends them, mutations included; the url must be in the call's origins). Without scan no operation is sent.",
             schema_of(
                 source_props(),
                 json!({
@@ -188,9 +188,20 @@ fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
                 row["websocket"] = graphql::WsProtocol::ALL
                     .into_iter()
                     .map(|p| {
+                        // Ready to pass to websocket_send, which opens
+                        // the connection, sends both and collects events.
                         json!({
                             "subprotocol": p.subprotocol(),
                             "messages": b.websocket_messages(p),
+                            "websocket_send": {
+                                "https": endpoint.https,
+                                "host": endpoint.host,
+                                "port": endpoint.port,
+                                "path": endpoint.target,
+                                "headers": {"Sec-WebSocket-Protocol": p.subprotocol()},
+                                "messages": b.websocket_messages(p),
+                                "wait_ms": 5000,
+                            },
                         })
                     })
                     .collect();
@@ -311,5 +322,46 @@ mod tests {
             !ok && refused.as_str().is_some_and(|w| w.contains("out of scope")),
             "{refused}"
         );
+    }
+
+    /// #1752: a subscription comes with arguments for `websocket_send`,
+    /// which opens it: the protocol in the upgrade, then the two messages.
+    #[test]
+    fn a_subscription_comes_with_the_arguments_that_open_it() {
+        let shared = Shared::in_memory();
+        let (ok, built) = call(
+            &shared,
+            &[],
+            "graphql_build_request",
+            json!({
+                "schema": "type Query { v: String } type Subscription { ticks(every: Int!): Int }",
+                "url": "https://api.test:8443/graphql?tenant=1",
+                "operation": "ticks",
+            }),
+        );
+        assert!(ok, "{built}");
+        let open = &built["requests"][0]["websocket"][0]["websocket_send"];
+        assert_eq!(open["https"], true);
+        assert_eq!(open["host"], "api.test");
+        assert_eq!(open["port"], 8443);
+        assert_eq!(open["path"], "/graphql?tenant=1");
+        assert_eq!(
+            open["headers"]["Sec-WebSocket-Protocol"],
+            "graphql-transport-ws"
+        );
+        let messages = open["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].as_str().unwrap().contains("connection_init"));
+        assert!(
+            messages[1]
+                .as_str()
+                .unwrap()
+                .contains(r#""type":"subscribe""#)
+        );
+        // Within what websocket_send takes.
+        assert!(messages.len() <= crate::agent::tools::websocket::WS_MAX_MESSAGES);
+        assert!(open["wait_ms"].as_u64().unwrap() <= 5000);
+        let legacy = &built["requests"][0]["websocket"][1]["websocket_send"];
+        assert_eq!(legacy["headers"]["Sec-WebSocket-Protocol"], "graphql-ws");
     }
 }

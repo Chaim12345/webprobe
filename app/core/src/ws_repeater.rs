@@ -87,8 +87,11 @@ pub struct Script {
     /// Text messages sent as soon as a connection is open, each time.
     pub on_open: Vec<String>,
     /// The text messages to send for one the server sent.
-    pub answer: Box<dyn FnMut(&[u8]) -> Vec<String> + Send>,
+    pub answer: Answer,
 }
+
+/// What to send for a text message from the server.
+pub type Answer = Box<dyn FnMut(&[u8]) -> Vec<String> + Send>;
 
 impl WsSession {
     pub fn state(&self) -> WsRepState {
@@ -426,7 +429,8 @@ fn run(
                     let answers = s.answers(&payload);
                     record(opcode, payload);
                     for text in answers {
-                        if let Err(e) = conn.write_frame(&net::ws_frame(0x81, text.as_bytes(), true))
+                        if let Err(e) =
+                            conn.write_frame(&net::ws_frame(0x81, text.as_bytes(), true))
                         {
                             return format!("write: {e}");
                         }

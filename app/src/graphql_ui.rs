@@ -306,6 +306,8 @@ enum Action {
     Scan,
     SiteMap,
     Collection,
+    /// Open the selected subscription over a WebSocket of this protocol.
+    Subscribe(graphql::WsProtocol),
 }
 
 const ACTIONS: [(&str, Action); 5] = [
@@ -321,6 +323,9 @@ const ACTIONS: [(&str, Action); 5] = [
 pub(crate) enum TabRequest {
     Repeater(Vec<HistEntry>),
     Intruder(Vec<HistEntry>),
+    /// A WebSocket Repeater session that plays a subscription: to be given
+    /// a tab and connected.
+    Subscription(Arc<webprobe_core::ws_repeater::WsSession>),
 }
 
 /// Do `action` with the selected operations; what needs a tab is returned.
@@ -356,6 +361,23 @@ fn run(app: &mut App, window: &Window, action: Action) -> Option<TabRequest> {
             } else {
                 TabRequest::Intruder(entries())
             });
+        }
+        Action::Subscribe(protocol) => {
+            let url = endpoint.url();
+            if !app.shared.scope.lock().in_scope_or_unscoped(&url) {
+                feedback::toast(Level::Warn, GraphqlError::OutOfScope(url).to_string());
+                return None;
+            }
+            let subscription =
+                (built.iter()).find(|b| b.kind == graphql::OperationKind::Subscription)?;
+            return Some(TabRequest::Subscription(
+                webprobe_core::ws_repeater::subscription(
+                    &app.shared,
+                    &endpoint,
+                    subscription,
+                    protocol,
+                ),
+            ));
         }
         Action::Scan => {
             let url = endpoint.url();
@@ -516,12 +538,26 @@ fn body(ui: &mut Ui, app_shared: &Arc<crate::net::Shared>, w: &mut Window) -> Op
     w.update_preview();
     if let Some((_, text, websocket)) = &w.preview {
         if let Some(websocket) = websocket {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                for protocol in graphql::WsProtocol::ALL {
+                    if ui
+                        .button(format!("Subscribe ({})", protocol.subprotocol()))
+                        .on_hover_text(
+                            "Open a WebSocket to the endpoint in a Repeater tab, with the \
+                             endpoint's headers: the connection's first message, the \
+                             subscription and the answers to pings are sent for you, and \
+                             the events arrive as messages",
+                        )
+                        .clicked()
+                    {
+                        action = Some(Action::Subscribe(protocol));
+                    }
+                }
                 if ui.button("Copy WebSocket messages").clicked() {
                     ui.ctx().copy_text(websocket.clone());
                 }
                 ui.label(
-                    RichText::new("A subscription is usually sent over a WebSocket: connect with the subprotocol, send the two messages, and events arrive as messages.")
+                    RichText::new("A subscription is sent over a WebSocket. Servers speak one of the two protocols: try the other if the first is refused.")
                         .color(theme::ink_dim()),
                 );
             });
@@ -671,5 +707,93 @@ mod tests {
         w.selected.ids = [0].into_iter().collect();
         w.update_preview();
         assert!(w.preview.as_ref().unwrap().2.is_none());
+    }
+
+    /// #1752: "Subscribe" opens the selected subscription in a WebSocket
+    /// Repeater tab, connected to the endpoint, with the connection's first
+    /// message sent. The server is this test's own, on 127.0.0.1.
+    #[test]
+    fn subscribe_opens_a_websocket_tab_that_starts_the_subscription() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen, got) = std::sync::mpsc::channel::<(String, String)>();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let head_end = loop {
+                if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break at + 4;
+                }
+                let n = s.read(&mut chunk).unwrap();
+                assert!(n > 0, "the client hung up");
+                buf.extend_from_slice(&chunk[..n]);
+            };
+            s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+                .unwrap();
+            let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+            let mut frames = buf[head_end..].to_vec();
+            let first = loop {
+                if let Some((_, payload, _)) = crate::net::ws_parse_frame(&frames) {
+                    break String::from_utf8_lossy(&payload).into_owned();
+                }
+                let n = s.read(&mut chunk).unwrap();
+                assert!(n > 0, "the client hung up");
+                frames.extend_from_slice(&chunk[..n]);
+            };
+            seen.send((head, first)).unwrap();
+            // Held open until the test is over.
+            let _ = s.read(&mut chunk);
+        });
+
+        let mut app = App::new(crate::net::Shared::in_memory());
+        let schema = Schema::from_document(
+            b"type Query { v: String } type Subscription { ticks(every: Int!): Int }",
+        );
+        app.eng
+            .graphql
+            .open_for(None, &format!("http://127.0.0.1:{port}/graphql"));
+        let mut w = app.eng.graphql.open.take().unwrap();
+        w.load(schema, "the file");
+        w.selected.ids = [1].into_iter().collect();
+        let request = run(
+            &mut app,
+            &w,
+            Action::Subscribe(graphql::WsProtocol::TransportWs),
+        );
+        let Some(TabRequest::Subscription(session)) = request else {
+            panic!("no subscription session");
+        };
+        crate::repeater_ops::open_subscription_tab(&mut app, session.clone());
+        {
+            let tabs = app.shared.repeaters.lock();
+            assert_eq!(tabs.last().unwrap().ws, Some(session.id));
+            assert_eq!(app.repeater.sel, tabs.len() - 1);
+        }
+
+        let (head, first) = got
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert!(head.starts_with("GET /graphql HTTP/1.1\r\n"), "{head}");
+        assert!(
+            head.contains("Sec-WebSocket-Protocol: graphql-transport-ws\r\n"),
+            "{head}"
+        );
+        assert!(first.contains(r#""type":"connection_init""#), "{first}");
+        webprobe_core::ws_repeater::close(&session);
+
+        // A query is not a subscription: nothing to open.
+        w.selected.ids = [0].into_iter().collect();
+        assert!(
+            run(
+                &mut app,
+                &w,
+                Action::Subscribe(graphql::WsProtocol::TransportWs)
+            )
+            .is_none()
+        );
     }
 }

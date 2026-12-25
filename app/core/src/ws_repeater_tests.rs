@@ -956,19 +956,34 @@ fn a_subscription_starts_by_itself_and_its_events_arrive() {
         unreachable!()
     };
     assert!(head.starts_with("GET /graphql HTTP/1.1\r\n"), "{head}");
-    assert!(head.contains("Sec-WebSocket-Protocol: graphql-transport-ws\r\n"), "{head}");
-    assert!(head.contains("Cookie: sid=abc\r\n") && !head.contains("Accept:"), "{head}");
+    assert!(
+        head.contains("Sec-WebSocket-Protocol: graphql-transport-ws\r\n"),
+        "{head}"
+    );
+    assert!(
+        head.contains("Cookie: sid=abc\r\n") && !head.contains("Accept:"),
+        "{head}"
+    );
 
     // First the connection's own message, and nothing else before the ack.
     let (masked, init) = srv.wait_frame(0, 1);
     assert!(masked);
-    assert_eq!(json_of(&init), serde_json::json!({"type": "connection_init", "payload": {}}));
-    srv.send_raw(0, net::ws_frame(0x81, br#"{"type":"connection_ack"}"#, false));
+    assert_eq!(
+        json_of(&init),
+        serde_json::json!({"type": "connection_init", "payload": {}})
+    );
+    srv.send_raw(
+        0,
+        net::ws_frame(0x81, br#"{"type":"connection_ack"}"#, false),
+    );
     let (_, subscribe) = srv.wait_frame(0, 1);
     let subscribe = json_of(&subscribe);
     assert_eq!(subscribe["type"], "subscribe");
     assert_eq!(subscribe["id"], "1");
-    assert_eq!(subscribe["payload"]["query"], "subscription ticks { ticks }");
+    assert_eq!(
+        subscribe["payload"]["query"],
+        "subscription ticks { ticks }"
+    );
 
     // A ping is answered, or the server would close the connection.
     srv.send_raw(0, net::ws_frame(0x81, br#"{"type":"ping"}"#, false));
@@ -1008,16 +1023,23 @@ fn a_subscription_over_the_older_protocol_starts_again_on_a_reconnect() {
     let s = rep::subscription(&shared, &endpoint, &built, WsProtocol::LegacyWs);
     for conn in [0, 1] {
         rep::connect(&shared, &s).unwrap();
-        let Ev::Handshake(_, head) =
-            srv.wait("handshake", |e| matches!(e, Ev::Handshake(c, _) if *c == conn))
-        else {
+        let Ev::Handshake(_, head) = srv.wait(
+            "handshake",
+            |e| matches!(e, Ev::Handshake(c, _) if *c == conn),
+        ) else {
             unreachable!()
         };
-        assert!(head.contains("Sec-WebSocket-Protocol: graphql-ws\r\n"), "{head}");
+        assert!(
+            head.contains("Sec-WebSocket-Protocol: graphql-ws\r\n"),
+            "{head}"
+        );
         let (_, init) = srv.wait_frame(conn, 1);
         assert_eq!(json_of(&init)["type"], "connection_init");
         srv.send_raw(conn, net::ws_frame(0x81, br#"{"type":"ka"}"#, false));
-        srv.send_raw(conn, net::ws_frame(0x81, br#"{"type":"connection_ack"}"#, false));
+        srv.send_raw(
+            conn,
+            net::ws_frame(0x81, br#"{"type":"connection_ack"}"#, false),
+        );
         let (_, start) = srv.wait_frame(conn, 1);
         assert_eq!(json_of(&start)["type"], "start");
     }
