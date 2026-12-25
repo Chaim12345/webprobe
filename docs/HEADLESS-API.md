@@ -48,17 +48,21 @@ Two things to know:
   call's `origins` can narrow it but not widen it. `history_rows` and
   `history_read` are not bounded by it: they read what was captured and
   send nothing.
-- **`history_search` is the Search tool's engine.** `q` alone is a
+- **`history_search` is the Locator's engine.** `q` alone is a
   case-insensitive substring over Proxy history requests and responses,
   at most `limit` rows (default 20). Optional: `regex`, `case_sensitive`,
   `negative_match` (rows that do not match), `in_request_headers`,
   `in_request_body`, `in_response_headers`, `in_response_body` (all true
   by default) and `tools`, a list from `proxy`, `repeater`, `scanner`,
-  `websockets` (default `["proxy"]`). Each hit carries `tool`, `id`,
+  `websockets`, `sitemap` (default `["proxy"]`). `kind` says what to find:
+  `text` (default), `comments` or `scripts` (an empty `q` lists them all),
+  `references` (`q` is an address) or `parameters` (`q` is in a name, a value
+  or `name=value`); `below` keeps the search at or below an address, such as
+  `https://host/path`, `host` or `/path`. Each hit carries `tool`, `id`,
   `method`, `host`, `port`, `path`, `url`, `status`, `length`, `item`,
   `location` and `excerpt`; the answer also says how many items were
   `searched` and whether it was `truncated` at the limit. An invalid
-  regular expression or an unknown tool name is an error.
+  regular expression, address, kind or tool name is an error.
 - **History rows have a source.** HTTP history holds the proxied exchanges
   and, while "Add scanner and crawler requests to HTTP history" is on (see
   below), the requests the Scanner and its crawl sent. `history_rows` gives
@@ -81,6 +85,12 @@ Two things to know:
 - **A running call can be stopped.** `scan_status` without an id lists the
   running calls under `calls`, and `scan_cancel` takes the number as `call`.
   Over the REST API a call also stops when its client closes the connection.
+
+What a key may do can be limited, and paused, in the desktop app (Settings >
+REST API > Connected agents); see `docs/release-notes/connected-agents.md`.
+`webprobe-headless api` keeps to the same settings, as they were when it
+started. A refused tool call is answered with status 200, `"ok": false` and the
+reason in `content`; another route with status 403.
 
 ## MCP
 
@@ -709,14 +719,19 @@ They are therefore left out unless asked for: `--follow-ups`
 not sent.
 
 The probe keeps to Target scope, the scan resource pool and the scan
-configuration's switches for `request-smuggling-timeout` and
-`client-side-desync` (`--disable-check` on the command line), and records
+configuration's list of checks that are off (`request-smuggling-timeout` and
+`client-side-desync`, `--disable-check` on the command line), and records
 issues as a scan does. A server that answers its ordinary requests more slowly
 than the 9 s wait gets no verdict. On most hosts the client-side desync pause
 makes the run take about a minute. `--json` prints one object per row.
 
-In a scan, H2.CL runs only with the WebProbe extra checks on
-(`--extra-checks`), because Burp's scan does not send it.
+**A scan leaves all of these out by default**, since other people may be using
+the target. Turn them on where the rules of the test allow it: `scan
+--desync-checks`, `settings_set` with `desync_checks`, or "Request smuggling
+and desync checks" in the scan configuration. The project saves the setting.
+The probe, which you start on one request, does not need it. In a scan, H2.CL
+needs the WebProbe extra checks (`--extra-checks`) as well, because Burp's
+scan does not send it.
 
 ## Subdomain enumeration
 
@@ -853,12 +868,12 @@ It is saved in the project as `crawl_extended_links`.
 and issue name. `--disable-check ID` (repeatable, or comma-separated; the
 `active.`/`passive.` prefix may be left off) leaves a check out of the run.
 The agent's `settings_set` takes the same ids as `disabled_checks`, which
-replaces the list (`[]` runs every check). In the desktop app, use the
+replaces the list (`[]` leaves none out). In the desktop app, use the
 check list in the scan configuration.
 
-On most hosts, Burp's client-side desync check (`client-side-desync`) holds
-one connection for its 62 s pause, so no scan finishes in less than about a
-minute. For a quick or CI scan that can leave the check out,
+With `--desync-checks`, Burp's client-side desync check
+(`client-side-desync`) holds one connection on most hosts for its 62 s pause,
+so no scan finishes in less than about a minute. For a quick or CI scan,
 `--disable-check client-side-desync` takes the time back. On 5 BurpSy URLs
 the scan went from 66 s to 0.6 s, with the same issues.
 
