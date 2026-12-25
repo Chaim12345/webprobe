@@ -489,7 +489,7 @@ pub fn issue_colour(sev: &str) -> Color32 {
 }
 
 pub fn apply(ctx: &egui::Context) {
-    install_fonts(ctx);
+    use_fonts(ctx, crate::ui_prefs::with(|p| p.editor_font.clone()));
     // The dark palette starts from the context's style; give it egui 0.29's
     // default button padding (0.37 widened it to 8x2).
     ctx.all_styles_mut(|s| s.spacing.button_padding = egui::vec2(4.0, 1.0));
@@ -532,8 +532,9 @@ const SOURCE_CODE_PRO: &[u8] = include_bytes!("../assets/fonts/SourceCodePro-Reg
 /// still drawn. egui's proportional faces lack some arrows and symbols the UI
 /// prints, and a missing glyph draws as a box. Hack (egui's monospace face) has
 /// them, so it joins the proportional family as a last resort. Call once at
-/// start-up: replacing the fonts rebuilds the glyph atlas.
-pub fn install_fonts(ctx: &egui::Context) {
+/// start-up: replacing the fonts rebuilds the glyph atlas. `code` goes ahead of
+/// Source Code Pro.
+fn install_fonts(ctx: &egui::Context, code: Option<egui::FontData>) {
     let mut fonts = egui::FontDefinitions::default();
     for (family, name, bytes) in [
         (egui::FontFamily::Proportional, "Roboto", ROBOTO),
@@ -561,7 +562,62 @@ pub fn install_fonts(ctx: &egui::Context) {
     {
         family.push("Hack".to_owned());
     }
+    if let Some(code) = code {
+        let name = "The user's font".to_owned();
+        fonts.font_data.insert(name.clone(), code.into());
+        let family = fonts.families.entry(egui::FontFamily::Monospace);
+        family.or_default().insert(0, name);
+    }
     ctx.set_fonts(fonts);
+}
+
+/// The font file at `path`, for messages and code. An error says why it cannot
+/// be used: the message views place characters on a grid, so each printable
+/// ASCII character must have the same width.
+pub fn read_code_font(path: &str) -> Result<egui::FontData, String> {
+    use skrifa::MetadataProvider as _;
+    const MAX_BYTES: u64 = 64 << 20;
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !size.is_file() || size.len() > MAX_BYTES {
+        return Err("not a font file".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let widths: Option<Vec<f32>> = {
+        let font = skrifa::FontRef::from_index(&bytes, 0)
+            .map_err(|_| "not a TrueType or OpenType font")?;
+        let at = skrifa::instance::LocationRef::default();
+        let glyphs = font.glyph_metrics(skrifa::instance::Size::unscaled(), at);
+        let chars = font.charmap();
+        (' '..='~')
+            .map(|c| glyphs.advance_width(chars.map(c)?))
+            .collect()
+    };
+    let widths = widths.ok_or("the font lacks some of the ASCII characters")?;
+    if widths[0] <= 0.0 || widths.iter().any(|w| *w != widths[0]) {
+        return Err("the characters of this font differ in width; pick a monospaced one".into());
+    }
+    Ok(egui::FontData::from_owned(bytes))
+}
+
+/// The font file in use for messages and code.
+static CODE_FONT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Put the fonts in force. A font file that cannot be used is said once, and
+/// the built-in font stays.
+fn use_fonts(ctx: &egui::Context, path: String) {
+    let code = (!path.is_empty()).then(|| read_code_font(&path));
+    let code = match code {
+        Some(Err(why)) => {
+            webprobe_core::notice::toast(
+                webprobe_core::notice::Level::Warn,
+                format!("The font {path} is not used: {why}"),
+            );
+            None
+        }
+        read => read.and_then(Result::ok),
+    };
+    install_fonts(ctx, code);
+    *CODE_FONT.lock().unwrap_or_else(|p| p.into_inner()) = path;
 }
 
 // ---------- design tokens (M-01) ----------
@@ -1137,6 +1193,9 @@ pub fn apply_current(ctx: &egui::Context) {
         }
     }
     let prefs = crate::ui_prefs::get();
+    if *CODE_FONT.lock().unwrap_or_else(|p| p.into_inner()) != prefs.editor_font {
+        use_fonts(ctx, prefs.editor_font.clone());
+    }
     apply_as(ctx, palette, density, scale);
     webprobe_core::ext_calls::set_dark_theme(ctx.global_style().visuals.dark_mode);
     let style_ptr = std::sync::Arc::as_ptr(&ctx.global_style()) as usize;
@@ -1279,7 +1338,7 @@ mod tests {
         let stock = egui::Context::default();
         eprintln!("missing with egui's stock fonts: {:?}", missing(&stock));
         let ctx = egui::Context::default();
-        install_fonts(&ctx);
+        install_fonts(&ctx, None);
         let missing = missing(&ctx);
         assert!(missing.is_empty(), "these would draw as boxes: {missing:?}");
     }
@@ -1289,7 +1348,7 @@ mod tests {
     #[test]
     fn digits_share_a_width_and_code_is_monospaced() {
         let ctx = egui::Context::default();
-        install_fonts(&ctx);
+        install_fonts(&ctx, None);
         ctx.run_ui(egui::RawInput::default(), |_| {})
             .drop_without_applying_deltas();
         ctx.fonts_mut(|f| {
@@ -1307,12 +1366,26 @@ mod tests {
         });
     }
 
+    #[test]
+    fn only_a_monospaced_font_file_is_taken_for_messages() {
+        let fonts = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/fonts/");
+        let read = |name: &str| read_code_font(&format!("{fonts}{name}"));
+        let code = read("SourceCodePro-Regular.ttf").unwrap();
+        assert!(read("Roboto.ttf").unwrap_err().contains("monospaced"));
+        assert!(read("README.md").unwrap_err().contains("not a TrueType"));
+        assert!(read("").is_err() && read("none.ttf").is_err());
+        // One that is taken draws the messages, and loses no character.
+        let ctx = egui::Context::default();
+        install_fonts(&ctx, Some(code));
+        assert!(missing(&ctx).is_empty());
+    }
+
     /// Text drawn before the bundled faces is still drawn.
     #[test]
     fn the_bundled_faces_drop_no_character_of_the_stock_fonts() {
         let stock = egui::Context::default();
         let ours = egui::Context::default();
-        install_fonts(&ours);
+        install_fonts(&ours, None);
         for ctx in [&stock, &ours] {
             ctx.run_ui(egui::RawInput::default(), |_| {})
                 .drop_without_applying_deltas();

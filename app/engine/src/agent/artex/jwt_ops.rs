@@ -1,6 +1,6 @@
-//! The JWT tools: decode, sign, attack and list the project's keys. They
-//! send nothing. Key material never appears in an answer: keys are named by
-//! id and described by their public half.
+//! The JWT tools: decode, sign, attack, decrypt, encrypt, and list and edit
+//! the stored keys. They send nothing. Key material never appears in an
+//! answer: keys are named by id and described by their public half.
 
 use serde_json::{Value, json};
 use webprobe_support::jose::{Key, parse_key};
@@ -53,7 +53,7 @@ fn key_props() -> Value {
     json!({
         "secret": text("HMAC secret"),
         "secret_base64": {"type": "boolean", "description": "the secret is base64"},
-        "key_id": text("a project key's id or name (jwt_keys_list)"),
+        "key_id": text("the id or name of a stored key (jwt_keys_list)"),
         "private_key": text("an RSA or EC private key as PEM or JWK, not stored"),
         "private_key_path": text("or a file holding it, on the machine running WebProbe"),
         "public_key": text("an RSA or EC public key as PEM, JWK or JWK set"),
@@ -65,10 +65,11 @@ pub fn specs() -> Vec<ToolSpec> {
     if let (Some(all), Some(more)) = (both.as_object_mut(), key_props().as_object()) {
         all.extend(more.clone());
     }
+    let decrypting = both.clone();
     vec![
         ToolSpec::new(
             "jwt_decode",
-            "Find the JSON Web Tokens of a message and decode header and claims. With a secret, public key or project key, also say whether each signature verifies. Sends nothing.",
+            "Find the JSON Web Tokens of a message and decode header and claims. With a secret, public key or stored key, also say whether each signature verifies. An encrypted token (JWE) is listed with its header; jwt_decrypt reads it. Sends nothing.",
             schema(both.clone(), json!({}), &[]),
         ).reads(),
         ToolSpec::new(
@@ -87,11 +88,13 @@ pub fn specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "jwt_attack",
-            "Forge a token in one step (none, embedded_jwk, alg_confusion, kid, zero_signature) or try a word list as its HMAC secret (weak_secret). Sends nothing: send the result with send_one.",
+            "Forge a token in one step (none, embedded_jwk, alg_confusion, kid, zero_signature, empty_key, key_url) or try a word list as its HMAC secret (weak_secret). key_url sets a jku or x5u header to your URL: with a private key it signs with it and returns the key set to serve there. Sends nothing: send the result with send_one.",
             schema(
                 both,
                 json!({
-                    "attack": text("none, embedded_jwk, alg_confusion, kid, zero_signature or weak_secret"),
+                    "attack": text("none, embedded_jwk, alg_confusion, kid, zero_signature, empty_key, key_url or weak_secret"),
+                    "url": text("key_url: the address the server is sent to"),
+                    "url_header": text("key_url: jku (default) or x5u"),
                     "kid": text("kid: your own kid value, signed with secret"),
                     "wordlist_path": text("weak_secret: a file with one secret a line (default: the built-in list)"),
                     "words": {"type": "array", "items": {"type": "string"}, "description": "weak_secret: the secrets to try instead of a file"},
@@ -100,10 +103,47 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ).reads(),
         ToolSpec::new(
+            "jwt_decrypt",
+            "Decrypt an encrypted JSON Web Token (JWE, five parts) with an RSA or EC private key, a shared key or a password (secret). Returns the plaintext, and its header and claims when it is itself a signed token. Sends nothing.",
+            schema(decrypting.clone(), json!({}), &[]),
+        ).reads(),
+        ToolSpec::new(
+            "jwt_encrypt",
+            "Make an encrypted JSON Web Token (JWE) from plaintext, with an RSA or EC key, a shared key or a password (secret). With a message, the token at index is replaced by it: a signed token is wrapped as it is unless plaintext is given. Sends nothing.",
+            schema(
+                decrypting,
+                json!({
+                    "plaintext": text("what to encrypt (default: the token at index, giving a nested token)"),
+                    "algorithm": text("key management: dir, A128KW/A192KW/A256KW, A128GCMKW/..., PBES2-HS256+A128KW/..., RSA-OAEP, RSA-OAEP-256, RSA1_5, ECDH-ES, ECDH-ES+A128KW/... (default: the old token's, else the first the key works with)"),
+                    "encryption": text("content encryption: A128GCM, A192GCM, A256GCM, A128CBC-HS256, A192CBC-HS384, A256CBC-HS512 (default: the old token's, else A256GCM)"),
+                    "header": text("the whole protected header as JSON text, instead of algorithm and encryption"),
+                }),
+                &[],
+            ),
+        ).reads(),
+        ToolSpec::new(
             "jwt_keys_list",
-            "The project's JWT keys: id, name, type and, for RSA and EC keys, the public key. Secrets and private keys are never returned.",
+            "The stored JWT keys: id, name, type, where each is kept (user: this user's own key store, outside every project; project: an older project file) and, for RSA and EC keys, the public key. Secrets and private keys are never returned.",
             json!({"type": "object", "properties": {}, "required": []}),
         ).reads(),
+        ToolSpec::new(
+            "jwt_keys_edit",
+            "Change the user's JWT key store, a file only the user can read that no project carries. add: store a secret or a PEM or JWK key under a name. generate: make a new key (RSA 2048, EC P-256, EC P-384 or secret). move_to_user: take a key out of the project file into the user's store. remove: delete a key.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": text("add, generate, move_to_user or remove"),
+                    "name": text("add, generate: the new key's name"),
+                    "secret": text("add: an HMAC secret, shared key or password"),
+                    "secret_base64": {"type": "boolean", "description": "add: the secret is base64"},
+                    "key": text("add: an RSA or EC key as PEM or JWK text"),
+                    "key_path": text("add: a file with the PEM or JWK key"),
+                    "type": text("generate: RSA 2048, EC P-256, EC P-384 or secret"),
+                    "key_id": text("move_to_user, remove: the key's id"),
+                },
+                "required": ["action"],
+            }),
+        ).destroys(),
     ]
 }
 
@@ -146,13 +186,8 @@ fn message(ctx: &ToolCtx<'_>, args: &Value) -> Result<Option<Vec<u8>>, ToolError
 /// The tokens a call is about, and the message they sit in if there is one.
 fn tokens(ctx: &ToolCtx<'_>, args: &Value) -> Result<(Option<Vec<u8>>, Vec<Found>), ToolError> {
     if let Some(token) = arg(args, "token") {
-        let jwt = Jwt::parse(token).ok_or_else(|| bad("token is not a signed JWT"))?;
-        let found = Found {
-            start: 0,
-            end: jwt.raw.len(),
-            location: editor::Location::Body(String::new()),
-            jwt,
-        };
+        let found = Found::alone(token.trim())
+            .ok_or_else(|| bad("token is not a signed or encrypted JWT"))?;
         return Ok((None, vec![found]));
     }
     let message = message(ctx, args)?.ok_or_else(|| bad("give token, message or history_id"))?;
@@ -183,11 +218,19 @@ enum Material {
     Key(Key),
 }
 
+/// The signed token of a call, or why it has none.
+fn signed(at: &Found) -> Result<&Jwt, ToolError> {
+    match at.jwe {
+        Some(_) => Err(editor::JwtError::Encrypted.into()),
+        None => Ok(&at.jwt),
+    }
+}
+
 fn stored(ctx: &ToolCtx<'_>, id: &str) -> Result<JwtKey, ToolError> {
-    jwt_keys::current(ctx.shared)
+    jwt_keys::all(ctx.shared)
         .find(id)
         .cloned()
-        .ok_or_else(|| bad(format!("no project key is named {id}")))
+        .ok_or_else(|| bad(format!("no stored key is named {id}")))
 }
 
 /// The key text a call carries inline or in a file.
@@ -233,6 +276,17 @@ fn decode(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, ToolError> {
         .enumerate()
         .map(|(index, f)| {
             let t = &f.jwt;
+            if let Some(jwe) = &f.jwe {
+                return json!({
+                    "index": index,
+                    "location": f.location.label(),
+                    "token": t.raw,
+                    "encrypted": true,
+                    "algorithm": jwe.alg(),
+                    "encryption": jwe.enc(),
+                    "header": t.header,
+                });
+            }
             let claims = serde_json::from_slice::<Value>(&t.payload())
                 .unwrap_or_else(|_| editor::claims_text(t).into());
             let mut row = json!({
@@ -289,7 +343,7 @@ fn answer(mut row: Value, message: Option<&[u8]>, at: &Found, token: &str) -> Va
 fn sign(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, ToolError> {
     let (message, found) = tokens(ctx, args)?;
     let at = chosen(&found, args)?;
-    let t = &at.jwt;
+    let t = signed(at)?;
     let header = part(args, "header", editor::header_text(t));
     let claims = part(args, "claims", editor::claims_text(t));
     let with = material(ctx, args)?;
@@ -352,7 +406,7 @@ fn weak_secret(t: &Jwt, args: &Value) -> Result<Value, ToolError> {
 fn attack(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, ToolError> {
     let (message, found) = tokens(ctx, args)?;
     let at = chosen(&found, args)?;
-    let t = &at.jwt;
+    let t = signed(at)?;
     let name = arg(args, "attack").ok_or_else(|| bad("jwt_attack needs attack"))?;
     if name == "weak_secret" {
         return weak_secret(t, args);
@@ -392,22 +446,198 @@ fn attack(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, ToolError> {
             )?
         }
         "zero_signature" => editor::attack(t, Attack::ZeroSignature)?,
+        "empty_key" => editor::attack(t, Attack::EmptyKey)?,
+        "key_url" => editor::attack(
+            t,
+            Attack::KeyUrl {
+                header: arg(args, "url_header").unwrap_or("jku"),
+                url: arg(args, "url").ok_or_else(|| bad("key_url needs url"))?,
+                key: key.filter(|k| k.is_private()),
+            },
+        )?,
         other => return Err(bad(format!("unknown attack {other}"))),
     };
     let rows: Vec<Value> = forged
         .iter()
-        .map(|f| answer(json!({"label": f.label}), message.as_deref(), at, &f.token))
+        .map(|f| {
+            let mut row = json!({"label": f.label});
+            if let Some(serve) = &f.serve {
+                row["serve_at_url"] = serve.as_str().into();
+            }
+            answer(row, message.as_deref(), at, &f.token)
+        })
         .collect();
     Ok(json!({ "forged": rows }))
 }
 
+/// What a call gives to decrypt or encrypt with.
+fn with_of(with: &Material) -> Result<editor::With<'_>, ToolError> {
+    match with {
+        Material::Nothing => Err(bad(
+            "give secret (a shared key or password), private_key, public_key or key_id",
+        )),
+        Material::Secret(s) => Ok(editor::With::Secret(s)),
+        Material::Key(k) => Ok(editor::With::Key(k)),
+    }
+}
+
+/// Plaintext as an answer: text when it is UTF-8, and decoded when it is a
+/// signed token.
+fn plaintext_row(plain: &[u8]) -> Value {
+    use base64::Engine;
+    let mut row = json!({});
+    match std::str::from_utf8(plain) {
+        Ok(text) => {
+            row["plaintext"] = text.into();
+            if let Some(inner) = Jwt::parse(text.trim()) {
+                row["nested_token"] = json!({
+                    "algorithm": inner.alg(),
+                    "header": inner.header,
+                    "claims": serde_json::from_slice::<Value>(&inner.payload())
+                        .unwrap_or_else(|_| editor::claims_text(&inner).into()),
+                });
+            }
+        }
+        Err(_) => {
+            row["plaintext_base64"] = base64::engine::general_purpose::STANDARD
+                .encode(plain)
+                .into();
+        }
+    }
+    row
+}
+
+fn decrypt(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, ToolError> {
+    let (_, found) = tokens(ctx, args)?;
+    // Without an index: the first encrypted token of the message.
+    let at = match args.get("index") {
+        Some(_) => chosen(&found, args)?,
+        None => found
+            .iter()
+            .find(|f| f.jwe.is_some())
+            .unwrap_or(chosen(&found, args)?),
+    };
+    let jwe = at
+        .jwe
+        .as_ref()
+        .ok_or_else(|| bad("this token is signed, not encrypted: use jwt_decode"))?;
+    let with = material(ctx, args)?;
+    let plain = editor::decrypt(jwe, with_of(&with)?)?;
+    let mut row = plaintext_row(&plain);
+    row["location"] = at.location.label().into();
+    row["algorithm"] = jwe.alg().into();
+    row["encryption"] = jwe.enc().into();
+    row["header"] = Value::Object(at.jwt.header.clone());
+    Ok(row)
+}
+
+fn encrypt(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, ToolError> {
+    let source = arg(args, "token").is_some()
+        || arg(args, "message").is_some()
+        || args.get("history_id").is_some();
+    let (message, found) = if source {
+        tokens(ctx, args)?
+    } else {
+        (None, Vec::new())
+    };
+    let at = if found.is_empty() {
+        None
+    } else {
+        Some(chosen(&found, args)?)
+    };
+    let old = at.and_then(|f| f.jwe.as_ref());
+    let material = material(ctx, args)?;
+    let with = with_of(&material)?;
+    // A signed token with no plaintext given is wrapped: a nested token.
+    let nested = at.filter(|f| f.jwe.is_none() && arg(args, "plaintext").is_none());
+    let plaintext = match (arg(args, "plaintext"), nested) {
+        (Some(p), _) => p.as_bytes().to_vec(),
+        (None, Some(f)) => f.jwt.raw.clone().into_bytes(),
+        (None, None) => {
+            return Err(bad(
+                "jwt_encrypt needs plaintext, or a signed token to wrap",
+            ));
+        }
+    };
+    let header = match arg(args, "header") {
+        Some(h) => h.to_string(),
+        None => {
+            let fits: Vec<&str> = match &material {
+                Material::Key(k) => k.encryption_algorithms().to_vec(),
+                _ => vec!["dir"],
+            };
+            let old_alg = old.map(editor::Jwe::alg).unwrap_or_default();
+            let alg = arg(args, "algorithm").unwrap_or(if old_alg.is_empty() {
+                fits[0]
+            } else {
+                &old_alg
+            });
+            let old_enc = old.map(editor::Jwe::enc).unwrap_or_default();
+            let enc = arg(args, "encryption").unwrap_or(if old_enc.is_empty() {
+                "A256GCM"
+            } else {
+                &old_enc
+            });
+            let old_header = old.map(editor::Jwe::header_text);
+            editor::jwe_header(old_header.as_deref(), alg, enc, nested.is_some())
+        }
+    };
+    let token = editor::encrypt(&header, &plaintext, with)?;
+    let mut row = json!({ "token": token });
+    if let (Some(message), Some(at)) = (message.as_deref(), at) {
+        row = answer(row, Some(message), at, &token);
+        row["location"] = at.location.label().into();
+    }
+    Ok(row)
+}
+
 fn keys_list(ctx: &ToolCtx<'_>) -> Value {
-    let keys: Vec<Value> = jwt_keys::current(ctx.shared)
-        .keys
-        .iter()
-        .map(JwtKey::public_info)
-        .collect();
-    json!({ "keys": keys })
+    let store = jwt_keys::store(ctx.shared);
+    let mut out = json!({ "keys": store.all().public_info() });
+    if let Some(file) = store.user_file() {
+        out["user_store"] = file.display().to_string().into();
+    }
+    if let Some(problem) = store.user_problem() {
+        out["user_store_problem"] = problem.into();
+    }
+    out
+}
+
+fn keys_edit(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, ToolError> {
+    let store = jwt_keys::store(ctx.shared);
+    let name = || arg(args, "name").ok_or_else(|| bad("give the key a name"));
+    let id = || arg(args, "key_id").ok_or_else(|| bad("give key_id"));
+    let added = |id: String| {
+        let all = store.all();
+        let info = all.find(&id).map(JwtKey::public_info);
+        json!({ "added": info, "store": "user" })
+    };
+    match arg(args, "action") {
+        Some("add") => {
+            let id = match arg(args, "secret") {
+                Some(secret) => {
+                    let base64 = args["secret_base64"].as_bool().unwrap_or(false);
+                    store.add(name()?, secret, true, base64)?
+                }
+                None => {
+                    let text = key_text(args, "key")?
+                        .ok_or_else(|| bad("add needs secret, key or key_path"))?;
+                    store.add(name()?, &text, false, false)?
+                }
+            };
+            Ok(added(id))
+        }
+        Some("generate") => {
+            let kind = arg(args, "type").ok_or_else(|| bad("generate needs type"))?;
+            Ok(added(store.generate(name()?, kind)?))
+        }
+        Some("move_to_user") => {
+            store.move_to_user(id()?)?;
+            Ok(json!({ "moved": id()?, "store": "user" }))
+        }
+        Some("remove") => Ok(json!({ "removed": store.remove(id()?)? })),
+        _ => Err(bad("action is add, generate, move_to_user or remove")),
+    }
 }
 
 /// Handle one of [`specs`]' tools; `None` means another module owns the name.
@@ -417,7 +647,10 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "jwt_decode" => decode(ctx, args),
         "jwt_sign" => sign(ctx, args),
         "jwt_attack" => attack(ctx, args),
+        "jwt_decrypt" => decrypt(ctx, args),
+        "jwt_encrypt" => encrypt(ctx, args),
         "jwt_keys_list" => Ok(keys_list(ctx)),
+        "jwt_keys_edit" => keys_edit(ctx, args),
         _ => return None,
     };
     Some(match result {
@@ -562,5 +795,207 @@ mod tests {
         assert_eq!(none["forged"].as_array().map(Vec::len), Some(3));
         let (ok, refused) = call(&shared, &[], "jwt_decode", json!({}));
         assert!(!ok, "{refused}");
+    }
+
+    fn rfc_vectors() -> Value {
+        serde_json::from_str(include_str!("../../../../support/src/jwe_rfc_vectors.json")).unwrap()
+    }
+
+    #[test]
+    fn an_encrypted_token_of_the_rfc_is_listed_and_decrypted() {
+        let shared = Shared::in_memory();
+        let all = rfc_vectors();
+        let case = &all["rfc7516_a"][2];
+        let token = case["compact"].as_str().unwrap();
+        let message = format!("GET / HTTP/1.1\r\nHost: h.test\r\nCookie: s={token}\r\n\r\n");
+        let (ok, decoded) = call(&shared, &[], "jwt_decode", json!({"message": message}));
+        assert!(ok, "{decoded}");
+        assert_eq!(decoded["tokens"][0]["encrypted"], true);
+        assert_eq!(decoded["tokens"][0]["encryption"], "A128CBC-HS256");
+        assert_eq!(decoded["tokens"][0]["location"], "cookie s");
+
+        let key = json!({"message": message, "secret": case["jwk"]["k"], "secret_base64": true});
+        let (ok, plain) = call(&shared, &[], "jwt_decrypt", key);
+        assert!(ok, "{plain}");
+        assert_eq!(plain["plaintext"], case["plaintext"]);
+        assert_eq!(plain["algorithm"], "A128KW");
+
+        let (ok, wrong) = call(
+            &shared,
+            &[],
+            "jwt_decrypt",
+            json!({"token": token, "secret": "0123456789abcdef"}),
+        );
+        assert!(!ok && wrong.to_string().contains("not the key"), "{wrong}");
+        let (ok, none) = call(&shared, &[], "jwt_decrypt", json!({"token": token}));
+        assert!(!ok && none.to_string().contains("give secret"), "{none}");
+        // Signing and attacking need the token decrypted first.
+        for tool in ["jwt_sign", "jwt_attack"] {
+            let (ok, refused) = call(
+                &shared,
+                &[],
+                tool,
+                json!({"token": token, "attack": "none"}),
+            );
+            assert!(
+                !ok && refused.to_string().contains("decrypt it first"),
+                "{refused}"
+            );
+        }
+        let (ok, signed) = call(
+            &shared,
+            &[],
+            "jwt_decrypt",
+            json!({"token": ALICE, "secret": "s"}),
+        );
+        assert!(
+            !ok && signed.to_string().contains("signed, not encrypted"),
+            "{signed}"
+        );
+    }
+
+    #[test]
+    fn a_key_of_the_users_store_wraps_a_token_and_reads_it_back() {
+        let shared = Shared::in_memory();
+        let (ok, made) = call(
+            &shared,
+            &[],
+            "jwt_keys_edit",
+            json!({"action": "generate", "name": "enc", "type": "EC P-256"}),
+        );
+        assert!(ok, "{made}");
+        assert_eq!(made["added"]["type"], "EC P-256");
+        assert_eq!(made["added"]["encryption_algorithms"][0], "ECDH-ES");
+        assert!(!made.to_string().contains("PRIVATE KEY"), "{made}");
+        // Not in the project's section: a saved project carries no key.
+        assert!(jwt_keys::current(&shared).is_empty());
+
+        let message =
+            format!("GET / HTTP/1.1\r\nHost: h.test\r\nAuthorization: Bearer {ALICE}\r\n\r\n");
+        let (ok, wrapped) = call(
+            &shared,
+            &[],
+            "jwt_encrypt",
+            json!({"message": message, "key_id": "enc", "encryption": "A128GCM"}),
+        );
+        assert!(ok, "{wrapped}");
+        let token = wrapped["token"].as_str().unwrap();
+        assert_eq!(token.split('.').count(), 5);
+        let rewritten = wrapped["message"].as_str().unwrap();
+        assert!(rewritten.contains(&format!("Bearer {token}\r\n")) && !rewritten.contains(ALICE));
+
+        let (ok, read) = call(
+            &shared,
+            &[],
+            "jwt_decrypt",
+            json!({"message": rewritten, "key_id": "enc"}),
+        );
+        assert!(ok, "{read}");
+        assert_eq!(read["plaintext"], ALICE);
+        assert_eq!(read["header"]["cty"], "JWT");
+        assert_eq!(read["nested_token"]["claims"]["sub"], "alice");
+
+        // Plain text under a password, with the header written by hand.
+        let (ok, sealed) = call(
+            &shared,
+            &[],
+            "jwt_encrypt",
+            json!({
+                "plaintext": "{\"admin\":true}",
+                "secret": "pass phrase",
+                "header": r#"{"alg":"PBES2-HS256+A128KW","enc":"A128CBC-HS256","p2c":1000}"#,
+            }),
+        );
+        assert!(ok, "{sealed}");
+        let (ok, opened) = call(
+            &shared,
+            &[],
+            "jwt_decrypt",
+            json!({"token": sealed["token"], "secret": "pass phrase"}),
+        );
+        assert!(ok, "{opened}");
+        assert_eq!(opened["plaintext"], "{\"admin\":true}");
+    }
+
+    #[test]
+    fn the_key_store_is_edited_and_never_shows_material() {
+        let shared = Shared::in_memory();
+        let store = jwt_keys::store(&shared);
+        let old = store
+            .update(|k| k.add("team", "an-old-project-secret", true, false))
+            .unwrap();
+        let (ok, added) = call(
+            &shared,
+            &[],
+            "jwt_keys_edit",
+            json!({"action": "add", "name": "mine", "secret": "a-very-private-secret"}),
+        );
+        assert!(ok, "{added}");
+        let (ok, listed) = call(&shared, &[], "jwt_keys_list", json!({}));
+        assert!(ok, "{listed}");
+        assert_eq!(listed["keys"][0]["name"], "mine");
+        assert_eq!(listed["keys"][0]["store"], "user");
+        assert_eq!(listed["keys"][1]["store"], "project");
+
+        let (ok, moved) = call(
+            &shared,
+            &[],
+            "jwt_keys_edit",
+            json!({"action": "move_to_user", "key_id": old}),
+        );
+        assert!(ok, "{moved}");
+        assert!(jwt_keys::current(&shared).is_empty());
+        let (_, listed) = call(&shared, &[], "jwt_keys_list", json!({}));
+        assert_eq!(listed["keys"][1]["store"], "user");
+
+        let (ok, removed) = call(
+            &shared,
+            &[],
+            "jwt_keys_edit",
+            json!({"action": "remove", "key_id": old}),
+        );
+        assert!(ok && removed["removed"] == true, "{removed}");
+        let (ok, unknown) = call(&shared, &[], "jwt_keys_edit", json!({"action": "drop"}));
+        assert!(!ok, "{unknown}");
+        for answer in [&added, &listed, &moved] {
+            let text = answer.to_string();
+            assert!(
+                !text.contains("private-secret") && !text.contains("project-secret"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_key_url_attack_returns_the_key_set_to_serve() {
+        let shared = Shared::in_memory();
+        call(
+            &shared,
+            &[],
+            "jwt_keys_edit",
+            json!({"action": "generate", "name": "k", "type": "EC P-256"}),
+        );
+        let (ok, made) = call(
+            &shared,
+            &[],
+            "jwt_attack",
+            json!({"token": ALICE, "attack": "key_url", "url": "https://a.test/jwks", "key_id": "k"}),
+        );
+        assert!(ok, "{made}");
+        let row = &made["forged"][0];
+        let set: Value = serde_json::from_str(row["serve_at_url"].as_str().unwrap()).unwrap();
+        let token = Jwt::parse(row["token"].as_str().unwrap()).unwrap();
+        assert_eq!(token.header["jku"], "https://a.test/jwks");
+        assert_eq!(set["keys"][0]["kid"], token.header["kid"]);
+        let (ok, empty) = call(
+            &shared,
+            &[],
+            "jwt_attack",
+            json!({"token": ALICE, "attack": "empty_key"}),
+        );
+        assert!(
+            ok && empty["forged"].as_array().unwrap().len() == 3,
+            "{empty}"
+        );
     }
 }

@@ -461,12 +461,12 @@ fn logger_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     crate::net::sync_logger(shared);
     let (mut kept, rules): (Vec<_>, _) = {
         let store = crate::net::log_store(shared);
-        let state = store.lock();
-        let rows = state.logger.entries.iter();
+        let mut state = store.lock();
+        let items = state.items(&shared.history);
+        let rows = state.logger.rows(.., &items);
         let kept = rows
             .filter(|x| tool.is_none_or(|t| x.tool.eq_ignore_ascii_case(t)))
             .filter(|x| host.is_none_or(|h| x.host.eq_ignore_ascii_case(h)))
-            .cloned()
             .collect();
         (kept, state.rules.clone())
     };

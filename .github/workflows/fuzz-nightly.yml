@@ -67,7 +67,7 @@ jobs:
         working-directory: app
         run: |
           set -o pipefail
-          cargo +1.100.0 test -p webprobe-core --lib nightly_fuzz_sweep -- --ignored --nocapture 2>&1 | tee "$GITHUB_WORKSPACE/fuzz.log"
+          cargo +1.100.0 test -p webprobe-check-tests --lib nightly_fuzz_sweep -- --ignored --nocapture 2>&1 | tee "$GITHUB_WORKSPACE/fuzz.log"
       - name: File an issue on a crash
         if: failure()
         env:
@@ -82,7 +82,7 @@ jobs:
             echo ""
             echo "Reproduce the failing seed:"
             echo '```sh'
-            grep -o 'WEBPROBE_FUZZ_SEED_START=[0-9]* WEBPROBE_FUZZ_SEED_COUNT=1 cargo test[^ ]* -p webprobe-core --lib nightly_fuzz_sweep -- --ignored' fuzz.log | head -1
+            grep -o 'WEBPROBE_FUZZ_SEED_START=[0-9]* WEBPROBE_FUZZ_SEED_COUNT=1 cargo test[^ ]* -p webprobe-check-tests --lib nightly_fuzz_sweep -- --ignored' fuzz.log | head -1
             echo '```'
           } > issue-body.md
           OPEN=$(gh issue list --state open --limit 50 --json number,title --jq '.[] | select(.title | startswith("[fuzz] nightly sweep crash")) | .number' | head -1)
