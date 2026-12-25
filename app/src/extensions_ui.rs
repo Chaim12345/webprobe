@@ -1200,6 +1200,9 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         });
     }
     ui.add_space(6.0);
+    // At startup they are started one after another, which takes a while: the
+    // table has only those that run already.
+    let loading = webprobe_core::ext_host::with_host(&app.shared, |h| h.startup_loading);
     // #1003: Burp's Search above the Installed table (it matches names).
     ui.horizontal(|ui| {
         ui.add_space(8.0 + 90.0 + 8.0);
@@ -1209,6 +1212,10 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                 .desired_width(260.0)
                 .hint_text("Extension name"),
         );
+        if loading {
+            ui.spinner();
+            ui.label("Starting the installed extensions");
+        }
     });
     let mut action: Option<&str> = None;
     // The selected extension, when it has stopped and can be started again.
@@ -1261,7 +1268,9 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         let mut st = app.ext.table.clone();
         let mut rows = rows;
         // #1703: say why the list is empty.
-        st.empty_message = Some(if search.trim().is_empty() {
+        st.empty_message = Some(if loading {
+            String::new()
+        } else if search.trim().is_empty() {
             "No extensions installed. Add one with the Add button.".into()
         } else {
             "No extension matches the search.".into()
@@ -3052,6 +3061,40 @@ mod installed_table_tests {
         assert_eq!(rows, [row(0, "one.jar"), row(1, "two.jar")]);
         webprobe_core::ext_host::with_host(&shared, |h| assert!(h.not_loaded.is_empty()));
         assert_eq!(ext_store::current(&shared), list);
+    }
+
+    /// While the installed extensions are being started, the page says so and
+    /// not that there are none.
+    #[test]
+    fn a_page_opened_during_the_start_does_not_say_there_are_none() {
+        let shared = webprobe_core::net::Shared::in_memory();
+        let mut app = crate::App::new(shared.clone());
+        let mut painted = |loading: bool| -> String {
+            webprobe_core::ext_host::with_host(&shared, |h| h.startup_loading = loading);
+            let ctx = eframe::egui::Context::default();
+            let out = ctx.run_ui(Default::default(), |ui| {
+                super::extensions_installed(&mut app, ui);
+            });
+            let texts: Vec<String> = (out.shapes.iter())
+                .filter_map(|cs| match &cs.shape {
+                    eframe::egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect();
+            out.drop_without_applying_deltas();
+            texts.join("\n")
+        };
+        let (none, starting) = (
+            "No extensions installed",
+            "Starting the installed extensions",
+        );
+        let during = painted(true);
+        assert!(
+            during.contains(starting) && !during.contains(none),
+            "{during}"
+        );
+        let after = painted(false);
+        assert!(after.contains(none) && !after.contains(starting), "{after}");
     }
 
     /// #1210: a raised event is not an error. InQL's "InQL Started" info

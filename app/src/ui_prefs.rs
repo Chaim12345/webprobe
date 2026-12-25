@@ -512,6 +512,9 @@ pub struct SidePanel {
     pub open_widgets: Vec<String>,
     /// Inspector sections (by name) left out.
     pub hidden_widgets: Vec<String>,
+    /// Inspector sections (by name) that show long names and values whole, on
+    /// several lines.
+    pub wrapped_widgets: Vec<String>,
 }
 
 /// Settings that concern the whole program: start-up, closing, temporary

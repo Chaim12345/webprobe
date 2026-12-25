@@ -4,8 +4,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 364 |
-| missing | 16 |
+| present | 366 |
+| missing | 14 |
 | not planned | 46 |
 | not a control | 15 |
 
@@ -395,6 +395,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | column | Intermediate CA | Settings [Settings] > Settings > Network > TLS | Settings > Network > TLS > Server TLS certificates |
 | present | label | Allowed redirect types | Settings [Settings] > Settings > Network > HTTP | "Redirections" |
 | present | check box | Remove 100 Continue headers | Settings [Settings] > Settings > Network > HTTP | "Keep interim responses" is the opposite of the first; they are always understood |
+| present | column | Wrap text | Settings [Settings] > Settings > User interface > Side panel | User interface > Side panel |
 | present | label | Message editor request views | Settings [Settings] > Settings > User interface > Message editor | User interface > Message editor |
 | present | label | Message editor response views | Settings [Settings] > Settings > User interface > Message editor | User interface > Message editor |
 | present | button | Change font ... | Settings [Settings] > Settings > User interface > Message editor | Settings > User interface > Message editor: a font file |
@@ -443,6 +444,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | check box | Strip Connection header over HTTP/2 | Settings [Settings] > Settings > Tools > Repeater | Tools > Repeater, and the Repeater menu |
 | present | label | Streaming response timeout (seconds) | Settings [Settings] > Settings > Tools > Repeater | Tools > Repeater, and the Repeater menu |
 | present | option | Ungrouped | Settings [Settings] > Settings > Tools > Repeater | Tools > Repeater, and the Repeater menu |
+| present | button | Clear all | Settings [Settings] > Settings > Tools > Burp's browser | Tools > Embedded browser |
 | present | label | Include in scope | Settings [Settings] > Settings > Project > Scope | Project > Scope |
 | present | label | Exclude from scope | Settings [Settings] > Settings > Project > Scope | Project > Scope |
 | present | column | Prefix | Settings [Settings] > Settings > Project > Scope | Project > Scope |
@@ -490,7 +492,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | button | Change... | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | column | Created | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | button | Select file ... | Settings [Settings] > Settings > Extensions > Core extension settings | the browse button beside the path |
-| missing | column | Wrap text | Settings [Settings] > Settings > User interface > Side panel | UG-19: one switch for all, not one for each widget |
 | missing | label | HTML rendering | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | check box | Make additional HTTP requests if required to render the page | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | label | Title bar actions | Settings [Settings] > Settings > User interface > Display | UG-19 |
@@ -499,7 +500,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | missing | check box | Log performance data to a local directory: | Settings [Settings] > Settings > Suite > Performance | UG-19 |
 | missing | label | Ruby environment | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | missing | label | Location of JRuby JAR file | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
-| missing | button | Clear all | Settings [Settings] > Settings > Tools > Burp's browser | UG-19: Burp's browser data is cleared from its settings page |
 | not planned | button | Expand all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |
 | not planned | button | Collapse all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |
 | not planned | check box | Include agent browser traffic in Proxy history | Settings [Settings] > Settings > Tools | Burp's AI agent |

@@ -278,7 +278,7 @@ fn interception_edits_and_drops_in_both_directions() {
             std::thread::spawn(move || {
                 loop {
                     if let Some(item) = shared.intercept.queue.lock().pop() {
-                        let _ = item.tx.send(reply);
+                        let _ = item.tx.send(reply.map(String::into_bytes));
                         return;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -476,8 +476,8 @@ fn a_held_message_stops_only_the_messages_behind_it() {
         wait_for_held(&shared, 1);
         let item = shared.intercept.queue.lock().remove(0);
         assert_eq!(item.edited, text);
-        item.tx.send(Some(format!("{text}!"))).unwrap();
         let sent = format!("{text}!").into_bytes();
+        item.tx.send(Some(sent.clone())).unwrap();
         assert_eq!(next_frame(&mut server), (0x81, sent));
     }
     drop(server);
@@ -527,7 +527,7 @@ fn what_a_server_said_before_it_closed_still_reaches_the_client() {
         wait_for_held(&shared, 1);
         let item = shared.intercept.queue.lock().remove(0);
         assert_eq!(item.edited, text);
-        item.tx.send(Some(item.edited.clone())).unwrap();
+        item.tx.send(Some(item.bytes)).unwrap();
         assert_eq!(next_frame(&mut client), (0x81, text.as_bytes().to_vec()));
     }
     relay.join().unwrap();

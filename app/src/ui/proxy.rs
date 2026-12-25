@@ -98,7 +98,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
                     i.host.clone(),
                     i.port,
                     // Copied only when the row was just selected.
-                    (app.icpt.cur != Some(i.id)).then(|| i.edited.clone()),
+                    (app.icpt.cur != Some(i.id)).then(|| i.bytes.clone()),
                     i.kind,
                     q.len(),
                 )
@@ -211,7 +211,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
     });
     ui.add_space(8.0);
 
-    let Some((id, host, port, edited, kind, _)) = head else {
+    let Some((id, host, port, opened, kind, _)) = head else {
         ui.add_space(ui.available_height() * 0.28);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(theme::icon::TRAFFIC_SIGNAL).size(56.0).color(c(0x26649D)));
@@ -237,21 +237,10 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         });
         return;
     };
-    if let Some(edited) = edited {
+    if let Some(bytes) = opened {
         // Switching rows keeps the edit made to the previous message.
-        if let Some(prev) = app.icpt.cur
-            && let Some(item) = app
-                .shared
-                .intercept
-                .queue
-                .lock()
-                .iter_mut()
-                .find(|i| i.id == prev)
-        {
-            item.edited = app.icpt.text.clone();
-        }
-        app.icpt.cur = Some(id);
-        app.icpt.text = edited;
+        app.icpt.store(&app.shared);
+        app.icpt.open(id, bytes);
     }
     let table_h = (rows.len() as f32 * 20.0 + 4.0).clamp(24.0, 140.0);
     crate::repeater_ops::intercept_table(ui, &app.shared, &mut app.rops, &rows, table_h);
@@ -303,7 +292,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
             text: Some(&app.icpt.text),
         };
         let edit = app.ext.follow.show(&app.shared, ui.ctx(), shown, || {
-            let request = crate::ext_follow::request_of(&app.icpt.text);
+            let request = app.icpt.bytes();
             let service = webprobe_core::ext_host::HttpService::new(&host, port, https);
             move |_: &net::Shared| {
                 crate::ext_follow::fits(request.len(), 0).then(|| {
@@ -316,8 +305,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
             }
         });
         if let Some(raw) = edit {
-            util::remember_binary_body(&raw);
-            app.icpt.text = String::from_utf8_lossy(&raw).into_owned();
+            app.icpt.set_bytes(raw);
         }
         app.icpt.pane.editors = app.ext.follow.editors(false);
     }
@@ -334,37 +322,26 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         app.ext.follow.raise(&app.shared, ui.ctx(), editor);
     }
     if let Some(to) = convert {
-        crate::convert_body_ui::apply(&mut app.icpt.text, to);
+        let binary = util::binary_body_of_raw(&app.icpt.bytes()).is_some();
+        if crate::convert_body_ui::convert(&mut app.icpt.text, to, binary) {
+            app.icpt.set_bytes(app.icpt.bytes());
+        }
     }
     if forward || drop {
+        app.icpt.store(&app.shared);
         let all = if drop {
             app.icpt.drop_all
         } else {
             app.icpt.fwd_all
         };
         if all {
-            if let Some(item) = app
-                .shared
-                .intercept
-                .queue
-                .lock()
-                .iter_mut()
-                .find(|i| i.id == id)
-            {
-                item.edited = app.icpt.text.clone();
-            }
             let n = net::intercept_release_all(&app.shared, drop);
             app.shared.log(&webprobe_core::util::plurals(format!(
                 "{} {n} held message(s)",
                 if drop { "dropped" } else { "forwarded" }
             )));
         } else {
-            net::intercept_release(
-                &app.shared,
-                id,
-                drop,
-                (!drop).then(|| app.icpt.text.clone()),
-            );
+            net::intercept_release(&app.shared, id, drop, None);
             app.shared.log(&format!(
                 "{} {host} message",
                 if drop { "dropped" } else { "forwarded" }
@@ -416,19 +393,21 @@ pub(crate) fn edit_target_window(app: &mut App, ui: &mut Ui) {
                         crate::repeater_ops::normalize_target_host(&app.icpt.target_host)
                     && let Some(id) = app.icpt.target_id
                 {
+                    let shown = app.icpt.cur == Some(id);
+                    if shown {
+                        app.icpt.store(&app.shared);
+                    }
                     let mut q = app.shared.intercept.queue.lock();
                     if let Some(item) = q.iter_mut().find(|i| i.id == id) {
-                        let src = if app.icpt.cur == Some(id) {
-                            app.icpt.text.as_str()
-                        } else {
-                            item.edited.as_str()
-                        };
-                        let updated = crate::repeater_ops::retarget_request(src, &host, port);
-                        item.edited = updated.clone();
+                        item.set_text(crate::repeater_ops::retarget_request(
+                            &item.edited,
+                            &host,
+                            port,
+                        ));
                         item.host = host;
                         item.port = port;
-                        if app.icpt.cur == Some(id) {
-                            app.icpt.text = updated;
+                        if shown {
+                            app.icpt.set_bytes(item.bytes.clone());
                         }
                     }
                 }
@@ -445,17 +424,9 @@ pub(crate) fn edit_target_window(app: &mut App, ui: &mut Ui) {
 /// Intercept on/off. Turning it off releases every held message unchanged
 /// except for edits already made, as Burp forwards automatically while off.
 pub(crate) fn set_intercept(app: &mut App, on: bool) {
-    if !on
-        && let Some(id) = app.icpt.cur.take()
-        && let Some(item) = app
-            .shared
-            .intercept
-            .queue
-            .lock()
-            .iter_mut()
-            .find(|i| i.id == id)
-    {
-        item.edited = app.icpt.text.clone();
+    if !on {
+        app.icpt.store(&app.shared);
+        app.icpt.cur = None;
     }
     net::set_intercept(&app.shared, on);
 }

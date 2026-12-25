@@ -112,7 +112,7 @@ fn turning_interception_off_forwards_the_current_edited_text() {
         always(),
     );
     wait_queue(&shared, 1);
-    shared.intercept.queue.lock()[0].edited = "changed in the editor".into();
+    shared.intercept.queue.lock()[0].set_text("changed in the editor".into());
     assert_eq!(net::set_intercept(&shared, false), 1);
     let out = out_of(&rx);
     let (op, masked, payload, used) = parse_ws_frame(&out.forward).unwrap();
@@ -244,7 +244,7 @@ fn release_all_releases_held_http_and_websocket_items() {
             900,
             "h",
             80,
-            "GET / HTTP/1.1\r\n\r\n".into(),
+            "GET / HTTP/1.1\r\n\r\n",
             tx,
             InterceptKind::Request { https: false },
         ));
@@ -253,7 +253,7 @@ fn release_all_releases_held_http_and_websocket_items() {
             901,
             "h",
             80,
-            "HTTP/1.1 200 OK\r\n\r\n".into(),
+            "HTTP/1.1 200 OK\r\n\r\n",
             tx,
             InterceptKind::Response { https: false },
         ));
@@ -269,8 +269,8 @@ fn release_all_releases_held_http_and_websocket_items() {
             assert_eq!((http, resp), (None, None));
             assert!(ws.forward.is_empty());
         } else {
-            assert_eq!(http.as_deref(), Some("GET / HTTP/1.1\r\n\r\n"));
-            assert_eq!(resp.as_deref(), Some("HTTP/1.1 200 OK\r\n\r\n"));
+            assert_eq!(http.as_deref(), Some(b"GET / HTTP/1.1\r\n\r\n".as_slice()));
+            assert_eq!(resp.as_deref(), Some(b"HTTP/1.1 200 OK\r\n\r\n".as_slice()));
             assert_eq!(ws.forward, wire);
         }
     }
@@ -285,7 +285,7 @@ fn held_http_and_websocket_items_get_distinct_ids_and_release_the_right_one() {
         http_id,
         "h",
         80,
-        "GET / HTTP/1.1\r\n\r\n".into(),
+        "GET / HTTP/1.1\r\n\r\n",
         tx,
         InterceptKind::Request { https: false },
     ));
@@ -305,7 +305,7 @@ fn held_http_and_websocket_items_get_distinct_ids_and_release_the_right_one() {
     assert!(net::intercept_release(&shared, http_id, false, None));
     assert_eq!(
         http_rx.recv_timeout(DEADLINE).unwrap().as_deref(),
-        Some("GET / HTTP/1.1\r\n\r\n")
+        Some(b"GET / HTTP/1.1\r\n\r\n".as_slice())
     );
 }
 
@@ -377,13 +377,13 @@ fn turning_interception_off_forwards_a_held_http_request_through_the_proxy() {
 
 // ------------------------------------------------------------------ intercept_wait
 
-fn push_item(shared: &Shared, id: u64) -> Receiver<Option<String>> {
+fn push_item(shared: &Shared, id: u64) -> Receiver<Option<Vec<u8>>> {
     let (tx, rx) = mpsc::channel();
     shared.intercept.queue.lock().push(InterceptItem::new(
         id,
         "h",
         0,
-        "x".into(),
+        "x",
         tx,
         InterceptKind::WebSocket { to_server: true },
     ));
@@ -395,10 +395,10 @@ fn intercept_wait_returns_the_verdict() {
     let shared = Shared::new();
     let rx = push_item(&shared, 1);
     let item = shared.intercept.queue.lock().remove(0);
-    item.tx.send(Some("edited".into())).unwrap();
+    item.tx.send(Some(b"edited".to_vec())).unwrap();
     assert_eq!(
         net::intercept_wait(&shared, 1, &rx, &|| true),
-        Some("edited".to_string())
+        Some(b"edited".to_vec())
     );
     item.tx.send(None).unwrap();
     assert_eq!(
@@ -454,7 +454,7 @@ fn intercept_wait_keeps_waiting_while_the_connection_lives_and_a_release_arrives
     });
     assert_eq!(
         net::intercept_wait(&shared, 1, &rx, &|| true),
-        Some("late edit".to_string())
+        Some(b"late edit".to_vec())
     );
     assert!(releaser.join().unwrap());
 }

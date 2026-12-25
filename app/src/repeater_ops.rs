@@ -3297,9 +3297,9 @@ fn held_cells(shared: &net::Shared, i: &net::InterceptItem, listener: u16) -> Ve
     };
     let (kind, dir, method, url, status, tls) = match i.kind {
         net::InterceptKind::Request { https } => {
-            let parts = util::parse_http(i.edited.as_bytes());
+            let parts = util::parse_http(&i.bytes);
             let svc = Service::new(&i.host, i.port, https);
-            row.req_raw = i.edited.as_bytes().to_vec().into();
+            row.req_raw = i.bytes.clone().into();
             row.path = request_path(&parts.path).to_string();
             (
                 "HTTP",
@@ -3311,9 +3311,9 @@ fn held_cells(shared: &net::Shared, i: &net::InterceptItem, listener: u16) -> Ve
             )
         }
         net::InterceptKind::Response { https } => {
-            let parts = util::parse_http(i.edited.as_bytes());
+            let parts = util::parse_http(&i.bytes);
             let svc = Service::new(&i.host, i.port, https);
-            row.resp_raw = Some(i.edited.as_bytes().to_vec().into());
+            row.resp_raw = Some(i.bytes.clone().into());
             row.req_raw = format!("{} {} HTTP/1.1\r\n\r\n", i.method, i.url)
                 .into_bytes()
                 .into();
@@ -3374,7 +3374,7 @@ fn held_cells(shared: &net::Shared, i: &net::InterceptItem, listener: u16) -> Ve
         method,
         url,
         status,
-        i.edited.len().to_string(),
+        i.bytes.len().to_string(),
         // IP, the response timers, WebSocket ID and Notes: not known
         // for a held message yet.
         String::new(),
@@ -5786,6 +5786,18 @@ mod tests {
     fn find(texts: &[(String, egui::Pos2)], text: &str) -> egui::Pos2 {
         let hit = texts.iter().find(|(t, _)| t == text);
         hit.unwrap_or_else(|| panic!("{text} is not drawn")).1
+    }
+
+    #[test]
+    fn a_held_messages_length_is_that_of_its_bytes() {
+        let shared = net::Shared::in_memory();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let message = b"POST / HTTP/1.1\r\nHost: a.test\r\n\r\n\x89PNG\xff\xfe";
+        let kind = net::InterceptKind::Request { https: false };
+        let item = net::InterceptItem::new(1, "a.test", 80, message, tx, kind);
+        let cells = held_cells(&shared, &item, 8080);
+        let length = INTERCEPT_COLUMNS.iter().position(|c| c.0 == "Length");
+        assert_eq!(cells[length.unwrap()], message.len().to_string());
     }
 
     #[test]

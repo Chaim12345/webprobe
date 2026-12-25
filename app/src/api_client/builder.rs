@@ -299,6 +299,9 @@ fn auth_name(a: &Auth) -> &'static str {
         Auth::AwsSigV4(_) => "AWS Signature",
         Auth::Hmac(_) => "HMAC",
         Auth::OAuth2(_) => "OAuth 2.0",
+        Auth::OAuth1(_) => "OAuth 1.0",
+        Auth::Hawk(_) => "Hawk",
+        Auth::EdgeGrid(_) => "Akamai EdgeGrid",
         Auth::Other { .. } => "Imported",
     }
 }
@@ -378,7 +381,10 @@ fn auth(tab: &mut RequestTab, ui: &mut Ui) {
                 changed |= field(ui, "Username", username, false);
                 changed |= field(ui, "Password", password, true);
             }
-            Auth::AwsSigV4(c) => changed |= super::auth::aws_fields(ui, c),
+            Auth::AwsSigV4(c) => changed |= crate::signing_ui::aws_fields(ui, c),
+            Auth::OAuth1(c) => changed |= crate::signing_ui::oauth1_fields(ui, c),
+            Auth::Hawk(c) => changed |= crate::signing_ui::hawk_fields(ui, c),
+            Auth::EdgeGrid(c) => changed |= crate::signing_ui::edgegrid_fields(ui, c),
             Auth::Hmac(c) => changed |= super::auth::hmac_fields(ui, c),
             Auth::OAuth2(c) => changed |= super::auth::oauth_fields(ui, c),
             Auth::Other { .. } => {

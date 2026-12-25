@@ -201,8 +201,86 @@ impl SiteFilter {
 
 pub use crate::site_nodes::{MapNode, node_holds, path_segments};
 
-/// An issue as the site map marks it: (host, path, severity rank; 0 = High).
-pub type IssueMark = (String, String, usize);
+/// An issue as the site map marks it.
+#[derive(Clone, Debug)]
+pub struct IssueMark {
+    pub host: String,
+    pub path: String,
+    /// Its severity; 0 = High.
+    pub rank: usize,
+    pub place: Place,
+}
+
+/// What an issue says of the port and protocol it was found on. It keeps only
+/// the name of its host.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Place {
+    /// By the URL an extension gave: whether it is https, and the port.
+    service: Option<(bool, u16)>,
+    /// The port that its request names.
+    port: Option<u16>,
+}
+
+impl Place {
+    pub fn of(issue: &crate::scan::ScanIssue) -> Self {
+        let service = issue.base_url.as_deref().and_then(service_of);
+        let named = |e: &crate::scan::ScanEvidence| named_port(&e.request, &issue.host);
+        let port = match service {
+            Some(_) => None,
+            None => issue.evidence.iter().find_map(named),
+        };
+        Place { service, port }
+    }
+
+    /// Whether the issue may be on an origin with this service
+    /// ([`service_of`]) of its host.
+    pub fn may_be(self, origin: Option<(bool, u16)>) -> bool {
+        if self.service.is_some() {
+            return self.service == origin;
+        }
+        !matches!((self.port, origin), (Some(named), Some((_, port))) if named != port)
+    }
+
+    /// Whether [`Self::may_be`] is all there is to ask.
+    pub fn is_certain(self) -> bool {
+        self.service.is_some()
+    }
+}
+
+/// Whether a URL or an origin is https, and its port.
+pub fn service_of(url: &str) -> Option<(bool, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let https = scheme.eq_ignore_ascii_case("https");
+    if !https && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let port = match authority[origin_host(authority).len()..].strip_prefix(':') {
+        Some(port) => port.parse().ok()?,
+        None if https => 443,
+        None => 80,
+    };
+    Some((https, port))
+}
+
+/// The port the Host header of `request` names for `host`.
+fn named_port(request: &[u8], host: &str) -> Option<u16> {
+    let end = webprobe_core::util::find_head_end(request).unwrap_or(request.len());
+    let head = String::from_utf8_lossy(&request[..end.min(16 * 1024)]);
+    let authority = head
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("host"))?
+        .1
+        .trim();
+    let name = origin_host(authority);
+    if !name.eq_ignore_ascii_case(host) {
+        return None;
+    }
+    authority[name.len()..].strip_prefix(':')?.parse().ok()
+}
 
 /// An item of the site map: whether it is the crawler's, and its id. Proxy
 /// history and crawler items number independently.
@@ -411,15 +489,29 @@ impl SiteContents {
             return;
         }
         self.marked = key;
-        let mut by_host: HashMap<&str, Vec<&IssueMark>> = HashMap::new();
-        for i in issues {
-            by_host.entry(&i.0).or_default().push(i);
-        }
+        let mut by_host: HashMap<&str, Vec<_>> = HashMap::new();
         for (origin, node) in &mut self.tree {
             node.clear_marks();
             node.in_scope = in_scope(origin);
-            for (_, path, rank) in by_host.get(origin_host(origin)).into_iter().flatten() {
-                node.mark(path, (*rank).min(3) as u8);
+            let of_host = by_host.entry(origin_host(origin)).or_default();
+            of_host.push((service_of(origin), node));
+        }
+        for issue in issues {
+            let Some(origins) = by_host.get_mut(issue.host.as_str()) else {
+                continue;
+            };
+            // On the origins that have its path; on all it may be on when none
+            // of them has it, so that no issue goes without a mark.
+            let place = issue.place;
+            let mut on: Vec<&mut MapNode> = (origins.iter_mut())
+                .filter(|(service, _)| place.may_be(*service))
+                .map(|(_, node)| &mut **node)
+                .collect();
+            if !place.is_certain() && on.iter().any(|node| node.has(&issue.path)) {
+                on.retain(|node| node.has(&issue.path));
+            }
+            for node in on {
+                node.mark(&issue.path, issue.rank.min(3) as u8);
             }
         }
     }
@@ -647,18 +739,27 @@ mod tests {
         let prefix = if prefix.is_empty() { "/" } else { prefix };
         issues
             .iter()
-            .filter(|(h, p, _)| h == host && node_holds(p, prefix))
-            .map(|(_, _, rank)| *rank)
+            .filter(|i| i.host == host && node_holds(&i.path, prefix))
+            .map(|i| i.rank)
             .min()
+    }
+
+    fn mark(host: &str, path: &str, rank: usize) -> IssueMark {
+        IssueMark {
+            host: host.into(),
+            path: path.into(),
+            rank,
+            place: Place::default(),
+        }
     }
 
     #[test]
     fn worst_issue_takes_the_most_severe_under_a_node() {
         let issues = vec![
-            ("a.test".to_string(), "/shop/cart".to_string(), 2),
-            ("a.test".to_string(), "/shop/pay".to_string(), 0),
-            ("a.test".to_string(), "/blog".to_string(), 3),
-            ("b.test".to_string(), "/shop".to_string(), 1),
+            mark("a.test", "/shop/cart", 2),
+            mark("a.test", "/shop/pay", 0),
+            mark("a.test", "/blog", 3),
+            mark("b.test", "/shop", 1),
         ];
         assert_eq!(worst_issue(&issues, "a.test", "/"), Some(0));
         assert_eq!(worst_issue(&issues, "a.test", "/shop/cart"), Some(2));
@@ -667,9 +768,9 @@ mod tests {
         assert_eq!(worst_issue(&issues, "b.test", ""), Some(1));
         // A file node is not marked by a longer sibling or a child path.
         let more = vec![
-            ("a.test".to_string(), "/apple".to_string(), 0),
-            ("a.test".to_string(), "/app/child".to_string(), 1),
-            ("a.test".to_string(), "/app?x=1".to_string(), 2),
+            mark("a.test", "/apple", 0),
+            mark("a.test", "/app/child", 1),
+            mark("a.test", "/app?x=1", 2),
         ];
         assert_eq!(worst_issue(&more, "a.test", "/app"), Some(2));
         assert_eq!(worst_issue(&more, "a.test", "/app/"), Some(1));
@@ -794,13 +895,63 @@ mod tests {
         let shared = Shared::in_memory();
         shared.history.push(entry(2, &path, "200"));
         let mut c = anew(&shared, &SiteFilter::default(), &|_| true);
-        c.mark(&[("a.test".into(), path, 0)], "1", &|_| true);
+        c.mark(&[mark("a.test", &path, 0)], "1", &|_| true);
         let (mut levels, mut node) = (0, c.tree.values().next().unwrap());
         while let Some(next) = node.children.values().next() {
             assert_eq!(next.worst, Some(0));
             (levels, node) = (levels + 1, next);
         }
         assert_eq!(levels, MAX_LEVELS);
+    }
+
+    /// An issue is marked on the port and protocol it was found on, not on
+    /// every one its host has.
+    #[test]
+    fn an_issue_is_marked_on_the_origin_it_was_found_on() {
+        let shared = Shared::in_memory();
+        let origins = [(false, 80), (true, 443), (false, 8080)];
+        for (n, (https, port)) in origins.into_iter().enumerate() {
+            for (k, path) in ["/shared", ["/only80", "/only443", "/only8080"][n]]
+                .into_iter()
+                .enumerate()
+            {
+                let entry = entry((n * 2 + k + 1) as u64, path, "200");
+                shared.history.push(HistEntry {
+                    host: "a.test".into(),
+                    https,
+                    port,
+                    ..entry
+                });
+            }
+        }
+        let mut c = anew(&shared, &SiteFilter::default(), &|_| true);
+        let mut marked = |path: &str, base_url: Option<&str>, request: &str| -> Vec<bool> {
+            let issue = crate::scan::ScanIssue {
+                host: "a.test".into(),
+                path: path.into(),
+                base_url: base_url.map(Into::into),
+                evidence: vec![crate::scan::ScanEvidence::new(request.as_bytes(), None)],
+                ..Default::default()
+            };
+            let issue = IssueMark {
+                place: Place::of(&issue),
+                ..mark("a.test", path, 0)
+            };
+            c.mark(&[issue], &format!("{path}{base_url:?}{request}"), &|_| true);
+            (["http://a.test", "https://a.test", "http://a.test:8080"].iter())
+                .map(|origin| c.tree[*origin].worst.is_some())
+                .collect()
+        };
+        let plain = "GET / HTTP/1.1\r\nHost: a.test\r\n\r\n";
+        let on_8080 = "GET / HTTP/1.1\r\nHost: a.test:8080\r\n\r\n";
+        // By its URL, by the port its request names, by its path.
+        let url = Some("https://a.test/");
+        assert_eq!(marked("/shared", url, on_8080), [false, true, false]);
+        assert_eq!(marked("/shared", None, on_8080), [false, false, true]);
+        assert_eq!(marked("/only443?x=1", None, plain), [false, true, false]);
+        // Nothing says where: on all of them.
+        assert_eq!(marked("/shared", None, plain), [true; 3]);
+        assert_eq!(marked("/nowhere", None, plain), [true; 3]);
     }
 
     #[test]
@@ -813,7 +964,7 @@ mod tests {
                 shared.history.push(entry(id, path, "200"));
             }
         }
-        // Another port of a host carries the host's issues too.
+        // Another port of a host, with one of the paths.
         shared.history.push(HistEntry {
             port: 8080,
             ..entry(id + 2, "/app/child", "200")
@@ -827,11 +978,17 @@ mod tests {
         }
         let mut issues: Vec<IssueMark> = Vec::new();
         for (k, path) in PATHS.iter().chain(&["/none/x", "/app/deep/"]).enumerate() {
-            issues.push((["a.test", "b.test"][k % 2].into(), path.to_string(), k % 4));
+            issues.push(mark(["a.test", "b.test"][k % 2], path, k % 4));
             c.mark(&issues, &format!("{k}"), &|o| o.contains("b.test"));
             let mut nodes = 0;
             for (origin, node) in &c.tree {
-                nodes += check(node, &issues, origin_host(origin), "/");
+                let elsewhere = |i: &IssueMark| {
+                    let mut of_host = c.tree.iter().filter(|(o, _)| origin_host(o) == i.host);
+                    !node.has(&i.path) && of_host.any(|(_, node)| node.has(&i.path))
+                };
+                let mut here = issues.clone();
+                here.retain(|i| !elsewhere(i));
+                nodes += check(node, &here, origin_host(origin), "/");
                 assert_eq!(node.in_scope, origin.contains("b.test"));
             }
             assert!(nodes > 15 && c.tree.len() == 3, "{nodes}");

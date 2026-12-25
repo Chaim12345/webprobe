@@ -741,22 +741,13 @@ pub fn resize_rect(divider: egui::Rect) -> egui::Rect {
 /// same gap so cells stay under their headers.
 pub const DIVIDER: f32 = 3.0;
 
-/// Render one fixed-width cell inside a row (elided with an ellipsis).
+/// Render one cell of `width` inside a row (elided with an ellipsis). A row of
+/// a table is drawn with [`cells`], which keeps to the columns as the user made
+/// them; this is for a view that lays its cells out itself.
 ///
 /// The height is passed in rather than read from `available_height()`: inside a
 /// row's horizontal layout that value is the leftover of the row, which is zero
 /// once a cell has been placed, and a zero-height label paints nothing.
-pub fn cell(
-    ui: &mut Ui,
-    col: &Column,
-    text: impl Into<String>,
-    color: Option<eframe::egui::Color32>,
-    row_height: f32,
-) {
-    cell_w(ui, col, col.width, text, color, row_height)
-}
-
-/// `cell` at an explicit width (the user may have resized the column).
 pub fn cell_w(
     ui: &mut Ui,
     col: &Column,
@@ -1389,9 +1380,10 @@ mod tests {
                                 egui::Sense::click(),
                             );
                             // A long cell under the pointer, as in a real table.
-                            cell(
+                            cell_w(
                                 ui,
                                 &Column::new("Data", 300.0),
+                                300.0,
                                 format!("row {i} with a long text cell under the pointer"),
                                 None,
                                 19.0,
@@ -1507,7 +1499,7 @@ mod tests {
                                     egui::Id::unique("history-row"),
                                     egui::Sense::click(),
                                 );
-                                cell(ui, &cols[0], *value, None, 19.0);
+                                cell_w(ui, &cols[0], cols[0].width, *value, None, 19.0);
                                 row.context_menu(|ui| {
                                     ui.label("row context action");
                                 });

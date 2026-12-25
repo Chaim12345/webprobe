@@ -107,7 +107,7 @@ fn through(shared: &Arc<Shared>, req: &str, edit: impl Fn(&str) -> String) -> (S
         let item = shared.intercept.queue.lock().pop();
         if let Some(item) = item {
             held = true;
-            item.tx.send(Some(edit(&item.edited))).unwrap();
+            item.tx.send(Some(edit(&item.edited).into_bytes())).unwrap();
         }
         std::thread::yield_now();
     }

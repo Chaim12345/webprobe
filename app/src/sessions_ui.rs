@@ -694,6 +694,9 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                                     );
                                 }
                             });
+                    } else if rule.action == net::SIGN_ACTION {
+                        // #2025: the scheme here, its settings below.
+                        crate::signing_ui::scheme_picker(ui, &mut rule.sign);
                     } else if rule.action != "use cookie jar" {
                         let hint_text = match rule.action.as_str() {
                             "set header" => "Name: value",
@@ -754,6 +757,22 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                     }
                 });
                 rule_scope(ui, rule);
+                if rule.action == net::SIGN_ACTION {
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        ui.vertical(|ui| {
+                            if let Some(signing) = &mut rule.sign {
+                                egui::Grid::new("signing_fields")
+                                    .num_columns(2)
+                                    .show(ui, |ui| crate::signing_ui::fields(ui, signing));
+                            }
+                            hint(
+                                ui,
+                                "The request is signed last: after the other rules and, for the Proxy, after match and replace, with a new time and nonce for each request. A signature the request already has is replaced. An extension that changes the request afterwards breaks the signature.",
+                            );
+                        });
+                    });
+                }
                 if rule.action == "check session" {
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(24.0);
@@ -961,6 +980,67 @@ mod tracer_tests {
         assert!(
             shown.iter().any(|t| t.starts_with("No request has gone")),
             "{shown:?}"
+        );
+    }
+
+    /// #2025: a "sign request" rule shows its scheme and that scheme's
+    /// settings; the key is a masked field, so it is not painted.
+    #[test]
+    fn a_signing_rule_shows_its_scheme_and_not_its_key() {
+        use webprobe_core::signing::{Hawk, Signing};
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared.session.rules.lock().push(net::SessionRule {
+            name: "sign the API".into(),
+            action: net::SIGN_ACTION.into(),
+            sign: Some(Signing::Hawk(Hawk {
+                id: "tester".into(),
+                key: "hawk-key-of-the-test".into(),
+                ..Hawk::default()
+            })),
+            ..net::SessionRule::new()
+        });
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1600.0));
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| sessions(&mut app, ui));
+            });
+            texts.clear();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push(t.galley.text().to_string());
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        for shown in [
+            "sign request",
+            "Hawk",
+            "Hawk Auth ID",
+            "Hawk Auth Key",
+            "tester",
+        ] {
+            assert!(texts.iter().any(|t| t == shown), "{shown}: {texts:?}");
+        }
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("The request is signed last")),
+            "{texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("hawk-key-of-the-test")),
+            "{texts:?}"
+        );
+        // Drawing it changed nothing.
+        let rules = app.shared.session.rules.lock();
+        assert!(
+            matches!(&rules[0].sign, Some(Signing::Hawk(h)) if h.key == "hawk-key-of-the-test")
         );
     }
 }
