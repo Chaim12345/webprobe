@@ -33,6 +33,18 @@ if (location.pathname === '/in/parent') { var f = document.createElement('iframe
 // A handler that trusts every sender, and a message of the page to itself.
 window.addEventListener('message', function (e) { document.getElementById('a').innerHTML = 'got ' + e.data; });
 if (location.pathname === '/in/messages') { window.postMessage('hello canary77', '*'); }
+// A page that copies its query into an object key by key, then reads an
+// option no object of its own has; and one that takes a name it did not
+// define for its own, which an element of the document has as its id.
+if (location.pathname === '/in/merge') {
+  new URLSearchParams(location.search).forEach(function (v, k) { var m = /^(\w+)\[(\w+)\]$/.exec(k); if (m) { ({})[m[1]][m[2]] = v; } });
+  var options = {};
+  if (options.html) { document.getElementById('a').innerHTML = options.html; }
+}
+if (location.pathname === '/in/clobber') {
+  document.body.insertAdjacentHTML('beforeend', '<a id=appConfig href=/x>');
+  document.getElementById('a').innerHTML = window.appConfig || 'none';
+}
 if (location.pathname === '/in/leaves') { setTimeout(function () { location = '/out/page?x=canary77#canary77'; }, 300); }
 setInterval(function () {
   Object.getOwnPropertyNames(window).forEach(function (n) {
@@ -161,6 +173,7 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     let on = Settings {
         on: true,
         canary: "canary77".into(),
+        clobbering: false,
     };
     set(&shared, on);
 
@@ -311,6 +324,60 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     assert_eq!(
         (second.origin.as_str(), second.trusted),
         ("https://evil.test", false)
+    );
+
+    // Prototype pollution: the address writes a property to the object all
+    // others inherit from. Then, on request, the page is loaded again with
+    // marked properties there, and a sink that takes one is a gadget.
+    open_tab(
+        &shared,
+        &format!("{origin}/in/merge?__proto__[canary77]=canary77"),
+    );
+    let merges = || {
+        (results(&shared).visits.into_iter())
+            .filter(|v| v.url.contains("/in/merge"))
+            .collect::<Vec<Visit>>()
+    };
+    wait_for("the polluted prototype", || {
+        (merges().iter()).any(|v| found(v, Kind::Pollution, "Object.prototype"))
+    });
+    let first = merges()[0].clone();
+    assert!(!found(&first, Kind::Gadget, "element.innerHTML"));
+    look_for_gadgets(&shared, first.id);
+    wait_for("the gadget", || {
+        (merges().iter()).any(|v| found(v, Kind::Gadget, "element.innerHTML"))
+    });
+    let gadget = (merges().into_iter())
+        .flat_map(|v| v.findings)
+        .find(|f| f.kind == Kind::Gadget)
+        .unwrap();
+    assert_eq!(gadget.value, "canary77-gadget-html-");
+
+    // DOM clobbering, when it is asked for: a sink that is given an element
+    // where it expects text. Not before.
+    open_tab(&shared, &format!("{origin}/in/clobber"));
+    wait_for("the page without clobbering", || seen("/in/clobber", true));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        (results(&shared).visits.iter())
+            .flat_map(|v| &v.findings)
+            .all(|f| f.kind != Kind::Clobber)
+    );
+    let mut with = settings(&shared);
+    with.clobbering = true;
+    set(&shared, with);
+    std::thread::sleep(Duration::from_millis(300));
+    open_tab(&shared, &format!("{origin}/in/clobber"));
+    let clobbered = || {
+        (results(&shared).visits.into_iter())
+            .flat_map(|v| v.findings)
+            .find(|f| f.kind == Kind::Clobber)
+    };
+    wait_for("the element that reached a sink", || clobbered().is_some());
+    let element = clobbered().unwrap();
+    assert_eq!(
+        (element.name.as_str(), element.value.as_str()),
+        ("element.innerHTML", "<a id=\"appConfig\">")
     );
 
     // A page out of scope does the same and is not watched: nothing of it

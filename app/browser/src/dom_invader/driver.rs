@@ -40,6 +40,8 @@ enum Added {
     Watcher,
     /// One that names addresses in scope.
     Allow,
+    /// The one of a gadget run, for one load of the page.
+    Gadgets,
 }
 
 /// A page or a frame the driver is attached to.
@@ -57,6 +59,9 @@ struct Session {
     /// The addresses this session's documents are told are in scope, oldest
     /// first, each with its script once DevTools has named it.
     allowed: Vec<(String, Option<String>)>,
+    /// A gadget run: its script once DevTools has named it, and whether the
+    /// page it was for has loaded, so that the script can go.
+    gadgets: Option<(Option<String>, bool)>,
     /// The script contexts alive in this session, each with its frame. A
     /// context is forgotten when its frame loads another document.
     contexts: HashMap<i64, String>,
@@ -232,7 +237,8 @@ impl Driver {
     pub(crate) fn apply_settings(&mut self) {
         let new = self.slot.settings.lock().clone();
         let was_on = self.settings.on;
-        let canary_changed = self.settings.canary != new.canary;
+        let canary_changed =
+            (&self.settings.canary, self.settings.clobbering) != (&new.canary, new.clobbering);
         self.settings = new;
         let on = self.settings.on && super::valid_canary(&self.settings.canary);
         self.settings.on = on;
@@ -255,7 +261,8 @@ impl Driver {
                 if let Some(old) = old {
                     self.remove_script(&session, &old);
                 }
-                let source = script::build(&self.names, &self.settings.canary);
+                let source =
+                    script::build(&self.names, &self.settings.canary, self.settings.clobbering);
                 self.add_script(&session, Added::Watcher, "", source);
             }
         }
@@ -360,6 +367,14 @@ impl Driver {
         };
         let old = match kind {
             Added::Watcher => state.watcher.replace(new.to_string()),
+            Added::Gadgets => match state.gadgets.as_mut() {
+                // The page has loaded already: the script is not needed.
+                Some((_, true)) | None => {
+                    state.gadgets = None;
+                    Some(new.to_string())
+                }
+                Some((script, false)) => script.replace(new.to_string()),
+            },
             Added::Allow => match state.allowed.iter_mut().find(|(known, _)| known == url) {
                 Some((_, script)) => script.replace(new.to_string()),
                 // The address was dropped while the answer was on its way.
@@ -416,7 +431,7 @@ impl Driver {
         // start.
         let name = json!({"name": self.names.binding});
         self.call(Some(session), "Runtime.addBinding", name);
-        let source = script::build(&self.names, &self.settings.canary);
+        let source = script::build(&self.names, &self.settings.canary, self.settings.clobbering);
         self.add_script(session, Added::Watcher, "", source);
         if let Some(expected) = expected {
             self.allow(session, &expected);
@@ -516,10 +531,23 @@ impl Driver {
         state.contexts.retain(|_, of| of != id);
         state.frames.insert(id.to_string());
         // A frame inside the page has a parent; the page itself has none.
+        let mut over = None;
         if frame["parentId"].is_null() {
             let fragment = frame["urlFragment"].as_str().unwrap_or("");
             state.url = format!("{url}{fragment}");
             state.visit = None;
+            // A gadget run is for this one load.
+            over = match state.gadgets.take() {
+                Some((Some(script), _)) => Some(script),
+                Some((None, _)) => {
+                    state.gadgets = Some((None, true));
+                    None
+                }
+                None => None,
+            };
+        }
+        if let Some(script) = over {
+            self.remove_script(session, &script);
         }
         let checked = self.approved.remove(id).as_deref() == Some(url);
         let document = Document {
@@ -654,12 +682,17 @@ impl Driver {
             return Some(Report::Message(got, number("i")));
         }
         let name = message["n"].as_str()?;
+        let gadget = format!("{}{}", self.settings.canary, super::GADGET_MARK);
         let kind = match kind {
+            "sink" if SINKS.contains(&name) && value.contains(&gadget) => Kind::Gadget,
             "sink" if SINKS.contains(&name) => Kind::Sink,
             "source" if SOURCES.contains(&name) => Kind::Source,
+            "pollution" if name == "Object.prototype" => Kind::Pollution,
+            "clobber" if SINKS.contains(&name) && self.settings.clobbering => Kind::Clobber,
             _ => return None,
         };
-        if !value.contains(&self.settings.canary) {
+        // An element that was given to a sink has no canary in it.
+        if kind != Kind::Clobber && !value.contains(&self.settings.canary) {
             return None;
         }
         let finding = Finding {
@@ -673,6 +706,26 @@ impl Driver {
             at_ms,
         };
         Some(Report::Finding(finding, number("m") == 1))
+    }
+
+    /// Load the page of `visit` again with the gadget script in place for
+    /// that one load.
+    pub(crate) fn look_for_gadgets(&mut self, visit: u64) {
+        let page = (self.sessions.iter())
+            .find(|(_, state)| state.visit == Some(visit) && state.parent.is_none())
+            .map(|(session, _)| session.clone());
+        let Some(session) = page else {
+            *self.slot.notice.lock() =
+                "The page is no longer in its tab. Load it again.".to_string();
+            self.slot.revision.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        if let Some(state) = self.sessions.get_mut(&session) {
+            state.gadgets = Some((None, false));
+        }
+        let source = script::gadgets(&self.settings.canary);
+        self.add_script(&session, Added::Gadgets, "", source);
+        self.call(Some(&session), "Page.reload", json!({}));
     }
 
     /// Send the message `key` to its document again: an event with `data`

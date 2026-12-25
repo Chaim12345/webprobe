@@ -54,6 +54,7 @@ impl Bench {
         let settings = Settings {
             on: true,
             canary: "canary77".into(),
+            clobbering: false,
         };
         set(&shared, settings);
         let (send, sent) = channel();
@@ -548,6 +549,89 @@ fn a_web_message_is_recorded_and_can_be_sent_again_changed() {
     assert_eq!(resend_notice(&bench.shared), "The data is not JSON.");
     resend(&bench.shared, message.key, "x", DataKind::Text, "null");
     assert_eq!(resend_notice(&bench.shared), "Not connected to a browser.");
+}
+
+#[test]
+fn pollution_a_gadget_and_a_name_that_was_not_defined_are_kinds_of_their_own() {
+    let mut bench = Bench::new();
+    let page = "http://in.test/page";
+    bench.load(page);
+    bench.script_reports(&message(
+        "pollution",
+        "Object.prototype",
+        "canary77=canary77",
+        page,
+    ));
+    bench.script_reports(&message("pollution", "Array.prototype", "canary77=1", page));
+    bench.script_reports(&message(
+        "sink",
+        "element.innerHTML",
+        "canary77-gadget-html-",
+        page,
+    ));
+    // Clobbering was not asked for: such a report is not taken.
+    let element = "<a id=\"appConfig\">";
+    bench.script_reports(&message("clobber", "element.innerHTML", element, page));
+    let visit = bench.visit();
+    let kinds: Vec<Kind> = visit.findings.iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, [Kind::Pollution, Kind::Gadget]);
+    assert_eq!(visit.not_taken, 2);
+    let mut settings = settings(&bench.shared);
+    settings.clobbering = true;
+    set(&bench.shared, settings);
+    bench.driver.apply_settings();
+    let script = bench.sent();
+    let source = script.last().unwrap()["params"]["source"].as_str().unwrap();
+    assert!(source.contains("var CLOBBERING = true;"));
+    bench.script_reports(&message("clobber", "element.innerHTML", element, page));
+    bench.script_reports(&message("clobber", "window", "appConfig", page));
+    let visit = bench.visit();
+    assert_eq!(
+        (visit.findings.len(), visit.findings[2].kind),
+        (3, Kind::Clobber)
+    );
+}
+
+/// A gadget run loads the page once more with its script, and the script
+/// goes when that load is there.
+#[test]
+fn a_gadget_run_is_for_one_load_of_the_page() {
+    let mut bench = Bench::new();
+    let page = "http://in.test/page";
+    bench.load(page);
+    bench.script_reports(&message(
+        "pollution",
+        "Object.prototype",
+        "canary77=canary77",
+        page,
+    ));
+    let visit = bench.visit().id;
+    bench.sent();
+    bench.driver.look_for_gadgets(visit);
+    let sent = bench.sent();
+    assert_eq!(sent[0]["method"], "Page.addScriptToEvaluateOnNewDocument");
+    assert!(
+        sent[0]["params"]["source"]
+            .as_str()
+            .unwrap()
+            .contains("canary77-gadget-")
+    );
+    assert_eq!(sent[1]["method"], "Page.reload");
+    assert_eq!(sent.len(), 2);
+    let answer = json!({"id": sent[0]["id"], "sessionId": "S", "result": {"identifier": "9"}});
+    bench.driver.message(answer.to_string().as_bytes());
+    let sent = bench.load(page);
+    assert_eq!(sent.len(), 1, "nothing but the request going on");
+    let sent = bench.sent();
+    assert_eq!(
+        sent[0]["method"],
+        "Page.removeScriptToEvaluateOnNewDocument"
+    );
+    assert_eq!(sent[0]["params"]["identifier"], "9");
+    // The page of a visit that is no longer in its tab cannot be loaded again.
+    bench.driver.look_for_gadgets(visit);
+    assert!(bench.sent().is_empty());
+    assert!(resend_notice(&bench.shared).contains("no longer"));
 }
 
 #[test]

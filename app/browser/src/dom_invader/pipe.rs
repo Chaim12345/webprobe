@@ -89,6 +89,7 @@ pub(crate) fn drive(shared: &Arc<Shared>, pipe: DebugPipe) {
                     kind,
                     origin,
                 } => driver.resend(key, &data, kind, &origin),
+                Input::Gadgets(visit) => driver.look_for_gadgets(visit),
                 Input::Closed => break,
                 #[cfg(test)]
                 Input::Raw(command) => extra = Some(command),

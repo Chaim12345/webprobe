@@ -47,6 +47,9 @@ pub struct Settings {
     pub on: bool,
     /// The marker text to follow. See [`valid_canary`].
     pub canary: String,
+    /// Also report a sink that is given an element where it expects text:
+    /// the sign of DOM clobbering. Off by default.
+    pub clobbering: bool,
 }
 
 /// A canary is 4 to 64 letters, digits, `-` or `_`: it has to pass through
@@ -75,7 +78,84 @@ pub enum Kind {
     Source,
     /// A call that took a value with the canary in it.
     Sink,
+    /// `Object.prototype` got a property with the canary in its name or
+    /// value: the page can be made to pollute the prototype.
+    Pollution,
+    /// A sink took the value of a property that only `Object.prototype`
+    /// had, in a run of [`look_for_gadgets`].
+    Gadget,
+    /// A sink was given an element, or a list of elements, where it expects
+    /// text: a name the page read was an element of the document.
+    Clobber,
 }
+
+/// The property names [`look_for_gadgets`] puts on `Object.prototype`: names
+/// that scripts often read from an options object without asking whether
+/// the object has them itself.
+pub const GADGET_NAMES: &[&str] = &[
+    "action",
+    "allowedTags",
+    "attributes",
+    "baseURL",
+    "baseUrl",
+    "body",
+    "callback",
+    "cdn",
+    "className",
+    "code",
+    "content",
+    "context",
+    "data",
+    "dataType",
+    "defaultValue",
+    "domain",
+    "endpoint",
+    "errorPage",
+    "file",
+    "host",
+    "hostname",
+    "href",
+    "html",
+    "id",
+    "innerHTML",
+    "jsonp",
+    "link",
+    "location",
+    "markup",
+    "message",
+    "name",
+    "onerror",
+    "onload",
+    "origin",
+    "path",
+    "prefix",
+    "redirect",
+    "redirectUrl",
+    "returnUrl",
+    "script",
+    "scriptUrl",
+    "selector",
+    "sequence",
+    "source",
+    "src",
+    "srcdoc",
+    "style",
+    "tag",
+    "target",
+    "template",
+    "text",
+    "title",
+    "transport_url",
+    "type",
+    "uri",
+    "url",
+    "value",
+    "view",
+];
+
+/// What stands between the canary and the property's name in the value a
+/// gadget run gives a property.
+pub const GADGET_MARK: &str = "-gadget-";
 
 /// One place the canary was seen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,6 +288,9 @@ pub(crate) enum Input {
     Closed,
     /// The settings changed.
     Settings,
+    /// Load the page of the visit again with [`GADGET_NAMES`] on
+    /// `Object.prototype`.
+    Gadgets(u64),
     /// Send the message `key` again, changed.
     Resend {
         key: u64,
@@ -319,7 +402,31 @@ pub fn resend(shared: &Shared, key: u64, data: &str, kind: DataKind, origin: &st
     let _ = key;
 }
 
-/// Why the last [`resend`] did nothing; empty when it went out.
+/// Load the page of `visit` again, once, with each of [`GADGET_NAMES`] as a
+/// property of `Object.prototype` that holds the canary and its own name. A
+/// sink that then takes such a value is a gadget: a place where a polluted
+/// prototype ends in a dangerous call. This sends the page's request again,
+/// so it is only done when asked for.
+pub fn look_for_gadgets(shared: &Shared, visit: u64) {
+    let slot = slot(shared);
+    let connected = SUPPORTED && slot.connected.load(Ordering::Relaxed) > 0;
+    *slot.notice.lock() = if connected {
+        ""
+    } else {
+        "Not connected to a browser."
+    }
+    .to_string();
+    slot.revision.fetch_add(1, Ordering::Relaxed);
+    #[cfg(unix)]
+    if connected {
+        (slot.links.lock()).retain(|link| link.send(Input::Gadgets(visit)).is_ok());
+    }
+    #[cfg(not(unix))]
+    let _ = visit;
+}
+
+/// Why the last [`resend`] or [`look_for_gadgets`] did nothing; empty when
+/// it went out.
 pub fn resend_notice(shared: &Shared) -> String {
     slot(shared).notice.lock().clone()
 }

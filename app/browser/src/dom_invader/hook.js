@@ -30,6 +30,7 @@
   var slice = String.prototype.slice;
   var lower = String.prototype.toLowerCase;
   var listen = EventTarget.prototype.addEventListener;
+  var realTimeout = window.setTimeout;
 
   var SECRET = %SECRET%;
   var CANARY = %CANARY%;
@@ -117,6 +118,51 @@
     function sink(name, value) {
       var text = textOf(value);
       if (text !== null) { report("sink", name, text, true); }
+      else if (CLOBBERING) { clobbered(name, value); }
+    }
+
+    // DOM clobbering, only when it was asked for. A page that reads a name
+    // of `window` or `document` that it did not define gets an element
+    // instead, when the document has one with that id or name. Such a read
+    // cannot be watched, but its end can: a sink that is given an element,
+    // or a list of elements, where it expects text.
+    var CLOBBERING = %CLOBBERING%;
+    var nodeType = getOwn(Node.prototype, "nodeType").get;
+    var nodeNameOf = getOwn(Node.prototype, "nodeName").get;
+    var attribute = Element.prototype.getAttribute;
+    var listLength = getOwn(HTMLCollection.prototype, "length").get;
+    var clobbers = 0;
+    function clobbered(name, value) {
+      try {
+        if (value === null || typeof value !== "object" || clobbers >= 50) { return; }
+        var what = null;
+        try {
+          if (apply(nodeType, value, []) === 1) {
+            var id = apply(attribute, value, ["id"]);
+            var named = apply(attribute, value, ["name"]);
+            what = "<" + apply(lower, apply(nodeNameOf, value, []), [])
+              + (typeof id === "string" ? " id=\"" + cut(id, 0, 80) + "\"" : "")
+              + (typeof named === "string" ? " name=\"" + cut(named, 0, 80) + "\"" : "") + ">";
+          }
+        } catch (e) {}
+        if (what === null) {
+          try { what = "a list of " + apply(listLength, value, []) + " elements"; } catch (e) { return; }
+        }
+        var key = "clobber\n" + name + "\n" + what;
+        if (seen[key]) { return; }
+        seen[key] = 1;
+        clobbers++;
+        var message = create(null);
+        message.k = "clobber";
+        message.n = name;
+        message.v = what;
+        message.o = 0;
+        message.l = what.length;
+        message.u = location.href;
+        message.s = stack();
+        message.m = 0;
+        send(SECRET + stringify(message));
+      } catch (e) {}
     }
 
     // Replace the method `name` of `owner`: argument `which` is the sink value.
@@ -440,6 +486,7 @@
       } catch (e) {}
     }
     function look() {
+      polluted();
       held("location.search", function () { return location.search; });
       held("location.hash", function () { return location.hash; });
       held("location.pathname", function () { return location.pathname; });
@@ -460,6 +507,38 @@
         } catch (e) {}
       }
     }
+    // --- Client-side prototype pollution. ---
+    // A page that copies a part of its address into an object, key by key,
+    // can be made to write to the object every other object inherits from.
+    // The sign is a new property there with the canary in its name or
+    // value. It is looked for when the sources are, and a few times after
+    // the document's start: there is no call to watch.
+    var rootNames = Object.getOwnPropertyNames;
+    var root = Object.prototype;
+    var rootKnown = create(null);
+    function polluted() {
+      try {
+        var names = rootNames(root);
+        for (var n = 0; n < names.length; n++) {
+          var name = names[n];
+          if (rootKnown[name] === 1) { continue; }
+          rootKnown[name] = 1;
+          var d = getOwn(root, name);
+          var value = d && typeof d.value === "string" ? d.value : "";
+          if (typeof name === "string" && (has(name, CANARY) || has(value, CANARY))) {
+            report("pollution", "Object.prototype", name + "=" + value, false);
+          }
+        }
+      } catch (e) {}
+    }
+    try {
+      // What is there at the start is the browser's own.
+      var first = rootNames(root);
+      for (var f = 0; f < first.length; f++) { rootKnown[first[f]] = 1; }
+      var again = [0, 300, 1500];
+      for (var t = 0; t < again.length; t++) { apply(realTimeout, window, [polluted, again[t]]); }
+    } catch (e) {}
+
     look();
     var events = ["DOMContentLoaded", "load", "hashchange", "popstate"];
     for (var v = 0; v < events.length; v++) {
