@@ -235,6 +235,10 @@ pub struct QuickSearch {
 }
 
 impl QuickSearch {
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     fn close(&mut self) {
         *self = QuickSearch::default();
     }

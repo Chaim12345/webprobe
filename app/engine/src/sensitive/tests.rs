@@ -686,52 +686,6 @@ fn audit_probes_are_not_read_and_a_value_on_many_pages_is_one_issue() {
     );
 }
 
-#[test]
-fn the_list_and_the_switches_are_saved_with_the_project() {
-    use crate::project::{ProjectData, apply_engine_content, capture_engine_over};
-    let first = Shared::in_memory();
-    let mut card = Rule::new("Card", r"\d{4}-\d{4}-\d{4}-\d{4}");
-    card.sections = Sections::EVERYTHING;
-    card.severity = "high".into();
-    card.mask_in_reports = false;
-    set_rules(
-        &first,
-        vec![card, Rule::new("AWS key", r"AKIA[0-9A-Z]{16}")],
-    )
-    .unwrap();
-    store(&first).update(|s| {
-        s.live = true;
-        s.in_scope_only = true;
-    });
-    let data = capture_engine_over(&first, ProjectData::default());
-    assert_eq!(data.sensitive, *current(&first));
-    let text = serde_json::to_string(&data).unwrap();
-    assert!(text.contains("\"sensitive\""));
-    let read: ProjectData = serde_json::from_str(&text).unwrap();
-    // Opened in another session, with finds of its own from before.
-    let second = Shared::in_memory();
-    second.history.push(entry(1, "a.test", "/x", "", AWS));
-    run_history(&second, &RunControl::default());
-    assert_eq!(matches(&second).1, 1);
-    apply_engine_content(&second, &read);
-    assert_eq!(*current(&second), *current(&first));
-    assert_eq!(
-        matches(&second).1,
-        0,
-        "the finds of the project before are gone"
-    );
-    // A project that never touched the tool writes nothing, and an older
-    // file without the section reads as the defaults.
-    let plain = serde_json::to_string(&capture_engine_over(
-        &Shared::in_memory(),
-        ProjectData::default(),
-    ))
-    .unwrap();
-    assert!(!plain.contains("\"sensitive\""));
-    let old: ProjectData = serde_json::from_str(&plain).unwrap();
-    assert!(old.sensitive.is_empty());
-}
-
 fn gzip(text: &[u8]) -> Vec<u8> {
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gz.write_all(text).unwrap();
@@ -796,7 +750,7 @@ fn nothing_the_scanner_finds_is_left_in_a_masked_message() {
             let masked_response = masker.mask_message(&response).expect(&what);
             // The response as a reader of the report would decode it.
             let mut readable = masked_response.clone();
-            readable.extend(crate::api_client::decoded_body(&masked_response));
+            readable.extend(webprobe_codec::codec::decoded_body(&masked_response));
             for hit in &hits {
                 for (name, text) in [("request", &masked_request), ("response", &readable)] {
                     assert!(

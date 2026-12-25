@@ -31,7 +31,7 @@ message body once, compressed; and it is the only form that holds more than
 ## Measurements
 
 Rerun with
-`cargo run --release -p webprobe-engine-base --example proj_bench -- N DIR`. The
+`cargo run --release -p webprobe-project --example proj_bench -- N DIR`. The
 traffic is HTML and JSON responses of a few KB built from repeated words,
 with 20% of responses exact repeats and 10% incompressible. The benchmark
 writes the format 2 rows itself, since this build no longer does.

@@ -15,6 +15,7 @@ mod api_client;
 mod background_job;
 mod background_view;
 mod backup;
+mod clipboard_history;
 mod compare_view;
 mod diag_state;
 mod disk_view;
@@ -154,6 +155,7 @@ use webprobe_core::scan_config;
 use webprobe_core::seq_bits;
 #[cfg(feature = "agent")]
 mod agent_access_ui;
+mod clickbandit_ui;
 mod cve_list_ui;
 mod scan_config_ui;
 mod scan_library_ui;

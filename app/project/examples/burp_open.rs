@@ -1,6 +1,6 @@
 //! Open a Burp project file and say how long it took and what was read:
 //!
-//! `cargo run --release -p webprobe-engine-base --example burp_open -- FILE.burp [OUT.wpdb]`
+//! `cargo run --release -p webprobe-project --example burp_open -- FILE.burp [OUT.wpdb]`
 //!
 //! With `OUT.wpdb` the converted project is also saved as a WebProbe
 //! database project and read back, to compare the sizes. Only counts,
@@ -9,7 +9,7 @@
 
 use std::path::Path;
 use std::time::Instant;
-use webprobe_engine_base::{burp_project, project};
+use webprobe_project::{burp_project, project};
 
 fn mb(bytes: u64) -> f64 {
     bytes as f64 / (1 << 20) as f64
