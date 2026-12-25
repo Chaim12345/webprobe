@@ -32,6 +32,9 @@ const KNOWN: &[&str] = &[
 /// from a client that knows of no proxy; none takes TLS from one.
 const INVISIBLE: &str = "support_invisible_proxying";
 
+/// The protocols Burp writes for a listener that does not choose its own.
+const BURPS_PROTOCOLS: [&str; 4] = ["TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3"];
+
 /// The redirect and the TLS settings of the listener on `port`.
 #[derive(Clone, Default)]
 pub struct ListenerExtras {
@@ -156,6 +159,16 @@ impl ListenerExtras {
                 // The usual set is kept as no list.
                 protocols.clear();
             }
+        } else if let Some(listed) = entry.get("custom_tls_protocols").and_then(Value::as_array)
+            && !listed.is_empty()
+            && !listed
+                .iter()
+                .all(|name| BURPS_PROTOCOLS.iter().any(|p| name == p))
+        {
+            note(
+                "its `custom_tls_protocols` are not kept, because the file does not use them"
+                    .into(),
+            );
         }
         if get_bool(entry, INVISIBLE) == Some(true) {
             note(format!(
@@ -347,6 +360,10 @@ mod tests {
                 "support_invisible_proxying",
             ),
             (json!({"made_up": 1}), "made_up"),
+            (
+                json!({"use_custom_tls_protocols": false, "custom_tls_protocols": ["made_up"]}),
+                "custom_tls_protocols",
+            ),
             (
                 json!({"use_custom_tls_protocols": true, "custom_tls_protocols": ["TLSv1.1", "TLSv1.2", "TLSv1.3"]}),
                 "TLSv1.1",

@@ -139,11 +139,14 @@ pub struct SecretHit<'a> {
 }
 
 /// Every match of [`SECRET_RULES`] in `text` that is not an obvious
-/// placeholder, in rule order. No rule is started after `deadline`.
-pub fn secret_hits(text: &str, deadline: Option<std::time::Instant>) -> Vec<SecretHit<'_>> {
-    let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
+/// placeholder, in rule order. No rule is started once `budget` is used up.
+/// Preparing the rules, which the first call does, does not count.
+pub fn secret_hits(text: &str, budget: Option<std::time::Duration>) -> Vec<SecretHit<'_>> {
+    let rules = secret_res();
+    let began = std::time::Instant::now();
+    let late = || budget.is_some_and(|b| began.elapsed() >= b);
     let mut out = Vec::new();
-    for &(kind, ref re) in secret_res() {
+    for &(kind, ref re) in rules {
         if late() {
             break;
         }
