@@ -2983,42 +2983,53 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         false => Engine::Chromium,
     };
     let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
+    let crawl = Crawl {
+        shared,
+        start_url,
+        obscura,
+        any_certificate,
+    };
+    let own = |crawl: &Crawl| crawl.with(|proxy| own_obscura(shared, &bin, any_certificate, proxy));
     let held = hold(shared);
-    let mut again = false;
-    loop {
-        let browser = match held.browser(shared, &bin, &engine, contexts_are_apart) {
-            Ok(browser) => browser,
-            // Stopped before the first page: a crawl that found nothing, not
-            // a browser that failed, for which another would be started.
-            Err(Unavailable::Failed(_)) if stopped() => return Ok(Vec::new()),
-            Err(Unavailable::Failed(why)) => return Err(why.to_string()),
-            Err(Unavailable::Mixes) => {
-                return crawl_in(shared, start_url, obscura, any_certificate, |proxy| {
-                    own_obscura(shared, &bin, any_certificate, proxy)
-                });
-            }
-        };
-        let crawled = crawl_in(shared, start_url, obscura, any_certificate, |proxy| {
-            Ok(open_tab(&browser, proxy)?)
-        });
-        if browser.is_running() || stopped() || again {
-            return crawled;
-        }
-        // The browser died under it: the start URL once more, in a new one.
-        again = true;
-        shared.event(
-            webprobe_support::diagnostics::Level::Warn,
-            "crawl.browser.restarted",
-            "The crawl's browser ended; the start URL is crawled again in a new one",
-            &[],
-        );
+    let ask = |browser: &Running| contexts_are_apart(shared, browser);
+    let browser = match held.browser(shared, &bin, &engine, ask) {
+        Ok(browser) => browser,
+        // Stopped before the first page: a crawl that found nothing, not a
+        // browser that failed, for which another would be started.
+        Err(Unavailable::Failed(_)) if stopped() => return Ok(Vec::new()),
+        Err(Unavailable::Failed(why)) => return Err(why.to_string()),
+        Err(Unavailable::NotShared) => return own(&crawl).0,
+    };
+    let (crawled, lost) = crawl.with(|proxy| Ok(open_tab(shared, &browser, proxy)?));
+    if !lost && browser.is_running() || stopped() {
+        return crawled;
+    }
+    // The browser died under it or answers no more. The start URL once more,
+    // in a browser of its own: the page that ended this one may be here, and
+    // must not end the next one for the others as well.
+    held.forget(&browser);
+    drop(browser);
+    shared.event(
+        webprobe_support::diagnostics::Level::Warn,
+        "crawl.browser.lost",
+        "The crawl's browser was lost; the start URL is crawled again in one of its own",
+        &[],
+    );
+    if obscura {
+        return own(&crawl).0;
+    }
+    match Running::start(shared, &bin, &engine) {
+        Ok(browser) => crawl.with(|proxy| Ok(open_tab(shared, &browser, proxy)?)).0,
+        Err(_) if stopped() => Ok(Vec::new()),
+        Err(why) => Err(why.to_string()),
     }
 }
 
 /// An empty page in a new context of `browser` whose requests go to the proxy
 /// on `proxy_port`.
-fn open_tab(browser: &Running, proxy_port: u16) -> Result<Tab, CdpError> {
+fn open_tab(shared: &Arc<Shared>, browser: &Running, proxy_port: u16) -> Result<Tab, CdpError> {
     let mut cdp = Cdp::connect(browser.endpoint())?;
+    cdp.ends_with = Some(shared.clone());
     let context = cdp.call(
         "Target.createBrowserContext",
         crate::crawl_browser::context(proxy_port),
@@ -3040,14 +3051,14 @@ fn open_tab(browser: &Running, proxy_port: u16) -> Result<Tab, CdpError> {
 
 /// Whether a context keeps its cookies and storage from the next one, and
 /// sends its requests to the proxy it was given: asked of the browser with
-/// a page of our own.
-pub(crate) fn contexts_are_apart(browser: &Running) -> bool {
+/// a page of our own. `None` when it gave no answer.
+pub(crate) fn contexts_are_apart(shared: &Arc<Shared>, browser: &Running) -> Option<bool> {
     const PAGE: &str = "http://context.invalid/";
     const LEAVE: &str = "document.cookie = 'mark=1; path=/'; localStorage.setItem('mark', '1');";
     const LOOK: &str = "document.cookie + '|' + localStorage.getItem('mark')";
     let visit = |leave: &str| -> Option<(Tab, String)> {
         let proxy = OwnPage::serve().ok()?;
-        let mut tab = open_tab(browser, proxy.port).ok()?;
+        let mut tab = open_tab(shared, browser, proxy.port).ok()?;
         tab.cdp.call("Page.enable", serde_json::json!({})).ok()?;
         tab.cdp
             .call("Page.navigate", serde_json::json!({"url": PAGE}))
@@ -3062,11 +3073,9 @@ pub(crate) fn contexts_are_apart(browser: &Running) -> bool {
         (proxy.asked.load(Ordering::SeqCst) > 0).then_some((tab, found))
     };
     // The first context stays open meanwhile, as another crawl's would.
-    let Some((_first, left)) = visit(LEAVE) else {
-        return false;
-    };
-    let next = visit("").map(|(_, found)| found);
-    left == "mark=1|1" && next.as_deref() == Some("|null")
+    let (_first, left) = visit(LEAVE)?;
+    let (_, next) = visit("")?;
+    (left == "mark=1|1").then_some(next == "|null")
 }
 
 /// A proxy that answers every request with an empty page of its own.
@@ -3180,15 +3189,39 @@ impl CrawlPage for Tab {
     }
 }
 
-/// Crawl `start_url` in the page `open` gives, whose requests go to the proxy
-/// on the port it is told.
-fn crawl_in<P: CrawlPage>(
-    shared: &Arc<Shared>,
-    start_url: &str,
+/// The crawl of one start URL.
+struct Crawl<'a> {
+    shared: &'a Arc<Shared>,
+    start_url: &'a str,
     obscura: bool,
     any_certificate: bool,
+}
+
+impl Crawl<'_> {
+    /// Crawl in the page `open` gives, whose requests go to the proxy on the
+    /// port it is told. Also whether the browser was lost: it gave no page,
+    /// or the connection to it ended.
+    fn with<P: CrawlPage>(
+        &self,
+        open: impl FnOnce(u16) -> Result<P, StartError>,
+    ) -> (BrowserCrawl, bool) {
+        let mut lost = false;
+        let crawled = crawl_in(self, open, &mut lost);
+        (crawled, lost)
+    }
+}
+
+fn crawl_in<P: CrawlPage>(
+    crawl: &Crawl<'_>,
     open: impl FnOnce(u16) -> Result<P, StartError>,
+    lost: &mut bool,
 ) -> BrowserCrawl {
+    let Crawl {
+        shared,
+        start_url,
+        obscura,
+        any_certificate,
+    } = *crawl;
     let scope = Arc::new(CrawlScope::of(shared, start_url));
     let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let confine = crate::crawl_confine::Confine::new(shared, start_url, !obscura, any_certificate)
@@ -3595,13 +3628,19 @@ fn crawl_in<P: CrawlPage>(
     };
     std::thread::scope(|scope| {
         scope.spawn(|| confine.serve());
-        let mut result = open(confine.port())
-            .map_err(|e| e.to_string())
-            .and_then(|mut page| {
-                // The page goes first, so no tunnel it holds keeps the proxy's
-                // scope open.
-                run(page.cdp())
-            });
+        // The page goes first, so no tunnel it holds keeps the proxy's scope
+        // open.
+        let mut result = match open(confine.port()) {
+            Ok(mut page) => {
+                let result = run(page.cdp());
+                *lost = page.cdp().closed;
+                result
+            }
+            Err(why) => {
+                *lost = true;
+                Err(why.to_string())
+            }
+        };
         confine.stop();
         // Stopped before the first page: a crawl that found nothing, not a
         // browser that failed, for which another would be started.

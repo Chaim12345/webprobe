@@ -5,7 +5,7 @@ use crate::crawl_browser::*;
 use crate::net::Shared;
 use std::io::{Read, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use webprobe_support::sync::Mutex;
 
@@ -59,6 +59,12 @@ fn pid(shared: &Shared) -> Option<u32> {
     hold(shared).pids().first().copied()
 }
 
+fn kill_shared(shared: &Shared) {
+    for pid in hold(shared).pids() {
+        webprobe_support::util::kill_process_tree(pid, None, Duration::from_secs(1));
+    }
+}
+
 fn started(shared: &Shared) -> usize {
     let events = shared.events.lock();
     (events.iter())
@@ -83,7 +89,7 @@ fn chromium_keeps_contexts_apart_against_live_browser() {
     };
     let bin = webprobe_support::paths::chromium().unwrap();
     let running = Running::start(&shared, &bin, &Engine::Chromium).unwrap();
-    assert!(contexts_are_apart(&running));
+    assert_eq!(contexts_are_apart(&shared, &running), Some(true));
 }
 
 /// Two start URLs of one site, one after the other and at the same time:
@@ -127,35 +133,88 @@ fn start_urls_share_the_browser_and_not_the_session_against_live_browser() {
     assert!(!webprobe_support::util::process_exists(first));
 }
 
-/// The browser is killed while a page loads: the start URL is crawled
-/// again in a new one, and once only.
+/// The browser is killed while a page loads: the start URL is crawled again,
+/// all of it.
 #[test]
-fn a_browser_that_dies_is_replaced_once_against_live_browser() {
+fn a_browser_that_dies_is_replaced_against_live_browser() {
     let Some(shared) = shared_with_chromium() else {
         return;
     };
-    for deaths in [1, 2] {
-        let left = Arc::new(AtomicUsize::new(deaths));
-        let scan = shared.clone();
-        let (origin, _) = site(move |first| {
-            let dies = first.contains("/next")
-                && left
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                    .is_ok();
-            if dies && let Some(pid) = pid(&scan) {
-                webprobe_support::util::kill_process_tree(pid, None, Duration::from_secs(1));
-            }
-            "<a href=/next>next</a>".into()
-        });
-        let before = started(&shared);
-        let began = Instant::now();
-        let crawled = browser_crawl(&shared, &format!("{origin}/"));
-        assert_eq!(started(&shared) - before, 2, "{deaths} deaths");
-        assert!(began.elapsed() < Duration::from_secs(25), "no long wait");
-        if deaths == 1 {
-            assert!(paths(&crawled.unwrap()).contains(&"next".to_string()));
+    let killed = AtomicBool::new(false);
+    let scan = shared.clone();
+    let (origin, _) = site(move |first| {
+        if first.contains("/next") && !killed.swap(true, Ordering::SeqCst) {
+            kill_shared(&scan);
         }
+        "<a href=/next>next</a>".into()
+    });
+    let began = Instant::now();
+    let crawled = browser_crawl(&shared, &format!("{origin}/")).unwrap();
+    assert_eq!(started(&shared), 2);
+    assert!(began.elapsed() < Duration::from_secs(25), "no long wait");
+    assert!(paths(&crawled).contains(&"next".to_string()));
+}
+
+/// A page that ends the browser each time it is loaded does not cost the
+/// start URLs beside it anything they would have found.
+#[test]
+fn a_page_that_kills_the_browser_spoils_no_other_crawl_against_live_browser() {
+    let Some(shared) = shared_with_chromium() else {
+        return;
+    };
+    let scan = shared.clone();
+    let (origin, _) = site(move |first| {
+        let path = first.split(' ').nth(1).unwrap_or("");
+        if path.starts_with("/bad") {
+            // The others are under way by then.
+            std::thread::sleep(Duration::from_millis(1200));
+            kill_shared(&scan);
+        }
+        // Enough pages to be under way still when /bad is loaded again.
+        match path.len() {
+            3 => (1..=8)
+                .map(|n| format!("<a href={path}-{n}>{n}</a>"))
+                .collect(),
+            _ => String::new(),
+        }
+    });
+    let _held = hold(&shared);
+    std::thread::scope(|scope| {
+        let crawl = |start: &str| {
+            let (shared, url) = (shared.clone(), format!("{origin}/{start}"));
+            scope.spawn(move || browser_crawl(&shared, &url))
+        };
+        let bad = crawl("bad");
+        let good: Vec<_> = ["a0", "a1", "a2"].map(|start| (start, crawl(start))).into();
+        for (start, crawled) in good {
+            let found = paths(&crawled.join().unwrap().unwrap());
+            for n in 1..=8 {
+                assert!(found.contains(&format!("{start}-{n}")), "{found:?}");
+            }
+        }
+        let _ = bad.join().unwrap();
+    });
+}
+
+/// An Obscura that cannot be shared is used as before, one for each crawl;
+/// that is found out once.
+#[cfg(unix)]
+#[test]
+fn an_engine_that_does_not_come_up_is_not_shared() {
+    let shared = Shared::in_memory();
+    let engine = Engine::Obscura {
+        any_certificate: true,
+    };
+    let bin = std::path::Path::new("/bin/false");
+    let held = hold(&shared);
+    for _ in 0..2 {
+        let got = held.browser(&shared, bin, &engine, |_| panic!("nothing to ask"));
+        assert!(matches!(got, Err(Unavailable::NotShared)));
     }
+    // Chromium that does not start is an error to report.
+    let shared = Shared::in_memory();
+    let got = hold(&shared).browser(&shared, bin, &Engine::Chromium, |_| None);
+    assert!(matches!(got, Err(Unavailable::Failed(_))));
 }
 
 #[test]

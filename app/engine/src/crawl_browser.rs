@@ -40,6 +40,8 @@ struct Held {
     holders: usize,
     /// One of each engine at most.
     running: Vec<Arc<Running>>,
+    /// Browsers that could not be shared since the first holder came.
+    not_shared: Vec<PathBuf>,
 }
 
 /// What a crawl can be driven with.
@@ -55,9 +57,10 @@ pub enum Engine {
 /// Why there is no shared browser for a crawl.
 #[derive(Debug)]
 pub enum Unavailable {
-    /// It runs, and its contexts are not apart from each other: a crawl needs
-    /// a browser of its own.
-    Mixes,
+    /// It cannot be started without a proxy that answers, or its contexts are
+    /// not known to be apart from each other: a crawl needs a browser of its
+    /// own.
+    NotShared,
     Failed(StartError),
 }
 
@@ -86,13 +89,13 @@ impl Hold {
     /// The shared browser, started when there is none or it has ended.
     /// Crawls that ask at once wait for the one that starts it. `apart` asks
     /// a new one whether its contexts keep their cookies, storage and
-    /// proxies to themselves.
+    /// proxies to themselves; `None` when that could not be found out.
     pub fn browser(
         &self,
         shared: &Shared,
         bin: &Path,
         engine: &Engine,
-        apart: impl FnOnce(&Running) -> bool,
+        apart: impl FnOnce(&Running) -> Option<bool>,
     ) -> Result<Arc<Running>, Unavailable> {
         static MIXES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
         let mut held = self.0.lock();
@@ -100,22 +103,46 @@ impl Hold {
         if let Some(running) = held.running.iter().find(|r| r.engine == *engine) {
             return Ok(running.clone());
         }
-        if MIXES.lock().iter().any(|known| known == bin) {
-            return Err(Unavailable::Mixes);
+        let known = |list: &[PathBuf]| list.iter().any(|known| known == bin);
+        if known(&held.not_shared) || known(&MIXES.lock()) {
+            return Err(Unavailable::NotShared);
         }
-        let running = Running::start(shared, bin, engine).map_err(Unavailable::Failed)?;
+        let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
+        let running = match Running::start(shared, bin, engine) {
+            Ok(running) => running,
+            Err(why) if *engine == Engine::Chromium || stopped() => {
+                return Err(Unavailable::Failed(why));
+            }
+            Err(_) => {
+                held.not_shared.push(bin.to_path_buf());
+                return Err(Unavailable::NotShared);
+            }
+        };
         // Chromium is known to keep them apart (a test holds it to that);
         // other engines are asked.
-        if *engine != Engine::Chromium && !apart(&running) {
-            if shared.scan.run().stop.load(Ordering::SeqCst) {
-                return Err(Unavailable::Failed(CdpError::Stopped.into()));
+        if *engine != Engine::Chromium {
+            match apart(&running) {
+                Some(true) => {}
+                _ if stopped() => return Err(Unavailable::Failed(CdpError::Stopped.into())),
+                Some(false) => {
+                    MIXES.lock().push(bin.to_path_buf());
+                    return Err(Unavailable::NotShared);
+                }
+                None => {
+                    held.not_shared.push(bin.to_path_buf());
+                    return Err(Unavailable::NotShared);
+                }
             }
-            MIXES.lock().push(bin.to_path_buf());
-            return Err(Unavailable::Mixes);
         }
         let running = Arc::new(running);
         held.running.push(running.clone());
         Ok(running)
+    }
+
+    /// `lost` has ended or answers no more: the next crawl gets another.
+    /// Crawls that are still in it keep it.
+    pub fn forget(&self, lost: &Arc<Running>) {
+        self.0.lock().running.retain(|r| !Arc::ptr_eq(r, lost));
     }
 }
 
@@ -132,7 +159,10 @@ impl Drop for Hold {
     fn drop(&mut self) {
         let mut held = self.0.lock();
         held.holders -= 1;
-        let ended = (held.holders == 0).then(|| std::mem::take(&mut held.running));
+        let ended = (held.holders == 0).then(|| {
+            held.not_shared.clear();
+            std::mem::take(&mut held.running)
+        });
         drop(held);
         drop(ended);
     }
