@@ -9,7 +9,8 @@
 //! and every user of it sees it.
 //!
 //! Where the property is put (a [`Vector`]): the `__proto__` member of a JSON
-//! object body, its `constructor.prototype` member, or query parameters named
+//! object body, its `constructor.prototype` member, or parameters of the
+//! query string or of a form body named
 //! `__proto__[k]`, `__proto__.k`, `constructor[prototype][k]` and
 //! `constructor.prototype.k`.
 //!
@@ -97,6 +98,20 @@ fn options(req: &str) -> Option<String> {
     Some(format!("{}\r\n\r\n", out.join("\r\n")))
 }
 
+/// The parameters that set the prototype's `key` to `value`, one for each
+/// spelling a parser may follow.
+fn parameters(key: &str, value: &str) -> String {
+    let key = util::encode_url_param(key);
+    let value = util::encode_url_param(value);
+    [
+        format!("__proto__[{key}]={value}"),
+        format!("__proto__.{key}={value}"),
+        format!("constructor[prototype][{key}]={value}"),
+        format!("constructor.prototype.{key}={value}"),
+    ]
+    .join("&")
+}
+
 /// Where the property is put in the request.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Vector {
@@ -106,12 +121,15 @@ pub enum Vector {
     JsonConstructor,
     /// Query parameters, in the four spellings a parser may follow.
     Query,
+    /// Parameters of a form body (`application/x-www-form-urlencoded`), in
+    /// the same spellings.
+    Form,
 }
 
 impl Vector {
-    /// A query string carries text only.
+    /// A query string and a form carry text only.
     fn text(self) -> bool {
-        self == Vector::Query
+        matches!(self, Vector::Query | Vector::Form)
     }
 
     /// `req` setting the prototype's `key` to `value`.
@@ -138,15 +156,7 @@ impl Vector {
                 let mut parts = line.splitn(3, ' ');
                 let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
                 let (target, fragment) = target.split_once('#').unwrap_or((target, ""));
-                let key = util::encode_url_param(key);
-                let value = util::encode_url_param(value.as_str()?);
-                let added = [
-                    format!("__proto__[{key}]={value}"),
-                    format!("__proto__.{key}={value}"),
-                    format!("constructor[prototype][{key}]={value}"),
-                    format!("constructor.prototype.{key}={value}"),
-                ]
-                .join("&");
+                let added = parameters(key, value.as_str()?);
                 let join = match target {
                     t if !t.contains('?') => "?",
                     t if t.ends_with('?') || t.ends_with('&') => "",
@@ -161,6 +171,16 @@ impl Vector {
                     "{method} {target}{join}{added}{fragment} {version}\r\n{rest}"
                 ))
             }
+            Vector::Form => {
+                let (_, body) = req.split_once("\r\n\r\n")?;
+                let added = parameters(key, value.as_str()?);
+                let join = if body.is_empty() || body.ends_with('&') {
+                    ""
+                } else {
+                    "&"
+                };
+                with_body(req, &format!("{body}{join}{added}"))
+            }
         }
     }
 
@@ -168,6 +188,9 @@ impl Vector {
         match self {
             Vector::JsonProto => "the <b>__proto__</b> member of the JSON body",
             Vector::JsonConstructor => "the <b>constructor.prototype</b> member of the JSON body",
+            Vector::Form => {
+                "parameters of the form body named for the prototype (<code>__proto__[…]</code>, <code>__proto__.…</code>, <code>constructor[prototype][…]</code> and <code>constructor.prototype.…</code>, sent together)"
+            }
             Vector::Query => {
                 "query parameters named for the prototype (<code>__proto__[…]</code>, <code>__proto__.…</code>, <code>constructor[prototype][…]</code> and <code>constructor.prototype.…</code>, sent together)"
             }
@@ -526,7 +549,8 @@ fn techniques() -> Vec<Technique> {
 }
 
 /// Server-side prototype pollution (extra checks): JSON object bodies of
-/// POST, PUT and PATCH requests, and the query string of any request.
+/// POST, PUT and PATCH requests, their form bodies, and the query string of
+/// any request.
 pub struct ServerSidePrototypePollution;
 
 impl RequestCheck for ServerSidePrototypePollution {
@@ -546,19 +570,24 @@ impl RequestCheck for ServerSidePrototypePollution {
         {
             return;
         }
-        let json_body = matches!(
+        let takes_body = matches!(
             cx.entry.method.to_ascii_uppercase().as_str(),
             "POST" | "PUT" | "PATCH"
-        ) && util::get_header(&cx.parts.headers, "Content-Type")
+        );
+        let content_type = util::get_header(&cx.parts.headers, "Content-Type")
             .unwrap_or_default()
-            .to_ascii_lowercase()
-            .contains("json")
+            .to_ascii_lowercase();
+        let mut vectors = Vec::new();
+        if takes_body
+            && content_type.contains("json")
             && Vector::JsonProto
                 .carry(&cx.req, "x", &serde_json::Value::Null)
-                .is_some();
-        let mut vectors = Vec::new();
-        if json_body {
+                .is_some()
+        {
             vectors.extend([Vector::JsonProto, Vector::JsonConstructor]);
+        }
+        if takes_body && content_type.starts_with("application/x-www-form-urlencoded") {
+            vectors.push(Vector::Form);
         }
         vectors.push(Vector::Query);
         let mut send = |raw: &str, why: For| -> Result<Vec<u8>, NoAnswer> {

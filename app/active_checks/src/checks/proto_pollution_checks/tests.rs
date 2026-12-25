@@ -21,6 +21,8 @@ enum Copies {
     JsonConstructor,
     /// Follows one spelling of a query parameter's name (0 to 3).
     Query(usize),
+    /// Follows one spelling of a form parameter's name (0 to 3).
+    Form(usize),
 }
 
 /// One server process: what is on its `Object.prototype`.
@@ -131,8 +133,16 @@ impl Process {
         } else {
             Value::Null
         };
-        if let Some((_, query)) = target.split_once('?') {
-            for pair in query.split('&') {
+        let form = head
+            .to_ascii_lowercase()
+            .contains("content-type: application/x-www-form-urlencoded");
+        let parameters = match self.copies {
+            Copies::Query(spelling) => target.split_once('?').map(|(_, q)| (spelling, q)),
+            Copies::Form(spelling) if form => Some((spelling, body)),
+            _ => None,
+        };
+        if let Some((spelling, list)) = parameters {
+            for pair in list.split('&') {
                 let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
                 let (name, value) = (util::url_decode(name), util::url_decode(value));
                 let spellings = [
@@ -141,10 +151,9 @@ impl Process {
                     ("constructor[prototype][", "]"),
                     ("constructor.prototype.", ""),
                 ];
-                if let Copies::Query(form) = self.copies
-                    && let Some(key) = name
-                        .strip_prefix(spellings[form].0)
-                        .and_then(|k| k.strip_suffix(spellings[form].1))
+                if let Some(key) = name
+                    .strip_prefix(spellings[spelling].0)
+                    .and_then(|k| k.strip_suffix(spellings[spelling].1))
                 {
                     self.set(key, Value::String(value));
                 }
@@ -593,4 +602,53 @@ fn a_lost_undo_is_remembered_even_without_a_finding() {
     });
     assert!(o.hit.is_none());
     assert_eq!(o.left.unwrap().0, Technique::Spaces(7));
+}
+
+const FORM: &str = "POST /p HTTP/1.1\r\nHost: t\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 6\r\n\r\nname=a";
+
+#[test]
+fn a_form_body_carries_the_property_and_it_is_put_back() {
+    for spelling in 0..4 {
+        for technique in all() {
+            let mut p = Process::new(Copies::Form(spelling));
+            p.cors = technique != Technique::HeadMethod;
+            let vectors = [Vector::Form, Vector::Query];
+            let hit = run(&mut p, FORM, &vectors, std::slice::from_ref(&technique))
+                .unwrap_or_else(|| panic!("{spelling} {technique:?}"));
+            assert_eq!((hit.vector, hit.undone), (Vector::Form, Undone::Yes));
+            assert!(p.as_found(), "{:?}", p.proto);
+        }
+    }
+    let r = Vector::Form.carry(FORM, "head", &json!("1")).unwrap();
+    let (head, body) = r.split_once("\r\n\r\n").unwrap();
+    assert_eq!(
+        body,
+        "name=a&__proto__[head]=1&__proto__.head=1&constructor[prototype][head]=1&constructor.prototype.head=1"
+    );
+    assert!(head.contains(&format!("Content-Length: {}", body.len())));
+    let empty = FORM.replace("name=a", "").replace(": 6", ": 0");
+    let r = Vector::Form.carry(&empty, "head", &json!("")).unwrap();
+    assert!(r.contains("\r\n\r\n__proto__[head]=&"));
+}
+
+/// The check itself picks the form for a form request, over the wire.
+#[test]
+fn the_check_tries_the_form_of_a_form_request() {
+    let _tool = crate::net::tool_scope("Scanner");
+    let shared = own_checks();
+    let process = Arc::new(Mutex::new(Process::new(Copies::Form(2))));
+    let port = serve(&process, None);
+    let mut cx = post_ctx(&shared, port);
+    cx.req = FORM.replace("Host: t", &format!("Host: 127.0.0.1:{port}"));
+    cx.parts = util::parse_http(cx.req.as_bytes());
+    ServerSidePrototypePollution.run(&cx);
+    assert!(process.lock().as_found());
+    let issues = shared.issues.lock();
+    assert_eq!(issues.len(), 1);
+    assert!(
+        issues[0].detail.contains("form body"),
+        "{}",
+        issues[0].detail
+    );
+    assert!(issues[0].detail.contains("the effect was gone"));
 }

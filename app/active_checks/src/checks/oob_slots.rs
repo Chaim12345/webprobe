@@ -50,11 +50,11 @@ pub(super) fn slots_for(
 
 /// The slots of the request-level extra checks.
 pub(super) fn extra_slots(req_raw: &[u8], config: &crate::scan_config::ScanConfig) -> Vec<String> {
-    // Log4Shell, a WebProbe extra: ids only when it is going to run, and
-    // last, so a short pool starves it before any other check.
+    // WebProbe extras: ids only when they are going to run, and last, so a
+    // short pool starves them before any other check.
+    let mut out = jwt_kid::slots(req_raw, config);
     if config.check_enabled(LOG4SHELL_ID) && config.issue_allowed(LOG4SHELL_ISSUE, true) {
-        log4shell_slots(req_raw)
-    } else {
-        Vec::new()
+        out.extend(log4shell_slots(req_raw));
     }
+    out
 }

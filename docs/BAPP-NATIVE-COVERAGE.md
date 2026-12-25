@@ -404,7 +404,10 @@ zero-signature probe and no `x5c` probe, so the row was right. Both are added si
   `active_jwt_a_token_signed_with_an_empty_key_is_tried` and the tests beside them for
   applications that must not be reported (`check_tests/src/jwt_tests.rs`). The test
   applications are written for the tests; no Java version with the fault was run.
-- **Missing:** a `kid` that injects an operating system command.
+- **Also:** an operating system command in `kid` (`active_checks/src/checks/jwt_kid.rs`), shown by
+  the delay of a ping of 127.0.0.1 or by a Collaborator lookup; tests in `jwt_kid_tests.rs`, and
+  by hand against an application that hands `kid` to a shell.
+- **Missing:** a comparison with the BApp itself; what it sends is known from memory only.
 
 ### 20. IIS Tilde Enumeration Scanner: yes
 
@@ -528,7 +531,8 @@ body's `__proto__` was there, so the row was right. The rest is added since.
 - **Exists:** `active_checks/src/checks/proto_pollution_checks.rs` (`active.server-side-prototype-pollution`,
   one of WebProbe's own checks). Three techniques: JSON indentation, a name in the CORS
   `Access-Control-Expose-Headers` header, and HEAD missing from `Allow`. Each through `__proto__`
-  and `constructor.prototype` in a JSON body, and through query parameters in four spellings.
+  and `constructor.prototype` in a JSON body, and through parameters of the query string or of a
+  form body in four spellings.
   What was set is set back in the same run, also when the scan is stopped, and the issue says
   whether the effect is gone. A host that keeps a property is given no other one.
 - **Evidence:** `each_technique_is_found_through_each_vector_and_put_back`,
@@ -539,7 +543,7 @@ body's `__proto__` was there, so the row was right. The rest is added since.
   in the server until it is restarted), the charset technique (`content-type`) and the ones that
   change how query strings are read (`parameterLimit`, `allowDots`). So a vulnerable application
   on current Express without the `cors` package is not found through a route that takes only POST.
-- **Missing:** form bodies, and detection through a Collaborator.
+- **Missing:** multipart bodies, and detection through a Collaborator.
 
 ### 29. Java Deserialization Scanner: partly
 
