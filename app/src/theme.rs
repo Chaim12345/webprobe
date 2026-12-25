@@ -644,7 +644,7 @@ const SOURCE_CODE_PRO: &[u8] = include_bytes!("../assets/fonts/SourceCodePro-Reg
 /// them, so it joins the proportional family as a last resort. Call once at
 /// start-up: replacing the fonts rebuilds the glyph atlas. `code` goes ahead of
 /// Source Code Pro.
-fn install_fonts(ctx: &egui::Context, code: Option<egui::FontData>) {
+pub(crate) fn install_fonts(ctx: &egui::Context, code: Option<egui::FontData>) {
     let mut fonts = egui::FontDefinitions::default();
     for (family, name, bytes) in [
         (egui::FontFamily::Proportional, "Roboto", ROBOTO),
