@@ -68,8 +68,8 @@ mod tests;
 mod tls_column_tests;
 
 /// Burp's 13 top-level tools, in Burp's order (live 52685 window), and
-/// WebProbe's API client after them.
-const TABS: [(&str, Tab); 14] = [
+/// after them its Locator (2026.12) and WebProbe's API client.
+const TABS: [(&str, Tab); 15] = [
     ("Dashboard", Tab::Dashboard),
     ("Target", Tab::Target),
     ("Proxy", Tab::Proxy),
@@ -83,6 +83,7 @@ const TABS: [(&str, Tab); 14] = [
     ("Organizer", Tab::Organizer),
     ("Extensions", Tab::Extensions),
     ("Discover", Tab::Discover),
+    ("Locator", Tab::Search),
     ("API", Tab::Api),
 ];
 
@@ -161,6 +162,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     {
         run_shortcut(app, idx);
     }
+    // Before the tabs are drawn: what the Locator's searches have found.
+    let now = ctx.input(|i| i.time);
+    let in_front = app.tab == Tab::Search;
+    let had_news = app.search.has_news();
+    app.search.frame(&app.shared, in_front, now);
+    let nowhere =
+        crate::ui_prefs::tab_hidden("Locator") && !crate::ui_prefs::toolbar_shown("Search");
+    if app.search.has_news() && !had_news && nowhere {
+        // Neither the tab nor its button is there to be marked.
+        feedback::toast(
+            feedback::Level::Info,
+            "A watched search has new matches: WebProbe menu > Locator",
+        );
+    }
     // What the Settings pages' choices watch for, once a frame.
     crate::tool_pages::frame(app, ctx);
     settings_window(app, ctx);
@@ -203,8 +218,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.menu_button("WebProbe", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().button_padding.y = 4.0;
-                    if ui.button("Search").clicked() {
-                        app.search.open = true;
+                    if ui.button("Locator").clicked() {
+                        app.tab = Tab::Search;
                         ui.close();
                     }
                     if ui.button("Settings").clicked() {
@@ -581,7 +596,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     tool_tabs::column(app, ui);
 
     event_log_window(app, ctx);
-    search_window(app, ctx);
     history_menu_windows(app, ctx);
     site_map_windows(app, ctx);
 

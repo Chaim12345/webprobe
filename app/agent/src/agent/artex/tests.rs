@@ -420,6 +420,33 @@ fn history_search_keeps_its_old_arguments_and_takes_the_search_options() {
         json!({ "q": "HTTP/1.1" }),
     );
     assert_eq!(ids(&content), [2]);
+    // The Locator's kinds and its address limit (#2092).
+    let below = |below: &str| call(&[], json!({ "q": "HTTP/1.1", "below": below }));
+    assert_eq!(ids(&below("https://b.example").1), [2]);
+    assert!(!below("two words").0, "no address is an error");
+    let (ok, content) = call(&[], json!({ "q": "", "kind": "comments" }));
+    assert!(ok && ids(&content).is_empty(), "{content}");
+    shared.crawl.items.push(crate::net::HistEntry {
+        id: 3,
+        host: "a.example".into(),
+        path: "/crawled".into(),
+        resp_raw: Some(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!-- note -->"
+                .to_vec()
+                .into(),
+        ),
+        ..Default::default()
+    });
+    let args = json!({ "q": "", "kind": "comments", "tools": ["proxy", "sitemap"] });
+    let hit = &call(&[], args).1["hits"][0];
+    assert_eq!(
+        (&hit["id"], &hit["excerpt"]),
+        (&json!(3), &json!("<!-- note -->"))
+    );
+    let (ok, _) = call(&[], json!({ "q": "", "kind": "parameters" }));
+    assert!(!ok, "a parameter search needs a term");
+    let (ok, _) = call(&[], json!({ "q": "x", "kind": "nope" }));
+    assert!(!ok, "an unknown kind is an error");
 }
 
 /// Run the native loop with a real OpenAI-compatible model. Ignored by

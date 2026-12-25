@@ -21,10 +21,12 @@ use std::collections::BTreeSet;
 
 use crate::item_commands::{Wanted, after};
 use crate::net::{HistEntry, HistRow, Shared};
+use crate::search_view::locate;
 use crate::site_map::MapNode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use webprobe_core::history::{ProxyHistory, Row, Which};
+use webprobe_core::search::SearchKind;
 use webprobe_core::steady::aside;
 
 /// Everything this area keeps between frames. One field on `App` (`eng`).
@@ -118,27 +120,21 @@ impl ToolJob {
     }
 
     /// One of the menu's searches of what was captured; nothing is sent.
-    pub fn find(shared: &Arc<Shared>, find: Find, origin: &str, branch: &str) -> Self {
+    pub fn find(shared: &Arc<Shared>, find: Find, origin: &str) -> Self {
         let (title, column) = match find {
-            Find::Comments => (format!("Comments search | {origin}{branch}"), "Comment"),
-            Find::Scripts => (format!("Scripts search | {origin}{branch}"), "Script"),
-            Find::References => (format!("References to {origin}{branch}"), "Reference"),
             Find::Secrets => (format!("Endpoints and secrets | {origin}"), "Finding"),
             Find::Technologies => (format!("Technologies | {origin}"), "Technology"),
         };
         let shared = shared.clone();
-        let (origin, branch) = (origin.to_string(), branch.to_string());
+        let origin = origin.to_string();
         Self::start(
             format!("Reading the captured responses of {origin}"),
             title,
             column,
             move |stop| {
-                // Any site's page can refer to the branch; the other searches
-                // read the site's own.
-                let entries = site_entries(&shared, |e| {
-                    find == Find::References || crate::net::history_host_is(e, &origin)
-                });
-                find.rows(&entries, &origin, &branch, stop)
+                let of_site = |e: &Row| crate::net::history_host_is(e, &origin);
+                let entries = site_entries(&shared, of_site);
+                find.rows(&entries, &origin, stop)
             },
         )
     }
@@ -448,9 +444,6 @@ impl ToolJob {
 /// What the site map menu looks for in the captured responses.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Find {
-    Comments,
-    Scripts,
-    References,
     Secrets,
     Technologies,
 }
@@ -458,11 +451,8 @@ pub enum Find {
 impl Find {
     /// The rows for the Find results window, as far as it got when `stop`
     /// is set. Every response is unpacked for it, so not on the UI thread.
-    pub fn rows(self, entries: &[HistRow], origin: &str, branch: &str, stop: &AtomicBool) -> Rows {
+    pub fn rows(self, entries: &[HistRow], origin: &str, stop: &AtomicBool) -> Rows {
         match self {
-            Find::Comments => find_in_branch(entries, origin, branch, false, stop),
-            Find::Scripts => find_in_branch(entries, origin, branch, true, stop),
-            Find::References => find_references(entries, origin, branch, stop),
             Find::Secrets => {
                 let r = webprobe_core::js_recon::from_history(entries, origin, stop);
                 let mut rows: Rows = r
@@ -677,278 +667,6 @@ pub fn urls_in_branch(
         }
     }
     set.into_iter().collect()
-}
-
-/// Decoded response: (lower-case content type, body text).
-pub fn response_text(resp: &[u8]) -> (String, String) {
-    let norm = crate::codec::normalize_response(resp);
-    let parts = crate::util::parse_http(&norm);
-    let ct = crate::util::get_header(&parts.headers, "Content-Type")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let body = &norm[parts.head_len.min(norm.len())..];
-    (ct, String::from_utf8_lossy(body).into_owned())
-}
-
-fn is_script(ct: &str, path: &str) -> bool {
-    let p = path.split('?').next().unwrap_or("").to_ascii_lowercase();
-    ct.contains("javascript")
-        || ct.contains("ecmascript")
-        || p.ends_with(".js")
-        || p.ends_with(".mjs")
-}
-
-fn is_html(ct: &str, body: &str) -> bool {
-    ct.contains("html")
-        || ct.contains("xml")
-        || (ct.is_empty() && body.trim_start().starts_with('<'))
-}
-
-/// `//` and `/* */` comments in JavaScript source. String and template
-/// literals are skipped, so `"http://x"` is not a comment.
-pub fn js_comments(src: &str) -> Vec<String> {
-    let b = src.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            q @ (b'"' | b'\'' | b'`') => {
-                i += 1;
-                while i < b.len() && b[i] != q {
-                    if b[i] == b'\\' {
-                        i += 1;
-                    } else if q != b'`' && b[i] == b'\n' {
-                        break;
-                    }
-                    i += 1;
-                }
-                i += 1;
-            }
-            b'/' if b.get(i + 1) == Some(&b'/') => {
-                let end = src[i..].find('\n').map(|n| i + n).unwrap_or(b.len());
-                let c = src[i..end].trim_end();
-                if c.len() > 2 {
-                    out.push(c.to_string());
-                }
-                i = end;
-            }
-            b'/' if b.get(i + 1) == Some(&b'*') => {
-                let end = src[i + 2..]
-                    .find("*/")
-                    .map(|n| i + 2 + n + 2)
-                    .unwrap_or(b.len());
-                out.push(src[i..end].to_string());
-                i = end;
-            }
-            _ => i += 1,
-        }
-    }
-    out
-}
-
-/// Inline `<script>` bodies and `src` references of an HTML document:
-/// (src attribute if any, inline text).
-fn script_blocks(html: &str) -> Vec<(Option<String>, String)> {
-    let lower = html.to_ascii_lowercase();
-    let mut out = Vec::new();
-    let mut pos = 0;
-    while let Some(at) = lower[pos..].find("<script") {
-        let start = pos + at;
-        let Some(gt) = lower[start..].find('>') else {
-            break;
-        };
-        let tag = &html[start..start + gt + 1];
-        let body_start = start + gt + 1;
-        let body_end = lower[body_start..]
-            .find("</script")
-            .map(|n| body_start + n)
-            .unwrap_or(html.len());
-        let src = attr_value(tag, "src");
-        out.push((src, html[body_start..body_end].to_string()));
-        pos = body_end.max(body_start);
-        if pos >= html.len() {
-            break;
-        }
-    }
-    out
-}
-
-/// Value of attribute `name` in a start tag (quoted or bare).
-fn attr_value(tag: &str, name: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(at) = lower[from..].find(name) {
-        let i = from + at;
-        from = i + name.len();
-        let before_ok = i > 0 && lower.as_bytes()[i - 1].is_ascii_whitespace();
-        let rest = lower[from..].trim_start();
-        if !before_ok || !rest.starts_with('=') {
-            continue;
-        }
-        let vstart = tag.len() - rest.len() + 1;
-        let v = tag[vstart..].trim_start();
-        return Some(match v.chars().next() {
-            Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or("").to_string(),
-            _ => v
-                .split(|c: char| c.is_whitespace() || c == '>')
-                .next()
-                .unwrap_or("")
-                .to_string(),
-        });
-    }
-    None
-}
-
-/// Find comments: HTML `<!-- -->` comments and the comments inside inline
-/// scripts of HTML responses, and `//` / `/* */` comments of script responses.
-pub fn find_comments(ct: &str, path: &str, body: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    if is_script(ct, path) {
-        return js_comments(body);
-    }
-    if !is_html(ct, body) {
-        return out;
-    }
-    let mut pos = 0;
-    while let Some(at) = body[pos..].find("<!--") {
-        let start = pos + at;
-        let end = body[start + 4..]
-            .find("-->")
-            .map(|n| start + 4 + n + 3)
-            .unwrap_or(body.len());
-        out.push(body[start..end].to_string());
-        pos = end;
-    }
-    for (src, inline) in script_blocks(body) {
-        if src.is_none() {
-            out.extend(js_comments(&inline));
-        }
-    }
-    out
-}
-
-/// Find scripts: `<script src>` references and non-empty inline script
-/// blocks of HTML responses; a script response is itself one script.
-pub fn find_scripts(ct: &str, path: &str, body: &str) -> Vec<String> {
-    if is_script(ct, path) {
-        return if body.trim().is_empty() {
-            Vec::new()
-        } else {
-            vec![body.trim().to_string()]
-        };
-    }
-    if !is_html(ct, body) {
-        return Vec::new();
-    }
-    script_blocks(body)
-        .into_iter()
-        .filter_map(|(src, inline)| match src {
-            Some(s) => Some(format!("<script src=\"{s}\">")),
-            None if !inline.trim().is_empty() => Some(inline.trim().to_string()),
-            None => None,
-        })
-        .collect()
-}
-
-/// Run Find comments / Find scripts over the items of a branch, until `stop`.
-pub fn find_in_branch(
-    entries: &[impl std::borrow::Borrow<HistEntry>],
-    origin: &str,
-    prefix: &str,
-    scripts: bool,
-    stop: &AtomicBool,
-) -> Vec<(String, String)> {
-    let mut rows = Vec::new();
-    let mut seen = BTreeSet::new();
-    for e in in_branch(entries, origin, prefix) {
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
-        let Some(resp) = &e.resp_raw else { continue };
-        let (ct, body) = response_text(resp);
-        let found = if scripts {
-            find_scripts(&ct, &e.path, &body)
-        } else {
-            find_comments(&ct, &e.path, &body)
-        };
-        let url = url_of(e);
-        for f in found {
-            if seen.insert((url.clone(), f.clone())) {
-                rows.push((url.clone(), f));
-            }
-        }
-    }
-    rows
-}
-
-/// Whether `text` has `url` as a whole, or something below it: `/admin` is
-/// not named by `/admin2` or `/admin.css`, but it is by `/admin/x` and at
-/// the end of a sentence.
-fn names_url(text: &str, url: &str) -> bool {
-    text.match_indices(url).any(|(at, _)| {
-        let mut after = text[at + url.len()..].chars();
-        let goes_on = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '~' | '%');
-        url.ends_with('/')
-            || match after.next() {
-                Some('.') => !after.next().is_some_and(goes_on),
-                Some(c) => !goes_on(c),
-                None => true,
-            }
-    })
-}
-
-/// Find references: items anywhere in the site map whose responses refer to
-/// the selected URL: its absolute form, or (for responses from the same
-/// origin) its path in a quoted attribute or string. Returns (referring URL,
-/// the reference found), as far as it got when `stop` is set.
-pub fn find_references(
-    entries: &[impl std::borrow::Borrow<HistEntry>],
-    origin: &str,
-    path: &str,
-    stop: &AtomicBool,
-) -> Vec<(String, String)> {
-    let target_abs = format!("{origin}{path}");
-    let bare = path.split('?').next().unwrap_or(path);
-    let mut rows = Vec::new();
-    let mut seen = BTreeSet::new();
-    for e in entries.iter().map(|e| e.borrow()) {
-        if stop.load(Ordering::Relaxed) {
-            break;
-        }
-        let Some(resp) = &e.resp_raw else { continue };
-        let url = url_of(e);
-        if !seen.insert(url.clone()) {
-            continue;
-        }
-        let (_, body) = response_text(resp);
-        // Same-origin pages: their links resolved the way the crawler
-        // resolves them, so relative links (href="admin/") count, and any
-        // link under the selected path is a reference to it.
-        let resolved = if origin_of(e) == origin {
-            crate::crawl::crawl_links(origin, &e.path, resp)
-                .into_iter()
-                .find(|l| webprobe_core::sitemap_compare::path_in_branch(l, bare))
-        } else {
-            None
-        };
-        let hit = if names_url(&body, &target_abs) {
-            Some(target_abs.clone())
-        } else if let Some(l) = resolved {
-            Some(l)
-        } else if origin_of(e) == origin && bare.len() > 1 {
-            ['"', '\'']
-                .iter()
-                .map(|q| format!("{q}{bare}"))
-                .find(|needle| names_url(&body, needle))
-                .map(|n| n[1..].to_string())
-        } else {
-            None
-        };
-        if let Some(h) = hit {
-            rows.push((url, h));
-        }
-    }
-    rows
 }
 
 /// Site map node context menu: copy URLs and the Engagement tools submenu.
@@ -1170,10 +888,7 @@ impl Tool {
     fn is_job(self) -> bool {
         matches!(
             self,
-            Tool::Comments
-                | Tool::Scripts
-                | Tool::References
-                | Tool::Secrets
+            Tool::Secrets
                 | Tool::Technologies
                 | Tool::GuessParameters
                 | Tool::ScanPorts
@@ -1288,17 +1003,16 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
     let branch = if branch.is_empty() { "/" } else { branch };
     let url = format!("{origin}{branch}");
     match tool {
-        // Burp's first entry: the Search window.
-        Tool::Search => app.search.open = true,
-        Tool::Comments => {
-            app.eng.job = Some(ToolJob::find(&app.shared, Find::Comments, origin, branch))
+        // Burp's first four entries: the Locator's searches.
+        Tool::Search => {
+            if app.search.open_blank() {
+                app.search.below = url;
+            }
+            app.tab = crate::nav::Tab::Search;
         }
-        Tool::Scripts => {
-            app.eng.job = Some(ToolJob::find(&app.shared, Find::Scripts, origin, branch))
-        }
-        Tool::References => {
-            app.eng.job = Some(ToolJob::find(&app.shared, Find::References, origin, branch))
-        }
+        Tool::Comments => locate(app, SearchKind::Comments, String::new(), url),
+        Tool::Scripts => locate(app, SearchKind::Scripts, String::new(), url),
+        Tool::References => locate(app, SearchKind::References, url, String::new()),
         Tool::Analyze => {
             app.eng.analyze.open_for(&app.shared, origin, branch);
         }
@@ -1321,16 +1035,9 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
         }
         Tool::ShortNames => app.eng.short_names.open_for(origin, branch),
         Tool::SensitiveData => app.eng.sensitive.open_for(origin, branch),
-        Tool::Secrets => {
-            app.eng.job = Some(ToolJob::find(&app.shared, Find::Secrets, origin, branch))
-        }
+        Tool::Secrets => app.eng.job = Some(ToolJob::find(&app.shared, Find::Secrets, origin)),
         Tool::Technologies => {
-            app.eng.job = Some(ToolJob::find(
-                &app.shared,
-                Find::Technologies,
-                origin,
-                branch,
-            ))
+            app.eng.job = Some(ToolJob::find(&app.shared, Find::Technologies, origin))
         }
     }
 }
@@ -1841,37 +1548,6 @@ mod tests {
         assert_eq!(find("http://app.local:8080"), [1, 3, 4, 5, 6, 7, 8]);
     }
 
-    #[test]
-    fn references_to_a_longer_name_are_not_references() {
-        let page = |id: u64, body: &str| {
-            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n";
-            entry(id, &format!("/{id}"), &format!("{head}{body}"))
-        };
-        let e = vec![
-            page(1, "<a href=\"/admin2\">x</a>"),
-            page(
-                2,
-                "see http://app.local/admin-old and http://app.local/admin.css",
-            ),
-            page(3, "<script>go('/admin_x')</script>"),
-            page(4, "see http://app.local/admin."),
-            page(5, "<a href=\"/admin/users\">x</a>"),
-            page(6, "<script>go('/admin?tab=1')</script>"),
-        ];
-        let found: Vec<String> = find_references(&e, "http://app.local", "/admin", &GO)
-            .into_iter()
-            .map(|(url, _)| url)
-            .collect();
-        assert_eq!(
-            found,
-            [
-                "http://app.local/4",
-                "http://app.local/5",
-                "http://app.local/6"
-            ]
-        );
-    }
-
     fn entry(id: u64, path: &str, resp: &str) -> HistEntry {
         HistEntry {
             id,
@@ -1882,50 +1558,6 @@ mod tests {
             resp_raw: Some(resp.as_bytes().to_vec().into()),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn js_comments_skip_strings_and_urls() {
-        let src = "var u = \"http://x/y\"; // real comment\nlet t = `a // not ${b}`; /* block\n two */ x = '/*no*/';";
-        assert_eq!(
-            js_comments(src),
-            vec![
-                "// real comment".to_string(),
-                "/* block\n two */".to_string()
-            ]
-        );
-    }
-
-    #[test]
-    fn comments_in_html_and_inline_scripts() {
-        let html = "<html><!-- TODO: remove admin link --><script>// debug only\nvar a=1;</script><script src=\"/x.js\">// ignored</script></html>";
-        let c = find_comments("text/html", "/", html);
-        assert_eq!(
-            c,
-            vec![
-                "<!-- TODO: remove admin link -->".to_string(),
-                "// debug only".to_string()
-            ]
-        );
-        // Script responses are scanned as JavaScript; other types are skipped.
-        assert_eq!(
-            find_comments("application/javascript", "/a.js", "x=1;/*k*/"),
-            vec!["/*k*/".to_string()]
-        );
-        assert!(find_comments("image/png", "/a.png", "<!-- no -->").is_empty());
-    }
-
-    #[test]
-    fn scripts_lists_src_and_inline_blocks() {
-        let html = "<SCRIPT type=text/javascript SRC='/main.js'></SCRIPT><script>\n alert(1)\n</script><script> </script>";
-        assert_eq!(
-            find_scripts("text/html", "/", html),
-            vec![
-                "<script src=\"/main.js\">".to_string(),
-                "alert(1)".to_string()
-            ]
-        );
-        assert_eq!(find_scripts("", "/app.js", "f()"), vec!["f()".to_string()]);
     }
 
     #[test]
@@ -1955,18 +1587,14 @@ mod tests {
         );
     }
 
-    /// Not stopped.
-    static GO: AtomicBool = AtomicBool::new(false);
-
-    /// The menu's searches run on a worker and end where Stop finds them.
     #[test]
-    fn a_menu_search_runs_in_the_background_and_stops() {
+    fn a_menu_search_runs_in_the_background() {
         let shared = Shared::in_memory();
         let html = "HTTP/1.1 200 OK\r\nServer: nginx/1.2\r\nContent-Type: text/html\r\n\r\n<!-- c1 --><script src=\"/a.js\"></script>";
         shared.history.push(entry(1, "/p", html));
         let origin = "http://app.local";
         let rows = |find| {
-            let job = ToolJob::find(&shared, find, origin, "/");
+            let job = ToolJob::find(&shared, find, origin);
             loop {
                 if let Some(rows) = job.out.lock().take() {
                     return rows;
@@ -1974,16 +1602,8 @@ mod tests {
                 std::thread::yield_now();
             }
         };
-        assert_eq!(rows(Find::Comments)[0].1, "<!-- c1 -->");
-        assert_eq!(rows(Find::Scripts).len(), 1);
-        assert_eq!(rows(Find::References)[0].0, "http://app.local/p");
         assert!(rows(Find::Technologies)[0].1.starts_with("Nginx 1.2"));
         assert_eq!(rows(Find::Secrets).len(), 1);
-        let stop = AtomicBool::new(true);
-        let all = shared.history.every_row();
-        for find in [Find::Comments, Find::Scripts, Find::References] {
-            assert!(find.rows(&all, origin, "/", &stop).is_empty());
-        }
     }
 
     /// Issues of a project's messages do not land in the project opened
@@ -2005,86 +1625,5 @@ mod tests {
         };
         assert!(scan(false) > 0);
         assert_eq!(scan(true), 0);
-    }
-
-    #[test]
-    fn find_in_branch_reports_each_hit_once() {
-        let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!-- c1 --><p>x</p>";
-        let e = vec![
-            entry(1, "/p", html),
-            entry(2, "/p", html),
-            entry(3, "/q", "HTTP/1.1 200 OK\r\n\r\nnone"),
-        ];
-        assert_eq!(
-            find_in_branch(&e, "http://app.local", "/", false, &GO),
-            vec![("http://app.local/p".to_string(), "<!-- c1 -->".to_string())]
-        );
-    }
-
-    #[test]
-    fn references_resolve_relative_links() {
-        let listing = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<a href=\"admin/\">admin/</a><a href=\"login.php\">l</a>";
-        let e = vec![
-            entry(1, "/", listing),
-            entry(
-                2,
-                "/x",
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<a href=\"../other\">o</a>",
-            ),
-        ];
-        let r = find_references(&e, "http://app.local", "/admin/", &GO);
-        assert_eq!(
-            r,
-            vec![("http://app.local/".to_string(), "/admin/".to_string())]
-        );
-        assert_eq!(
-            find_references(&e, "http://app.local", "/", &GO).len(),
-            2,
-            "the whole host: both pages link inside it"
-        );
-    }
-
-    #[test]
-    fn references_match_absolute_and_same_origin_paths() {
-        let e = vec![
-            entry(
-                1,
-                "/index",
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<a href=\"/admin/panel\">x</a>",
-            ),
-            entry(
-                2,
-                "/other",
-                "HTTP/1.1 200 OK\r\n\r\nsee http://app.local/admin/panel now",
-            ),
-            entry(3, "/none", "HTTP/1.1 200 OK\r\n\r\n/adminx"),
-        ];
-        let r = find_references(&e, "http://app.local", "/admin/panel", &GO);
-        assert_eq!(
-            r,
-            vec![
-                (
-                    "http://app.local/index".to_string(),
-                    "/admin/panel".to_string()
-                ),
-                (
-                    "http://app.local/other".to_string(),
-                    "http://app.local/admin/panel".to_string()
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn response_text_decodes_chunked_and_gzip() {
-        use std::io::Write;
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        gz.write_all(b"<!-- zipped -->").unwrap();
-        let body = gz.finish().unwrap();
-        let mut raw = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
-        raw.extend(body);
-        let (ct, text) = response_text(&raw);
-        assert_eq!(ct, "text/html");
-        assert_eq!(text, "<!-- zipped -->");
     }
 }

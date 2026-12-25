@@ -282,7 +282,7 @@ is sent, from any tool.
 - **Exists too:** conversion tags expanded when Repeater or Intruder sends, one for each Decoder
   operation (`engine/src/conversion_tags.rs`, `docs/CONVERSION-TAGS.md`, the `tags_expand` tool).
 - **Added (NX-10):** tags with arguments: HMAC with a key, AES encryption and decryption (CBC,
-  ECB, GCM), XOR, a signed JWT, and text operations (`engine/src/conversion_tags/ops.rs`); and
+  ECB, GCM), XOR, a signed JWT, and text operations (`codec/src/arg_ops.rs`); and
   tags the user defines from other tags, with arguments of their own, saved with the project
   (`conversion_tags::CustomTag`, "Conversion tags > My tags", the `conversion_tags_edit` tool,
   `misc.conversion_tags` in project options). Tests `keyed_hashes_match_the_rfc_test_cases`,

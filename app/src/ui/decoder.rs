@@ -2,26 +2,41 @@
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::saved_items_ui::Act;
+use webprobe_core::arg_ops::BUILT_IN;
 use webprobe_core::byte_text;
+use webprobe_core::decoder_ops::DecodeError;
+use webprobe_core::jwt_keys::{JwtKeyError, JwtKeyStore};
+use webprobe_core::saved_items::{Kind, Recipe, RecipeStep};
+use webprobe_core::steps::Step;
 
 pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
     use crate::decoder_ops::Op;
     // Burp's Decoder (live 52685): a stack of stages; each is a text area
     // with Text/Hex, Decode as / Encode as / Hash and Smart decode on the
     // right. Applying an operation replaces every stage below with its result.
-    let stages = 1 + app.decoder.chain.len();
-    let mut apply: Option<(usize, Op)> = None;
+    let mut apply: Option<(usize, Step)> = None;
+    let mut filled: Option<(usize, Step)> = None;
+    let mut smart: Option<usize> = None;
     let mut clear: Option<usize> = None;
     // #1674: a stage was typed in this frame.
     let mut edited = false;
+    // An operation can take its key from the key store by name.
+    app.decoder.keys = Some(webprobe_core::jwt_keys::store(&app.shared));
     egui::ScrollArea::vertical().id_salt("decoder_stages").auto_shrink([false, false]).show(ui, |ui| {
-        for k in 0..stages {
+        ui.collapsing("Recipes", |ui| recipes(&mut app.decoder, ui))
+            .header_response
+            .on_hover_text("The operations below, saved to run on another input");
+        for k in 0..app.decoder.chain.len() + 1 {
+            if k > 0 && let Some(step) = &app.decoder.chain[k - 1].step {
+                ui.label(RichText::new(format!("{k}. {}", step_heading(step))).strong());
+            }
             ui.horizontal_top(|ui| {
                 let w = (ui.available_width() - 230.0).max(200.0);
-                let hex = if k == 0 { app.decoder.hex } else { app.decoder.chain[k - 1].1 };
+                let hex = if k == 0 { app.decoder.hex } else { app.decoder.chain[k - 1].hex };
                 egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).fill(theme::surface()).show(ui, |ui| {
                     ui.set_width(w);
-                    let bytes: &mut Vec<u8> = if k == 0 { &mut app.decoder.input } else { &mut app.decoder.chain[k - 1].0 };
+                    let bytes: &mut Vec<u8> = if k == 0 { &mut app.decoder.input } else { &mut app.decoder.chain[k - 1].bytes };
                     // #958: the stage is bytes. Text shows them as UTF-8, and
                     // a byte that is not text as a character of its own, so
                     // an edit leaves it as it is (#1878); Hex edits the bytes
@@ -51,7 +66,7 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                         let mut h = hex;
                         if ui.radio(!h, "Text").clicked() { h = false; }
                         if ui.radio(h, "Hex").clicked() { h = true; }
-                        if k == 0 { app.decoder.hex = h; } else { app.decoder.chain[k - 1].1 = h; }
+                        if k == 0 { app.decoder.hex = h; } else { app.decoder.chain[k - 1].hex = h; }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let _ = ui.add(egui::Button::new(RichText::new(theme::icon::QUESTION).size(15.0)).frame(false)).on_hover_text("Transform the data with the menus below; each result opens a new panel underneath.");
                         });
@@ -64,22 +79,42 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                         egui::ComboBox::from_id_salt((label, k)).width(200.0).selected_text(label).show_ui(ui, |ui| {
                             for op in ops {
                                 if ui.selectable_label(false, op_label(op)).clicked() {
-                                    apply = Some((k, op));
+                                    apply = Some((k, Step::plain(crate::decoder_ops::op_name(op))));
                                 }
                             }
                         });
                     }
-                    if ui.add_sized([200.0, 22.0], egui::Button::new(RichText::new("Smart decode").strong())).clicked() {
-                        apply = Some((k, Op::SmartDecode));
+                    egui::ComboBox::from_id_salt(("Transform ...", k)).width(200.0).selected_text("Transform ...").show_ui(ui, |ui| {
+                        for op in BUILT_IN {
+                            if ui.selectable_label(false, op.label).on_hover_text(op.about).clicked() {
+                                let step = Step { op: op.name.into(), args: vec![String::new(); op.max] };
+                                if op.max == 0 {
+                                    apply = Some((k, step));
+                                } else {
+                                    app.decoder.pending.clear();
+                                    app.decoder.form = Some((k, step));
+                                }
+                            }
+                        }
+                    });
+                    if ui.add_sized([200.0, 22.0], egui::Button::new(RichText::new("Smart decode").strong())).on_hover_text("Undo every encoding that is recognised, one panel for each").clicked() {
+                        smart = Some(k);
                     }
                     if ui.add_sized([200.0, 22.0], egui::Button::new("Clear")).on_hover_text(if k == 0 { "Clear the input and every stage below it" } else { "Remove this stage and the ones below it" }).clicked() {
                         clear = Some(k);
+                    }
+                    // Below the buttons, so that none of them moves when the
+                    // form opens or closes.
+                    if let Some(step) = arguments_form(&mut app.decoder.form, app.decoder.keys.as_ref(), &app.decoder.error, k, ui) {
+                        filled = Some((k, step));
                     }
                 });
             });
             ui.add_space(8.0);
         }
-        if !app.decoder.error.is_empty() {
+        // With a form open the message is in the form, where the user looks.
+        let in_form = app.decoder.form.as_ref().is_some_and(|(stage, _)| *stage <= app.decoder.chain.len());
+        if !app.decoder.error.is_empty() && !in_form {
             ui.label(RichText::new(&app.decoder.error).size(12.5).color(theme::issue_colour("high")));
         }
     });
@@ -88,9 +123,217 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
     }
     if let Some(k) = clear {
         clear_stage(&mut app.decoder, k);
-    } else if let Some((k, op)) = apply {
-        push_stage(&mut app.decoder, k, op);
+    } else if let Some(k) = smart {
+        // Another operation was chosen: the form, and its message, go.
+        app.decoder.form = None;
+        smart_decode(&mut app.decoder, k);
+    } else if let Some((k, step)) = filled {
+        push_filled(&mut app.decoder, k, step);
+    } else if let Some((k, step)) = apply {
+        app.decoder.form = None;
+        app.decoder.pending.clear();
+        push_stage(&mut app.decoder, k, step);
     }
+}
+
+/// The saved recipes: run one on the input, or save the operations shown.
+fn recipes(state: &mut crate::tool_state::DecoderState, ui: &mut Ui) {
+    match state.saved.show(ui, Kind::Recipe, 0, false) {
+        Some(Act::Use(name)) => match state.saved.library().load::<Recipe>(Kind::Recipe, &name) {
+            Ok(recipe) => {
+                state.saved.status.clear();
+                run_recipe(state, 0, recipe.steps);
+            }
+            Err(e) => state.saved.status = e.to_string(),
+        },
+        Some(Act::Save { name, .. }) => match recipe_of(state) {
+            Ok(recipe) => {
+                let keys = recipe.steps.iter().any(|s| s.ask);
+                let left_out = keys.then(|| "its keys".to_string());
+                let result = state.saved.library().save(Kind::Recipe, &name, recipe);
+                state.saved.saved(&name, left_out.as_slice(), result);
+            }
+            Err(why) => state.saved.status = why,
+        },
+        None => {}
+    }
+}
+
+/// The operations of the stages, in order.
+fn recipe_of(state: &crate::tool_state::DecoderState) -> Result<Recipe, String> {
+    if state.chain.is_empty() {
+        return Err("Apply an operation first: a recipe is the operations shown here".into());
+    }
+    let steps: Option<Vec<&Step>> = state.chain.iter().map(|s| s.step.as_ref()).collect();
+    let steps = steps.ok_or("A stage from an older project does not say its operation")?;
+    Recipe::of(steps).map_err(|e| e.to_string())
+}
+
+/// Run a recipe on stage `stage`. It stops at an operation that fails, and
+/// waits at one whose key was not saved until the user fills it in.
+pub(crate) fn run_recipe(
+    state: &mut crate::tool_state::DecoderState,
+    mut stage: usize,
+    steps: Vec<RecipeStep>,
+) {
+    state.form = None;
+    state.pending.clear();
+    state.error.clear();
+    let mut steps = steps.into_iter();
+    while let Some(next) = steps.next() {
+        let mut step = Step {
+            op: next.op,
+            args: next.args,
+        };
+        // A stored key that is gone, or is no secret, is asked for like a
+        // key that was not saved. Its name stays in the field.
+        let no_key = (step.key_name()).and_then(|name| stored_key(state.keys.as_ref(), name).err());
+        if next.ask || no_key.is_some() {
+            if let Some(i) = webprobe_core::arg_ops::find(&step.op) {
+                step.args.resize(BUILT_IN[i].max, String::new());
+            }
+            let label = step_label(&step);
+            state.error = match no_key {
+                Some(why) => {
+                    format!("{label}: {why}. Then apply it; the recipe goes on from there")
+                }
+                None => {
+                    format!("{label}: fill in the key and apply it; the recipe goes on from there")
+                }
+            };
+            // What an earlier run left below would look like its result.
+            state.chain.truncate(stage);
+            state.form = Some((stage, step));
+            state.pending = steps.collect();
+            return;
+        }
+        push_stage(state, stage, step);
+        if !state.error.is_empty() {
+            return;
+        }
+        stage += 1;
+    }
+}
+
+/// Apply the operation whose arguments were filled in, and what is left of
+/// the recipe that asked for them.
+fn push_filled(state: &mut crate::tool_state::DecoderState, stage: usize, step: Step) {
+    push_stage(state, stage, step);
+    if state.error.is_empty() && !state.pending.is_empty() {
+        let rest = std::mem::take(&mut state.pending);
+        run_recipe(state, stage + 1, rest);
+    }
+}
+
+/// The fields for the arguments of the operation chosen under stage `k`.
+/// Gives the step when the user applies it; the form stays for another try.
+fn arguments_form(
+    form: &mut Option<(usize, Step)>,
+    keys: Option<&JwtKeyStore>,
+    message: &str,
+    k: usize,
+    ui: &mut Ui,
+) -> Option<Step> {
+    let (stage, step) = form.as_mut()?;
+    if *stage != k {
+        return None;
+    }
+    let op = &BUILT_IN[webprobe_core::arg_ops::find(&step.op)?];
+    let mut run = false;
+    let mut close = false;
+    ui.group(|ui| {
+        ui.set_width(186.0);
+        ui.label(RichText::new(op.label).strong())
+            .on_hover_text(op.about);
+        for (i, (name, value)) in op.params.iter().zip(&mut step.args).enumerate() {
+            let title = match *name {
+                // "Optional" would be wrong: the usual mode, CBC, needs one.
+                "Initialization vector" => "Initialization vector (CBC, GCM)".to_string(),
+                name if i < op.min => name.to_string(),
+                name => format!("{name}, optional"),
+            };
+            let label = ui.label(title);
+            ui.add(egui::TextEdit::singleline(value).desired_width(176.0))
+                .labelled_by(label.id)
+                .on_hover_text(match *name {
+                    "Mode" => "AES/CBC/PKCS5Padding when empty; also ECB, GCM or NoPadding",
+                    "Algorithm" => "HS256, HS384, HS512 or none",
+                    "Key" | "Secret" => {
+                        "Text, or hex:… or base64:… for bytes: not saved in the project. Or key: and the name of a secret of the JWT key store: only the name is saved."
+                    }
+                    "Initialization vector" | "Additional data (GCM)" => {
+                        "Text, or hex:… or base64:… for bytes. Not saved in the project."
+                    }
+                    _ => op.about,
+                });
+            if op.key_param() == Some(i) {
+                stored_key_choice(keys, k, value, ui);
+            }
+        }
+        ui.horizontal(|ui| {
+            run = ui.button("Apply").clicked();
+            close = ui.button("Close").clicked();
+        });
+        // Why the last try failed, or what a recipe waits for.
+        if !message.is_empty() {
+            ui.label(
+                RichText::new(message)
+                    .size(12.5)
+                    .color(theme::issue_colour("high")),
+            );
+        }
+    });
+    let made = run.then(|| step.clone());
+    if close {
+        // What waits for it goes with it: `run_recipe` and the menu clear
+        // `pending` before the next form.
+        *form = None;
+    }
+    made
+}
+
+/// Under the field of a key: the secrets of the key store to choose from.
+fn stored_key_choice(keys: Option<&JwtKeyStore>, k: usize, value: &mut String, ui: &mut Ui) {
+    let Some(store) = keys else { return };
+    let all = store.all();
+    let mut names: Vec<&str> = Vec::new();
+    for (_, key) in all.iter() {
+        if key.is_secret() && !names.contains(&key.name.as_str()) {
+            names.push(&key.name);
+        }
+    }
+    if !names.is_empty() {
+        egui::ComboBox::from_id_salt(("stored key", k))
+            .width(176.0)
+            .selected_text("Stored key ...")
+            .show_ui(ui, |ui| {
+                for name in names {
+                    if ui.selectable_label(false, name).clicked() {
+                        *value = format!("{}{name}", webprobe_core::arg_ops::KEY_PREFIX);
+                    }
+                }
+            })
+            .response
+            .on_hover_text(
+                "Use a secret of the JWT key store by its name. The name is saved, the key is not.",
+            );
+    }
+}
+
+/// The bytes of the secret called `name` in the key store, or why there are
+/// none, in words for the user.
+fn stored_key(keys: Option<&JwtKeyStore>, name: &str) -> Result<Vec<u8>, DecodeError> {
+    let Some(store) = keys else {
+        return Err(DecodeError(format!(
+            "the key \"{name}\" cannot be looked up: no key store is open"
+        )));
+    };
+    store.all().secret_named(name).map_err(|e| match e {
+        JwtKeyError::NoKeyNamed(_) => DecodeError(format!(
+            "{e}. Add it under Keys in the JSON Web Token view of a message, or write the key itself"
+        )),
+        e => DecodeError(e.to_string()),
+    })
 }
 
 /// A stage's text was edited: the message of the last failed transform was
@@ -102,6 +345,7 @@ pub(crate) fn input_edited(state: &mut crate::tool_state::DecoderState) {
 /// Drop a decoder stage. Stage 0 clears the input and the whole chain.
 pub(crate) fn clear_stage(state: &mut crate::tool_state::DecoderState, stage: usize) {
     state.hex_edit.clear();
+    state.form = None;
     if stage == 0 {
         state.input.clear();
         state.chain.clear();
@@ -111,7 +355,7 @@ pub(crate) fn clear_stage(state: &mut crate::tool_state::DecoderState, stage: us
         state.output = state
             .chain
             .last()
-            .map(|(bytes, _)| bytes.clone())
+            .map(|s| s.bytes.clone())
             .unwrap_or_else(|| state.input.clone());
     }
     state.error.clear();
@@ -145,32 +389,74 @@ pub(crate) fn parse_hex_pairs(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// Apply one transform under stage `k`. A failure stays in `error` and leaves
-/// the chain as it was.
-pub(crate) fn push_stage(
-    state: &mut crate::tool_state::DecoderState,
-    stage: usize,
-    op: crate::decoder_ops::Op,
-) {
-    let src = if stage == 0 {
-        state.input.clone()
-    } else {
-        state
+fn stage_bytes(state: &crate::tool_state::DecoderState, stage: usize) -> Vec<u8> {
+    match stage {
+        0 => state.input.clone(),
+        _ => state
             .chain
             .get(stage - 1)
-            .map(|(bytes, _)| bytes.clone())
-            .unwrap_or_default()
-    };
-    match crate::decoder_ops::apply_bytes(op, &src) {
+            .map(|s| s.bytes.clone())
+            .unwrap_or_default(),
+    }
+}
+
+/// Apply one transform under stage `k`. A failure stays in `error` and leaves
+/// the chain as it was.
+pub(crate) fn push_stage(state: &mut crate::tool_state::DecoderState, stage: usize, step: Step) {
+    let keys = state.keys.clone();
+    let ran = step.run_with(&stage_bytes(state, stage), &|name| {
+        stored_key(keys.as_ref(), name)
+    });
+    match ran {
         Ok(out) => {
             state.error.clear();
             state.hex_edit.retain(|k, _| *k <= stage);
             state.chain.truncate(stage);
-            state.chain.push((out.clone(), false));
-            state.output = out;
+            state.output = out.clone();
+            state.chain.push(crate::tool_state::DecoderStage {
+                bytes: out,
+                hex: false,
+                step: Some(step),
+            });
         }
         Err(e) => state.error = e.to_string(),
     }
+}
+
+/// Undo every encoding Smart decode sees under stage `k`, one stage for each.
+pub(crate) fn smart_decode(state: &mut crate::tool_state::DecoderState, stage: usize) {
+    let bytes = stage_bytes(state, stage);
+    let layers = crate::decoder_ops::smart_layers(&String::from_utf8_lossy(&bytes));
+    if layers.is_empty() {
+        state.error = if bytes.is_empty() {
+            "nothing to decode".into()
+        } else {
+            "no decoder layer recognised".into()
+        };
+    }
+    for (i, (op, _)) in layers.into_iter().enumerate() {
+        push_stage(
+            state,
+            stage + i,
+            Step::plain(crate::decoder_ops::op_name(op)),
+        );
+    }
+}
+
+/// What stands above a stage: the operation, and the stored key it used.
+fn step_heading(step: &Step) -> String {
+    match step.key_name() {
+        Some(name) => format!("{}, key \"{name}\"", step_label(step)),
+        None => step_label(step).to_string(),
+    }
+}
+
+/// What a step is called in the Decoder's menus.
+fn step_label(step: &Step) -> &str {
+    if let Some(op) = crate::decoder_ops::parse_op(&step.op) {
+        return op_label(op);
+    }
+    webprobe_core::arg_ops::find(&step.op).map_or(step.op.as_str(), |i| BUILT_IN[i].label)
 }
 
 pub(crate) fn op_label(op: crate::decoder_ops::Op) -> &'static str {
@@ -210,20 +496,63 @@ mod tests {
     fn clear_removes_the_chain_and_a_failed_decode_does_not_become_a_stage() {
         let mut state = crate::tool_state::DecoderState {
             input: b"hello".to_vec(),
-            chain: vec![(b"aGVsbG8=".to_vec(), false)],
+            chain: vec![crate::tool_state::DecoderStage {
+                bytes: b"aGVsbG8=".to_vec(),
+                ..Default::default()
+            }],
             output: b"aGVsbG8=".to_vec(),
             ..Default::default()
         };
         clear_stage(&mut state, 1);
         assert!(state.chain.is_empty());
         assert_eq!(state.output, b"hello");
-        push_stage(&mut state, 0, crate::decoder_ops::Op::Base64Decode);
+        push_stage(&mut state, 0, Step::plain("base64-decode"));
         assert!(state.chain.is_empty(), "hello is not base64");
         assert!(!state.error.is_empty());
         assert_eq!(state.input, b"hello");
         // #1674: the message was about the old input; an edit removes it.
         input_edited(&mut state);
         assert!(state.error.is_empty());
+    }
+
+    #[test]
+    fn a_recipe_runs_on_another_input_and_asks_for_its_key() {
+        const KEY: &str = "0123456789abcdef";
+        let mut state = crate::tool_state::DecoderState {
+            input: b"first".to_vec(),
+            ..Default::default()
+        };
+        assert!(recipe_of(&state).is_err());
+        let sign = Step {
+            op: "hmac-md5".into(),
+            args: vec![KEY.into(), String::new()],
+        };
+        push_stage(&mut state, 0, Step::plain("base64-encode"));
+        push_stage(&mut state, 1, sign.clone());
+        push_stage(&mut state, 2, Step::plain("uppercase"));
+        let recipe = recipe_of(&state).unwrap();
+
+        state.input = b"second".to_vec();
+        run_recipe(&mut state, 0, recipe.steps);
+        assert_eq!(state.chain.len(), 1, "it waits for the key");
+        assert_eq!(state.chain[0].bytes, b"c2Vjb25k");
+        assert_eq!(state.pending.len(), 1);
+        let (stage, mut step) = state.form.clone().unwrap();
+        assert_eq!((stage, step.args.len()), (1, 2));
+        assert!(step.args[0].is_empty());
+        step.args[0] = KEY.into();
+        push_filled(&mut state, stage, step);
+        assert_eq!(state.chain.len(), 3);
+        assert!(state.pending.is_empty() && state.form.is_none());
+        let expected = sign.run(b"c2Vjb25k").unwrap().to_ascii_uppercase();
+        assert_eq!(state.output, expected);
+
+        // An operation that fails ends it, and the ones before it stay.
+        let steps = [Step::plain("uppercase"), Step::plain("base64-decode")];
+        state.input = b"no base64!".to_vec();
+        run_recipe(&mut state, 0, Recipe::of(&steps).unwrap().steps);
+        assert_eq!(state.chain.len(), 1);
+        assert!(!state.error.is_empty());
     }
 
     /// #958 acceptance: Base64 "oA==" decodes to the byte a0 (shown as
@@ -234,14 +563,146 @@ mod tests {
             input: b"oA==".to_vec(),
             ..Default::default()
         };
-        push_stage(&mut state, 0, crate::decoder_ops::Op::Base64Decode);
-        assert_eq!(state.chain[0].0, [0xa0]);
-        assert_eq!(hex_pairs(&state.chain[0].0), "a0");
-        push_stage(&mut state, 1, crate::decoder_ops::Op::Base64Encode);
-        assert_eq!(state.chain[1].0, b"oA==");
+        push_stage(&mut state, 0, Step::plain("base64-decode"));
+        assert_eq!(state.chain[0].bytes, [0xa0]);
+        assert_eq!(hex_pairs(&state.chain[0].bytes), "a0");
+        push_stage(&mut state, 1, Step::plain("base64-encode"));
+        assert_eq!(state.chain[1].bytes, b"oA==");
         assert_eq!(parse_hex_pairs("a0 ff\n41"), Some(vec![0xa0, 0xff, 0x41]));
         assert_eq!(parse_hex_pairs("a0 f"), None, "half a pair waits");
         assert_eq!(parse_hex_pairs("zz"), None);
+    }
+
+    /// #2095: Smart decode shows every layer as a stage of its own.
+    #[test]
+    fn smart_decode_adds_a_stage_for_each_layer() {
+        let mut state = crate::tool_state::DecoderState {
+            // URL encoding of the Base64 of "user=admin".
+            input: b"dXNlcj1hZG1pbg%3D%3D".to_vec(),
+            ..Default::default()
+        };
+        smart_decode(&mut state, 0);
+        let made: Vec<&str> = state
+            .chain
+            .iter()
+            .filter_map(|s| s.step.as_ref())
+            .map(step_label)
+            .collect();
+        assert_eq!(made, ["URL decode", "Base64 decode"]);
+        assert_eq!(state.output, b"user=admin");
+        smart_decode(&mut state, 2);
+        assert_eq!(state.chain.len(), 2, "plain text has no layer");
+        assert!(!state.error.is_empty());
+    }
+
+    /// #2095: a project keeps what made a stage, without the key.
+    #[test]
+    fn a_key_is_not_saved_in_the_project() {
+        const KEY: &str = "decoder-test-key";
+        let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+        app.decoder.input = b"text".to_vec();
+        let step = Step {
+            op: "hmac-sha256".into(),
+            args: vec![KEY.into(), String::new()],
+        };
+        push_stage(&mut app.decoder, 0, step);
+        assert_eq!(app.decoder.output.len(), 64);
+        let data = crate::project_io::project_snapshot(&mut app);
+        assert!(!serde_json::to_string(&data.decoder).unwrap().contains(KEY));
+        let mut other = crate::App::new(webprobe_core::net::Shared::in_memory());
+        crate::project_io::apply_project(&mut other, &data, true);
+        let step = other.decoder.chain[0].step.as_ref().unwrap();
+        assert_eq!(step_label(step), "HMAC-SHA-256");
+        assert!(step.args.is_empty());
+    }
+
+    /// #2095: a key can be given by its name in the key store. The name is in
+    /// the project and in a recipe, the key in neither.
+    #[test]
+    fn a_stored_key_is_used_by_its_name_and_only_the_name_is_saved() {
+        /// Made up for this test; no real key.
+        const STORED_SECRET: &str = "decoder-fixture-secret";
+        let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+        let store = webprobe_core::jwt_keys::store(&app.shared);
+        let id = store.add("signing", STORED_SECRET, true, false).unwrap();
+        app.decoder.keys = Some(store.clone());
+        app.decoder.input = b"first".to_vec();
+        let step = |key: &str| Step {
+            op: "hmac-sha256".into(),
+            args: vec![key.into(), String::new()],
+        };
+        push_stage(&mut app.decoder, 0, step("key:signing"));
+        assert_eq!(app.decoder.error, "");
+        assert_eq!(
+            app.decoder.output,
+            step(STORED_SECRET).run(b"first").unwrap()
+        );
+        let made = app.decoder.chain[0].step.as_ref().unwrap();
+        assert_eq!(step_heading(made), "HMAC-SHA-256, key \"signing\"");
+
+        // The project: the name, not the key.
+        let mut data = crate::project_io::project_snapshot(&mut app);
+        data.jwt_keys = Default::default();
+        let json = serde_json::to_string(&data.decoder).unwrap();
+        assert!(json.contains("key:signing") && !json.contains(STORED_SECRET));
+        let mut other = crate::App::new(webprobe_core::net::Shared::in_memory());
+        crate::project_io::apply_project(&mut other, &data, true);
+        let back = other.decoder.chain[0].step.as_ref().unwrap();
+        assert_eq!(back.key_name(), Some("signing"));
+
+        // The recipe: the same, and it runs without asking.
+        let recipe = recipe_of(&app.decoder).unwrap();
+        assert!(
+            !serde_json::to_string(&recipe)
+                .unwrap()
+                .contains(STORED_SECRET)
+        );
+        app.decoder.input = b"second".to_vec();
+        run_recipe(&mut app.decoder, 0, recipe.steps.clone());
+        assert!(app.decoder.form.is_none() && app.decoder.error.is_empty());
+        assert_eq!(
+            app.decoder.output,
+            step(STORED_SECRET).run(b"second").unwrap()
+        );
+
+        // Where the name is not in the key store, the recipe says so and
+        // waits for a key.
+        assert!(store.remove(&id).unwrap());
+        run_recipe(&mut app.decoder, 0, recipe.steps);
+        assert!(app.decoder.chain.is_empty());
+        assert!(app.decoder.error.contains("no key \"signing\""));
+        let (stage, mut ask) = app.decoder.form.clone().unwrap();
+        assert_eq!(ask.args[0], "key:signing");
+        push_stage(&mut app.decoder, 0, ask.clone());
+        assert!(
+            app.decoder.chain.is_empty(),
+            "a name without a key runs nothing"
+        );
+        ask.args[0] = STORED_SECRET.into();
+        push_filled(&mut app.decoder, stage, ask);
+        assert_eq!(
+            app.decoder.output,
+            step(STORED_SECRET).run(b"second").unwrap()
+        );
+    }
+
+    /// What the page said about one project is not shown in the next one.
+    #[test]
+    fn a_project_change_takes_the_messages_and_the_waiting_recipe_along() {
+        let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+        app.decoder.input = b"no base64!".to_vec();
+        push_stage(&mut app.decoder, 0, Step::plain("base64-decode"));
+        assert!(!app.decoder.error.is_empty());
+        app.decoder.pending = Recipe::of([&Step::plain("md5")]).unwrap().steps;
+        app.decoder.saved.status = "Saved \"one\".".into();
+        app.shell.saved_actions.status = "The rule has the action \"one\".".into();
+        let mut empty = crate::App::new(webprobe_core::net::Shared::in_memory());
+        let data = crate::project_io::project_snapshot(&mut empty);
+        crate::project_io::apply_project(&mut app, &data, true);
+        assert_eq!(app.decoder.error, "");
+        assert!(app.decoder.pending.is_empty());
+        assert_eq!(app.decoder.saved.status, "");
+        assert_eq!(app.shell.saved_actions.status, "");
     }
 
     /// #958: the lone byte survives a project save and load (through the
@@ -250,20 +711,20 @@ mod tests {
     fn decoder_bytes_survive_a_project_round_trip() {
         let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
         app.decoder.input = b"oA==".to_vec();
-        push_stage(&mut app.decoder, 0, crate::decoder_ops::Op::Base64Decode);
+        push_stage(&mut app.decoder, 0, Step::plain("base64-decode"));
         let data = crate::project_io::project_snapshot(&mut app);
         let json = serde_json::to_string(&data).unwrap();
         let mut data: webprobe_core::project::ProjectData = serde_json::from_str(&json).unwrap();
         let mut other = crate::App::new(webprobe_core::net::Shared::in_memory());
         crate::project_io::apply_project(&mut other, &data, true);
         assert_eq!(other.decoder.input, b"oA==");
-        assert_eq!(other.decoder.chain[0].0, [0xa0]);
+        assert_eq!(other.decoder.chain[0].bytes, [0xa0]);
         assert_eq!(other.decoder.output, [0xa0]);
         // An older file: text only.
         data.decoder.steps[0].output_b64 = None;
         data.decoder.steps[0].output = "plain".into();
         let mut old = crate::App::new(webprobe_core::net::Shared::in_memory());
         crate::project_io::apply_project(&mut old, &data, true);
-        assert_eq!(old.decoder.chain[0].0, b"plain");
+        assert_eq!(old.decoder.chain[0].bytes, b"plain");
     }
 }
