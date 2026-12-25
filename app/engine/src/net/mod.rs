@@ -287,6 +287,14 @@ pub use conn_state::ConnState;
 pub use intercept_state::InterceptState;
 mod listen_state;
 pub use listen_state::ListenState;
+mod listener_tls;
+#[cfg(test)]
+mod listener_tls_tests;
+pub(crate) use listener_tls::listener_tls_config;
+pub use listener_tls::{
+    CertificateMode, ListenerTls, ListenerTlsError, listener_certificate_waits, listener_tls,
+    listeners_tls, move_listener_tls, restore_listeners_tls, set_listener_tls,
+};
 pub use ws_state::WsState;
 
 pub mod legacy_tls;

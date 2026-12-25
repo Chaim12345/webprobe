@@ -1021,9 +1021,12 @@ pub fn handle_connect_pending(
         serve_plain(shared, stream, pending, port);
         return;
     }
-    let config = match shared.mitm.listener_config(
+    let local_port = stream.local_addr().ok().map(|a| a.port());
+    let config = match listener_tls_config(
+        &shared,
+        local_port.unwrap_or_else(|| shared.listen.proxy_port.load(Ordering::SeqCst)),
         &host,
-        listener_supports_http2(&shared, stream.local_addr().ok().map(|a| a.port())),
+        listener_supports_http2(&shared, local_port),
     ) {
         Ok(config) => config,
         Err(e) => {
