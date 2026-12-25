@@ -777,19 +777,19 @@ fn send_on_shared<'a>(
         if waited && kept.is_empty() {
             return Ok(Shared2::Open(None));
         }
-        for conn in kept.iter().cloned() {
+        for conn in &kept {
             match conn.standing() {
                 Standing::Open => {}
                 Standing::Full => continue,
                 Standing::Over => {
-                    shared.egress.h2_pool.lock().forget(key, &conn);
+                    shared.egress.h2_pool.lock().forget(key, conn);
                     continue;
                 }
             }
             #[cfg(test)]
             scanner_send_admission(shared)
                 .map_err(|e| webprobe_h2::h2::StreamError::Failed(e.to_string()))?;
-            match exchange_shared(shared, ctx, host, (key, &conn), h2req, sink.as_deref_mut()) {
+            match exchange_shared(shared, ctx, host, (key, conn), h2req, sink.as_deref_mut()) {
                 Ok((response, timing)) => return Ok(Shared2::Answered(response, timing)),
                 // Nothing was written: the connection filled up or ended
                 // between the look and the send.
