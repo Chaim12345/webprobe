@@ -222,6 +222,29 @@ pub const PAGES: &[PageDef] = &[
     },
 ];
 
+impl PageDef {
+    /// Whether `q` (lower case) is one of the words that name this page.
+    fn is_about(&self, q: &str) -> bool {
+        self.label.to_lowercase().contains(q)
+            || self.group.to_lowercase().contains(q)
+            || self.keywords.contains(q)
+    }
+
+    /// Whether a control on this page has `q` (lower case) in its name.
+    fn has_control(&self, q: &str) -> bool {
+        (crate::settings_names::control_names(self.pane).iter())
+            .any(|name| name.to_lowercase().contains(q))
+    }
+}
+
+/// The page a search opens: the first that is about it, else the first with
+/// a control of that name.
+fn page_to_open(pages: &[&'static PageDef], query: &str) -> Option<&'static PageDef> {
+    let q = query.trim().to_lowercase();
+    let about = pages.iter().find(|p| p.is_about(&q));
+    about.or(pages.first()).copied()
+}
+
 /// Pill selection: 0 = All, 1 = User, 2 = Project.
 pub fn visible_pages(query: &str, pill: u8) -> Vec<&'static PageDef> {
     let q = query.trim().to_lowercase();
@@ -232,12 +255,7 @@ pub fn visible_pages(query: &str, pill: u8) -> Vec<&'static PageDef> {
             2 => p.kind == Kind::Project,
             _ => true,
         })
-        .filter(|p| {
-            q.is_empty()
-                || p.label.to_lowercase().contains(&q)
-                || p.group.to_lowercase().contains(&q)
-                || p.keywords.contains(&q)
-        })
+        .filter(|p| q.is_empty() || p.is_about(&q) || p.has_control(&q))
         .collect()
 }
 
@@ -773,7 +791,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             // Keep the selected page while it is visible; otherwise show the
             // first match, so typing in the search box always lands on a page.
             if !pages.iter().any(|p| p.pane == app.shell.settings_help)
-                && let Some(first) = pages.first()
+                && let Some(first) = page_to_open(&pages, &query)
             {
                 app.shell.settings_help = first.pane;
             }
@@ -1229,7 +1247,7 @@ mod tests {
             ]
         );
         // Search matches labels, groups and keywords, case-insensitively.
-        assert_eq!(labels("COOKIE", 0), ["Repeater", "Sessions"]);
+        assert_eq!(labels("COOKIE", 0), ["Proxy", "Repeater", "Sessions"]);
         assert_eq!(labels("listeners", 0), ["Proxy"]);
         assert_eq!(
             labels("tools", 0),
@@ -1244,6 +1262,59 @@ mod tests {
         );
         assert_eq!(labels("cookie", 1), ["Repeater"]);
         assert!(labels("no-such-setting", 0).is_empty());
+        // And the names of the controls (#2060).
+        assert_eq!(labels("Robots.txt", 0), ["Tasks"]);
+        assert_eq!(labels("sign request", 0), ["Sessions"]);
+        assert_eq!(labels("wrap text", 0), ["Side panel"]);
+        // A page about it is opened before one with a control of the name.
+        let opened = page_to_open(&visible_pages("cookie", 0), "Cookie ").map(|p| p.label);
+        assert_eq!(opened, Some("Repeater"));
+        let opened = page_to_open(&visible_pages("jython", 0), "jython").map(|p| p.label);
+        assert_eq!(opened, Some("Extensions"));
+    }
+
+    /// #2060: every check box and radio button that a page shows at first is
+    /// found by its name. Not asked of the two pages with a box for each
+    /// audit check.
+    #[test]
+    fn the_search_finds_the_controls_by_their_names() {
+        use egui::accesskit::Role;
+        let mut app = App::new(webprobe_core::net::Shared::in_memory());
+        let mut missed = Vec::new();
+        for def in PAGES {
+            if matches!(
+                def.pane,
+                SettingsPane::Tasks | SettingsPane::ConfigurationLibrary
+            ) {
+                continue;
+            }
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 6000.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| page(&mut app, ui, def.pane));
+            let update = out.platform_output.accesskit_update.take();
+            out.drop_without_applying_deltas();
+            for (_, node) in update.iter().flat_map(|u| &u.nodes) {
+                let name = node.label().unwrap_or_default().trim();
+                if matches!(node.role(), Role::CheckBox | Role::RadioButton)
+                    && !name.is_empty()
+                    && !visible_pages(name, 0).iter().any(|p| p.pane == def.pane)
+                {
+                    missed.push(format!("{}: {name}", def.label));
+                }
+            }
+        }
+        assert!(
+            missed.is_empty(),
+            "add these to settings_names.rs:\n{}",
+            missed.join("\n")
+        );
     }
 
     /// #506's Settings check: a project whose only change is a setting (a
