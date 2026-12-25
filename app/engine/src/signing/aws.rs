@@ -7,7 +7,7 @@ use webprobe_support::util;
 use super::{Head, hmac_sha256, pairs, percent_decode, sha256_hex, uri_encode};
 
 /// AWS Signature Version 4 credentials.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AwsSigV4 {
     pub access_key: String,
@@ -118,4 +118,20 @@ pub fn aws_sign(raw: &[u8], cfg: &AwsSigV4, now: OffsetDateTime) -> Vec<u8> {
         ),
     );
     head.into_bytes()
+}
+
+/// Without the secrets.
+impl std::fmt::Debug for AwsSigV4 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        super::masked(
+            f,
+            "AwsSigV4",
+            &[("region", &self.region), ("service", &self.service)],
+            &[
+                ("access_key", &self.access_key),
+                ("secret_key", &self.secret_key),
+                ("session_token", &self.session_token),
+            ],
+        )
+    }
 }

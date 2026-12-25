@@ -1893,33 +1893,44 @@ fn session_rules_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
 }
 
 fn session_rules_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::burp_config::session_rules::{put_session_rules, read_session_rules};
     let remove: Vec<&str> = (args.get("remove").and_then(Value::as_array))
         .map(|names| names.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     let rules = args.get("rules").cloned().unwrap_or_else(|| json!([]));
-    if !rules.is_array() {
+    let Some(given) = rules.as_array().map(Vec::len) else {
         return ToolOutcome::err("session_rules_set: rules is a list of rule objects".into());
-    }
-    let removed = {
-        let mut live = ctx.shared.session.rules.lock();
-        let before = live.len();
-        live.retain(|rule| !remove.contains(&rule.name.as_str()));
-        before - live.len()
     };
+    // Read first: nothing is removed for a call whose rules cannot be read.
     let file = json!({"sessions": {"session_handling_rules": {"rules": rules}}});
     let mut notes = Vec::new();
-    let read = crate::burp_config::session_rules::apply_session_rules(
-        &file,
-        ctx.shared.as_ref(),
-        &mut notes,
-    )
-    .unwrap_or(0);
+    let (read, count) =
+        read_session_rules(&file, ctx.shared.as_ref(), &mut notes).unwrap_or_default();
+    if given > 0 && count == 0 {
+        return ToolOutcome::err(format!(
+            "session_rules_set: none of the rules could be read, nothing was changed: {}",
+            notes.join("; ")
+        ));
+    }
+    let (removed, in_force) = {
+        let mut live = ctx.shared.session.rules.lock();
+        // A rule that is both removed and given is replaced, and keeps
+        // what a replaced rule keeps.
+        let replaced: Vec<&str> = read.iter().map(|r| r.name.as_str()).collect();
+        let before = live.len();
+        live.retain(|rule| {
+            !remove.contains(&rule.name.as_str()) || replaced.contains(&rule.name.as_str())
+        });
+        let removed = before - live.len();
+        put_session_rules(&mut live, read, &mut notes);
+        (removed, live.len())
+    };
     ctx.shared.wake();
     ToolOutcome::ok(
         json!({
-            "rules_read": read,
+            "rules_read": count,
             "removed": removed,
-            "rules_in_force": ctx.shared.session.rules.lock().len(),
+            "rules_in_force": in_force,
             "notes": notes,
         })
         .to_string(),

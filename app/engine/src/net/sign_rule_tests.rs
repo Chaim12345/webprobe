@@ -599,6 +599,36 @@ fn a_settings_file_sets_the_rule_and_an_export_leaves_the_secrets_out() {
     assert_eq!(rules.len(), 1);
     assert!(rules[0].sign == Some(hawk()), "the key was lost");
 
+    // The same export with a wider scope does not get the key: the rule
+    // is replaced without it, and a note says so.
+    let mut wider = exported.clone();
+    wider["sessions"]["session_handling_rules"]["rules"][0]["tools_scope"] =
+        serde_json::json!(["Scanner", "Repeater", "Intruder", "Proxy"]);
+    let mut notes = Vec::new();
+    assert_eq!(apply_session_rules(&wider, &shared, &mut notes), Some(1));
+    {
+        let rules = shared.session.rules.lock();
+        assert_eq!(rules.len(), 1);
+        assert!(rules[0].sign.as_ref().is_some_and(|s| s.lacks_secrets()));
+    }
+    assert!(
+        notes.iter().any(|n| n.contains("were not kept")),
+        "{notes:?}"
+    );
+    assert!(!notes.join(" ").contains("hawk-key-of-the-test"));
+    // Narrowing keeps it. Put the key back first.
+    let mut notes = Vec::new();
+    apply_session_rules(&file("hawk-key-of-the-test"), &shared, &mut notes);
+    let mut narrower = exported.clone();
+    narrower["sessions"]["session_handling_rules"]["rules"][0]["tools_scope"] =
+        serde_json::json!(["Repeater"]);
+    apply_session_rules(&narrower, &shared, &mut notes);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(
+        shared.session.rules.lock()[0].sign == Some(hawk()),
+        "the key was lost"
+    );
+
     // Settings that cannot be read leave no half rule, and say so without
     // the values.
     let mut bad = file("k");

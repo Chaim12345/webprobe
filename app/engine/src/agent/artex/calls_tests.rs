@@ -335,17 +335,43 @@ fn a_signing_rule_is_set_and_listed_without_its_secret() {
     // What was listed, sent back, changes the rule and keeps its secret.
     let listed = answer(&shared, "session_rules_get", json!({}));
     let mut changed = listed["rules"][0].clone();
-    changed["tools_scope"] = json!(["Intruder"]);
+    changed["tools_scope"] = json!(["Repeater"]);
     answer(&shared, "session_rules_set", json!({"rules": [changed]}));
     {
         let rules = shared.session.rules.lock();
         assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0].tools, ["Intruder"]);
+        assert_eq!(rules[0].tools, ["Repeater"]);
         let Some(crate::signing::Signing::EdgeGrid(edge)) = &rules[0].sign else {
             panic!("no EdgeGrid scheme")
         };
         assert_eq!(edge.client_secret, "edge-value-of-the-test");
         assert_eq!(edge.client_token, "akab-c");
+    }
+    // Rules that cannot be read change nothing, the removal included,
+    // and the call fails.
+    let mut unreadable = rule("k");
+    unreadable["actions"][0]["signing"]["scheme"] = json!("kerberos");
+    let failed = call(
+        &shared,
+        0,
+        &[],
+        "session_rules_set",
+        json!({"rules": [unreadable], "remove": ["sign the API"]}),
+    );
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert!(
+        failed.to_string().contains("nothing was changed"),
+        "{failed}"
+    );
+    assert_eq!(shared.session.rules.lock().len(), 1);
+    // A wider scope does not get the secret of the rule it replaces.
+    let mut wider = answer(&shared, "session_rules_get", json!({}))["rules"][0].clone();
+    wider["tools_scope"] = json!(["Repeater", "Proxy"]);
+    let set = answer(&shared, "session_rules_set", json!({"rules": [wider]}));
+    assert!(set["notes"].to_string().contains("were not kept"), "{set}");
+    {
+        let rules = shared.session.rules.lock();
+        assert!(rules[0].sign.as_ref().is_some_and(|s| s.lacks_secrets()));
     }
     let removed = answer(
         &shared,

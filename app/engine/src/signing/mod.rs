@@ -72,7 +72,7 @@ pub struct Target<'a> {
     pub https: bool,
 }
 
-/// A signing scheme with its settings.
+/// A signing scheme with its settings. Its `Debug` shows no secret.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "scheme")]
 pub enum Signing {
@@ -165,10 +165,13 @@ impl Signing {
         }
     }
 
-    /// Take from `old`, when it is the same scheme, each secret that is
-    /// empty here: a file written without the secrets then changes a rule
-    /// without taking its secrets away.
-    pub fn keep_secrets_of(&mut self, old: &Signing) {
+    /// Take from `old` each secret that is empty here, so that a file
+    /// written without the secrets changes a rule without taking them
+    /// away. Only when `old` is the same scheme used in the same way (for
+    /// OAuth 1.0a, the same signature method and place): a file must not
+    /// get secrets it did not bring sent somewhere else or sent in the
+    /// clear. False when nothing was taken for that reason.
+    pub fn keep_secrets_of(&mut self, old: &Signing) -> bool {
         fn keep(new: &mut String, old: &str) {
             if new.is_empty() {
                 *new = old.to_string();
@@ -181,6 +184,11 @@ impl Signing {
                 keep(&mut n.session_token, &o.session_token);
             }
             (Signing::OAuth1(n), Signing::OAuth1(o)) => {
+                if !n.signature_method.eq_ignore_ascii_case(&o.signature_method)
+                    || n.in_query != o.in_query
+                {
+                    return false;
+                }
                 keep(&mut n.consumer_secret, &o.consumer_secret);
                 keep(&mut n.token_secret, &o.token_secret);
                 keep(&mut n.private_key, &o.private_key);
@@ -191,7 +199,24 @@ impl Signing {
                 keep(&mut n.access_token, &o.access_token);
                 keep(&mut n.client_token, &o.client_token);
             }
-            _ => {}
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether a secret this scheme needs is empty.
+    pub fn lacks_secrets(&self) -> bool {
+        match self {
+            Signing::AwsSigV4(c) => c.secret_key.is_empty(),
+            Signing::OAuth1(c) => {
+                if c.signature_method.to_ascii_uppercase().starts_with("RSA") {
+                    c.private_key.is_empty()
+                } else {
+                    c.consumer_secret.is_empty()
+                }
+            }
+            Signing::Hawk(c) => c.key.is_empty(),
+            Signing::EdgeGrid(c) => c.client_secret.is_empty(),
         }
     }
 
@@ -207,12 +232,36 @@ impl Signing {
     }
 }
 
-/// A secret written into the settings becomes `mask`; a `{{variable}}`
-/// reference stays, and the variable's own secrecy covers its value.
+/// A secret written into the settings becomes `mask`. A value that is one
+/// whole `{{variable}}` reference stays: the variable's own secrecy covers
+/// its value. A value that only has `{{` somewhere in it is a secret like
+/// any other.
 pub fn hide(value: &mut String, mask: &str) {
-    if !value.is_empty() && !value.contains("{{") {
+    let text = value.trim();
+    let reference = (text.strip_prefix("{{"))
+        .and_then(|rest| rest.strip_suffix("}}"))
+        .is_some_and(|name| !name.is_empty() && !name.contains(['{', '}']));
+    if !value.is_empty() && !reference {
         *value = mask.to_string();
     }
+}
+
+/// `Debug` for settings that hold secrets: each field in `secret` is shown
+/// as set or empty, never as its value.
+pub(crate) fn masked(
+    f: &mut std::fmt::Formatter<'_>,
+    name: &str,
+    shown: &[(&str, &dyn std::fmt::Debug)],
+    secret: &[(&str, &str)],
+) -> std::fmt::Result {
+    let mut out = f.debug_struct(name);
+    for (field, value) in shown {
+        out.field(field, value);
+    }
+    for (field, value) in secret {
+        out.field(field, &if value.is_empty() { "" } else { "<hidden>" });
+    }
+    out.finish()
 }
 
 // ------------------------------------------------------------- the request

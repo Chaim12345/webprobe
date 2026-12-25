@@ -411,3 +411,286 @@ fn edgegrid_matches_the_python_librarys_json_request() {
         "nONuDe50qGrPius4Rg4D2jfi/2zDZWAYRUG6RudJLNM="
     );
 }
+
+// ------------------------------------------------- what the signer leaves
+
+/// One of each scheme, with keys of the test's own.
+fn one_of_each() -> Vec<Signing> {
+    vec![
+        Signing::AwsSigV4(AwsSigV4 {
+            access_key: "AKIDTEST".into(),
+            secret_key: "aws-value-of-the-test".into(),
+            session_token: String::new(),
+            region: "eu-west-1".into(),
+            service: "execute-api".into(),
+        }),
+        Signing::OAuth1(OAuth1 {
+            consumer_key: "client".into(),
+            consumer_secret: "oauth-value-of-the-test".into(),
+            ..OAuth1::default()
+        }),
+        Signing::OAuth1(OAuth1 {
+            consumer_key: "client".into(),
+            consumer_secret: "oauth-value-of-the-test".into(),
+            in_query: true,
+            ..OAuth1::default()
+        }),
+        Signing::Hawk(Hawk {
+            id: "tester".into(),
+            key: "hawk-value-of-the-test".into(),
+            ..Hawk::default()
+        }),
+        Signing::EdgeGrid(EdgeGrid {
+            client_token: "akab-c".into(),
+            client_secret: "edge-value-of-the-test".into(),
+            access_token: "akab-a".into(),
+            ..EdgeGrid::default()
+        }),
+    ]
+}
+
+/// The signature in a signed request, whichever scheme made it.
+fn signature_of(raw: &[u8]) -> String {
+    let head = Head::parse(raw);
+    let text = match head.get("authorization") {
+        Some(auth) => auth,
+        None => String::from_utf8_lossy(head.path_query().1).into_owned(),
+    };
+    let at = (text.to_ascii_lowercase().rfind("signature="))
+        .or_else(|| text.rfind("mac="))
+        .unwrap_or_else(|| panic!("no signature in {text}"));
+    text[at..].to_string()
+}
+
+/// A `://` in the query is part of the query. Redirect and SSRF payloads
+/// have this form: the whole target is signed, and it goes out unchanged.
+#[test]
+fn a_url_in_the_query_is_signed_as_part_of_the_target() {
+    let at = fresh(1_700_000_000, "nonce-1");
+    for scheme in one_of_each() {
+        let name = scheme.label();
+        let sign = |target: &str| {
+            let raw = format!("GET {target} HTTP/1.1\r\nHost: api.test\r\n\r\n");
+            scheme.sign(raw.as_bytes(), HTTP, &at).unwrap()
+        };
+        for target in ["/go?next=https://x", "/go?next=https://x/y"] {
+            let signed = sign(target);
+            let line = String::from_utf8_lossy(&signed).into_owned();
+            assert!(line.starts_with(&format!("GET {target}")), "{name}: {line}");
+            // Not the signature of what follows the `://`...
+            let tail = target.split_once("://x").unwrap().1;
+            let wrong = if tail.is_empty() { "/" } else { tail };
+            assert_ne!(
+                signature_of(&signed),
+                signature_of(&sign(wrong)),
+                "{name} {target}"
+            );
+            // ...and not that of the target cut short anywhere else.
+            assert_ne!(
+                signature_of(&signed),
+                signature_of(&sign("/go")),
+                "{name} {target}"
+            );
+            assert_ne!(
+                signature_of(&signed),
+                signature_of(&sign("/go?next=https")),
+                "{name} {target}"
+            );
+        }
+        assert_ne!(
+            signature_of(&sign("/go?next=https://x")),
+            signature_of(&sign("/go?next=https://x/y")),
+            "{name}"
+        );
+        // AWS and OAuth sign the query's values decoded and encoded again,
+        // so the same value written with escapes has the same signature.
+        if matches!(scheme, Signing::AwsSigV4(_) | Signing::OAuth1(_)) {
+            assert_eq!(
+                signature_of(&sign("/go?next=https://x/y")),
+                signature_of(&sign("/go?next=https%3A%2F%2Fx%2Fy")),
+                "{name}"
+            );
+        }
+    }
+    // Hawk and EdgeGrid sign the target as written: the expected values
+    // from their definitions, over the whole of it.
+    let raw = b"GET /go?next=https://x/y HTTP/1.1\r\nHost: api.test\r\n\r\n";
+    let hawk = Hawk {
+        id: "tester".into(),
+        key: "hawk-value-of-the-test".into(),
+        payload_hash: false,
+        ..Hawk::default()
+    };
+    let normalized =
+        "hawk.1.header\n1700000000\nnonce-1\nGET\n/go?next=https://x/y\napi.test\n80\n\n\n";
+    let mac = util::b64_encode(&hmac_sha256(hawk.key.as_bytes(), normalized.as_bytes()));
+    assert!(authorization(&hawk.sign(raw, HTTP, &at)).ends_with(&format!("mac=\"{mac}\"")));
+}
+
+/// A target in absolute form: the path and the query are what is signed,
+/// also when the path is missing, and the target goes out as written.
+#[test]
+fn an_absolute_target_is_read_and_left_as_it_is() {
+    for (target, path, query) in [
+        ("http://host.test/p?a=1", "/p", "a=1"),
+        ("http://host.test", "/", ""),
+        ("http://host.test?a=1", "/", "a=1"),
+        ("https://host.test:8443/p", "/p", ""),
+        (
+            "/p?u=http://other.test/x?y=1",
+            "/p",
+            "u=http://other.test/x?y=1",
+        ),
+        ("*", "*", ""),
+    ] {
+        let raw = format!("GET {target} HTTP/1.1\r\nHost: host.test\r\n\r\n");
+        let head = Head::parse(raw.as_bytes());
+        assert_eq!(
+            head.path_query(),
+            (path.as_bytes(), query.as_bytes()),
+            "{target}"
+        );
+        for scheme in one_of_each() {
+            let signed = scheme
+                .sign(raw.as_bytes(), HTTP, &fresh(1_700_000_000, "n"))
+                .unwrap();
+            let line = String::from_utf8_lossy(&signed).into_owned();
+            assert!(
+                line.starts_with(&format!("GET {target}")),
+                "{}: {line}",
+                scheme.label()
+            );
+            assert!(line.contains(" HTTP/1.1\r\nHost: host.test\r\n"), "{line}");
+        }
+    }
+}
+
+/// The lines of a head that are not a scheme's own.
+fn without_own_lines(raw: &[u8]) -> Vec<u8> {
+    let own = [
+        "authorization:",
+        "x-amz-date:",
+        "x-amz-security-token:",
+        "x-amz-content-sha256:",
+    ];
+    raw.split_inclusive(|b| *b == b'\n')
+        .filter(|line| {
+            let lower = String::from_utf8_lossy(line).to_ascii_lowercase();
+            !own.iter().any(|name| lower.starts_with(name))
+        })
+        .flatten()
+        .copied()
+        .collect()
+}
+
+/// A request that is malformed on purpose differs, once signed, from the
+/// original only in the scheme's own headers (or, for OAuth in the query,
+/// its own parameters): a space in the target, a byte that is not UTF-8,
+/// a header line without a colon, a folded header, odd spacing around a
+/// colon and a bare line feed all go out as they came in.
+#[test]
+fn signing_changes_only_what_the_scheme_owns() {
+    let raw: &[u8] = b"POST /a b?x=\xff&y=1 HTTP/1.1\r\nHost: api.test\r\nX-Odd  :   spaced \r\nno colon here\r\nX-Folded: one\r\n\ttwo\r\nX-Bytes: \xfe\xff\nAuthorization: Old one\r\nContent-Length: 4\r\n\r\n\x00\xffab";
+    for scheme in one_of_each() {
+        let name = scheme.label();
+        let signed = scheme.sign(raw, HTTP, &fresh(1_700_000_000, "n")).unwrap();
+        let in_query = matches!(&scheme, Signing::OAuth1(c) if c.in_query);
+        if in_query {
+            // The parameters are at the end of the query, and nowhere else.
+            let text = String::from_utf8_lossy(&signed).into_owned();
+            let from = text.find("&oauth_consumer_key=").expect("added parameters");
+            let to = from + text[from..].find(" HTTP/1.1").unwrap();
+            let line_end = signed.iter().position(|b| *b == b'\n').unwrap();
+            // Offsets in the lossy text are not offsets in the bytes: cut
+            // the bytes at the same markers.
+            let cut_from = (signed.windows(20))
+                .position(|w| w == b"&oauth_consumer_key=")
+                .unwrap();
+            let cut_to = (signed[..line_end].windows(9))
+                .rposition(|w| w == b" HTTP/1.1")
+                .unwrap();
+            assert!(from < to && cut_from < cut_to);
+            let restored = [&signed[..cut_from], &signed[cut_to..]].concat();
+            // An OAuth header of before is taken out; this one was not OAuth.
+            assert_eq!(restored, raw, "{name} in the query");
+            continue;
+        }
+        assert_eq!(
+            without_own_lines(&signed),
+            without_own_lines(raw),
+            "{name}: {}",
+            String::from_utf8_lossy(&signed)
+        );
+        // One Authorization header, the scheme's, as the last headers.
+        let text = String::from_utf8_lossy(&signed).into_owned();
+        assert_eq!(text.matches("Authorization:").count(), 1, "{name}: {text}");
+        assert!(!text.contains("Old one"), "{name}: {text}");
+        assert!(signed.ends_with(b"\r\n\r\n\x00\xffab"), "{name}");
+        // And the server, reading the same bytes, makes the same signature.
+        let again = scheme
+            .sign(&signed, HTTP, &fresh(1_700_000_000, "n"))
+            .unwrap();
+        assert_eq!(again, signed, "{name}");
+    }
+    // A request line without a version keeps being one.
+    let bare = b"GET /a b\r\nHost: api.test\r\n\r\n";
+    let signed = one_of_each()[3].sign(bare, HTTP, &fresh(1, "n")).unwrap();
+    assert!(signed.starts_with(b"GET /a b\r\nHost: api.test\r\nAuthorization: Hawk "));
+}
+
+#[test]
+fn only_a_whole_reference_is_spared_and_debug_shows_no_secret() {
+    for (value, hidden) in [
+        ("{{secret}}", false),
+        (" {{ secret }} ", false),
+        ("abc{{def", true),
+        ("{{a}}tail", true),
+        ("Bearer {{token}}", true),
+        ("{{a}}{{b}}", true),
+        ("{{}}", true),
+        ("plain", true),
+    ] {
+        let mut text = value.to_string();
+        hide(&mut text, "*");
+        assert_eq!(text == "*", hidden, "{value}");
+    }
+    let mut empty = String::new();
+    hide(&mut empty, "*");
+    assert_eq!(empty, "");
+    for scheme in one_of_each() {
+        let shown = format!("{scheme:?}");
+        assert!(!shown.contains("-value-of-the-test"), "{shown}");
+        assert!(shown.contains("<hidden>"), "{shown}");
+    }
+}
+
+#[test]
+fn secrets_are_kept_only_for_the_same_way_of_signing() {
+    let old = Signing::OAuth1(OAuth1 {
+        consumer_key: "client".into(),
+        consumer_secret: "oauth-value-of-the-test".into(),
+        token_secret: "token-value-of-the-test".into(),
+        ..OAuth1::default()
+    });
+    let blank = |method: &str, in_query: bool| {
+        Signing::OAuth1(OAuth1 {
+            consumer_key: "client".into(),
+            signature_method: method.into(),
+            in_query,
+            ..OAuth1::default()
+        })
+    };
+    let mut same = blank("hmac-sha1", false);
+    assert!(same.lacks_secrets());
+    assert!(same.keep_secrets_of(&old));
+    assert_eq!(same.secrets().len(), 2);
+    // PLAINTEXT would send the secrets as they are; the query would put
+    // the signature where it is logged.
+    for mut other in [blank("PLAINTEXT", false), blank("HMAC-SHA1", true)] {
+        assert!(!other.keep_secrets_of(&old));
+        assert!(other.secrets().is_empty());
+    }
+    let mut hawk = Signing::of_key("hawk").unwrap();
+    assert!(!hawk.keep_secrets_of(&old), "another scheme");
+    assert!(hawk.lacks_secrets());
+}

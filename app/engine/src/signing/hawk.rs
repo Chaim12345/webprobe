@@ -9,7 +9,7 @@ use webprobe_support::{jwt, util};
 use super::{Fresh, Head, Target, hmac_sha256};
 
 /// Hawk credentials and what goes into the header beside them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Hawk {
     pub id: String,
@@ -131,5 +131,24 @@ impl Hawk {
         }
         head.set("Authorization", value);
         head.into_bytes()
+    }
+}
+
+/// Without the secrets.
+impl std::fmt::Debug for Hawk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        super::masked(
+            f,
+            "Hawk",
+            &[
+                ("id", &self.id),
+                ("algorithm", &self.algorithm),
+                ("payload_hash", &self.payload_hash),
+                ("ext", &self.ext),
+                ("app", &self.app),
+                ("dlg", &self.dlg),
+            ],
+            &[("key", &self.key)],
+        )
     }
 }

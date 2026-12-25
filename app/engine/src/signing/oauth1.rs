@@ -11,7 +11,7 @@ use super::{Fresh, Head, SignError, Target, hmac_sha256, pairs, percent_decode, 
 pub const OAUTH1_METHODS: [&str; 4] = ["HMAC-SHA1", "HMAC-SHA256", "RSA-SHA256", "PLAINTEXT"];
 
 /// OAuth 1.0a credentials and how the signature is made and sent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OAuth1 {
     pub consumer_key: String,
@@ -252,5 +252,31 @@ impl OAuth1 {
             head.set("Authorization", format!("OAuth {}", fields.join(", ")));
         }
         Ok(head.into_bytes())
+    }
+}
+
+/// Without the secrets.
+impl std::fmt::Debug for OAuth1 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        super::masked(
+            f,
+            "OAuth1",
+            &[
+                ("consumer_key", &self.consumer_key),
+                ("token", &self.token),
+                ("signature_method", &self.signature_method),
+                ("realm", &self.realm),
+                ("version", &self.version),
+                ("body_hash", &self.body_hash),
+                ("in_query", &self.in_query),
+                ("callback", &self.callback),
+                ("verifier", &self.verifier),
+            ],
+            &[
+                ("consumer_secret", &self.consumer_secret),
+                ("token_secret", &self.token_secret),
+                ("private_key", &self.private_key),
+            ],
+        )
     }
 }

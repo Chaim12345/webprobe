@@ -8,7 +8,7 @@ use webprobe_support::util;
 use super::{Fresh, Head, Target, hmac_sha256};
 
 /// EdgeGrid credentials, as an `.edgerc` file has them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EdgeGrid {
     pub client_token: String,
@@ -99,5 +99,24 @@ impl EdgeGrid {
         let signature = util::b64_encode(&hmac_sha256(key.as_bytes(), &data));
         head.set("Authorization", format!("{auth}signature={signature}"));
         head.into_bytes()
+    }
+}
+
+/// Without the secrets.
+impl std::fmt::Debug for EdgeGrid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        super::masked(
+            f,
+            "EdgeGrid",
+            &[
+                ("headers_to_sign", &self.headers_to_sign),
+                ("max_body", &self.max_body),
+            ],
+            &[
+                ("client_token", &self.client_token),
+                ("client_secret", &self.client_secret),
+                ("access_token", &self.access_token),
+            ],
+        )
     }
 }

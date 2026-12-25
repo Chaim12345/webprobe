@@ -417,6 +417,18 @@ pub fn apply_session_rules(
     shared: &Shared,
     notes: &mut Vec<String>,
 ) -> Option<usize> {
+    let (read, count) = read_session_rules(json, shared, notes)?;
+    put_session_rules(&mut shared.session.rules.lock(), read, notes);
+    Some(count)
+}
+
+/// The rules of a file's section, and how many of the file's rules they
+/// came from; None when the file has no such section. Nothing is changed.
+pub fn read_session_rules(
+    json: &Value,
+    shared: &Shared,
+    notes: &mut Vec<String>,
+) -> Option<(Vec<SessionRule>, usize)> {
     let rules = section(json, "session_handling_rules")?
         .get("rules")?
         .as_array()?;
@@ -446,16 +458,41 @@ pub fn apply_session_rules(
             "{KEY}: a post-request macro after a session check also runs when the session is valid"
         ));
     }
-    let mut live = shared.session.rules.lock();
-    // #2025: an exported file has no signing secrets; a rule read from one
-    // keeps those of the rule it replaces.
+    Some((read, count))
+}
+
+/// Put rules read from a file among those in force (`live`): see
+/// [`apply_session_rules`].
+///
+/// #2025: an exported file has no signing secrets, so a signing rule read
+/// from one keeps those of the rule it replaces, when it is used as that
+/// rule was: the same tools, hosts, URLs and parameters, and the same way
+/// of signing. A file that widens any of these does not get the old
+/// secrets; the rule is put in force without them and a note says so.
+pub fn put_session_rules(
+    live: &mut Vec<SessionRule>,
+    mut read: Vec<SessionRule>,
+    notes: &mut Vec<String>,
+) {
     for new in read.iter_mut().filter(|r| !r.name.is_empty()) {
-        if let (Some(signing), Some(old)) = (
-            new.sign.as_mut(),
-            live.iter().find(|old| old.name == new.name),
-        ) && let Some(before) = &old.sign
-        {
-            signing.keep_secrets_of(before);
+        let Some(old) = live.iter().find(|old| old.name == new.name) else {
+            continue;
+        };
+        let same_use = new.tools.iter().all(|t| old.tools.contains(t))
+            && new.host_match == old.host_match
+            && new.named_params == old.named_params
+            && url_scope_json(&new.urls) == url_scope_json(&old.urls);
+        let (Some(signing), Some(before)) = (new.sign.as_mut(), &old.sign) else {
+            continue;
+        };
+        if !signing.lacks_secrets() {
+            continue;
+        }
+        if !(same_use && signing.keep_secrets_of(before)) {
+            notes.push(format!(
+                "{KEY} ({}): its scope or its way of signing differs from the rule it replaces, so that rule's secrets were not kept: fill them in",
+                new.name
+            ));
         }
     }
     live.retain(|old| {
@@ -464,7 +501,6 @@ pub fn apply_session_rules(
             .any(|new| new.name == old.name && (!new.name.is_empty() || same_rule(new, old)))
     });
     live.append(&mut read);
-    Some(count)
 }
 
 /// `sessions.session_handling_rules`: Burp's cookie jar rule for the tools in

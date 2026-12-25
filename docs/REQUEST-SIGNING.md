@@ -75,6 +75,18 @@ to try the session, are not signed: session rules do not run for those.
 - **Akamai EdgeGrid**: method, scheme, host, path with query, the listed
   headers and, for a POST, the first "max body" bytes of the body.
 
+The body is signed as the bytes that are sent. A request with
+`Transfer-Encoding: chunked` is therefore signed over its chunk framing,
+which a server that checks the decoded body refuses: send a signed body
+with a Content-Length.
+
+The request is not written again for signing. Only the scheme's own header
+lines (Authorization, and for AWS the `X-Amz-Date`, `X-Amz-Security-Token`
+and `X-Amz-Content-Sha256` headers) are taken out and added as the last
+headers, and OAuth 1.0a in the query changes the query alone. A space in the
+target, bytes that are not UTF-8, a header line without a colon and bare
+line feeds go out as the tool wrote them.
+
 The host and port are those of the request's Host header, as the server
 sees them, and the tab's or item's target when there is none.
 
@@ -117,7 +129,11 @@ are:
 - saved in the project file, in the clear, with the rule;
 - left out of an exported settings file, of what an extension reads as the
   project's options, and of the agent tool's answers. An exported file read
-  back changes a rule and leaves its secrets as they are;
+  back changes a rule and leaves its secrets as they are, as long as the
+  rule's tools, hosts, URLs and parameters are not widened and its way of
+  signing is the same. Otherwise the secrets are not kept, the rule is put
+  in force without them and a note says so: a file cannot send a secret it
+  did not bring to another place, or in the clear;
 - never written to the event log or the sessions tracer. Both say that a
   request was signed and with which scheme; the tracer shows the signed
   request, which carries the signature and the key's public id, not the
