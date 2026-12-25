@@ -153,9 +153,28 @@ pub fn jar_request<'a>(
     https: bool,
     request: &'a [u8],
 ) -> std::borrow::Cow<'a, [u8]> {
-    let Some(tool) = ctx.tool else {
-        return request.into();
-    };
+    match session_tool(ctx) {
+        Some(tool) => jar_cookies(shared, ctx, tool, (host, https), request),
+        None => request.into(),
+    }
+}
+
+/// The tool whose cookie jar and session rules a send comes under: the one
+/// the thread works for, or Extensions for an extension's own send. The
+/// Logger and the history do not list those under a tool.
+fn session_tool(ctx: &SendContext) -> Option<&'static str> {
+    let own = ctx.extension_send && !ctx.in_session;
+    ctx.tool.or(own.then_some("Extensions"))
+}
+
+/// `request` of `tool` with the jar's cookies, when the jar serves the tool.
+pub(super) fn jar_cookies<'a>(
+    shared: &Shared,
+    ctx: &SendContext,
+    tool: &str,
+    (host, https): (&str, bool),
+    request: &'a [u8],
+) -> std::borrow::Cow<'a, [u8]> {
     let jar = shared.session.cookie_jar.lock();
     if !jar.applies_to(tool) || jar.cookies.is_empty() {
         return request.into();
@@ -167,27 +186,31 @@ pub fn jar_request<'a>(
 }
 
 /// The session rules scoped to the tool working on this thread, applied to
-/// the request it is about to send.
+/// the request it is about to send. `built` is the request before the
+/// cookie jar's cookies ([`jar_request`]).
 pub fn session_request<'a>(
     shared: &Shared,
     ctx: &SendContext,
+    built: &[u8],
     port: u16,
     https: bool,
     request: std::borrow::Cow<'a, [u8]>,
 ) -> Result<std::borrow::Cow<'a, [u8]>, String> {
-    let Some(tool) = ctx.tool else {
+    let Some(tool) = session_tool(ctx) else {
         return Ok(request);
     };
     if shared.session.rules.lock().is_empty() {
         return Ok(request);
     }
-    apply_session_rules_for(shared, ctx, tool, &request, port, https).map(Into::into)
+    super::session::apply_rules_to(shared, ctx, tool, (built, &request), (port, https))
+        .map(Into::into)
+        .map_err(|e| e.0)
 }
 
 /// Post-request macros for the tool working on this thread, which sent
 /// `request` to the host, port and scheme in `at`.
 pub fn session_after(shared: &Shared, ctx: &SendContext, at: (&str, u16, bool), request: &[u8]) {
-    if let Some(tool) = ctx.tool
+    if let Some(tool) = session_tool(ctx)
         && !shared.session.rules.lock().is_empty()
     {
         run_post_request_rules(shared, ctx, tool, at, request);
@@ -196,7 +219,7 @@ pub fn session_after(shared: &Shared, ctx: &SendContext, at: (&str, u16, bool), 
 
 /// Feed a tool's response to the cookie jar when the jar monitors that tool.
 pub fn jar_response(shared: &Shared, ctx: &SendContext, host: &str, request: &[u8], up: &Upstream) {
-    let (Some(tool), Some(resp)) = (ctx.tool, up.resp.as_deref()) else {
+    let (Some(tool), Some(resp)) = (session_tool(ctx), up.resp.as_deref()) else {
         return;
     };
     let mut jar = shared.session.cookie_jar.lock();

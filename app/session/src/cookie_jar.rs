@@ -25,13 +25,14 @@ pub struct Cookie {
 }
 
 /// Which tools feed the jar and which have its cookies applied.
-pub const TOOLS: [&str; 6] = [
+pub const TOOLS: [&str; 7] = [
     "Proxy",
     "Scanner",
     "Repeater",
     "Intruder",
     "Sequencer",
     "Target",
+    "Extensions",
 ];
 
 #[derive(Clone, Debug, PartialEq)]

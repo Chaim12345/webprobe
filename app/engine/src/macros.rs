@@ -341,6 +341,59 @@ pub fn param_location(request: &[u8], name: &str) -> Option<(&'static str, Strin
     None
 }
 
+/// Every value of parameter `name` in `request`, wherever
+/// [`substitute_param`] would write it: the query string's, then the ones of
+/// a form body or of a JSON body, at any depth.
+pub fn param_values(request: &[u8], name: &str) -> Vec<(&'static str, String)> {
+    fn members(json: &serde_json::Value, name: &str, out: &mut Vec<(&'static str, String)>) {
+        match json {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    if key == name {
+                        out.push(("json", value.to_string()));
+                    }
+                    members(value, name, out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                items.iter().for_each(|item| members(item, name, out));
+            }
+            _ => {}
+        }
+    }
+    let parts = webprobe_support::util::parse_http(request);
+    let head_len = parts.head_len.min(request.len());
+    let mut out = Vec::new();
+    let mut pairs = |place, pairs: &str| {
+        for pair in pairs.split('&') {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            if key == name {
+                out.push((place, value.to_string()));
+            }
+        }
+    };
+    let head = String::from_utf8_lossy(&request[..head_len]);
+    let target = head.lines().next().and_then(|line| line.split(' ').nth(1));
+    if let Some((_, query)) = target.and_then(|target| target.split_once('?')) {
+        pairs("url", query);
+    }
+    let kind = webprobe_support::util::get_header(&parts.headers, "Content-Type");
+    let kind = kind.unwrap_or_default().to_ascii_lowercase();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    let body = String::from_utf8_lossy(&request[head_len..]);
+    if kind == "application/x-www-form-urlencoded" {
+        pairs("body_url_encoded", &body);
+    } else if kind == "application/json" || kind.ends_with("+json") {
+        match serde_json::from_str(&body) {
+            Ok(json) => members(&json, name, &mut out),
+            // A payload may have broken it: compared as a whole.
+            Err(_) if body.contains(name) => out.push(("json", body.into_owned())),
+            Err(_) => {}
+        }
+    }
+    out
+}
+
 /// The parameters a macro step can set in `request`, in order and without
 /// repeats: the query string's, then a URL-encoded form body's or a JSON
 /// body's top-level members.
