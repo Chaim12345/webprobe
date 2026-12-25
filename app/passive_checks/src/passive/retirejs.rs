@@ -103,6 +103,16 @@ impl Repository {
     /// burp.Zc_o.Zf: libraries without vulnerabilities are left out; a
     /// library without extractors makes the repository invalid.
     pub fn parse(json: &str, dead: BTreeSet<String>) -> Result<Self, RepositoryError> {
+        Self::parse_as(json, dead, false)
+    }
+
+    /// [`Self::parse`], with the patterns compiled for Unicode when
+    /// `unicode`: as they were before #2034, to compare the two.
+    fn parse_as(
+        json: &str,
+        dead: BTreeSet<String>,
+        unicode: bool,
+    ) -> Result<Self, RepositoryError> {
         let root: serde_json::Value =
             serde_json::from_str(json).map_err(|e| RepositoryError::NotJson(e.to_string()))?;
         let obj = root.as_object().ok_or(RepositoryError::NotAnObject)?;
@@ -141,7 +151,7 @@ impl Repository {
                     .map(strings)
                     .unwrap_or_default()
                     .iter()
-                    .filter_map(|p| match Extractor::compile(&java_pattern(p)) {
+                    .filter_map(|p| match Extractor::compile(&java_pattern(p), unicode) {
                         Some(r) => Some(r),
                         None => {
                             skipped.push(format!("{name} {kind}: {p}"));
@@ -201,12 +211,24 @@ impl Repository {
 /// An extractor: a regex, or one of the two repository patterns Java runs
 /// and the `regex` crate cannot (look-behind, back-reference), rewritten so
 /// they accept exactly the same strings and yield the same version.
+///
+/// The patterns are compiled for bytes, without Unicode (#2034). Java, which
+/// Burp runs them on, has ASCII `\d`, `\w` and `\s` too, and the versions
+/// and markers they look for are ASCII. Compiled for Unicode, each step of a
+/// long gap (`.{0,8000}`) is a state for every UTF-8 sequence, and the
+/// repository held 48 MB; it holds 10 MB. What differs: a gap counts bytes,
+/// so one over text that is not ASCII is that much shorter.
 pub enum Extractor {
-    Re(regex::Regex),
+    Re(regex::bytes::Regex),
     /// jquery's `="(V)",.{50,300}(.)\.fn=(\2)\.prototype=\{jquery:`: the
     /// head `="(V)",` as a regex; the tail (the gap, the one-character name
     /// repeated by the back-reference) checked in code.
-    JqueryFn(regex::Regex),
+    JqueryFn(regex::bytes::Regex),
+}
+
+/// `p` compiled, for bytes or (to compare the two in a test) for Unicode.
+fn regex(p: &str, unicode: bool) -> Option<regex::bytes::Regex> {
+    (regex::bytes::RegexBuilder::new(p).unicode(unicode).build()).ok()
 }
 
 /// The two Java patterns (after `java_pattern`) that need a rewrite.
@@ -220,8 +242,8 @@ fn java_dot(c: char) -> bool {
 }
 
 impl Extractor {
-    fn compile(p: &str) -> Option<Extractor> {
-        if let Ok(r) = regex::Regex::new(p) {
+    fn compile(p: &str, unicode: bool) -> Option<Extractor> {
+        if let Some(r) = regex(p, unicode) {
             return Some(Extractor::Re(r));
         }
         if p == LODASH_LOOKBEHIND {
@@ -229,12 +251,10 @@ impl Extractor {
             // so the look-behind only constrains how it ends: a version
             // ending in d{1,2}.d{1,2}.d{1,2}. As one regex: an optional
             // version-class run that starts with a digit, then that ending.
-            return regex::Regex::new(r#"="((?:[0-9][0-9.a-z_\\\\-]*)?[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2})"[\s\S]{1,300}__lodash_hash_undefined__"#).ok().map(Extractor::Re);
+            return regex(r#"="((?:[0-9][0-9.a-z_\\\\-]*)?[0-9]{1,2}\.[0-9]{1,2}\.[0-9]{1,2})"[\s\S]{1,300}__lodash_hash_undefined__"#, unicode).map(Extractor::Re);
         }
         if p == JQUERY_BACKREF {
-            return regex::Regex::new(r#"="([0-9][0-9.a-z_\\\\-]+)","#)
-                .ok()
-                .map(Extractor::JqueryFn);
+            return regex(r#"="([0-9][0-9.a-z_\\\\-]+)","#, unicode).map(Extractor::JqueryFn);
         }
         None
     }
@@ -243,16 +263,17 @@ impl Extractor {
     fn version(&self, s: &str) -> Option<String> {
         match self {
             Extractor::Re(r) => r
-                .captures(s)
+                .captures(s.as_bytes())
                 .and_then(|c| c.get(1))
-                .map(|m| m.as_str().to_string()),
+                .map(|m| String::from_utf8_lossy(m.as_bytes()).into_owned()),
             Extractor::JqueryFn(head) => {
                 // Each `="V",` in order (the version cannot contain `"`, so
                 // V is fixed by where the match starts); the first with a
                 // tail 50 to 300 characters on decides.
-                head.captures_iter(s)
+                // The head ends with a comma, so the tail starts a character.
+                head.captures_iter(s.as_bytes())
                     .find(|c| jquery_tail(&s[c.get(0).unwrap().end()..]))
-                    .map(|c| c[1].to_string())
+                    .map(|c| String::from_utf8_lossy(&c[1]).into_owned())
             }
         }
     }
@@ -603,7 +624,7 @@ mod tests {
     /// on the original patterns, are the expected values below).
     #[test]
     fn rewritten_extractors_match_java() {
-        let jq = Extractor::compile(JQUERY_BACKREF).unwrap();
+        let jq = Extractor::compile(JQUERY_BACKREF, false).unwrap();
         let pad = "x".repeat(60);
         let cases = [
             (
@@ -655,7 +676,7 @@ mod tests {
         for (s, want) in &cases {
             assert_eq!(jq.version(s).as_deref(), *want, "{s}");
         }
-        let lo = Extractor::compile(LODASH_LOOKBEHIND).unwrap();
+        let lo = Extractor::compile(LODASH_LOOKBEHIND, false).unwrap();
         let cases = [
             (
                 ";var e=\"4.17.21\",n=\"__lodash_hash_undefined__\"".to_string(),
@@ -686,12 +707,134 @@ mod tests {
             assert_eq!(lo.version(s).as_deref(), *want, "{s}");
         }
         assert!(
-            Extractor::compile(r"(?<=x)y").is_none(),
+            Extractor::compile(r"(?<=x)y", false).is_none(),
             "other look-around stays unsupported"
         );
     }
 
     /// #34: the repository's failures are typed, and read as they always did.
+    /// #2034: every pattern compiles for bytes as it did for Unicode, and
+    /// both find the same library and version in what a page loads.
+    #[test]
+    fn byte_patterns_find_what_the_unicode_ones_found() {
+        let bytes = Repository::parse(EMBEDDED_REPOSITORY, BTreeSet::new()).unwrap();
+        let unicode = Repository::parse_as(EMBEDDED_REPOSITORY, BTreeSet::new(), true).unwrap();
+        assert_eq!(bytes.skipped, unicode.skipped);
+        let count = |r: &Repository| -> usize {
+            let lists =
+                (r.libs.iter()).map(|l| l.uri.len() + l.filename.len() + l.filecontent.len());
+            lists.sum()
+        };
+        assert_eq!(count(&bytes), count(&unicode));
+        let urls = [
+            "https://cdn.example/ajax/libs/jquery/1.8.3/jquery.min.js",
+            "https://cdn.example/js/jquery-3.4.1.min.js",
+            "https://cdn.example/angular.js/1.5.0/angular.min.js",
+            "https://cdn.example/bootstrap/3.3.7/js/bootstrap.min.js",
+            "https://cdn.example/ünïcödé/lodash.js/4.17.4/lodash.min.js",
+            "https://cdn.example/app.js",
+        ];
+        for url in urls {
+            assert!(by_url(&bytes, url) == by_url(&unicode, url), "{url}");
+        }
+        assert!(!by_url(&bytes, urls[0]).is_empty(), "jQuery 1.8.3 is found");
+        let bodies = [
+            "/*! jQuery v1.12.4 | (c) jQuery Foundation | jquery.org/license */".to_string(),
+            "/**\n * @license AngularJS v1.5.0\n * (c) 2010-2016 Google, Inc.\n */".to_string(),
+            "/*!\n * Bootstrap v3.3.7 (http://getbootstrap.com)\n * Copyright ünïcödé\n */"
+                .to_string(),
+            format!(
+                "/* ©™ */ var VERSION=\"4.17.4\"{}__lodash_hash_undefined__",
+                "é".repeat(20)
+            ),
+            "//! moment.js\n//! version : 2.10.6\n//! authors : Tim Wood, Iskren Chernev"
+                .to_string(),
+            "/* nothing known */ console.log('日本語');".to_string(),
+        ];
+        for body in &bodies {
+            assert!(
+                by_content(&bytes, body) == by_content(&unicode, body),
+                "{body}"
+            );
+        }
+        assert!(
+            !by_content(&bytes, &bodies[0]).is_empty(),
+            "jQuery 1.12.4 is found"
+        );
+    }
+
+    /// The one thing that differs: a gap counts bytes. Text that is not
+    /// ASCII makes a gap shorter by what its characters take beyond one
+    /// byte each.
+    #[test]
+    fn a_gap_counts_bytes() {
+        let bytes = Extractor::compile(r#"v="([0-9.]+)".{1,300}END"#, false).unwrap();
+        let unicode = Extractor::compile(r#"v="([0-9.]+)".{1,300}END"#, true).unwrap();
+        let ascii = format!("v=\"1.2.3\"{}END", "e".repeat(300));
+        assert_eq!(bytes.version(&ascii).as_deref(), Some("1.2.3"));
+        assert_eq!(unicode.version(&ascii).as_deref(), Some("1.2.3"));
+        // 200 characters of two bytes each: within the gap for one, past it
+        // for the other.
+        let accented = format!("v=\"1.2.3\"{}END", "é".repeat(200));
+        assert_eq!(unicode.version(&accented).as_deref(), Some("1.2.3"));
+        assert_eq!(bytes.version(&accented), None);
+    }
+
+    /// #2034, run by hand over real library files: both ways of compiling
+    /// find the same libraries and versions, by URL and by content.
+    ///
+    ///     WEBPROBE_RETIRE_CORPUS=DIR cargo test --release -p webprobe-passive-checks \
+    ///         --lib retire_corpus -- --ignored --nocapture
+    ///
+    /// DIR holds one directory for each `package@version`, with its files.
+    #[test]
+    #[ignore = "a comparison over files that are not in the repository"]
+    fn retire_corpus_gives_the_same_results_both_ways() {
+        let dir = std::env::var("WEBPROBE_RETIRE_CORPUS").expect("WEBPROBE_RETIRE_CORPUS");
+        let bytes = Repository::parse(EMBEDDED_REPOSITORY, BTreeSet::new()).unwrap();
+        let unicode = Repository::parse_as(EMBEDDED_REPOSITORY, BTreeSet::new(), true).unwrap();
+        let (mut files, mut not_ascii, mut size) = (0usize, 0usize, 0usize);
+        let (mut by_urls, mut by_contents, mut differ) = (0usize, 0usize, Vec::new());
+        let mut took = [std::time::Duration::ZERO; 2];
+        let mut packages: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+        packages.sort_by_key(|entry| entry.file_name());
+        for package in packages {
+            let name = package.file_name().to_string_lossy().into_owned();
+            let (library, version) = name.rsplit_once('@').unwrap_or((&name, ""));
+            for file in std::fs::read_dir(package.path()).unwrap().flatten() {
+                let raw = std::fs::read(file.path()).unwrap();
+                let body = String::from_utf8_lossy(&raw[..raw.len().min(1_000_000)]);
+                let file = file.file_name().to_string_lossy().replace("__", "/");
+                let url = format!("https://cdn.example/{library}/{version}/{file}");
+                files += 1;
+                size += body.len();
+                not_ascii += usize::from(!body.is_ascii());
+                let mut found = [(Vec::new(), Vec::new()), (Vec::new(), Vec::new())];
+                for (at, repo) in [&bytes, &unicode].into_iter().enumerate() {
+                    let start = std::time::Instant::now();
+                    found[at] = (by_url(repo, &url), by_content(repo, &body));
+                    took[at] += start.elapsed();
+                }
+                by_urls += usize::from(!found[0].0.is_empty());
+                by_contents += usize::from(!found[0].1.is_empty());
+                if found[0] != found[1] {
+                    differ.push(url);
+                }
+            }
+        }
+        println!(
+            "{files} files ({} MB, {not_ascii} with text that is not ASCII): a vulnerable \
+             library by URL in {by_urls}, by content in {by_contents}; {} differ",
+            size >> 20,
+            differ.len()
+        );
+        println!(
+            "as byte patterns {:?}, as Unicode patterns {:?}",
+            took[0], took[1]
+        );
+        assert!(files > 0 && differ.is_empty(), "{differ:#?}");
+    }
+
     #[test]
     fn repository_errors_are_typed_and_keep_their_messages() {
         let parse = |json: &str| Repository::parse(json, BTreeSet::new()).err();
