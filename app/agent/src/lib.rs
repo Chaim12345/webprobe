@@ -35,5 +35,4 @@ mod ext_host {
     mod tests;
 }
 
-#[path = "../../engine/src/agent/mod.rs"]
 pub mod agent;
