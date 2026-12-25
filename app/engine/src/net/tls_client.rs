@@ -590,6 +590,10 @@ pub fn fallback_tls_config(shared: &Shared) -> std::sync::Arc<rustls::ClientConf
 enum TlsIdentity {
     ClientCert(ClientCertRule),
     Fallback(usize),
+    /// A send that asked for the certificate check itself, without a client
+    /// certificate. Its config is built for the one send, so its address
+    /// says nothing; the settings and the roots do.
+    Checked,
 }
 
 /// One consistent capture of the effective upstream TLS policy for a host:
@@ -651,7 +655,62 @@ pub fn client_cert_rule_for(shared: &Shared, host: &str) -> Option<ClientCertRul
         .cloned()
 }
 
+/// Why a send that asked for the server's certificate to be checked cannot
+/// be made: it never goes out unchecked instead.
+#[derive(Debug, thiserror::Error)]
+pub enum CheckedTlsError {
+    #[error(
+        "{0} is a legacy TLS host, and legacy TLS connections do not verify the server's certificate, which this request asked for"
+    )]
+    Legacy(String),
+    #[error("the server's certificate cannot be checked, which this request asked for: {0}")]
+    Settings(#[from] webprobe_support::tls::NegotiationError),
+}
+
 impl EffectiveTlsPolicy {
+    /// The policy of one send: [`Self::capture`], with the server's
+    /// certificate checked when the send asks for it
+    /// ([`SendContext::verify_upstream`](crate::net::SendContext)). A send
+    /// can turn the check on, never off.
+    pub fn capture_for(
+        shared: &Shared,
+        host: &str,
+        ctx: &crate::net::SendContext,
+    ) -> Result<Self, CheckedTlsError> {
+        let policy = Self::capture(shared, host);
+        if !ctx.verify_upstream || policy.negotiation.enforce_upstream_trust {
+            return Ok(policy);
+        }
+        if super::legacy_tls::wanted(shared, host) {
+            return Err(CheckedTlsError::Legacy(host.to_string()));
+        }
+        let negotiation = webprobe_support::tls::TlsNegotiation {
+            enforce_upstream_trust: true,
+            ..policy.negotiation
+        };
+        let (config, identity) = match policy.identity {
+            TlsIdentity::ClientCert(rule) => {
+                let config = webprobe_support::tls::client_auth_config_with(
+                    &rule.cert_pem,
+                    &rule.key_pem,
+                    policy.roots.clone(),
+                    &negotiation,
+                )?;
+                (config, TlsIdentity::ClientCert(rule))
+            }
+            _ => (
+                negotiation.upstream_config(&policy.roots)?,
+                TlsIdentity::Checked,
+            ),
+        };
+        Ok(Self {
+            config,
+            identity,
+            negotiation,
+            ..policy
+        })
+    }
+
     pub fn capture(shared: &Shared, host: &str) -> Self {
         let rule = client_cert_rule_for(shared, host);
         let roots = shared.egress.tls_roots.lock().clone();
@@ -729,6 +788,7 @@ impl EffectiveTlsPolicy {
                 0u8.hash(&mut h);
                 ptr.hash(&mut h);
             }
+            TlsIdentity::Checked => 2u8.hash(&mut h),
         }
         format!("{:?}", self.negotiation).hash(&mut h);
         self.roots.len().hash(&mut h);

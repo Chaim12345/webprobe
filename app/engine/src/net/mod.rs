@@ -353,6 +353,8 @@ mod h3_tests;
 mod hist_tests;
 #[cfg(test)]
 mod http2_switch_tests;
+#[cfg(test)]
+mod request_options_tests;
 
 #[cfg(test)]
 mod shared_defaults_tests;

@@ -845,7 +845,7 @@ fn exchange_shared(
     };
     let limits = webprobe_h2::h2::mux::Limits {
         idle: webprobe_support::dns::socket_timeout(webprobe_support::dns::read_timeout_ms_for(
-            ctx.task_timeouts,
+            ctx.waits(),
         )),
         stopped: &|| stop.load(Ordering::SeqCst),
     };
@@ -913,7 +913,7 @@ pub fn send_tls_inner(
     let custom_sni = ctx.sni.is_some();
     // Capture the effective TLS policy once: the pool key and any fresh
     // connection's TLS config below come from the same snapshot.
-    let policy = EffectiveTlsPolicy::capture(shared, host);
+    let policy = EffectiveTlsPolicy::capture_for(shared, host, ctx).map_err(|e| e.to_string())?;
     // HTTP/1.1 for a send with no pin while the HTTP/2 switch is off: no
     // `h2` offer, no pooled HTTP/2 connection and no HTTP/3 upgrade.
     let want_h2 = policy.want_h2(choice);
@@ -928,7 +928,7 @@ pub fn send_tls_inner(
             &policy,
             (host, port),
             H3Route::Forced,
-            (keep_h2, ctx.task_timeouts),
+            (keep_h2, ctx.waits()),
             &req,
             sink.as_deref_mut(),
         ) {
@@ -953,7 +953,7 @@ pub fn send_tls_inner(
             &policy,
             (host, port),
             H3Route::Advertised,
-            (keep_h2, ctx.task_timeouts),
+            (keep_h2, ctx.waits()),
             &req,
             sink.as_deref_mut(),
         ) {
@@ -1127,6 +1127,14 @@ pub fn send_tls_inner(
     let _in_flight = in_flight;
     if use_h2 {
         let h2req = h2_request().ok_or(NO_HOST)?;
+        // A connection of this send's own: its response timeout holds for
+        // all of it. (On a shared one it is the stream's, see `Limits`.)
+        let own_timeout = |stream: &mut UpstreamConn| {
+            if let Some(ms) = ctx.response_timeout_ms.filter(|ms| *ms > 0) {
+                stream_idle(stream, ms);
+            }
+        };
+        own_timeout(&mut stream);
         let mut conn = webprobe_h2::h2::Conn::new(stream).on_stream_idle(stream_idle);
         #[cfg(test)]
         scanner_send_admission(shared)?;
@@ -1143,7 +1151,8 @@ pub fn send_tls_inner(
                 #[cfg(test)]
                 scanner_send_admission(shared)?;
                 shared.conn.opened.fetch_add(1, Ordering::SeqCst);
-                let fresh = new_tls_conn(&policy, &config, ctx, host, port)?;
+                let mut fresh = new_tls_conn(&policy, &config, ctx, host, port)?;
+                own_timeout(&mut fresh);
                 let _in_flight = super::send_abort::register(shared, ctx, &fresh);
                 let retried = match fresh {
                     UpstreamConn::Tls(mut tls) => {
