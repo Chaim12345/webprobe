@@ -193,8 +193,10 @@ fn build_request_params(cx: &PassiveCtx) -> Vec<Param> {
     if let Some((_, q)) = cx.e.path.split_once('?') {
         split_pairs(q.split('#').next().unwrap_or(""), '&', PKind::Url, &mut out);
     }
-    let req = &cx.e.req_raw;
-    let body = &req[cx.req.head_len.min(req.len())..];
+    // #2156: a chunked body has its parameters in pieces.
+    let plain = webprobe_codec::plain_body::plain_body(&cx.e.req_raw);
+    let req: &[u8] = &plain;
+    let body = &req[util::find_head_end(req).unwrap_or(req.len())..];
     let ct = util::get_header(&cx.req.headers, "Content-Type")
         .unwrap_or_default()
         .to_ascii_lowercase();
@@ -2159,6 +2161,33 @@ pub fn viewstate_without_mac(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
             String::new(),
             String::new(),
         ));
+    }
+}
+
+#[cfg(test)]
+mod chunked_request_tests {
+    use super::*;
+
+    /// #2156: a value that lies in two chunks is one value.
+    #[test]
+    fn the_parameters_of_a_chunked_body_are_found() {
+        let e = HistEntry {
+            req_raw: b"POST /p?q=1 HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nTransfer-Encoding: chunked\r\n\r\n8\r\nuser=ann\r\n5\r\na&t=9\r\n0\r\n\r\n"
+                .to_vec()
+                .into(),
+            path: "/p?q=1".into(),
+            ..Default::default()
+        };
+        let cx = PassiveCtx::new(&e, b"HTTP/1.1 200 OK\r\n\r\n", None, &|_| true);
+        let found: Vec<(String, String)> = request_params(&cx)
+            .into_iter()
+            .map(|p| (p.name, p.raw))
+            .collect();
+        let pair = |n: &str, v: &str| (n.to_string(), v.to_string());
+        assert_eq!(
+            found,
+            [pair("q", "1"), pair("user", "anna"), pair("t", "9")]
+        );
     }
 }
 
