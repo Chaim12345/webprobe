@@ -1,7 +1,7 @@
 //! #1803, measured by hand: a page of 100 small resources and a 50 MB
 //! download, over HTTP/2 to a server 50 ms away.
 //!
-//!     cargo test --release -p webprobe-engine --lib h2_measure -- --ignored --nocapture
+//!     cargo test --release -p webprobe-engine-base --lib h2_measure -- --ignored --nocapture
 //!
 //! The file needs nothing of the change it measures, so it runs on the
 //! commit before it too.

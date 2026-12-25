@@ -913,7 +913,7 @@ pub fn strip_reflection(response: &[u8], payload: &str) -> Vec<u8> {
         out.extend_from_slice(rest);
         out
     }
-    let forms = webprobe_engine::reflection::echoed_forms(payload);
+    let forms = webprobe_engine_base::reflection::echoed_forms(payload);
     let stripped = forms
         .iter()
         .fold(response.to_vec(), |acc, form| strip(&acc, form.as_bytes()));

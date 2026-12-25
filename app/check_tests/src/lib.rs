@@ -10,6 +10,17 @@ use webprobe_core::{
     net, project, scan, scan_config, sync, util,
 };
 
+/// Every check, registered as a program registers them.
+#[cfg(test)]
+fn test_checks() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
+}
+
+#[cfg(test)]
+mod agent_artex_tests;
+#[cfg(test)]
+mod agent_loop_tests;
 #[cfg(test)]
 mod bcheck_library_tests;
 #[cfg(test)]

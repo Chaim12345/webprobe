@@ -14,7 +14,7 @@ use webprobe_support::util::{b64_decode, b64_encode};
 /// The session's tabs, without the empty one it starts with. Of a WebSocket
 /// tab only its target is known here. `responses`: with those of each tab's
 /// sent history, which an export to Burp does not use.
-pub(crate) fn repeaters_of(shared: &Shared, responses: bool) -> Vec<ProjectRepeater> {
+pub fn repeaters_of(shared: &Shared, responses: bool) -> Vec<ProjectRepeater> {
     let tabs = shared.repeaters.lock();
     tabs.iter()
         .filter(|tab| tab.ws.is_some() || !(tab.host.is_empty() && tab.request.is_empty()))

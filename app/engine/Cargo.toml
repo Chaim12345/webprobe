@@ -1,5 +1,5 @@
 [package]
-name = "webprobe-engine"
+name = "webprobe-engine-base"
 # Never published: a private application, not a crates.io library.
 publish = false
 version = "0.1.0"
@@ -20,8 +20,8 @@ test-support = []
 # default and never in the headless binary; without it the in-memory store
 # is used and a restart takes the "supply the key again" path.
 keychain = ["dep:keyring"]
-# F-22: the agentic task support, starting with the one-shot transport port
-# (CTO-D04). Off by default; no new dependencies.
+# F-22: what the agentic task support (webprobe-agent) needs of the engine:
+# the one-shot transport port (CTO-D04). Off by default; no new dependencies.
 agent = []
 # F-26 (#1317): team-server item identity at capture.
 f26 = ["webprobe-support/f26"]

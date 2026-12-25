@@ -172,7 +172,7 @@ fn a_chunked_body_is_read_as_its_content() {
 
 /// Not a test of behaviour: prints what the rules cost on a Logger of
 /// 100,000 rows whose messages are in the body store, one thread. Run with
-/// `cargo test --release -p webprobe-engine --lib logger_rules_cost -- --ignored --nocapture`.
+/// `cargo test --release -p webprobe-engine-base --lib logger_rules_cost -- --ignored --nocapture`.
 #[test]
 #[ignore = "a timing report, run by hand"]
 fn logger_rules_cost_on_100_000_rows() {
