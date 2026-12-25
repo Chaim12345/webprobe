@@ -238,6 +238,63 @@ enum App {
     AcceptsNone,
     /// Does not use the token at all.
     Unused,
+    /// Verifies ES256 signatures.
+    EcProper,
+    /// Verifies ES256 signatures, but takes R = S = 0 for a good one
+    /// (CVE-2022-21449).
+    EcZeroBug,
+    /// Verifies HS256 signatures, and RS256 ones under the key of the
+    /// first certificate in "x5c", whoever issued it.
+    TrustsX5c,
+    /// Verifies HS256 signatures under its secret, and under an empty key.
+    EmptyKeyToo,
+}
+
+/// The ES256 key of the EC apps, made once for the test run.
+fn ec_key() -> &'static ring::signature::EcdsaKeyPair {
+    static KEY: std::sync::OnceLock<ring::signature::EcdsaKeyPair> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        let rng = ring::rand::SystemRandom::new();
+        let alg = &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING;
+        let pkcs8 = ring::signature::EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
+        ring::signature::EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng).unwrap()
+    })
+}
+
+/// The token the EC apps issue, signed with `ring`.
+fn ec_token() -> String {
+    let input = format!(
+        "{}.{}",
+        b64(r#"{"alg":"ES256","typ":"JWT"}"#),
+        b64(APP_PAYLOAD)
+    );
+    let sig = ec_key()
+        .sign(&ring::rand::SystemRandom::new(), input.as_bytes())
+        .unwrap();
+    format!("{input}.{}", b64(sig.as_ref()))
+}
+
+/// RS256 under the key of the first certificate in the header's "x5c".
+fn verified_by_its_own_certificate(h: &serde_json::Value, input: &str, sig: &str) -> bool {
+    let Some(der) = h["x5c"][0]
+        .as_str()
+        .and_then(|c| base64::engine::general_purpose::STANDARD.decode(c).ok())
+    else {
+        return false;
+    };
+    let Ok((_, cert)) = x509_parser::parse_x509_certificate(&der) else {
+        return false;
+    };
+    let key = cert.public_key().subject_public_key.data.to_vec();
+    h["alg"] == "RS256"
+        && B64.decode(sig).is_ok_and(|sig| {
+            ring::signature::UnparsedPublicKey::new(
+                &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+                &key,
+            )
+            .verify(input.as_bytes(), &sig)
+            .is_ok()
+        })
 }
 
 const APP_SECRET: &[u8] = b"a-secret-that-is-in-no-list-0451";
@@ -280,7 +337,38 @@ fn verdict(app: App, token: Option<&str>) -> (u16, String) {
                 .is_ok()
             })
     };
+    let input = format!("{}.{}", parts[0], parts[1]);
+    let verified_es = || {
+        use ring::signature::KeyPair;
+        alg == "ES256"
+            && B64.decode(parts[2]).is_ok_and(|sig| {
+                ring::signature::UnparsedPublicKey::new(
+                    &ring::signature::ECDSA_P256_SHA256_FIXED,
+                    ec_key().public_key().as_ref(),
+                )
+                .verify(input.as_bytes(), &sig)
+                .is_ok()
+            })
+    };
     let ok = match app {
+        App::EcProper => verified_es(),
+        App::EcZeroBug => {
+            verified_es()
+                || (alg == "ES256" && B64.decode(parts[2]).is_ok_and(|sig| sig == [0u8; 64]))
+        }
+        App::TrustsX5c => verified_hs() || verified_by_its_own_certificate(&h, &input, parts[2]),
+        App::EmptyKeyToo => {
+            verified_hs()
+                || (alg == "HS256"
+                    && B64.decode(parts[2]).is_ok_and(|sig| {
+                        ring::hmac::verify(
+                            &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, b""),
+                            input.as_bytes(),
+                            &sig,
+                        )
+                        .is_ok()
+                    }))
+        }
         App::Proper => verified_hs(),
         App::IgnoresSignature => true,
         App::AcceptsNone => {
@@ -375,7 +463,32 @@ fn scan(
     disabled: &[&str],
     oob: Vec<(String, String, String)>,
 ) -> (std::sync::Arc<Shared>, Vec<ScanIssue>) {
-    let shared = Shared::new();
+    scan_on(Shared::new(), port, request_tail, path, disabled, oob)
+}
+
+/// [`scan`] with WebProbe's own checks switched on, for a token in the
+/// cookie `tok`. Returns the issues and the tokens the app was sent.
+fn own_checks_scan(app: App, token: &str, disabled: &[&str]) -> (Vec<ScanIssue>, Vec<String>) {
+    let (port, seen) = responder(app);
+    let shared = Shared::in_memory();
+    shared
+        .scan_cfg
+        .extra_checks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let tail = format!("Cookie: tok={token}\r\n");
+    let (_, issues) = scan_on(shared, port, &tail, "/me", disabled, Vec::new());
+    let sent = seen.lock().iter().filter_map(|h| presented(h)).collect();
+    (issues, sent)
+}
+
+fn scan_on(
+    shared: std::sync::Arc<Shared>,
+    port: u16,
+    request_tail: &str,
+    path: &str,
+    disabled: &[&str],
+    oob: Vec<(String, String, String)>,
+) -> (std::sync::Arc<Shared>, Vec<ScanIssue>) {
     {
         let cfg_slot = crate::scan_config::shared_config(&shared);
         let mut cfg = cfg_slot.lock();
@@ -852,5 +965,143 @@ fn active_jwt_scan_requests_jku_and_x5u_collaborator_slots() {
             .iter()
             .any(|s| s.ends_with(":jku") || s.ends_with(":x5u")),
         "{slots:?}"
+    );
+}
+
+const ZERO: &str = "JWT ECDSA zero signature accepted";
+const X5C: &str = "JWT self-signed x5c header supported";
+
+/// The signature of a token, decoded.
+fn signature_of(token: &str) -> Vec<u8> {
+    B64.decode(token.rsplit('.').next().unwrap_or(""))
+        .unwrap_or_default()
+}
+
+#[test]
+fn active_jwt_zero_signature_is_found_where_only_zeros_pass() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
+    let (issues, sent) = own_checks_scan(App::EcZeroBug, &ec_token(), &[]);
+    let names = jwt_issue_names(&issues);
+    assert_eq!(names, [ZERO], "and nothing else");
+    let i = issues.iter().find(|i| i.name == ZERO).unwrap();
+    assert_eq!((i.sev.as_str(), i.confidence.as_str()), ("high", "Firm"));
+    assert!(i.detail.contains("CVE-2022-21449"), "{}", i.detail);
+    assert!(i.detail.contains("ES256"), "{}", i.detail);
+    assert_eq!(
+        i.evidence.len(),
+        3,
+        "zeros, the original, another wrong one"
+    );
+    // What was sent: 64 zero bytes, and a wrong signature that is not zero.
+    assert!(sent.iter().any(|t| signature_of(t) == [0u8; 64]));
+    assert!(sent.iter().any(|t| signature_of(t) == [1u8; 64]));
+}
+
+#[test]
+fn active_jwt_zero_signature_is_not_reported_for_other_apps() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
+    // An app that verifies ECDSA properly: nothing at all.
+    let (issues, sent) = own_checks_scan(App::EcProper, &ec_token(), &[]);
+    assert_eq!(jwt_issue_names(&issues), [""; 0]);
+    assert!(sent.iter().any(|t| signature_of(t) == [0u8; 64]));
+    // An app that checks no signature accepts zeros too, but that is the
+    // older issue, not this one.
+    let (issues, _) = own_checks_scan(App::IgnoresSignature, &ec_token(), &[]);
+    let names = jwt_issue_names(&issues);
+    assert!(!names.iter().any(|n| n == ZERO), "{names:?}");
+    assert!(
+        names.iter().any(|n| n == "JWT signature not verified"),
+        "{names:?}"
+    );
+    // A token that is not signed with ECDSA gets no zero signature.
+    let (issues, sent) = own_checks_scan(App::Proper, &app_token(), &[]);
+    assert_eq!(jwt_issue_names(&issues), [""; 0]);
+    assert!(!sent.iter().any(|t| signature_of(t) == [0u8; 64]));
+}
+
+#[test]
+fn active_jwt_zero_signature_can_be_switched_off_and_is_not_one_of_burps() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
+    let (issues, _) = own_checks_scan(
+        App::EcZeroBug,
+        &ec_token(),
+        &["active.jwt.jwt-ecdsa-zero-signature-accepted"],
+    );
+    assert_eq!(jwt_issue_names(&issues), [""; 0]);
+    // Without WebProbe's own checks the scan stays with Burp's issues: on
+    // this app that is Burp's first attack, whose signature of "A"s is the
+    // zero signature.
+    let (port, _) = responder(App::EcZeroBug);
+    let tail = format!("Cookie: tok={}\r\n", ec_token());
+    let (_, issues) = scan(port, &tail, "/me", &[], Vec::new());
+    assert_eq!(jwt_issue_names(&issues), ["JWT signature not verified"]);
+}
+
+#[test]
+fn active_jwt_x5c_is_found_where_the_tokens_own_certificate_is_trusted() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
+    let (issues, sent) = own_checks_scan(App::TrustsX5c, &app_token(), &[]);
+    let names = jwt_issue_names(&issues);
+    assert_eq!(names, [X5C], "and nothing else");
+    let i = issues.iter().find(|i| i.name == X5C).unwrap();
+    assert_eq!((i.sev.as_str(), i.confidence.as_str()), ("high", "Firm"));
+    assert!(i.detail.contains("x5c"), "{}", i.detail);
+    assert_eq!(i.evidence.len(), 3);
+    let carried = sent
+        .iter()
+        .filter_map(|t| Jwt::parse(t))
+        .find(|t| t.header.contains_key("x5c"))
+        .expect("a token with x5c was sent");
+    assert_eq!(carried.header["x5c"][0], jwt::X5C_CERT_B64);
+    assert_eq!(
+        carried.payload(),
+        APP_PAYLOAD.as_bytes(),
+        "the claims are the original's"
+    );
+}
+
+#[test]
+fn active_jwt_x5c_is_not_reported_for_other_apps() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
+    let (issues, sent) = own_checks_scan(App::Proper, &app_token(), &[]);
+    assert_eq!(jwt_issue_names(&issues), [""; 0]);
+    assert!(
+        sent.iter()
+            .filter_map(|t| Jwt::parse(t))
+            .any(|t| t.header.contains_key("x5c")),
+        "it was tried"
+    );
+    // An app that checks nothing is not said to trust certificates.
+    let (issues, _) = own_checks_scan(App::IgnoresSignature, &app_token(), &[]);
+    let names = jwt_issue_names(&issues);
+    assert!(!names.iter().any(|n| n == X5C), "{names:?}");
+    assert!(
+        names.iter().any(|n| n == "JWT signature not verified"),
+        "{names:?}"
+    );
+    // Switched off by its id, and absent without WebProbe's own checks.
+    let off = ["active.jwt.jwt-self-signed-x5c-header-supported"];
+    let (issues, _) = own_checks_scan(App::TrustsX5c, &app_token(), &off);
+    assert_eq!(jwt_issue_names(&issues), [""; 0]);
+    assert!(jwt_issue_names(&cookie_scan(App::TrustsX5c, &[])).is_empty());
+}
+
+#[test]
+fn active_jwt_a_token_signed_with_an_empty_key_is_tried() {
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
+    let (issues, _) = own_checks_scan(App::EmptyKeyToo, &app_token(), &[]);
+    assert_eq!(jwt_issue_names(&issues), ["JWT signature not verified"]);
+    let i = issues.iter().find(|i| i.name.starts_with("JWT ")).unwrap();
+    assert!(i.detail.contains("under an empty key"), "{}", i.detail);
+    // One of WebProbe's own: not sent in a scan that keeps to Burp's.
+    assert_eq!(
+        jwt_issue_names(&cookie_scan(App::EmptyKeyToo, &[])),
+        [""; 0]
     );
 }

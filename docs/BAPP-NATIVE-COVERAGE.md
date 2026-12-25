@@ -381,11 +381,22 @@ Retries forbidden requests with path spellings, override headers and other metho
 
 Runs JWT attacks automatically against tokens in traffic.
 
+Checked against the code at `7bb9265f` on 2026-12-25: the active check (`active.jwt`) had no
+zero-signature probe and no `x5c` probe, so the row was right. Both are added since.
+
 - **Exists:** the checks listed under JWT Editor, plus two WebProbe extras in
-  `engine/src/scan_checks/jwt_extra_checks.rs` (exposed credential, signature cut at a null
-  byte). Test and QA record as under JWT Editor.
-- **Missing:** no psychic-signature (ECDSA zero signature) probe was found, and no `x5c`
-  self-signed certificate probe.
+  `active_checks/src/checks/jwt_extra_checks.rs` (exposed credential, signature cut at a null
+  byte). With WebProbe's own checks switched on, the active check also sends: an ECDSA
+  signature of zeros (CVE-2022-21449) to a token signed with ES256, ES384 or ES512, reported
+  only when another wrong signature of the same length is refused; a token signed with
+  WebProbe's key that carries its self-signed certificate in `x5c`; and a token signed with
+  HS256 under an empty key. Each can be switched off by its own id.
+- **Evidence:** `active_jwt_zero_signature_is_found_where_only_zeros_pass`,
+  `active_jwt_x5c_is_found_where_the_tokens_own_certificate_is_trusted`,
+  `active_jwt_a_token_signed_with_an_empty_key_is_tried` and the tests beside them for
+  applications that must not be reported (`check_tests/src/jwt_tests.rs`). The test
+  applications are written for the tests; no Java version with the fault was run.
+- **Missing:** a `kid` that injects an operating system command.
 
 ### 20. IIS Tilde Enumeration Scanner: yes
 
