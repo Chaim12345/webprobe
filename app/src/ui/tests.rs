@@ -898,6 +898,7 @@ mod logger_menu_tests {
     /// project title is painted only when it clears the menus.
     #[test]
     fn tool_tabs_overflow_and_the_title_yields_when_the_window_is_narrow() {
+        use super::tool_tabs::tabs_that_fit;
         let widths = [60.0, 70.0, 80.0, 90.0];
         assert_eq!(tabs_that_fit(&widths, 1000.0), 4, "all fit: no overflow");
         assert_eq!(tabs_that_fit(&widths, 300.0), 4, "exactly enough");

@@ -4,8 +4,8 @@
 use crate::theme;
 use crate::ui_prefs::{
     Colors, Corner, Editor, EditorView, EvidenceTabs, Feel, Fonts, Rgb, STATUS_ITEMS, StatusBar,
-    TOOLBAR_ITEMS, Tables, TimeFormat, Toasts, ToolTabs, UiPrefs, export_theme, get, read_theme,
-    update, write_theme,
+    TOOLBAR_ITEMS, TabStyle, Tables, TimeFormat, Toasts, ToolTabs, UiPrefs, export_theme, get,
+    read_theme, update, write_theme,
 };
 
 /// "Title bar actions": the user's own buttons in the menu bar, in order.
@@ -567,13 +567,31 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
 
     heading(ui, "Tool tab row");
     let tt = &mut p.tool_tabs;
+    choice(
+        ui,
+        "Style",
+        "ui_prefs_tab_style",
+        &mut tt.style,
+        &TabStyle::ALL,
+        TabStyle::label,
+    );
+    if tt.style == TabStyle::Vertical {
+        ui.checkbox(&mut tt.collapsed, "Only the icons");
+    }
     slider(ui, "Tab text size", &mut tt.font_size, 9.0..=20.0, " px");
     slider(ui, "Tab padding", &mut tt.padding, 2.0..=30.0, " px");
     slider(ui, "Tab row height", &mut tt.row_height, 24.0..=64.0, " px");
     ui.checkbox(&mut tt.hover_highlight, "Shade the tab under the pointer");
     ui.checkbox(&mut tt.underline_top, "Selected tab marked along the top");
     ui.checkbox(&mut tt.uppercase, "Tab names in capitals");
-    reset_section::<ToolTabs>(ui, "Reset tab row", tt);
+    // The style is a choice of its own, not a measure to put right.
+    let style = tt.style;
+    let mut measures = ToolTabs {
+        style: ToolTabs::default().style,
+        ..tt.clone()
+    };
+    reset_section::<ToolTabs>(ui, "Reset tab row", &mut measures);
+    *tt = ToolTabs { style, ..measures };
 
     heading(ui, "Tool bar");
     ui.horizontal_wrapped(|ui| {

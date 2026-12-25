@@ -278,7 +278,7 @@ fn restore_user(app: &mut App) -> Result<usize, String> {
         let last_save_dir = prefs.last_save_dir.take();
         *prefs = crate::ui_prefs::UiPrefs {
             last_save_dir,
-            ..Default::default()
+            ..crate::ui_prefs::new_installation()
         };
     });
     app.shell.shortcuts = crate::shortcuts::Shortcuts::with_defaults();
