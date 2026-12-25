@@ -5022,6 +5022,8 @@ fn main() {
     webprobe_active_checks::register();
     webprobe_passive_checks::register();
     webprobe_core::register_runtime();
+    // The user's JWT keys: one file for the desktop app and these programs.
+    webprobe_core::jwt_keys::use_user_file(webprobe_core::jwt_keys::default_user_file());
     #[cfg(feature = "agent")]
     webprobe_report::agent_tools::register();
     // #1026 (1): built with the `keychain` feature, a headless run uses the

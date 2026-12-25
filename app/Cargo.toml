@@ -218,7 +218,8 @@ memmap2 = "0.9"
 # zeroize: the CA and leaf private keys are wiped when the authority drops.
 rcgen = { version = "0.13", features = ["x509-parser", "zeroize"] }
 x509-parser = { version = "0.16", features = ["verify"] }
-rsa = "0.10"
+# "pkcs1v15": RSA1_5, the key encryption of older JWE tokens (support/src/jwe.rs).
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # PKCS#12 (.p12/.pfx) client certificates. rustls reads PEM and DER only.
 # RustCrypto's pkcs12 0.1 parses the archive but does not decrypt it, and the
