@@ -2578,7 +2578,7 @@ fn tls_alpn_h2_end_to_end_through_proxy_listener() {
     // #2077: the client spoke HTTP/1.1 and got HTTP/1.1; what is kept says
     // what the server spoke, as the request line does for a client's HTTP/2.
     let kept = history[0].resp_raw.as_ref().expect("a stored response");
-    assert_h2_view(kept, "HTTP/2 200\r\n");
+    assert_h2_view(kept, "HTTP/2 200 OK\r\n");
 }
 
 /// #2077: the two conversions of a response kept as HTTP/2 on its way to

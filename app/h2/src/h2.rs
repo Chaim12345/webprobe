@@ -338,6 +338,17 @@ struct StreamRx {
 /// proxy's `response_as_http1`).
 pub const RECORDED: &str = "HTTP/2";
 
+/// The status line of a response under `version`. HTTP/2 carries the code
+/// alone; the usual phrase for it is added, as Burp shows it. A code with
+/// no usual phrase has none.
+fn status_line(version: &str, status: &str) -> Vec<u8> {
+    let phrase = http::StatusCode::from_bytes(status.as_bytes())
+        .ok()
+        .and_then(|code| code.canonical_reason());
+    let phrase = phrase.map(|p| format!(" {p}")).unwrap_or_default();
+    format!("{version} {status}{phrase}\r\n").into_bytes()
+}
+
 impl StreamRx {
     fn new(stream_window: i64) -> Self {
         StreamRx {
@@ -371,7 +382,7 @@ impl StreamRx {
     /// wire to a client, [`RECORDED`] in what the exchange is kept as.
     fn head(&self, version: &str, framing: &str) -> Vec<u8> {
         let status = self.status.as_deref().unwrap_or("502");
-        let mut out = format!("{version} {status}\r\n").into_bytes();
+        let mut out = status_line(version, status);
         for (k, v) in &self.headers {
             let lower = k.to_ascii_lowercase();
             if lower == "content-length"
@@ -535,8 +546,7 @@ impl StreamRx {
 
     /// Normalize to the HTTP/1 text shape the rest of the app understands,
     /// with the version the server spoke in its status line ([`RECORDED`],
-    /// #2077), as a request shown as `HTTP/2` has it. HTTP/2 has no reason
-    /// phrase, so none is written. Any upstream
+    /// #2077), as a request shown as `HTTP/2` has it. Any upstream
     /// `content-length`/`transfer-encoding` is replaced so the view never
     /// carries two framing headers.
     fn finish(self) -> Result<Vec<u8>, StreamError> {
@@ -560,7 +570,7 @@ impl StreamRx {
             )));
         }
         let mut out = Vec::with_capacity(256 + self.body.len());
-        out.extend_from_slice(format!("{RECORDED} {status}\r\n").as_bytes());
+        out.extend_from_slice(&status_line(RECORDED, &status));
         for (k, v) in &self.headers {
             let lower = k.to_ascii_lowercase();
             if lower == "content-length"
@@ -2128,7 +2138,7 @@ mod tests {
         let answer = conn.exchange(&get_request(), None).unwrap();
         assert_eq!(
             String::from_utf8(answer).unwrap(),
-            "HTTP/2 200\r\nx-a: 1\\r\\nSet-Cookie: b=2\\0\r\nx-c: 3\r\nContent-Length: 0\r\n\r\n"
+            "HTTP/2 200 OK\r\nx-a: 1\\r\\nSet-Cookie: b=2\\0\r\nx-c: 3\r\nContent-Length: 0\r\n\r\n"
         );
         assert_eq!(conn.take_odd_headers(), ["x-a"]);
         assert!(conn.take_odd_headers().is_empty());
@@ -2263,10 +2273,20 @@ mod tests {
         );
         let wire = String::from_utf8_lossy(&rec.0).into_owned();
         // #2077: what is kept says HTTP/2, what the client gets HTTP/1.1.
-        assert!(wire.starts_with("HTTP/1.1 200\r\n"), "{wire}");
+        assert!(wire.starts_with("HTTP/1.1 200 OK\r\n"), "{wire}");
         assert!(wire.contains("Transfer-Encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n9\r\ndata: 2\n\n\r\n0\r\n\r\n"), "{wire}");
         assert_eq!(rec.1, b"data: 1\n\ndata: 2\n\n");
         assert_eq!((rec.2, rec.3 >= 2), (Some(true), true));
+    }
+
+    /// #2077: the usual phrase, and none for a code that has none.
+    #[test]
+    fn a_status_line_has_the_usual_phrase() {
+        let line = |v, s| String::from_utf8(status_line(v, s)).unwrap();
+        assert_eq!(line(RECORDED, "200"), "HTTP/2 200 OK\r\n");
+        assert_eq!(line("HTTP/1.1", "404"), "HTTP/1.1 404 Not Found\r\n");
+        assert_eq!(line(RECORDED, "599"), "HTTP/2 599\r\n");
+        assert_eq!(line(RECORDED, "x"), "HTTP/2 x\r\n");
     }
 
     /// #1826: a body that outgrows what is held goes on to a sink that takes

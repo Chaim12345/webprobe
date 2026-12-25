@@ -1969,7 +1969,8 @@ pub(super) fn deliver<S: ProxyIo>(
         // or interception runs on it (Burp 2026.7,
         // qa/burp-captures-2026-12-09/spoof/).
         if let Some(spoofed) = ann.spoofed_response.take() {
-            let _ = stream.write_all(&spoofed);
+            // One taken from an HTTP/2 exchange says so in its status line.
+            let _ = stream.write_all(&super::tool_log::response_as_http1(&spoofed));
             let _ = stream.flush();
             record(
                 shared,
