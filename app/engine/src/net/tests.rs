@@ -3354,7 +3354,7 @@ fn ws_intercept_queues_edits_and_drops() {
                     let edited = if verdict.is_empty() {
                         None
                     } else {
-                        Some(verdict.to_string())
+                        Some(verdict.as_bytes().to_vec())
                     };
                     item.tx.send(edited).unwrap();
                     break;

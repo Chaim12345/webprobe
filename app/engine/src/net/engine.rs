@@ -1197,18 +1197,6 @@ pub fn serve_h2_client<S: ProxyIo>(
     let _ = tls.flush();
 }
 
-/// What Forward sends for a held message: the original bytes when the text
-/// is unchanged from what was shown, else those bytes with the user's edit
-/// ([`webprobe_support::text_edit`]): a file in the body, or a raw byte in
-/// the path, is not touched by an edit beside it. Returns the bytes and
-/// whether the user changed the message.
-pub fn forwarded(original: Vec<u8>, shown: &str, edited: String) -> (Vec<u8>, bool) {
-    if edited == shown {
-        return (original, false);
-    }
-    (webprobe_support::text_edit::apply(&original, &edited), true)
-}
-
 /// The Proxy's response sink: a streaming response is written to the
 /// client as it arrives, and kept for history in a bounded [`Tee`] when
 /// "Store streaming responses" is on.

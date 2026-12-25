@@ -91,6 +91,10 @@ pub struct PaneState {
     pub(crate) work: FrameWork,
     /// What an editable pane worked out for the text it holds.
     pub(crate) edit: EditCache,
+    /// The bytes the text of an editable pane stands for, when the caller has
+    /// them (#2047): the views show and change these, and a pane without them
+    /// looks the body up by its text ([`hex_bytes`]).
+    pub(crate) raw: Option<Vec<u8>>,
 }
 
 /// What an editable pane keeps until its text, the search or the colours
@@ -148,6 +152,7 @@ impl Default for PaneState {
             editor_picked: None,
             work: FrameWork::default(),
             edit: EditCache::default(),
+            raw: None,
         }
     }
 }
@@ -2547,12 +2552,12 @@ pub fn editable_pane_ex(
                 // The view writes into the bytes behind the text, which two
                 // tabs with the same text need not share (AR-09).
                 let has_jwt = if new_text || st.view == crate::jwt_tab::VIEW {
-                    st.jwt.scan(&jwt_message(text))
+                    st.jwt.scan(&message_of(st.raw.as_deref(), text))
                 } else {
                     st.jwt.has_tokens()
                 };
                 let has_viewstate = if new_text || st.view == crate::viewstate_tab::VIEW {
-                    st.viewstate.scan(&jwt_message(text))
+                    st.viewstate.scan(&message_of(st.raw.as_deref(), text))
                 } else {
                     st.viewstate.has_fields()
                 };
@@ -2601,28 +2606,30 @@ pub fn editable_pane_ex(
                     }
                     if st.view == 2 {
                         // Edits go through the real bytes (AR-09).
-                        let raw = hex_bytes(text);
-                        for (i, b) in crate::widgets::HexGrid::new((id, "hex"), &raw).show(ui) {
-                            changed |= set_hex_byte(text, i, &format!("{b:02x}"));
+                        let edits = {
+                            let shown = message_of(st.raw.as_deref(), text);
+                            crate::widgets::HexGrid::new((id, "hex"), &shown).show(ui)
+                        };
+                        for (i, b) in edits {
+                            changed |= set_byte(&mut st.raw, text, i, b);
                         }
                         return;
                     }
                     if st.view == crate::jwt_tab::VIEW {
                         // The tokens were found in these same bytes.
-                        let new = st.jwt.editor(ui, id, &jwt_message(text));
+                        let new = (st.jwt).editor(ui, id, &message_of(st.raw.as_deref(), text));
                         if let Some(new) = new {
-                            util::remember_binary_body(&new);
-                            *text = String::from_utf8_lossy(&new).into_owned();
+                            set_message(&mut st.raw, text, new);
                             changed = true;
                         }
                         return;
                     }
                     if st.view == crate::viewstate_tab::VIEW {
                         // The fields were found in these same bytes.
-                        let new = st.viewstate.editor(ui, id, &jwt_message(text));
+                        let new =
+                            (st.viewstate).editor(ui, id, &message_of(st.raw.as_deref(), text));
                         if let Some(new) = new {
-                            util::remember_binary_body(&new);
-                            *text = String::from_utf8_lossy(&new).into_owned();
+                            set_message(&mut st.raw, text, new);
                             changed = true;
                         }
                         return;
@@ -2866,6 +2873,9 @@ pub fn editable_pane_ex(
             search_row(ui, id, st, highlights);
         },
     );
+    if changed && let Some(raw) = &mut st.raw {
+        *raw = webprobe_core::text_edit::apply(raw, text);
+    }
     changed
 }
 
@@ -2876,14 +2886,44 @@ pub fn hex_bytes(text: &str) -> Vec<u8> {
     util::restore_binary_body(text.as_bytes())
 }
 
-/// The message whose tokens the JSON Web Token tab shows and writes: with
-/// the bytes of a binary body, else the text itself, without a copy.
-fn jwt_message(text: &str) -> std::borrow::Cow<'_, [u8]> {
-    if text.contains('\u{fffd}') {
-        hex_bytes(text).into()
-    } else {
-        text.as_bytes().into()
+/// The message behind an editor's `text`, as the Hex, JSON Web Token and
+/// ViewState tabs show and write it: `raw` with what the text says now, or,
+/// without it, the text with the bytes of a remembered binary body. A text
+/// that says it all is not copied.
+fn message_of<'a>(raw: Option<&[u8]>, text: &'a str) -> std::borrow::Cow<'a, [u8]> {
+    if !text.contains('\u{fffd}') {
+        return text.as_bytes().into();
     }
+    match raw {
+        Some(raw) => webprobe_core::text_edit::apply(raw, text).into(),
+        None => hex_bytes(text).into(),
+    }
+}
+
+/// Put an edited `message` into an editor. One that is not text is kept in
+/// `raw` when the editor has it, else with the remembered binary bodies.
+fn set_message(raw: &mut Option<Vec<u8>>, text: &mut String, message: Vec<u8>) {
+    *text = String::from_utf8_lossy(&message).into_owned();
+    match raw {
+        Some(raw) => *raw = message,
+        None => util::remember_binary_body(&message),
+    }
+}
+
+/// Set byte `i` of the message in an editor, or append it when `i` is the
+/// message's length; false past that.
+fn set_byte(raw: &mut Option<Vec<u8>>, text: &mut String, i: usize, b: u8) -> bool {
+    let mut message = message_of(raw.as_deref(), text).into_owned();
+    if i > message.len() {
+        return false;
+    }
+    if i == message.len() {
+        message.push(b);
+    } else {
+        message[i] = b;
+    }
+    set_message(raw, text, message);
+    true
 }
 
 /// Set byte `i` of the message behind `text` from a two-digit hex cell;
@@ -2892,26 +2932,9 @@ fn jwt_message(text: &str) -> std::borrow::Cow<'_, [u8]> {
 /// UTF-8 the editor keeps a lossy text view and the bytes of the body are
 /// remembered, so the message is still sent as edited (AR-09). Bytes in
 /// the request line or headers that are not UTF-8 are not kept.
+#[cfg(test)]
 pub fn set_hex_byte(text: &mut String, i: usize, cell: &str) -> bool {
-    let Ok(b) = u8::from_str_radix(cell.trim(), 16) else {
-        return false;
-    };
-    let mut bytes = hex_bytes(text);
-    if i < bytes.len() {
-        bytes[i] = b;
-    } else if i == bytes.len() {
-        bytes.push(b);
-    } else {
-        return false;
-    }
-    *text = match String::from_utf8(bytes) {
-        Ok(s) => s,
-        Err(e) => {
-            util::remember_binary_body(e.as_bytes());
-            String::from_utf8_lossy(e.as_bytes()).into_owned()
-        }
-    };
-    true
+    u8::from_str_radix(cell.trim(), 16).is_ok_and(|b| set_byte(&mut None, text, i, b))
 }
 
 /// Inspector state: which sections are expanded, keyed by section name, so
@@ -3331,14 +3354,14 @@ mod tests {
         let raw = request(token);
         util::remember_binary_body(&raw);
         let text = String::from_utf8_lossy(&raw).into_owned();
-        let message = jwt_message(&text);
+        let message = message_of(None, &text);
         assert_eq!(message, raw);
         let found = webprobe_core::jwt_editor::find(&message);
         assert_eq!(found.len(), 1);
         let new = webprobe_core::jwt_editor::replace(&message, &found[0], "eyJ9.e30.");
         assert_eq!(new, request("eyJ9.e30."));
         assert!(matches!(
-            jwt_message("GET / HTTP/1.1\r\n\r\n"),
+            message_of(None, "GET / HTTP/1.1\r\n\r\n"),
             std::borrow::Cow::Borrowed(_)
         ));
     }
@@ -3562,6 +3585,27 @@ mod tests {
         assert!(!set_hex_byte(&mut t, 1, "zz"));
         assert!(!set_hex_byte(&mut t, 9, "41"), "no gaps");
         assert_eq!(t, "PET /A");
+    }
+
+    /// #2047: an editor that has its message's bytes shows and changes those,
+    /// in the head as in the body, and nothing is looked up by the text.
+    #[test]
+    fn an_editor_with_the_bytes_of_its_message_works_on_them() {
+        let message = b"GET /caf\xe9-2047 HTTP/1.1\r\nHost: h\r\n\r\n\x89PNG\xfe".to_vec();
+        let mut text = String::from_utf8_lossy(&message).into_owned();
+        let mut raw = Some(message.clone());
+        assert_eq!(message_of(raw.as_deref(), &text), message);
+        // The body's first byte, then one after the end.
+        let body = message.len() - 5;
+        assert!(set_byte(&mut raw, &mut text, body, 0xff));
+        assert!(set_byte(&mut raw, &mut text, message.len(), 0x80));
+        assert!(!set_byte(&mut raw, &mut text, message.len() + 2, 0));
+        let mut want = message;
+        want[body] = 0xff;
+        want.push(0x80);
+        assert_eq!(raw.as_ref(), Some(&want));
+        assert_eq!(text, String::from_utf8_lossy(&want));
+        assert_eq!(util::binary_body_of(text.as_bytes()), None);
     }
 
     /// AR-09: a byte that is not UTF-8, typed into the body in the Hex tab,

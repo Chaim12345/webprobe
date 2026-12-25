@@ -492,9 +492,8 @@ fn an_h2_response_can_be_intercepted_and_edited() {
             let mut handled = 0;
             for _ in 0..3000 {
                 if let Some(item) = shared.intercept.queue.lock().pop() {
-                    let _ = item
-                        .tx
-                        .send(Some(item.edited.replace("original", "edited!!")));
+                    let text = item.edited.replace("original", "edited!!");
+                    let _ = item.tx.send(Some(text.into_bytes()));
                     handled += 1;
                     if handled == 2 {
                         return;

@@ -1483,7 +1483,7 @@ fn intercept_list(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
                 "method": item.method,
                 "url": item.url,
                 "ts": item.ts,
-                "bytes": item.edited.len(),
+                "bytes": item.bytes.len(),
             })
         })
         .collect();
