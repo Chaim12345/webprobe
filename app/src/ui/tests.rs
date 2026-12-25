@@ -1773,6 +1773,38 @@ fn organizer_and_assistant_hotkeys_take_the_history_selection() {
     );
 }
 
+/// Log rows that a worker answers for in parts, in any order, end where
+/// sorting all of them at once puts them, also among rows with an equal key.
+#[test]
+fn log_rows_that_come_late_stand_where_a_full_sort_puts_them() {
+    let key = |id: &u64, col: usize| match col {
+        4 => format!("{}", id % 7),
+        _ => format!("{id:020}"),
+    };
+    for (sort_col, sort_asc) in [
+        (usize::MAX, true),
+        (0, false),
+        (0, true),
+        (4, true),
+        (4, false),
+    ] {
+        let st = crate::table::TableState {
+            sort_col,
+            sort_asc,
+            ..crate::table::TableState::sorted()
+        };
+        let mut all: Vec<u64> = (1..=500).rev().collect();
+        crate::table::sort_rows(&mut all, &st, key);
+        let mut rows = Vec::new();
+        // Every part has ids from all over the log.
+        for part in [3, 0, 4, 1, 2] {
+            let fresh = (1..=500).filter(|id| id * 13 % 5 == part).collect();
+            rows = super::views::merge_log_rows(rows, fresh, &st, key);
+        }
+        assert_eq!(rows, all, "column {sort_col}, ascending {sort_asc}");
+    }
+}
+
 /// AR-07 measurement (run by hand: `cargo test --release -p webprobe --bin
 /// webprobe history_view_cost -- --ignored --nocapture`).
 #[test]

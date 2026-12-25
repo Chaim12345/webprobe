@@ -335,6 +335,8 @@ impl Confine {
         };
         self.reached.store(true, Ordering::SeqCst);
         resource_pool::run_pool_state(&self.shared).observe(&resp);
+        // The browser speaks HTTP/1.1 here, whatever the site spoke (#2077).
+        let resp = crate::net::response_as_http1(&resp);
         !streamed
             && client.write_all(&resp).is_ok()
             && client.flush().is_ok()
@@ -675,6 +677,40 @@ mod tests {
             .with_no_client_auth();
         let name = "localhost".try_into().unwrap();
         StreamOwned::new(ClientConnection::new(Arc::new(config), name).unwrap(), tcp)
+    }
+
+    /// #2077: a response kept as HTTP/2 reaches the browser as HTTP/1.1,
+    /// and its connection takes the next request.
+    #[test]
+    fn a_browser_gets_http1_from_a_site_that_speaks_http2() {
+        let shared = Shared::in_memory();
+        crate::scan_config::set_keep_alive(&shared, true);
+        let (port, accepted) = crate::net::h2_share_tests::lab(&shared, &["h2"]);
+        let start = format!("https://localhost:{port}/");
+        let confine = Confine::new(&shared, &start, false, true).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| confine.serve());
+            let mut page = browser(&shared, confine.port(), port);
+            let mut heads = Vec::new();
+            for path in ["/a", "/b"] {
+                write!(
+                    page,
+                    "GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+                )
+                .unwrap();
+                let head = read_response_head(&mut page).unwrap_or_default();
+                let mut body = [0; 2];
+                let _ = page.read_exact(&mut body);
+                heads.push((String::from_utf8(head).unwrap(), body == path.as_bytes()));
+            }
+            confine.stop();
+            for (head, whole) in heads {
+                assert!(head.starts_with("HTTP/1.1 200"), "{head:?}");
+                assert!(whole, "{head:?}");
+            }
+        });
+        // The lab offers HTTP/2 alone, so that is what it was asked in.
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
     }
 
     /// #1828: a site that wants a client certificate and a login gets both

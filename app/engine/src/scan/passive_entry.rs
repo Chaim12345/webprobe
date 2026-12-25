@@ -10,6 +10,50 @@ pub fn passive_check(e: &HistEntry) -> Vec<ScanIssue> {
     passive_check_with(e, &|_| true, None)
 }
 
+crate::net::tool_slot!(
+    /// The hosts that were told of a body longer than the passive checks
+    /// read, and which of the two limits it passed.
+    LongBodies(webprobe_support::sync::Mutex<std::collections::HashSet<(String, bool)>>)
+);
+
+/// #2053: a text body longer than the passive checks read is said in the
+/// event log, once for a host and limit, with what is not looked at.
+fn say_what_is_not_read(shared: &Shared, e: &HistEntry) {
+    let Some(resp) = e.resp_raw.as_deref() else {
+        return;
+    };
+    let head = util::find_head_end(resp).unwrap_or(resp.len());
+    let len = resp.len() - head;
+    if len <= MAX_BODY_SCAN {
+        return;
+    }
+    let parts = util::parse_http(&resp[..head]);
+    let ct = util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+    // The checks skip a binary body whatever its length.
+    if is_binary(&ct, body_slice(resp, head)) {
+        return;
+    }
+    let past_all = len > MAX_BYTE_SCAN;
+    let told: LongBodies = shared.tool_state.get_or_insert();
+    if !told.lock().insert((e.host.clone(), past_all)) {
+        return;
+    }
+    let (some, all) = (MAX_BODY_SCAN / 1024, MAX_BYTE_SCAN / (1024 * 1024));
+    let which = format!(
+        "{} sent a response body of {len} bytes ({})",
+        e.host, e.path
+    );
+    shared.log(&if past_all {
+        format!(
+            "Passive checks: {which}. No passive check reads past the first {all} MB of a body, and the checks of forms, links, comments and error messages read the first {some} KB."
+        )
+    } else {
+        format!(
+            "Passive checks: {which}. The checks of forms, links, comments and error messages read the first {some} KB of a body; the checks for keys, connection strings, source code, card and social security numbers and addresses read {all} MB."
+        )
+    });
+}
+
 /// [`passive_check`] with the checks switched off in `shared`'s scan
 /// configuration left out (Settings > Scanner > scan configuration).
 pub fn passive_check_for(shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
@@ -29,6 +73,7 @@ pub fn passive_check_filtered(
     e: &HistEntry,
     issues: Option<&webprobe_support::scan_filter::IssueFilter>,
 ) -> Vec<ScanIssue> {
+    say_what_is_not_read(shared, e);
     let config = crate::scan_config::run_config(shared).lock().clone();
     // Script mining reports only WebProbe's own issues and adds site map
     // paths, so without the extra checks its work is not done at all.

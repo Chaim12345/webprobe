@@ -9,44 +9,17 @@
 //!
 //! Downloads go through the system's `curl`, which verifies the store's
 //! TLS certificate (WebProbe's own upstream client does not, by design, as a
-//! testing proxy) and honours the usual proxy variables. Every step is in the
-//! event log under Extensions.
+//! testing proxy) and honours the usual proxy variables. A bundle is installed
+//! only with PortSwigger's signature over it (`bapp_bundle`). Every step is in
+//! the event log under Extensions.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use crate::bapp_bundle::StoreError;
+use crate::bapp_bundle::{entry_point, script_entry, unzip};
 use crate::net::Shared;
-
-/// Why a store step failed, in words for the event log and the tab.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoreError(pub String);
-
-impl std::fmt::Display for StoreError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for StoreError {}
-
-impl From<String> for StoreError {
-    fn from(s: String) -> Self {
-        StoreError(s)
-    }
-}
-
-impl From<&str> for StoreError {
-    fn from(s: &str) -> Self {
-        StoreError(s.to_string())
-    }
-}
-
-impl From<webprobe_support::maven::FetchError> for StoreError {
-    fn from(e: webprobe_support::maven::FetchError) -> Self {
-        StoreError(e.to_string())
-    }
-}
 
 /// The store's list: a "Version: 0" line, then one base64 record per line.
 pub const LIST_URL: &str = "https://portswigger.net/bappstore/currentlist";
@@ -381,10 +354,14 @@ type Get<'a> = &'a dyn Fn(&str, u64, u32) -> Result<Vec<u8>, StoreError>;
 type Start<'a> =
     &'a dyn Fn(&Arc<Shared>, crate::ext_store::Installed) -> Result<String, StoreError>;
 
-/// Where the store's bytes come from and where its files go: curl and
-/// [`store_dir`], or a test's own.
+/// Whether a downloaded bundle is the BApp's.
+type Check<'a> = &'a dyn Fn(&[u8], &Bapp) -> Result<(), StoreError>;
+
+/// Where the store's bytes come from, how a bundle is checked and where the
+/// files go: curl, PortSwigger's signature and [`store_dir`], or a test's own.
 struct Source<'a> {
     get: Get<'a>,
+    check: Check<'a>,
     dir: PathBuf,
 }
 
@@ -392,9 +369,16 @@ impl Source<'static> {
     fn online() -> Self {
         Source {
             get: &curl_get,
+            check: &signed,
             dir: store_dir(),
         }
     }
+}
+
+/// The bundle carries PortSwigger's signature and is the version of the BApp
+/// that the list names.
+fn signed(bundle: &[u8], b: &Bapp) -> Result<(), StoreError> {
+    crate::bapp_bundle::check(bundle, &b.uuid, b.serial, &crate::bapp_bundle::PORTSWIGGER)
 }
 
 /// The list fetched last time, and when, if there is one.
@@ -566,6 +550,8 @@ fn download(
     if !bytes.starts_with(b"PK\x03\x04") {
         return Err("the download is not a BApp bundle (not a zip file)".into());
     }
+    // Before anything of it is kept (#1676).
+    (store.check)(&bytes, b)?;
     let dir = store.dir.join(&b.uuid).join(b.serial.to_string());
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let bundle = dir.join(format!("{}.bapp", file_safe(&b.name)));
@@ -1029,177 +1015,10 @@ fn file_safe(name: &str) -> String {
     if s.is_empty() { "bapp".into() } else { s }
 }
 
-/// The bundle manifest's EntryPoint (BappManifest.bmf), if it has one.
-fn entry_point(zip: &[u8]) -> Option<String> {
-    let manifest = zip_entries(zip)
-        .ok()?
-        .into_iter()
-        .find(|e| e.name.eq_ignore_ascii_case("BappManifest.bmf"))?;
-    let text = String::from_utf8(read_entry(zip, &manifest).ok()?).ok()?;
-    text.lines()
-        .find_map(|l| l.strip_prefix("EntryPoint:"))
-        .map(|e| e.trim().replace('\\', "/"))
-        .filter(|e| !e.is_empty())
-}
-
-struct ZipEntry {
-    name: String,
-    method: u16,
-    compressed: usize,
-    size: usize,
-    local_offset: usize,
-}
-
-fn u16_at(b: &[u8], i: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?))
-}
-
-fn u32_at(b: &[u8], i: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?))
-}
-
-/// The entries of a zip file, from its central directory.
-fn zip_entries(zip: &[u8]) -> Result<Vec<ZipEntry>, StoreError> {
-    let bad = || StoreError::from("the bundle is not a readable zip file".to_string());
-    let start = zip.len().saturating_sub(22 + 65_535);
-    let eocd = (start..zip.len().saturating_sub(21))
-        .rev()
-        .find(|&i| zip[i..].starts_with(b"PK\x05\x06"))
-        .ok_or_else(bad)?;
-    let count = u16_at(zip, eocd + 10).ok_or_else(bad)? as usize;
-    let mut at = u32_at(zip, eocd + 16).ok_or_else(bad)? as usize;
-    let mut out = Vec::with_capacity(count);
-    for _ in 0..count {
-        if !zip.get(at..).is_some_and(|r| r.starts_with(b"PK\x01\x02")) {
-            return Err(bad());
-        }
-        let method = u16_at(zip, at + 10).ok_or_else(bad)?;
-        let compressed = u32_at(zip, at + 20).ok_or_else(bad)? as usize;
-        let size = u32_at(zip, at + 24).ok_or_else(bad)? as usize;
-        let name_len = u16_at(zip, at + 28).ok_or_else(bad)? as usize;
-        let extra_len = u16_at(zip, at + 30).ok_or_else(bad)? as usize;
-        let comment_len = u16_at(zip, at + 32).ok_or_else(bad)? as usize;
-        let local_offset = u32_at(zip, at + 42).ok_or_else(bad)? as usize;
-        let name = zip.get(at + 46..at + 46 + name_len).ok_or_else(bad)?;
-        out.push(ZipEntry {
-            name: String::from_utf8_lossy(name).replace('\\', "/"),
-            method,
-            compressed,
-            size,
-            local_offset,
-        });
-        at += 46 + name_len + extra_len + comment_len;
-    }
-    Ok(out)
-}
-
-/// One entry's bytes (stored or deflated).
-/// Largest file unpacked from a bundle.
-const ENTRY_MAX: usize = 64 << 20;
-
-fn too_big(e: &ZipEntry) -> StoreError {
-    StoreError(format!(
-        "{}: larger than {} MB; not unpacked",
-        e.name,
-        ENTRY_MAX >> 20
-    ))
-}
-
-/// The unpacked .py file that defines `class BurpExtender`, when exactly one
-/// does.
-fn script_entry(files: &[PathBuf]) -> Option<PathBuf> {
-    let mut hits = files.iter().filter(|f| {
-        f.extension().is_some_and(|x| x == "py" || x == "rb")
-            && std::fs::read_to_string(f).is_ok_and(|s| {
-                s.lines()
-                    .any(|l| l.trim_start().starts_with("class BurpExtender"))
-            })
-    });
-    let first = hits.next()?.clone();
-    hits.next().is_none().then_some(first)
-}
-
-fn read_entry(zip: &[u8], e: &ZipEntry) -> Result<Vec<u8>, StoreError> {
-    let bad = || StoreError::from(format!("{}: unreadable in the bundle", e.name));
-    let at = e.local_offset;
-    if !zip.get(at..).is_some_and(|r| r.starts_with(b"PK\x03\x04")) {
-        return Err(bad());
-    }
-    let data_at = at
-        + 30
-        + u16_at(zip, at + 26).ok_or_else(bad)? as usize
-        + u16_at(zip, at + 28).ok_or_else(bad)? as usize;
-    let data = zip.get(data_at..data_at + e.compressed).ok_or_else(bad)?;
-    match e.method {
-        0 if data.len() > ENTRY_MAX => Err(too_big(e)),
-        0 => Ok(data.to_vec()),
-        8 => {
-            use std::io::Read as _;
-            if e.size > ENTRY_MAX {
-                return Err(too_big(e));
-            }
-            // Deflate gains at most about 1,032 to 1: a size the data cannot
-            // reach is not worth the memory.
-            let mut out = Vec::with_capacity(e.size.min(data.len().saturating_mul(1032)));
-            flate2::read::DeflateDecoder::new(data)
-                .take(ENTRY_MAX as u64 + 1)
-                .read_to_end(&mut out)
-                .map_err(|_| bad())?;
-            // A cut entry is an error, never a shorter file (#1679).
-            if out.len() > ENTRY_MAX {
-                return Err(too_big(e));
-            }
-            if out.len() != e.size {
-                return Err(bad());
-            }
-            Ok(out)
-        }
-        _ => Err(format!(
-            "{}: compression method {} is not supported",
-            e.name, e.method
-        )
-        .into()),
-    }
-}
-
-/// Unpack a zip into `dest`; returns the files written. Entries that would
-/// land outside `dest` are refused.
-fn unzip(zip: &[u8], dest: &Path) -> Result<Vec<PathBuf>, StoreError> {
-    let mut files = Vec::new();
-    let mut total = 0usize;
-    for e in zip_entries(zip)? {
-        if e.name.ends_with('/') {
-            continue;
-        }
-        let rel = Path::new(&e.name);
-        // A colon is a drive or a second stream of a file on Windows.
-        if e.name.contains([':', '\0'])
-            || rel.is_absolute()
-            || rel
-                .components()
-                .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
-            return Err(format!("{}: the bundle names a file outside its folder", e.name).into());
-        }
-        let bytes = read_entry(zip, &e)?;
-        total += bytes.len();
-        if total > 256 << 20 {
-            return Err("the bundle unpacks to more than 256 MB".into());
-        }
-        let path = dest.join(rel);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("{}: {err}", parent.display()))?;
-        }
-        std::fs::write(&path, bytes).map_err(|err| format!("{}: {err}", path.display()))?;
-        files.push(path);
-    }
-    Ok(files)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bapp_bundle::zip_of;
     use base64::Engine as _;
 
     fn record(uuid: &str, name: &str, kind: u32) -> String {
@@ -1252,130 +1071,6 @@ mod tests {
         assert_eq!(uuid_of(&src), Some("e2a1"));
         assert_eq!(uuid_of("/elsewhere/ext.jar"), None);
         assert!(!is_from(&src, "e2a"));
-    }
-
-    /// A zip with one stored and one deflated file, built by hand.
-    fn zip_of(files: &[(&str, &[u8], bool)]) -> Vec<u8> {
-        use std::io::Write as _;
-        let (mut out, mut central) = (Vec::new(), Vec::new());
-        for (name, data, deflate) in files {
-            let body = if *deflate {
-                let mut enc =
-                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-                enc.write_all(data).unwrap();
-                enc.finish().unwrap()
-            } else {
-                data.to_vec()
-            };
-            let method: u16 = if *deflate { 8 } else { 0 };
-            let offset = out.len() as u32;
-            out.extend_from_slice(b"PK\x03\x04");
-            out.extend_from_slice(&[20, 0, 0, 0]);
-            out.extend_from_slice(&method.to_le_bytes());
-            out.extend_from_slice(&[0; 8]);
-            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
-            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(name.as_bytes());
-            out.extend_from_slice(&body);
-            central.extend_from_slice(b"PK\x01\x02");
-            central.extend_from_slice(&[20, 0, 20, 0, 0, 0]);
-            central.extend_from_slice(&method.to_le_bytes());
-            central.extend_from_slice(&[0; 8]);
-            central.extend_from_slice(&(body.len() as u32).to_le_bytes());
-            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            central.extend_from_slice(&[0; 12]);
-            central.extend_from_slice(&offset.to_le_bytes());
-            central.extend_from_slice(name.as_bytes());
-        }
-        let cd_at = out.len() as u32;
-        let n = files.len() as u16;
-        out.extend_from_slice(&central);
-        out.extend_from_slice(b"PK\x05\x06");
-        out.extend_from_slice(&[0; 4]);
-        out.extend_from_slice(&n.to_le_bytes());
-        out.extend_from_slice(&n.to_le_bytes());
-        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
-        out.extend_from_slice(&cd_at.to_le_bytes());
-        out.extend_from_slice(&[0; 2]);
-        out
-    }
-
-    #[test]
-    fn python_bundles_unpack_to_their_entry_point() {
-        let zip = zip_of(&[
-            (
-                "BappManifest.bmf",
-                b"Uuid: x\nEntryPoint: src/main.py\n",
-                false,
-            ),
-            ("src/main.py", b"from burp import IBurpExtender\n", true),
-            ("src/util.py", b"x = 1\n", true),
-        ]);
-        assert_eq!(entry_point(&zip).as_deref(), Some("src/main.py"));
-        let dir = std::env::temp_dir().join(format!("wp-bapp-unzip-{}", std::process::id()));
-        let files = unzip(&zip, &dir).unwrap();
-        assert_eq!(files.len(), 3);
-        assert_eq!(
-            std::fs::read_to_string(dir.join("src/main.py")).unwrap(),
-            "from burp import IBurpExtender\n"
-        );
-        let evil = zip_of(&[("../escape.py", b"x", false)]);
-        assert!(unzip(&evil, &dir).is_err(), "no file outside the folder");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn without_an_entry_point_only_the_file_defining_burp_extender_is_loaded() {
-        let dir = std::env::temp_dir().join(format!("wp-bapp-entry-{}", std::process::id()));
-        let zip = zip_of(&[
-            ("helpers.py", b"def f():\n    pass\n", false),
-            (
-                "ext.py",
-                b"from burp import IBurpExtender\nclass BurpExtender(IBurpExtender):\n    pass\n",
-                true,
-            ),
-        ]);
-        let files = unzip(&zip, &dir).unwrap();
-        assert_eq!(script_entry(&files), Some(dir.join("ext.py")));
-        // Two candidates, or none: no guess.
-        let two = zip_of(&[
-            ("a.py", b"class BurpExtender: pass\n", false),
-            ("b.py", b"class BurpExtender: pass\n", false),
-        ]);
-        let dir2 = dir.join("two");
-        assert_eq!(script_entry(&unzip(&two, &dir2).unwrap()), None);
-        let none = zip_of(&[("a.py", b"x = 1\n", false)]);
-        assert_eq!(
-            script_entry(&unzip(&none, &dir.join("none")).unwrap()),
-            None
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_entry_larger_than_the_cap_is_an_error_not_a_cut_file() {
-        let e = ZipEntry {
-            name: "big.jar".into(),
-            method: 8,
-            compressed: 0,
-            size: ENTRY_MAX + 1,
-            local_offset: 0,
-        };
-        let zip = zip_of(&[("big.jar", b"", true)]);
-        let err = read_entry(&zip, &e).unwrap_err();
-        assert!(err.0.contains("larger than"), "{err}");
-    }
-
-    #[test]
-    fn malformed_bundles_are_refused() {
-        assert!(zip_entries(b"PK\x03\x04 not really a zip").is_err());
-        assert!(zip_entries(b"").is_err());
-        let ok = zip_of(&[("a.txt", b"hello", true)]);
-        // Cut in the middle of the data: the central directory is gone.
-        assert!(zip_entries(&ok[..ok.len() / 2]).is_err());
     }
 
     #[test]
@@ -1469,6 +1164,7 @@ mod tests {
             &Install {
                 store: Source {
                     get,
+                    check: &|_, _| Ok(()),
                     dir: dir.to_path_buf(),
                 },
                 jython: &|_| Err("no Jython here".into()),
@@ -1493,6 +1189,7 @@ mod tests {
             };
             let store = Source {
                 get: &get,
+                check: &|_, _| Ok(()),
                 dir: folder.0.clone(),
             };
             download(&shared, b, &store)
@@ -1591,6 +1288,7 @@ mod tests {
                 &shared,
                 &Source {
                     get: &get,
+                    check: &|_, _| Ok(()),
                     dir: folder.0.clone(),
                 },
             )
@@ -1673,6 +1371,7 @@ mod tests {
         let with = Install {
             store: Source {
                 get: &get,
+                check: &|_, _| Ok(()),
                 dir: folder.0.clone(),
             },
             jython: &|_| Err("no Jython here".into()),
@@ -1720,6 +1419,27 @@ mod tests {
         let err = install_with(&shared, &folder.0, &python, &good, &saved).unwrap_err();
         assert!(err.0.contains("Jython is needed"), "{err}");
         assert_eq!(saved.borrow().len(), 1, "only the first install is saved");
+    }
+
+    /// #1676: a bundle without the store's signature is not kept, and the
+    /// installed version goes on.
+    #[test]
+    fn a_bundle_that_portswigger_did_not_sign_is_not_installed() {
+        let folder = Folder::new("unsigned");
+        let shared = Shared::in_memory();
+        let saved = std::cell::RefCell::new(Vec::new());
+        let get = |_: &str, _: u64, _: u32| Ok(zip_of(&[("a.jar", b"fine", false)]));
+        install_with(&shared, &folder.0, &bapp(5, BappKind::Java), &get, &saved).unwrap();
+        let before = sources(&shared);
+        let store = Source {
+            get: &get,
+            check: &signed,
+            dir: folder.0.clone(),
+        };
+        let err = download(&shared, &bapp(6, BappKind::Java), &store).unwrap_err();
+        assert!(err.0.contains("not signed by PortSwigger"), "{err}");
+        assert!(!folder.0.join(UUID).join("6").exists());
+        assert_eq!(sources(&shared), before);
     }
 
     #[test]

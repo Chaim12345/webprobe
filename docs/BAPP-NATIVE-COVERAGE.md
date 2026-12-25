@@ -240,8 +240,16 @@ taken from messages, and export to files or a search server.
   filter, view filter by text, tool, status class and MIME type, notes, CSV export, Bambda filter
   and column, `logger_rows` and `logger_control` agent tools. Tests
   `the_capture_filter_decides_what_becomes_a_row`, `annotations_are_set_by_id_and_exported`.
-- **Missing:** filter expressions over headers and bodies, highlight rules and regex columns
-  without Java (a Bambda is Java and needs a JVM), and continuous export.
+- **Exists, without Java (NX-14, NX-15):** one expression language (`engine/src/log_expr.rs`) over
+  tool, method, host, path, URL, status, length, type, time, headers and bodies, with a regex
+  match. The Logger tab's filter expression, its highlight rules, `logger_control` and the
+  `filter` of `logger_rows` all read it, and an extra column shows a regex group of any of its
+  fields. The rules are kept in the project. Continuous export to CSV or JSON Lines
+  (`engine/src/logger_export.rs`): the Logger tab, `--logger-export` and `logger_export_set`.
+- **Added:** an expression that reads messages is evaluated by a worker, and its rows join the
+  table as they are answered for, so the window does not wait for the bodies of the whole log
+  (`src/logger_rules_ui.rs`). Figures for 100,000 rows: `qa/logger-rules-2026-12-25`.
+- **Missing:** export to a search server (Logger++ sends rows to Elasticsearch).
 
 ### 12. Content Type Converter: yes
 
@@ -328,8 +336,14 @@ editor, and attacks them.
   `graphql_build_request` returns the arguments that make `websocket_send` open it. The
   connection's first message can carry a payload (a token), from a field of the window or the
   tool's `connection_init`; the window's is saved with no project.
-- **Missing:** InQL's attacks beyond what the scan checks do (a generated batch of aliases to
-  get round rate limits, cycle detection in the schema, the points-of-interest report).
+- **Added (#1752):** InQL's two attacks. An alias batch: one request with one query or mutation
+  many times under aliases, each with another value for one argument, 10 copies unless the user
+  raises it and 1,000 at most, built in Repeater or returned by `graphql_build_request` and never
+  sent by itself. And the cycles among a schema's types, listed in the operations window and by
+  `graphql_operations` (`engine/src/graphql/attacks.rs`; tests
+  `one_operation_is_written_once_for_each_value_under_an_alias`,
+  `the_cycles_of_a_schema_are_each_listed_once_shortest_first`).
+- **Missing:** InQL's points-of-interest report, and a query built to follow a cycle.
 
 ### 15. Auth Analyzer: partly
 
@@ -375,11 +389,22 @@ Retries forbidden requests with path spellings, override headers and other metho
 
 Runs JWT attacks automatically against tokens in traffic.
 
+Checked against the code at `7bb9265f` on 2026-12-25: the active check (`active.jwt`) had no
+zero-signature probe and no `x5c` probe, so the row was right. Both are added since.
+
 - **Exists:** the checks listed under JWT Editor, plus two WebProbe extras in
-  `engine/src/scan_checks/jwt_extra_checks.rs` (exposed credential, signature cut at a null
-  byte). Test and QA record as under JWT Editor.
-- **Missing:** no psychic-signature (ECDSA zero signature) probe was found, and no `x5c`
-  self-signed certificate probe.
+  `active_checks/src/checks/jwt_extra_checks.rs` (exposed credential, signature cut at a null
+  byte). With WebProbe's own checks switched on, the active check also sends: an ECDSA
+  signature of zeros (CVE-2022-21449) to a token signed with ES256, ES384 or ES512, reported
+  only when another wrong signature of the same length is refused; a token signed with
+  WebProbe's key that carries its self-signed certificate in `x5c`; and a token signed with
+  HS256 under an empty key. Each can be switched off by its own id.
+- **Evidence:** `active_jwt_zero_signature_is_found_where_only_zeros_pass`,
+  `active_jwt_x5c_is_found_where_the_tokens_own_certificate_is_trusted`,
+  `active_jwt_a_token_signed_with_an_empty_key_is_tried` and the tests beside them for
+  applications that must not be reported (`check_tests/src/jwt_tests.rs`). The test
+  applications are written for the tests; no Java version with the fault was run.
+- **Missing:** a `kid` that injects an operating system command.
 
 ### 20. IIS Tilde Enumeration Scanner: yes
 
@@ -497,11 +522,24 @@ encrypted tokens. Knowledge of this one is limited.
 
 Detects server-side prototype pollution with several non-destructive techniques.
 
-- **Exists:** the JSON indentation probe with clean-up
-  (`engine/src/scan_checks/proto_pollution_checks.rs`; test
-  `a_merge_that_keeps_proto_is_found_and_cleaned_up`).
-- **Missing:** the other techniques (status, charset and similar) and pollution through query
-  parameters.
+Checked against the code at `7bb9265f` on 2026-12-25: only the JSON indentation probe in a JSON
+body's `__proto__` was there, so the row was right. The rest is added since.
+
+- **Exists:** `active_checks/src/checks/proto_pollution_checks.rs` (`active.server-side-prototype-pollution`,
+  one of WebProbe's own checks). Three techniques: JSON indentation, a name in the CORS
+  `Access-Control-Expose-Headers` header, and HEAD missing from `Allow`. Each through `__proto__`
+  and `constructor.prototype` in a JSON body, and through query parameters in four spellings.
+  What was set is set back in the same run, also when the scan is stopped, and the issue says
+  whether the effect is gone. A host that keeps a property is given no other one.
+- **Evidence:** `each_technique_is_found_through_each_vector_and_put_back`,
+  `a_stop_at_any_request_does_not_leave_a_property_behind`,
+  `a_host_that_keeps_a_property_is_left_alone_until_it_is_restarted`; by hand against
+  applications on Express 4.17.1 and 4.22.3.
+- **Missing, on purpose:** the status technique (what is left of it makes `new Response()` throw
+  in the server until it is restarted), the charset technique (`content-type`) and the ones that
+  change how query strings are read (`parameterLimit`, `allowDots`). So a vulnerable application
+  on current Express without the `cors` package is not found through a route that takes only POST.
+- **Missing:** form bodies, and detection through a Collaborator.
 
 ### 29. Java Deserialization Scanner: partly
 

@@ -439,12 +439,13 @@ fn a_save_over_a_copy_of_the_project_never_opened_here_deletes_the_copys_log() {
     }
 }
 
-/// The files of the log beside `project`, read whole.
+/// How long the files of the log beside `project` are. Asked for, not read:
+/// Windows lets nobody read a file that the running log holds locked.
 fn log_bytes(project: &Path) -> usize {
     let files = files(project);
     files
         .iter()
-        .map(|(_, f)| std::fs::read(f).unwrap().len())
+        .map(|(_, f)| std::fs::metadata(f).unwrap().len() as usize)
         .sum()
 }
 

@@ -40,7 +40,7 @@ pub struct StreamSettings {
     /// (repeater.streaming_response_timeout_millis, default 600000): how
     /// long Repeater waits for more of a streaming response. 0 turns the
     /// limit off. Not part of Burp's `http.streaming_responses` section, so
-    /// it is neither exported nor imported with it.
+    /// it is not exported or imported with it, but with the `repeater` one.
     #[serde(skip, default = "repeater_idle_default")]
     pub repeater_idle_ms: u64,
 }
