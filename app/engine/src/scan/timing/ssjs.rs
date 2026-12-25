@@ -7,7 +7,7 @@
 //! five-character canary. One attack of 20 s against the baseline, then
 //! control/attack pairs of 2 s and 22 s, all with a 24 s timeout.
 
-use super::{Entry, Outcome, Probe, Schedule, Sent, TimedSend, TimingConfig};
+use super::{Entry, Outcome, Probe, Schedule, Sent, TimedSend, TimingConfig, first_attack};
 use crate::scan::ScanSpeed;
 use std::time::Duration;
 
@@ -216,17 +216,16 @@ pub fn run_ssjs_check<S: TimedSend>(
         let prefix = if p.append { value } else { "" };
         let var = canary();
         let text = render(&p.template, &var, first.attack.delay_s);
-        let Some(sent) = send(
+        let sent = match first_attack(
             s,
-            prefix,
-            &text,
+            &format!("{prefix}{text}"),
             first.timeout(&first.attack, cfg.baseline_ms),
-        ) else {
-            return Outcome::Stopped;
+            &|probe| first.delayed(probe, cfg.baseline_ms),
+        ) {
+            Outcome::Hit(sent) => sent,
+            Outcome::Miss => continue,
+            Outcome::Stopped => return Outcome::Stopped,
         };
-        if !first.delayed(&sent.probe, cfg.baseline_ms) {
-            continue;
-        }
         for _ in 0..cfg.repeats {
             let c = render(&p.template, &canary(), confirm.control.delay_s);
             let Some(c) = send(

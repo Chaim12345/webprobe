@@ -26,6 +26,16 @@ pub struct Baseline {
     pub elapsed_ms: u64,
 }
 
+/// How a request shares its host with the others.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Ordinary,
+    /// A time-based probe that goes out like an ordinary request.
+    TimedBeside,
+    /// A time-based probe with the host to itself.
+    TimedAlone,
+}
+
 /// Count one finished scan request. The planned total is an estimate (it
 /// predates several check families), so it is raised whenever the count
 /// passes it: the UI never shows more done than total.
@@ -129,9 +139,14 @@ impl ScanCtx {
         // timeout before the scan even started. It goes through `send`, so
         // its response is searched for stored input like every other one
         // (burp.Zuvm.Zq: the item's base request re-fetched).
-        let started = std::time::Instant::now();
-        let resp = cx.send(cx.req.clone().as_bytes());
-        let elapsed_ms = started.elapsed().as_millis() as u64;
+        // Its time is the target's own, without the wait for its turn: the
+        // time-based checks compare every probe with it.
+        let ctx = crate::net::SendContext::capture();
+        let (up, took) = {
+            let _shared = cx.take_gate(Turn::Ordinary);
+            cx.exchange_ungated(cx.req.as_bytes(), &ctx)
+        };
+        let (resp, elapsed_ms) = (up.resp, took.as_millis() as u64);
         let raw = resp.clone().unwrap_or_default();
         let body = resp
             .as_ref()
@@ -206,15 +221,64 @@ impl ScanCtx {
         raw: &[u8],
         timeout: std::time::Duration,
     ) -> (crate::net::Upstream, crate::scan::timing::Probe) {
+        // Nothing else goes to this host while the probe is timed, as in Burp.
+        let turn = if self.timed_beside() {
+            Turn::TimedBeside
+        } else {
+            Turn::TimedAlone
+        };
+        self.timed(raw, timeout, turn)
+    }
+
+    /// The first look at a time-based probe, beside the host's other requests
+    /// (#2162): whether it has to be measured with [`Self::exchange_timed`].
+    /// Load makes an answer later and not earlier, so one that is not `late`
+    /// is not a delay. Without an answer, or with one that says the target
+    /// had no room for the request, it is not known.
+    pub fn may_delay(
+        &self,
+        raw: &[u8],
+        timeout: std::time::Duration,
+        late: &dyn Fn(&crate::scan::timing::Probe) -> bool,
+    ) -> (bool, Option<crate::scan::timing::Probe>) {
+        if self.timed_beside() {
+            // The measurement itself goes beside the others.
+            return (true, None);
+        }
+        let (up, probe) = self.timed(raw, timeout, Turn::TimedBeside);
+        let answered = (up.resp.as_deref())
+            .and_then(crate::resource_pool::status_of)
+            .is_some_and(|status| !matches!(status, 429 | 503));
+        let again = !answered || late(&probe);
+        if again {
+            crate::net::check_stats::waits(&self.shared).add_again();
+        }
+        (again, Some(probe))
+    }
+
+    /// The WebProbe setting "Time-based probes beside other requests".
+    fn timed_beside(&self) -> bool {
+        crate::scan_config::run_config(&self.shared)
+            .lock()
+            .parallel_timing
+    }
+
+    fn timed(
+        &self,
+        raw: &[u8],
+        timeout: std::time::Duration,
+        turn: Turn,
+    ) -> (crate::net::Upstream, crate::scan::timing::Probe) {
         let ctx = crate::net::SendContext {
             response_timeout_ms: Some((timeout.as_millis() as u64).max(1)),
             ..crate::net::SendContext::capture()
         };
-        // Nothing else goes to this host while the probe is timed, as in Burp.
-        let _alone = self.take_gate(true);
-        let started = std::time::Instant::now();
-        let up = self.exchange_ungated(raw, &ctx);
-        let elapsed = started.elapsed();
+        let gate = self.take_gate(turn);
+        let held = std::time::Instant::now();
+        let (up, elapsed) = self.exchange_ungated(raw, &ctx);
+        drop(gate);
+        crate::net::check_stats::waits(&self.shared)
+            .add_timed(turn == Turn::TimedAlone, held.elapsed());
         let timed_out = up.resp.is_none() && elapsed >= timeout.mul_f64(0.9);
         let probe = crate::scan::timing::Probe {
             elapsed_ms: if timed_out {
@@ -232,30 +296,27 @@ impl ScanCtx {
     pub fn exchange_with(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
         // Shares the host with other ordinary requests; waits for a timed
         // probe in flight there.
-        let _shared = self.take_gate(false);
-        self.exchange_ungated(raw, ctx)
+        let _shared = self.take_gate(Turn::Ordinary);
+        self.exchange_ungated(raw, ctx).0
     }
 
     /// The timing gate for this host, taken only while the task is not
     /// paused. A paused task holding the gate would hold every other task's
     /// timed probe to this host until it resumes, so a pause is waited out
     /// first, and a gate obtained after a pause began is given back.
-    fn take_gate(&self, exclusive: bool) -> webprobe_scan_state::timing_gate::GateGuard<'_> {
+    fn take_gate(&self, turn: Turn) -> webprobe_scan_state::timing_gate::GateGuard<'_> {
         let gate = &self.shared.scan.timing_gate;
         let key = self.gate_key();
         loop {
             crate::tasks::wait_while_paused(&self.shared);
-            // With the WebProbe "parallel timing" setting, a timed probe
-            // shares the gate like an ordinary request.
-            let guard = if exclusive
-                && !crate::scan_config::run_config(&self.shared)
-                    .lock()
-                    .parallel_timing
-            {
-                gate.exclusive(&key)
-            } else {
-                gate.shared(&key)
+            let asked = std::time::Instant::now();
+            let guard = match turn {
+                Turn::Ordinary => gate.shared(&key),
+                Turn::TimedBeside => gate.beside(&key),
+                Turn::TimedAlone => gate.exclusive(&key),
             };
+            crate::net::check_stats::waits(&self.shared)
+                .add_gate(turn == Turn::TimedAlone, asked.elapsed());
             if !self.shared.scan.held() || self.stopped() {
                 return guard;
             }
@@ -268,12 +329,16 @@ impl ScanCtx {
     }
 
     /// [`ScanCtx::exchange_with`] without taking the timing gate: the caller
-    /// holds it.
-    fn exchange_ungated(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
+    /// holds it. The time is the target's, without the wait in the pool.
+    fn exchange_ungated(
+        &self,
+        raw: &[u8],
+        ctx: &crate::net::SendContext,
+    ) -> (crate::net::Upstream, std::time::Duration) {
         // #1467: a gRPC request audited through its JSON view leaves as gRPC.
         let grpc = webprobe_support::grpc_view::unview_request(raw);
         let raw = grpc.as_deref().unwrap_or(raw);
-        let up = crate::scan_send::exchange_one_gated_with(
+        let (mut up, took) = crate::scan_send::exchange_one_gated_with(
             &self.shared,
             ctx,
             self.entry.https,
@@ -281,7 +346,6 @@ impl ScanCtx {
             self.port,
             raw,
         );
-        let mut up = up;
         if grpc.is_some()
             && let Some(r) = up.resp.as_mut()
         {
@@ -294,7 +358,7 @@ impl ScanCtx {
                 }
             }
         }
-        up
+        (up, took)
     }
 
     /// [`ScanCtx::send`], then same-origin redirects as Burp's

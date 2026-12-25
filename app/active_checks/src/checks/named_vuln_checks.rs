@@ -64,6 +64,12 @@ fn shellshock_delay(cx: &ScanCtx) -> Option<(Vec<u8>, Vec<u8>)> {
     if cx.baseline.elapsed_ms >= short * 500 {
         return None;
     }
+    // Beside the other requests first: most targets do not sleep.
+    let look = shellshock_probe(&cx.req, &format!("/bin/sleep {short}"));
+    let late = |p: &crate::scan::timing::Probe| p.timed_out || p.elapsed_ms >= short * 1000;
+    if !(cx.may_delay(&look, Duration::from_secs(short + 15), &late)).0 || cx.stopped() {
+        return None;
+    }
     let (_, first) = timed_sleep(cx, short);
     if first?.1 < short * 1000 || cx.stopped() {
         return None;

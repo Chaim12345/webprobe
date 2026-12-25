@@ -20,7 +20,14 @@ code, and a reusable GitHub Action.
   how often it ran, heaviest first, with the run's total and the part no
   single check sent (crawl, stages, threads a check starts itself), and
   `millis`, the time spent in each check summed over its runs (parallel
-  runs overlap). For tuning scan load and scan time.
+  runs overlap). `phases` has the time of the crawl, the audit and the
+  stored-input stage after it. `waits` says where requests waited, summed
+  over all threads: `host_gate_millis` for a timed probe that had the host to
+  itself, `host_gate_alone_millis` for such a probe's own turn, `pool_millis`
+  for a place in the resource pool. `host_held_millis` is how long hosts were
+  held, and `timed_beside`, `timed_alone` and `timed_again` count the timed
+  probes sent beside others, alone, and a second time to be measured. For
+  tuning scan load and scan time.
 
 ## Issue texts
 

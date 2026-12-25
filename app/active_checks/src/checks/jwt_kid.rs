@@ -98,6 +98,18 @@ impl TimedSend for KidSender<'_> {
             evidence: ScanEvidence::new(raw.as_bytes(), up.resp.as_deref()),
         })
     }
+    fn may_delay(
+        &mut self,
+        payload: &str,
+        timeout: Duration,
+        late: &dyn Fn(&crate::scan::timing::Probe) -> bool,
+    ) -> Option<bool> {
+        if self.cx.stopped() {
+            return None;
+        }
+        let raw = self.request(payload);
+        Some(self.cx.may_delay(raw.as_bytes(), timeout, late).0)
+    }
 }
 
 /// Both ways, for a point that holds a token with a "kid". `schedule` says

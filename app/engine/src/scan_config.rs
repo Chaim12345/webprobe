@@ -30,8 +30,9 @@ pub struct ProjectScanner {
     /// Check ids switched off in the scan configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_checks: Vec<String>,
-    /// WebProbe: time-based probes run beside the host's other requests
-    /// instead of alone (off: Burp's behaviour).
+    /// WebProbe: the time-based probes that confirm a finding run beside the
+    /// host's other requests too, not alone. The first of a payload always
+    /// does (`ScanCtx::may_delay`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parallel_timing: bool,
     /// Scans look for request smuggling and desync (#1767). Off by default:

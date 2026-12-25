@@ -1175,6 +1175,7 @@ impl Drop for StoredBatch {
     fn drop(&mut self) {
         // Host scope stays open through the stored stage; only its owner closes it.
         if self.opened {
+            let _phase = crate::net::check_stats::phase(&self.shared, "stored input");
             run_stored_stage_claimed_for(&self.shared, self.collect_gen);
             self.shared.scan.run().stored.close_batch();
         }
@@ -1413,6 +1414,7 @@ fn crawl_run(
     // is crawled: run them up front, several browsers at a time, and let the
     // loop below take each result. Not with a recorded login, whose session
     // must exist before its origin is crawled.
+    let phase = crate::net::check_stats::phase(shared, "crawl");
     let mut prefetched = prefetch_browser_crawls(shared, &starts, audit_only, login.is_some());
     while next < starts.len() {
         let url = &starts[next].clone();
@@ -1598,12 +1600,14 @@ fn crawl_run(
             return;
         }
     }
+    drop(phase);
     if !audit_only
         && crate::scan_config::run_config(shared)
             .lock()
             .crawl
             .discover_content
     {
+        let _phase = crate::net::check_stats::phase(shared, "content discovery");
         let found =
             discovered_content_items(shared, &starts, &mut audited, &mut expanded, &mut memory);
         if crawl_only {
@@ -1623,6 +1627,7 @@ fn crawl_run(
             .crawl
             .discover_params
     {
+        let _phase = crate::net::check_stats::phase(shared, "parameter guessing");
         let found = guessed_param_items(shared, &pending, &mut audited);
         shared.add_crawl_items(found.iter().cloned());
         pending.extend(found);
@@ -1911,6 +1916,7 @@ fn audit_items(
     collect_gen: u64,
     listed: bool,
 ) -> bool {
+    let _phase = crate::net::check_stats::phase(shared, "audit");
     shared.event(
         Level::Info,
         "crawl.finished",

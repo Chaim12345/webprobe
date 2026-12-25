@@ -14,10 +14,16 @@
 //! requests cannot hold it off. The gate is held for one exchange at a time,
 //! never across exchanges, so no caller waits for a gate it already holds.
 //!
+//! Most timed probes find nothing, so WebProbe sends the first of a payload
+//! beside the other requests ([`TimingGate::beside`], #2162) and only what
+//! may be a finding is measured alone. This differs from Burp.
+//!
 //! A timed probe waits at most [`EXCLUSIVE_WAIT`] for the ordinary requests
 //! in flight; past that it goes ahead beside them. An ordinary request of a
 //! task paused at the wrong moment can hold its share for as long as the
 //! pause lasts, and a probe of another task must not wait on that forever.
+//! Timed probes sent beside it are always waited for: each may keep the target
+//! busy for as long as its own timeout, which also ends it.
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
@@ -30,7 +36,9 @@ pub const EXCLUSIVE_WAIT: Duration = Duration::from_secs(30);
 struct Host {
     /// Ordinary requests in flight.
     shared: usize,
-    /// A timed probe is in flight.
+    /// Timed probes in flight beside them.
+    beside: usize,
+    /// A timed probe is in flight alone.
     exclusive: bool,
     /// Timed probes waiting for the gate.
     waiting: usize,
@@ -38,7 +46,7 @@ struct Host {
 
 impl Host {
     fn idle(&self) -> bool {
-        self.shared == 0 && !self.exclusive && self.waiting == 0
+        self.shared == 0 && self.beside == 0 && !self.exclusive && self.waiting == 0
     }
 }
 
@@ -49,22 +57,42 @@ pub struct TimingGate {
     changed: Condvar,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    Shared,
+    Beside,
+    Exclusive,
+}
+
 /// Holds the gate of one host until dropped.
 pub struct GateGuard<'a> {
     gate: &'a TimingGate,
     key: String,
-    exclusive: bool,
+    hold: Hold,
 }
 
 impl TimingGate {
     /// An ordinary request to `key` (`host:port`): waits while a timed probe
     /// is in flight or waiting there.
     pub fn shared(&self, key: &str) -> GateGuard<'_> {
+        self.together(key, Hold::Shared)
+    }
+
+    /// A timed probe to `key` that goes out as an ordinary request does. A
+    /// probe that is to be alone waits until it has ended.
+    pub fn beside(&self, key: &str) -> GateGuard<'_> {
+        self.together(key, Hold::Beside)
+    }
+
+    fn together(&self, key: &str, hold: Hold) -> GateGuard<'_> {
         let mut hosts = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
         loop {
             let h = hosts.entry(key.to_string()).or_default();
             if !h.exclusive && h.waiting == 0 {
-                h.shared += 1;
+                match hold {
+                    Hold::Beside => h.beside += 1,
+                    _ => h.shared += 1,
+                }
                 break;
             }
             hosts = self.changed.wait(hosts).unwrap_or_else(|p| p.into_inner());
@@ -72,7 +100,7 @@ impl TimingGate {
         GateGuard {
             gate: self,
             key: key.to_string(),
-            exclusive: false,
+            hold,
         }
     }
 
@@ -92,13 +120,14 @@ impl TimingGate {
         loop {
             let h = hosts.entry(key.to_string()).or_default();
             let ordinary_done = h.shared == 0 || Instant::now() >= deadline;
-            if !h.exclusive && ordinary_done {
+            let probing = h.exclusive || h.beside > 0;
+            if !probing && ordinary_done {
                 h.waiting -= 1;
                 h.exclusive = true;
                 break;
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            hosts = if h.exclusive || left.is_zero() {
+            hosts = if probing || left.is_zero() {
                 self.changed.wait(hosts).unwrap_or_else(|p| p.into_inner())
             } else {
                 self.changed
@@ -110,7 +139,7 @@ impl TimingGate {
         GateGuard {
             gate: self,
             key: key.to_string(),
-            exclusive: true,
+            hold: Hold::Exclusive,
         }
     }
 
@@ -124,10 +153,10 @@ impl Drop for GateGuard<'_> {
     fn drop(&mut self) {
         let mut hosts = self.gate.hosts.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(h) = hosts.get_mut(&self.key) {
-            if self.exclusive {
-                h.exclusive = false;
-            } else {
-                h.shared = h.shared.saturating_sub(1);
+            match self.hold {
+                Hold::Exclusive => h.exclusive = false,
+                Hold::Beside => h.beside = h.beside.saturating_sub(1),
+                Hold::Shared => h.shared = h.shared.saturating_sub(1),
             }
             if h.idle() {
                 hosts.remove(&self.key);
@@ -140,6 +169,27 @@ impl Drop for GateGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A timed probe sent beside others is waited for however long it takes,
+    /// and does not hold up ordinary requests.
+    #[test]
+    fn a_probe_alone_waits_for_the_probes_beside_others() {
+        let gate = TimingGate::default();
+        let beside = gate.beside("h:80");
+        drop(gate.shared("h:80"));
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let gate = &gate;
+            scope.spawn(move || {
+                let _alone = gate.exclusive_within("h:80", Duration::from_millis(1));
+                tx.send(()).unwrap();
+            });
+            assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+            drop(beside);
+            rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
+        assert_eq!(gate.busy_hosts(), 0);
+    }
 
     /// An ordinary request that never finishes (a task paused mid-send)
     /// delays a timed probe only by the bound, not forever.

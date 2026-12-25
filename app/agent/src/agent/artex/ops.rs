@@ -476,7 +476,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "discover_content": bool_prop("brute-force common files and directories on each start URL's site before crawling (WebProbe; off by default)"),
                     "discover_params": bool_prop("guess hidden query parameters on crawled pages and audit the names found (WebProbe; off by default)"),
                     "extended_crawl": bool_prop("static crawl also follows srcset/data-* attributes, script endpoints, source maps, JSON URLs and well-known files (WebProbe; off by default)"),
-                    "parallel_timing": bool_prop("time-based probes run beside the host's other scan requests instead of alone (WebProbe; faster, off by default as in Burp)"),
+                    "parallel_timing": bool_prop("the time-based probes that confirm a finding also run beside the host's other scan requests instead of alone (WebProbe; off by default)"),
                     "desync_checks": bool_prop("scans look for request smuggling and desync; these checks can disturb other users of a shared server, so turn them on only where the rules of the test allow it (off by default)"),
                     "keep_alive": bool_prop("reuse HTTP/1 connections (Burp's http.http1.enable_keep_alive; off by default)"),
                     "scanner_history": bool_prop("also list the Scanner's and its crawl's requests in HTTP history, each with its source (WebProbe; on by default)"),

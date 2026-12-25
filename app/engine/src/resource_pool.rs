@@ -764,18 +764,36 @@ pub(crate) fn pooled_with(
     port: u16,
     raw: &[u8],
 ) -> crate::net::Upstream {
-    let Some(_place) = place(shared, ctx) else {
-        return crate::net::Upstream::default();
+    pooled_timed(shared, ctx, https, host, port, raw).0
+}
+
+/// [`pooled_with`], and how long the exchange took once it had its place: the
+/// wait for one, or for the pool's delay, says nothing of the target.
+pub(crate) fn pooled_timed(
+    shared: &crate::net::Shared,
+    ctx: &crate::net::SendContext,
+    https: bool,
+    host: &str,
+    port: u16,
+    raw: &[u8],
+) -> (crate::net::Upstream, Duration) {
+    let asked = Instant::now();
+    let place = place(shared, ctx);
+    let started = Instant::now();
+    crate::net::check_stats::waits(shared).add_pool(started - asked);
+    let Some(_place) = place else {
+        return Default::default();
     };
     let up = if https {
         crate::net::send_tls_raw_with(shared, ctx, host, port, raw, None)
     } else {
         crate::net::send_raw_with(shared, ctx, host, port, raw, None)
     };
+    let took = started.elapsed();
     if let Some(resp) = &up.resp {
         run_pool_state(shared).observe(resp);
     }
-    up
+    (up, took)
 }
 
 /// Burp's resource pool for the Scanner: at most

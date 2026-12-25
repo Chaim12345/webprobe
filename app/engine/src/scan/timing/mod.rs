@@ -30,6 +30,39 @@ pub struct Sent<E> {
 pub trait TimedSend {
     type Evidence;
     fn send(&mut self, payload: &str, timeout: Duration) -> Option<Sent<Self::Evidence>>;
+
+    /// Whether `payload` may delay the answer and is worth a measurement with
+    /// [`TimedSend::send`]; `None` when the scan was stopped. A transport
+    /// that can look without holding up other requests does so here, and says
+    /// no only when the answer came and was not `late`.
+    fn may_delay(
+        &mut self,
+        _payload: &str,
+        _timeout: Duration,
+        _late: &dyn Fn(&Probe) -> bool,
+    ) -> Option<bool> {
+        Some(true)
+    }
+}
+
+/// The attack that a payload's test begins with: a look, and the measurement
+/// when there may be a delay. `Miss` when it is not `late`.
+pub(super) fn first_attack<S: TimedSend>(
+    s: &mut S,
+    payload: &str,
+    timeout: Duration,
+    late: &dyn Fn(&Probe) -> bool,
+) -> Outcome<Sent<S::Evidence>> {
+    match s.may_delay(payload, timeout, late) {
+        None => return Outcome::Stopped,
+        Some(false) => return Outcome::Miss,
+        Some(true) => {}
+    }
+    match s.send(payload, timeout) {
+        None => Outcome::Stopped,
+        Some(sent) if late(&sent.probe) => Outcome::Hit(sent),
+        Some(_) => Outcome::Miss,
+    }
 }
 
 /// One side of a schedule: the delay put in the payload and the timeout offset.
@@ -200,6 +233,15 @@ impl<S: TimedSend> TimedSend for Placed<'_, S> {
         self.inner
             .send(&format!("{}{payload}", self.prefix), timeout)
     }
+    fn may_delay(
+        &mut self,
+        payload: &str,
+        timeout: Duration,
+        late: &dyn Fn(&Probe) -> bool,
+    ) -> Option<bool> {
+        self.inner
+            .may_delay(&format!("{}{payload}", self.prefix), timeout, late)
+    }
 }
 
 /// The outcome of a payload or list test.
@@ -222,12 +264,11 @@ pub fn test_payload<S: TimedSend>(
     let control = render(template, sched.control.delay_s, cfg.encode_flags);
     let attack_timeout = sched.timeout(&sched.attack, cfg.baseline_ms);
     let control_timeout = sched.timeout(&sched.control, cfg.baseline_ms);
-    let Some(first) = s.send(&attack, attack_timeout) else {
-        return Outcome::Stopped;
+    let late = |probe: &Probe| sched.delayed(probe, cfg.baseline_ms);
+    let first = match first_attack(s, &attack, attack_timeout, &late) {
+        Outcome::Hit(first) => first,
+        other => return other,
     };
-    if !sched.delayed(&first.probe, cfg.baseline_ms) {
-        return Outcome::Miss;
-    }
     for _ in 0..cfg.repeats {
         let Some(c) = s.send(&control, control_timeout) else {
             return Outcome::Stopped;
