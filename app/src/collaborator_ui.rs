@@ -547,7 +547,7 @@ pub(crate) fn settings_panel(
         });
         ui.checkbox(&mut edited.collaborator_poll_http, "Poll over unencrypted HTTP")
             .on_hover_text("Talk to the server over HTTP from the next registration or health check");
-        ui.checkbox(&mut edited.collaborator_off, "Don't use Burp Collaborator")
+        ui.checkbox(&mut edited.collaborator_off, "Don't use a Collaborator server")
             .on_hover_text("No server is registered and scans get no out-of-band payloads");
         if ui
             .add_enabled(
