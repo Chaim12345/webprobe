@@ -13,10 +13,16 @@ pub fn has_header(headers: &[(String, String)], name: &str) -> bool {
     util::get_header(headers, name).is_some()
 }
 
-/// Body bytes that passive checks are allowed to look at (first 256 KB).
+/// Body bytes for the passive checks that copy the text (first 256 KB).
 pub fn body_slice(resp: &[u8], head_len: usize) -> &[u8] {
     let start = head_len.min(resp.len());
     &resp[start..(start + MAX_BODY_SCAN).min(resp.len())]
+}
+
+/// Body bytes for the passive checks that read them once (first 2 MB).
+pub fn wide_body_slice(resp: &[u8], head_len: usize) -> &[u8] {
+    let start = head_len.min(resp.len());
+    &resp[start..(start + MAX_BYTE_SCAN).min(resp.len())]
 }
 
 /// Burp skips binary content; so do we (content type first, then NUL bytes).
