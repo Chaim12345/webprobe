@@ -44,7 +44,7 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 17 | Backslash Powered Scanner | partly | |
 | 18 | 403 Bypasser | yes | |
 | 19 | JWT Scanner | partly | |
-| 20 | IIS Tilde Enumeration Scanner | no | |
+| 20 | IIS Tilde Enumeration Scanner | yes | |
 | 21 | Software Vulnerability Scanner | partly | |
 | 22 | Sensitive Discoverer | partly | |
 | 23 | Bypass Bot Detection | partly | |
@@ -56,7 +56,7 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 29 | Java Deserialization Scanner | partly | |
 | 30 | ViewState Editor | yes | |
 
-7 yes, 22 partly, 1 no. In the top 15: 4 yes (MCP Server, JWT Editor, JSON Web Tokens, Retire.js)
+8 yes, 22 partly, 0 no. In the top 15: 4 yes (MCP Server, JWT Editor, JSON Web Tokens, Retire.js)
 and 11 partly, each with a task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
 
 ## The top 15
@@ -351,10 +351,29 @@ Runs JWT attacks automatically against tokens in traffic.
 - **Missing:** no psychic-signature (ECDSA zero signature) probe was found, and no `x5c`
   self-signed certificate probe.
 
-### 20. IIS Tilde Enumeration Scanner: no
+### 20. IIS Tilde Enumeration Scanner: yes
 
-Uses the Windows 8.3 short name behaviour of IIS to enumerate file names. Nothing for it was
-found in the discovery or scan code.
+Uses the Windows 8.3 short name behaviour of IIS to enumerate file names.
+
+Checked against the code at `71a7978d` on 2026-12-25: a search of the discovery, scan and
+engagement code for "tilde", "short name" and "8.3" found nothing, so the row was right.
+
+- **Exists:** `engine/src/iis_short_names.rs`: detection (a pattern that matches every short
+  name against one that matches none, over four methods and eight URL endings) and
+  listing of the names of one folder, with numbers after the tilde and extensions. From
+  the site map (**Engagement tools > List IIS short names**, `src/short_names_ui.rs`),
+  `webprobe-headless shortnames` and the agent tool `iis_short_names`
+  (`docs/HEADLESS-API.md` "IIS short names"). A request cap, requests at once, a delay
+  between requests, Pause, Resume and Stop; the scope is asked before each request.
+- **Evidence:** tests `iis_short_names::tests` (a stand-in that shortens names as Windows
+  does and answers as IIS does: the classic 404 and 400, only some methods and endings,
+  pages that differ only in text, no one-character wildcard; a server without the
+  behaviour; scope, cap, pause, stop, delay), `a_loopback_server_s_short_names_are_listed_within_the_task_s_scope`,
+  `tests/headless_shortnames.rs`, `short_names_ui::tests`. Not run against a real IIS,
+  and not compared with the BApp.
+- **Not covered:** a name whose `~1` twin was deleted, and guessing the long name behind a
+  short one. The run is not a Dashboard task and does not use the scan's resource pool,
+  like the other engagement tools.
 
 ### 21. Software Vulnerability Scanner: partly
 

@@ -491,6 +491,7 @@ pub fn catalog_specs() -> Vec<ToolSpec> {
     specs.extend(super::ops::specs());
     specs.extend(super::jwt_ops::specs());
     specs.extend(super::viewstate_ops::specs());
+    specs.extend(super::short_names_ops::specs());
     specs.extend(super::suite::specs());
     specs.extend(super::collections::specs());
     specs.extend(super::collection_runs::specs());
@@ -723,6 +724,9 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
         return outcome;
     }
     if let Some(outcome) = super::viewstate_ops::execute(ctx, call) {
+        return outcome;
+    }
+    if let Some(outcome) = super::short_names_ops::execute(ctx, call) {
         return outcome;
     }
     if let Some(outcome) = super::suite::execute(ctx, call) {
