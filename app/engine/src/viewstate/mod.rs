@@ -14,11 +14,12 @@
 //! that are left before anything is allocated for it.
 //!
 //! The passive check "ASP.NET ViewState without MAC enabled" has its own
-//! reader (`scan::pack::viewstate`), which answers one question the way
+//! reader ([`mac`]), which answers one question the way
 //! Burp does. [`Reading::scanner_reports`] asks that reader, so this tool
 //! and the issue say the same thing about a value.
 
 pub mod command;
+pub mod mac;
 mod message;
 mod text;
 
@@ -1590,7 +1591,7 @@ impl Reading {
 /// Whether the passive check "ASP.NET ViewState without MAC enabled" would
 /// report this value: its reader accepts it and finds no MAC.
 pub fn scanner_reports(value: &str) -> bool {
-    crate::scan::pack::viewstate::without_mac(value.as_bytes())
+    mac::without_mac(value.as_bytes())
 }
 
 /// Read a field's value: the Base64 text, already URL-decoded.

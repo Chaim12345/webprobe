@@ -6,6 +6,7 @@ use crate::ui_prefs::{
     TOOLBAR_ITEMS, Tables, TimeFormat, Toasts, ToolTabs, UiPrefs, export_theme, get, read_theme,
     update, write_theme,
 };
+use crate::theme;
 
 /// The font file for messages and code: typed, checked when "Use this font" is
 /// pressed, and only then put in force.
@@ -133,7 +134,6 @@ fn color_row(
 
 /// The customization controls under Settings > Appearance.
 pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
-    use crate::theme;
     let mut p = get();
     let before = p.clone();
     let tokens = theme::Tokens::for_palette(theme::appearance().0);
