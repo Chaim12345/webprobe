@@ -540,8 +540,9 @@ impl Own {
     }
 }
 
-/// What a message counts against the memory limit. One that is still in a
-/// project file counts nothing, and is not read to find out how long it is.
+/// What a message counts against the memory limit. One that would have to
+/// be read from a project file counts nothing: the engine hands in none
+/// (it would hold the file open), and none is read here.
 fn held(msg: &Option<Body>) -> usize {
     (msg.as_ref().filter(|b| b.is_at_hand())).map_or(0, |b| b.len())
 }

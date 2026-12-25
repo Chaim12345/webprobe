@@ -49,12 +49,23 @@ impl Items for HistoryItems {
     }
 }
 
-/// The two messages of a history row, as handles: nothing is read. Not
-/// those of an item whose record is still in a project file, which would
-/// have to be read to name them.
+/// The two messages of a history row, for a row of the Logger to keep.
+/// Nothing of a project file is read for them, and no handle into one is
+/// kept: a file that something still reads from copies every message a
+/// save removes. So a message in the on-disk store is its handle, one of a
+/// project file that is at hand is put in the store, and one that would
+/// have to be read is left out. So is an item whose record is still in the
+/// file, which names its messages.
 fn messages_of(item: Row) -> (Option<Body>, Option<Body>) {
+    let kept = |message: Body| {
+        if message.filed_as().is_none() {
+            Some(message)
+        } else {
+            (message.is_at_hand()).then(|| webprobe_support::body::spill(&message))
+        }
+    };
     if item.is_in() {
-        (Some(item.request()), item.response())
+        (kept(item.request()), item.response().and_then(kept))
     } else {
         (None, None)
     }
@@ -887,8 +898,9 @@ mod tests {
     }
 
     /// #2044: the items of an opened project leave. Nothing of the file is
-    /// read for it: the rows get the messages as handles into the file, and
-    /// they read as they were recorded.
+    /// read for it, and no row keeps a handle into the file: a row has the
+    /// messages that were at hand, as copies in the store, and none that
+    /// were still to be read from the file.
     #[test]
     fn the_items_of_an_opened_project_leave_without_their_file_being_read() {
         let name = format!(
@@ -898,29 +910,50 @@ mod tests {
         );
         let path = std::env::temp_dir().join(name);
         let saved = Shared::in_memory();
-        saved.history.extend((1..=3).map(|id| item(id, "/p")));
-        let response = saved.history.get(1).unwrap().resp_raw.unwrap().to_vec();
+        // More than are read in when a project is opened, and than the
+        // Logger lists.
+        let n = 6_000;
+        // Each item has messages of its own: a project keeps one copy of
+        // messages that are the same.
+        saved.history.extend((1..=n).map(|id| {
+            let mut e = item(id, "/p");
+            e.req_raw = format!("GET /p HTTP/1.1\r\nX-Item: {id}\r\n\r\n").into();
+            e.resp_raw = Some(format!("HTTP/1.1 200 OK\r\n\r\nitem {id}").into());
+            e
+        }));
+        let response = saved.history.get(n).unwrap().resp_raw.unwrap().to_vec();
         crate::project::save(&path, &crate::project::capture_engine(&saved)).unwrap();
-        for read_in in [false, true] {
-            let data = crate::project::open(&path).unwrap();
-            let shared = Shared::in_memory();
-            shared
-                .history
-                .replace_with(crate::project::prepare_history(&data));
-            while sync_logger_for_a_frame(&shared) {}
-            if read_in {
-                shared.history.shot().read_in().unwrap();
-            }
-            #[cfg(debug_assertions)]
-            let reads = crate::project::db::reads_here();
-            shared.history.clear();
-            #[cfg(debug_assertions)]
-            assert_eq!(crate::project::db::reads_here(), reads, "{read_in}");
-            let row = logger_row(&shared, 1).unwrap();
-            assert_eq!((row.path.as_str(), row.hist_id), ("/p", None));
-            // Read now, from the file, by whoever looks at the row.
-            assert_eq!(row.response.unwrap()[..], response[..]);
-        }
+        let data = crate::project::open(&path).unwrap();
+        let shared = Shared::in_memory();
+        let ready = crate::project::prepare_history(&data);
+        shared.history.replace_with(ready);
+        while sync_logger_for_a_frame(&shared) {}
+        // The newest item was looked at: its messages are at hand.
+        let shown = shared.history.entry(n).unwrap();
+        shown.req_raw.read_ahead();
+        shown.resp_raw.as_ref().unwrap().read_ahead();
+        drop(shown);
+        #[cfg(debug_assertions)]
+        let reads = crate::project::db::reads_here();
+        shared.history.clear();
+        #[cfg(debug_assertions)]
+        assert_eq!(crate::project::db::reads_here(), reads);
+        let rows = logger_rows(&shared);
+        assert_eq!(rows.len(), webprobe_support::logger::DEFAULT_CAP);
+        assert!(
+            rows.iter()
+                .all(|row| row.path == "/p" && row.hist_id.is_none())
+        );
+        let (first, last) = (&rows[0], &rows[rows.len() - 1]);
+        assert!(first.request.is_none() && first.response.is_none());
+        assert_eq!(last.response.as_ref().unwrap()[..], response[..]);
+        let messages = (rows.iter()).flat_map(|row| [row.request.as_ref(), row.response.as_ref()]);
+        assert!(
+            messages
+                .flatten()
+                .all(|message| message.filed_as().is_none()),
+            "no row holds the project file open"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
