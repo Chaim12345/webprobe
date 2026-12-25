@@ -956,13 +956,8 @@ fn load_failure_lines(lines: &std::collections::VecDeque<String>) -> Vec<String>
 }
 
 fn java_tools_with(java: std::path::PathBuf) -> Result<JavaTools, SidecarError> {
-    let fetch_error = webprobe_support::maven::ensure_extension_apis();
-    let api_jar = webprobe_support::paths::montoya_jar().map_err(|m| {
-        SidecarError::Resource(match &fetch_error {
-            Some(e) => format!("{m} ({e})"),
-            None => m.to_string(),
-        })
-    })?;
+    let api_jar = webprobe_support::maven::montoya_jar_fetching()
+        .map_err(|e| SidecarError::Resource(e.to_string()))?;
     let classes = webprobe_support::paths::montoya_bridge_classes(&java, &api_jar)
         .map_err(SidecarError::Resource)?;
     Ok(JavaTools {

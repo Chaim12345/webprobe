@@ -5,7 +5,9 @@
 //! <data dir>/maven/ and downloaded once (curl, HTTPS only).
 
 use std::path::PathBuf;
+use std::time::Duration;
 
+use crate::curl::CurlError;
 use sha2::{Digest, Sha256};
 
 /// Why a download failed.
@@ -92,6 +94,10 @@ pub const JYTHON_STANDALONE: Artifact = Artifact {
 /// Largest jar accepted (Jython standalone is about 50 MB).
 const MAX_BYTES: u64 = 128 << 20;
 
+/// The waits before another try. A pinned jar is there, so a 404 is Maven
+/// Central's fault and passes too (#2116: 2 of 8 equal requests).
+const PAUSES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+
 /// One download at a time per process, so two features asking for the
 /// same jar at once fetch it once; the second finds it cached.
 static FETCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -123,14 +129,16 @@ impl Artifact {
     /// The cached jar, downloading and checking it first when it is not
     /// there yet.
     pub fn ensure(&self) -> Result<PathBuf, FetchError> {
-        self.ensure_at(self.cached_path(), &curl_get)
+        self.ensure_at(self.cached_path(), &curl_get, &PAUSES)
     }
 
-    /// [`Self::ensure`] with the jar kept at `dest` and fetched with `get`.
+    /// [`Self::ensure`] with the jar kept at `dest` and fetched with `get`,
+    /// once more after each of `pauses` while the failure can pass.
     fn ensure_at(
         &self,
         dest: PathBuf,
-        get: &dyn Fn(&str) -> Result<Vec<u8>, FetchError>,
+        get: &dyn Fn(&str) -> Result<Vec<u8>, CurlError>,
+        pauses: &[Duration],
     ) -> Result<PathBuf, FetchError> {
         if dest.is_file() {
             return Ok(dest);
@@ -139,7 +147,7 @@ impl Artifact {
         if dest.is_file() {
             return Ok(dest);
         }
-        let bytes = get(&self.url())?;
+        let bytes = fetch(&self.url(), get, pauses)?;
         if !sha256_matches(&bytes, self.sha256) {
             return Err(format!(
                 "{} from Maven Central did not match its pinned SHA-256; not used",
@@ -157,6 +165,27 @@ impl Artifact {
         crate::files::replace(&part, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
         Ok(dest)
     }
+}
+
+fn fetch(
+    url: &str,
+    get: &dyn Fn(&str) -> Result<Vec<u8>, CurlError>,
+    pauses: &[Duration],
+) -> Result<Vec<u8>, FetchError> {
+    let mut tries = 0;
+    let passes = |why: &CurlError| why.is_not_found() || why.may_pass();
+    crate::retry::patiently(pauses, passes, || {
+        tries += 1;
+        get(url)
+    })
+    .map_err(|why| {
+        let times = if tries > 1 {
+            format!(" {tries} times")
+        } else {
+            String::new()
+        };
+        format!("the download of {url} failed{times}: {why}").into()
+    })
 }
 
 /// Download the pinned Montoya and legacy extender APIs the first time a
@@ -178,9 +207,21 @@ pub fn ensure_extension_apis() -> Option<String> {
 /// Maven Central when it is not cached yet ([`ensure_extension_apis`]).
 /// For features about to run Java code; a check that only asks whether the
 /// API is there uses `paths::montoya_jar`, which never touches the network.
-pub fn montoya_jar_fetching() -> Result<PathBuf, crate::paths::Missing> {
-    ensure_extension_apis();
-    crate::paths::montoya_jar()
+pub fn montoya_jar_fetching() -> Result<PathBuf, FetchError> {
+    let failed = ensure_extension_apis();
+    crate::paths::montoya_jar().map_err(|missing| no_api(failed, &missing))
+}
+
+/// Why there is no Montoya API: a download that failed says so, and with
+/// which answer; it is no sign that the API does not exist.
+fn no_api(failed: Option<String>, missing: &crate::paths::Missing) -> FetchError {
+    match failed {
+        Some(why) => format!(
+            "Java (Montoya) extensions need the Montoya API, and {why}. Try again later, or set WEBPROBE_BURP_JAR to a montoya-api.jar of your own (net.portswigger.burp.extensions:montoya-api)."
+        ),
+        None => missing.to_string(),
+    }
+    .into()
 }
 
 fn sha256_matches(bytes: &[u8], want: &str) -> bool {
@@ -189,12 +230,12 @@ fn sha256_matches(bytes: &[u8], want: &str) -> bool {
     hex.eq_ignore_ascii_case(want)
 }
 
-fn curl_get(url: &str) -> Result<Vec<u8>, FetchError> {
+fn curl_get(url: &str) -> Result<Vec<u8>, CurlError> {
     let limit = crate::curl::Limit {
         bytes: MAX_BYTES,
         seconds: 600,
     };
-    crate::curl::get(url, limit).map_err(|e| format!("download of {url} failed: {e}").into())
+    crate::curl::get(url, limit)
 }
 
 #[cfg(test)]
@@ -248,15 +289,15 @@ mod tests {
             let asked = &asked;
             move |url: &str| {
                 asked.borrow_mut().push(url.to_string());
-                Ok::<_, FetchError>(body.to_vec())
+                Ok::<_, CurlError>(body.to_vec())
             }
         };
-        let err = (empty.ensure_at(dest.clone(), &answer(b"other"))).unwrap_err();
+        let err = (empty.ensure_at(dest.clone(), &answer(b"other"), &[])).unwrap_err();
         assert!(err.0.contains("pinned SHA-256"), "{err}");
         assert!(!dest.exists());
         for _ in 0..2 {
             assert_eq!(
-                empty.ensure_at(dest.clone(), &answer(b"")),
+                empty.ensure_at(dest.clone(), &answer(b""), &[]),
                 Ok(dest.clone())
             );
         }
@@ -267,5 +308,89 @@ mod tests {
             1
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server on 127.0.0.1 that gives the answers in turn, the last one
+    /// again and again; `None` ends the connection without one. Returns its
+    /// address and how often it was asked.
+    fn server(
+        answers: Vec<Option<(u16, &'static str)>>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/jar", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut head = Vec::new();
+                let mut buf = [0; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                let n = count.fetch_add(1, Ordering::SeqCst);
+                if let Some((status, body)) = answers[n.min(answers.len() - 1)] {
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            }
+        });
+        (url, asked)
+    }
+
+    /// #2116, with the real curl.
+    #[test]
+    fn a_download_is_tried_again_while_the_failure_can_pass() {
+        use std::sync::atomic::Ordering;
+        const SOON: [Duration; 2] = [Duration::from_millis(5); 2];
+        let run = |answers| {
+            let (url, asked) = server(answers);
+            let got = fetch(&url, &crate::curl::get_plain, &SOON);
+            (got, asked.load(Ordering::SeqCst), url)
+        };
+        let jar = Some((200, "the jar"));
+        for first in [Some((404, "")), Some((503, "")), None] {
+            let (got, asked, _) = run(vec![first, jar]);
+            assert_eq!(got.unwrap(), b"the jar", "{first:?}");
+            assert_eq!(asked, 2, "{first:?}");
+        }
+        // It ends, and says how often and with which answer.
+        let (got, asked, url) = run(vec![Some((404, ""))]);
+        assert_eq!(asked, 3);
+        let why = got.unwrap_err().0;
+        assert!(
+            why.starts_with(&format!("the download of {url} failed 3 times: ")),
+            "{why}"
+        );
+        assert!(why.ends_with("404"), "{why}");
+        // Refused is refused.
+        let (got, asked, _) = run(vec![Some((403, "")), jar]);
+        assert_eq!(asked, 1);
+        assert!(got.unwrap_err().0.contains("failed: "));
+    }
+
+    #[test]
+    fn a_failed_download_is_not_called_a_missing_api() {
+        let missing = crate::paths::Missing {
+            what: "a jar with the Montoya API",
+            looked: Vec::new(),
+            how: "",
+        };
+        let said = no_api(
+            Some("the download of x failed 3 times: 404".into()),
+            &missing,
+        )
+        .0;
+        assert!(said.contains("the download of x failed 3 times: 404"));
+        assert!(said.contains("WEBPROBE_BURP_JAR"));
+        assert!(!said.contains("not found"), "{said}");
+        assert!(no_api(None, &missing).0.contains("not found"));
     }
 }
