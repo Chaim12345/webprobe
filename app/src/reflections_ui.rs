@@ -17,6 +17,9 @@ const FRAME_BYTES: usize = 64 * 1024;
 /// does not slow the frames down. All matches are counted.
 const MAX_MARKS: usize = 5_000;
 
+/// What the button takes of a pane's row of tabs, with the gap beside it.
+pub const BUTTON_ROOM: f32 = 40.0;
+
 /// Values a tooltip names, of each group.
 const MAX_NAMED: usize = 20;
 

@@ -2220,7 +2220,8 @@ pub fn message_pane_ex(
                     st.editor_picked = crate::ext_follow::buttons(ui, &st.editors);
                     // The toggles only where they fit: in a narrow pane they used
                     // to sit on top of the last view tab.
-                    if ui.available_width() < 96.0 {
+                    let room = ui.available_width();
+                    if room < 96.0 {
                         return;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2229,7 +2230,7 @@ pub fn message_pane_ex(
                             .on_hover_text("Show non-printable characters");
                         ui.toggle_value(&mut st.wrap, RichText::new("wrap").size(11.0))
                             .on_hover_text("Wrap lines");
-                        if reflections {
+                        if reflections && room >= 96.0 + crate::reflections_ui::BUTTON_ROOM {
                             st.reflections.button(ui);
                         }
                     });
@@ -4130,6 +4131,53 @@ mod tests {
             .collect();
         out.drop_without_applying_deltas();
         texts
+    }
+
+    /// #2101: in a narrow pane the "Reflections" button is left out before it
+    /// would sit on the last view tab, and the other toggles stay.
+    #[test]
+    fn the_reflections_button_is_never_on_a_tab() {
+        // As large as the app draws them, in both densities.
+        for density in [theme::Density::Compact, theme::Density::Comfortable] {
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx, None);
+            theme::apply_as(&ctx, theme::Palette::Light, density, 1.0);
+            let mut st = PaneState::default();
+            let (mut with, mut without) = (0, 0);
+            for width in 250..500 {
+                let size = egui::vec2(width as f32, 400.0);
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let msg = b"HTTP/1.1 200 OK\r\n\r\nhi";
+                let out = ctx.run_ui(raw, |ui| {
+                    st.reflections
+                        .offer(|| unreachable!("off"), || unreachable!("off"));
+                    message_pane(ui, "narrow", "Response", Some(msg), &mut st, true, 380.0);
+                });
+                let place = |text: &str| {
+                    out.shapes.iter().find_map(|cs| match &cs.shape {
+                        egui::epaint::Shape::Text(t) if t.galley.text() == text => {
+                            Some(t.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                };
+                let tab = place("Render").expect("the last tab");
+                match place(theme::icon::FLIP_HORIZONTAL) {
+                    Some(button) => {
+                        with += 1;
+                        let frame = button.left() - ctx.global_style().spacing.button_padding.x;
+                        let gap = frame - tab.right();
+                        assert!(gap >= 8.0, "{width}: a gap of {gap}");
+                    }
+                    None => without += 1,
+                }
+                out.drop_without_applying_deltas();
+            }
+            assert!(with > 0 && without > 0, "{with} {without}");
+        }
     }
 
     /// #1704: the gutter's line stays beside the numbered lines and does

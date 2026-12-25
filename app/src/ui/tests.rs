@@ -7021,4 +7021,28 @@ fn repeater_marks_the_reflections_of_the_request_on_screen() {
     app.repeater.req_pane.sel = Some((from, from + "edited".len()));
     painted_frame(&ctx, Vec::new(), &mut app, draw);
     assert_eq!(shown(&app), ["Selected text: 1 match", "q (URL): 1 match"]);
+    // The next send streams in: its request is not in the history yet, and
+    // the entry before it is not what this response answers.
+    app.repeater.req_pane.sel = None;
+    let next = b"HTTP/1.1 200 OK\r\n\r\nedited, edited, sent";
+    app.shared.repeaters.lock()[0].response = Some(next.to_vec().into());
+    painted_frame(&ctx, Vec::new(), &mut app, draw);
+    assert_eq!(shown(&app), ["q (URL): 2 matches"]);
+    // It is done, and a rule had changed the value on the way out: what was
+    // sent is looked for now, though the response is the same.
+    {
+        let mut reps = app.shared.repeaters.lock();
+        reps[0].history[0] = std::sync::Arc::new(net::RepHistoryEntry {
+            request: at("edited"),
+            response: net::RepHistoryEntry::kept(Some(next)),
+            status: String::new(),
+            request_body: None,
+        });
+        reps[0].response_sources = vec![Some(net::RepResponseSource {
+            request: at("sent"),
+            service: webprobe_core::ext_host::HttpService::new("a.test", 80, false),
+        })];
+    }
+    painted_frame(&ctx, Vec::new(), &mut app, draw);
+    assert_eq!(shown(&app), ["q (URL): 1 match"]);
 }
