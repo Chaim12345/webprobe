@@ -407,8 +407,9 @@ impl StreamRx {
         let (Some(s), true, None) = (sink.as_deref_mut(), self.got_headers, self.mode) else {
             return;
         };
-        let head = self.head_h1("");
-        let mode = s.head(&head);
+        // What it keeps or shows says HTTP/2; what goes to the client below
+        // says HTTP/1.1.
+        let mode = s.head(&self.head(RECORDED, ""));
         self.mode = Some(mode);
         match mode {
             webprobe_support::streaming::BodyMode::Stream => {
@@ -448,7 +449,7 @@ impl StreamRx {
         let Some(s) = sink.as_deref_mut() else {
             return;
         };
-        if !s.oversized(&self.head_h1("")) {
+        if !s.oversized(&self.head(RECORDED, "")) {
             return;
         }
         self.mode = Some(webprobe_support::streaming::BodyMode::Stream);
@@ -2304,8 +2305,8 @@ mod tests {
                 webprobe_support::streaming::BodyMode::Buffer
             }
             fn oversized(&mut self, head: &[u8]) -> bool {
-                // What the sink gets goes to the client: HTTP/1.1.
-                assert!(head.starts_with(b"HTTP/1.1 200"));
+                // What the sink keeps, unlike what `wire` gets.
+                assert!(head.starts_with(b"HTTP/2 200 OK\r\n"));
                 self.takes
             }
             fn wire(&mut self, b: &[u8]) -> std::io::Result<()> {

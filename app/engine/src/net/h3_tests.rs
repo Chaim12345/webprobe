@@ -34,7 +34,7 @@ fn an_advertised_origin_answers_over_http3_when_switched_on() {
     let up = send_tls_raw(&shared, "localhost", tcp, GET);
     assert_eq!(up.protocol, "HTTP/3", "{:?}", up.error);
     let resp = String::from_utf8(up.resp.expect("a response")).unwrap();
-    assert!(resp.starts_with("HTTP/1.1 200\r\n"), "{resp}");
+    assert!(resp.starts_with("HTTP/3 200 OK\r\n"), "{resp}");
     assert!(resp.contains("x-echo-path: /h3/item\r\n"), "{resp}");
     assert!(resp.ends_with("Content-Length: 4\r\n\r\nGET "), "{resp}");
     // F-27 slice 3: the exchange is timed, as an HTTP/1 one is.
@@ -293,7 +293,7 @@ fn repeater_shows_an_http3_stream_as_it_arrives() {
     assert_eq!(up.protocol, "HTTP/3", "{:?}", up.error);
     assert!(sink.complete());
     let shown = shown.into_inner().unwrap();
-    assert!(shown[0].starts_with("HTTP/1.1 200"), "{shown:?}");
+    assert!(shown[0].starts_with("HTTP/3 200 OK\r\n"), "{shown:?}");
     assert_eq!(shown[1..], ["data: event 1\n\n", "data: event 2\n\n"]);
 }
 
@@ -343,4 +343,7 @@ fn the_proxy_passes_an_http3_stream_on_as_it_arrives() {
         .expect("recorded");
     let raw = e.resp_raw.clone().unwrap();
     assert!(raw.ends_with(b"data: event 1\n\ndata: event 2\n\n"));
+    // The client speaks HTTP/1.1; what is kept says what the server spoke.
+    assert!(seen.starts_with(b"HTTP/1.1 200 OK\r\n"));
+    assert!(raw.starts_with(b"HTTP/3 200 OK\r\n"));
 }

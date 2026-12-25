@@ -191,6 +191,9 @@ pub trait ResponseSink {
     }
     /// The response head is in (after interim 1xx responses): how to read
     /// the body.
+    ///
+    /// `head` is the one to keep or show: its status line has the version the
+    /// server spoke. What [`Self::wire`] gets is for a client: HTTP/1.1.
     fn head(&mut self, head: &[u8]) -> BodyMode;
     /// The body of a response this sink wanted whole ([`BodyMode::Buffer`])
     /// is larger than a message may be. True to get it as a stream after

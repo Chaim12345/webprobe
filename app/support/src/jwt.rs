@@ -244,6 +244,11 @@ pub fn header_url_variant(t: &Jwt, name: &str, url: &str) -> String {
     t.with_header(&h, &t.payload_b64, &t.signature_b64)
 }
 
+/// The token with another "kid"; payload and signature kept.
+pub fn with_kid(t: &Jwt, kid: &str) -> String {
+    header_url_variant(t, "kid", kid)
+}
+
 /// Zu4y's control token: the payload JSON replaced by "{", spaces, "}" of
 /// the same length, signature unchanged (so it must not verify).
 pub fn control_token(t: &Jwt) -> String {
