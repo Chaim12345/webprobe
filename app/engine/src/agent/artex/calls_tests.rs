@@ -381,3 +381,31 @@ fn a_signing_rule_is_set_and_listed_without_its_secret() {
     assert_eq!(removed["removed"], 1, "{removed}");
     assert!(shared.session.rules.lock().is_empty());
 }
+
+/// #2098: an agent's call that is held to some hosts cannot have a token
+/// asked for at another one, where the rule's password would go.
+#[test]
+fn an_authentication_rule_is_held_to_the_calls_hosts() {
+    let shared = Shared::in_memory();
+    let rule = |token_url: &str| {
+        json!({"rules": [{
+            "description": "log in", "enabled": true, "tools_scope": ["Scanner"],
+            "url_scope": "all",
+            "actions": [
+                {"type": "authentication", "enabled": true, "authentication_type": "bearer",
+                 "token_source": "fetched", "token_request_url": token_url},
+                {"type": "authentication", "enabled": true, "client_id": "app",
+                 "authentication_type": "oauth2_client_credentials", "token_url": token_url},
+            ],
+        }]})
+    };
+    let origins = ["https://app.test/".to_string()];
+    let set = |token_url| call(&shared, 0, &origins, "session_rules_set", rule(token_url));
+    for elsewhere in ["https://evil.test/token", "https://{host}/token", ""] {
+        let answer = set(elsewhere);
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert!(shared.session.rules.lock().is_empty());
+    }
+    assert_eq!(set("https://app.test/token")["ok"], true);
+    assert_eq!(shared.session.rules.lock().len(), 2);
+}

@@ -18,7 +18,7 @@ use webprobe_core::net;
 
 use crate::{feedback, theme};
 
-mod auth;
+pub(crate) mod auth;
 mod body;
 mod builder;
 mod dialogs;

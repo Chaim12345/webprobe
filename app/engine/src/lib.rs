@@ -9,6 +9,7 @@ pub mod api_client;
 pub mod api_defs;
 pub mod api_workbench;
 pub mod audit_plan;
+pub mod authn;
 pub mod authz;
 pub mod body_convert;
 pub mod burp_config;

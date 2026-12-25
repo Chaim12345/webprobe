@@ -228,7 +228,12 @@ fn get_token(tab: &mut RequestTab, shared: &Arc<net::Shared>, ctx: &egui::Contex
             Some(s) => s
                 .wait(&cancel, SIGN_IN_WAIT)
                 .and_then(|code| s.finish(&shared, &code, &allow)),
-            None => engine::access_token(&shared, &cfg, &environment, true, &allow).map(|_| ()),
+            None => {
+                // A new one, whether the one held is still good or not.
+                let old = engine::cached_token(&shared, &cfg, &environment);
+                engine::access_token(&shared, &cfg, &environment, old.as_deref(), &allow)
+                    .map(|_| ())
+            }
         };
         // Nobody listens once the tab is closed.
         let _ = tx.send(done);
