@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use webprobe_support::{jwt, util};
 
-use super::{Fresh, Head, SignError, Target, hmac_sha256, percent_decode, uri_encode};
+use super::{Fresh, Head, SignError, Target, hmac_sha256, pairs, percent_decode, uri_encode};
 
 /// The signature methods offered, by their `oauth_signature_method`.
 pub const OAUTH1_METHODS: [&str; 4] = ["HMAC-SHA1", "HMAC-SHA256", "RSA-SHA256", "PLAINTEXT"];
@@ -73,15 +73,15 @@ const OWN: [&str; 10] = [
 ];
 
 /// `application/x-www-form-urlencoded` pairs, decoded.
-fn form_pairs(text: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let decode = |s: &str| percent_decode(&s.replace('+', " "));
-    text.split('&')
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let (n, v) = p.split_once('=').unwrap_or((p, ""));
-            (decode(n), decode(v))
-        })
-        .collect()
+fn form_pairs(text: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let decode = |s: &[u8]| {
+        let spaced: Vec<u8> = s
+            .iter()
+            .map(|b| if *b == b'+' { b' ' } else { *b })
+            .collect();
+        percent_decode(&spaced)
+    };
+    pairs(text).map(|(n, v)| (decode(n), decode(v))).collect()
 }
 
 impl OAuth1 {
@@ -112,13 +112,14 @@ impl OAuth1 {
         if port != default {
             uri.push_str(&format!(":{port}"));
         }
-        uri.push_str(path);
+        let mut uri = uri.into_bytes();
+        uri.extend_from_slice(path);
         let mut pairs = form_pairs(query);
         let form = (head.get("content-type").unwrap_or_default())
             .to_ascii_lowercase()
             .starts_with("application/x-www-form-urlencoded");
         if form {
-            pairs.extend(form_pairs(&String::from_utf8_lossy(&head.body)));
+            pairs.extend(form_pairs(&head.body));
         }
         pairs.extend(
             own.iter()
@@ -133,7 +134,7 @@ impl OAuth1 {
         format!(
             "{}&{}&{}",
             head.method.to_ascii_uppercase(),
-            uri_encode(uri.as_bytes(), false),
+            uri_encode(&uri, false),
             uri_encode(joined.join("&").as_bytes(), false)
         )
     }
@@ -151,22 +152,21 @@ impl OAuth1 {
     /// `raw` with an OAuth 1.0a signature for this moment and nonce.
     pub fn sign(&self, raw: &[u8], to: Target<'_>, fresh: &Fresh) -> Result<Vec<u8>, SignError> {
         let mut head = Head::parse(raw);
-        // What an earlier signature left in the query goes first.
-        let (path, query) = head.path_query();
-        let kept: Vec<&str> = query
-            .split('&')
-            .filter(|p| {
-                let name = p.split_once('=').map_or(*p, |(n, _)| n);
-                !p.is_empty() && !OWN.contains(&name)
-            })
-            .collect();
-        let mut resource = path.to_string();
-        if !kept.is_empty() {
-            resource = format!("{path}?{}", kept.join("&"));
+        // What an earlier signature left in the query goes first. Only the
+        // query is written again; the rest of the target stays.
+        let (_, query) = head.path_query();
+        let had = pairs(query).any(|(name, _)| OWN.iter().any(|own| own.as_bytes() == name));
+        if had {
+            let kept: Vec<&[u8]> = query
+                .split(|b| *b == b'&')
+                .filter(|p| {
+                    let name = p.split(|b| *b == b'=').next().unwrap_or_default();
+                    !p.is_empty() && !OWN.iter().any(|own| own.as_bytes() == name)
+                })
+                .collect();
+            let kept = kept.join(&b'&');
+            head.set_query(&kept);
         }
-        let before = head.resource().len();
-        let start = head.target.len() - before;
-        head.target.replace_range(start.., &resource);
 
         let method = self.signature_method.to_ascii_uppercase();
         let mut own: Vec<(&str, String)> = vec![("oauth_consumer_key", self.consumer_key.clone())];
@@ -225,9 +225,13 @@ impl OAuth1 {
                 .iter()
                 .map(|(n, v)| format!("{n}={}", uri_encode(v.as_bytes(), false)))
                 .collect();
-            let joiner = if head.target.contains('?') { '&' } else { '?' };
-            head.target.push(joiner);
-            head.target.push_str(&added.join("&"));
+            let (_, query) = head.path_query();
+            let mut query = query.to_vec();
+            if !query.is_empty() {
+                query.push(b'&');
+            }
+            query.extend_from_slice(added.join("&").as_bytes());
+            head.set_query(&query);
             // A header from an earlier signature would be a second one.
             if (head.get("authorization").unwrap_or_default())
                 .trim_start()

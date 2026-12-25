@@ -91,17 +91,25 @@ impl Hawk {
             util::b64_encode(&self.digest(&text))
         });
         let mut normalized = format!(
-            "hawk.1.header\n{ts}\n{}\n{}\n{}\n{host}\n{port}\n{}\n{}\n",
+            "hawk.1.header\n{ts}\n{}\n{}\n",
             fresh.nonce,
-            head.method.to_ascii_uppercase(),
-            head.resource(),
-            hash.as_deref().unwrap_or(""),
-            self.ext.replace('\\', "\\\\").replace('\n', "\\n"),
+            head.method.to_ascii_uppercase()
+        )
+        .into_bytes();
+        // The resource as its bytes are, also where they are not text.
+        normalized.extend_from_slice(&head.resource());
+        normalized.extend_from_slice(
+            format!(
+                "\n{host}\n{port}\n{}\n{}\n",
+                hash.as_deref().unwrap_or(""),
+                self.ext.replace('\\', "\\\\").replace('\n', "\\n"),
+            )
+            .as_bytes(),
         );
         if !self.app.is_empty() {
-            normalized.push_str(&format!("{}\n{}\n", self.app, self.dlg));
+            normalized.extend_from_slice(format!("{}\n{}\n", self.app, self.dlg).as_bytes());
         }
-        let mac = util::b64_encode(&self.mac(normalized.as_bytes()));
+        let mac = util::b64_encode(&self.mac(&normalized));
         let quoted = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         let mut value = format!(
             "Hawk id=\"{}\", ts=\"{ts}\", nonce=\"{}\"",

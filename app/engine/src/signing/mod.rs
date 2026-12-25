@@ -217,53 +217,223 @@ pub fn hide(value: &mut String, mask: &str) {
 
 // ------------------------------------------------------------- the request
 
-/// A request taken apart for signing. Header order and the body are kept.
+/// A request taken apart for signing, byte for byte: what a scheme does
+/// not own goes out as it came in. Intruder and the scanner send requests
+/// that are malformed on purpose (a space in the target, bytes that are
+/// not UTF-8, a header line without a colon, bare line feeds), and a
+/// signature must not repair them.
 pub(crate) struct Head {
     pub method: String,
-    pub target: String,
-    pub version: String,
-    pub headers: Vec<(String, String)>,
+    /// The request line up to and with the space before the target.
+    before_target: Vec<u8>,
+    target: Vec<u8>,
+    /// From the space before the version to the end of the line; empty
+    /// for a request line without a version.
+    after_target: Vec<u8>,
+    /// The end of the request line, and of a header line added here.
+    eol: &'static [u8],
+    /// Each header line as written, with its own line end.
+    lines: Vec<Vec<u8>>,
+    /// The empty line that ends the head, as written.
+    end: Vec<u8>,
     pub body: Vec<u8>,
+}
+
+/// `line` without its line end, and that line end.
+fn split_eol(line: &[u8]) -> (&[u8], &'static [u8]) {
+    if let Some(text) = line.strip_suffix(b"\r\n") {
+        (text, b"\r\n")
+    } else if let Some(text) = line.strip_suffix(b"\n") {
+        (text, b"\n")
+    } else {
+        (line, b"")
+    }
+}
+
+/// The name of a header line; None for a line without a colon and for the
+/// continuation of a folded one.
+fn line_name(line: &[u8]) -> Option<&[u8]> {
+    if line.first().is_some_and(|b| matches!(b, b' ' | b'\t')) {
+        return None;
+    }
+    let colon = line.iter().position(|b| *b == b':')?;
+    Some(line[..colon].trim_ascii())
 }
 
 impl Head {
     pub fn parse(raw: &[u8]) -> Head {
-        let parts = util::parse_http(raw);
-        let mut first = parts.first.split(' ');
+        let mut rest = raw;
+        let mut next = || {
+            if rest.is_empty() {
+                return None;
+            }
+            let end = rest
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(rest.len(), |i| i + 1);
+            let (line, after) = rest.split_at(end);
+            rest = after;
+            Some(line)
+        };
+        let (first, eol) = split_eol(next().unwrap_or_default());
+        // The method ends at the first space; the version, when there is
+        // one, starts after the last.
+        let target_at = first
+            .iter()
+            .position(|b| *b == b' ')
+            .map_or(first.len(), |i| i + 1);
+        let version_at = (first.iter().rposition(|b| *b == b' '))
+            .filter(|i| *i >= target_at && first[*i + 1..].starts_with(b"HTTP/"))
+            .unwrap_or(first.len());
+        let mut lines = Vec::new();
+        let mut end = Vec::new();
+        while let Some(line) = next() {
+            if split_eol(line).0.is_empty() {
+                end = line.to_vec();
+                break;
+            }
+            lines.push(line.to_vec());
+        }
         Head {
-            method: first.next().unwrap_or("GET").to_string(),
-            target: first.next().unwrap_or("/").to_string(),
-            version: first.next().unwrap_or("HTTP/1.1").to_string(),
-            headers: parts.headers,
-            body: raw[parts.head_len.min(raw.len())..].to_vec(),
+            method: String::from_utf8_lossy(first[..target_at].trim_ascii()).into_owned(),
+            before_target: first[..target_at].to_vec(),
+            target: first[target_at..version_at].to_vec(),
+            after_target: first[version_at..].to_vec(),
+            eol: if eol.is_empty() { b"\r\n" } else { eol },
+            lines,
+            end,
+            body: rest.to_vec(),
         }
     }
 
+    /// The header lines with the name `name` and the continuation lines of
+    /// each, as (first, one past the last) indexes.
+    fn spans(&self, name: &str) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.lines.len() {
+            let mut next = i + 1;
+            while next < self.lines.len() && matches!(self.lines[next].first(), Some(b' ' | b'\t'))
+            {
+                next += 1;
+            }
+            if line_name(&self.lines[i]).is_some_and(|n| n.eq_ignore_ascii_case(name.as_bytes())) {
+                out.push((i, next));
+            }
+            i = next;
+        }
+        out
+    }
+
+    /// The value of the lines `from..to`: what follows the colon, with a
+    /// folded line's continuations joined by a space.
+    fn value_of(&self, (from, to): (usize, usize)) -> String {
+        let first = split_eol(&self.lines[from]).0;
+        let colon = first.iter().position(|b| *b == b':').unwrap_or(first.len());
+        let mut value = first[(colon + 1).min(first.len())..].trim_ascii().to_vec();
+        for line in &self.lines[from + 1..to] {
+            value.push(b' ');
+            value.extend_from_slice(split_eol(line).0.trim_ascii());
+        }
+        String::from_utf8_lossy(&value).into_owned()
+    }
+
+    /// Take out every header `name`, then add it with `value` as the last
+    /// header. Nothing else of the request changes.
     pub fn set(&mut self, name: &str, value: String) {
         self.remove(name);
-        self.headers.push((name.to_string(), value));
+        // A head that ended without its empty line gets one.
+        if let Some(last) = self.lines.last_mut()
+            && split_eol(last).1.is_empty()
+        {
+            last.extend_from_slice(self.eol);
+        }
+        if self.end.is_empty() {
+            self.end = self.eol.to_vec();
+        }
+        let mut line = format!("{name}: {value}").into_bytes();
+        line.extend_from_slice(self.eol);
+        self.lines.push(line);
     }
 
     pub fn remove(&mut self, name: &str) {
-        self.headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
-    }
-
-    pub fn get(&self, name: &str) -> Option<String> {
-        util::get_header(&self.headers, name)
-    }
-
-    /// The path with the query, without scheme and authority.
-    pub fn resource(&self) -> &str {
-        match self.target.split_once("://") {
-            Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
-            None => self.target.as_str(),
+        for (from, to) in self.spans(name).into_iter().rev() {
+            self.lines.drain(from..to);
         }
     }
 
-    /// The path and the query of the request target.
-    pub fn path_query(&self) -> (&str, &str) {
-        let target = self.resource();
-        target.split_once('?').unwrap_or((target, ""))
+    pub fn get(&self, name: &str) -> Option<String> {
+        self.spans(name).first().map(|span| self.value_of(*span))
+    }
+
+    /// Every header with a name, as (name, value).
+    pub fn headers(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.lines.len() {
+            let mut next = i + 1;
+            while next < self.lines.len() && matches!(self.lines[next].first(), Some(b' ' | b'\t'))
+            {
+                next += 1;
+            }
+            if let Some(name) = line_name(&self.lines[i]) {
+                let name = String::from_utf8_lossy(name).into_owned();
+                out.push((name, self.value_of((i, next))));
+            }
+            i = next;
+        }
+        out
+    }
+
+    /// Where the path starts in the target and where its query's `?` is
+    /// (the target's length when it has no query). The target is in
+    /// absolute form only when it starts with a scheme and `://`: a
+    /// `://` further on, in a query, is part of the path or the query.
+    fn target_parts(&self) -> (usize, usize) {
+        let t = &self.target;
+        let scheme = t
+            .iter()
+            .position(|b| !b.is_ascii_alphanumeric() && !b"+-.".contains(b));
+        let path_at = match scheme {
+            Some(at) if at > 0 && t[at..].starts_with(b"://") => {
+                let authority = at + 3;
+                (t[authority..].iter())
+                    .position(|b| matches!(b, b'/' | b'?' | b'#'))
+                    .map_or(t.len(), |i| authority + i)
+            }
+            _ => 0,
+        };
+        let query_at = (t[path_at..].iter())
+            .position(|b| *b == b'?')
+            .map_or(t.len(), |i| path_at + i);
+        (path_at, query_at)
+    }
+
+    /// The path and the query of the request target. An absolute target
+    /// without a path has the path `/`.
+    pub fn path_query(&self) -> (&[u8], &[u8]) {
+        let (path_at, query_at) = self.target_parts();
+        let path = &self.target[path_at..query_at];
+        let query = self.target.get(query_at + 1..).unwrap_or_default();
+        (if path.is_empty() { b"/" } else { path }, query)
+    }
+
+    /// The path with the query, without scheme and authority.
+    pub fn resource(&self) -> Vec<u8> {
+        let (path, _) = self.path_query();
+        let (_, query_at) = self.target_parts();
+        [path, &self.target[query_at..]].concat()
+    }
+
+    /// Put `query` in the place of the target's query; an empty one takes
+    /// the `?` out too. The rest of the target stays as it is.
+    pub fn set_query(&mut self, query: &[u8]) {
+        let (_, query_at) = self.target_parts();
+        self.target.truncate(query_at);
+        if !query.is_empty() {
+            self.target.push(b'?');
+            self.target.extend_from_slice(query);
+        }
     }
 
     /// The host and the port the server takes the request to be for: the
@@ -290,12 +460,16 @@ impl Head {
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
-        let mut head = format!("{} {} {}\r\n", self.method, self.target, self.version);
-        for (k, v) in &self.headers {
-            head.push_str(&format!("{k}: {v}\r\n"));
+        let mut out = self.before_target;
+        out.extend_from_slice(&self.target);
+        out.extend_from_slice(&self.after_target);
+        if !self.lines.is_empty() || !self.end.is_empty() || !self.body.is_empty() {
+            out.extend_from_slice(self.eol);
         }
-        head.push_str("\r\n");
-        let mut out = head.into_bytes();
+        for line in &self.lines {
+            out.extend_from_slice(line);
+        }
+        out.extend_from_slice(&self.end);
         out.extend_from_slice(&self.body);
         out
     }
@@ -309,8 +483,7 @@ pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     jwt::hmac_for("HS256", key, data).unwrap_or_default()
 }
 
-pub(crate) fn percent_decode(text: &str) -> Vec<u8> {
-    let bytes = text.as_bytes();
+pub(crate) fn percent_decode(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -341,6 +514,17 @@ pub(crate) fn uri_encode(data: &[u8], keep_slash: bool) -> String {
         }
     }
     out
+}
+
+/// `name=value` pairs split at `&`, each side as written.
+pub(crate) fn pairs(query: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    query
+        .split(|b| *b == b'&')
+        .filter(|p| !p.is_empty())
+        .map(|p| match p.iter().position(|b| *b == b'=') {
+            Some(at) => (&p[..at], &p[at + 1..]),
+            None => (p, &p[p.len()..]),
+        })
 }
 
 #[cfg(test)]

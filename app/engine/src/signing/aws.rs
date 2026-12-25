@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use webprobe_support::util;
 
-use super::{Head, hmac_sha256, percent_decode, sha256_hex, uri_encode};
+use super::{Head, hmac_sha256, pairs, percent_decode, sha256_hex, uri_encode};
 
 /// AWS Signature Version 4 credentials.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,20 +29,17 @@ impl AwsSigV4 {
     }
 }
 
-fn canonical_query(query: &str) -> String {
-    let mut pairs: Vec<(String, String)> = query
-        .split('&')
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let (n, v) = p.split_once('=').unwrap_or((p, ""));
+fn canonical_query(query: &[u8]) -> String {
+    let mut encoded: Vec<(String, String)> = pairs(query)
+        .map(|(n, v)| {
             (
                 uri_encode(&percent_decode(n), false),
                 uri_encode(&percent_decode(v), false),
             )
         })
         .collect();
-    pairs.sort();
-    let joined: Vec<String> = pairs.iter().map(|(n, v)| format!("{n}={v}")).collect();
+    encoded.sort();
+    let joined: Vec<String> = encoded.iter().map(|(n, v)| format!("{n}={v}")).collect();
     joined.join("&")
 }
 
@@ -79,10 +76,10 @@ pub fn aws_sign(raw: &[u8], cfg: &AwsSigV4, now: OffsetDateTime) -> Vec<u8> {
     let uri = if s3 {
         uri_encode(&percent_decode(path), true)
     } else {
-        uri_encode(path.as_bytes(), true)
+        uri_encode(path, true)
     };
     let mut signed: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for (k, v) in &head.headers {
+    for (k, v) in &head.headers() {
         let name = k.to_ascii_lowercase();
         if name == "host" || name == "content-type" || name.starts_with("x-amz-") {
             let value = v.split_whitespace().collect::<Vec<_>>().join(" ");

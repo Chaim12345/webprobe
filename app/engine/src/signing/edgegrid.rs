@@ -86,17 +86,17 @@ impl EdgeGrid {
                 Some(format!("{}:{value}", name.trim().to_ascii_lowercase()))
             })
             .collect();
-        let data = [
+        let mut data = format!(
+            "{}\t{}\t{host}\t",
             head.method.to_ascii_uppercase(),
-            if to.https { "https" } else { "http" }.to_string(),
-            host,
-            head.resource().to_string(),
-            headers.join("\t"),
-            content_hash,
-            auth.clone(),
-        ]
-        .join("\t");
-        let signature = util::b64_encode(&hmac_sha256(key.as_bytes(), data.as_bytes()));
+            if to.https { "https" } else { "http" }
+        )
+        .into_bytes();
+        data.extend_from_slice(&head.resource());
+        data.extend_from_slice(
+            format!("\t{}\t{content_hash}\t{auth}", headers.join("\t")).as_bytes(),
+        );
+        let signature = util::b64_encode(&hmac_sha256(key.as_bytes(), &data));
         head.set("Authorization", format!("{auth}signature={signature}"));
         head.into_bytes()
     }

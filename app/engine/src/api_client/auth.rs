@@ -211,8 +211,8 @@ pub fn hmac_sign(raw: &[u8], cfg: &HmacAuth, now: u64) -> Vec<u8> {
         &cfg.message,
         &[
             ("{method}", head.method.as_bytes()),
-            ("{path}", path.as_bytes()),
-            ("{query}", query.as_bytes()),
+            ("{path}", path),
+            ("{query}", query),
             ("{host}", host.as_bytes()),
             ("{timestamp}", stamp.as_bytes()),
             ("{body_sha256}", body_hash.as_bytes()),
