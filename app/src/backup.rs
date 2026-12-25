@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use webprobe_core::net::ScopeRules;
 use webprobe_core::project::{self, ProjectData, ProjectError, SaveData, SaveDone};
+use webprobe_core::project_files::trust;
 
 use crate::App;
 
@@ -121,22 +122,37 @@ pub fn tick(app: &mut App, temporary: bool) {
         return;
     }
     app.proj.backup_at = Instant::now();
+    let scope = in_scope_only.then(|| app.shared.scope.lock().clone());
+    queue(app, scope);
+}
+
+/// Queue a backup of the session, of what is in `scope` only when there is one.
+fn queue(app: &mut App, scope: Option<ScopeRules>) {
     // As the autosave does it: a long history is gone through on the worker.
     let (data, recorded) = crate::project_io::project_parts(app);
-    let scope = in_scope_only.then(|| app.shared.scope.lock().clone());
+    let project = PathBuf::from(&app.proj.path);
+    let id = webprobe_core::ext_calls::project_id(&app.shared);
     write_backup(
-        Path::new(&app.proj.path),
+        &project.clone(),
         scope,
         Box::new(move || recorded.put_into(data)),
-        Box::new(|result| {
-            if let Err(e) = result {
-                crate::feedback::toast(
-                    crate::feedback::Level::Error,
-                    format!("Project backup failed, the previous backup is kept: {e}"),
-                );
-            }
+        Box::new(move |result| match result {
+            Ok(()) => note_backup(&project, &id),
+            Err(e) => crate::feedback::toast(
+                crate::feedback::Level::Error,
+                format!("Project backup failed, the previous backup is kept: {e}"),
+            ),
         }),
     );
+}
+
+/// The backup of a project this computer saved opens without a question, as
+/// the project does. One that was opened without its settings, and not saved
+/// since, is not known: its backup began as a copy of that file.
+fn note_backup(project: &Path, id: &str) {
+    if trust::is_known(project, id) {
+        trust::note(&backup_path(project), id);
+    }
 }
 
 /// "Delete backup file on clean shutdown": only once the project itself has
@@ -160,6 +176,48 @@ pub fn on_exit(app: &App, saved: bool) {
 mod tests {
     use super::*;
     use webprobe_core::net::{ScopeRule, ScopeRules};
+
+    /// A project that sends all traffic to a proxy: opening one that this
+    /// computer did not save asks first.
+    fn proxied(path: &Path) -> App {
+        let mut app = App::new(crate::net::Shared::in_memory());
+        app.proj.ask_trust = true;
+        app.proj.path = path.display().to_string();
+        {
+            let mut upstream = app.shared.egress.upstream.lock();
+            upstream.kind = webprobe_core::upstream::UpstreamKind::Http;
+            upstream.host = "proxy.example".into();
+            upstream.port = "3128".into();
+        }
+        app
+    }
+
+    /// Whether opening the backup of `path` asks for trust.
+    fn asks(app: &App, path: &Path) -> bool {
+        let backup = backup_path(path);
+        let data = project::load(&backup).expect("the backup loads");
+        !crate::project_trust::question(app, &backup.display().to_string(), &data).is_empty()
+    }
+
+    #[test]
+    fn only_the_backup_of_a_known_project_opens_without_a_question() {
+        for name in ["own.json", "own.wpdb"] {
+            let dir =
+                std::env::temp_dir().join(format!("wp-backup-known-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(name);
+            let mut app = proxied(&path);
+            queue(&mut app, None);
+            project::wait_for_saves();
+            assert!(asks(&app, &path), "{name}: nobody saved this project here");
+            crate::project_io::save_project(&mut app, true).expect("saved");
+            queue(&mut app, None);
+            project::wait_for_saves();
+            assert!(!asks(&app, &path), "{name}: the user's own backup");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 
     #[test]
     fn a_backup_is_a_valid_project_and_a_failed_one_leaves_the_previous() {
