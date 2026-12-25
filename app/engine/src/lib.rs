@@ -59,6 +59,7 @@ pub mod port_scan;
 pub mod project;
 pub mod project_files;
 pub mod recon;
+pub mod reflection;
 pub mod render_page;
 pub mod resource_pool;
 pub mod scan;
