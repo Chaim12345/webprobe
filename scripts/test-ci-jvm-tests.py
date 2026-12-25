@@ -177,7 +177,7 @@ class CorpusGateTests(unittest.TestCase):
         )
 
     def test_the_real_source_has_the_corpus(self):
-        found = module.corpus_tests(module.CORPUS_SOURCE.read_text(encoding="utf-8"))
+        found = module.corpus_tests(module.corpus_source())
         self.assertGreaterEqual(len(found), module.CORPUS_MIN_TESTS)
         self.assertIn("ext_host::tests::montoya_persistence_values_match_burp", found)
         self.assertIn("ext_host::tests::persist_deltas_rebuild_the_bridge_snapshot", found)

@@ -81,17 +81,13 @@ final class Bytes implements ByteArray {
     @Override public int indexOf(ByteArray s, boolean cs, int from, int to) { return Messages.indexOf(d, new Object[] { s, cs, from, to }); }
     @Override public int indexOf(String s, boolean cs, int from, int to) { return Messages.indexOf(d, new Object[] { s, cs, from, to }); }
 
-    @Override
-    public int indexOf(Pattern p) {
+    private static Pattern given(Pattern p) {
         if (p == null) throw npe(NO_PATTERN);
-        return Messages.indexOf(d, new Object[] { p });
+        return p;
     }
 
-    @Override
-    public int indexOf(Pattern p, int from, int to) {
-        if (p == null) throw npe(NO_PATTERN);
-        return Messages.indexOf(d, new Object[] { p, from, to });
-    }
+    @Override public int indexOf(Pattern p) { return Messages.indexOf(d, new Object[] { given(p) }); }
+    @Override public int indexOf(Pattern p, int from, int to) { return Messages.indexOf(d, new Object[] { given(p), from, to }); }
 
     @Override public int countMatches(ByteArray s) { return Messages.countMatches(d, new Object[] { s }); }
     @Override public int countMatches(String s) { return Messages.countMatches(d, new Object[] { s }); }
@@ -100,17 +96,8 @@ final class Bytes implements ByteArray {
     @Override public int countMatches(ByteArray s, boolean cs, int from, int to) { return Messages.countMatches(d, new Object[] { s, cs, from, to }); }
     @Override public int countMatches(String s, boolean cs, int from, int to) { return Messages.countMatches(d, new Object[] { s, cs, from, to }); }
 
-    @Override
-    public int countMatches(Pattern p) {
-        if (p == null) throw npe(NO_PATTERN);
-        return Messages.countMatches(d, new Object[] { p });
-    }
-
-    @Override
-    public int countMatches(Pattern p, int from, int to) {
-        if (p == null) throw npe(NO_PATTERN);
-        return Messages.countMatches(d, new Object[] { p, from, to });
-    }
+    @Override public int countMatches(Pattern p) { return Messages.countMatches(d, new Object[] { given(p) }); }
+    @Override public int countMatches(Pattern p, int from, int to) { return Messages.countMatches(d, new Object[] { given(p), from, to }); }
 
     @Override
     public ByteArray withAppended(byte... more) {

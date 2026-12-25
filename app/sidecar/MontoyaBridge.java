@@ -311,7 +311,7 @@ public class MontoyaBridge {
                 case "menu-invoke" -> Ui.invoke(mid, Wire.str(msg, "item", ""));
                 case "hotkey" -> Ui.hotkey(mid, msg);
                 case "editors" -> Ui.editors(mid, msg);
-                case "editor-get" -> Ui.edited(mid);
+                case "editor-get" -> Ui.edited(mid, Boolean.TRUE.equals(msg.get("now")));
                 case "scan-active" -> Engine.scanActive(mid, msg);
                 case "scan-passive" -> Engine.scanPassive(mid, msg);
                 case "scan-active-received", "scan-passive-received" -> {

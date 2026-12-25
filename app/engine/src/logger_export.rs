@@ -262,21 +262,17 @@ impl Sink {
         let target = store.lock().logger.next_id.saturating_sub(1);
         loop {
             let (rows, missed) = {
-                let state = store.lock();
+                let mut state = store.lock();
                 if state.loaded != self.loaded {
                     // Another project's saved rows are not new traffic.
                     self.loaded = state.loaded;
                     self.cursor = state.logger.next_id.saturating_sub(1);
                     break;
                 }
-                let entries = &state.logger.entries;
-                let from = entries.partition_point(|e| e.id <= self.cursor);
-                let rows: Vec<LogEntry> = entries
-                    .range(from..)
-                    .take_while(|e| e.id <= target)
-                    .take(BATCH)
-                    .cloned()
-                    .collect();
+                let items = state.items(&shared.history);
+                let new = (self.cursor.saturating_add(1), target);
+                let rows = state.logger.rows(new.0..=new.1, &items).take(BATCH);
+                let rows: Vec<LogEntry> = rows.collect();
                 let missed = rows.first().map_or(0, |e| e.id - self.cursor - 1);
                 (rows, missed)
             };

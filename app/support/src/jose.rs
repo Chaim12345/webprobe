@@ -28,14 +28,14 @@ pub enum Curve {
 }
 
 impl Curve {
-    fn size(self) -> usize {
+    pub(crate) fn size(self) -> usize {
         match self {
             Curve::P256 => 32,
             Curve::P384 => 48,
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Curve::P256 => "P-256",
             Curve::P384 => "P-384",
@@ -342,6 +342,47 @@ pub fn parse_key(text: &str) -> Result<Key, SignError> {
     }
 }
 
+/// An EC key taken apart: the uncompressed public point, and the private
+/// scalar when the key has one.
+pub(crate) struct EcParts<'a> {
+    pub curve: Curve,
+    pub point: &'a [u8],
+    pub private: Option<&'a [u8]>,
+}
+
+/// The key types [`generate`] makes.
+pub const GENERATED: &[&str] = &["RSA 2048", "EC P-256", "EC P-384"];
+
+fn private_pem(pkcs8: &[u8]) -> String {
+    crate::jwt::spki_pem(pkcs8).replace("PUBLIC KEY", "PRIVATE KEY")
+}
+
+/// A new private key of one of the [`GENERATED`] types, as PKCS#8 PEM.
+pub fn generate(kind: &str) -> Result<String, SignError> {
+    let rng = ring::rand::SystemRandom::new();
+    let ec = |alg| {
+        sig::EcdsaKeyPair::generate_pkcs8(alg, &rng)
+            .map(|doc| private_pem(doc.as_ref()))
+            .map_err(|_| SignError::from("the EC key could not be generated"))
+    };
+    match kind {
+        "RSA 2048" => {
+            use rsa::pkcs8::EncodePrivateKey;
+            let key = rsa::PrivateKey::new(&mut crate::tls::OsRandom, 2048)
+                .map_err(|e| SignError(format!("the RSA key could not be generated: {e}")))?;
+            let der = key
+                .to_pkcs8_der()
+                .map_err(|e| SignError(format!("the RSA key could not be encoded: {e}")))?;
+            Ok(private_pem(der.as_bytes()))
+        }
+        "EC P-256" => ec(&sig::ECDSA_P256_SHA256_FIXED_SIGNING),
+        "EC P-384" => ec(&sig::ECDSA_P384_SHA384_FIXED_SIGNING),
+        other => Err(SignError(format!(
+            "no key of type {other:?} can be generated"
+        ))),
+    }
+}
+
 impl Key {
     pub fn is_private(&self) -> bool {
         match &self.0 {
@@ -460,6 +501,57 @@ impl Key {
                     .is_ok()
             }
         })
+    }
+
+    /// The JWE key management algorithms this key works with.
+    pub fn encryption_algorithms(&self) -> &'static [&'static str] {
+        match &self.0 {
+            Material::Rsa { .. } => &[
+                "RSA-OAEP",
+                "RSA-OAEP-256",
+                "RSA-OAEP-384",
+                "RSA-OAEP-512",
+                "RSA1_5",
+            ],
+            Material::Ec { .. } => &[
+                "ECDH-ES",
+                "ECDH-ES+A128KW",
+                "ECDH-ES+A192KW",
+                "ECDH-ES+A256KW",
+            ],
+        }
+    }
+
+    /// The PKCS#1 `RSAPrivateKey` of a private RSA key.
+    pub(crate) fn rsa_private_der(&self) -> Option<&[u8]> {
+        match &self.0 {
+            Material::Rsa { private, .. } => private.as_deref(),
+            Material::Ec { .. } => None,
+        }
+    }
+
+    /// The PKCS#1 `RSAPublicKey` of an RSA key.
+    pub(crate) fn rsa_public_pkcs1_der(&self) -> Option<Vec<u8>> {
+        match &self.0 {
+            Material::Rsa { n, e, .. } => Some(der(0x30, &[der_uint(n), der_uint(e)].concat())),
+            Material::Ec { .. } => None,
+        }
+    }
+
+    /// The parts of an EC key.
+    pub(crate) fn ec_parts(&self) -> Option<EcParts<'_>> {
+        match &self.0 {
+            Material::Ec {
+                curve,
+                point,
+                private,
+            } => Some(EcParts {
+                curve: *curve,
+                point,
+                private: private.as_deref(),
+            }),
+            Material::Rsa { .. } => None,
+        }
     }
 
     /// The public key as a JWK.
@@ -591,6 +683,22 @@ mod tests {
         // The same key as a public JWK verifies what the private one signed.
         let public = parse_key(&key.public_jwk().to_string()).unwrap();
         assert!(public.verify("RS256", input, &got).unwrap());
+    }
+
+    #[test]
+    fn a_generated_key_is_private_and_signs_what_its_public_half_verifies() {
+        for (&kind, alg) in GENERATED.iter().zip(["PS256", "ES256", "ES384"]) {
+            let pem = generate(kind).unwrap();
+            let key = parse_key(&pem).unwrap();
+            assert!(key.is_private(), "{kind}");
+            assert_eq!(key.type_name(), kind.trim_end_matches(" 2048"));
+            let signature = key.sign(alg, b"data").unwrap();
+            let public = parse_key(&key.public_pem()).unwrap();
+            assert!(!public.is_private());
+            assert!(public.verify(alg, b"data", &signature).unwrap(), "{kind}");
+            assert_ne!(generate(kind).unwrap(), pem, "{kind}");
+        }
+        assert!(generate("EC P-521").is_err());
     }
 
     #[test]

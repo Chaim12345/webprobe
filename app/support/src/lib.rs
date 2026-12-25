@@ -36,6 +36,7 @@ pub mod issues;
 pub mod jdk;
 pub mod jdk_pins;
 pub mod jose;
+pub mod jwe;
 pub mod jwt;
 pub mod logger;
 pub mod math;

@@ -61,7 +61,7 @@ pub struct AuditPlan {
 }
 
 crate::net::tool_slot!(
-    pub(crate) AuditPlans(Mutex<HashMap<u64, AuditPlan>>)
+    pub AuditPlans(Mutex<HashMap<u64, AuditPlan>>)
 );
 
 /// Whether an audit may start.

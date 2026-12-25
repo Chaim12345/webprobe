@@ -60,7 +60,7 @@ pub use webprobe_engine::port_scan;
 pub use webprobe_engine::recon;
 pub use webprobe_engine::render_page;
 /// The smuggling and desync checks on one chosen request.
-pub use webprobe_engine::scan::checks::smuggling_probe;
+pub use webprobe_engine::scan::smuggling_probe;
 pub use webprobe_engine::sensitive;
 pub use webprobe_engine::steady;
 pub use webprobe_engine::subdomains;
@@ -169,7 +169,6 @@ mod framing_fixtures_tests;
 #[cfg(test)]
 mod framing_keepalive_tests;
 #[cfg(test)]
-mod fuzz_tests;
 #[cfg(test)]
 mod parser_fuzz_tests;
 #[cfg(test)]
@@ -189,6 +188,12 @@ pub use webprobe_engine::host_probe_state;
 /// and the browser crawl driver. The desktop app and the headless runner
 /// call this once at start-up, before the first `net::Shared`; calling it
 /// twice is harmless (each seam keeps its first registration).
+///
+/// The scan checks are not registered here: they are in crates above the
+/// engine that core does not depend on, so that a change in a check does not
+/// compile core again. A program that scans also calls
+/// `webprobe_active_checks::register` and `webprobe_passive_checks::register`;
+/// without them an audit fails with an error.
 pub fn register_runtime() {
     scan::register_scan_hooks();
     scan::register_task_ops();

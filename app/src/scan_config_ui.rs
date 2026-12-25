@@ -536,6 +536,8 @@ mod tests {
     /// override sections, so the desktop sets what a configuration file can.
     #[test]
     fn the_editor_shows_error_handling_and_frequent_points() {
+        webprobe_active_checks::register();
+        webprobe_passive_checks::register();
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 4000.0));
         let mut config = crate::scan_config::ScanConfig::default();
@@ -580,6 +582,8 @@ mod tests {
     /// #1872: an individual selection starts empty and offers every type.
     #[test]
     fn an_individual_selection_lists_every_issue_type() {
+        webprobe_active_checks::register();
+        webprobe_passive_checks::register();
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         let mut selected = Default::default();

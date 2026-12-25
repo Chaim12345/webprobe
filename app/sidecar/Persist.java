@@ -26,7 +26,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.ListIterator;
 import java.util.Objects;
@@ -538,20 +537,24 @@ final class Persist {
             if (file == null) return s;
             String base = file.getFileName().toString();
             Path own = file.resolveSibling(base.substring(0, base.length() - 5) + ".settings-" + k.replaceAll("[^A-Za-z0-9._ -]", "_") + ".json");
-            if (Files.isRegularFile(own)) {
-                try {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> json = (Map<String, Object>) Wire.Json.parseExact(Files.readString(own, StandardCharsets.UTF_8));
-                    fromJson(s, json);
-                } catch (Exception e) {
-                    Logs.error("[bridge] could not read settings " + own + ": " + e);
-                }
-            }
-            s.frame = "prefs";
-            s.fileKey = own.getFileName().toString();
-            s.deltaSink = Wire::send;
+            keepIn(s, own, "settings");
             return s;
         });
+    }
+
+    /** Fill a store from its file. M5 (#635, ADR 0004): WebProbe owns the
+     *  file. Each change goes to it as one prefs.put / prefs.delete frame;
+     *  this side never writes. */
+    @SuppressWarnings("unchecked")
+    private static void keepIn(Store s, Path file, String what) {
+        try {
+            if (Files.isRegularFile(file)) fromJson(s, (Map<String, Object>) Wire.Json.parseExact(Files.readString(file, StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            Logs.error("[bridge] could not read " + what + " " + file + ": " + e);
+        }
+        s.frame = "prefs";
+        s.fileKey = file.getFileName().toString();
+        s.deltaSink = Wire::send;
     }
 
     // ------------------------------------------------------------ preferences
@@ -562,22 +565,7 @@ final class Persist {
         if (prefs != null) return prefs;
         Store s = new Store();
         Path file = prefsFile();
-        if (file != null && Files.isRegularFile(file)) {
-            try {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> json = (Map<String, Object>) Wire.Json.parseExact(Files.readString(file, StandardCharsets.UTF_8));
-                fromJson(s, json);
-            } catch (Exception e) {
-                Logs.error("[bridge] could not read preferences " + file + ": " + e);
-            }
-        }
-        // M5 (#635, ADR 0004): WebProbe owns the file. Each change goes to it
-        // as one prefs.put / prefs.delete frame; this side never writes.
-        if (file != null) {
-            s.frame = "prefs";
-            s.fileKey = file.getFileName().toString();
-            s.deltaSink = Wire::send;
-        }
+        if (file != null) keepIn(s, file, "preferences");
         prefs = (Preferences) store(s, Preferences.class);
         return prefs;
     }
