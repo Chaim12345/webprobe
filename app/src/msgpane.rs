@@ -95,6 +95,9 @@ pub struct PaneState {
     /// them (#2047): the views show and change these, and a pane without them
     /// looks the body up by its text ([`hex_bytes`]).
     pub(crate) raw: Option<Vec<u8>>,
+    /// The "Reflections" button (#2101), in a pane whose caller offers it
+    /// before each call.
+    pub(crate) reflections: crate::reflections_ui::Slot,
 }
 
 /// What an editable pane keeps until its text, the search or the colours
@@ -153,6 +156,7 @@ impl Default for PaneState {
             work: FrameWork::default(),
             edit: EditCache::default(),
             raw: None,
+            reflections: Default::default(),
         }
     }
 }
@@ -489,7 +493,7 @@ impl FrameWork {
     }
 }
 
-type Lines = std::sync::Arc<Vec<(LineKind, String)>>;
+type Lines = crate::reflections_ui::Lines<LineKind>;
 type LineRanges = std::sync::Arc<Vec<Vec<(usize, usize)>>>;
 /// #1398 highlight ranges and where they fall in the lines (`None`: nowhere).
 type MarksCache = (Vec<(usize, usize)>, Option<LineRanges>);
@@ -1287,7 +1291,7 @@ fn hex_row(offset: usize, chunk: &[u8], digits: usize) -> String {
 }
 
 /// `bytes` as text in the character set Settings names.
-fn display_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+pub(crate) fn display_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     crate::ui_prefs::with(|p| {
         webprobe_core::charset::display_text(bytes, p.editor.display_charset())
     })
@@ -1592,6 +1596,11 @@ fn text_view(
     } else {
         cache.marks(bytes, &lines, &st.marks, &mut st.work)
     };
+    // #2101: found for these lines; the view and what Settings makes of it
+    // name them, the caller's key names the message.
+    let view = format!("{pretty}|{}", cache.generation);
+    let reflected = st.reflections.found(ui.ctx(), &view, Some(&lines));
+    let reflected = reflected.filter(|_| !st.show_np);
     let suffix = if st.show_np { NP_SUFFIX } else { "" };
     let total_rows = rows.rows();
     // At least as tall as the pane, so a drag or a right-click below a
@@ -1729,8 +1738,9 @@ fn text_view(
             |at: &egui::Pos2| at.x >= text_left && at.y < rect.top() + total_rows as f32 * row_h;
         let hover = response.hover_pos().filter(in_text);
         let idle = !st.show_np && !ui.input(|i| i.pointer.any_down());
+        let decode = crate::ui_prefs::with(|p| p.editor.decode_on_hover);
         if let Some(at) = hover.filter(|_| idle)
-            && crate::ui_prefs::with(|p| p.editor.decode_on_hover)
+            && (decode || reflected.is_some())
         {
             let rested = ui.input(|i| i.pointer.time_since_last_movement());
             if rested < HOVER_REST {
@@ -1738,7 +1748,12 @@ fn text_view(
                 ui.ctx().request_repaint_after(left);
             } else {
                 let at = place(at);
-                decoded_tooltip(ui, &response, &lines[at.line].1, at.byte);
+                let on_mark = reflected.as_ref().is_some_and(|found| {
+                    crate::reflections_ui::tooltip(ui, &response, found, at.line, at.byte)
+                });
+                if decode && !on_mark {
+                    decoded_tooltip(ui, &response, &lines[at.line].1, at.byte);
+                }
             }
         }
     }
@@ -1858,11 +1873,18 @@ fn text_view(
             } else {
                 window_hits(text, suffix, (a, b), &st.search, st.case_sensitive)
             };
-            let seg_marks = line_marks
+            let mut seg_marks = line_marks
                 .as_ref()
                 .and_then(|m| m.get(line))
                 .map(|m| clip_ranges(m, a, b))
                 .unwrap_or_default();
+            if let Some(found) = &reflected {
+                let here = found
+                    .marks(line)
+                    .iter()
+                    .map(|&(s, e, _)| (s.max(a), e.min(b)));
+                seg_marks.extend(here.filter(|(s, e)| s < e).map(|(s, e)| (s - a, e - a)));
+            }
             let seg_spans: Vec<(usize, usize, Color32)> = match &tokens {
                 Some(tokens) if *kind != LineKind::Header => {
                     tokens.spans(line, (a, b), &ec, spans[0].2)
@@ -2155,6 +2177,7 @@ pub fn message_pane_ex(
     let width = ui.available_width();
     st.work = FrameWork::default();
     let page_from = st.page_from.take();
+    let reflections = st.reflections.take_offer() && bytes.is_some();
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
         egui::Layout::top_down(egui::Align::Min),
@@ -2197,7 +2220,8 @@ pub fn message_pane_ex(
                     st.editor_picked = crate::ext_follow::buttons(ui, &st.editors);
                     // The toggles only where they fit: in a narrow pane they used
                     // to sit on top of the last view tab.
-                    if ui.available_width() < 96.0 {
+                    let room = ui.available_width();
+                    if room < 96.0 {
                         return;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2206,6 +2230,9 @@ pub fn message_pane_ex(
                             .on_hover_text("Show non-printable characters");
                         ui.toggle_value(&mut st.wrap, RichText::new("wrap").size(11.0))
                             .on_hover_text("Wrap lines");
+                        if reflections && room >= 96.0 + crate::reflections_ui::BUTTON_ROOM {
+                            st.reflections.button(ui);
+                        }
                     });
                 })
                 .response
@@ -2237,6 +2264,11 @@ pub fn message_pane_ex(
             };
             let total_len = full_bytes.len();
             let (bytes, clipped) = preview_of(full_bytes);
+            if reflections && st.view >= 2 {
+                // No lines to mark: the button still counts.
+                st.reflections
+                    .found(ui.ctx(), "none", None::<&Lines>);
+            }
             let scroll = egui::ScrollArea::both()
                 .id_salt(id)
                 .max_height(body_h)
@@ -4099,6 +4131,53 @@ mod tests {
             .collect();
         out.drop_without_applying_deltas();
         texts
+    }
+
+    /// #2101: in a narrow pane the "Reflections" button is left out before it
+    /// would sit on the last view tab, and the other toggles stay.
+    #[test]
+    fn the_reflections_button_is_never_on_a_tab() {
+        // As large as the app draws them, in both densities.
+        for density in [theme::Density::Compact, theme::Density::Comfortable] {
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx, None);
+            theme::apply_as(&ctx, theme::Palette::Light, density, 1.0);
+            let mut st = PaneState::default();
+            let (mut with, mut without) = (0, 0);
+            for width in 250..500 {
+                let size = egui::vec2(width as f32, 400.0);
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let msg = b"HTTP/1.1 200 OK\r\n\r\nhi";
+                let out = ctx.run_ui(raw, |ui| {
+                    st.reflections
+                        .offer(|| unreachable!("off"), || unreachable!("off"));
+                    message_pane(ui, "narrow", "Response", Some(msg), &mut st, true, 380.0);
+                });
+                let place = |text: &str| {
+                    out.shapes.iter().find_map(|cs| match &cs.shape {
+                        egui::epaint::Shape::Text(t) if t.galley.text() == text => {
+                            Some(t.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                };
+                let tab = place("Render").expect("the last tab");
+                match place(theme::icon::FLIP_HORIZONTAL) {
+                    Some(button) => {
+                        with += 1;
+                        let frame = button.left() - ctx.global_style().spacing.button_padding.x;
+                        let gap = frame - tab.right();
+                        assert!(gap >= 8.0, "{width}: a gap of {gap}");
+                    }
+                    None => without += 1,
+                }
+                out.drop_without_applying_deltas();
+            }
+            assert!(with > 0 && without > 0, "{with} {without}");
+        }
     }
 
     /// #1704: the gutter's line stays beside the numbered lines and does
