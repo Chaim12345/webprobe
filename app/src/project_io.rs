@@ -831,6 +831,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
         kept: project::kept::of(&app.shared).to_vec(),
         held_back: app.proj.held_back.clone(),
         jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
+        sensitive: (*webprobe_core::sensitive::current(&app.shared)).clone(),
         authz: (*webprobe_core::authz::current(&app.shared)).clone(),
         ..project::ProjectData::default()
     }
@@ -1235,6 +1236,8 @@ pub(crate) fn apply_project_with(
         project::kept::replace(&app.shared, data.kept.clone());
         app.proj.held_back = data.held_back.clone();
         webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());
+        webprobe_core::sensitive::replace(&app.shared, data.sensitive.clone());
+        webprobe_core::sensitive::follow_new_traffic(&app.shared);
         webprobe_core::authz::replace(&app.shared, data.authz.clone());
         // Cross-response passive state belongs to the project it was built in.
         app.shared.passive().clear();

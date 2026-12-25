@@ -72,6 +72,7 @@ mod scan_lifecycle;
 mod scan_resolver;
 pub mod scan_send;
 pub mod search;
+pub mod sensitive;
 pub mod steady;
 pub mod subdomains;
 pub mod target_analysis;
