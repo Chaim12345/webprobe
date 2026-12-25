@@ -27,6 +27,7 @@ new Image().src = '/seen?page=' + encodeURIComponent(location.pathname) + '&watc
 // A page out of scope that goes to one in scope, and meanwhile tries to pass
 // off a result of its own.
 if (location.pathname === '/out/forger') { setTimeout(function () { location = '/in/slow#canary77'; }, 300); }
+if (location.pathname === '/in/router') { history.pushState(null, '', '/in/route/2' + location.hash); document.getElementById('a').innerHTML = 'route ' + location.hash; }
 if (location.pathname === '/in/leaves') { setTimeout(function () { location = '/out/page?x=canary77#canary77'; }, 300); }
 setInterval(function () {
   Object.getOwnPropertyNames(window).forEach(function (n) {
@@ -62,7 +63,12 @@ fn site() -> (u16, Arc<Mutex<Vec<String>>>) {
                 if line.starts_with("GET /in/slow") {
                     std::thread::sleep(Duration::from_millis(700));
                 }
-                log.lock().push(line);
+                log.lock().push(line.clone());
+                if line.starts_with("GET /in/redirect") {
+                    let moved = "HTTP/1.1 302 Found\r\nLocation: /in/landed#canary77\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(moved.as_bytes());
+                    return;
+                }
                 let answer = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: seen=canary77; Path=/in\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
                     PAGE.len()
@@ -198,6 +204,17 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
             .filter(|v| v.url.contains("/in/again"))
             .flat_map(|v| &v.findings)
             .any(|f| f.name == "document.cookie" && !f.stack.is_empty())
+    });
+
+    // A page that is reached through a redirect, and one that changes its
+    // own address before it writes the canary.
+    open_tab(&shared, &format!("{origin}/in/redirect"));
+    wait_for("the page behind the redirect", || seen("/in/landed", true));
+    open_tab(&shared, &format!("{origin}/in/router#canary77"));
+    wait_for("the page that changed its address", || {
+        (results(&shared).visits.iter())
+            .flat_map(|v| &v.findings)
+            .any(|f| f.name == "element.innerHTML" && f.frame_url.contains("/in/route/2"))
     });
 
     // A page out of scope does the same and is not watched: nothing of it

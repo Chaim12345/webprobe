@@ -21,6 +21,8 @@ use super::{Finding, Kind, MAX_FINDINGS, SINKS, SOURCES, Settings, Slot};
 
 /// The addresses of documents found in scope that a session remembers.
 const MAX_ALLOWED: usize = 64;
+/// The held requests in scope that may wait for their document at a time.
+const MAX_APPROVED: usize = 256;
 /// The calls of the reporting function by a page itself that are counted for
 /// one page before WebProbe stops listening to that tab.
 pub(crate) const MAX_FORGED: u64 = 1000;
@@ -91,6 +93,15 @@ fn random_hex() -> String {
 /// `url` without its `#fragment`.
 fn without_fragment(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
+}
+
+/// The scheme, host and port of `url`: what stands before its path.
+fn origin(url: &str) -> &str {
+    let start = url.find("://").map_or(0, |at| at + 3);
+    let end = url[start..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |at| start + at);
+    &url[..end]
 }
 
 /// At most `max` bytes of `text`, cut at a character.
@@ -269,13 +280,14 @@ impl Driver {
         match (message["method"].as_str().unwrap_or(""), session) {
             ("Target.attachedToTarget", parent) => self.attached(parent, params),
             ("Target.detachedFromTarget", _) => {
-                if let Some(gone) = params["sessionId"]
-                    .as_str()
-                    .and_then(|s| self.sessions.remove(s))
+                if let Some(id) = params["sessionId"].as_str()
+                    && let Some(gone) = self.sessions.remove(id)
                 {
                     for frame in gone.frames {
                         self.documents.remove(&frame);
+                        self.approved.remove(&frame);
                     }
+                    self.adding.retain(|_, (session, _, _)| session != id);
                 }
             }
             ("Fetch.requestPaused", Some(session)) => self.paused(&session, params),
@@ -462,6 +474,11 @@ impl Driver {
         }
         if in_scope {
             *self.slot.watching.lock() = capped(&url, MAX_URL);
+            // A request that never becomes a document (a download) stays
+            // here; they are not kept without end.
+            if self.approved.len() >= MAX_APPROVED {
+                self.approved.clear();
+            }
             self.approved.insert(frame, url);
         } else {
             self.approved.remove(&frame);
@@ -568,7 +585,13 @@ impl Driver {
         };
         let value = message["v"].as_str()?;
         let frame_url = message["u"].as_str()?;
-        if !value.contains(&self.settings.canary) || without_fragment(frame_url) != document.url {
+        // A document can change its own address (`history.pushState`), but
+        // never the site it is on, and it has to stay in scope.
+        let moved = without_fragment(frame_url) != document.url;
+        if !value.contains(&self.settings.canary)
+            || origin(frame_url) != origin(&document.url)
+            || moved && !self.in_scope(without_fragment(frame_url))
+        {
             return None;
         }
         let finding = Finding {

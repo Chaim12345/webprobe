@@ -335,7 +335,7 @@ fn a_result_counts_only_with_the_secret_a_known_name_the_canary_and_the_scope() 
             "sink",
             "element.innerHTML",
             "canary77",
-            "http://in.test/other",
+            "http://other.test/page",
         ),
         "not json".to_string(),
     ] {
@@ -424,6 +424,43 @@ fn a_report_is_taken_only_from_a_document_that_was_checked() {
     bench.context = 99;
     bench.script_reports(&good);
     assert_eq!(taken(&bench), (0, 2));
+
+    // A page that changed its own address is still the same document, as
+    // long as it stays on its site and in scope.
+    let mut bench = Bench::new();
+    bench.load(page);
+    bench.script_reports(&message(
+        "sink",
+        "eval",
+        "canary77",
+        "http://in.test/route/2#x",
+    ));
+    assert_eq!(taken(&bench), (1, 0));
+    bench.script_reports(&message(
+        "sink",
+        "eval",
+        "canary77",
+        "http://other.test/page",
+    ));
+    bench.script_reports(&message(
+        "sink",
+        "eval",
+        "canary77",
+        "http://in.test:81/page",
+    ));
+    assert_eq!(taken(&bench), (1, 2));
+    bench
+        .shared
+        .scope
+        .lock()
+        .add_url("http://in.test/admin", false);
+    bench.script_reports(&message(
+        "sink",
+        "eval",
+        "canary77",
+        "http://in.test/admin/x",
+    ));
+    assert_eq!(taken(&bench), (1, 3));
 
     // The page left the scope after it was loaded.
     let mut bench = Bench::new();
