@@ -767,7 +767,8 @@ pub fn cookie_parent_domain(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
         let Some(d) = ck.domain.as_deref().map(str::to_lowercase) else {
             continue;
         };
-        if !(d.len() < host.len() && host.ends_with(&d)) {
+        // An empty Domain is ignored by browsers (RFC 6265, 5.2.3).
+        if d.trim_matches(['.', ' ']).is_empty() || !(d.len() < host.len() && host.ends_with(&d)) {
             continue;
         }
         let head = "The following cookie was issued by the application and is scoped to a parent of the issuing domain:<ul>";

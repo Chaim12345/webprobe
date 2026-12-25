@@ -1796,6 +1796,9 @@ impl PointCheck for TemplateInjection {
     }
 }
 
+/// Added to an XSS issue whose payload came back in another letter case.
+const OTHER_CASE: &str = " It came back in another letter case. Markup has no case; script in it has to be written without letters, or as character references in an event handler.";
+
 /// Reflected XSS, Burp's breakout engine (burp.Zi6p).
 pub struct ReflectedXss;
 
@@ -1941,8 +1944,10 @@ impl PointCheck for ReflectedXss {
                     &cx.entry,
                     ip,
                     format!(
-                        "Payload {:?} was reflected unencoded in the response, in reflection context {}.{note}",
-                        hit.payload, hit.context
+                        "Payload {:?} was reflected unencoded in the response, in reflection context {}.{}{note}",
+                        hit.payload,
+                        hit.context,
+                        if hit.other_case { OTHER_CASE } else { "" }
                     ),
                 )
                 .with_evidence(evidence([rec.last(&hit.payload)])),
@@ -2107,11 +2112,12 @@ impl StoredCheck for StoredXss {
                 &pair.item.entry,
                 ip,
                 format!(
-                    "Payload {:?} submitted in the {} was stored and returned unencoded (context {}) in the response to the later request {retrieval:?} ({}).",
+                    "Payload {:?} submitted in the {} was stored and returned unencoded (context {}) in the response to the later request {retrieval:?} ({}).{}",
                     hit.payload,
                     ip.describe_short(false),
                     hit.context,
-                    pair.retrieval.url()
+                    pair.retrieval.url(),
+                    if hit.other_case { OTHER_CASE } else { "" }
                 ),
             )
             .with_evidence(ev)]);
@@ -2770,7 +2776,19 @@ impl PointCheck for SqlErrorInjection {
             Some(String::from_utf8_lossy(&resp).into_owned())
         };
         let baseline_full = String::from_utf8_lossy(&cx.baseline.raw).into_owned();
-        if let Some(hit) = run_sql_error_check(&ip.value, &baseline_full, cx.settings.speed, send) {
+        let hit = run_sql_error_check(&ip.value, &baseline_full, cx.settings.speed, send);
+        // #2183: an XPath exception is the XPath check's finding. The quote
+        // breaks out of an XPath string there, not out of SQL, and the other
+        // SQL tests would read the same expression as theirs.
+        let of_xpath = hit.as_ref().is_some_and(|hit| {
+            let answer = rec.last(&hit.payload).and_then(|e| e.response);
+            let (_, base) = status_body(&cx.baseline.raw);
+            hit.database == "General"
+                && answer.is_some_and(|r| xpath_error_in(status_body(&r).1, base).is_some())
+        });
+        if of_xpath {
+            pt.sqli_reported = true;
+        } else if let Some(hit) = hit {
             // burp.Zh6 issue text: flag 32 (database error) / 64 (general error).
             let general = hit.database == "General";
             // The point as Burp names it (burp.Zsg0.Zj): "<b>q</b> parameter",

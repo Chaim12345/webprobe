@@ -197,6 +197,8 @@ pub struct StoredXssHit {
     pub context: u8,
     /// Which retrieval request showed the stored payload.
     pub retrieval: usize,
+    /// It came back in another letter case (`<SCRIPT>`).
+    pub other_case: bool,
 }
 
 /// Stored XSS the way burp.Zi6p runs it in a stored context: the same
@@ -222,7 +224,8 @@ where
     }
     let marker = rnd_lower(10);
     send(&format!("{value}{marker}"))?;
-    let at = (0..retrievals).find(|&i| retrieve(i).is_some_and(|r| contains(&r, &marker)))?;
+    let shows = |r: Vec<u8>| contains(&r.to_ascii_lowercase(), &marker);
+    let at = (0..retrievals).find(|&i| retrieve(i).is_some_and(shows))?;
     let hit = webprobe_xss::run_xss_check(value, |p| {
         send(p)?;
         retrieve(at)
@@ -231,6 +234,7 @@ where
         payload: hit.payload,
         context: hit.context,
         retrieval: at,
+        other_case: hit.other_case,
     })
 }
 
@@ -969,6 +973,11 @@ mod tests {
             .expect("stored unencoded comment is stored XSS");
         assert_eq!(hit.retrieval, 0);
         assert_eq!(hit.context, 19);
+        assert!(!hit.other_case);
+        // #2183: a page that shows the comment in upper case.
+        let upper = |_: usize| ok(&format!("<p>{}</p>", store.borrow().to_uppercase()));
+        let hit = run_stored_xss_check("hello", 1, send, upper).expect("markup has no case");
+        assert!(hit.other_case);
         // The page HTML-encodes the stored comment: stored, but not XSS.
         let store = RefCell::new(String::new());
         let send = |v: &str| {

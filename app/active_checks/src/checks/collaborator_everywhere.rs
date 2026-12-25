@@ -213,7 +213,7 @@ impl RequestCheck for CollaboratorEverywhere {
             ctx.sni = probe.sni.clone();
             let resp = cx.exchange_with(probe.request.as_bytes(), &ctx).resp;
             for (slot, shown, label) in &probe.ids {
-                let Some((_, token, _)) = find(slot) else {
+                let Some((_, token, domain)) = find(slot) else {
                     continue;
                 };
                 let mut issue = mk(
@@ -233,7 +233,10 @@ impl RequestCheck for CollaboratorEverywhere {
                     .oob
                     .register_delivered(token.clone(), None, issue, delivery);
                 if let Some(r) = resp.as_deref()
-                    && inband_hit(r, &token)
+                    && fetched_in_band(r, &token, |host| {
+                        let control = probe.request.replace(domain.as_str(), host);
+                        cx.exchange_with(control.as_bytes(), &ctx).resp
+                    })
                 {
                     let mut i = oob_resource_load_issue(
                         &cx.entry,
@@ -258,6 +261,24 @@ pub fn inband_hit(resp: &[u8], token: &str) -> bool {
             .to_ascii_lowercase()
             .windows(marker.len())
             .any(|w| w == marker.as_bytes())
+}
+
+/// Whether `resp` holds what the Collaborator serves for `token` because the
+/// application fetched it. That content is the token reversed, which a page
+/// that turns its input round shows as well (#2183): `with_host` sends the
+/// same probe for a host that does not exist, and an answer that has that
+/// name reversed proves nothing was fetched.
+pub fn fetched_in_band(
+    resp: &[u8],
+    token: &str,
+    with_host: impl FnOnce(&str) -> Option<Vec<u8>>,
+) -> bool {
+    if !inband_hit(resp, token) {
+        return false;
+    }
+    let word = webprobe_support::util::rnd_id(20);
+    let control = with_host(&format!("{word}.invalid"));
+    !control.is_some_and(|r| inband_hit(&r, &word))
 }
 
 /// "Out-of-band resource load (HTTP)" found in-band, in burp.Zwu1's words:
