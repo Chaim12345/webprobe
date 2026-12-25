@@ -11,6 +11,7 @@ The new tool tab **Locator** replaces the Search window. It searches the whole p
 | Parameters | request parameters by name, value or `name=value`, as sent and decoded: query, form, multipart, JSON (`user.id` or `id`), XML and cookies |
 
 - The menus' *Find comments*, *Find scripts* and *Find references* open the Locator on the branch or item they were chosen on.
+- A WebSocket message has a host and no path, so a "Where" with a path leaves the messages out.
 - "+" puts another search beside the ones there are, up to 20.
 - Pages found by a crawl are searched too. A page that is in the history as well is listed once.
 - Comments, scripts, references and parameters list a finding once for each URL. They leave out the Scanner's own requests, whose payloads are not the site's; a text search has them.

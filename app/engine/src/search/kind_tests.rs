@@ -302,6 +302,22 @@ fn deleted_rows_bring_nothing_back_and_hide_nothing() {
     assert_eq!(look(&mut kept, &shared), (vec![4], vec![]));
 }
 
+/// A row has the number its exchange began with, and is added when it ends.
+#[test]
+fn an_answer_that_took_long_is_new_to_a_watch() {
+    let shared = project(&[]);
+    let rows = (2..=10_000).map(|id| HistEntry {
+        id,
+        ..Default::default()
+    });
+    shared.history.extend(rows);
+    let (mut kept, _) = kept(&shared, SearchOptions::text("needle"));
+    shared.history.push(page(1, "/slow", "needle"));
+    assert_eq!(look(&mut kept, &shared).0, [1]);
+    shared.history.retain(|row| row.id != 5_000);
+    assert!(look(&mut kept, &shared).0.is_empty(), "listed once");
+}
+
 /// "Clear history" gives the ids out again: a new row is not taken for the
 /// old one.
 #[test]

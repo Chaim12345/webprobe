@@ -286,8 +286,8 @@ pub struct Locator {
     next: u64,
     /// Where the lists ended when the watches last looked.
     looked: Option<Heads>,
-    /// The look under way.
-    pass: Option<Pass>,
+    /// The look under way, and the searches it is for.
+    pass: Option<(Pass, Vec<u64>)>,
     /// When matches were found that the user has not seen, in the clock of
     /// the frames.
     news_at: Option<f64>,
@@ -413,8 +413,9 @@ impl Locator {
         for search in &mut self.searches {
             search.poll();
         }
-        if let Some(news) = self.pass.as_ref().and_then(Pass::take) {
-            self.pass = None;
+        if let Some(news) = self.pass.as_ref().and_then(|(pass, _)| pass.take()) {
+            let asked = self.pass.take().map(|(_, asked)| asked);
+            self.lost(&asked.unwrap_or_default(), &news);
             let mut new = 0;
             for news in news {
                 // One that was closed or started again has no use for them.
@@ -449,11 +450,27 @@ impl Locator {
             return;
         }
         self.looked = Some(heads);
-        let watched = (self.searches.iter_mut())
+        let watched: Vec<(u64, Kept)> = (self.searches.iter_mut())
             .filter(|s| s.watch)
             .filter_map(|s| Some((s.number, s.kept.take()?)))
             .collect();
-        self.pass = Some(webprobe_core::search::watch::pass(shared, watched));
+        let asked = watched.iter().map(|(number, _)| *number).collect();
+        let pass = webprobe_core::search::watch::pass(shared, watched);
+        self.pass = Some((pass, asked));
+    }
+
+    /// The searches that a look was `asked` for and that did not come back
+    /// from it, because it failed: they say so and are watched no more.
+    fn lost(&mut self, asked: &[u64], news: &[News]) {
+        for search in &mut self.searches {
+            let came_back = news.iter().any(|news| news.of == search.number);
+            let gone = search.kept.is_none() && search.summary.is_some();
+            if asked.contains(&search.number) && !came_back && gone {
+                search.watch = false;
+                search.error =
+                    Some("The watch failed and has stopped: click Go to search again".into());
+            }
+        }
     }
 
     /// Whether a watch has matches the user has not seen.
@@ -641,6 +658,17 @@ mod tests {
         locator.close(0);
         settle(&mut locator, &shared, false, 1.0);
         assert!(locator.is_blank() && locator.searches.len() == 1);
+    }
+
+    #[test]
+    fn a_look_that_fails_does_not_leave_a_search_saying_it_is_watched() {
+        let shared = net::Shared::in_memory();
+        let mut locator = watched(&shared, "needle");
+        locator.lost(&[0], &[]);
+        assert!(locator.watch && locator.error.is_none(), "it was not taken");
+        locator.kept = None;
+        locator.lost(&[0], &[]);
+        assert!(!locator.watch && locator.error.is_some());
     }
 
     #[test]

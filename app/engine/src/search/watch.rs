@@ -134,12 +134,16 @@ impl Run<'_> {
     /// Search the rows added to `list` since `place`, or only go past them.
     fn added(&mut self, list: &ProxyHistory, source: SearchSource, place: &mut Place, past: bool) {
         let mut filed = super::Filed::default();
+        // Whether rows from before `place` are read too.
+        let mut again = false;
         loop {
             let recent = &mut place.recent;
             let read = list.read_new(&mut place.at, |row| {
-                // Rows were removed, and all are read again: those from
-                // before are known by their ids.
-                if recent.add(row.id) && !past && !self.stopped() {
+                // What follows the place is new whatever its id is: an answer
+                // that took long comes after many later ones. Only when rows
+                // were removed, and all are read again, do the ids tell.
+                let unknown = recent.add(row.id);
+                if (unknown || !again) && !past && !self.stopped() {
                     self.exchange(row, source, &mut filed);
                 }
                 None::<()>
@@ -148,6 +152,7 @@ impl Run<'_> {
             if read.is_some() || list.loads() != place.loads {
                 return;
             }
+            again = true;
         }
     }
 }
