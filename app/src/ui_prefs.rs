@@ -1181,6 +1181,7 @@ mod tests {
                 ..Default::default()
             },
             editor_font_scale: 1.25,
+            editor_font: "/home/u/fonts/mono.ttf".into(),
             tools: Default::default(),
             hidden_tabs: vec!["Sequencer".into()],
             hidden_status: vec!["Memory".into()],
