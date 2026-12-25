@@ -615,8 +615,31 @@ pub(super) fn upstream_of<E: ToString>(sent: Result<Answered, E>) -> Upstream {
 /// connections never share one. The effective route (direct / upstream
 /// proxy with its settings), the TLS policy (shared upstream config
 /// identity, or the matching client-certificate rule), and the sender's
-/// protocol choice (ALPN override) all discriminate.
-pub type H2PoolKey = (String, u16, UpstreamConfig, u64, Option<bool>);
+/// protocol choice (ALPN override) all discriminate. So does the [`Lane`]:
+/// which tools share the connection.
+pub type H2PoolKey = (String, u16, UpstreamConfig, u64, Option<bool>, Lane);
+
+/// Whose requests share an HTTP/2 connection (#1803). A server, or a
+/// firewall before it, may answer one request by closing the connection,
+/// and every request on it then fails. The tools that send such requests
+/// have connections of their own, so that a scan or an attack does not
+/// break the pages a user loads through the proxy, or a Repeater send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lane {
+    /// Proxy, Repeater and everything else a person sends.
+    Hand,
+    /// Scanner and Intruder.
+    Attack,
+}
+
+impl Lane {
+    fn of(ctx: &SendContext) -> Lane {
+        match ctx.tool {
+            Some("Scanner" | "Intruder") => Lane::Attack,
+            _ => Lane::Hand,
+        }
+    }
+}
 use webprobe_upstream::upstream::UpstreamConfig;
 
 /// Derive the pool key from one captured effective-policy snapshot: the
@@ -629,6 +652,7 @@ pub fn h2_pool_key(
     port: u16,
     config: &UpstreamConfig,
     want_h2: Option<bool>,
+    lane: Lane,
 ) -> H2PoolKey {
     (
         host.to_string(),
@@ -636,6 +660,7 @@ pub fn h2_pool_key(
         config.clone(),
         policy.key_identity(),
         want_h2,
+        lane,
     )
 }
 
@@ -712,6 +737,9 @@ enum Shared2<'a> {
     /// None carried it: the send opens a connection, with the turn to open
     /// the one others wait for when it has it.
     Open(Option<Opening<'a>>),
+    /// The server's connections are not shared for now: the send has one
+    /// of its own, which is closed after it.
+    Apart,
 }
 
 /// The longest a request waits for a connection another one is opening.
@@ -733,8 +761,22 @@ fn send_on_shared<'a>(
     let started = std::time::Instant::now();
     // A request the server certainly did not process is sent again, once.
     let mut replayed = false;
+    // A stopped scan ends the wait for a connection too.
+    let stop = Arc::new(AtomicBool::new(false));
+    let _waiting = {
+        let stop = stop.clone();
+        super::send_abort::register_stream(shared, ctx, move || stop.store(true, Ordering::SeqCst))
+    };
+    let mut waited = false;
     loop {
         let kept = shared.egress.h2_pool.lock().sharing(key);
+        // The connection this request waited for did not come: the attempt
+        // failed, or the server speaks HTTP/1. It opens its own, as do the
+        // others that waited, so that an unreachable server fails all of
+        // them after one timeout and not one after another.
+        if waited && kept.is_empty() {
+            return Ok(Shared2::Open(None));
+        }
         for conn in kept {
             match conn.standing() {
                 Standing::Open => {}
@@ -747,7 +789,7 @@ fn send_on_shared<'a>(
             #[cfg(test)]
             scanner_send_admission(shared)
                 .map_err(|e| webprobe_h2::h2::StreamError::Failed(e.to_string()))?;
-            match exchange_shared(shared, ctx, host, &conn, h2req, sink.as_deref_mut()) {
+            match exchange_shared(shared, ctx, host, (key, &conn), h2req, sink.as_deref_mut()) {
                 Ok((response, timing)) => return Ok(Shared2::Answered(response, timing)),
                 // Nothing was written: the connection filled up or ended
                 // between the look and the send.
@@ -755,12 +797,15 @@ fn send_on_shared<'a>(
                 Err(failure) if failure.replayable() && !replayed => replayed = true,
                 Err(failure) => return Err(failure.error),
             }
-            if conn.over() {
-                shared.egress.h2_pool.lock().forget(key, &conn);
-            }
+        }
+        if stop.load(Ordering::SeqCst) {
+            return Err(webprobe_h2::h2::StreamError::Failed(
+                "h2: the request was stopped".into(),
+            ));
         }
         let mut pool = shared.egress.h2_pool.lock();
         match pool.open_turn(key) {
+            OpenTurn::Apart => return Ok(Shared2::Apart),
             OpenTurn::Alone => return Ok(Shared2::Open(None)),
             OpenTurn::Mine => {
                 let (key, done) = (key.clone(), false);
@@ -768,6 +813,7 @@ fn send_on_shared<'a>(
             }
             OpenTurn::Wait if started.elapsed() >= OPEN_WAIT => return Ok(Shared2::Open(None)),
             OpenTurn::Wait => {
+                waited = true;
                 let turn = std::time::Duration::from_millis(100);
                 drop(shared.egress.h2_opened.wait_timeout(pool, turn));
             }
@@ -781,7 +827,7 @@ fn exchange_shared(
     shared: &Shared,
     ctx: &SendContext,
     host: &str,
-    conn: &SharedH2,
+    (key, conn): (&H2PoolKey, &SharedH2),
     h2req: &webprobe_h2::h2::H2Request,
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> Result<(Vec<u8>, Option<webprobe_support::hist::Timing>), webprobe_h2::h2::mux::Failure> {
@@ -801,7 +847,16 @@ fn exchange_shared(
         )),
         stopped: &|| stop.load(Ordering::SeqCst),
     };
-    let answer = conn.exchange(h2req, sink, &limits)?;
+    let answer = conn.exchange(h2req, sink, &limits).inspect_err(|_| {
+        // A connection that is over carries no new request. One that was
+        // cut with several requests on it is news of its server.
+        let mut pool = shared.egress.h2_pool.lock();
+        if conn.cut_many() {
+            pool.set_apart(key);
+        } else if conn.over() {
+            pool.forget(key, conn);
+        }
+    })?;
     if !answer.odd_headers.is_empty() {
         shared.log(&format!(
             "The HTTP/2 response from {host} has a line end or a NUL in the header {}; it is shown escaped",
@@ -905,7 +960,7 @@ pub fn send_tls_inner(
             H3Send::Fallback => {}
         }
     }
-    let h2key = h2_pool_key(&policy, host, port, &config, want_h2);
+    let h2key = h2_pool_key(&policy, host, port, &config, want_h2, Lane::of(ctx));
     // The HTTP/1 pool discriminates the same way (route and TLS policy).
     let key = (
         host.to_string(),
@@ -917,7 +972,7 @@ pub fn send_tls_inner(
     // of a connection to its server, beside those in flight (#1803). Not
     // when keep-alive is off, the sender pinned HTTP/1 or forces HTTP/2 on a
     // connection of its own, or the name in the handshake is another.
-    let share_h2 = keep_h2 && want_h2 != Some(false) && !custom_sni && !force_h2;
+    let mut share_h2 = keep_h2 && want_h2 != Some(false) && !custom_sni && !force_h2;
     const NO_HOST: &str = "h2: request without Host header";
     let h2_request = || {
         let mut h2req = webprobe_h2::h2::request_from_raw(&req, "https")?;
@@ -938,6 +993,9 @@ pub fn send_tls_inner(
                 return Ok((response, "HTTP/2", timing, true, Vec::new()));
             }
             Shared2::Open(turn) => opening = turn,
+            // A connection to this server was cut with several requests on
+            // it: for a while each request has its own.
+            Shared2::Apart => share_h2 = false,
         }
     }
     // Pooled HTTP/1 connections are HTTP/1.x: an HTTP/2 demand without a
@@ -1022,14 +1080,20 @@ pub fn send_tls_inner(
         Opening::share(opening.take(), shared, &h2key, &conn);
         #[cfg(test)]
         scanner_send_admission(shared)?;
-        let first = match exchange_shared(shared, ctx, host, &conn, &h2req, sink.as_deref_mut()) {
+        let first = match exchange_shared(
+            shared,
+            ctx,
+            host,
+            (&h2key, &conn),
+            &h2req,
+            sink.as_deref_mut(),
+        ) {
             Ok((response, timing)) => return Ok((response, protocol, timing, true, Vec::new())),
             // The server never processed the stream (GOAWAY, REFUSED_STREAM),
             // so one more try on a fresh connection is safe.
             Err(failure) if failure.replayable() => failure,
             Err(failure) => return Err(failure.error.message()),
         };
-        shared.egress.h2_pool.lock().forget(&h2key, &conn);
         #[cfg(test)]
         scanner_send_admission(shared)?;
         shared.conn.opened.fetch_add(1, Ordering::SeqCst);
@@ -1046,7 +1110,14 @@ pub fn send_tls_inner(
         Opening::share(None, shared, &h2key, &conn);
         #[cfg(test)]
         scanner_send_admission(shared)?;
-        return match exchange_shared(shared, ctx, host, &conn, &h2req, sink.as_deref_mut()) {
+        return match exchange_shared(
+            shared,
+            ctx,
+            host,
+            (&h2key, &conn),
+            &h2req,
+            sink.as_deref_mut(),
+        ) {
             Ok((response, timing)) => Ok((response, protocol, timing, true, Vec::new())),
             Err(failure) => Err(again(failure.error.message())),
         };

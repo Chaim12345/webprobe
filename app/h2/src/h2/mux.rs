@@ -31,6 +31,11 @@ const TURN: Duration = Duration::from_millis(100);
 /// The most one thread reads from the socket before others get the
 /// connection.
 const READ_TURN: usize = 1 << 20;
+/// How long a server that was asked whether it is there may take to say
+/// anything, before no request starts on its connection again.
+const PROBE_WAIT: Duration = Duration::from_secs(2);
+/// RFC 9113 §7: the peer sent more than a window allowed.
+const FLOW_CONTROL_ERROR: u32 = 0x3;
 /// The most of a request body one thread writes before others do.
 const SEND_TURN: usize = 256 * 1024;
 
@@ -47,6 +52,8 @@ enum Event {
         end: bool,
     },
     Reset(u32),
+    /// The stream is over for a reason of this side's.
+    Broke(&'static str),
 }
 
 /// What has arrived for a stream and its thread has not taken yet.
@@ -58,8 +65,10 @@ struct Inbox {
     /// That block's HEADERS frame had END_STREAM.
     pending_end: bool,
     first_at: Option<Instant>,
-    /// The server ended or reset the stream.
+    /// The server ended or reset the stream, or this side reset it.
     ended: bool,
+    /// Bytes of data in `events`, as flow control counts them.
+    waiting: usize,
 }
 
 /// What a pool asks of a connection, answered without waiting for it: a
@@ -72,6 +81,8 @@ struct Signs {
     idle_from: AtomicU64,
     /// No request starts on it any more.
     over: AtomicBool,
+    /// It ended without a GOAWAY while it carried more than one request.
+    cut_many: AtomicBool,
 }
 
 fn epoch() -> Instant {
@@ -104,6 +115,11 @@ struct State<S> {
     reading: bool,
     /// Why the connection carries nothing more.
     dead: Option<StreamError>,
+    /// When the server last sent anything.
+    heard: Instant,
+    /// When a PING went out because a request timed out on a connection
+    /// that had been silent; `None` once anything is heard again.
+    probe: Option<Instant>,
 }
 
 fn now_ms() -> u64 {
@@ -182,6 +198,8 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
                 late_block: Vec::new(),
                 reading: false,
                 dead: None,
+                heard: Instant::now(),
+                probe: None,
             }),
             changed: Condvar::new(),
             socket,
@@ -201,6 +219,13 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
     /// and knows only what was read: see [`Self::standing`].
     pub fn over(&self) -> bool {
         self.signs.over.load(Ordering::SeqCst)
+    }
+
+    /// The connection ended without a GOAWAY while more than one request
+    /// was on it: the server, or something before it, cut the connection,
+    /// perhaps for what one of them sent, and all of them failed.
+    pub fn cut_many(&self) -> bool {
+        self.signs.cut_many.load(Ordering::SeqCst)
     }
 
     /// For how long no request has been in flight; `None` while one is.
@@ -248,12 +273,18 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
         mut sink: Sink<'_, '_>,
         limits: &Limits<'_>,
     ) -> Result<Answer, Failure> {
-        let sent_ms = webprobe_support::util::now_millis();
-        let sent = Instant::now();
         let mut st = self.lock();
+        // A server that was asked whether it is there may have answered.
+        if st.probe.is_some() && !st.reading && self.socket.is_some() {
+            st.read_frames(true);
+        }
         if let Some(error) = st.refusal() {
             return Err(Failure { error, sent: false });
         }
+        // From when the request goes out, not from when this thread asked
+        // for the connection: another may have been writing a long body.
+        let sent_ms = webprobe_support::util::now_millis();
+        let sent = Instant::now();
         let id = match st.conn.start_request(req) {
             Ok(id) => id,
             Err(error) => {
@@ -275,7 +306,10 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
         let mut progress = Instant::now();
         let outcome = loop {
             let events: Vec<Event> = (st.inboxes.get_mut(&id))
-                .map(|inbox| inbox.events.drain(..).collect())
+                .map(|inbox| {
+                    inbox.waiting = 0;
+                    inbox.events.drain(..).collect()
+                })
                 .unwrap_or_default();
             if !events.is_empty() {
                 progress = Instant::now();
@@ -312,6 +346,13 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
                 .or(limits.idle);
             let waited = progress.elapsed();
             if limit.is_some_and(|limit| waited >= limit) {
+                // Nothing at all came from the server for that long: the
+                // connection may be gone without a word (a changed network,
+                // a sleep), and writes to it still succeed. The server is
+                // asked, and until it answers no new request starts here.
+                if limit.is_some_and(|limit| st.heard.elapsed() * 10 >= limit * 9) {
+                    st.ask_if_alive();
+                }
                 break Err(StreamError::fatal("h2 read: timed out"));
             }
             if !body.is_empty() && st.conn.settings_seen {
@@ -319,8 +360,10 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
                     Ok(0) => {}
                     Ok(_) => {
                         progress = Instant::now();
-                        // Others may have waited for the connection.
+                        // Others may have waited for the connection; the
+                        // lock alone would mostly come back to this thread.
                         drop(st);
+                        std::thread::yield_now();
                         st = self.lock();
                         continue;
                     }
@@ -454,13 +497,33 @@ fn apply(
             }
         }
         Event::Reset(code) => return Err(StreamError::Reset(code)),
+        Event::Broke(why) => return Err(StreamError::fatal(why)),
     }
     Ok(())
 }
 
 impl<S: Read + Write + ProxyIo> State<S> {
+    /// Send a PING, unless one is on its way.
+    fn ask_if_alive(&mut self) {
+        if self.probe.is_none() && self.dead.is_none() {
+            self.probe = Some(Instant::now());
+            let asked = write_frame(&mut self.conn.io, FRAME_PING, 0, 0, b"wp-alive");
+            if let Err(e) = asked {
+                self.kill(StreamError::fatal(format!("h2 ping: {e}")));
+            }
+        }
+    }
+
     /// Why no request can start now, if none can.
-    fn refusal(&self) -> Option<StreamError> {
+    fn refusal(&mut self) -> Option<StreamError> {
+        if let Some(asked) = self.probe {
+            if asked.elapsed() < PROBE_WAIT {
+                return Some(StreamError::fatal("h2: the connection is silent"));
+            }
+            // The requests still on it end as their own limits say.
+            self.conn.retired = true;
+            self.signs.over.store(true, Ordering::SeqCst);
+        }
         if let Some(error) = &self.dead {
             return Some(error.clone());
         }
@@ -477,6 +540,10 @@ impl<S: Read + Write + ProxyIo> State<S> {
 
     /// The connection is over, for every stream on it.
     fn kill(&mut self, error: StreamError) {
+        let unanswered = self.inboxes.values().filter(|inbox| !inbox.ended).count();
+        if self.dead.is_none() && self.conn.goaway.is_none() && unanswered > 1 {
+            self.signs.cut_many.store(true, Ordering::SeqCst);
+        }
         self.conn.retired = true;
         self.dead.get_or_insert(error);
         self.signs.over.store(true, Ordering::SeqCst);
@@ -552,6 +619,8 @@ impl<S: Read + Write + ProxyIo> State<S> {
                     break;
                 }
                 Ok(n) => {
+                    self.heard = Instant::now();
+                    self.probe = None;
                     self.inbuf.extend_from_slice(&chunk[..n]);
                     got += n;
                     if !ready || got >= READ_TURN {
@@ -670,11 +739,17 @@ impl<S: Read + Write + ProxyIo> State<S> {
         let block = std::mem::take(block);
         // Decoded also for a stream that was given up: the header table is
         // the connection's, and the next block refers to it.
-        let fields = decode_fields(&mut self.conn.dec, &block)?;
+        let fields = crate::hpack_block::decode_block(&mut self.conn.dec, &block, MAX_HEADER_LIST)
+            .map_err(|e| StreamError::fatal(format!("h2 decode: {e}")))?;
         if let Some(inbox) = inbox {
             let end = std::mem::take(&mut inbox.pending_end);
             inbox.ended |= end;
-            inbox.events.push_back(Event::Headers { fields, end });
+            inbox.events.push_back(match fields {
+                Some(fields) => Event::Headers { fields, end },
+                // Read to its end, so the header table is right: the
+                // stream fails, and the others go on.
+                None => Event::Broke("h2: header list too large"),
+            });
         }
         Ok(())
     }
@@ -691,14 +766,34 @@ impl<S: Read + Write + ProxyIo> State<S> {
             take_credit(&mut credit, &mut self.conn.unacked, 0, counted);
             self.write_credit(&credit);
         }
-        if let Some(inbox) = self.inboxes.get_mut(&f.stream) {
-            inbox.ended |= end;
-            inbox.events.push_back(Event::Data {
-                payload,
-                counted,
-                end,
-            });
+        let Some(inbox) = self.inboxes.get_mut(&f.stream) else {
+            return Ok(());
+        };
+        if inbox.ended && !end && inbox.waiting == 0 && inbox.events.is_empty() {
+            // Reset from this side just now: what still comes is dropped.
+            return Ok(());
         }
+        inbox.ended |= end;
+        inbox.waiting += counted;
+        // The server may send a stream's window and no more before its
+        // thread has taken the data. One that sends past it is not held
+        // back by anything else: the stream ends.
+        if inbox.waiting > RECV_WINDOW as usize + DEFAULT_MAX_FRAME {
+            inbox.events.clear();
+            inbox.waiting = 0;
+            inbox.ended = true;
+            inbox.events.push_back(Event::Broke(
+                "h2: the server sent more than the stream's window",
+            ));
+            let code = FLOW_CONTROL_ERROR.to_be_bytes();
+            let told = write_frame(&mut self.conn.io, FRAME_RST_STREAM, 0, f.stream, &code);
+            return told.map_err(|e| StreamError::fatal(format!("h2 reset: {e}")));
+        }
+        inbox.events.push_back(Event::Data {
+            payload,
+            counted,
+            end,
+        });
         Ok(())
     }
 }

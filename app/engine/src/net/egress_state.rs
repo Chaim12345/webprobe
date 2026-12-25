@@ -243,6 +243,9 @@ pub(crate) struct H2Pool {
     /// The keys whose server chose HTTP/1 when it was last asked: nobody
     /// waits for a connection to share there.
     http1: std::collections::HashSet<super::conn_reuse::H2PoolKey>,
+    /// The keys whose connection was cut with several requests on it, and
+    /// when: for [`H2Pool::APART`] each request there has its own.
+    apart: std::collections::HashMap<super::conn_reuse::H2PoolKey, std::time::Instant>,
 }
 
 /// What a request does that found no connection to share.
@@ -254,11 +257,29 @@ pub(crate) enum OpenTurn {
     Wait,
     /// The server speaks HTTP/1: every request has its own connection.
     Alone,
+    /// The server's HTTP/2 connections are not shared for now.
+    Apart,
 }
 
 impl H2Pool {
     /// Connections kept in the pool at once, across every origin.
     pub(crate) const MAX_ENTRIES: usize = 256;
+
+    /// For so long after a connection was cut with several requests on it,
+    /// the requests to its server do not share one. A server, or a firewall
+    /// before it, that answers a request by closing the connection fails
+    /// every request on it; apart, the one that causes it fails alone, and
+    /// a tool's own retry of the others goes through.
+    pub(crate) const APART: std::time::Duration = std::time::Duration::from_secs(300);
+
+    /// A connection to `key` was cut with several requests on it.
+    pub(crate) fn set_apart(&mut self, key: &super::conn_reuse::H2PoolKey) {
+        if self.apart.len() >= Self::MAX_ENTRIES {
+            self.apart.retain(|_, since| since.elapsed() < Self::APART);
+        }
+        self.apart.insert(key.clone(), std::time::Instant::now());
+        self.entries.remove(key);
+    }
 
     pub(crate) fn len(&self) -> usize {
         self.entries.values().map(Vec::len).sum()
@@ -298,6 +319,14 @@ impl H2Pool {
 
     /// Whose turn it is to open a connection to `key`.
     pub(crate) fn open_turn(&mut self, key: &super::conn_reuse::H2PoolKey) -> OpenTurn {
+        if self
+            .apart
+            .get(key)
+            .is_some_and(|since| since.elapsed() < Self::APART)
+        {
+            return OpenTurn::Apart;
+        }
+        self.apart.remove(key);
         if self.http1.contains(key) {
             OpenTurn::Alone
         } else if self.opening.insert(key.clone()) {
@@ -603,6 +632,7 @@ mod h2_pool_tests {
             webprobe_upstream::upstream::UpstreamConfig::default(),
             0,
             None,
+            crate::net::conn_reuse::Lane::Hand,
         )
     }
 

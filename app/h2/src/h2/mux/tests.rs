@@ -164,6 +164,134 @@ fn a_stream_that_waits_too_long_ends_alone() {
         start.elapsed()
     );
     assert!(waiting.join().unwrap().unwrap().ends_with(b"wait=1200"));
+    // Nothing had come from the server for that long, so it was asked
+    // whether it is there. It is, and the connection takes requests again.
+    let until = Instant::now() + Duration::from_secs(1);
+    while !mux.accepts() {
+        assert!(Instant::now() < until, "the PING was answered");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A connection that is gone without a word (a changed network, a sleep)
+/// still takes writes. One request finds out by its timeout; no further one
+/// is sent there to wait as long.
+#[test]
+fn a_connection_that_went_silent_takes_no_new_request() {
+    let (mux, mut server) = Scripted::start(&[]);
+    let limits = Limits {
+        idle: Some(Duration::from_millis(300)),
+        stopped: &|| false,
+    };
+    let failure = mux
+        .exchange(&request("GET", "/unanswered", b""), None, &limits)
+        .unwrap_err();
+    assert_eq!(failure.error.message(), "h2 read: timed out");
+    assert!(failure.sent && !failure.replayable());
+    assert_eq!(server.requests(1, true), [1]);
+    // Asked whether it is there: not here, until it says something.
+    assert_eq!(mux.standing(), Standing::Full);
+    let unsent = get(&mux, "/next").unwrap_err();
+    assert!(!unsent.sent, "{unsent:?}");
+    std::thread::sleep(PROBE_WAIT + Duration::from_millis(100));
+    assert_eq!(mux.standing(), Standing::Over);
+    assert!(mux.over() && !mux.cut_many());
+}
+
+/// A server that sends a stream more than its window, while the client
+/// reads slowly, is held back by nothing else: that stream is reset, and
+/// the connection goes on.
+#[test]
+fn a_server_that_ignores_a_streams_window_loses_that_stream() {
+    struct Stuck(Arc<AtomicBool>, bool);
+    impl ResponseSink for Stuck {
+        fn head(&mut self, _: &[u8]) -> webprobe_support::streaming::BodyMode {
+            webprobe_support::streaming::BodyMode::Stream
+        }
+        fn wire(&mut self, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn payload(&mut self, _: &[u8]) {
+            // The first piece takes long; the server sends on meanwhile.
+            if !self.1 {
+                self.1 = true;
+                std::thread::sleep(Duration::from_millis(1_500));
+            }
+        }
+        fn end(&mut self, complete: bool) {
+            self.0.store(!complete, Ordering::SeqCst);
+        }
+    }
+    let (mux, mut server) = Scripted::start(&[]);
+    let cut = Arc::new(AtomicBool::new(false));
+    let download = {
+        let (mux, cut) = (mux.clone(), cut.clone());
+        std::thread::spawn(move || {
+            let mut sink = Stuck(cut, false);
+            mux.exchange(
+                &request("GET", "/flood", b""),
+                Some(&mut sink),
+                &Limits::none(),
+            )
+        })
+    };
+    assert_eq!(server.requests(1, true), [1]);
+    // Another request is in flight: its thread reads the socket while the
+    // first one's is busy with its slow client.
+    let other = sent_together(&mux, 1);
+    assert_eq!(server.requests(1, false), [3]);
+    let block = server.enc.encode([(&b":status"[..], &b"200"[..])]);
+    server.send(FRAME_HEADERS, FLAG_END_HEADERS, 1, &block);
+    let piece = vec![b'f'; 16_000];
+    // Twice the window: the client's thread took what came first.
+    for _ in 0..(2 * RECV_WINDOW as usize / piece.len()) {
+        server.send(FRAME_DATA, 0, 1, &piece);
+    }
+    download
+        .join()
+        .unwrap()
+        .expect("the head, which the client has");
+    assert!(cut.load(Ordering::SeqCst), "the body was cut short");
+    let mut reset = None;
+    while reset.is_none() {
+        let f = read_frame(&mut server.io).unwrap();
+        if f.ty == FRAME_RST_STREAM {
+            reset = f.payload.first_chunk::<4>().map(|b| u32::from_be_bytes(*b));
+        }
+    }
+    assert_eq!(reset, Some(FLOW_CONTROL_ERROR));
+    server.respond(3, b"three");
+    let other = other.into_iter().next().unwrap().join().unwrap();
+    assert!(other.unwrap().ends_with(b"three"));
+    assert!(mux.accepts());
+}
+
+/// A response whose headers come to more than a message may have fails
+/// alone: its block is read to the end, so the header table is right for
+/// the next response.
+#[test]
+fn a_header_list_that_is_too_large_fails_its_stream_only() {
+    let (mux, mut server) = Scripted::start(&[]);
+    let sends = sent_together(&mux, 2);
+    assert_eq!(server.requests(2, true), [1, 3]);
+    // One long field, kept in the header table and named again and again:
+    // a small block for a list of more than half a megabyte.
+    let long = vec![b'v'; 3_900];
+    let mut fields: Vec<(&[u8], &[u8])> = vec![(b":status", b"200")];
+    fields.extend(std::iter::repeat_n((&b"x-long"[..], &long[..]), 150));
+    let block = server.enc.encode(fields);
+    assert!(block.len() < DEFAULT_MAX_FRAME, "{}", block.len());
+    server.send(FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, 1, &block);
+    server.respond(3, b"three");
+    let results: Vec<_> = sends.into_iter().map(|s| s.join().unwrap()).collect();
+    let too_large = results[0].as_ref().unwrap_err();
+    assert_eq!(too_large.error.message(), "h2: header list too large");
+    let text = String::from_utf8_lossy(results[1].as_ref().unwrap());
+    assert!(
+        text.contains("x-server: scripted/1") && text.ends_with("three"),
+        "{text}"
+    );
+    assert!(mux.accepts());
 }
 
 /// A sink that takes a streamed body as slowly as its test says.
@@ -464,4 +592,21 @@ fn the_end_of_the_connection_ends_every_stream_on_it() {
     assert!(cut.sent && !cut.replayable(), "{cut:?}");
     assert!(results[1].as_ref().unwrap().ends_with(b"three"));
     assert!(!mux.accepts());
+    assert!(!mux.cut_many(), "one request was on it");
+}
+
+/// A server, or a firewall before it, that answers a request by closing
+/// the connection fails every request on it. The connection says so, for
+/// its pool to keep the next requests apart.
+#[test]
+fn a_connection_cut_with_several_requests_on_it_says_so() {
+    let (mux, mut server) = Scripted::start(&[]);
+    let sends = sent_together(&mux, 3);
+    assert_eq!(server.requests(3, true), [1, 3, 5]);
+    drop(server);
+    for send in sends {
+        let cut = send.join().unwrap().unwrap_err();
+        assert!(cut.sent && !cut.replayable(), "{cut:?}");
+    }
+    assert!(mux.over() && mux.cut_many());
 }
