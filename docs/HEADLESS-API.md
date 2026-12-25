@@ -709,14 +709,19 @@ They are therefore left out unless asked for: `--follow-ups`
 not sent.
 
 The probe keeps to Target scope, the scan resource pool and the scan
-configuration's switches for `request-smuggling-timeout` and
-`client-side-desync` (`--disable-check` on the command line), and records
+configuration's list of checks that are off (`request-smuggling-timeout` and
+`client-side-desync`, `--disable-check` on the command line), and records
 issues as a scan does. A server that answers its ordinary requests more slowly
 than the 9 s wait gets no verdict. On most hosts the client-side desync pause
 makes the run take about a minute. `--json` prints one object per row.
 
-In a scan, H2.CL runs only with the WebProbe extra checks on
-(`--extra-checks`), because Burp's scan does not send it.
+**A scan leaves all of these out by default**, since other people may be using
+the target. Turn them on where the rules of the test allow it: `scan
+--desync-checks`, `settings_set` with `desync_checks`, or "Request smuggling
+and desync checks" in the scan configuration. The project saves the setting.
+The probe, which you start on one request, does not need it. In a scan, H2.CL
+needs the WebProbe extra checks (`--extra-checks`) as well, because Burp's
+scan does not send it.
 
 ## Subdomain enumeration
 
@@ -853,12 +858,12 @@ It is saved in the project as `crawl_extended_links`.
 and issue name. `--disable-check ID` (repeatable, or comma-separated; the
 `active.`/`passive.` prefix may be left off) leaves a check out of the run.
 The agent's `settings_set` takes the same ids as `disabled_checks`, which
-replaces the list (`[]` runs every check). In the desktop app, use the
+replaces the list (`[]` leaves none out). In the desktop app, use the
 check list in the scan configuration.
 
-On most hosts, Burp's client-side desync check (`client-side-desync`) holds
-one connection for its 62 s pause, so no scan finishes in less than about a
-minute. For a quick or CI scan that can leave the check out,
+With `--desync-checks`, Burp's client-side desync check
+(`client-side-desync`) holds one connection on most hosts for its 62 s pause,
+so no scan finishes in less than about a minute. For a quick or CI scan,
 `--disable-check client-side-desync` takes the time back. On 5 BurpSy URLs
 the scan went from 66 s to 0.6 s, with the same issues.
 

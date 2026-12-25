@@ -477,13 +477,14 @@ pub fn specs() -> Vec<ToolSpec> {
                     "discover_params": bool_prop("guess hidden query parameters on crawled pages and audit the names found (WebProbe; off by default)"),
                     "extended_crawl": bool_prop("static crawl also follows srcset/data-* attributes, script endpoints, source maps, JSON URLs and well-known files (WebProbe; off by default)"),
                     "parallel_timing": bool_prop("time-based probes run beside the host's other scan requests instead of alone (WebProbe; faster, off by default as in Burp)"),
+                    "desync_checks": bool_prop("scans look for request smuggling and desync; these checks can disturb other users of a shared server, so turn them on only where the rules of the test allow it (off by default)"),
                     "keep_alive": bool_prop("reuse HTTP/1 connections (Burp's http.http1.enable_keep_alive; off by default)"),
                     "scanner_history": bool_prop("also list the Scanner's and its crawl's requests in HTTP history, each with its source (WebProbe; on by default)"),
                     "repeater_expand_tags": bool_prop("Repeater sends expand conversion tags (off by default)"),
                     "intruder_expand_tags": bool_prop("Intruder attacks expand conversion tags, after payload placement (off by default)"),
                     "match_replace_expand_tags": bool_prop("The replacements of the match and replace rules for requests expand conversion tags; a regex group is converted as text and the message is never read for tags (off by default)"),
                     "session_rules_expand_tags": bool_prop("The values session rules set (header, cookie, parameter) expand conversion tags, for every tool a rule is for; {name} and {request:body|method|path|header:Name|param:name} are filled in as text (off by default)"),
-                    "disabled_checks": {"type": "array", "items": {"type": "string"}, "description": "check ids to leave out (replaces the list; [] runs every check), e.g. active.client-side-desync"},
+                    "disabled_checks": {"type": "array", "items": {"type": "string"}, "description": "check ids to leave out (replaces the list; [] leaves none out), e.g. active.csrf"},
                 }),
                 &[],
             ),
@@ -2055,6 +2056,7 @@ fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
             "keep_alive": crate::scan_config::keep_alive(ctx.shared),
             "scanner_history": crate::net::incoming_request_edits(ctx.shared).tool_requests_in_history,
             "parallel_timing": crate::scan_config::shared_config(ctx.shared).lock().parallel_timing,
+            "desync_checks": crate::scan_config::shared_config(ctx.shared).lock().desync_checks,
             "disabled_checks": crate::scan_config::shared_config(ctx.shared).lock().disabled_checks.iter().cloned().collect::<Vec<_>>(),
             "proxy_port": ctx.shared.listen.proxy_port.load(Ordering::SeqCst),
             "proxy_running": ctx.shared.listen.running.load(Ordering::SeqCst),
@@ -2143,6 +2145,11 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         crate::scan_config::shared_config(ctx.shared)
             .lock()
             .parallel_timing = on;
+    }
+    if let Some(on) = args.get("desync_checks").and_then(Value::as_bool) {
+        crate::scan_config::shared_config(ctx.shared)
+            .lock()
+            .desync_checks = on;
     }
     if let Some(on) = args.get("keep_alive").and_then(Value::as_bool) {
         crate::scan_config::set_keep_alive(ctx.shared, on);

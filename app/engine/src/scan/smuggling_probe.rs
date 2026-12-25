@@ -769,10 +769,13 @@ pub fn run_on(
         point: String::new(),
     };
     let enabled = |id: &str, issue: &str| {
-        let on = crate::scan_config::run_config(shared)
+        // The user asked for this run, so the switch that keeps these checks
+        // out of scans does not count.
+        let off = crate::scan_config::run_config(shared)
             .lock()
-            .check_enabled(id);
-        on && cx.runs_check(id, issue)
+            .disabled_checks
+            .contains(id);
+        !off && cx.runs_check(id, issue)
     };
     let smuggling = enabled(SMUGGLING_ID, SMUGGLING_ISSUE);
     let desync = enabled(DESYNC_ID, DESYNC_ISSUE);
