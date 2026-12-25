@@ -1,6 +1,7 @@
-//! Engagement tools > GraphQL operations (NX-16): the queries and mutations
-//! of a schema, and a request for each to Repeater, Intruder, a scan, the
-//! site map or an API collection.
+//! Engagement tools > GraphQL operations (NX-16): the queries, mutations and
+//! subscriptions of a schema, and a request for each to Repeater, Intruder,
+//! a scan, the site map or an API collection. A subscription also shows the
+//! WebSocket messages that start it.
 
 use std::sync::Arc;
 
@@ -83,7 +84,9 @@ pub struct Window {
     selected: table::MultiSelect,
     table: table::TableState,
     /// The selected operation written out, and what it was made for.
-    preview: Option<((u64, usize), String)>,
+    /// The one selected operation written out, and for a subscription its
+    /// WebSocket messages.
+    preview: Option<((u64, usize), String, Option<String>)>,
 }
 
 /// Whether `resp` is worth parsing as an introspection answer.
@@ -268,9 +271,31 @@ impl Window {
             .map(|b| {
                 let variables = serde_json::to_string_pretty(&b.variables)
                     .unwrap_or_else(|_| b.variables.to_string());
-                (key, format!("{}\n\nVariables:\n{variables}", b.query))
+                let websocket =
+                    (b.kind == graphql::OperationKind::Subscription).then(|| websocket_text(&b));
+                (
+                    key,
+                    format!("{}\n\nVariables:\n{variables}", b.query),
+                    websocket,
+                )
             });
     }
+}
+
+/// The messages that start `built` over a WebSocket, for each protocol:
+/// what to send, in order, after connecting with the subprotocol named.
+fn websocket_text(built: &Built) -> String {
+    graphql::WsProtocol::ALL
+        .into_iter()
+        .map(|protocol| {
+            let [init, start] = built.websocket_messages(protocol);
+            format!(
+                "Sec-WebSocket-Protocol: {}\n{init}\n{start}",
+                protocol.subprotocol()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// What a button asked for.
@@ -460,7 +485,7 @@ fn body(ui: &mut Ui, app_shared: &Arc<crate::net::Shared>, w: &mut Window) -> Op
     }
     let Some(loaded) = &w.loaded else {
         ui.label(
-            RichText::new("Fetch the schema from the endpoint, or load an introspection answer saved as a file.")
+            RichText::new("Fetch the schema from the endpoint, or load a schema file: an introspection answer (JSON) or a schema in the definition language (.graphql).")
                 .color(theme::ink_dim()),
         );
         return None;
@@ -489,7 +514,18 @@ fn body(ui: &mut Ui, app_shared: &Arc<crate::net::Shared>, w: &mut Window) -> Op
         }
     });
     w.update_preview();
-    if let Some((_, text)) = &w.preview {
+    if let Some((_, text, websocket)) = &w.preview {
+        if let Some(websocket) = websocket {
+            ui.horizontal(|ui| {
+                if ui.button("Copy WebSocket messages").clicked() {
+                    ui.ctx().copy_text(websocket.clone());
+                }
+                ui.label(
+                    RichText::new("A subscription is usually sent over a WebSocket: connect with the subprotocol, send the two messages, and events arrive as messages.")
+                        .color(theme::ink_dim()),
+                );
+            });
+        }
         egui::ScrollArea::vertical()
             .id_salt("graphql_preview")
             .show(ui, |ui| {
@@ -605,5 +641,35 @@ mod tests {
         assert!(session(w.endpoint().unwrap()));
         w.url = "https://other.test/graphql".into();
         assert!(!session(w.endpoint().unwrap()));
+    }
+
+    #[test]
+    fn a_schema_file_lists_its_subscription_with_the_websocket_messages() {
+        let schema = Schema::from_document(
+            b"type Query { v: String } type Subscription { ticks(every: Int!): Int }",
+        );
+        let mut state = State::default();
+        state.open_for(None, "https://api.test/graphql");
+        let w = state.open.as_mut().unwrap();
+        w.load(schema, "the file");
+        let loaded = w.loaded.as_ref().unwrap();
+        assert_eq!(loaded.ops.len(), 2);
+        assert_eq!(loaded.ops[1].kind.keyword(), "subscription");
+        w.selected.ids = [1].into_iter().collect();
+        w.update_preview();
+        let (_, text, websocket) = w.preview.as_ref().unwrap();
+        assert!(
+            text.starts_with("subscription ticks($every: Int!) {"),
+            "{text}"
+        );
+        let websocket = websocket.as_deref().unwrap();
+        assert!(websocket.starts_with("Sec-WebSocket-Protocol: graphql-transport-ws\n"));
+        assert!(
+            websocket.contains(r#""type":"subscribe""#) && websocket.contains(r#""type":"start""#)
+        );
+        // A query has none.
+        w.selected.ids = [0].into_iter().collect();
+        w.update_preview();
+        assert!(w.preview.as_ref().unwrap().2.is_none());
     }
 }

@@ -268,6 +268,14 @@ fn a_document_that_is_no_schema_says_so() {
         Schema::from_json(b"type Query { a: Int }"),
         Err(GraphqlError::NotJson(_))
     ));
+    // The same text is a schema file.
+    assert_eq!(
+        Schema::from_document(b"type Query { a: Int }")
+            .unwrap()
+            .operations()
+            .len(),
+        1
+    );
     assert_eq!(
         Schema::from_json(br#"{"errors":[{"message":"off"}]}"#).err(),
         Some(GraphqlError::NoSchema)
@@ -553,4 +561,150 @@ fn a_schema_is_fetched_over_loopback_and_scope_is_enforced() {
         Schema::from_response(&response).unwrap().operations().len(),
         5
     );
+}
+
+// ---------- Batches ----------
+
+fn batch_request(body: &str) -> Vec<u8> {
+    format!(
+        "POST /graphql HTTP/1.1\r\nHost: h.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+fn body_of(request: &[u8]) -> String {
+    let at = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    String::from_utf8(request[at..].to_vec()).unwrap()
+}
+
+const BATCH: &str = r#"[ {"query":"query A { a }","operationName":"A"},
+  {"variables":{"id":"1"},"query":"mutation B($id: ID!) { b(id: $id) }"} ,{"query":"{ c }","variables":null}]"#;
+
+#[test]
+fn every_operation_of_a_batch_is_read() {
+    use super::message::detect_batch;
+    let request = batch_request(BATCH);
+    let all = detect_batch(&request).unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].query, "query A { a }");
+    assert_eq!(all[0].operation_name, "A");
+    assert_eq!(all[1].variables, r#"{"id":"1"}"#);
+    assert_eq!(all[2].variables, "");
+    assert_eq!(all[1].batch, Some((1, 3)));
+    assert!(all.iter().all(|m| m.carrier == Carrier::Json));
+    // The plain reader gives the first.
+    assert_eq!(detect(&request).unwrap(), all[0]);
+
+    // Not a batch: one object, an array of other things, an empty array, an
+    // element without a document, a response.
+    for body in [
+        r#"{"query":"{ a }"}"#,
+        r#"[1, 2]"#,
+        "[]",
+        r#"[{"query":"{ a }"}, {"query":"shoes"}]"#,
+        r#"[{"query":"{ a }"}, {"id": 1}]"#,
+    ] {
+        assert!(detect_batch(&batch_request(body)).is_none(), "{body}");
+    }
+    let response = format!("HTTP/1.1 200 OK\r\n\r\n{BATCH}");
+    assert!(detect_batch(response.as_bytes()).is_none());
+
+    // A batching attack: read to the limit, counted in full.
+    let many = format!("[{}]", vec![r#"{"query":"{ a }"}"#; 1000].join(","));
+    let read = detect_batch(&batch_request(&many)).unwrap();
+    assert_eq!(read.len(), super::message::MAX_BATCH_READ);
+    assert_eq!(read[0].batch, Some((0, 1000)));
+}
+
+#[test]
+fn an_edit_goes_into_its_operation_and_leaves_the_others_bytes() {
+    let request = batch_request(BATCH);
+    let edited = rewrite(
+        &request,
+        Carrier::Json,
+        Edit {
+            at: 1,
+            variables: Some(r#"{ "id": "2" }"#),
+            operation_name: Some("B"),
+            ..Edit::default()
+        },
+    )
+    .unwrap();
+    let body = body_of(&edited);
+    assert_eq!(
+        body,
+        BATCH.replace(
+            r#"{"variables":{"id":"1"},"query":"mutation B($id: ID!) { b(id: $id) }"}"#,
+            r#"{"variables":{"id":"2"},"query":"mutation B($id: ID!) { b(id: $id) }","operationName":"B"}"#
+        )
+    );
+    assert!(
+        String::from_utf8_lossy(&edited).contains(&format!("Content-Length: {}\r\n", body.len()))
+    );
+    // Nothing to change, nothing changed; no such operation, no write.
+    let same = rewrite(
+        &request,
+        Carrier::Json,
+        Edit {
+            at: 2,
+            ..Edit::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(same, request);
+    let beyond = Edit {
+        at: 3,
+        query: Some("{ z }"),
+        ..Edit::default()
+    };
+    assert_eq!(
+        rewrite(&request, Carrier::Json, beyond),
+        Err(GraphqlError::NoCarrier)
+    );
+}
+
+#[test]
+fn operations_are_added_to_and_taken_out_of_a_batch() {
+    use super::message::{batch_copy, batch_remove, detect_batch};
+    // One operation becomes a batch of two.
+    let single = batch_request("{\"query\":\"{ a }\"}\n");
+    let two = batch_copy(&single, 0).unwrap();
+    assert_eq!(
+        body_of(&two),
+        "[{\"query\":\"{ a }\"},{\"query\":\"{ a }\"}]\n"
+    );
+    assert!(String::from_utf8_lossy(&two).contains("Content-Length: 38\r\n"));
+    assert_eq!(body_of(&two).len(), 38);
+    assert_eq!(detect_batch(&two).unwrap().len(), 2);
+
+    let request = batch_request(BATCH);
+    let four = batch_copy(&request, 1).unwrap();
+    let read = detect_batch(&four).unwrap();
+    assert_eq!(read.len(), 4);
+    assert_eq!(read[1].query, read[2].query);
+    assert_eq!(read[3].query, "{ c }");
+
+    // Taking out the first, a middle one and the last leaves valid JSON
+    // with the others as they were written.
+    let queries = |request: &[u8]| -> Vec<String> {
+        detect_batch(request)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.query)
+            .collect()
+    };
+    assert_eq!(queries(&batch_remove(&request, 0).unwrap()).len(), 2);
+    assert_eq!(
+        queries(&batch_remove(&request, 1).unwrap()),
+        ["query A { a }", "{ c }"]
+    );
+    let without_last = batch_remove(&request, 2).unwrap();
+    assert_eq!(queries(&without_last).len(), 2);
+    assert!(body_of(&without_last).ends_with("$id) }\"}]"));
+    let one = batch_remove(&batch_remove(&request, 0).unwrap(), 0).unwrap();
+    assert_eq!(queries(&one), ["{ c }"]);
+    assert_eq!(batch_remove(&one, 0), Err(GraphqlError::LastOperation));
+    assert_eq!(batch_remove(&single, 0), Err(GraphqlError::NoCarrier));
+    assert_eq!(batch_copy(&request, 9), Err(GraphqlError::NoCarrier));
 }

@@ -1015,11 +1015,18 @@ webprobe-headless tool api_request_send '{"collection": "ID", "request": "ID"}' 
 ## GraphQL
 
 `graphql_operations` and `graphql_build_request` read a schema from an
-introspection answer: a response already in history (`history_id`), the JSON
+introspection answer or from a file in the schema definition language (SDL,
+`schema.graphql`): a response already in history (`history_id`), the text
 itself (`schema`) or a file of it (`path`), or the answer to an introspection
-query sent to `url`, which the call's `origins` must name. SDL files are not
-read. `graphql_build_request` with `"save": "scan"` queues an active scan of
-the built requests; a request it returns can go to `repeater_create`.
+query sent to `url`, which the call's `origins` must name. Queries, mutations
+and subscriptions are listed; a subscription is also built with the WebSocket
+messages that start it. `graphql_build_request` with `"save": "scan"` queues
+an active scan of the built requests; a request it returns can go to
+`repeater_create`.
+
+```sh
+webprobe-headless tool graphql_operations '{"path": "schema.graphql"}'
+```
 
 ```sh
 webprobe-headless tool graphql_operations '{"url": "https://api.test/graphql"}' \
@@ -1156,7 +1163,7 @@ optional `delay_ms` between them).
 | `get_worker_output` | The last result a worker wrote for one intent. |
 | `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
 | `graphql_build_request` | Build a request with placeholder variables for one GraphQL operation or all of them; optionally save them as an API collection, add them to the site map or queue a scan of them. |
-| `graphql_operations` | List a GraphQL schema's queries and mutations, from a history row, a document, a file or an introspection query sent to a URL in the call's origins. |
+| `graphql_operations` | List a GraphQL schema's queries, mutations and subscriptions, from a history row, a document, a file (an introspection answer or SDL) or an introspection query sent to a URL in the call's origins. |
 | `history_annotate` | Set or clear the comment and highlight of one proxy history item. |
 | `history_list` | HTTP history rows in task scope, newest first, metadata only; each row ends with its source when that is not the proxy. source keeps one source's rows (proxy, scanner or crawler). |
 | `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |
