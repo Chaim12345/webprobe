@@ -1830,7 +1830,7 @@ mod tests {
             "new project inherited findings"
         );
         assert!(
-            app.log.store.lock().logger.entries.is_empty(),
+            app.log.store.lock().logger.is_empty(),
             "project inherited Logger rows"
         );
         assert!(app.shared.repeaters.lock().is_empty());

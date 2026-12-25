@@ -2792,8 +2792,7 @@ mod save_restore_tests {
         );
         assert!(reps[0].history[1].response.is_none());
         drop(reps);
-        let log = fresh.log.store.lock();
-        let logger = &log.logger.entries;
+        let logger = net::logger_rows(&fresh.shared);
         assert_eq!(logger[0].source, "proxy");
         assert_eq!(logger[0].hist_id, Some(5));
         assert_eq!(logger[1].source, "repeater", "derived from the tool");

@@ -1845,7 +1845,7 @@ fn logger_view_cost_at_the_row_cap() {
     let frame = |sorted: bool| {
         let t = std::time::Instant::now();
         let mut rows: Vec<crate::logger::LogEntry> =
-            logger.filter(&query).into_iter().rev().cloned().collect();
+            logger.filter(&query, &()).into_iter().rev().collect();
         if sorted {
             let mut st = crate::table::TableState::sorted();
             st.sort_col = 5;
@@ -5238,9 +5238,8 @@ mod api_tab_tests {
                 .store
                 .lock()
                 .logger
-                .entries
-                .iter()
-                .any(|e| e.tool == "API")
+                .tools()
+                .any(|tool| tool == "API")
         );
     }
 
