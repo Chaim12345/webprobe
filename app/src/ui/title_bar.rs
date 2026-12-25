@@ -115,6 +115,95 @@ pub fn switcher_menu(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// The user's own buttons (Settings > Appearance, "Title bar actions") at the
+/// right end of the menu bar `bar`, clear of the menus that end at
+/// `menus_right`. What does not fit is in a "\u{bb}" menu. Returns where the
+/// buttons begin and the command that was clicked.
+pub(crate) fn actions(
+    ui: &mut Ui,
+    keys: &crate::shortcuts::Shortcuts,
+    bar: egui::Rect,
+    menus_right: f32,
+) -> (f32, Option<usize>) {
+    use crate::shortcuts::{ACTIONS, runnable};
+    const GAP: f32 = 4.0;
+    const LINE: f32 = 7.0;
+    const MORE: f32 = 26.0;
+    // `None` is a separator.
+    let items: Vec<Option<usize>> = crate::ui_prefs::with(|p| {
+        let kept = p.layout.title_actions.iter();
+        // A command this version does not have is left out.
+        kept.filter_map(|id| match id.as_str() {
+            crate::ui_prefs::SEPARATOR => Some(None),
+            id => runnable(id).map(Some),
+        })
+        .collect()
+    });
+    if items.is_empty() {
+        return (bar.right(), None);
+    }
+    let pad = 2.0 * ui.spacing().button_padding.x;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let widths: Vec<f32> = (items.iter())
+        .map(|item| match item {
+            Some(idx) => {
+                let text = ACTIONS[*idx].label.to_string();
+                let ink = theme::ink();
+                let galley = ui.painter().layout_no_wrap(text, font.clone(), ink);
+                galley.size().x + pad + GAP
+            }
+            None => LINE + GAP,
+        })
+        .collect();
+    let room = bar.right() - menus_right - 24.0;
+    let shown = if widths.iter().sum::<f32>() <= room {
+        items.len()
+    } else {
+        let mut left = room - MORE - GAP;
+        (widths.iter())
+            .take_while(|w| {
+                left -= **w;
+                left >= 0.0
+            })
+            .count()
+    };
+    let more = shown < items.len();
+    let width = widths[..shown].iter().sum::<f32>() + if more { MORE + GAP } else { 0.0 };
+    let left = bar.right() - width;
+    let place = egui::Rect::from_min_max(egui::pos2(left, bar.top()), bar.max);
+    let mut clicked = None;
+    let mut entry = |ui: &mut Ui, item: &Option<usize>| {
+        let Some(idx) = *item else {
+            ui.add(egui::Separator::default().spacing(LINE));
+            return;
+        };
+        let mut button = ui.button(ACTIONS[idx].label);
+        if let Some(chord) = keys.chord_for(idx) {
+            button = button.on_hover_text(chord.format());
+        }
+        if button.clicked() {
+            clicked = Some(idx);
+            ui.close();
+        }
+    };
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let builder = egui::UiBuilder::new().max_rect(place).layout(layout);
+    ui.scope_builder(builder, |ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        for item in &items[..shown] {
+            entry(ui, item);
+        }
+        if more {
+            ui.menu_button("\u{bb}", |ui| {
+                for item in &items[shown..] {
+                    entry(ui, item);
+                }
+            });
+        }
+    });
+    (left, clicked)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

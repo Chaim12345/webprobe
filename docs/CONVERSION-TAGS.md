@@ -13,16 +13,22 @@ token=<@base64-encode>user:<@md5>value</@md5></@base64-encode>
 
 ## Switching it on
 
-Each tool has its own project setting, off by default.
+Each place has its own project setting, off by default.
 
-| Where | Repeater | Intruder |
-| --- | --- | --- |
-| Desktop | Repeater settings menu and Settings page | Intruder Settings panel and page |
-| Agent tools | `settings_set {"repeater_expand_tags": true}` | `settings_set {"intruder_expand_tags": true}` |
-| Project options JSON | `misc.repeater_expand_conversion_tags` | `misc.intruder_expand_conversion_tags` |
+| Place | Desktop | Agent tool `settings_set` | Project options JSON, under `misc` |
+| --- | --- | --- | --- |
+| Repeater | Repeater settings menu and Settings page | `repeater_expand_tags` | `repeater_expand_conversion_tags` |
+| Intruder | Intruder Settings panel and page | `intruder_expand_tags` | `intruder_expand_conversion_tags` |
+| Match and replace rules for requests | Proxy > Match and replace | `match_replace_expand_tags` | `match_replace_expand_conversion_tags` |
+| Session rules | Sessions, under the rules | `session_rules_expand_tags` | `session_rules_expand_conversion_tags` |
 
-With the switch off, a tag is ordinary text. No other tool reads tags: a
-proxied, scanned or crawled message is never expanded.
+`webprobe-headless proxy` and `scan` take the options file with
+`--config-file`.
+
+With a switch off, a tag in that place is ordinary text. Tags are read only
+from text the user wrote: a request in Repeater or Intruder, the replacement
+of a rule, the value of a session rule. A proxied, scanned or crawled message
+is never read for tags, whatever the switches say.
 
 ## Syntax
 
@@ -150,3 +156,75 @@ when the payload is placed, before the tag converts it: turn it off for
 characters that should be converted as typed. A payload its tag cannot convert
 (a `base64-decode` of text that is not Base64) is not sent; the request's row
 shows an error and the event log gives the reason.
+
+## Match and replace rules
+
+With the switch on, the replacement of a Settings-mode rule for requests may
+hold tags. The Proxy expands them each time the rule matches:
+
+| Match (regex) | Replace |
+| --- | --- |
+| `^X-User: (.*)$` | `X-User: <@base64-encode>$1</@base64-encode>` |
+
+- The tags are read from the replacement first. A regex group (`$1`) is
+  filled into the text between the tags afterwards and converted as it is. A
+  group that is written like a tag stays text: it cannot open or close a tag.
+- Groups are filled into the text of the replacement, not into the arguments
+  of a tag.
+- The message the rule works on is not expanded.
+- The rules apply to WebSocket upgrade requests as to any other request.
+- Outside the body (header, first line and parameter rules) a tag may not
+  give a line break: that would add a line to the head of the request. In a
+  body rule a line break is a byte like any other.
+- A replacement that cannot be made (an unknown tag, one never closed, a group
+  its tag cannot convert, a line break in the head) changes nothing in that
+  message. The event log says why, once for each problem. It names the rule
+  by its place in the list and its comment or match text, and never quotes
+  the replacement, which may hold a key. The rule dialog's Test shows the
+  same result as the Proxy.
+- A replacement is read once for a message and made for each match. All that
+  one message converts is within the 16 MiB limit.
+- Rules for responses, Script-mode rules and WebSocket rules do not expand
+  tags.
+
+## Session rules
+
+With the switch on, the value of "set header", "set cookie" and "set
+parameter" may hold tags. They are expanded for every request the rule is
+applied to, in every tool the rule is for: Proxy, Repeater, Intruder, Scanner
+and the others.
+
+```
+set header     X-Signature: <@hmac-sha256('key')>{request:body}</@hmac-sha256>
+set parameter  data=<@base64-encode>{request:param:data}</@base64-encode>
+```
+
+A blank in the value is filled in after the tags were read, as text to
+convert and never as a tag:
+
+| Blank | Filled with |
+| --- | --- |
+| `{name}` | the value of that name in the last macro response, as before |
+| `{request:body}` | the body of the request the rule is applied to |
+| `{request:method}`, `{request:path}` | its method, and its path with the query |
+| `{request:header:Name}` | that header's value |
+| `{request:param:name}` | that parameter's value as it stands in the request |
+
+The `{request:...}` blanks are filled only while the switch is on. A value
+that cannot be made, one whose tags give bytes that are not text, or one that
+would hold a line break sets nothing; the event log and the session tracer say
+why.
+
+## Scans
+
+A scan builds its requests from a message in the history, and a message in
+the history is never read for tags. Tags reach a scan in two ways:
+
+- A session rule whose tools include the Scanner converts or signs every
+  request the scan sends, payload included, as described above. This is the
+  way to scan a parameter that travels encoded, or a request that must be
+  signed.
+- Intruder's "Scan defined insertion points" hands the scan a request the
+  user wrote. With Intruder's switch on its tags are expanded once, when the
+  scan is queued. A payload position inside a tag is refused with the reason:
+  a scan places its payloads itself, so the payload would go out unconverted.

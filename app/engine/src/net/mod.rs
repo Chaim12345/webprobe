@@ -197,9 +197,11 @@ pub use live_audit::*;
 mod live_tasks;
 pub use live_tasks::*;
 
+mod rule_text;
 mod scan_hooks;
 mod send;
 mod send_abort;
+pub use rule_text::*;
 pub use scan_hooks::*;
 pub use send::*;
 pub use send_abort::abort_scanner_sends;

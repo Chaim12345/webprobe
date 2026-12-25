@@ -24,7 +24,7 @@ present | Extensions | Auto-reload when file changes.* | "Reload extension autom
 not planned | Extensions | Featured|Recently updated|Submit rating|Overall|CPU | the store's own editing and ratings
 not a control | Extensions | MCP Server|Daniel S, .* | the BApp that was selected
 present | Extensions | Burp Extender APIs | the APIs tab
-missing | Extensions | Download (starter project|interface files|Javadoc files) | UG-19
+present | Extensions | Download (starter project|interface files|Javadoc files) | the APIs tab
 not planned | Extensions | Browse scripts on GitHub|View GitHub repository | PortSwigger's script collection
 not planned | Academy|Discover | .* | PortSwigger's own service
 
@@ -97,12 +97,12 @@ present | Settings | \d\.\d+|Scaling|Configure scaling settings|Use system DPI s
 present | Settings | Title bar appearance|Merge top-level menu with system title bar | the menu bar can be hidden and shares the title's row
 present | Settings | Table appearance|Zebra stripe|No zebra stripe | "Shade alternate table rows"
 present | Settings | Grouped evidence|Ungrouped evidence|Evidence groups|Expanded|Collapsed|Auto | Appearance, "Evidence groups"
-missing | Settings | Title bar actions|Add action or separator | UG-19
+present | Settings | Title bar actions|Add action or separator | Appearance > Window
 present | Settings | Service URL|Change\.\.\.|Created | Suite > REST API
 not planned | Settings | Check for updates | WebProbe is built from source; the Help menu entry is disabled
 not planned | Settings | Updates.*|Enable auto-updates.*|Channel|No Channel Selected | WebProbe is built from source and has no update channels
 not planned | Settings | Performance feedback|Automatically submit feedback.*|Email support to report a bug|Debug ID | nothing is sent to anyone
-missing | Settings | Performance|Log performance data to a local directory: | UG-19
+present | Settings | Performance|Log performance data to a local directory: | Suite > Performance: a CSV file of numbers
 not planned | Settings | Maximum memory usage|Set to half of system memory|Set custom value: | there is no Java heap to size
 present | Settings | Use default system temp directory | an empty "Temporary files location"
 present | Settings | Unrecognized project files|Always trust project files | Suite > Startup behavior: asks before a project this computer did not save

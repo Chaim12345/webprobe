@@ -260,7 +260,8 @@ const ROW_LIMIT: usize = 160;
 /// row of a proxied exchange has nothing else: it reads its history item.
 /// It was 438 bytes when each row was a copy (a struct of 360 and its texts).
 const PROXIED_LOGGER_ROW_LIMIT: usize = 8 + IDENTITY;
-/// A row with an exchange of its own: 144 bytes and the path more. A tool's
+/// A row with an exchange of its own: 168 bytes and the path more, and
+/// nothing for a message that is in the on-disk store (#2044). A tool's
 /// row was 483 bytes.
 const OWN_LOGGER_ROW_LIMIT: usize = 220 + IDENTITY;
 /// With the feature f26 each row has an identity of its own: 84 bytes.

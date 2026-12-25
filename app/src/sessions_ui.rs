@@ -825,6 +825,12 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         *held.session.rules.lock() = rules;
     });
 
+    crate::conversion_tags_ui::switch(
+        app,
+        ui,
+        webprobe_core::conversion_tags::TagTool::SessionRules,
+    );
+
     ui.add_space(6.0);
     tracer(app, ui);
 
