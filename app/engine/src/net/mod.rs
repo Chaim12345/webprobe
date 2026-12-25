@@ -287,6 +287,7 @@ pub use ws_state::WsState;
 
 pub mod legacy_tls;
 mod tls_client;
+pub mod tls_pass;
 pub mod tls_seen;
 pub use tls_client::*;
 

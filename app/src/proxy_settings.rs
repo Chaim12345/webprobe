@@ -668,17 +668,25 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
             crate::net::set_incoming_request_edits(&app.shared, m);
         }
     }
-    ui.label(RichText::new("TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).").size(12.5).color(theme::ink_dim()));
+    ui.label(RichText::new("TLS connections to these hosts are tunnelled without interception. One per line: a host, *.example.com for its subdomains, or an address range such as 10.1.0.0/16. Add :8443 or :8000-8099 for those ports alone; without it every port is meant. A range is compared with the address the client asks for; a name is not resolved.").size(12.5).color(theme::ink_dim()));
     let fields = |ui: &mut Ui, hosts: &mut Vec<String>| {
         crate::tools::lines_field(ui, "tls_pass_through_text", hosts, |text| {
             egui::TextEdit::multiline(text)
                 .desired_rows(3)
                 .desired_width(420.0)
-                .hint_text("*.bank.example")
+                .hint_text("*.bank.example\nshop.example:8443\n10.1.0.0/16")
         });
     };
     let shared = app.shared.clone();
     let saved = shared.egress.tls_bypass.lock().clone();
+    let unread = crate::net::tls_pass::unreadable(&saved).join(", ");
+    if !unread.is_empty() {
+        ui.label(
+            RichText::new(format!("Not understood, tunnels nothing: {unread}"))
+                .size(12.5)
+                .color(theme::warn()),
+        );
+    }
     settled(ui, "tls_pass_through", &saved, fields, move |hosts| {
         *shared.egress.tls_bypass.lock() = hosts;
     });

@@ -962,12 +962,7 @@ pub fn handle_connect_pending(
     pending: Vec<u8>,
 ) {
     // SSL pass-through: matching hosts get a byte-relay tunnel, not MITM.
-    let bypassed = shared
-        .egress
-        .tls_bypass
-        .lock()
-        .iter()
-        .any(|pattern| host_matches(pattern, &host));
+    let bypassed = super::tls_pass::passes(&shared.egress.tls_bypass.lock(), &host, port);
     let listener = stream.local_addr().map_or(0, |a| a.port());
     if bypassed || passes_out_of_scope(&shared, listener, &host, port) {
         let config = shared.upstream_for(&host);
@@ -1073,19 +1068,21 @@ pub fn handle_connect_pending(
 
 /// TLS pass through, "Automatically add entries on client TLS negotiation
 /// failure": the client refused the handshake (a certificate it does not
-/// trust or pin), so its next connection to `host` is tunnelled untouched.
-fn pass_through_after_failure(shared: &Shared, host: &str) {
+/// trust or pin), so its next connection to `host` on `port` is tunnelled
+/// untouched. Other ports of the host stay read.
+fn pass_through_after_failure(shared: &Shared, host: &str, port: u16) {
     if !super::incoming_request_edits(shared).tls_pass_through_auto_add {
         return;
     }
     let mut hosts = shared.egress.tls_bypass.lock();
-    if hosts.iter().any(|pattern| host_matches(pattern, host)) {
+    if super::tls_pass::passes(&hosts, host, port) {
         return;
     }
-    hosts.push(host.to_string());
+    let line = super::tls_pass::line_for(host, port);
+    hosts.push(line.clone());
     drop(hosts);
     shared.log(&format!(
-        "{host} added to TLS pass through after a client TLS negotiation failure"
+        "{line} added to TLS pass through after a client TLS negotiation failure"
     ));
     shared.wake();
 }
@@ -1109,7 +1106,7 @@ fn serve_mitm_conn<S: ProxyIo>(
         shared.log(&format!(
             "HTTPS client handshake for {host}:{port} failed: {e}"
         ));
-        pass_through_after_failure(&shared, host);
+        pass_through_after_failure(&shared, host, port);
         return;
     }
     if tls.conn.alpn_protocol() == Some(b"h2".as_slice()) {

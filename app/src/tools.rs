@@ -1869,11 +1869,11 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
         &app.sequencer.settings,
         app.sequencer.ignore_abnormal,
     );
-    webprobe_core::burp_config::add_tls_pass_through_options(
+    scope_notes.extend(webprobe_core::burp_config::add_tls_pass_through_options(
         &mut json,
         &app.shared.egress.tls_bypass.lock(),
         &webprobe_core::net::incoming_request_edits(&app.shared),
-    );
+    ));
     // After the Sequencer and Repeater sections, whose live capture numbers
     // and default tab group it writes.
     webprobe_core::tool_settings::add_options(

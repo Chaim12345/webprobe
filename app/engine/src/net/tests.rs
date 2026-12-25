@@ -7669,8 +7669,59 @@ fn a_client_that_refuses_the_certificate_is_passed_through_next_time() {
         proxy_thread.join().unwrap();
         shared.egress.tls_bypass.lock().clone()
     };
-    assert_eq!(run(true), ["pinned.test"]);
+    // The port of the failed connection is part of the entry: the host's
+    // other ports stay read.
+    assert_eq!(run(true), ["pinned.test:443"]);
+    assert!(tls_pass::passes(&run(true), "pinned.test", 443));
+    assert!(!tls_pass::passes(&run(true), "pinned.test", 8443));
     assert!(run(false).is_empty());
+}
+
+/// TLS pass through: an entry with a port tunnels that port alone, and an
+/// address range tunnels the address the client named, never a name.
+#[test]
+fn an_entry_with_a_port_or_an_address_range_tunnels_only_what_it_names() {
+    let tunnelled = |line: &str, host: &'static str| -> bool {
+        let shared = Shared::in_memory();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let line = line.replace("PORT", &port.to_string()).replace(
+            "OTHER",
+            &(if port == 65535 { 1 } else { port + 1 }).to_string(),
+        );
+        shared.egress.tls_bypass.lock().push(line);
+        let (client, served) = socket_pair();
+        let proxy = std::thread::spawn(move || {
+            handle_connect_pending(shared, served, host.into(), port, b"\x16hello".to_vec());
+        });
+        // Decrypting, the proxy answers the broken handshake itself and
+        // connects to nobody.
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        server.set_nonblocking(true).unwrap();
+        let reached = loop {
+            let done = proxy.is_finished();
+            if server.accept().is_ok() {
+                break true;
+            }
+            if done {
+                break false;
+            }
+            std::thread::park_timeout(Duration::from_millis(5));
+        };
+        proxy.join().unwrap();
+        reached
+    };
+    assert!(tunnelled("localhost", "localhost"));
+    assert!(tunnelled("localhost:PORT", "localhost"));
+    assert!(!tunnelled("localhost:OTHER", "localhost"));
+    assert!(tunnelled("*:PORT", "localhost"));
+    assert!(tunnelled("127.0.0.0/8", "127.0.0.1"));
+    assert!(tunnelled("127.0.0.0/8:PORT", "127.0.0.1"));
+    assert!(!tunnelled("127.0.0.0/8:OTHER", "127.0.0.1"));
+    assert!(!tunnelled("10.1.0.0/16", "127.0.0.1"));
+    // A name is not resolved to compare it with a range.
+    assert!(!tunnelled("127.0.0.0/8", "localhost"));
+    assert!(!tunnelled("not a line", "localhost"));
 }
 
 /// TLS pass through, "Apply to out-of-scope items": a host that can hold
