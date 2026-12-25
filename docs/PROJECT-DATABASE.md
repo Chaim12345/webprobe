@@ -361,10 +361,7 @@ killed or crashes, the next load of the project applies it and says how many
 items came back, also when the project had never been saved. A save deletes
 what it covers, and a clean exit leaves only the project file.
 
-- Changes are written within a few hundredths of a second, by one thread;
-  recording an exchange only hands over a handle to it.
-- It is written without waiting for the disk, so it survives the end of the
-  process, not a power cut.
+- One thread writes it; recording an exchange only hands over a handle to it.
 - Issues, Repeater tabs, Logger rows and settings are not in it: after a
   crash they are as old as the last save.
 - It holds the messages uncompressed and is readable only by the user, like
@@ -372,6 +369,47 @@ what it covers, and a clean exit leaves only the project file.
 - A project another running WebProbe has open is read whole, as last saved, and no
   second log is kept for it.
 - With `WEBPROBE_NO_AUTOSAVE` set the desktop app keeps none.
+
+### What is lost, and when
+
+**When WebProbe is killed or crashes and the machine goes on running** (a
+`kill -9`, the out-of-memory killer, a panic that ends the process, the task
+manager), the exchanges answered in the last 100 ms can be lost, and nothing
+older. The writer collects changes for 5 ms and then writes them, and a row in
+a large batch is written after 10 ms of work at the latest, so on a machine
+that is not overloaded the loss is a few milliseconds of small pages and a few
+hundredths of a second of large ones. The figures and how they were taken are
+in `qa/recovery-log-2026-12-25/`.
+
+The 100 ms hold while the machine can keep up with the traffic. They do not
+hold in these cases:
+
+- **The proxy is given more traffic than the machine handles.** An exchange is
+  recorded by the thread that relayed it, right after the answer went to the
+  client. When all processors are busy that thread waits for its turn, and so
+  does the writer. Measured with 64 clients fetching 100 KB pages through a
+  proxy that already took 40 ms or more for each exchange, a kill lost
+  exchanges answered up to half a second before it.
+- **The disk does not take the log as fast as the traffic arrives**, for
+  example a network drive, or a disk that is full: then the log cannot be
+  written at all, and the event log says so.
+- **One exchange is larger than the disk takes in that time.** Its row is
+  written in one piece.
+
+When a change took longer than 100 ms from being recorded until it was in the
+file, the event log says "The recovery log is behind", once a minute at most.
+That covers the writer and the disk. It does not cover the wait before an
+exchange is recorded on an overloaded machine.
+
+**When the power is cut or the operating system crashes**, the 100 ms do not
+hold. The log is handed to the operating system without waiting for the disk,
+and the operating system writes it out in its own time, which is seconds to
+tens of seconds on the usual settings. After a power cut the log can therefore
+miss that much, or end in a record that was only partly written; a record that
+does not match its checksum ends the reading, and what is before it is
+recovered. The project file itself is as it was last saved. Waiting for the
+disk on every write would make this case as safe as the first; what that costs
+has not been measured.
 
 ## Converting
 

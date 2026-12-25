@@ -438,3 +438,138 @@ fn a_save_over_a_copy_of_the_project_never_opened_here_deletes_the_copys_log() {
         assert_eq!((ids(&back), back.recovered), (vec![7], 0));
     }
 }
+
+/// The files of the log beside `project`, read whole.
+fn log_bytes(project: &Path) -> usize {
+    let files = files(project);
+    files
+        .iter()
+        .map(|(_, f)| std::fs::read(f).unwrap().len())
+        .sum()
+}
+
+#[test]
+fn what_waited_while_the_writer_was_busy_is_not_kept_waiting_again() {
+    let now = Instant::now();
+    assert_eq!(gather_left(now, now), GATHER);
+    assert_eq!(gather_left(now, now + GATHER / 2), GATHER / 2);
+    assert_eq!(gather_left(now, now + GATHER), Duration::ZERO);
+    assert_eq!(gather_left(now, now + BOUND), Duration::ZERO);
+    // Handed over while the writer was at the batch before: taken at once,
+    // with what came after it.
+    let queue = Queue::default();
+    let long_ago = now.checked_sub(BOUND).unwrap_or(now);
+    queue.ops.lock().push(Timed {
+        at: long_ago,
+        counted: true,
+        op: Op::Saved(0),
+    });
+    queue.push(Op::Saved(1));
+    let taken = queue.take();
+    assert_eq!(taken.len(), 2);
+    assert_eq!(taken[0].at, long_ago);
+    assert!(queue.ops.lock().is_empty());
+}
+
+#[test]
+fn only_new_traffic_is_counted_as_waiting() {
+    let dir = Dir::new("counted");
+    let path = dir.0.join("p.wpdb");
+    let shared = Shared::in_memory();
+    // A session with rows a log is begun for, and a project opened in it:
+    // many rows at once, which were not just recorded.
+    (1..=3).for_each(|id| shared.push_history(row(id)));
+    start(&shared, &path, Known::default()).unwrap();
+    shared.history.replace_all((4..=6).map(row));
+    mark(&shared, &path).unwrap().written().wait();
+    let counted = stats(&shared).unwrap();
+    assert!(
+        counted.writes >= 1 && counted.bytes > 6 * 9000,
+        "{counted:?}"
+    );
+    assert_eq!(counted.longest_wait, Duration::ZERO);
+    // An exchange recorded now is.
+    shared.push_history(row(7));
+    mark(&shared, &path).unwrap().written().wait();
+    assert!(stats(&shared).unwrap().longest_wait > Duration::ZERO);
+    stop(&shared);
+    assert_eq!(ids(&project::load(&path).unwrap()), [4, 5, 6, 7]);
+}
+
+#[test]
+fn the_log_counts_what_it_wrote() {
+    let dir = Dir::new("counts");
+    let path = dir.0.join("p.wpdb");
+    let shared = Shared::in_memory();
+    assert_eq!(stats(&shared), None);
+    start(&shared, &path, Known::default()).unwrap();
+    assert_eq!(stats(&shared), Some(Stats::default()));
+    (1..=3).for_each(|id| shared.push_history(row(id)));
+    // A mark is passed when everything before it is in the file.
+    mark(&shared, &path).unwrap().written().wait();
+    let counted = stats(&shared).unwrap();
+    assert!(counted.writes >= 1, "{counted:?}");
+    assert!(counted.bytes > 3 * 9000, "{counted:?}");
+    // The file has its head besides.
+    let in_file = log_bytes(&path) as u64;
+    assert!(
+        counted.bytes < in_file && in_file < counted.bytes + 200,
+        "{counted:?} of {in_file}"
+    );
+    assert!(counted.longest_wait > Duration::ZERO, "{counted:?}");
+    stop(&shared);
+    assert_eq!(stats(&shared), None);
+}
+
+#[test]
+fn a_write_later_than_the_bound_is_counted_and_said_once() {
+    let dir = Dir::new("late");
+    let shared = Shared::in_memory();
+    let queue = Arc::new(Queue::default());
+    let mut writer = Writer {
+        project: dir.0.join("p.wpdb"),
+        id: String::new(),
+        shared: Arc::downgrade(&shared),
+        queue: queue.clone(),
+        first: 1,
+        number: 1,
+        saved: false,
+        file: None,
+        failed: false,
+        buf: Vec::new(),
+        since: None,
+        last_write: Instant::now(),
+        told_late: None,
+    };
+    let said = || {
+        let events = shared.events.lock();
+        events
+            .iter()
+            .filter(|e| e.contains("recovery log is behind"))
+            .count()
+    };
+    let late = || queue.counts.late.load(Ordering::Relaxed);
+    // In time: counted as a write, and nothing is said.
+    record(&mut writer.buf, SAVED, |_| {});
+    writer.since = Some(Instant::now());
+    writer.flush();
+    assert_eq!((late(), said()), (0, 0));
+    assert_eq!(queue.counts.writes.load(Ordering::Relaxed), 1);
+    // Its oldest change was handed over longer ago than the bound.
+    let Some(long_ago) = Instant::now().checked_sub(BOUND * 3) else {
+        // A machine that has been up for less than that.
+        return;
+    };
+    for count in 1..=2 {
+        record(&mut writer.buf, SAVED, |_| {});
+        writer.since = Some(long_ago);
+        writer.flush();
+        assert_eq!((late(), said()), (count, 1));
+    }
+    let waited = queue.counts.longest_wait_micros.load(Ordering::Relaxed);
+    assert!(Duration::from_micros(waited) >= BOUND * 3);
+    // A write with nothing to write is none.
+    writer.since = Some(long_ago);
+    writer.flush();
+    assert_eq!((late(), writer.since), (2, None));
+}
