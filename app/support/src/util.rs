@@ -990,6 +990,60 @@ pub fn end_with_parent(cmd: &mut std::process::Command) {
     let _ = cmd;
 }
 
+/// The two ends this program keeps of a browser's DevTools pipe.
+#[cfg(unix)]
+pub struct DebugPipe {
+    /// What is written here, the child reads on its descriptor 3.
+    pub to_child: std::io::PipeWriter,
+    /// What the child writes on its descriptor 4.
+    pub from_child: std::io::PipeReader,
+}
+
+/// Give the child of `cmd` a pipe to read on descriptor 3 and one to write on
+/// descriptor 4, which is where Chromium's `--remote-debugging-pipe` looks.
+/// Nothing listens anywhere: only this program and the child hold the pipes,
+/// so no other local user or program can connect, as one could to a port.
+///
+/// The child's ends stay open in `cmd`. Drop `cmd` after the start, or the
+/// reader never sees the child close its end.
+///
+/// The child writes over whatever it has as descriptors 3 and 4. In a
+/// program with few open files that can be the standard library's own pipe
+/// for telling of a start that failed; the start then looks as if it had
+/// worked. A caller with few open files should watch the child for an early
+/// end, as the browser launch does.
+#[cfg(unix)]
+pub fn debug_pipe(cmd: &mut std::process::Command) -> std::io::Result<DebugPipe> {
+    use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    let (child_reads, to_child) = std::io::pipe()?;
+    let (from_child, child_writes) = std::io::pipe()?;
+    // Copies numbered 5 or more, so that the two moves in the child cannot
+    // overwrite one of their own sources.
+    let child_reads = rustix::io::fcntl_dupfd_cloexec(child_reads.as_fd(), 5)?;
+    let child_writes = rustix::io::fcntl_dupfd_cloexec(child_writes.as_fd(), 5)?;
+    // SAFETY: the closure runs in the forked child before exec. It makes two
+    // dup2(2) calls; it does not allocate or lock. Descriptors 3 and 4 are
+    // named only there, in the child, and are not closed by it: `forget`
+    // keeps the two handles from closing them.
+    unsafe {
+        cmd.pre_exec(move || {
+            for (from, number) in [(&child_reads, 3), (&child_writes, 4)] {
+                let mut to = OwnedFd::from_raw_fd(number);
+                // The copy is not closed when the child starts the browser.
+                let moved = rustix::io::dup2(from, &mut to);
+                std::mem::forget(to);
+                moved?;
+            }
+            Ok(())
+        });
+    }
+    Ok(DebugPipe {
+        to_child,
+        from_child,
+    })
+}
+
 /// Whether a process with this id is there, whoever owns it. Off Unix
 /// nothing can be told, so the answer is yes.
 pub fn process_exists(pid: u32) -> bool {

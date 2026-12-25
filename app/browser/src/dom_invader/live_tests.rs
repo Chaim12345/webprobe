@@ -1,0 +1,285 @@
+//! DOM Invader against a real browser and a site on the loopback address.
+//! Skipped where no Chromium is installed.
+
+use std::io::{Read, Write};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use webprobe_core::driven_browser::{self, DrivenBrowser, Kind as BrowserKind};
+use webprobe_core::net::Shared;
+use webprobe_core::sync::Mutex;
+
+use super::*;
+
+/// What every page of the test site does with its address, and what it
+/// tells the site about itself at `/seen`.
+const PAGE: &str = r#"<!doctype html><html><body><div id=a></div><script>
+if (location.pathname === '/go') { location = decodeURIComponent(location.search.slice(4)); }
+function show() { document.getElementById('a').innerHTML = decodeURIComponent(location.hash.slice(1)); }
+show();
+var x = new URLSearchParams(location.search).get('x');
+if (x) { eval('window.q = "' + x + '"'); }
+var cookie = document.cookie;
+// Is the page watched, and can it see how results leave?
+var watched = String(Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML').set).indexOf('[native code]') < 0;
+var doors = Object.getOwnPropertyNames(window).filter(function (n) { return /^wp[0-9a-f]{32}$/.test(n); });
+new Image().src = '/seen?page=' + encodeURIComponent(location.pathname) + '&watched=' + watched + '&doors=' + doors.length;
+// A page out of scope that goes to one in scope, and meanwhile tries to pass
+// off a result of its own.
+if (location.pathname === '/out/forger') { setTimeout(function () { location = '/in/slow#canary77'; }, 300); }
+if (location.pathname === '/in/router') { history.pushState(null, '', '/in/route/2' + location.hash); document.getElementById('a').innerHTML = 'route ' + location.hash; }
+if (location.pathname === '/in/parent') { var f = document.createElement('iframe'); f.src = 'http://localhost:' + location.port + '/in/frame#canary77'; document.body.appendChild(f); }
+if (location.pathname === '/in/leaves') { setTimeout(function () { location = '/out/page?x=canary77#canary77'; }, 300); }
+setInterval(function () {
+  Object.getOwnPropertyNames(window).forEach(function (n) {
+    if (/^wp[0-9a-f]{32}$/.test(n)) {
+      try { window[n](JSON.stringify({k: 'sink', n: 'eval', v: 'canary77 forged', o: 0, l: 15, u: location.href, s: '', m: 0})); } catch (e) {}
+    }
+  });
+}, 50);
+</script></body></html>"#;
+
+/// A site on a loopback port: every path answers [`PAGE`]. The port, and
+/// the request lines it got.
+fn site() -> (u16, Arc<Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let log = got.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(n) if n > 0 => raw.extend_from_slice(&buf[..n]),
+                        _ => return,
+                    }
+                }
+                let head = String::from_utf8_lossy(&raw).into_owned();
+                let line = head.lines().next().unwrap_or("").to_string();
+                if line.starts_with("GET /in/slow") {
+                    std::thread::sleep(Duration::from_millis(700));
+                }
+                log.lock().push(line.clone());
+                if line.starts_with("GET /in/redirect") {
+                    let moved = "HTTP/1.1 302 Found\r\nLocation: /in/landed#canary77\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(moved.as_bytes());
+                    return;
+                }
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: seen=canary77; Path=/in\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
+                    PAGE.len()
+                );
+                let _ = stream.write_all(answer.as_bytes());
+            });
+        }
+    });
+    (port, got)
+}
+
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let t0 = Instant::now();
+    while !done() {
+        assert!(t0.elapsed() < Duration::from_secs(30), "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Open `url` in a new tab the way a person does: the tab is there first
+/// and then goes to the address (here from a page out of scope).
+fn open_tab(shared: &Shared, url: &str) {
+    let (site, path) = url.split_at(url.find("/in/").unwrap());
+    open_direct(
+        shared,
+        &format!("{site}/go?to={}", path.replace('#', "%23")),
+    );
+}
+
+/// Open a new tab directly on `url`, as "Open link in new tab" does.
+fn open_direct(shared: &Shared, url: &str) {
+    let command =
+        json!({"id": 900_000_000u64, "method": "Target.createTarget", "params": {"url": url}});
+    let links = slot(shared).links.lock().clone();
+    assert!(
+        links
+            .iter()
+            .any(|link| link.send(Input::Raw(command.to_string())).is_ok())
+    );
+}
+
+#[test]
+fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
+    let Some(binary) = webprobe_core::crawl::chromium_binary() else {
+        return;
+    };
+    let (port, got) = site();
+    let shared = Shared::in_memory();
+    let origin = format!("http://127.0.0.1:{port}");
+    shared.scope.lock().add_url(&format!("{origin}/in/"), true);
+    let other_site = format!("http://localhost:{port}/in/");
+    shared.scope.lock().add_url(&other_site, true);
+    let folder = driven_browser::profile(BrowserKind::DomProbe, port);
+    let mut cmd = std::process::Command::new(&binary);
+    cmd.args(webprobe_core::browser_sandbox::args_for(
+        std::path::Path::new(&binary),
+    ))
+    .args([
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        PIPE_FLAG,
+    ])
+    .arg(format!("--user-data-dir={}", folder.display()))
+    .arg("about:blank");
+    let pipe = webprobe_core::util::debug_pipe(&mut cmd).unwrap();
+    let _browser = DrivenBrowser::start(cmd, folder).unwrap();
+
+    // Off: the connection is there, and no page is touched.
+    drive(&shared, pipe);
+    wait_for("the connection", || status(&shared).connected == 1);
+    open_direct(&shared, &format!("{origin}/in/before#canary77"));
+    let seen = |page: &str, watched: bool| {
+        // A watched page never finds the reporting function.
+        let doors = if watched { "0 " } else { "" };
+        let line = format!(
+            "GET /seen?page={}&watched={watched}&doors={doors}",
+            page.replace('/', "%2F")
+        );
+        got.lock().iter().any(|l| l.starts_with(&line))
+    };
+    wait_for("the page loaded while off", || seen("/in/before", false));
+    assert!(results(&shared).visits.is_empty());
+
+    let on = Settings {
+        on: true,
+        canary: "canary77".into(),
+    };
+    set(&shared, on);
+
+    // A tab the browser opens on an address out of scope has started
+    // before it could be set up, so this one page can find the reporting
+    // function. What it sends with it is counted and is not a result. The
+    // page in scope it goes to is watched and finds nothing.
+    open_direct(&shared, &format!("{origin}/out/forger"));
+    wait_for("the forged calls", || {
+        (results(&shared).visits.iter()).any(|v| v.url.contains("/out/forger") && v.forged > 0)
+    });
+    wait_for("the page it went to", || seen("/in/slow", true));
+    assert!(
+        (results(&shared).visits.iter())
+            .flat_map(|v| &v.findings)
+            .all(|f| !f.value.contains("forged") && f.frame_url.contains("/in/slow"))
+    );
+    clear(&shared);
+
+    // A page in scope: the sinks and sources the canary reached.
+    open_tab(
+        &shared,
+        &format!("{origin}/in/page?x=canary77#<i>canary77</i>"),
+    );
+    wait_for("the page in scope", || seen("/in/page", true));
+    let found = |visit: &Visit, kind: Kind, name: &str| {
+        (visit.findings.iter()).any(|f| f.kind == kind && f.name == name)
+    };
+    let visit = || {
+        (results(&shared).visits.into_iter())
+            .find(|v| v.url.contains("/in/page"))
+            .unwrap_or_default()
+    };
+    wait_for("the results", || {
+        let v = visit();
+        found(&v, Kind::Sink, "element.innerHTML")
+            && found(&v, Kind::Sink, "eval")
+            && found(&v, Kind::Source, "location.hash")
+            && found(&v, Kind::Source, "location.search")
+    });
+    let v = visit();
+    assert_eq!(
+        v.forged, 0,
+        "the page in scope found no way to report: {v:?}"
+    );
+    let html = (v.findings.iter())
+        .find(|f| f.name == "element.innerHTML")
+        .unwrap();
+    assert_eq!(html.value, "<i>canary77</i>");
+    let frames = page_frames(&html.stack);
+    assert!(frames[0].starts_with("show ("), "{frames:?}");
+    assert!(frames[0].contains("/in/page"), "{frames:?}");
+    let code = v.findings.iter().find(|f| f.name == "eval").unwrap();
+    assert_eq!(code.value, "window.q = \"canary77\"");
+    assert!(v.findings.iter().all(|f| f.value != "canary77 forged"));
+    // The cookie of the first answer came back to the page, which read it.
+    open_tab(&shared, &format!("{origin}/in/again"));
+    wait_for("the cookie the page read", || {
+        (results(&shared).visits.iter())
+            .filter(|v| v.url.contains("/in/again"))
+            .flat_map(|v| &v.findings)
+            .any(|f| f.name == "document.cookie" && !f.stack.is_empty())
+    });
+
+    // "Open link in new tab": the browser asks for the page before the tab
+    // can be set up. It is asked for once only, is not watched, and is
+    // listed as missed.
+    open_direct(&shared, &format!("{origin}/in/once#canary77"));
+    wait_for("the page that was opened directly", || {
+        seen("/in/once", false)
+    });
+    wait_for("its row", || {
+        (results(&shared).visits.iter()).any(|v| v.url.contains("/in/once") && v.missed)
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let asked = (got.lock().iter())
+        .filter(|l| l.starts_with("GET /in/once"))
+        .count();
+    assert_eq!(asked, 1, "a link may work only once");
+    assert!(
+        (results(&shared).visits.iter())
+            .filter(|v| v.url.contains("/in/once"))
+            .all(|v| v.findings.is_empty())
+    );
+
+    // A page that is reached through a redirect, and one that changes its
+    // own address before it writes the canary.
+    open_tab(&shared, &format!("{origin}/in/redirect"));
+    wait_for("the page behind the redirect", || seen("/in/landed", true));
+    open_tab(&shared, &format!("{origin}/in/router#canary77"));
+    wait_for("the page that changed its address", || {
+        (results(&shared).visits.iter())
+            .flat_map(|v| &v.findings)
+            .any(|f| f.name == "element.innerHTML" && f.frame_url.contains("/in/route/2"))
+    });
+
+    // A frame of another site, which the browser gives a process of its
+    // own: its results are on the page's row.
+    open_tab(&shared, &format!("{origin}/in/parent"));
+    wait_for("the frame of another site", || {
+        (results(&shared).visits.iter())
+            .filter(|v| v.url.contains("/in/parent"))
+            .flat_map(|v| &v.findings)
+            .any(|f| f.name == "element.innerHTML" && f.frame_url.starts_with(&other_site))
+    });
+
+    // A page out of scope does the same and is not watched: nothing of it
+    // is replaced, and it finds no way to report.
+    open_tab(&shared, &format!("{origin}/in/leaves"));
+    wait_for("the page out of scope", || seen("/out/page", false));
+    assert!(
+        results(&shared)
+            .visits
+            .iter()
+            .all(|v| !v.url.contains("/out/"))
+    );
+
+    // Off again: a new page in scope is left alone.
+    clear(&shared);
+    set(&shared, Settings::default());
+    std::thread::sleep(Duration::from_millis(300));
+    open_tab(&shared, &format!("{origin}/in/after#canary77"));
+    wait_for("the page loaded after", || seen("/in/after", false));
+    assert!(results(&shared).visits.is_empty());
+}

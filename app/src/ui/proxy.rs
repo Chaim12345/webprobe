@@ -7,7 +7,8 @@ use crate::dialog::WindowExt as _;
 pub(crate) fn proxy(app: &mut App, ui: &mut Ui) {
     // Burp's Proxy sub-tab row: Intercept | HTTP history | WebSockets history |
     // Match and replace | (gear) Proxy settings. The intercept toggle lives on
-    // the Intercept tab, not above the row.
+    // the Intercept tab, not above the row. DOM Invader, which Burp has
+    // inside its browser, is a tab here (#2147).
     if let Some(sub) = sub_tabs(
         ui,
         &[
@@ -15,11 +16,12 @@ pub(crate) fn proxy(app: &mut App, ui: &mut Ui) {
             "HTTP history",
             "WebSockets history",
             "Match and replace",
+            "DOM Invader",
             "\u{E270} Proxy settings",
         ],
         app.hist.proxy_sub,
     ) {
-        if sub == 4 {
+        if sub == 5 {
             app.shell.settings_help = SettingsPane::Proxy;
             app.shell.settings_open = true;
         } else {
@@ -33,6 +35,19 @@ pub(crate) fn proxy(app: &mut App, ui: &mut Ui) {
         // B-09: WebSockets history with direction/search filters.
         2 => crate::repeater_ops::ws_history_view(app, ui),
         3 => proxy_match_replace(app, ui),
+        4 => {
+            use crate::dom_invader_ui::Action;
+            let shared = std::sync::Arc::clone(&app.shared);
+            match crate::dom_invader_ui::show(&shared, ui) {
+                Some(Action::OpenBrowser) => {
+                    crate::browser_launch_task::launch_preconfigured_browser(&app.shared);
+                }
+                Some(Action::Send(command, entry)) => {
+                    entry_command(app, &entry, command, "DOM Invader");
+                }
+                None => {}
+            }
+        }
         _ => crate::settings_dialog::proxy_options(app, ui),
     }
 }

@@ -57,6 +57,8 @@ pub(crate) fn launch_preconfigured_browser(shared: &Arc<Shared>) {
         shared,
         crate::tool_pages::browser_user_options(),
     );
+    // Whether the browser gets a DevTools pipe is decided when it starts.
+    crate::dom_invader_ui::apply_prefs(shared, false);
     let shared = Arc::clone(shared);
     crate::feedback::toast(
         crate::feedback::Level::Info,

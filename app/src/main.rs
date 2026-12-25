@@ -80,6 +80,7 @@ mod convert_body_ui;
 mod convert_offer;
 use webprobe_core::decoder_ops;
 mod discovery;
+mod dom_invader_ui;
 mod engagement;
 mod export_guard;
 mod ext_follow;
