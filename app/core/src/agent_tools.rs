@@ -32,7 +32,7 @@ pub fn register() {
     suite::register_extra(
         ToolSpec::new(
             "extension_list",
-            "The installed extensions: name, kind, source, whether enabled and running, and their last error lines.",
+            "The installed extensions: name, kind, source, whether enabled and running, their last error lines, and what a BApp says of itself (name, version, author, description, signature).",
             object(json!({}), &[]),
         ).reads(),
         extension_list,
@@ -40,10 +40,10 @@ pub fn register() {
     suite::register_extra(
         ToolSpec::new(
             "extension_load",
-            "Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load.",
+            "Load an extension and wait for it to start: a Montoya .jar or a .bapp (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load; a .bapp that PortSwigger did not sign also needs --allow-unsigned-bapps.",
             object(
                 json!({
-                    "source": {"type": "string", "description": "the .jar path, the command line, or the extension.toml path"},
+                    "source": {"type": "string", "description": "the .jar or .bapp path, the command line, or the extension.toml path"},
                     "kind": {"type": "string", "description": "java, process or wasm; default by file extension"},
                     "timeout_seconds": {"type": "integer", "description": "how long to wait for it to start, default 60; the first Java extension may take up to ten minutes longer, while WebProbe gets Java ready"},
                 }),
@@ -75,7 +75,7 @@ fn kind_name(kind: Kind) -> &'static str {
 }
 
 fn extension_list(shared: &Arc<Shared>, _args: &Value) -> suite::ToolReply {
-    let rows: Vec<Value> = crate::ext_host::with_host(shared, |host| {
+    let mut rows: Vec<Value> = crate::ext_host::with_host(shared, |host| {
         host.extensions
             .iter()
             .map(|e| {
@@ -90,6 +90,24 @@ fn extension_list(shared: &Arc<Shared>, _args: &Value) -> suite::ToolReply {
             })
             .collect()
     });
+    // Outside the host's lock: it reads the bundles.
+    for row in &mut rows {
+        let source = row["source"].as_str().unwrap_or_default();
+        if row["kind"] != "java" {
+            continue;
+        }
+        row["bapp"] = match crate::bapp_file::about(source) {
+            None => continue,
+            Some(Err(e)) => json!({ "error": e.0 }),
+            Some(Ok(about)) => json!({
+                "name": about.name,
+                "version": about.version,
+                "author": about.author,
+                "description": about.description,
+                "signature": about.signature_text(),
+            }),
+        };
+    }
     Ok(
         json!({"extensions": rows, "load_allowed": LOAD_ALLOWED.load(Ordering::SeqCst)})
             .to_string(),
@@ -114,6 +132,7 @@ fn extension_load(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
         Some("wasm") => Kind::Wasm,
         Some(other) => return Err(format!("extension_load: unknown kind '{other}'").into()),
         None if source.to_ascii_lowercase().ends_with(".jar") => Kind::Java,
+        None if crate::bapp_file::is_bundle(source) => Kind::Java,
         None if source.to_ascii_lowercase().ends_with(".toml") => Kind::Wasm,
         None => Kind::Process,
     };
@@ -127,6 +146,7 @@ fn extension_load(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
         source: source.to_string(),
         ..Default::default()
     }];
+    crate::bapp_file::check_for_run(shared, &plan).map_err(|failures| failures.join("; "))?;
     match crate::ext_store::load_headless(shared, &plan, Duration::from_secs(timeout)) {
         Ok(names) => {
             crate::ext_host::with_host(shared, |host| {

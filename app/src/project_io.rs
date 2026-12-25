@@ -991,7 +991,7 @@ fn stop_session_work(app: &mut App) {
 /// traffic and must not show up in the next. What the project file does
 /// hold (Sequencer's requests and token location) is restored afterwards.
 /// Tool settings (capture limit, the assistant's endpoint) stay.
-fn clear_session_tools(app: &mut App) {
+pub(crate) fn clear_session_tools(app: &mut App) {
     // Sequencer: the requests sent to it, the captured tokens, the analysis.
     let seq = &mut app.sequencer;
     seq.requests.clear();
@@ -1021,6 +1021,9 @@ fn clear_session_tools(app: &mut App) {
     // A site map comparison is of the old site map: stopped, then gone.
     app.eng.compare.stop();
     app.eng.compare = Default::default();
+    // #2149: a simulated testing run is of the old project's requests and
+    // scope. Dropping its window stops it.
+    app.eng.simulate = Default::default();
 }
 
 /// How long a project switch waits for a running scan to stop. The window
