@@ -20,7 +20,7 @@ use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
 use super::{Library, TagError, TagTool, has_tags, library, parse_with, switched_on};
-use crate::net::{Named, RuleText, Shared};
+use crate::net::{Named, NotMade, RuleText, Shared};
 
 /// The most problems of rules that are written to the event log: a rule
 /// that cannot be used fails for every message.
@@ -129,7 +129,7 @@ pub fn session_value(
     value: &str,
     request: &[u8],
     named: &Named<'_>,
-) -> Option<Result<String, String>> {
+) -> Option<Result<String, NotMade>> {
     if !switched_on(shared, TagTool::SessionRules) {
         return None;
     }
@@ -143,17 +143,21 @@ pub fn session_value(
     };
     let made = parse_with(value.as_bytes(), &library)
         .and_then(|tagged| tagged.expand_filled(&fill))
-        .map_err(|why| why.to_string())
+        .map_err(|why| NotMade(why.to_string()))
         .and_then(|bytes| {
             String::from_utf8(bytes).map_err(|_| {
-                "its conversion tags give bytes that are not text: \
-                 put them in base64-encode or ascii-hex-encode"
-                    .to_string()
+                NotMade(
+                    "its conversion tags give bytes that are not text: \
+                     put them in base64-encode or ascii-hex-encode"
+                        .into(),
+                )
             })
         })
         .and_then(|text| {
             if text.contains(['\r', '\n']) {
-                Err("with its conversion tags expanded it holds a line break".to_string())
+                Err(NotMade(
+                    "with its conversion tags expanded it holds a line break".into(),
+                ))
             } else {
                 Ok(text)
             }
@@ -165,7 +169,7 @@ pub fn session_value(
 /// still in it, with the tags expanded when Intruder's switch is on. A scan
 /// puts its payloads into the request it is given, so a tag is expanded
 /// once, here, and cannot hold a payload position.
-pub fn marked_template<'a>(shared: &Shared, marked: &'a str) -> Result<Cow<'a, str>, String> {
+pub fn marked_template<'a>(shared: &Shared, marked: &'a str) -> Result<Cow<'a, str>, NotMade> {
     const MARKER: char = '\u{a7}';
     if !switched_on(shared, TagTool::Intruder) || !has_tags(marked.as_bytes()) {
         return Ok(Cow::Borrowed(marked));
@@ -179,21 +183,23 @@ pub fn marked_template<'a>(shared: &Shared, marked: &'a str) -> Result<Cow<'a, s
         let expanded = parse_with(part.as_bytes(), &library)
             .and_then(|tagged| tagged.expand().map(Cow::into_owned))
             .map_err(|why| match why {
-                TagError::Unclosed { .. } | TagError::Unopened { .. } => format!(
+                TagError::Unclosed { .. } | TagError::Unopened { .. } => NotMade(format!(
                     "{why}. A payload position inside a conversion tag cannot be scanned: \
                      a scan places its payloads itself. Let a session rule for the Scanner \
                      convert that part of the request"
-                ),
-                other => other.to_string(),
+                )),
+                other => NotMade(other.to_string()),
             })?;
         let text = String::from_utf8(expanded).map_err(|_| {
-            "a conversion tag gives bytes that are not text: a scan needs a request of text"
-                .to_string()
+            NotMade(
+                "a conversion tag gives bytes that are not text: a scan needs a request of text"
+                    .into(),
+            )
         })?;
         if text.contains(MARKER) {
-            return Err(format!(
+            return Err(NotMade(format!(
                 "a conversion tag gives a {MARKER}, which would be read as a payload position"
-            ));
+            )));
         }
         out.push_str(&text);
     }
@@ -213,7 +219,7 @@ impl RuleText for Registered {
         value: &str,
         request: &[u8],
         named: &Named<'_>,
-    ) -> Option<Result<String, String>> {
+    ) -> Option<Result<String, NotMade>> {
         session_value(shared, value, request, named)
     }
 }

@@ -428,7 +428,11 @@ pub(super) fn rules_need_body(
         let head_only = matches!(
             rule.action.as_str(),
             "set header" | "set cookie" | "use cookie" | "use cookie jar"
-        ) && rule.named_params.is_empty();
+        ) && rule.named_params.is_empty()
+            // A value made from the body (`conversion_tags::session_value`).
+            && !["{request:body}", "{request:param:"]
+                .iter()
+                .any(|blank| rule.value.contains(blank));
         // The parameters may be in the body: only the rest of the scope says.
         rule.named_params.clear();
         !head_only && rule_applies(shared, &rule, "Proxy", (&host, port, https), head)

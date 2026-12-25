@@ -354,8 +354,8 @@ pub fn queue_marked_audit(
 ) -> Result<u64, MarkedAuditError> {
     // With Intruder's "Expand conversion tags" on, the request's tags are
     // expanded here: the scan places its payloads in what it is given.
-    let marked =
-        crate::conversion_tags::marked_template(shared, marked).map_err(MarkedAuditError::Tags)?;
+    let marked = crate::conversion_tags::marked_template(shared, marked)
+        .map_err(|why| MarkedAuditError::Tags(why.0))?;
     let (req, ranges) = marked_request(&marked)?;
     let mut first = req.split("\r\n").next().unwrap_or("").split(' ');
     let method = first.next().unwrap_or("GET").to_string();

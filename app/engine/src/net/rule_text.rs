@@ -12,6 +12,11 @@ use super::Shared;
 /// What a `{name}` in a session rule's value stands for.
 pub type Named<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
+/// Why the text of a rule could not be made.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct NotMade(pub String);
+
 /// What net needs from the conversion tags.
 pub trait RuleText: Send + Sync {
     /// Makes the replacements of the match and replace rules for requests;
@@ -27,7 +32,7 @@ pub trait RuleText: Send + Sync {
         value: &str,
         request: &[u8],
         named: &Named<'_>,
-    ) -> Option<Result<String, String>>;
+    ) -> Option<Result<String, NotMade>>;
 }
 
 static RULE_TEXT: OnceLock<&'static dyn RuleText> = OnceLock::new();

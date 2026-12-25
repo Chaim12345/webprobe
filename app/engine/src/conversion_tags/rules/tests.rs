@@ -339,7 +339,7 @@ fn intruders_request_for_a_scan_has_its_tags_expanded_outside_the_positions() {
     // A position inside a tag: the scan would place its payload unconverted.
     let inside =
         "GET /?a=<@base64-encode>\u{a7}1\u{a7}</@base64-encode> HTTP/1.1\nHost: h.test\n\n";
-    let why = marked_template(&on, inside).unwrap_err();
+    let why = marked_template(&on, inside).unwrap_err().0;
     assert!(why.contains("inside a conversion tag"), "{why}");
     // A tag may not make a position of its own.
     let makes =
