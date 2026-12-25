@@ -2108,6 +2108,10 @@ pub struct Appearance {
     /// `dark`, `light` or `high_contrast`.
     #[serde(default = "default_palette")]
     pub palette: String,
+    /// Use the desktop's light or dark mode instead (#2103). Off in a project
+    /// from before, whose palette stays.
+    #[serde(default)]
+    pub follow_system: bool,
     /// `compact` or `comfortable`.
     #[serde(default = "default_density")]
     pub density: String,
@@ -2132,6 +2136,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             palette: default_palette(),
+            follow_system: true,
             density: default_density(),
             font_scale: default_font_scale(),
         }
@@ -5696,6 +5701,7 @@ mod tests {
             recovered: 0,
             appearance: Appearance {
                 palette: "light".into(),
+                follow_system: true,
                 density: "compact".into(),
                 font_scale: 1.1,
             },
@@ -6667,6 +6673,14 @@ mod tests {
     /// Issue #508: a file written before tab history, the Logger row's
     /// tool/source link, the Decoder step's hex flag, saved Intruder
     /// results and Repeater options existed still loads, with defaults.
+    #[test]
+    fn a_project_from_before_keeps_its_palette_and_a_new_one_follows_the_system() {
+        let old: Appearance = serde_json::from_str(r#"{"palette":"dark"}"#).unwrap();
+        assert_eq!(old.palette, "dark");
+        assert!(!old.follow_system);
+        assert!(Appearance::default().follow_system);
+    }
+
     #[test]
     fn a_project_with_the_old_method_field_shows_every_other_method() {
         let old: ProjectHistoryFilter =

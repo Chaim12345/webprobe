@@ -1616,13 +1616,25 @@ pub fn appearance_options(ui: &mut Ui) {
     );
     let (palette, density, scale) = crate::theme::appearance();
     let mut changed = false;
+    let follow = crate::theme::follows_system();
     ui.horizontal(|ui| {
+        let system = ui
+            .selectable_label(follow, "same as the system")
+            .on_hover_text(
+                "Light or dark as the desktop is, and it changes when the desktop does. \
+                 Where the desktop does not say, the theme chosen last is used.",
+            );
+        if system.clicked() {
+            crate::theme::set_follow_system(true);
+        }
         for p in [
             crate::theme::Palette::Dark,
             crate::theme::Palette::Light,
             crate::theme::Palette::HighContrast,
         ] {
-            if ui.selectable_label(palette == p, p.label()).clicked() {
+            let chosen = !follow && palette == p;
+            if ui.selectable_label(chosen, p.label()).clicked() {
+                crate::theme::set_follow_system(false);
                 crate::theme::set_appearance(p, density, scale);
                 changed = true;
             }
