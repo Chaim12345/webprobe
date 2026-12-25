@@ -54,7 +54,7 @@ pub struct Side {
 
 pub fn background(kind: Kind) -> Color32 {
     match kind {
-        Kind::Same => Color32::TRANSPARENT,
+        Kind::Same | Kind::Varies => Color32::TRANSPARENT,
         Kind::Modified => Color32::from_rgb(0x9F, 0xBB, 0xD4),
         Kind::Deleted => Color32::from_rgb(0xEE, 0x95, 0xA1),
         Kind::Added => Color32::from_rgb(0x9B, 0xCF, 0x88),
@@ -83,7 +83,7 @@ impl Side {
         };
         let (mut at, mut in_difference) = (0, false);
         for (n, span) in spans.iter().enumerate() {
-            let changed = span.kind != Kind::Same;
+            let changed = !matches!(span.kind, Kind::Same | Kind::Varies);
             match side.parts.last_mut() {
                 Some(parts) if changed && in_difference => parts.end = n + 1,
                 _ if changed => {
@@ -96,7 +96,11 @@ impl Side {
             at += span.text.chars().count();
             let format = egui::TextFormat {
                 font_id: egui::FontId::monospace(look.font_size),
-                color: if changed { Color32::BLACK } else { ink },
+                color: match span.kind {
+                    Kind::Varies => theme::ink_faint(),
+                    _ if changed => Color32::BLACK,
+                    _ => ink,
+                },
                 background: background(span.kind),
                 ..Default::default()
             };
@@ -122,17 +126,21 @@ impl Side {
     }
 }
 
-/// The two sides of the comparison a window shows.
+/// The side that has both items in one text.
+pub const INLINE: usize = 2;
+
+/// The two sides of the comparison a window shows, and its [`INLINE`] one.
 #[derive(Default)]
-pub struct Drawn([RowCache<(Made, Look, Color32), Side>; 2]);
+pub struct Drawn([RowCache<(Made, Look, Color32), Side>; 3]);
 
 impl Drawn {
-    /// Side 0 or 1 of `made`.
+    /// Side 0, 1 or [`INLINE`] of `made`.
     pub fn side(&mut self, side: usize, made: &Made, look: Look) -> Arc<Side> {
         let ink = theme::editor_colours().text;
-        self.0[side].rows_for((made.clone(), look, ink), || {
-            let spans = if side == 0 { &made.left } else { &made.right };
-            Side::of(spans, look, ink)
+        self.0[side].rows_for((made.clone(), look, ink), || match side {
+            0 => Side::of(&made.left, look, ink),
+            1 => Side::of(&made.right, look, ink),
+            _ => Side::of(&compare::inline(made), look, ink),
         })
     }
 }
@@ -172,6 +180,21 @@ mod tests {
         assert_eq!((hex.len, hex.starts.len() >= 2), (18, true));
         assert!(hex.job.text.starts_with("00000000  6f 6e 65"));
         assert_eq!(dotted("a\u{0}b\tc\u{7f}\n"), "a\u{b7}b\tc\u{b7}\n");
+    }
+
+    #[test]
+    fn inline_is_one_text_with_every_difference_in_it() {
+        let mut drawn = Drawn::default();
+        let side = drawn.side(INLINE, &made(b"one two three", b"one 2 three"), TEXT);
+        assert_eq!(side.job.text, "one two2 three");
+        assert_eq!(side.starts, [4], "both runs are one difference");
+        let varies = compare::masked(
+            &[b"at 1".to_vec(), b"at 2".to_vec()],
+            &[b"at 3".to_vec(), b"at 4".to_vec()],
+        );
+        let side = drawn.side(INLINE, &varies.into(), TEXT);
+        assert_eq!(side.job.text, "at 3");
+        assert!(side.starts.is_empty(), "what varies is no difference");
     }
 
     #[test]

@@ -201,17 +201,30 @@ fn form_decode(raw: &str) -> String {
     util::url_decode(&raw.replace('+', " "))
 }
 
-/// The parameters of `request` that have a value, with their labels.
-fn parameters(request: &str) -> Vec<(String, InsertionPoint)> {
+/// The parameters of `request`: their place and what they are.
+fn all_parameters(request: &str) -> impl Iterator<Item = (&'static str, InsertionPoint)> {
     let config = ScanConfig {
         max_points: MAX_PARAMETERS,
         // A scan leaves some parameters out; a reader wants to see them.
         skip_all: Some(Vec::new()),
         ..ScanConfig::default()
     };
-    (audit_points(request, &config).into_iter())
-        .filter(|p| !p.value.is_empty())
-        .filter_map(|p| Some((format!("{} ({})", p.name, place(&p)?), p)))
+    (audit_points(request, &config).into_iter()).filter_map(|p| Some((place(&p)?, p)))
+}
+
+/// The parameters of `request` that have a value, with their labels.
+fn parameters(request: &str) -> Vec<(String, InsertionPoint)> {
+    all_parameters(request)
+        .filter(|(_, p)| !p.value.is_empty())
+        .map(|(place, p)| (format!("{} ({place})", p.name), p))
+        .collect()
+}
+
+/// The name, place ("URL", "body", "cookie", ...) and decoded value of each
+/// parameter of `request`, up to [`MAX_PARAMETERS`].
+pub fn request_parameters(request: &str) -> Vec<(String, &'static str, String)> {
+    all_parameters(request)
+        .map(|(place, p)| (p.name.clone(), place, p.decoded_value()))
         .collect()
 }
 

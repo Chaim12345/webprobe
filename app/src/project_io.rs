@@ -808,7 +808,8 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             unit: app.comparer.unit_label.to_string(),
             hex: app.comparer.hex,
             bytes: app.comparer.window.is_some_and(|(_, _, bytes)| bytes),
-            window_open: app.comparer.window.is_some(),
+            window_open: app.comparer.window.is_some() && !app.comparer.is_masked(),
+            inline: app.comparer.inline,
         },
         sequencer: project::ProjectSequencer {
             requests: app
@@ -1969,6 +1970,8 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
     app.comparer.sel2 = view.sel2.filter(|i| *i < n);
     app.comparer.sync = view.sync;
     app.comparer.hex = view.hex;
+    app.comparer.inline = view.inline;
+    app.comparer.by_meaning = false;
     app.comparer.unit_label = match view.unit.as_str() {
         "Bytes" => "Bytes",
         "Characters" => "Characters",
