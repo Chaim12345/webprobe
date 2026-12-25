@@ -486,14 +486,14 @@ pub type HostCall =
 /// parsed from the bridge's `send` message in `serve_send` and passed
 /// explicitly to the [`HostSend`] sender for that one send, so no
 /// thread-local carries them to the sender's own thread. The response
-/// timeout bounds each wait for response data on an HTTP/1 send; HTTP/2
-/// sends ignore it and say so in the event log (see `send_with_opts` in
-/// ext_calls).
+/// timeout bounds each wait for response data.
 #[derive(Clone, Debug, Default)]
 pub struct SendOpts {
     pub mode: Option<crate::net::Http2Choice>,
     pub sni: Option<String>,
     pub timeout_ms: Option<u64>,
+    /// Check the server's certificate for this request.
+    pub verify_upstream: bool,
     pub redirect: Option<RedirectMode>,
     /// The extension has an HTTP handler, which is called once the extension
     /// is listed: a request it sends while it starts waits for that (#1995).
@@ -510,28 +510,20 @@ pub enum RedirectMode {
 impl SendOpts {
     /// Parse the wire fields the bridge sends with a `send` message.
     pub fn from_wire(msg: &serde_json::Value) -> SendOpts {
+        // Without the Connection header: the one on the request by then is
+        // WebProbe's own, HTTP/2 forbids it (RFC 9113 8.2.2) and a strict
+        // server resets the request for it.
+        let mode = |h2: bool, force_h2: bool| crate::net::Http2Choice {
+            want_h2: Some(h2),
+            strip_connection: true,
+            force_h2,
+            force_h3: false,
+            reuse: Default::default(),
+        };
         let mode = match msg["httpMode"].as_str() {
-            Some("HTTP_1") => Some(crate::net::Http2Choice {
-                want_h2: Some(false),
-                strip_connection: false,
-                force_h2: false,
-                force_h3: false,
-                reuse: Default::default(),
-            }),
-            Some("HTTP_2") => Some(crate::net::Http2Choice {
-                want_h2: Some(true),
-                strip_connection: false,
-                force_h2: false,
-                force_h3: false,
-                reuse: Default::default(),
-            }),
-            Some("HTTP_2_IGNORE_ALPN") => Some(crate::net::Http2Choice {
-                want_h2: Some(true),
-                strip_connection: false,
-                force_h2: true,
-                force_h3: false,
-                reuse: Default::default(),
-            }),
+            Some("HTTP_1") => Some(mode(false, false)),
+            Some("HTTP_2") => Some(mode(true, false)),
+            Some("HTTP_2_IGNORE_ALPN") => Some(mode(true, true)),
             _ => None,
         };
         let redirect = match msg["redirectMode"].as_str() {
@@ -544,6 +536,7 @@ impl SendOpts {
             mode,
             sni: msg["sni"].as_str().map(str::to_string),
             timeout_ms: msg["responseTimeoutMs"].as_u64(),
+            verify_upstream: msg["verifyUpstreamTls"].as_bool().unwrap_or(false),
             redirect,
             for_own_handler: false,
         }

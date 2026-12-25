@@ -819,7 +819,7 @@ fn errors_of_run(shared: &Shared, id: u64) -> usize {
 /// The failed probe requests of a task so far (#661): counted live on the
 /// open task's own run (#1428), the stored figure for the others. A
 /// Scanner request sent on a thread with no task run while one task runs
-/// (an extension's crawl, a direct scan) is counted with it.
+/// (a direct scan) is counted with it.
 pub fn errors_of(shared: &Shared, task: &ScanTask) -> usize {
     match shared.scan.task_run(task.id) {
         Some(run) if task.state.is_open() => run.errors.load(Ordering::SeqCst),

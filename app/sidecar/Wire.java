@@ -176,14 +176,15 @@ final class Wire {
 
     static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error,
                               String httpMode, String sni, Long timeoutMs, String redirectMode) {
-        return sendRequest(raw, host, port, secure, error, httpMode, sni, timeoutMs, redirectMode, null);
+        return sendRequest(raw, host, port, secure, error, httpMode, sni, timeoutMs, redirectMode, null, false);
     }
 
     /** As above; `timing`, when given, receives the host's timing of the
      *  exchange (when the request went out, nanoseconds to the response's
-     *  first and last byte), or null where it was not measured. */
+     *  first and last byte), or null where it was not measured; `verify`
+     *  asks for the server's certificate to be checked. */
     static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error,
-                              String httpMode, String sni, Long timeoutMs, String redirectMode, Object[] timing) {
+                              String httpMode, String sni, Long timeoutMs, String redirectMode, Object[] timing, boolean verify) {
         int sid = NEXT_SID.getAndIncrement();
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
@@ -192,6 +193,7 @@ final class Wire {
         if (httpMode != null) extra += ",\"httpMode\":" + Json.esc(httpMode);
         if (sni != null) extra += ",\"sni\":" + Json.esc(sni);
         if (timeoutMs != null) extra += ",\"responseTimeoutMs\":" + timeoutMs;
+        if (verify) extra += ",\"verifyUpstreamTls\":true";
         if (redirectMode != null) extra += ",\"redirectMode\":" + Json.esc(redirectMode);
         send("{\"type\":\"send\",\"sid\":" + sid + ",\"raw\":" + Json.esc(b64(raw)) + ",\"host\":" + Json.esc(host)
                 + ",\"port\":" + port + ",\"secure\":" + secure + extra + "}");
