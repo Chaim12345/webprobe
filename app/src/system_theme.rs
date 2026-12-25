@@ -7,16 +7,14 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use crate::theme::Palette;
-
 /// 0 not known, 1 dark, 2 light.
 static SYSTEM: AtomicU8 = AtomicU8::new(0);
 
-/// The desktop's mode, when it is known.
-pub fn palette() -> Option<Palette> {
+/// Whether the desktop is in its dark mode, when that is known.
+pub fn is_dark() -> Option<bool> {
     match SYSTEM.load(Ordering::Relaxed) {
-        1 => Some(Palette::Dark),
-        2 => Some(Palette::Light),
+        1 => Some(true),
+        2 => Some(false),
         _ => None,
     }
 }
@@ -36,23 +34,18 @@ pub fn from_window(ctx: &egui::Context) {
 #[cfg(target_os = "linux")]
 pub fn watch(ctx: &egui::Context) {
     let ctx = ctx.clone();
-    let watching = std::thread::Builder::new()
-        .name("system-theme".into())
-        .spawn(move || {
-            // No session bus or no portal: a desktop without the setting.
-            let followed = zbus::blocking::Connection::session().and_then(|bus| {
-                portal::follow(&bus, |dark| {
-                    set(dark);
-                    ctx.request_repaint();
-                })
-            });
-            if let Err(why) = followed {
-                tracing::debug!(target: "webprobe", "The desktop does not tell its light or dark mode: {why}");
-            }
+    webprobe_core::util::spawn_contained("system-theme", move || {
+        // No session bus or no portal: a desktop without the setting.
+        let followed = zbus::blocking::Connection::session().and_then(|bus| {
+            portal::follow(&bus, |dark| {
+                set(dark);
+                ctx.request_repaint();
+            })
         });
-    if let Err(why) = watching {
-        tracing::debug!(target: "webprobe", "The desktop's light or dark mode is not followed: {why}");
-    }
+        if let Err(why) = followed {
+            tracing::debug!(target: "webprobe", "The desktop does not tell its light or dark mode: {why}");
+        }
+    });
 }
 
 #[cfg(not(target_os = "linux"))]

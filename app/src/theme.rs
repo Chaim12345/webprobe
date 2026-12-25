@@ -1165,7 +1165,10 @@ pub fn appearance() -> (Palette, Density, f32) {
     let palette = palette_in_use(
         chosen_palette(),
         follows_system(),
-        crate::system_theme::palette(),
+        crate::system_theme::is_dark().map(|dark| match dark {
+            true => Palette::Dark,
+            false => Palette::Light,
+        }),
     );
     let density = match DENSITY.load(std::sync::atomic::Ordering::Relaxed) {
         0 => Density::Compact,
