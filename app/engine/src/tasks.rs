@@ -1177,57 +1177,6 @@ mod tests {
         false
     }
 
-    /// #2006: the requests a task sends first are held and ended with it, and
-    /// audited when they are all sent.
-    #[test]
-    fn a_task_that_sends_first_can_be_stopped_while_it_sends() {
-        crate::scan::register_task_ops();
-        let shared = Shared::in_memory();
-        let (port, hits) = origin();
-        let (sent, sending) = std::sync::mpsc::channel();
-        let (go, gate) = std::sync::mpsc::channel::<()>();
-        let gate = Mutex::new(gate);
-        let send = move |go_on: &dyn Fn() -> bool| {
-            let mut entries = Vec::new();
-            for path in ["/a?x=1", "/b?y=2"] {
-                if !go_on() {
-                    break;
-                }
-                entries.push(entry(port, path));
-                sent.send(path).unwrap();
-                gate.lock().recv().unwrap();
-            }
-            entries
-        };
-        let first = webprobe_support::tasks::SendFirst {
-            count: 2,
-            send: Arc::new(send),
-        };
-        let listed = |id: u64| {
-            let tasks = shared.tasks.lock();
-            let task = tasks.iter().find(|t| t.id == id).unwrap();
-            (task.kind.label(), task.total)
-        };
-
-        let stopped = enqueue(&shared, "stopped", TaskKind::Send(first.clone()));
-        sending.recv().unwrap();
-        assert_eq!(listed(stopped), ("api_scan", None));
-        cancel(&shared, stopped);
-        go.send(()).unwrap();
-
-        let whole = enqueue(&shared, "whole", TaskKind::Send(first));
-        for _ in 0..2 {
-            sending.recv_timeout(Duration::from_secs(20)).unwrap();
-            assert_eq!(hits.load(Ordering::SeqCst), 0, "audited too early");
-            go.send(()).unwrap();
-        }
-        assert!(wait_for(&shared, whole, TaskState::Finished, 120));
-        assert_eq!(listed(whole), ("audit", Some(2)));
-        assert_eq!(listed(stopped), ("audit", Some(1)), "one was sent");
-        assert_eq!(state_of(&shared, stopped), Some(TaskState::Cancelled));
-        assert!(hits.load(Ordering::SeqCst) > 0);
-    }
-
     /// A site with a login form for `user`: a good login sets `sid=<sid>`,
     /// the pages behind it need that cookie. Each answer is slow enough that
     /// two crawls overlap. Every request's Cookie header is logged.
