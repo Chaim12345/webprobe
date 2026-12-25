@@ -651,9 +651,10 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
         upstream_rules: locked_upstream_rules,
         listener_port: app.shared.listen.proxy_port.load(Ordering::SeqCst),
         appearance: {
-            let (palette, density, font_scale) = crate::theme::appearance();
+            let (_, density, font_scale) = crate::theme::appearance();
             project::Appearance {
-                palette: palette.label().into(),
+                palette: crate::theme::chosen_palette().label().into(),
+                follow_system: crate::theme::follows_system(),
                 density: density.label().into(),
                 font_scale,
             }
@@ -1280,6 +1281,7 @@ pub(crate) fn apply_project_with(
         crate::theme::Density::parse(&data.appearance.density),
         data.appearance.font_scale,
     );
+    crate::theme::set_follow_system(data.appearance.follow_system);
     restore_j01_sections(app, data, content);
     // The traffic in this project was intercepted under another CA:
     // browsers trusting only the current CA will reject the old one's
