@@ -147,7 +147,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "identify_technologies",
-            "Technology fingerprinting (Wappalyzer style): servers, languages, frameworks, CMSs, JavaScript libraries, CDNs and WAFs, with versions where they show. Reads the captured responses of an origin without sending anything, or fetches the given URLs.",
+            "Technology fingerprinting (Wappalyzer style): servers, languages, frameworks, CMSs, JavaScript libraries, CDNs and WAFs, with versions where they show and, when the user downloaded the CVE List, the known vulnerabilities of that version. Reads the captured responses of an origin without sending anything, or fetches the given URLs.",
             schema(
                 json!({
                     "origin": str_prop("scheme://host[:port] whose captured responses are read"),
@@ -1137,6 +1137,11 @@ fn identify_technologies(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     } else {
         return ToolOutcome::err("identify_technologies needs origin or urls".into());
     };
+    let index = crate::cve_list::installed().ok();
+    let found: Vec<Value> = found
+        .iter()
+        .map(|t| t.with_known(index.as_deref()))
+        .collect();
     ToolOutcome::ok(json!({ "technologies": found }).to_string())
 }
 

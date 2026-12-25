@@ -374,6 +374,68 @@ read in part. Not covered: decrypting, the purpose-derived keys of ASP.NET
 (`__VIEWSTATEFIELDCOUNT`), and working out a missing generator from the
 page's path.
 
+## Known vulnerabilities of software versions
+
+`webprobe-headless cve-list`, the desktop's **Settings > Tasks > Known
+vulnerabilities (CVE List)** and the `known_vulnerabilities` agent tool look up
+the versions that sites name (`Server: nginx/1.25.3`) in the CVE List, on this
+machine. Nothing about a target is sent anywhere.
+
+```sh
+webprobe-headless cve-list update                  # download the list and index it
+webprobe-headless cve-list import cves.zip.zip     # the same from a file, without a network
+webprobe-headless cve-list status [--json]
+webprobe-headless cve-list lookup Nginx 1.25.3 [--json]
+webprobe-headless cve-list licence
+```
+
+- **The download starts only when you ask.** `update` and the desktop's button
+  fetch the daily archive of `github.com/CVEProject/cvelistV5` with `curl`
+  (about 700 MB, HTTPS only, the certificate checked; yesterday's when today's
+  is not out yet). No scan, no start of WebProbe and no agent does. For a
+  machine without a network, download
+  `<day>_all_CVEs_at_midnight.zip.zip` elsewhere and `import` it; the zip in it
+  works too.
+- **The archive is not kept.** It is read while it arrives, and an index of the
+  products below stays in the data folder (`cve-list/index.json`, under 1 MB).
+  An update that fails, is cut off or is stopped leaves the old index.
+- **Products:** Nginx, Apache HTTP Server, OpenResty, Gunicorn, Jetty, Apache
+  Tomcat, Werkzeug, Squid, PHP, Next.js, Phusion Passenger, WordPress, Drupal,
+  Joomla, Ghost, Hugo, Gatsby and Jenkins. A site of Drupal, Ghost or Joomla
+  shows only a part of its version or none, so for these three only
+  `cve-list lookup` with the version you know gives an answer. JavaScript
+  libraries in pages are looked up by the Retire.js check.
+- **Where it shows:** `tech` and `identify_technologies` (`known_vulnerabilities`
+  in JSON), the desktop's "Identify technologies", and, with the WebProbe extra
+  checks on (`scan --extra-checks`), one issue for each host, product and
+  version: "Software version with known vulnerabilities (WebProbe)".
+
+The answers are kept apart:
+
+| `state` | Meaning |
+|---|---|
+| `looked_up` | `cves` has the CVEs whose records name this version as affected. Empty means that no record does, not that there is no vulnerability: `records_without_a_product` is how many records name no product and were not looked at. `cve_list_date` is the day of the data. |
+| `no_data` | The list is not on this machine. |
+| `not_looked_up` | The product is not one of those above. This says nothing about vulnerabilities. |
+| `no_version` | The site does not show the version. |
+| `version_too_vague` | Too few numbers to compare (`Apache/2.4`), or a pre-release. |
+
+**What a finding is worth.** It is Tentative: only the version was read, nothing
+was tested. Debian, Ubuntu, Red Hat and others correct faults without changing
+the version shown, so a listed CVE may be fixed; the issue says so, and names
+the distribution when the response does. 
+
+**What is missing.** A third of the records (144,548 of 453,801 on 2026-12-25),
+among them most from before 2017, have "n/a" for the product and say only
+in prose what they are about: CVE-2013-2028 of nginx and CVE-2012-1823 of PHP
+are two. They are not looked at, so an old version has more known
+vulnerabilities than are listed. The number stands beside every empty answer.
+Entries that name the product, but the versions in words that are not
+understood, are counted for each product by `status`.
+
+The data is the CVE List, Copyright © 1999-2026, The MITRE Corporation, used
+under the CVE Terms of Use (`cve-list licence`).
+
 ## IIS short names
 
 `webprobe-headless shortnames URL`, the `iis_short_names` agent tool and the
@@ -1418,6 +1480,7 @@ optional `delay_ms` between them).
 | `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |
 | `history_rows` | HTTP history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment, highlight and source (proxy, scanner or crawler). q keeps rows whose host or path contains it; source keeps one tool's rows. |
 | `history_search` | Search request and response text across proxy history in task scope. source keeps the HTTP history rows of one source (proxy, scanner or crawler). |
+| `known_vulnerabilities` | Look a product and version up in the CVE List kept on this machine; sends nothing and cannot download the list. Without arguments: the products covered and the age of the data. |
 | `iis_short_names` | Find out whether a server gives away the 8.3 short names of a folder (IIS tilde enumeration), and list them. The scope is asked before each request. |
 | `identify_technologies` | Technology fingerprinting (Wappalyzer style) from an origin's captured responses or fetched URLs. |
 | `intercept_list` | Held intercept items: id, host, port, kind, method, URL and size. |

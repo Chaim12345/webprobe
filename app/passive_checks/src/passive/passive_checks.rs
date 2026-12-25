@@ -406,6 +406,11 @@ pub static PASSIVE_CHECKS: &[PassiveCheck] = &[
         crate::scan::retirejs::CH_VULNERABLE_JS,
         crate::scan::retirejs::run
     ),
+    // #2090: versions looked up in the CVE List.
+    unit!(
+        crate::scan::known_cves::CH_KNOWN_CVES,
+        crate::scan::known_cves::run
+    ),
     // R-04 second pass.
     unit!(pack::CH_SESSION_TOKEN_URL, pack::session_token_in_url),
     unit!(pack::CH_DUPLICATE_COOKIES, pack::duplicate_cookies),
