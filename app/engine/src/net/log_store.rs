@@ -886,6 +886,44 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// #2044: the items of an opened project leave. Nothing of the file is
+    /// read for it: the rows get the messages as handles into the file, and
+    /// they read as they were recorded.
+    #[test]
+    fn the_items_of_an_opened_project_leave_without_their_file_being_read() {
+        let name = format!(
+            "wp-logger-left-{}-{:016x}.wpdb",
+            std::process::id(),
+            rand::random::<u64>()
+        );
+        let path = std::env::temp_dir().join(name);
+        let saved = Shared::in_memory();
+        saved.history.extend((1..=3).map(|id| item(id, "/p")));
+        let response = saved.history.get(1).unwrap().resp_raw.unwrap().to_vec();
+        crate::project::save(&path, &crate::project::capture_engine(&saved)).unwrap();
+        for read_in in [false, true] {
+            let data = crate::project::open(&path).unwrap();
+            let shared = Shared::in_memory();
+            shared
+                .history
+                .replace_with(crate::project::prepare_history(&data));
+            while sync_logger_for_a_frame(&shared) {}
+            if read_in {
+                shared.history.shot().read_in().unwrap();
+            }
+            #[cfg(debug_assertions)]
+            let reads = crate::project::db::reads_here();
+            shared.history.clear();
+            #[cfg(debug_assertions)]
+            assert_eq!(crate::project::db::reads_here(), reads, "{read_in}");
+            let row = logger_row(&shared, 1).unwrap();
+            assert_eq!((row.path.as_str(), row.hist_id), ("/p", None));
+            // Read now, from the file, by whoever looks at the row.
+            assert_eq!(row.response.unwrap()[..], response[..]);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// A stored message is cut at the capture size and says so.
     #[test]
     fn a_long_message_is_cut_at_the_capture_size() {
