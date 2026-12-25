@@ -385,10 +385,8 @@ database (Vulners, which needs a network connection and, for more than a few req
   `identify_technologies_reads_captured_responses`), and known vulnerabilities for JavaScript
   libraries (Retire.js) and React2Shell.
 - **Missing:** a vulnerability lookup for server software and other products.
-- **Not built, and why:** see "Software versions: sources of known vulnerabilities" below. In
-  short: data that can be used offline exists, but the licence of the two sources that hold
-  version ranges could not be read on the day, and matching a banner's version to them needs
-  decisions that are the owner's.
+- **Not built yet:** the owner decided on 2026-12-25 that WebProbe may download and use the CVE
+  List or NVD. See "Software versions: sources of known vulnerabilities" below.
 
 ### 22. Sensitive Discoverer: yes
 
@@ -525,8 +523,8 @@ relies on it.
 | Source | What it holds | Offline | Licence |
 |---|---|---|---|
 | Vulners (the BApp's source) | CVEs by software and version | no: an online API with a key | not looked at |
-| CVE List V5 (`CVEProject/cvelistV5`) | every CVE record; `affected` has vendor, product and version ranges | yes: a zip of all records each day, and hourly changes (read in its README) | CVE Terms of Use: **not read** (the page needs a browser). From memory they allow use and redistribution with a notice. |
-| NVD data feeds | CVE records with CPE names and version ranges | yes, as downloads | **not read** (the site answered 403). From memory the data is a work of the US government and free to use, and users of its API must say that NVD does not endorse them. |
+| CVE List V5 (`CVEProject/cvelistV5`) | every CVE record; `affected` has vendor, product and version ranges | yes: a zip of all records each day (712 MB on 2026-12-25), and hourly changes (0.4 MB) | CVE Terms of Use, **read** in the SPDX copy (`cve-tou`), not on cve.org, whose page needs a browser: free to copy, change and pass on, when MITRE's copyright designation and the licence go with each copy |
+| NVD data feeds | CVE records with CPE names and version ranges | yes, as downloads | **not read** at the source (the site answered 403). Search results that quote it say: public domain; a program that uses the API is asked to show that NVD does not endorse it; changed data may not be called NVD's |
 | CISA Known Exploited Vulnerabilities | about 1,500 CVEs that are exploited, with vendor and product names | yes: one small JSON file | CC0 1.0, **read** in `cisagov/kev-data` `LICENSE` |
 | OSV | advisories for package ecosystems (npm, PyPI, Go, crates, Linux distributions) | yes: a zip for each ecosystem | by source, **read** in OSV's data page: CC-BY 4.0 for most, CC0 or MIT for some |
 
@@ -542,11 +540,13 @@ What follows from it:
   morning. WebProbe already treats the Retire.js repository this way: it is found on disk,
   not built in (`engine/src/retirejs.rs`).
 
-What has to be decided before building, and by whom:
+**Decided (owner, 2026-12-25):** WebProbe may download and use the CVE List or NVD. The CVE
+List is the one to build on: its licence was read, and it needs no key.
 
-1. **Licence (owner).** Read the CVE Terms of Use and NVD's terms, and say whether a
-   downloaded copy may be used by a commercial tester and whether WebProbe may fetch it for
-   them.
+What the work has to solve:
+
+1. **Licence.** The index made from the records carries MITRE's copyright designation and the
+   licence text, and the program shows them where it names the source.
 2. **Names.** `tech_detect` calls a product "nginx"; the records call it vendor `f5` or
    `nginx`, product `nginx`, or a CPE. A table from the roughly 120 technology rules to those
    names is needed, and it is work that has to be kept up.
