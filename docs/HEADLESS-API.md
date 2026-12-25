@@ -466,12 +466,24 @@ payloads, hundreds to a page. A compressed or chunked body is read decoded.
 The same value on many pages of a host is one issue, at the first page it
 was seen on; the list has a row for each page.
 
-**In reports.** HTML, XML, SARIF and JUnit reports hide every find of a rule
-with "hide in reports" on: in the issue texts, the URL, and the requests and
-responses, also in the evidence of other checks' issues. A find becomes as
-many asterisks as it was long. The issue's own text never holds the find. The
-`issue:` lines a headless run prints and the project file are not reports:
-they hold the traffic as it was.
+**In reports.** HTML, XML, SARIF and JUnit reports and the scan comparison
+(`--diff-report`) hide every find of a rule with "hide in reports" on: in the
+issue texts, the URL, and the requests and responses, also in the evidence of
+other checks' issues. A find becomes as many asterisks as it was long. The
+issue's own text never holds the find.
+
+- Hiding starts once a project uses the tool: it has a list of its own,
+  follows new traffic, or has run the rules. A project that never did gets its
+  reports as before.
+- Whoever writes a report is told how many places were hidden: on standard
+  error, in the report window's status line, and in the answer of
+  `report_write`.
+- Hiding is stricter than searching. All of a message is masked, not its first
+  2 MiB; every rule is run on every part of a message, whatever parts it reads
+  when it searches; a find that opens a PEM block hides the whole block; and
+  the head of a compressed response is masked whatever its body holds.
+- The `issue:` lines a headless run prints and the project file are not
+  reports: they hold the traffic as it was.
 
 **Patterns that cost too much.** A pattern longer than 4,096 characters, or
 larger than 1 MiB once compiled, is refused with the reason and the list is

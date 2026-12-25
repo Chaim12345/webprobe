@@ -2865,7 +2865,12 @@ fn scan_urls(mut args: Vec<String>) {
         d
     });
     if let (Some(path), Some(d)) = (diff_report_file, &baseline_diff) {
-        match std::fs::write(&path, webprobe_report::diff::render_html(d)) {
+        let mut shown = d.clone();
+        let hidden = webprobe_report::mask_sensitive_diff(&shared, &mut shown);
+        if let Some(note) = webprobe_report::masked_note(hidden) {
+            eprintln!("scan diff {path}: {note}");
+        }
+        match std::fs::write(&path, webprobe_report::diff::render_html(&shown)) {
             Ok(()) => eprintln!("scan diff written to {path}"),
             Err(e) => not_written(&path, &e),
         }
@@ -2883,7 +2888,10 @@ fn scan_urls(mut args: Vec<String>) {
             eprintln!("{note}");
         }
         let mut items = report::build_report_issues(&chosen, &known, &kb);
-        webprobe_report::mask_sensitive(&shared, &mut items);
+        let hidden = webprobe_report::mask_sensitive(&shared, &mut items);
+        if let Some(note) = webprobe_report::masked_note(hidden) {
+            eprintln!("report {path}: {note}");
+        }
         let now = webprobe_core::util::now_secs();
         match webprobe_report::write_file(&items, &options, now, &path) {
             Ok(_) => eprintln!(
@@ -2917,7 +2925,10 @@ fn scan_urls(mut args: Vec<String>) {
             eprintln!("{note}");
         }
         let mut items = report::build_report_issues(&chosen, &known, &kb);
-        webprobe_report::mask_sensitive(&shared, &mut items);
+        let hidden = webprobe_report::mask_sensitive(&shared, &mut items);
+        if let Some(note) = webprobe_report::masked_note(hidden) {
+            eprintln!("JUnit report {path}: {note}");
+        }
         let text = webprobe_report::junit::junit_report_with_tests(
             &items,
             fail_on.unwrap_or(0),
@@ -4101,7 +4112,7 @@ fn sensitive_cmd(mut args: Vec<String>) {
     // Finds are listed here, not added to the project's issues: nothing is saved.
     sensitive::store(&shared).update(|s| s.no_issues = true);
     let summary = sensitive::run_history(&shared, &sensitive::RunControl::default());
-    for m in sensitive::matches(&shared).0 {
+    for m in sensitive::matches(&shared).0.iter() {
         let find = if reveal {
             m.value.clone()
         } else {

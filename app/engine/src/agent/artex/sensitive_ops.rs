@@ -56,7 +56,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 "required": [],
             }),
         )
-        .changes(),
+        .destroys(),
         ToolSpec::new(
             "sensitive_scan",
             "Run the sensitive data rules over the recorded history (within the task's scope) and list what they find: rule, URL, part and the find with its middle hidden. Finds are also recorded as issues unless that is switched off. Sends nothing.",
@@ -69,7 +69,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 "required": [],
             }),
         )
-        .reads(),
+        .changes(),
     ]
 }
 

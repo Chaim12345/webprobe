@@ -314,8 +314,12 @@ fn finds_are_hidden_in_what_a_report_gets() {
         keep,
     ];
     let shared = Shared::in_memory();
-    // The default list masks; a list where no rule asks for it does not.
-    assert!(Masker::of(&shared).is_some());
+    // A project that never used the tool gets its reports as they were;
+    // once it ran the rules, the built-in list hides what it finds.
+    assert!(Masker::of(&shared).is_none());
+    run_history(&shared, &RunControl::default());
+    assert!(current(&shared).used && Masker::of(&shared).is_some());
+    // A list where no rule asks for it hides nothing.
     set_rules(&shared, vec![rules[2].clone()]).unwrap();
     assert!(Masker::of(&shared).is_none());
     set_rules(&shared, rules.to_vec()).unwrap();
@@ -724,4 +728,155 @@ fn the_list_and_the_switches_are_saved_with_the_project() {
     assert!(!plain.contains("\"sensitive\""));
     let old: ProjectData = serde_json::from_str(&plain).unwrap();
     assert!(old.sensitive.is_empty());
+}
+
+fn gzip(text: &[u8]) -> Vec<u8> {
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(text).unwrap();
+    gz.finish().unwrap()
+}
+
+fn chunked(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for piece in text.chunks(7) {
+        out.extend(format!("{:x}\r\n", piece.len()).bytes());
+        out.extend(piece);
+        out.extend(b"\r\n");
+    }
+    out.extend(b"0\r\n\r\n");
+    out
+}
+
+/// Whatever the scanner finds in an exchange is not in what a report gets
+/// of it: for plain, compressed and chunked responses, with the find in
+/// the head only, in the body only, and in both. (Review of #2036.)
+#[test]
+fn nothing_the_scanner_finds_is_left_in_a_masked_message() {
+    let mut token = Rule::new("Session token", r"tok_[0-9a-f]{24}");
+    token.sections = Sections::EVERYTHING;
+    // Anchored to a part: it matches a body that is nothing but the line.
+    let mut anchored = Rule::new("Whole body", r"^secret=(\w+)$");
+    anchored.sections = Sections::EVERYTHING;
+    let rules = [token, anchored];
+    let masker = Masker::of_rules(&rules).unwrap();
+    let in_head = "tok_0123456789abcdef01234567";
+    let in_body = "tok_89abcdef0123456789abcdef";
+    type Coder = fn(&[u8]) -> Vec<u8>;
+    let codings: [(&str, &str, Coder); 3] = [
+        ("plain", "", |b| b.to_vec()),
+        ("gzip", "Content-Encoding: gzip\r\n", gzip),
+        ("chunked", "Transfer-Encoding: chunked\r\n", chunked),
+    ];
+    for (coding, header, encode) in codings {
+        for (head_find, body) in [
+            (true, "nothing here".to_string()),
+            (false, format!("id {in_body}")),
+            (true, format!("id {in_body}")),
+            (false, "secret=hunter2hunter2".to_string()),
+        ] {
+            let cookie = if head_find {
+                format!("Set-Cookie: sid={in_head}\r\nLocation: /next?t={in_head}\r\n")
+            } else {
+                String::new()
+            };
+            let mut response =
+                format!("HTTP/1.1 302 Found\r\n{header}{cookie}Content-Type: text/plain\r\n\r\n")
+                    .into_bytes();
+            response.extend(encode(body.as_bytes()));
+            let request = format!(
+                "POST /login?next={in_head} HTTP/1.1\r\nHost: h\r\nCookie: sid={in_body}\r\n\r\nsecret=hunter2hunter2"
+            );
+            let mut scanner = Scanner::new(compiled(&rules));
+            let hits = scanner.scan(request.as_bytes(), Some(&response));
+            let what = format!("{coding}, head {head_find}, body {body:?}");
+            assert!(hits.len() >= 3, "{what}: {hits:?}");
+            let masked_request = masker.mask_message(request.as_bytes()).expect(&what);
+            let masked_response = masker.mask_message(&response).expect(&what);
+            // The response as a reader of the report would decode it.
+            let mut readable = masked_response.clone();
+            readable.extend(crate::api_client::decoded_body(&masked_response));
+            for hit in &hits {
+                for (name, text) in [("request", &masked_request), ("response", &readable)] {
+                    assert!(
+                        webprobe_support::util::find_sub(text, hit.value.as_bytes()).is_none(),
+                        "{what}: {:?} of rule {} is in the masked {name}",
+                        hit.value,
+                        hit.rule
+                    );
+                }
+            }
+            assert_eq!(masked_request.len(), request.len(), "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_private_key_is_hidden_whole_and_text_past_the_read_limit_too() {
+    let masker = Masker::of_rules(&default_rules()).unwrap();
+    let body = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAxyzKEYBODYLINEONE\nSECONDLINEOFTHEKEY==\n-----END RSA PRIVATE KEY-----\n";
+    let page = format!("HTTP/1.1 200 OK\r\n\r\nbefore\n{body}after");
+    let masked = String::from_utf8(masker.mask_message(page.as_bytes()).unwrap()).unwrap();
+    assert!(
+        !masked.contains("MIIEowIBAAKCAQEAxyzKEYBODYLINEONE"),
+        "{masked}"
+    );
+    assert!(
+        !masked.contains("SECONDLINEOFTHEKEY") && !masked.contains("PRIVATE KEY"),
+        "{masked}"
+    );
+    assert!(
+        masked.starts_with("HTTP/1.1 200 OK\r\n\r\nbefore\n***") && masked.ends_with("***\nafter"),
+        "{masked}"
+    );
+    assert_eq!(masked.len(), page.len());
+    // A key that is cut off is hidden to the end of the text.
+    let cut = "x -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0";
+    let masked = masker.mask_text(cut).unwrap();
+    assert_eq!(masked, format!("x {}", "*".repeat(cut.len() - 2)));
+    // The scanner reads the first 2 MiB of a part; the masker all of it.
+    let mut big = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+    big.extend(vec![b'a'; SCAN_MAX_BYTES + 1000]);
+    big.extend(format!(" key {AWS} end").bytes());
+    let mut scanner = Scanner::new(compiled(&default_rules()));
+    assert!(
+        scanner
+            .scan(b"GET / HTTP/1.1\r\n\r\n", Some(&big))
+            .is_empty(),
+        "past what is read"
+    );
+    let masked = masker.mask_message(&big).unwrap();
+    assert!(webprobe_support::util::find_sub(&masked, AWS.as_bytes()).is_none());
+    assert!(masked.ends_with(b" key ******************** end"));
+    for size in [SCAN_MAX_BYTES + 1000, 100] {
+        let mut gz = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n".to_vec();
+        let mut plain = vec![b'a'; size];
+        plain.extend(format!(" key {AWS} end").bytes());
+        gz.extend(gzip(&plain));
+        let masked = masker.mask_message(&gz).unwrap();
+        assert!(masked.ends_with(b" key ******************** end"), "{size}");
+    }
+}
+
+#[test]
+fn issues_are_told_apart_by_a_fixed_digest_and_not_recorded_twice_after_a_reopen() {
+    let shared = Shared::in_memory();
+    shared
+        .history
+        .push(entry(1, "a.test", "/one", "", &format!("key {AWS}")));
+    set_rules(&shared, vec![Rule::new("AWS key", r"AKIA[0-9A-Z]{16}")]).unwrap();
+    run_history(&shared, &RunControl::default());
+    let issues = shared.issues.lock().clone();
+    assert_eq!(issues.len(), 1);
+    // SHA-256 of the value, its first eight bytes: the same on every build.
+    assert_eq!(
+        issues[0].ident, "AWS key:522a8d3436729c1c",
+        "a digest that must not change"
+    );
+    // The project is saved and opened again: the finds of the session are
+    // gone, the issue is still there, and a new run adds no second one.
+    clear(&shared);
+    assert_eq!(matches(&shared).1, 0);
+    let again = run_history(&shared, &RunControl::default());
+    assert_eq!(again.new_matches, 1, "listed again");
+    assert_eq!(shared.issues.lock().len(), 1, "not recorded again");
 }

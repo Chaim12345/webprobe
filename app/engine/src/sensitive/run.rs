@@ -46,13 +46,11 @@ pub struct Match {
 /// What the slot keeps of runs.
 #[derive(Default)]
 pub(super) struct State {
-    matches: Mutex<Vec<Match>>,
+    /// Behind an `Arc`, so a window that reads it each frame copies nothing.
+    matches: Mutex<Arc<Vec<Match>>>,
     /// (rule, place, value) of every find so far, so that a second run over
     /// the same history adds nothing. A place is a URL without its query.
     seen: Mutex<HashSet<u64>>,
-    /// (rule, host, value) of every find an issue was recorded for: a key
-    /// on every page of a site is one issue, at the first page it was on.
-    issued: Mutex<HashSet<u64>>,
     total: AtomicUsize,
     /// A follower thread is running.
     following: AtomicBool,
@@ -67,7 +65,7 @@ pub(super) struct State {
 
 /// The finds so far, oldest first, and how many there were in all (more
 /// than are kept, past [`MATCHES_MAX`]).
-pub fn matches(shared: &Shared) -> (Vec<Match>, usize) {
+pub fn matches(shared: &Shared) -> (Arc<Vec<Match>>, usize) {
     let slot = store(shared);
     let list = slot.run.matches.lock().clone();
     (list, slot.run.total.load(Ordering::SeqCst))
@@ -81,9 +79,8 @@ pub fn left_out_live(shared: &Shared) -> Vec<(String, String)> {
 /// Forget every find (another project was opened, or the user said so).
 pub fn clear(shared: &Shared) {
     let slot = store(shared);
-    slot.run.matches.lock().clear();
+    *slot.run.matches.lock() = Arc::default();
     slot.run.seen.lock().clear();
-    slot.run.issued.lock().clear();
     slot.run.total.store(0, Ordering::SeqCst);
     slot.run.left_out.lock().clear();
 }
@@ -93,6 +90,26 @@ fn key(rule: &str, url: &str, value: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (rule, url, value).hash(&mut h);
     h.finish()
+}
+
+/// What every issue of this tool is named after.
+const ISSUE_PREFIX: &str = "Sensitive data: ";
+
+fn issue_name(rule: &str) -> String {
+    format!("{ISSUE_PREFIX}{rule}")
+}
+
+/// What tells one issue of a rule on a host from another: the rule and a
+/// digest of the value. It is saved with the project, so the digest is
+/// SHA-256, which does not change with the compiler; the value itself is
+/// not in it.
+fn ident(rule: &str, value: &str) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(value.as_bytes());
+    format!(
+        "{rule}:{}",
+        webprobe_support::util::hex_encode(&digest[..8])
+    )
 }
 
 fn escape(s: &str) -> String {
@@ -171,8 +188,9 @@ fn record(shared: &Shared, section: &ProjectSensitive, e: &Exchange, hits: Vec<H
     }
     slot.run.total.fetch_add(new.len(), Ordering::SeqCst);
     {
-        let mut list = slot.run.matches.lock();
-        let room = MATCHES_MAX.saturating_sub(list.len());
+        let mut held = slot.run.matches.lock();
+        let room = MATCHES_MAX.saturating_sub(held.len());
+        let list = Arc::make_mut(&mut held);
         list.extend(new.iter().take(room).map(|hit| Match {
             id: e.id,
             site_map_only: e.site_map_only,
@@ -185,10 +203,19 @@ fn record(shared: &Shared, section: &ProjectSensitive, e: &Exchange, hits: Vec<H
     }
     if !section.no_issues {
         let path = e.path.split('?').next().unwrap_or("").to_string();
-        let mut issued = slot.run.issued.lock();
+        // A value on every page of a host is one issue, at the first page
+        // it was on: also after the project was saved and opened again,
+        // so the issues themselves are what is looked at.
+        let mut known: HashSet<(String, String)> = shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| i.host == e.host && i.name.starts_with(ISSUE_PREFIX))
+            .map(|i| (i.name.clone(), i.ident.clone()))
+            .collect();
         let issues: Vec<ScanIssue> = new
             .iter()
-            .filter(|hit| issued.insert(key(&hit.rule, &e.host, &hit.value)))
+            .filter(|hit| known.insert((issue_name(&hit.rule), ident(&hit.rule, &hit.value))))
             .map(|hit| {
                 // The find itself is not in the issue's text: the text goes
                 // into reports and exports as it is. The evidence marks it.
@@ -204,7 +231,7 @@ fn record(shared: &Shared, section: &ProjectSensitive, e: &Exchange, hits: Vec<H
                 ScanIssue {
                     id: 0,
                     sev: hit.severity.clone(),
-                    name: format!("Sensitive data: {}", hit.rule),
+                    name: issue_name(&hit.rule),
                     host: e.host.clone(),
                     path: path.clone(),
                     detail: format!(
@@ -220,13 +247,11 @@ fn record(shared: &Shared, section: &ProjectSensitive, e: &Exchange, hits: Vec<H
                     type_id: 0,
                     evidence: vec![evidence],
                     insertion_point: String::new(),
-                    // One issue for a value at a place, however often seen.
-                    ident: format!("{}:{:016x}", hit.rule, key(&hit.rule, "", &hit.value)),
+                    ident: ident(&hit.rule, &hit.value),
                     base_url: None,
                 }
             })
             .collect();
-        drop(issued);
         crate::scan::add_issues(shared, issues);
     }
     new.len()
@@ -286,6 +311,7 @@ pub fn run_history_with(
     wanted: &dyn Fn(bool, &str, u16, &str) -> bool,
     control: &RunControl,
 ) -> RunSummary {
+    store(shared).update(|s| s.used = true);
     let section = current(shared);
     let compiled = Arc::new(Compiled::of(&section.rules()));
     let mut summary = RunSummary {
@@ -480,6 +506,7 @@ pub fn follow_new_traffic(shared: &Arc<Shared>) {
     if !slot.section().live || slot.run.following.swap(true, Ordering::SeqCst) {
         return;
     }
+    slot.update(|s| s.used = true);
     let weak: Weak<Shared> = Arc::downgrade(shared);
     // What is recorded now was there before "live": not new traffic.
     let mut at = [Cursor::default(), Cursor::default()];
