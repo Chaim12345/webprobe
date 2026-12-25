@@ -605,6 +605,15 @@ fn repeater_request_entries(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// A menu item that opens the page with the releases in the user's browser.
+fn releases_page(ui: &mut Ui, label: &str) {
+    if ui.button(label).clicked() {
+        let page = crate::update_check::PAGE;
+        ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+        ui.close();
+    }
+}
+
 pub fn help_menu(app: &mut App, ui: &mut Ui) {
     if ui.button("WebProbe documentation").clicked() {
         crate::help_guides::open(ui.ctx(), 0);
@@ -623,7 +632,7 @@ pub fn help_menu(app: &mut App, ui: &mut Ui) {
     }
     ui.separator();
     off(ui, "Support Center");
-    off(ui, "Release notes");
+    releases_page(ui, "Release notes");
     off(ui, "Report bug");
     ui.separator();
     if ui.button("Diagnostics").clicked() {
@@ -650,8 +659,11 @@ pub fn help_menu(app: &mut App, ui: &mut Ui) {
         feedback::toast(Level::Info, "WebProbe needs no licence key");
         ui.close();
     }
-    off(ui, "Check for updates");
-    off(ui, "Download other installers");
+    if ui.button("Check for updates").clicked() {
+        crate::update_check::start();
+        ui.close();
+    }
+    releases_page(ui, "Download other installers");
     off(ui, "Clean WebProbe from computer");
 }
 
