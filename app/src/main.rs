@@ -151,6 +151,7 @@ mod save_dir;
 use webprobe_core::scan;
 use webprobe_core::scan_config;
 use webprobe_core::seq_bits;
+mod clickbandit_ui;
 mod cve_list_ui;
 mod scan_config_ui;
 mod scan_library_ui;

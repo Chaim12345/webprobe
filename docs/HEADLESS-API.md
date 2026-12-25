@@ -325,6 +325,24 @@ Versions are reported where they show, the newest across pages. The rule set
 `origin`) read captured responses and send nothing. The command line and the
 agent tool (given `urls`) fetch each page once.
 
+## Clickbandit
+
+`webprobe-headless clickbandit` prints the click recorder of WebProbe >
+WebProbe Clickbandit: a script to run in the console of the page under test,
+which records clicks and saves a clickjacking proof of concept as one HTML
+file. The command and the window give the same script, and send nothing.
+
+```sh
+webprobe-headless clickbandit > recorder.js
+webprobe-headless clickbandit --sandbox --allow allow-forms,allow-scripts --out recorder.js
+webprobe-headless clickbandit --allow-clicks        # the page acts on recorded clicks
+webprobe-headless clickbandit --check response.txt  # can this saved response be framed?
+```
+
+`--check` reads a response as it came off the wire and says whether
+`X-Frame-Options` or a `frame-ancestors` policy stops other sites from framing
+the page. It ends with 0 when the page can be framed and with 2 when not.
+
 ## ASP.NET ViewState
 
 The message editor's **ViewState** tab, `webprobe-headless viewstate` and the
