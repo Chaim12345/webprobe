@@ -142,9 +142,124 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
             "{row} bytes a row, over the {ROW_LIMIT} guard"
         );
     }
+    logger_rows();
+}
+
+/// What a row of the Logger costs (#1696). Run from the one test of this
+/// file: see the top.
+fn logger_rows() {
+    use webprobe_engine::net::{log_store, logger_rows, sync_logger};
+    use webprobe_support::logger::LogEntry;
+    // Under the Logger's cap of 5,000 rows, so that every row stays.
+    const ROWS: usize = 4_000;
+    let shared = webprobe_engine::net::Shared::in_memory();
+    let record = |i: usize| {
+        let (req, resp) = exchange(i);
+        webprobe_engine::net::record(
+            &shared,
+            &req,
+            Some(resp),
+            None,
+            80,
+            false,
+            8080,
+            false,
+            &Default::default(),
+            Default::default(),
+        );
+    };
+    // The room for the rows is taken at once, so that a figure does not
+    // depend on where the list last grew.
+    for _ in 0..5_000 {
+        log_store(&shared).lock().logger.push(LogEntry::default());
+    }
+    log_store(&shared).lock().logger.clear();
+    sync_logger(&shared);
+
+    // A proxied exchange: the row refers to its history item.
+    (0..ROWS).for_each(record);
+    let before = live();
+    sync_logger(&shared);
+    let proxied = (live() - before) / ROWS;
+    assert_eq!(log_store(&shared).lock().logger.len(), ROWS);
+    println!("a Logger row of a proxied exchange: {proxied} bytes besides the list's 48");
+    assert!(
+        proxied < PROXIED_LOGGER_ROW_LIMIT,
+        "{proxied} bytes, over the {PROXIED_LOGGER_ROW_LIMIT} guard"
+    );
+    let shown = logger_rows(&shared);
+    assert_eq!(shown.len(), ROWS);
+    assert_eq!(shown[7].path, "/catalog/item/7?ref=list&page=7");
+    assert_eq!(shown[7].host, "host7.shop.example");
+    drop(shown);
+
+    // The history is cleared: each row gets its copy of what it showed.
+    let before = live();
+    log_store(&shared).lock().logger.clear();
+    let freed = before - live();
+    assert!(freed < ROWS * PROXIED_LOGGER_ROW_LIMIT, "{freed}");
+    (ROWS..2 * ROWS).for_each(record);
+    sync_logger(&shared);
+    let before = live();
+    // What the history itself gives back is not the Logger's: taken first.
+    let history = shared.history.shot();
+    shared.history.clear();
+    let kept = (live() - before) / ROWS;
+    drop(history);
+    println!("the same row once its item left the history: {kept} bytes more");
+    assert!(
+        kept < OWN_LOGGER_ROW_LIMIT,
+        "{kept} bytes, over the {OWN_LOGGER_ROW_LIMIT} guard"
+    );
+    assert_eq!(
+        logger_rows(&shared)[7].path,
+        format!(
+            "/catalog/item/{}?ref=list&page={}",
+            ROWS + 7,
+            (ROWS + 7) % 50
+        )
+    );
+
+    // A tool's send, which only the Logger has. Its messages are counted
+    // apart: they are what the Logger's memory limit is for.
+    log_store(&shared).lock().logger.clear();
+    let before = live();
+    for i in 0..ROWS {
+        let row = LogEntry {
+            ts: 1_800_000_000 + i as u64,
+            tool: "Repeater".into(),
+            method: "GET".into(),
+            host: format!("host{}.shop.example", i % 25),
+            port: 443,
+            https: true,
+            path: format!("/catalog/item/{i}?ref=list&page={}", i % 50),
+            status: "200".into(),
+            req_len: 310,
+            resp_len: 1_150,
+            mime: "text/html".into(),
+            source: "repeater".into(),
+            timing: Some(Default::default()),
+            param_count: Some(2),
+            ..Default::default()
+        };
+        log_store(&shared).lock().logger.push(row);
+    }
+    let sent = (live() - before) / ROWS;
+    println!("a Logger row of a tool's send, without its messages: {sent} bytes more");
+    assert!(
+        sent < OWN_LOGGER_ROW_LIMIT,
+        "{sent} bytes, over the {OWN_LOGGER_ROW_LIMIT} guard"
+    );
 }
 
 const LIMIT: usize = 420;
 /// 104 for the row and its handle, and the path with room to grow: a million
 /// rows are under 250 MB with the views that list them.
 const ROW_LIMIT: usize = 160;
+/// A Logger row is 48 bytes in a list that has its room from the start. A
+/// row of a proxied exchange has nothing else: it reads its history item.
+/// It was 438 bytes when each row was a copy (a struct of 360 and its texts).
+const PROXIED_LOGGER_ROW_LIMIT: usize = 8;
+/// A row with an exchange of its own: 144 bytes and the path more. A tool's
+/// row was 483 bytes.
+const OWN_LOGGER_ROW_LIMIT: usize = 220;

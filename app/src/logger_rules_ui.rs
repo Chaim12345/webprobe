@@ -518,7 +518,7 @@ mod tests {
             let grown = app.log.rows_cache.to_vec();
             assert_eq!(grown.len(), 9, "of the 12 rows kept");
             // A row with a new note: all of them are gone through again.
-            (app.log.store.lock().logger).annotate(20, |e| e.note = "n".into());
+            (app.log.store.lock().logger).annotate(20, |m| m.note = "n".into());
             painted(&mut app);
             assert_eq!(app.log.rows_cache.rebuilds(), built + 1);
             assert_eq!(app.log.rows_cache.to_vec(), grown, "column {col}");
