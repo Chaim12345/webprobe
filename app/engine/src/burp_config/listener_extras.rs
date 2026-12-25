@@ -28,8 +28,8 @@ const KNOWN: &[&str] = &[
     "use_custom_tls_protocols",
 ];
 
-/// "Support invisible proxying". Every listener here takes plain HTTP requests
-/// from a client that knows of no proxy; none takes TLS from one.
+/// "Support invisible proxying". Every listener here serves a client that knows
+/// of no proxy, over plain HTTP and over TLS: there is nothing to switch on.
 const INVISIBLE: &str = "support_invisible_proxying";
 
 /// The protocols Burp writes for a listener that does not choose its own.
@@ -169,11 +169,6 @@ impl ListenerExtras {
                 "its `custom_tls_protocols` are not kept, because the file does not use them"
                     .into(),
             );
-        }
-        if get_bool(entry, INVISIBLE) == Some(true) {
-            note(format!(
-                "`{INVISIBLE}` is applied to plain HTTP only, not to a client that starts TLS without CONNECT"
-            ));
         }
         for key in entry.keys().filter(|key| !KNOWN.contains(&key.as_str())) {
             note(format!("`{key}` is not applied"));
@@ -355,10 +350,6 @@ mod tests {
             ),
             (json!({"certificate_mode": "custom"}), "certificate_file"),
             (json!({"certificate_mode": "sideways"}), "sideways"),
-            (
-                json!({"support_invisible_proxying": true}),
-                "support_invisible_proxying",
-            ),
             (json!({"made_up": 1}), "made_up"),
             (
                 json!({"use_custom_tls_protocols": false, "custom_tls_protocols": ["made_up"]}),

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use webprobe_support::util;
 
+use super::live_filter::LiveFilter;
 use super::{AuthzError, Job, RunOptions, Summary, everything, keep, slot, url_of};
 use crate::net::Shared;
 
@@ -24,6 +25,8 @@ pub struct Status {
     pub include_state_changing: bool,
     pub queued: usize,
     pub dropped: usize,
+    /// Requests the filter left out.
+    pub filtered: usize,
 }
 
 pub fn status(shared: &Shared) -> Status {
@@ -35,6 +38,7 @@ pub fn status(shared: &Shared) -> Status {
         include_state_changing: follow.include_state_changing,
         queued: follow.queue.len(),
         dropped: follow.dropped,
+        filtered: follow.filtered,
     }
 }
 
@@ -60,6 +64,7 @@ fn arm(shared: &Shared, on: bool) -> Option<u64> {
     follow.generation += 1;
     follow.queue.clear();
     follow.dropped = 0;
+    follow.filtered = 0;
     follow.sessions = Default::default();
     if on {
         follow.cursor = Default::default();
@@ -99,6 +104,7 @@ pub fn set_enabled(shared: &Arc<Shared>, on: bool) -> Result<(), AuthzError> {
 /// Move the new in-scope proxied requests into the queue.
 fn collect(shared: &Shared) {
     let state = slot(shared);
+    let rule = state.section.lock().follow_if.clone();
     let mut follow = state.follow.lock();
     if !follow.enabled {
         return;
@@ -120,9 +126,19 @@ fn collect(shared: &Shared) {
                 .unwrap_or_default()
         }
     };
+    if fresh.is_empty() {
+        return;
+    }
+    // Only an edited project file can hold one that cannot be read. It takes
+    // nothing: nobody asked for more.
+    let filter = LiveFilter::parse(&rule).ok();
     for e in fresh {
         follow.seen_id = follow.seen_id.max(e.id);
         if !shared.scope.lock().in_scope(&url_of(&e)) {
+            continue;
+        }
+        if !filter.as_ref().is_some_and(|f| f.takes(&e)) {
+            follow.filtered += 1;
             continue;
         }
         if follow.queue.len() >= QUEUE_MAX {

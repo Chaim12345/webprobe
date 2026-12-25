@@ -22,6 +22,9 @@ pub(crate) const FOLLOW_LABEL: &str = "Replay proxied requests as they arrive";
 const REFUSAL_LABEL: &str = "Access is also refused when";
 pub(crate) const REFUSAL_HINT: &str =
     "for example status == 200 AND response.body contains \"access denied\"";
+const LIVE_LABEL: &str = "Replay only when";
+pub(crate) const LIVE_HINT: &str =
+    "for example path contains \"/api/\"; empty: all but scripts, styles, fonts and pictures";
 const ROW_HEIGHT: f32 = 19.0;
 
 /// The Target sub-tab this view is.
@@ -87,15 +90,61 @@ impl Draft {
     }
 }
 
-/// The refusal rule as typed.
+/// An expression as typed: the refusal rule, or the live replay filter.
 #[derive(Default)]
-struct RefusalDraft {
+struct RuleDraft {
     /// What is typed and not in force: still being typed, or not readable.
     text: Option<String>,
     /// The rule in force when the typing began.
     before: String,
     typing: bool,
     error: String,
+}
+
+impl RuleDraft {
+    /// Put what was typed in force with `set` once `done`. `now` is the rule
+    /// in force.
+    fn settle(&mut self, now: &str, done: bool, set: impl FnOnce(&str) -> Result<(), AuthzError>) {
+        if self.text.is_some() && self.before != now {
+            // Changed elsewhere in the meantime: that wins.
+            *self = RuleDraft::default();
+        }
+        if self.typing && done {
+            self.typing = false;
+            self.error = match set(self.text.as_deref().unwrap_or_default()) {
+                Ok(()) => {
+                    self.text = None;
+                    String::new()
+                }
+                Err(e) => format!("Not applied: {e}"),
+            };
+        }
+    }
+
+    /// The field, and why what it has is not in force.
+    fn show(&mut self, ui: &mut Ui, label: &str, id: &str, hint: &str, help: &str, now: &str) {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            let mut text = match &self.text {
+                Some(typed) => typed.clone(),
+                None => {
+                    self.before = now.to_string();
+                    now.to_string()
+                }
+            };
+            let field = egui::TextEdit::singleline(&mut text)
+                .id_salt(id)
+                .hint_text(hint)
+                .desired_width(520.0);
+            if ui.add(field).on_hover_text(help).changed() {
+                self.text = Some(text);
+                self.typing = true;
+            }
+        });
+        if !self.error.is_empty() {
+            ui.label(RichText::new(&self.error).size(12.0).color(theme::bad()));
+        }
+    }
 }
 
 /// A table cell: its text, the verdict that colours it and the evidence a
@@ -133,7 +182,8 @@ pub struct AuthzView {
     unapplied: bool,
     pub session: SessionDialog,
     error: String,
-    refusal: RefusalDraft,
+    refusal: RuleDraft,
+    live: RuleDraft,
     pub branch: String,
     pub items: String,
     include_state_changing: bool,
@@ -155,7 +205,8 @@ impl Default for AuthzView {
             unapplied: false,
             session: SessionDialog::default(),
             error: String::new(),
-            refusal: RefusalDraft::default(),
+            refusal: RuleDraft::default(),
+            live: RuleDraft::default(),
             branch: String::new(),
             items: String::new(),
             include_state_changing: false,
@@ -230,9 +281,32 @@ pub fn show<P: Copy>(
     ui: &mut Ui,
 ) -> Option<Command<P>> {
     follow_bar(view, shared, ui);
+    view.live.show(
+        ui,
+        LIVE_LABEL,
+        "authz_follow_if",
+        LIVE_HINT,
+        "Which of the proxied requests in scope are replayed as they arrive.\n\
+         An expression, as in the Logger: method, host, path, url, status, mime, \
+         request.header.NAME, response.body; contains, matches /regex/, AND, OR, NOT.",
+        &authz::current(shared).follow_if,
+    );
     identities(view, shared, ui);
     session_dialog(view, shared, ui.ctx());
-    refusal_bar(&mut view.refusal, shared, ui);
+    let section = authz::current(shared);
+    view.refusal.show(
+        ui,
+        REFUSAL_LABEL,
+        "authz_refused_if",
+        REFUSAL_HINT,
+        "What a refusal looks like, for an application that refuses with a page of its own.\n\
+         An expression, as in the Logger: status, length, mime, response.body, \
+         response.header.NAME; contains, matches /regex/, AND, OR, NOT.\n\
+         It is used beside the built-in signs (status 401, 403, 404 or a redirect), \
+         for what is run or replayed from now on. It decides nothing where the original \
+         answer matches it too.",
+        &section.refused_if,
+    );
     run_bar(view, shared, ui);
     ui.add_space(theme::SPACE_XS);
     matrix(view, shared, issue_menu, ui)
@@ -269,6 +343,9 @@ fn follow_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                     ", {} left out: the queue was full",
                     status.dropped
                 ));
+            }
+            if status.filtered > 0 {
+                text.push_str(&format!(", {} not matching", status.filtered));
             }
             ui.label(RichText::new(text).size(12.0).color(theme::ink_faint()));
         }
@@ -385,55 +462,14 @@ pub(crate) fn settle(view: &mut AuthzView, shared: &Arc<Shared>, ctx: &egui::Con
         }
         view.unapplied = false;
     }
-    let rule = &mut view.refusal;
-    if rule.text.is_some() && rule.before != authz::current(shared).refused_if {
-        // Changed elsewhere in the meantime: that wins.
-        *rule = RefusalDraft::default();
-    }
-    if rule.typing && (!ctx.text_edit_focused() || crate::widgets::typing_ends(ctx)) {
-        rule.typing = false;
-        let typed = rule.text.as_deref().unwrap_or_default();
-        rule.error = match authz::set_refused_if(shared, typed) {
-            Ok(()) => {
-                rule.text = None;
-                String::new()
-            }
-            Err(e) => format!("Not applied: {e}"),
-        };
-    }
-}
-
-/// What a refusal looks like, for an application that refuses with a page of
-/// its own.
-fn refusal_bar(rule: &mut RefusalDraft, shared: &Shared, ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.label(REFUSAL_LABEL);
-        let mut text = match &rule.text {
-            Some(typed) => typed.clone(),
-            None => {
-                rule.before = authz::current(shared).refused_if.clone();
-                rule.before.clone()
-            }
-        };
-        let field = egui::TextEdit::singleline(&mut text)
-            .id_salt("authz_refused_if")
-            .hint_text(REFUSAL_HINT)
-            .desired_width(520.0);
-        let field = ui.add(field).on_hover_text(
-            "An expression, as in the Logger: status, length, mime, response.body, \
-             response.header.NAME; contains, matches /regex/, AND, OR, NOT.\n\
-             It is used beside the built-in signs (status 401, 403, 404 or a redirect), \
-             for what is run or replayed from now on. It decides nothing where the original \
-             answer matches it too.",
-        );
-        if field.changed() {
-            rule.text = Some(text);
-            rule.typing = true;
-        }
+    let done = !ctx.text_edit_focused() || crate::widgets::typing_ends(ctx);
+    let now = authz::current(shared);
+    view.refusal.settle(&now.refused_if, done, |rule| {
+        authz::set_refused_if(shared, rule)
     });
-    if !rule.error.is_empty() {
-        ui.label(RichText::new(&rule.error).size(12.0).color(theme::bad()));
-    }
+    view.live.settle(&now.follow_if, done, |rule| {
+        authz::set_follow_if(shared, rule)
+    });
 }
 
 /// The open identity's login and rules.

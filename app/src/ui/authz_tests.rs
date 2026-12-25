@@ -268,6 +268,33 @@ fn a_typed_refusal_rule_counts_on_enter_and_a_wrong_one_is_explained() {
     assert_eq!(rule(&app), "length < 300");
 }
 
+/// The live replay filter counts on Enter too, and is not the refusal rule.
+#[test]
+fn a_typed_live_filter_counts_on_enter() {
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.load_failed = true;
+    app.tab = crate::ui::Tab::Target;
+    app.target.sub = SUB_TAB;
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut app, Vec::new());
+    click(&ctx, &mut app, crate::authz_view::LIVE_HINT);
+    let typed = egui::Event::Text("method == GET".into());
+    frame(&ctx, &mut app, vec![typed]);
+    frame(&ctx, &mut app, Vec::new());
+    assert_eq!(authz::current(&app.shared).follow_if, "", "still typing");
+    let enter = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    frame(&ctx, &mut app, vec![enter(true), enter(false)]);
+    frame(&ctx, &mut app, Vec::new());
+    let now = authz::current(&app.shared);
+    assert_eq!((&*now.follow_if, &*now.refused_if), ("method == GET", ""));
+}
+
 #[test]
 fn history_item_numbers_and_ranges_are_read() {
     assert_eq!(parse_ids("3, 5-7"), Some(vec![3, 5, 6, 7]));

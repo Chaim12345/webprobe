@@ -26,3 +26,7 @@ so an exported file has none.
 
 **Force use of TLS**, beside the redirect of a listener, sends every request to
 that server over TLS, also when the client sent plain HTTP.
+
+**Clients that know of no proxy** (invisible proxying) are now served over TLS
+as well as over plain HTTP: WebProbe reads the server name the client asks for,
+shows a certificate for it, and sends each request to the host it names.

@@ -308,3 +308,70 @@ fn a_redirect_can_force_tls_to_the_server() {
         serving.join().unwrap();
     }
 }
+
+/// Invisible proxying: a client that starts TLS at once is shown the
+/// certificate of the server it names, and its request is sent on over TLS.
+#[test]
+fn a_client_that_knows_of_no_proxy_is_served_over_tls() {
+    let shared = Shared::in_memory();
+    let answer = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+    let (to, origin) = tls_origin(answer);
+    let (port, serving) = proxy(&shared, 1);
+    let to = ("127.0.0.1".to_string(), to).into();
+    shared.listen.redirects.lock().insert(port, to);
+    let config = trusting(shared.mitm.ca_der(), &[&rustls::version::TLS13]);
+    let name = ServerName::try_from("direct.test").unwrap();
+    let conn = ClientConnection::new(config, name).unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut client = rustls::StreamOwned::new(conn, tcp);
+    write!(
+        client,
+        "GET /y HTTP/1.1\r\nHost: direct.test\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut got = Vec::new();
+    let _ = client.read_to_end(&mut got);
+    let got = String::from_utf8_lossy(&got);
+    assert!(got.starts_with("HTTP/1.1 200 OK\r\n"), "{got}");
+    assert!(got.ends_with("ok"), "{got}");
+    let head = origin.join().unwrap();
+    assert!(head.starts_with("GET /y HTTP/1.1\r\n"), "{head}");
+    serving.join().unwrap();
+    let history = shared.history.snapshot();
+    let seen = (history[0].host.as_str(), history[0].port, history[0].https);
+    assert_eq!(seen, ("direct.test", 443, true));
+}
+
+/// A host on the TLS pass-through list is tunnelled for such a client too,
+/// and one that is this very listener is not, or it would call itself.
+#[test]
+fn tls_pass_through_of_a_client_that_knows_of_no_proxy() {
+    let shared = Shared::in_memory();
+    shared.egress.tls_bypass.lock().push("direct.test".into());
+    let (to, origin) = tls_origin("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    let (port, serving) = proxy(&shared, 2);
+    let ask = || {
+        // The server's own certificate is not of WebProbe's authority here.
+        let config = trusting(shared.mitm.ca_der(), &[&rustls::version::TLS13]);
+        let name = ServerName::try_from("direct.test").unwrap();
+        let mut conn = ClientConnection::new(config, name).unwrap();
+        let mut tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        while conn.is_handshaking() {
+            conn.complete_io(&mut tcp)?;
+        }
+        std::io::Result::Ok(())
+    };
+    let redirect = |to: u16| {
+        let to = ("127.0.0.1".to_string(), to).into();
+        shared.listen.redirects.lock().insert(port, to);
+    };
+    redirect(to);
+    let refused = ask().unwrap_err();
+    assert!(refused.to_string().contains("certificate"), "{refused}");
+    let _ = origin.join();
+    redirect(port);
+    assert!(ask().is_err());
+    serving.join().unwrap();
+}
