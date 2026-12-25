@@ -352,6 +352,16 @@ pub fn rewrite_strings(v: &mut Value, change: &dyn Fn(&str) -> String) {
     }
 }
 
+/// What to say of an export of `c` when [`export_without_secrets`] leaves a
+/// secret out that the user has to fill in again.
+pub fn export_note(c: &Collection) -> Option<&'static str> {
+    let mut hidden = c.clone();
+    hide_collection_secrets(&mut hidden, "");
+    (hidden != *c).then_some(
+        "Secrets in the authentication settings, and in the query of a token or authorization URL, were left out: fill them in after an import, or use {{variables}}",
+    )
+}
+
 /// A Postman document of `c`. A secret written out literally goes back to
 /// being a reference, so the export still works and does not carry the value.
 pub fn export_without_secrets(section: &ProjectApiClient, c: &Collection) -> Value {
