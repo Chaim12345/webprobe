@@ -65,6 +65,7 @@ pub use webprobe_engine::subdomains;
 pub use webprobe_engine::tech_detect;
 pub use webprobe_engine::tool_settings;
 pub use webprobe_engine::vhost_discovery;
+pub use webprobe_engine::viewstate;
 pub use webprobe_ext_process::ext_process;
 pub use webprobe_session::cookie_jar;
 /// The online BApp Store: the list, downloads and installs.

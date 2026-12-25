@@ -325,6 +325,55 @@ Versions are reported where they show, the newest across pages. The rule set
 `origin`) read captured responses and send nothing. The command line and the
 agent tool (given `urls`) fetch each page once.
 
+## ASP.NET ViewState
+
+The message editor's **ViewState** tab, `webprobe-headless viewstate` and the
+agent tools `viewstate_decode` and `viewstate_edit` read `__VIEWSTATE` and
+`__EVENTVALIDATION` as a tree of values, say how the value is protected,
+change values and write the result back. All three use the same code and send
+nothing.
+
+```sh
+# The tree, each value with its path, and how the value is protected.
+webprobe-headless viewstate '/wEPDwUKLTEyMzQ1Njc4OWRk'
+# The field of a saved request or response.
+webprobe-headless viewstate --message post.txt
+# Change a value and sign the result; prints the new value, or with
+# --message the whole message with the value in place.
+WP_KEY=0001... webprobe-headless viewstate --message post.txt \
+    --set 0.0=admin --validation-key-env WP_KEY
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--message FILE` | none | Read the field from a raw request or response. Without it the one argument is the value itself. |
+| `--field NAME` | `__VIEWSTATE` | `__VIEWSTATE` or `__EVENTVALIDATION`, when the message has both. |
+| `--set PATH=TEXT` | none | Give the value at PATH new text. May be repeated. |
+| `--kind PATH=KIND` | its own | Give the value at PATH a new kind: null, string, int, bool, int16, byte, char, double, single, datetime or binary (hex). A null needs one. |
+| `--validation-key-env NAME` | none | The environment variable holding `machineKey validationKey` (hex). `--validation-key HEX` takes it on the command line, where other users of the machine can see it. |
+| `--algorithm NAME` | by the MAC's length | SHA1, HMACSHA256, HMACSHA384, HMACSHA512 or MD5. |
+| `--generator HEX` | the message's `__VIEWSTATEGENERATOR` | The page's generator. |
+| `--user-key TEXT` | none | The page's `ViewStateUserKey`. |
+| `--mac keep\|remove\|sign` | sign with a key, else keep | What follows the data in the new value. |
+| `--json` | off | The answer as JSON, as the agent tools give it. |
+
+What is read: the binary format of `ObjectStateFormatter` (ASP.NET 2.0 and
+later; `LosFormatter` writes the same) and the text format of ASP.NET 1.x. A
+value that is Base64 of neither is reported as encrypted or probably
+encrypted and is not changed.
+
+The MAC is the one ASP.NET makes for state it does not encrypt
+(`MachineKeySection.HashData`): an HMAC over the data, the generator's four
+bytes and the user key, or for `validation="MD5"` a plain MD5. A key written
+with `IsolateApps` or `IsolateByAppId` in the configuration is not the key
+used: the derived key has to be given.
+
+Limits: nesting to 256 levels, 16 MiB, 500,000 values; more is refused, not
+read in part. Not covered: decrypting, the purpose-derived keys of ASP.NET
+4.5 (which always encrypts), state split over several fields
+(`__VIEWSTATEFIELDCOUNT`), and working out a missing generator from the
+page's path.
+
 ## JavaScript recon
 
 `webprobe-headless jsrecon URL...`, the `js_recon` agent tool and the
@@ -1225,6 +1274,8 @@ optional `delay_ms` between them).
 | `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
 | `task_engine` | Read the task execution engine's state, or pause or resume every scan task at once. |
 | `tasks_list` | Scan, crawl and agent tasks with progress. |
+| `viewstate_decode` | Read ASP.NET ViewState as a tree of values and say whether it is protected by a MAC or encrypted; with a validation key, whether the MAC verifies. |
+| `viewstate_edit` | Change values of ASP.NET ViewState and write it back, with a new MAC when a validation key is given. |
 | `websocket_list` | WebSocket history rows, newest first: id, socket, host, direction, opcode and size. |
 | `websocket_read` | One WebSocket message by id (bounded). |
 | `websocket_send` | Open a WebSocket to an in-scope origin (WebSocket Repeater), send text messages to the server, and collect what it sends back for a short wait. The upgrade and each message count against the send budget. |

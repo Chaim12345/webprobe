@@ -50,9 +50,9 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 27 | JSON Web Token Attacker | partly | |
 | 28 | Server-Side Prototype Pollution Scanner | partly | |
 | 29 | Java Deserialization Scanner | partly | |
-| 30 | ViewState Editor | no | |
+| 30 | ViewState Editor | yes | |
 
-4 yes, 24 partly, 2 no. In the top 15: 2 yes (MCP Server, Retire.js) and 13 partly, each with a
+5 yes, 24 partly, 1 no. In the top 15: 2 yes (MCP Server, Retire.js) and 13 partly, each with a
 task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
 
 ## The top 15
@@ -399,11 +399,34 @@ deserialization point is exploitable.
   and reads the error (`engine/src/scan_checks/crypto_checks.rs` `DeserializationProbe`).
 - **Missing:** gadget chains, delay and Collaborator confirmation, a way to try a chosen payload.
 
-### 30. ViewState Editor: no
+### 30. ViewState Editor: yes
 
-Decodes ASP.NET ViewState in the message editor and lets the tester change it. WebProbe parses
+Decodes ASP.NET ViewState in the message editor and lets the tester change it.
+
+Checked against the code at `71a7978d` on 2026-12-25: before this, WebProbe read
 ViewState only inside the passive "without MAC" check (`engine/src/passive_pack.rs`
-`viewstate`); nothing shows or edits it.
+`viewstate`), which answers one question and builds no tree. Nothing showed or edited it.
+
+- **Exists:** a **ViewState** tab in the message editor (`src/viewstate_tab.rs`), offered
+  when a request or page holds `__VIEWSTATE` or `__EVENTVALIDATION`. It shows the values
+  as a tree, says whether the value has a MAC, has none or is encrypted, changes a value,
+  and writes the result into the message with the MAC kept, removed or made again from
+  the validation key. The same from `webprobe-headless viewstate` and the agent tools
+  `viewstate_decode` and `viewstate_edit` (`engine/src/viewstate/`,
+  `docs/HEADLESS-API.md` "ASP.NET ViewState"). Both formats are read:
+  `ObjectStateFormatter` (ASP.NET 2.0 and later) and the `LosFormatter` text of 1.x.
+- **Evidence:** tests `viewstate::tests` (every token read and written back, MACs against
+  values from Python's `hmac`, hostile input), `a_page_s_state_is_changed_signed_and_accepted_by_its_server`
+  (a loopback server that takes a post back only with the right MAC),
+  `tests/headless_viewstate.rs`, and the tab's `viewstate_tab::tests`. Not compared with
+  the BApp, and not run against a real ASP.NET server.
+- **Not covered:** decrypting an encrypted value, the purpose-derived keys of ASP.NET 4.5
+  (which encrypts whatever it protects), state split over several fields, and working
+  out the generator of a page that does not send `__VIEWSTATEGENERATOR`.
+- **One reader more than needed:** the passive check keeps its own reader, which follows
+  Burp byte for byte. `viewstate::scanner_reports` asks it, so the tab says when the
+  check reports the value. Making the check use the new reader waits for the move of
+  the checks into their own crate (#2001).
 
 ## What a tester still needs Java for
 
