@@ -44,6 +44,40 @@ fn host_of_prefers_the_host_header_then_the_absolute_uri() {
     assert_eq!(host_of(&p, 8080), ("".into(), 8080), "no host at all");
 }
 
+/// #2050: the request line of a client that uses the proxy.
+#[test]
+fn the_address_a_proxy_gets_is_taken_out_when_the_host_header_has_it_too() {
+    let request = |target: &str, host: &str| {
+        let head = format!("POST {target} HTTP/1.1\r\n{host}A: http://h.test/\r\n\r\n");
+        [head.as_bytes(), b"\xff\x00http://h.test/"].concat()
+    };
+    let host = "Host: h.test\r\n";
+    for (target, host, want) in [
+        (
+            "http://h.test/a?b=http://h.test/",
+            host,
+            "/a?b=http://h.test/",
+        ),
+        ("http://h.test", host, "/"),
+        ("http://h.test?q", host, "/?q"),
+        ("http://H.test:80/a", host, "/a"),
+        ("http://h.test:81/a", "host: h.test:81\r\n", "/a"),
+        // Nothing else says where these go, or the header says otherwise.
+        ("http://h.test/a", "", "http://h.test/a"),
+        ("http://h.test:81/a", host, "http://h.test:81/a"),
+        ("http://other.test/a", host, "http://other.test/a"),
+        ("http://u:p@h.test/a", host, "http://u:p@h.test/a"),
+        ("/a?u=http://h.test/", host, "/a?u=http://h.test/"),
+        ("*", host, "*"),
+    ] {
+        assert_eq!(
+            without_proxy_address(request(target, host)),
+            request(want, host),
+            "{target} {host}"
+        );
+    }
+}
+
 #[test]
 fn path_of_converts_absolute_form_to_origin_form() {
     assert_eq!(
