@@ -92,7 +92,7 @@ pub const PAGES: &[PageDef] = &[
         label: "Tasks",
         pane: SettingsPane::Tasks,
         kind: Kind::Project,
-        keywords: "scan speed accuracy live passive audit crawl scanner concurrency resource pool delay throttle back-off backoff 429 503 auto-start pause",
+        keywords: "scan speed accuracy live passive audit crawl scanner concurrency resource pool delay throttle back-off backoff 429 503 auto-start pause CVE List known vulnerabilities software versions offline licence",
     },
     PageDef {
         group: "Project",
@@ -440,6 +440,8 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             ui.add_space(10.0);
             crate::pool_ui::settings_section(app, ui);
             resource_pool(app, ui);
+            ui.add_space(10.0);
+            crate::cve_list_ui::section(app, ui);
             ui.add_space(10.0);
             scan_configuration(app, ui);
         }

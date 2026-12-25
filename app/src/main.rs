@@ -142,6 +142,7 @@ mod save_dir;
 use webprobe_core::scan;
 use webprobe_core::scan_config;
 use webprobe_core::seq_bits;
+mod cve_list_ui;
 mod scan_config_ui;
 mod scan_library_ui;
 mod sensitive_ui;
@@ -1158,6 +1159,7 @@ fn main() {
     // the browser crawl driver.
     webprobe_active_checks::register();
     webprobe_passive_checks::register();
+    webprobe_core::cve_list::use_installed();
     webprobe_core::register_runtime();
     #[cfg(feature = "agent")]
     webprobe_report::agent_tools::register();

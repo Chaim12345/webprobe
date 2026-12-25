@@ -754,6 +754,11 @@ Data is encrypted block by block without anything to link the blocks. Equal bloc
 The page loads a version of a script library with known weaknesses. Whether they can be used depends on which parts of the library the site uses.
 > Update the library, or remove it if it is no longer needed. Check dependencies for known weaknesses as part of the build.
 
+# Software version with known vulnerabilities (WebProbe)
+@ Low 1395 cs:Vulnerable_Dependency_Management CVE_List=https://www.cve.org/
+The server names a software version that the CVE List records as affected by known vulnerabilities. This rests on the version the server shows, not on a test of the weakness. A distribution often repairs a weakness without changing that version, and some weaknesses need a certain configuration or module.
+> Check the installed package against the supplier's or distribution's security notices, and update it if the repair is missing. Hiding the version does not remove the weakness.
+
 # Username enumeration
 @ Low 204 cs:Authentication
 The application answers differently for a user name that exists and one that does not. An attacker can build a list of accounts and then guess passwords only for those.

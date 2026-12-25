@@ -5,13 +5,17 @@ use webprobe_support::diagnostics::Field;
 use super::*;
 
 /// Issue types Burp keys by origin and identifier only, not by path
-/// (their text class answers `Zpx3.ZT`: Zwvk, Zwur, Zwf2, Zwv5).
-pub const ORIGIN_SCOPED: [&str; 4] = [
+/// (their text class answers `Zpx3.ZT`: Zwvk, Zwur, Zwf2, Zwv5), and one of
+/// WebProbe's own that is about the server.
+pub const ORIGIN_SCOPED: [&str; 5] = [
     "Social security numbers disclosed",
     "Password returned in later response",
     "Database connection string disclosed",
     "Source code disclosure",
+    KNOWN_CVES,
 ];
+/// The issue of the check that looks versions up in the CVE List.
+pub const KNOWN_CVES: &str = "Software version with known vulnerabilities (WebProbe)";
 
 /// The identity under which passive issues merge (burp.Zufk.ZL with the
 /// issue type's Zpx3): name, host, path (left out for the origin-scoped
