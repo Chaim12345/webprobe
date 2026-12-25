@@ -676,6 +676,13 @@ impl<'a> Tagged<'a> {
         .map(Cow::Owned)
     }
 
+    /// Whether the message holds a tag: an escape alone is not one.
+    pub fn has_tag(&self) -> bool {
+        self.pieces
+            .iter()
+            .any(|piece| matches!(piece, Piece::Open { .. }))
+    }
+
     /// [`expand`](Self::expand) of a template: text the user wrote with
     /// blanks for text from elsewhere (a regex group, a value a macro read
     /// from a response). `fill` is given each run of the template's plain

@@ -116,8 +116,9 @@ impl Made for Read<'_> {
             .and_then(|made| {
                 // Outside the body a line break is another line of the
                 // head: a tag must not make one out of text from elsewhere.
-                let in_head = self.rule.scope != MrScope::RequestBody;
-                if in_head && line_breaks(&made) > line_breaks(self.rule.replacement.as_bytes()) {
+                // A rule without a tag puts in what it always did.
+                let checked = self.rule.scope != MrScope::RequestBody && self.tagged.has_tag();
+                if checked && line_breaks(&made) > line_breaks(self.rule.replacement.as_bytes()) {
                     Err(
                         "with its conversion tags expanded the replacement holds a line break, \
                          which would add a line to the head of the request"
