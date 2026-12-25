@@ -79,9 +79,11 @@ enum KeyFrom {
 }
 
 /// The key types the Keys section generates, with their names in the list.
-const GENERATED: [(&str, &str); 4] = [
+const GENERATED: [(&str, &str); 6] = [
     ("EC P-256", "EC P-256"),
     ("EC P-384", "EC P-384"),
+    ("EC P-521", "EC P-521"),
+    ("Ed25519", "Ed25519"),
     ("RSA 2048", "RSA 2048"),
     (jwt_keys::SECRET, "HMAC secret (32 random bytes)"),
 ];
@@ -118,9 +120,23 @@ struct Form {
     jwe_base64: bool,
     jwe_alg: String,
     jwe_enc: String,
+    /// The password of the key to add, when it is an encrypted PEM block.
+    key_password: String,
     /// The type of key to generate, and a generation under way.
     generate: String,
     generating: Option<GenerateSlot>,
+    /// An encrypted key being opened beside the frame.
+    adding: Option<Adding>,
+}
+
+/// An encrypted key that is being opened and added: where the result
+/// comes, and what was in the fields when "Add key" was pressed.
+#[derive(Clone)]
+struct Adding {
+    slot: GenerateSlot,
+    name: String,
+    text: String,
+    password: String,
 }
 
 /// What a weak-secret run ends with.
@@ -732,12 +748,45 @@ fn attacks(
     }
 }
 
+/// Take the result of an encrypted key that was being opened: what to tell
+/// the user, when it is done. The password is not kept once it was used;
+/// what the user typed since "Add key" was pressed stays.
+fn take_added(form: &mut Form) -> Option<String> {
+    let was = form.adding.clone()?;
+    let done = was
+        .slot
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()?;
+    form.adding = None;
+    if form.key_password == was.password {
+        form.key_password.clear();
+    }
+    Some(match done {
+        Ok(id) => {
+            form.key_id.clone_from(&id);
+            form.jwe_key_id = id;
+            if form.key_name == was.name {
+                form.key_name.clear();
+            }
+            if form.key_text == was.text {
+                form.key_text.clear();
+            }
+            "Key added to your keys.".into()
+        }
+        Err(e) => e,
+    })
+}
+
 /// Take the result of a finished weak-secret run or key generation.
 fn poll(form: &mut Form, draft: &mut Draft) {
     let made = form
         .generating
         .as_ref()
         .and_then(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).take());
+    if let Some(note) = take_added(form) {
+        draft.note = note;
+    }
     if let Some(made) = made {
         form.generating = None;
         draft.note = match made {
@@ -1121,18 +1170,59 @@ fn stored_keys(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, draft: &mut Draf
         }
         line_field(ui, "Name", &mut form.key_name, 200.0);
         json_field(ui, "Key (PEM, JWK or secret)", &mut form.key_text, width, 3);
+        // An encrypted PEM file is opened with its password and kept as the
+        // plain key, in the user's own store.
+        let encrypted = !form.key_is_secret && editor::is_encrypted(&form.key_text);
+        if encrypted {
+            ui.horizontal(|ui| {
+                ui.label("Password of the key");
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.key_password)
+                        .password(true)
+                        .desired_width(200.0),
+                )
+                .on_hover_text(
+                    "The key is encrypted. It is opened with this password and kept \
+                     decrypted in your key store, a file only you can read",
+                );
+            });
+        }
         ui.horizontal(|ui| {
             ui.checkbox(&mut form.key_is_secret, "Secret, shared key or password");
             if form.key_is_secret {
                 ui.checkbox(&mut form.key_base64, "base64");
             }
-            if ui.button("Add key").clicked() {
-                match store.add(
+            let opening = form.adding.is_some();
+            let add = ui.add_enabled(!opening, egui::Button::new("Add key"));
+            if opening {
+                ui.spinner();
+            }
+            if add.clicked() && encrypted {
+                // The file says how much work its password takes, up to
+                // some ten seconds: not on the frame.
+                let adding = Adding {
+                    slot: GenerateSlot::default(),
+                    name: form.key_name.clone(),
+                    text: form.key_text.clone(),
+                    password: form.key_password.clone(),
+                };
+                form.adding = Some(adding.clone());
+                let (store, ctx) = (store.clone(), ui.ctx().clone());
+                webprobe_core::util::spawn_contained("jwt-open-key", move || {
+                    let added = store
+                        .add_key(&adding.name, &adding.text, Some(&adding.password))
+                        .map_err(|e| e.to_string());
+                    *adding.slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(added);
+                    ctx.request_repaint();
+                });
+            } else if add.clicked() {
+                let added = store.add(
                     &form.key_name,
                     &form.key_text,
                     form.key_is_secret,
                     form.key_base64,
-                ) {
+                );
+                match added {
                     Ok(id) => {
                         form.key_id.clone_from(&id);
                         form.jwe_key_id = id;
@@ -1197,4 +1287,62 @@ fn stored_keys(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, draft: &mut Draf
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn adding(form: &mut Form, done: Option<Result<String, String>>) {
+        let was = Adding {
+            slot: GenerateSlot::default(),
+            name: "mine".into(),
+            text: "-----BEGIN ENCRYPTED PRIVATE KEY-----".into(),
+            password: "pw".into(),
+        };
+        *was.slot.lock().unwrap() = done;
+        form.key_name.clone_from(&was.name);
+        form.key_text.clone_from(&was.text);
+        form.key_password.clone_from(&was.password);
+        form.adding = Some(was);
+    }
+
+    /// #1752: an encrypted key is opened beside the frame. When it is done
+    /// the password goes, and the fields are cleared only if they still
+    /// hold what was submitted.
+    #[test]
+    fn an_opened_key_clears_the_fields_it_was_made_from_and_no_others() {
+        let mut form = Form::default();
+        adding(&mut form, None);
+        assert!(take_added(&mut form).is_none(), "still opening");
+        assert!(form.adding.is_some() && form.key_password == "pw");
+
+        adding(&mut form, Some(Ok("jwt-1".into())));
+        assert_eq!(take_added(&mut form).unwrap(), "Key added to your keys.");
+        assert!(form.adding.is_none());
+        assert_eq!(form.key_id, "jwt-1");
+        assert!(form.key_name.is_empty() && form.key_text.is_empty());
+        assert!(form.key_password.is_empty());
+
+        // The user went on typing while the key was opened.
+        adding(&mut form, Some(Ok("jwt-2".into())));
+        form.key_name = "next".into();
+        form.key_text = "another key".into();
+        form.key_password = "its password".into();
+        assert!(take_added(&mut form).is_some());
+        assert_eq!(form.key_name, "next");
+        assert_eq!(form.key_text, "another key");
+        assert_eq!(form.key_password, "its password");
+
+        // A wrong password: said, the password gone, the key text kept.
+        adding(
+            &mut form,
+            Some(Err("the password does not open the key".into())),
+        );
+        let said = take_added(&mut form).unwrap();
+        assert!(said.contains("does not open"), "{said}");
+        assert!(form.key_password.is_empty());
+        assert_eq!(form.key_name, "mine");
+        assert!(form.key_text.starts_with("-----BEGIN"));
+    }
 }

@@ -18,6 +18,10 @@ pub(crate) fn settings_window(app: &mut App, ctx: &egui::Context) {
         Some(crate::graphql_ui::TabRequest::Intruder(entries)) => {
             entries.iter().for_each(|e| send_entry_to_intruder(app, e));
         }
+        Some(crate::graphql_ui::TabRequest::Subscription(session)) => {
+            crate::repeater_ops::open_subscription_tab(app, session);
+            app.tab = Tab::Repeater;
+        }
         None => {}
     }
     crate::settings_dialog::window(app, ctx);

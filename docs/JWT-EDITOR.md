@@ -14,8 +14,9 @@ request.
 ## Signed tokens (JWS)
 
 - Header and claims are edited as JSON text. A part that was not changed keeps its exact bytes.
-- Sign with an HMAC secret (HS256, HS384, HS512), an RSA key (RS and PS, 256 to 512) or an EC key
-  (ES256 on P-256, ES384 on P-384), keep the old signature, or use `alg: none`.
+- Sign with an HMAC secret (HS256, HS384, HS512), an RSA key (RS and PS, 256 to 512), an EC key
+  (ES256 on P-256, ES384 on P-384, ES512 on P-521) or an Ed25519 key (EdDSA), keep the old
+  signature, or use `alg: none`.
 - Verify against a secret, a public key or a stored key.
 - "Weak secret" tries a word list as the HMAC secret.
 
@@ -42,7 +43,7 @@ token, `cty: JWT`).
 
 | | Supported |
 | --- | --- |
-| Key management (`alg`) | `dir`; `A128KW`, `A192KW`, `A256KW`; `A128GCMKW`, `A192GCMKW`, `A256GCMKW`; `PBES2-HS256+A128KW`, `PBES2-HS384+A192KW`, `PBES2-HS512+A256KW`; `RSA-OAEP`, `RSA-OAEP-256`, `RSA-OAEP-384`, `RSA-OAEP-512`, `RSA1_5`; `ECDH-ES`, `ECDH-ES+A128KW`, `ECDH-ES+A192KW`, `ECDH-ES+A256KW` (P-256 and P-384) |
+| Key management (`alg`) | `dir`; `A128KW`, `A192KW`, `A256KW`; `A128GCMKW`, `A192GCMKW`, `A256GCMKW`; `PBES2-HS256+A128KW`, `PBES2-HS384+A192KW`, `PBES2-HS512+A256KW`; `RSA-OAEP`, `RSA-OAEP-256`, `RSA-OAEP-384`, `RSA-OAEP-512`, `RSA1_5`; `ECDH-ES`, `ECDH-ES+A128KW`, `ECDH-ES+A192KW`, `ECDH-ES+A256KW` (P-256, P-384 and P-521) |
 | Content encryption (`enc`) | `A128GCM`, `A192GCM`, `A256GCM`, `A128CBC-HS256`, `A192CBC-HS384`, `A256CBC-HS512` |
 | Compression (`zip`) | `DEF` |
 
@@ -63,9 +64,18 @@ Keys are the user's, not the project's.
   `webprobe-headless` and `webprobe-mcp` use the same file.
 - No project file, exported setting or report holds them. A project given to someone else carries
   no key.
-- A key is an HMAC secret (also used as a shared key or a password), or an RSA or EC key as PEM
-  (PKCS#8, PKCS#1, SEC1, a public key) or JWK. "Generate key" makes an EC P-256, EC P-384 or
-  RSA 2048 key, or a secret of 32 random bytes.
+- A key is an HMAC secret (also used as a shared key or a password), or an RSA, EC (P-256, P-384,
+  P-521) or Ed25519 key as PEM (PKCS#8, PKCS#1, SEC1, a public key) or JWK. "Generate key" makes
+  an EC P-256, EC P-384, EC P-521, Ed25519 or RSA 2048 key, or a secret of 32 random bytes. An
+  Ed25519 key signs and verifies; it does not encrypt.
+- **An encrypted PEM file** is added with its password: the Keys section shows a password field
+  when the key text is encrypted, and `jwt_keys_edit` takes `key_password`. The key is opened once
+  and kept decrypted in the file described above; the password is not kept. Read are PKCS#8
+  `ENCRYPTED PRIVATE KEY` (PBES2 with PBKDF2 or scrypt, AES-CBC or triple DES) and the older
+  OpenSSL form with `Proc-Type: 4,ENCRYPTED` (AES-CBC, DES-EDE3-CBC). A file that asks for more
+  than 10,000,000 PBKDF2 rounds or more than 1 GiB for scrypt is refused. `jwt_sign`,
+  `jwt_decrypt` and the other tools that take `private_key` for one call take `key_password` too.
+  The other key fields of the JWT tab do not ask for a password: add the key under Keys first.
 - The file is not encrypted. Whoever can read the user's files can read the keys, as with the CA
   key beside it.
 - If the file cannot be read, WebProbe says so and does not write to it.
@@ -81,8 +91,8 @@ public half.
 
 ## Not supported
 
-- EdDSA and other OKP keys, P-521 (ES512, ECDH on P-521), secp256k1.
-- Encrypted PEM files.
+- Ed448, X25519 and X448 keys (so no ECDH-ES with an OKP key), secp256k1.
+- Encrypted PEM files under PBES1, and encrypted OpenSSH key files.
 - The JSON serializations of JWS and JWE (several signatures or recipients); only the compact form.
 - Making the certificate chain an `x5u` or `x5c` attack needs.
 
@@ -94,3 +104,11 @@ The JWE code is tested against the RFCs' own vectors, cut out of the RFC texts b
 three tokens of RFC 7516 appendix A, the password-protected key of RFC 7517 appendix C, and nine
 tokens of RFC 7520 section 5. Six of those nine are also made again byte for byte from the RFC's
 keys, content keys and initialization vectors.
+
+The key kinds are tested the same way, with `scripts/jose-key-rfc-vectors.py` and
+`app/support/src/jose_rfc_vectors.json`: the ES512 tokens of RFC 7515 appendix A.4 and RFC 7520 section 4.3, the Ed25519
+key and token of RFC 8037 appendix A (the signature must be the RFC's, byte for byte), the
+Ed25519 PEM blocks of RFC 8410 section 10, and the scrypt-encrypted PKCS#8 key of RFC 7914
+section 13. No RFC has an example of a PBKDF2-encrypted key or of the older OpenSSL form: those
+are tested with files made by the OpenSSL command line from a known key
+(`app/support/src/jose_openssl_fixtures.json`).

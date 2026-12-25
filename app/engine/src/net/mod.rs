@@ -343,6 +343,10 @@ mod replay_safety_tests;
 mod url_scope_tests;
 
 #[cfg(test)]
+mod h2_measure_tests;
+#[cfg(test)]
+mod h2_share_tests;
+#[cfg(test)]
 mod h3_tests;
 #[cfg(test)]
 mod hist_tests;

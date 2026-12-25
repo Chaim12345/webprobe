@@ -265,6 +265,9 @@ pub struct RuleDialog {
     pub sample: String,
     /// The sample after the last Test, shown in the test pane.
     pub tested: Option<String>,
+    /// Why the last Test changed nothing: a conversion tag of the
+    /// replacement that cannot be used.
+    pub tag_problem: Option<String>,
     /// #1191 Script mode: "I trust this Java code" is ticked.
     pub trusted: bool,
     /// The Java compiler's messages from the last Compile.
@@ -346,6 +349,7 @@ impl RuleDialog {
             request_side,
             sample: sample.replace("\r\n", "\n"),
             tested: None,
+            tag_problem: None,
             trusted: false,
             compile_errors: None,
         }
@@ -376,26 +380,37 @@ impl RuleDialog {
     /// A script is compiled first, which takes seconds: the dialog does that
     /// on a worker.
     pub fn test(&mut self) {
-        self.tested = Some(self.test_result(None));
+        self.take(Done::Tested(self.test_result(None).0));
     }
 
     /// [`test`](Self::test) as the proxy of `session` applies the rule: with
     /// its conversion tags expanded when that is switched on for the rules.
     pub fn test_in(&mut self, session: &webprobe_core::net::Shared) {
-        self.tested = Some(self.test_result(Some(session)));
+        let (text, problem) = self.test_result(Some(session));
+        self.tested = Some(text);
+        self.tag_problem = problem;
     }
 
-    fn test_result(&self, session: Option<&webprobe_core::net::Shared>) -> String {
+    /// The sample after the rule, and why a conversion tag kept the rule
+    /// from changing it.
+    fn test_result(
+        &self,
+        session: Option<&webprobe_core::net::Shared>,
+    ) -> (String, Option<String>) {
+        let mut problem = None;
         let mut rule = self.draft.clone();
         rule.enabled = true;
         let wire = self.sample.replace("\r\n", "\n").replace('\n', "\r\n");
         let out = if let Some(script) = &rule.script {
             // A script runs only once trusted, as it will in the proxy.
             if !self.trusted {
-                return "Tick \"I trust this Java code\" to run the script.".into();
+                return (
+                    "Tick \"I trust this Java code\" to run the script.".into(),
+                    None,
+                );
             }
             if let Err(e) = webprobe_core::mr_script::trust(script) {
-                return format!("The trust could not be saved: {e}");
+                return (format!("The trust could not be saved: {e}"), None);
             }
             // Test is a try again for a script that did not start.
             webprobe_core::mr_script::retry(script);
@@ -411,27 +426,34 @@ impl RuleDialog {
             .filter(|_| self.request_side)
             .and_then(webprobe_core::conversion_tags::rule_tags)
         {
+            let tags = tags.for_a_try();
             let ctx = crate::rules::MessageContext {
                 host: "example.com",
                 port: 80,
                 secure: false,
                 request: None,
             };
-            crate::rules::CompiledMrRules::new(vec![rule]).apply_made(
+            let out = crate::rules::CompiledMrRules::new(vec![rule]).apply_made(
                 wire.as_bytes(),
                 &ctx,
                 Some(&tags),
-            )
+            );
+            problem = tags.problem();
+            out
         } else {
             apply_rules(wire.as_bytes(), std::slice::from_ref(&rule))
         };
-        String::from_utf8_lossy(&out).replace("\r\n", "\n")
+        let text = String::from_utf8_lossy(&out).replace("\r\n", "\n");
+        (text, problem)
     }
 
     /// Show what the worker of the dialog came to.
     fn take(&mut self, done: Done) {
         match done {
-            Done::Tested(text) => self.tested = Some(text),
+            Done::Tested(text) => {
+                self.tested = Some(text);
+                self.tag_problem = None;
+            }
             // Not of a script edited since.
             Done::Compiled(script, errors) if self.draft.script.as_ref() == Some(&script) => {
                 self.compile_errors = Some(errors);
@@ -641,6 +663,12 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
                         .font(egui::TextStyle::Monospace),
                 );
             });
+            if let Some(why) = &d.tag_problem {
+                ui.label(
+                    egui::RichText::new(format!("The rule changed nothing: {why}"))
+                        .color(crate::theme::bad()),
+                );
+            }
             ui.horizontal(|row| {
                 if row
                     .add_enabled(!worker.is_running(), egui::Button::new("Test"))
@@ -649,7 +677,7 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
                 {
                     if d.draft.script.is_some() && d.trusted {
                         let d = d.clone();
-                        worker.start(row.ctx(), move || Done::Tested(d.test_result(None)));
+                        worker.start(row.ctx(), move || Done::Tested(d.test_result(None).0));
                     } else if let Some(session) = crate::conversion_tags_ui::session(row.ctx()) {
                         d.test_in(&session);
                     } else {
@@ -737,6 +765,31 @@ mod tests {
         d.test_in(&shared);
         let out = d.tested.clone().unwrap();
         assert!(out.contains("User-Agent: Zm9vYmFy\n"), "{out}");
+        assert_eq!(d.tag_problem, None);
+    }
+
+    /// Test says in the dialog why a tag cannot be used, and leaves the event
+    /// log alone: it says a problem once, and that is for the Proxy.
+    #[test]
+    fn the_test_pane_says_why_a_conversion_tag_cannot_be_used() {
+        let shared = webprobe_core::net::Shared::in_memory();
+        let mut settings = webprobe_core::tool_settings::get(&shared);
+        settings.match_replace_expand_tags = true;
+        webprobe_core::tool_settings::set(&shared, settings);
+        let mut d = RuleDialog::add(true);
+        d.draft.match_ = "^User-Agent:.*$".into();
+        d.draft.is_regex = true;
+        d.draft.replacement = "User-Agent: <@base64-encod>foobar</@base64-encod>".into();
+        let before = shared.events.lock().len();
+        d.test_in(&shared);
+        assert!(d.tested.as_ref().unwrap().contains("Mozilla/5.0"));
+        let why = d.tag_problem.clone().unwrap();
+        assert!(why.contains("base64-encod"), "{why}");
+        assert_eq!(shared.events.lock().len(), before);
+        // The next Test that works takes the message away.
+        d.draft.replacement = "User-Agent: <@base64-encode>foobar</@base64-encode>".into();
+        d.test_in(&shared);
+        assert_eq!(d.tag_problem, None);
     }
 
     /// #1859: a script that did not start says so in its row, and Retry is

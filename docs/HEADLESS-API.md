@@ -951,7 +951,8 @@ Postman:
   whose variables are resolved first, so `"iat": {{$timestamp}}` is fresh
   each time. HS256, HS384 and HS512 take a shared secret; RS256, RS384,
   RS512, PS256, PS384, PS512, ES256 and ES384 take a PEM private key
-  (PKCS#8, or PKCS#1 for RSA) in `secret`. It is applied to every
+  (PKCS#8, or PKCS#1 for RSA) in `secret`; ES512 and EdDSA take a P-521
+  or Ed25519 private key as PEM or JWK. It is applied to every
   request. Its values may use variables. A
   collection's own auth, and a folder's or request's, is used when the
   workspace sets none. A request's `noauth` is kept.
@@ -1227,7 +1228,14 @@ introspection answer or from a file in the schema definition language (SDL,
 itself (`schema`) or a file of it (`path`), or the answer to an introspection
 query sent to `url`, which the call's `origins` must name. Queries, mutations
 and subscriptions are listed; a subscription is also built with the WebSocket
-messages that start it. `graphql_build_request` with `"save": "scan"` queues
+messages that start it and, as `websocket_send`, the arguments that make the
+`websocket_send` tool open it (the protocol in the upgrade, then the two
+messages) and collect its events for up to five seconds. `connection_init`
+is the payload of the first message, where many servers take the token:
+`{"Authorization": "Bearer ..."}` or whatever the server reads. In the desktop the
+operations window has "Subscribe", which opens the subscription in a WebSocket
+Repeater tab and keeps it open, and a field for the same payload, which is
+not saved with the project. `graphql_build_request` with `"save": "scan"` queues
 an active scan of the built requests; a request it returns can go to
 `repeater_create`.
 

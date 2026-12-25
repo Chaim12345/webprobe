@@ -100,7 +100,10 @@ encrypts it with keys from a key store, and applies known attacks to the edited 
   `a_token_signed_by_the_tool_is_accepted_by_a_loopback_server`
   (`engine/src/agent/artex/jwt_ops.rs`), and in the tab
   `an_encrypted_token_is_decrypted_with_a_stored_key_and_encrypted_again` (`src/ui/tests.rs`).
-- **Not covered:** EdDSA and P-521 keys, encrypted PEM files, the JSON serializations, and the
+- **Added (#1752):** P-521 keys (ES512, ECDH-ES), Ed25519 keys (EdDSA) and encrypted PEM files
+  opened with their password (`support/src/jose.rs`, `support/src/pem_decrypt.rs`; tests against
+  the examples of RFC 7515 A.4, RFC 8037 A, RFC 8410 and RFC 7914).
+- **Not covered:** Ed448 and X25519 keys, the JSON serializations, and the
   certificate an `x5u` or `x5c` attack needs. No comparison with the BApp on one fixture was run.
 
 ### 3. JS Miner: partly
@@ -316,10 +319,17 @@ editor, and attacks them.
   `subscriptions_are_listed_built_and_given_their_websocket_messages`
   (`engine/src/graphql/sdl/tests.rs`), `operations_are_added_to_and_taken_out_of_a_batch`
   (`engine/src/graphql/tests.rs`).
+- **Added (#1752):** a subscription is opened from the operations window: "Subscribe" opens a
+  WebSocket Repeater tab on the endpoint, with its headers and the protocol named, and the
+  session sends the connection's first message, the subscription once the server accepts, and
+  the answers to pings; events arrive as messages (`core/src/ws_repeater.rs` `subscription`,
+  `graphql::WsProtocol::step`; tests `a_subscription_starts_by_itself_and_its_events_arrive`,
+  `subscribe_opens_a_websocket_tab_that_starts_the_subscription`). For agents,
+  `graphql_build_request` returns the arguments that make `websocket_send` open it. The
+  connection's first message can carry a payload (a token), from a field of the window or the
+  tool's `connection_init`; the window's is saved with no project.
 - **Missing:** InQL's attacks beyond what the scan checks do (a generated batch of aliases to
-  get round rate limits, cycle detection in the schema, the points-of-interest report), and
-  opening a WebSocket for a subscription from the operations window (the messages are given to
-  copy into the WebSocket Repeater).
+  get round rate limits, cycle detection in the schema, the points-of-interest report).
 
 ### 15. Auth Analyzer: partly
 
