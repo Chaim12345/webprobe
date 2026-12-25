@@ -68,6 +68,9 @@ zeroize = "1"
 aes-gcm = "0.11"
 p256 = { version = "0.14", default-features = false, features = ["ecdh", "alloc"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdh", "alloc"] }
+p521 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa", "alloc"] }
+pkcs5 = { version = "0.8", features = ["pbes2", "sha1-insecure", "3des", "alloc"] }
+des = "0.9"
 sha1-oaep = { package = "sha1", version = "0.11", default-features = false }
 png = "0.18"
 memchr = "2"
