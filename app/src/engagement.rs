@@ -67,6 +67,8 @@ pub struct State {
     pub graphql: crate::graphql_ui::State,
     /// Engagement tools > List IIS short names.
     pub short_names: crate::short_names_ui::State,
+    /// Engagement tools > Find sensitive data.
+    pub sensitive: crate::sensitive_ui::State,
 }
 
 /// (URL, text) rows of the Find results window.
@@ -946,6 +948,7 @@ pub fn find_references(
 /// Site map node context menu: copy URLs and the Engagement tools submenu.
 /// `origin` is the host node (`scheme://host`), `branch` the node path.
 pub use crate::site_map::origin_host;
+use crate::site_map::{Place, service_of};
 
 /// The paths the site map has of one host, apart by whether the origin of a
 /// branch has them or another port or protocol of that host. An issue keeps
@@ -988,40 +991,6 @@ fn bare_path(path: &str) -> &str {
     path.split(['?', '#']).next().unwrap_or(path)
 }
 
-/// Whether a URL or an origin is https, and its port.
-fn service_of(url: &str) -> Option<(bool, u16)> {
-    let (scheme, rest) = url.split_once("://")?;
-    let https = scheme.eq_ignore_ascii_case("https");
-    if !https && !scheme.eq_ignore_ascii_case("http") {
-        return None;
-    }
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let port = match authority[origin_host(authority).len()..].strip_prefix(':') {
-        Some(port) => port.parse().ok()?,
-        None if https => 443,
-        None => 80,
-    };
-    Some((https, port))
-}
-
-/// The port the Host header of `request` names for `host`.
-fn named_port(request: &[u8], host: &str) -> Option<u16> {
-    let head = String::from_utf8_lossy(&request[..request.len().min(16 * 1024)]);
-    let authority = head
-        .lines()
-        .skip(1)
-        .take_while(|line| !line.is_empty())
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.trim().eq_ignore_ascii_case("host"))?
-        .1
-        .trim();
-    let name = origin_host(authority);
-    if !name.eq_ignore_ascii_case(host) {
-        return None;
-    }
-    authority[name.len()..].strip_prefix(':')?.parse().ok()
-}
-
 /// Whether `issue` was found on `origin`, not on another port or protocol of
 /// its host: by the URL an extension gave, else by the port its request
 /// names, else by where the site map has its path. An issue none of them
@@ -1030,18 +999,12 @@ fn found_on(issue: &crate::scan::ScanIssue, origin: &str, seen: &SeenPaths) -> b
     if issue.host != origin_host(origin) {
         return false;
     }
-    let here = service_of(origin);
-    if let Some(given) = issue.base_url.as_deref().and_then(service_of) {
-        return Some(given) == here;
-    }
-    let named = issue
-        .evidence
-        .iter()
-        .find_map(|e| named_port(&e.request, &issue.host));
-    if let (Some(named), Some((_, port))) = (named, here)
-        && named != port
-    {
+    let place = Place::of(issue);
+    if !place.may_be(service_of(origin)) {
         return false;
+    }
+    if place.is_certain() {
+        return true;
     }
     let path = bare_path(&issue.path);
     seen.here.contains(path) || !seen.elsewhere.contains(path)
@@ -1189,6 +1152,8 @@ pub enum Tool {
     VirtualHosts,
     /// Opens its own window, with limits, pause and stop.
     ShortNames,
+    /// Opens the Sensitive data window on the branch.
+    SensitiveData,
     Secrets,
     Technologies,
 }
@@ -1275,6 +1240,11 @@ pub(crate) const ENGAGEMENT_TOOLS: &[(&str, Tool, &str)] = &[
         "Find out whether this folder's 8.3 short file names can be read from the server's answers, and list them (IIS tilde enumeration)",
     ),
     (
+        "Find sensitive data",
+        Tool::SensitiveData,
+        "Run the project's list of regular expressions over what was captured here, edit the list, and see what it found (Sensitive Discoverer style)",
+    ),
+    (
         "Find endpoints and secrets",
         Tool::Secrets,
         "Endpoints and leaked keys in this host's captured scripts and pages (LinkFinder / gitleaks style)",
@@ -1344,6 +1314,7 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
             app.eng.job = Some(ToolJob::discover_vhosts(app.shared.clone(), origin))
         }
         Tool::ShortNames => app.eng.short_names.open_for(origin, branch),
+        Tool::SensitiveData => app.eng.sensitive.open_for(origin, branch),
         Tool::Secrets => {
             app.eng.job = Some(ToolJob::find(&app.shared, Find::Secrets, origin, branch))
         }
@@ -1714,6 +1685,7 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
     crate::param_guess_ui::window(app, ctx);
     crate::smuggling_probe_ui::window(app, ctx);
     crate::short_names_ui::window(app, ctx);
+    crate::sensitive_ui::window(app, ctx);
 }
 
 /// Burp's in-browser session recovery prompt: a "check session" rule found

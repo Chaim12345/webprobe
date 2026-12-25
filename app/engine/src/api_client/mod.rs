@@ -225,6 +225,12 @@ pub enum Auth {
     Hmac(Box<HmacAuth>),
     #[serde(rename = "oauth2")]
     OAuth2(Box<OAuth2>),
+    /// #2025: signed like AWS Signature Version 4, by `crate::signing`.
+    #[serde(rename = "oauth1")]
+    OAuth1(Box<crate::signing::OAuth1>),
+    Hawk(Box<crate::signing::Hawk>),
+    #[serde(rename = "edgegrid")]
+    EdgeGrid(Box<crate::signing::EdgeGrid>),
     /// A Postman auth this model has no fields for (JWT, OAuth 2.0,
     /// Digest...), kept as Postman wrote it so that nothing is lost.
     Other {
@@ -256,9 +262,13 @@ impl Auth {
                 in_query: *in_query,
             },
             // Signed by the builder or answered on the send.
-            Auth::Digest { .. } | Auth::AwsSigV4(_) | Auth::Hmac(_) | Auth::OAuth2(_) => {
-                ApiAuth::None
-            }
+            Auth::Digest { .. }
+            | Auth::AwsSigV4(_)
+            | Auth::Hmac(_)
+            | Auth::OAuth2(_)
+            | Auth::OAuth1(_)
+            | Auth::Hawk(_)
+            | Auth::EdgeGrid(_) => ApiAuth::None,
             Auth::Other { postman } => postman_auth(postman),
         })
     }

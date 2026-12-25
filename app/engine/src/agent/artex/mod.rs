@@ -27,6 +27,7 @@ pub mod model;
 pub mod ops;
 pub mod render;
 pub mod roles;
+pub mod sensitive_ops;
 pub mod session;
 pub mod short_names_ops;
 pub mod smuggling;

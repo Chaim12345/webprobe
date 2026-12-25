@@ -1,6 +1,6 @@
 //! A saved request as an HTTP/1.1 message, and back.
 
-use super::auth::{aws_sign, hmac_sign};
+use super::auth::hmac_sign;
 use super::{ApiClientError, Auth, Body, Param, Part, PartValue, SavedRequest};
 use crate::api_workbench::{Vars, apply_auth_noted, resolve};
 use serde_json::{Map, Value};
@@ -554,10 +554,23 @@ impl SavedRequest {
         }
         .structured();
         match auth.as_ref() {
-            Auth::AwsSigV4(c) => {
-                out = aws_sign(&out, &c.resolved(vars), time::OffsetDateTime::now_utc());
-            }
             Auth::Hmac(c) => out = hmac_sign(&out, &c.resolved(vars), util::now_secs()),
+            // #2025: the signature schemes, each with a time and a nonce of
+            // this request's own.
+            signed if signed.signing().is_some() => {
+                let (https, host, port) = self.destination(vars)?;
+                let to = crate::signing::Target {
+                    host: &host,
+                    port,
+                    https,
+                };
+                if let Some(signing) = signed.signing() {
+                    out = signing
+                        .resolved(&|text| resolve(text, vars))
+                        .sign(&out, to, &crate::signing::Fresh::new())
+                        .map_err(|e| ApiClientError::Auth(e.0))?;
+                }
+            }
             other => {
                 if let Some(auth) = other.to_api_auth() {
                     let mut notes = Vec::new();

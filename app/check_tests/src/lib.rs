@@ -18,3 +18,5 @@ mod fuzz_tests;
 mod issue_texts_tests;
 #[cfg(test)]
 mod jwt_tests;
+#[cfg(test)]
+mod sign_scan_tests;

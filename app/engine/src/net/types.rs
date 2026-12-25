@@ -577,8 +577,13 @@ pub struct InterceptItem {
     pub id: u64,
     pub host: String,
     pub port: u16,
+    /// The message as it goes out, with the user's edits.
+    pub bytes: Vec<u8>,
+    /// Its text, with U+FFFD for what is not UTF-8. Changed with
+    /// [`Self::set_text`] and [`Self::set_bytes`], which keep the two in step.
     pub edited: String,
-    pub tx: mpsc::Sender<Option<String>>,
+    /// The verdict: the bytes to forward, or None to drop the message.
+    pub tx: mpsc::Sender<Option<Vec<u8>>>,
     pub kind: InterceptKind,
     /// Unix seconds when the message was held (intercept table "Time").
     pub ts: u64,
@@ -594,21 +599,38 @@ impl InterceptItem {
         id: u64,
         host: &str,
         port: u16,
-        edited: String,
-        tx: mpsc::Sender<Option<String>>,
+        message: impl Into<Vec<u8>>,
+        tx: mpsc::Sender<Option<Vec<u8>>>,
         kind: InterceptKind,
     ) -> Self {
+        let bytes = message.into();
         Self {
             id,
             host: host.to_string(),
             port,
-            edited,
+            edited: String::from_utf8_lossy(&bytes).into_owned(),
+            bytes,
             tx,
             kind,
             ts: util::now_secs(),
             method: String::new(),
             url: String::new(),
         }
+    }
+
+    /// The user edited the text: the bytes get the same edit, and a file in
+    /// the body or a raw byte in the path beside it stays as it is.
+    pub fn set_text(&mut self, text: String) {
+        if text != self.edited {
+            self.bytes = webprobe_support::text_edit::apply(&self.bytes, &text);
+            self.edited = text;
+        }
+    }
+
+    /// The user edited the bytes themselves.
+    pub fn set_bytes(&mut self, bytes: Vec<u8>) {
+        self.edited = String::from_utf8_lossy(&bytes).into_owned();
+        self.bytes = bytes;
     }
 
     /// A held response's request method and URL.

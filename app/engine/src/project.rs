@@ -174,6 +174,7 @@ use webprobe_upstream::upstream::UpstreamConfig;
 use crate::api_client::ProjectApiClient;
 use crate::authz::ProjectAuthz;
 use crate::jwt_keys::ProjectJwtKeys;
+use crate::sensitive::ProjectSensitive;
 
 /// First token of the header line that identifies a WebProbe project file.
 pub const PROJECT_MAGIC: &str = "WEBPROBE PROJECT";
@@ -1260,6 +1261,11 @@ pub struct ProjectSessionRule {
     /// Rules saved before this was kept left the parameters alone.
     #[serde(default = "crate::net::NameFilter::none")]
     pub params: crate::net::NameFilter,
+    /// #2025: the scheme of a "sign request" rule with its settings, kept
+    /// as the API client's auths are. A project from before has none, and
+    /// a build from before leaves the rule without effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign: Option<crate::signing::Signing>,
 }
 
 impl ProjectSessionRule {
@@ -1284,6 +1290,7 @@ impl ProjectSessionRule {
             named_params: rule.named_params.clone(),
             cookies: rule.cookies.clone(),
             params: rule.params.clone(),
+            sign: rule.sign.clone(),
         }
     }
 
@@ -1305,6 +1312,7 @@ impl ProjectSessionRule {
             named_params: self.named_params.clone(),
             cookies: self.cookies.clone(),
             params: self.params.clone(),
+            sign: self.sign.clone(),
         }
     }
 }
@@ -3459,6 +3467,10 @@ pub struct ProjectData {
     /// written while there are none.
     #[serde(default, skip_serializing_if = "ProjectJwtKeys::is_empty")]
     pub jwt_keys: ProjectJwtKeys,
+    /// The sensitive data rules and their switches; absent in older files,
+    /// and not written while they are the defaults.
+    #[serde(default, skip_serializing_if = "ProjectSensitive::is_empty")]
+    pub sensitive: ProjectSensitive,
     /// The authorization matrix's identities (names only) and results, with
     /// credentials taken out.
     #[serde(default, skip_serializing_if = "ProjectAuthz::is_empty")]
@@ -3609,6 +3621,7 @@ impl Default for ProjectData {
             comparer_view: ProjectComparerView::default(),
             api_client: ProjectApiClient::default(),
             jwt_keys: ProjectJwtKeys::default(),
+            sensitive: ProjectSensitive::default(),
             authz: ProjectAuthz::default(),
             tool_settings: Default::default(),
             burp_origin: None,
@@ -4503,6 +4516,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             ..Default::default()
         },
         jwt_keys: (*crate::jwt_keys::current(shared)).clone(),
+        sensitive: (*crate::sensitive::current(shared)).clone(),
         authz: (*crate::authz::current(shared)).clone(),
         tool_settings: crate::tool_settings::get(shared),
         burp_origin: crate::burp_origin::origin(shared),
@@ -4548,6 +4562,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
             ..base.logger_filter.clone()
         },
         jwt_keys: now.jwt_keys,
+        sensitive: now.sensitive,
         authz: now.authz,
         // #642: the id in force (an older file's migrated id included).
         project_id: crate::ext_calls::project_id(shared),
@@ -4780,6 +4795,7 @@ pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectDa
     crate::burp_origin::set_origin(shared, data.burp_origin.clone());
     kept::replace(shared, data.kept.clone());
     crate::jwt_keys::replace(shared, data.jwt_keys.clone());
+    crate::sensitive::replace(shared, data.sensitive.clone());
     crate::authz::replace(shared, data.authz.clone());
     shared
         .crawl
@@ -5748,6 +5764,7 @@ mod tests {
                     names: vec!["sid".into()],
                 },
                 params: Default::default(),
+                sign: None,
             }],
             cookie_jar: Some(ProjectCookieJar {
                 cookies: vec![
@@ -6187,6 +6204,7 @@ mod tests {
             },
             api_client: ProjectApiClient::default(),
             jwt_keys: ProjectJwtKeys::default(),
+            sensitive: ProjectSensitive::default(),
             authz: ProjectAuthz::default(),
             tool_settings: Default::default(),
             burp_origin: Some(ProjectBurpOrigin {

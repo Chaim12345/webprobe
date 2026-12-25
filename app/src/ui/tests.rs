@@ -1372,6 +1372,31 @@ mod logger_menu_tests {
         assert_eq!(stored(&ctx), Some((String::new(), 0)));
     }
 
+    /// The list of sections scrolls: it does not stretch the window past the
+    /// bottom of the app, where its last sections could not be reached.
+    #[test]
+    fn the_settings_window_fits_in_the_app() {
+        for height in [500.0, 700.0, 900.0] {
+            let mut app = App::new(net::Shared::in_memory());
+            app.shell.settings_open = true;
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, height));
+            for _ in 0..4 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::settings_dialog::window(&mut app, ui.ctx());
+                });
+                out.drop_without_applying_deltas();
+            }
+            let layer = ctx.top_layer_id().expect("Settings is shown");
+            let window = ctx.memory(|m| m.area_rect(layer.id)).unwrap();
+            assert!(screen.contains_rect(window), "{window:?} in {height}");
+        }
+    }
+
     /// #382: the Repeater tab's close cross is big enough to find and in the
     /// ink colour on the selected tab (the others use the dim ink), and
     /// clicking it closes the tab.
@@ -1550,6 +1575,33 @@ mod logger_menu_tests {
         assert!(texts.contains("Copy URL"));
         assert_eq!(app.log.sel, Some(1), "right-click selects the row");
     }
+}
+
+/// #2047: a held message whose body is not text goes out with its own bytes
+/// and the user's edits, those made in the text and those made in the bytes.
+#[test]
+fn a_held_binary_message_is_forwarded_with_its_bytes_and_the_edits() {
+    let message = |path: &str, body: &[u8]| {
+        let head = format!("POST {path} HTTP/1.1\r\nHost: h.test\r\n\r\n");
+        [head.as_bytes(), body].concat()
+    };
+    let mut app = crate::App::new(net::Shared::in_memory());
+    let held = message("/up", b"\x89PNG\xfe");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let kind = net::InterceptKind::Request { https: false };
+    let item = net::InterceptItem::new(1, "h.test", 80, held.clone(), tx, kind);
+    app.shared.intercept.queue.lock().push(item);
+    let ctx = egui::Context::default();
+    crate::dialog::testing::frame(&ctx, vec![], |ui| proxy::proxy_intercept(&mut app, ui));
+    assert_eq!(app.icpt.cur, Some(1));
+    assert_eq!(app.icpt.bytes(), held);
+    app.icpt.text = app.icpt.text.replace("/up", "/on");
+    assert_eq!(app.icpt.bytes(), message("/on", b"\x89PNG\xfe"));
+    app.icpt.set_bytes(message("/on", b"\xffPNG\xfe"));
+    crate::dialog::testing::frame(&ctx, vec![], |ui| proxy::proxy_intercept(&mut app, ui));
+    let forward = crate::shortcuts::index_of("forward_intercepted_proxy_message");
+    run_shortcut(&mut app, forward.unwrap());
+    assert_eq!(rx.try_recv(), Ok(Some(message("/on", b"\xffPNG\xfe"))));
 }
 
 /// Ctrl+O is what the context menus print beside "Send to Organizer"; the

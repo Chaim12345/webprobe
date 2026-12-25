@@ -33,7 +33,7 @@ pub struct Recon {
 }
 
 /// (kind, pattern); the whole match, or its first group, is the secret.
-const SECRET_RULES: &[(&str, &str)] = &[
+pub(crate) const SECRET_RULES: &[(&str, &str)] = &[
     ("AWS access key id", r"\b((?:AKIA|ASIA)[0-9A-Z]{16})\b"),
     ("Google API key", r"\b(AIza[0-9A-Za-z_\-]{35})\b"),
     (

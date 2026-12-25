@@ -338,6 +338,47 @@ fn folder_field(
     });
 }
 
+/// "Clear all": delete what the browser stored, after a second click.
+fn clear_browser_data(ui: &mut Ui) {
+    let id = egui::Id::unique("clear_browser_data");
+    let folder = browser_user_options().data_folder;
+    // The folder that was asked about: another one is asked about again.
+    let asked = ui.data(|d| d.get_temp::<String>(id));
+    if asked.as_ref() != Some(&folder) {
+        let button = ui.button("Clear all");
+        if (button.on_hover_text("Delete the stored cookies, history, site data and cache"))
+            .clicked()
+        {
+            ui.data_mut(|d| d.insert_temp(id, folder));
+        }
+        return;
+    }
+    dim(
+        ui,
+        &format!("Delete the cookies, history, site data and cache in {folder}?"),
+    );
+    ui.horizontal(|ui| {
+        let delete = ui.button("Delete").clicked();
+        if delete || ui.button("Cancel").clicked() {
+            ui.data_mut(|d| d.remove::<String>(id));
+        }
+        if delete {
+            // A profile can be hundreds of megabytes in thousands of files.
+            webprobe_core::util::spawn_contained("clear-browser-data", move || {
+                use crate::feedback::{Level, toast};
+                match crate::browser_launch::clear_stored_data(std::path::Path::new(&folder)) {
+                    Ok(true) => toast(Level::Success, "The browser data was deleted".to_string()),
+                    Ok(false) => toast(Level::Info, "No browser data is stored".to_string()),
+                    Err(why) => toast(
+                        Level::Warn,
+                        format!("The browser data in {folder} was not deleted: {why}"),
+                    ),
+                }
+            });
+        }
+    });
+}
+
 /// Settings > Tools > Embedded browser.
 pub(crate) fn browser_settings(app: &mut App, ui: &mut Ui) {
     dim(ui, "Takes effect for the next browser WebProbe starts.");
@@ -355,6 +396,7 @@ pub(crate) fn browser_settings(app: &mut App, ui: &mut Ui) {
             );
         });
     });
+    clear_browser_data(ui);
     edit_project(app, |s| {
         heading(ui, "Browser running");
         ui.checkbox(

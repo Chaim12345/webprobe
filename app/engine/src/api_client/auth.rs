@@ -1,19 +1,20 @@
-//! The auth kinds beyond a fixed header: what AWS Signature Version 4 and
-//! HMAC signing compute over a request, and what OAuth 2.0 and Digest need
-//! from the send. The signing is a pure function of the request and the
-//! time, so it can be checked against fixed vectors.
+//! The auth kinds beyond a fixed header: what HMAC signing computes over a
+//! request, and what OAuth 2.0 and Digest need from the send. The schemes
+//! with a published specification (AWS Signature Version 4, OAuth 1.0a,
+//! Hawk, Akamai EdgeGrid) are in `crate::signing`, which the session rules
+//! use too; here they are read from and written to Postman's form.
 
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::{Digest as _, Sha256};
-use time::OffsetDateTime;
 use webprobe_support::{jwt, util};
 
 use super::{Auth, Collection, Folder, Item};
 use crate::api_defs::scalar as scalar_text;
 use crate::api_workbench::{Vars, resolve};
+pub use crate::signing::{AwsSigV4, aws_sign};
+use crate::signing::{EdgeGrid, Hawk, Head, OAuth1, Signing, hmac_sha256, sha256_hex};
 
 /// How an OAuth 2.0 access token is obtained.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,17 +84,6 @@ impl OAuth2 {
     }
 }
 
-/// AWS Signature Version 4 credentials.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AwsSigV4 {
-    pub access_key: String,
-    pub secret_key: String,
-    pub session_token: String,
-    pub region: String,
-    pub service: String,
-}
-
 /// An HMAC over a message made from the request, for the schemes APIs make
 /// up for themselves.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,19 +121,6 @@ impl Default for HmacAuth {
 
 pub const HMAC_ALGORITHMS: [&str; 3] = ["SHA1", "SHA256", "SHA512"];
 
-impl AwsSigV4 {
-    pub fn resolved(&self, vars: &Vars) -> AwsSigV4 {
-        let r = |s: &str| resolve(s, vars);
-        AwsSigV4 {
-            access_key: r(&self.access_key),
-            secret_key: r(&self.secret_key),
-            session_token: r(&self.session_token),
-            region: r(&self.region),
-            service: r(&self.service),
-        }
-    }
-}
-
 impl HmacAuth {
     /// The message template keeps its `{placeholders}`; a `{{variable}}`
     /// in it is replaced.
@@ -173,201 +150,31 @@ impl Auth {
             _ => Cow::Borrowed(self),
         }
     }
+
+    /// The auth kind of a signing scheme.
+    pub fn of_signing(signing: Signing) -> Auth {
+        match signing {
+            Signing::AwsSigV4(c) => Auth::AwsSigV4(Box::new(c)),
+            Signing::OAuth1(c) => Auth::OAuth1(Box::new(c)),
+            Signing::Hawk(c) => Auth::Hawk(Box::new(c)),
+            Signing::EdgeGrid(c) => Auth::EdgeGrid(Box::new(c)),
+        }
+    }
+
+    /// The scheme of `crate::signing` this auth signs requests with; None
+    /// for the kinds that are not such a signature.
+    pub fn signing(&self) -> Option<Signing> {
+        Some(match self {
+            Auth::AwsSigV4(c) => Signing::AwsSigV4((**c).clone()),
+            Auth::OAuth1(c) => Signing::OAuth1((**c).clone()),
+            Auth::Hawk(c) => Signing::Hawk((**c).clone()),
+            Auth::EdgeGrid(c) => Signing::EdgeGrid((**c).clone()),
+            _ => return None,
+        })
+    }
 }
 
 // ------------------------------------------------------------- signing
-
-/// A request taken apart for signing. Header order and the body are kept.
-struct Head {
-    method: String,
-    target: String,
-    version: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl Head {
-    fn parse(raw: &[u8]) -> Head {
-        let parts = util::parse_http(raw);
-        let mut first = parts.first.split(' ');
-        Head {
-            method: first.next().unwrap_or("GET").to_string(),
-            target: first.next().unwrap_or("/").to_string(),
-            version: first.next().unwrap_or("HTTP/1.1").to_string(),
-            headers: parts.headers,
-            body: raw[parts.head_len.min(raw.len())..].to_vec(),
-        }
-    }
-
-    fn set(&mut self, name: &str, value: String) {
-        self.remove(name);
-        self.headers.push((name.to_string(), value));
-    }
-
-    fn remove(&mut self, name: &str) {
-        self.headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
-    }
-
-    fn get(&self, name: &str) -> Option<String> {
-        util::get_header(&self.headers, name)
-    }
-
-    /// The path and the query of the request target.
-    fn path_query(&self) -> (&str, &str) {
-        let target = match self.target.split_once("://") {
-            Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
-            None => self.target.as_str(),
-        };
-        target.split_once('?').unwrap_or((target, ""))
-    }
-
-    fn into_bytes(self) -> Vec<u8> {
-        let mut head = format!("{} {} {}\r\n", self.method, self.target, self.version);
-        for (k, v) in &self.headers {
-            head.push_str(&format!("{k}: {v}\r\n"));
-        }
-        head.push_str("\r\n");
-        let mut out = head.into_bytes();
-        out.extend_from_slice(&self.body);
-        out
-    }
-}
-
-fn sha256_hex(data: &[u8]) -> String {
-    util::hex_encode(&Sha256::digest(data))
-}
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
-    jwt::hmac_for("HS256", key, data).unwrap_or_default()
-}
-
-fn percent_decode(text: &str) -> Vec<u8> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = |b: u8| char::from(b).to_digit(16);
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
-        {
-            out.push((hi * 16 + lo) as u8);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    out
-}
-
-/// RFC 3986 encoding of everything but the unreserved characters, and
-/// `/` when `keep_slash`.
-fn uri_encode(data: &[u8], keep_slash: bool) -> String {
-    let mut out = String::with_capacity(data.len());
-    for &b in data {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) || (keep_slash && b == b'/') {
-            out.push(char::from(b));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-fn canonical_query(query: &str) -> String {
-    let mut pairs: Vec<(String, String)> = query
-        .split('&')
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let (n, v) = p.split_once('=').unwrap_or((p, ""));
-            (
-                uri_encode(&percent_decode(n), false),
-                uri_encode(&percent_decode(v), false),
-            )
-        })
-        .collect();
-    pairs.sort();
-    let joined: Vec<String> = pairs.iter().map(|(n, v)| format!("{n}={v}")).collect();
-    joined.join("&")
-}
-
-/// `raw` signed with Signature Version 4 as of `now`. The path is signed as
-/// written (encoded once more for every service but S3); dot segments are
-/// not removed.
-pub fn aws_sign(raw: &[u8], cfg: &AwsSigV4, now: OffsetDateTime) -> Vec<u8> {
-    let date = format!(
-        "{:04}{:02}{:02}",
-        now.year(),
-        u8::from(now.month()),
-        now.day()
-    );
-    let stamp = format!(
-        "{date}T{:02}{:02}{:02}Z",
-        now.hour(),
-        now.minute(),
-        now.second()
-    );
-    let s3 = cfg.service.eq_ignore_ascii_case("s3");
-    let mut head = Head::parse(raw);
-    head.remove("authorization");
-    head.remove("x-amz-security-token");
-    head.remove("x-amz-content-sha256");
-    head.set("X-Amz-Date", stamp.clone());
-    if !cfg.session_token.is_empty() {
-        head.set("X-Amz-Security-Token", cfg.session_token.clone());
-    }
-    let payload = sha256_hex(&head.body);
-    if s3 {
-        head.set("X-Amz-Content-Sha256", payload.clone());
-    }
-    let (path, query) = head.path_query();
-    let uri = if s3 {
-        uri_encode(&percent_decode(path), true)
-    } else {
-        uri_encode(path.as_bytes(), true)
-    };
-    let mut signed: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for (k, v) in &head.headers {
-        let name = k.to_ascii_lowercase();
-        if name == "host" || name == "content-type" || name.starts_with("x-amz-") {
-            let value = v.split_whitespace().collect::<Vec<_>>().join(" ");
-            signed.entry(name).or_default().push(value);
-        }
-    }
-    let canonical_headers: String = signed
-        .iter()
-        .map(|(k, v)| format!("{k}:{}\n", v.join(",")))
-        .collect();
-    let names: Vec<&str> = signed.keys().map(String::as_str).collect();
-    let names = names.join(";");
-    let canonical = format!(
-        "{}\n{uri}\n{}\n{canonical_headers}\n{names}\n{payload}",
-        head.method,
-        canonical_query(query)
-    );
-    let scope = format!("{date}/{}/{}/aws4_request", cfg.region, cfg.service);
-    let to_sign = format!(
-        "AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{}",
-        sha256_hex(canonical.as_bytes())
-    );
-    let mut key = hmac_sha256(
-        format!("AWS4{}", cfg.secret_key).as_bytes(),
-        date.as_bytes(),
-    );
-    for part in [cfg.region.as_str(), cfg.service.as_str(), "aws4_request"] {
-        key = hmac_sha256(&key, part.as_bytes());
-    }
-    let signature = util::hex_encode(&hmac_sha256(&key, to_sign.as_bytes()));
-    head.set(
-        "Authorization",
-        format!(
-            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={names}, Signature={signature}",
-            cfg.access_key
-        ),
-    );
-    head.into_bytes()
-}
 
 /// `template` with each placeholder replaced once, so that what a value
 /// holds is not replaced again.
@@ -404,8 +211,8 @@ pub fn hmac_sign(raw: &[u8], cfg: &HmacAuth, now: u64) -> Vec<u8> {
         &cfg.message,
         &[
             ("{method}", head.method.as_bytes()),
-            ("{path}", path.as_bytes()),
-            ("{query}", query.as_bytes()),
+            ("{path}", path),
+            ("{query}", query),
             ("{host}", host.as_bytes()),
             ("{timestamp}", stamp.as_bytes()),
             ("{body_sha256}", body_hash.as_bytes()),
@@ -455,8 +262,8 @@ fn postman_fields(auth: &Value, kind: &str) -> Vec<(String, String)> {
     }
 }
 
-/// A Postman `oauth2`, `digest`, `awsv4` or `webprobe-hmac` auth as this
-/// model's own, and whether every field it has is one the model keeps.
+/// A Postman `oauth2`, `digest`, `awsv4`, `oauth1`, `hawk`, `edgegrid` or
+/// `webprobe-hmac` auth as this model's own, and whether every field it has is one the model keeps.
 pub(super) fn from_postman(auth: &Value) -> Option<(Auth, bool)> {
     let kind = auth.get("type")?.as_str()?;
     let fields = postman_fields(auth, kind);
@@ -511,6 +318,93 @@ pub(super) fn from_postman(auth: &Value) -> Option<(Auth, bool)> {
                 "timestampHeader",
             ],
         ),
+        "oauth1" => {
+            let method = get("signatureMethod");
+            (
+                Auth::OAuth1(Box::new(OAuth1 {
+                    consumer_key: get("consumerKey"),
+                    consumer_secret: get("consumerSecret"),
+                    token: get("token"),
+                    token_secret: get("tokenSecret"),
+                    signature_method: if method.is_empty() {
+                        "HMAC-SHA1".into()
+                    } else {
+                        method
+                    },
+                    private_key: get("privateKey"),
+                    realm: get("realm"),
+                    version: !get("version").is_empty(),
+                    body_hash: get("includeBodyHash") == "true",
+                    in_query: get("addParamsToHeader") == "false",
+                    callback: get("callback"),
+                    verifier: get("verifier"),
+                })),
+                &[
+                    "consumerKey",
+                    "consumerSecret",
+                    "token",
+                    "tokenSecret",
+                    "signatureMethod",
+                    "privateKey",
+                    "realm",
+                    "version",
+                    "includeBodyHash",
+                    "addParamsToHeader",
+                    "callback",
+                    "verifier",
+                ],
+            )
+        }
+        "hawk" => {
+            let algorithm = get("algorithm");
+            (
+                Auth::Hawk(Box::new(Hawk {
+                    id: get("authId"),
+                    key: get("authKey"),
+                    algorithm: if algorithm.is_empty() {
+                        "sha256".into()
+                    } else {
+                        algorithm
+                    },
+                    payload_hash: get("includePayloadHash") == "true",
+                    ext: get("extraData"),
+                    app: get("app"),
+                    dlg: get("delegation"),
+                })),
+                &[
+                    "authId",
+                    "authKey",
+                    "algorithm",
+                    "includePayloadHash",
+                    "extraData",
+                    "app",
+                    "delegation",
+                ],
+            )
+        }
+        "edgegrid" => {
+            let headers = get("headersToSign");
+            (
+                Auth::EdgeGrid(Box::new(EdgeGrid {
+                    client_token: get("clientToken"),
+                    client_secret: get("clientSecret"),
+                    access_token: get("accessToken"),
+                    headers_to_sign: headers
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|h| !h.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                    ..EdgeGrid::default()
+                })),
+                &[
+                    "clientToken",
+                    "clientSecret",
+                    "accessToken",
+                    "headersToSign",
+                ],
+            )
+        }
         "oauth2" => {
             let token_url = get("accessTokenUrl");
             if token_url.is_empty() {
@@ -596,6 +490,53 @@ pub(super) fn to_postman(auth: &Auth) -> Option<Value> {
                 ("timestampHeader", &c.timestamp_header),
             ],
         ),
+        Auth::OAuth1(c) => of(
+            "oauth1",
+            &[
+                ("consumerKey", &c.consumer_key),
+                ("consumerSecret", &c.consumer_secret),
+                ("token", &c.token),
+                ("tokenSecret", &c.token_secret),
+                ("signatureMethod", &c.signature_method),
+                ("privateKey", &c.private_key),
+                ("realm", &c.realm),
+                ("version", if c.version { "1.0" } else { "" }),
+                (
+                    "includeBodyHash",
+                    if c.body_hash { "true" } else { "false" },
+                ),
+                (
+                    "addParamsToHeader",
+                    if c.in_query { "false" } else { "true" },
+                ),
+                ("callback", &c.callback),
+                ("verifier", &c.verifier),
+            ],
+        ),
+        Auth::Hawk(c) => of(
+            "hawk",
+            &[
+                ("authId", &c.id),
+                ("authKey", &c.key),
+                ("algorithm", &c.algorithm),
+                (
+                    "includePayloadHash",
+                    if c.payload_hash { "true" } else { "false" },
+                ),
+                ("extraData", &c.ext),
+                ("app", &c.app),
+                ("delegation", &c.dlg),
+            ],
+        ),
+        Auth::EdgeGrid(c) => of(
+            "edgegrid",
+            &[
+                ("clientToken", &c.client_token),
+                ("clientSecret", &c.client_secret),
+                ("accessToken", &c.access_token),
+                ("headersToSign", &c.headers_to_sign.join(",")),
+            ],
+        ),
         Auth::OAuth2(c) => of(
             "oauth2",
             &[
@@ -628,16 +569,10 @@ pub(super) fn to_postman(auth: &Auth) -> Option<Value> {
 
 // ------------------------------------------------------------- secrets
 
-/// A secret written into the auth itself becomes `mask`; a `{{variable}}`
-/// reference stays, and the variable's own secrecy covers its value.
-fn hide(value: &mut String, mask: &str) {
-    if !value.is_empty() && !value.contains("{{") {
-        *value = mask.to_string();
-    }
-}
+use crate::signing::hide;
 
 /// Names of the secret fields in the Postman form of these kinds.
-const SECRET_FIELDS: [&str; 7] = [
+const SECRET_FIELDS: [&str; 12] = [
     "password",
     "clientSecret",
     "refreshToken",
@@ -645,6 +580,22 @@ const SECRET_FIELDS: [&str; 7] = [
     "accessKey",
     "secretKey",
     "sessionToken",
+    "consumerSecret",
+    "tokenSecret",
+    "privateKey",
+    "authKey",
+    "clientToken",
+];
+
+/// The Postman auth types whose secrets [`Auth::hide_secrets`] knows.
+const OWN_KINDS: [&str; 7] = [
+    "oauth2",
+    "digest",
+    "awsv4",
+    "webprobe-hmac",
+    "oauth1",
+    "hawk",
+    "edgegrid",
 ];
 
 impl Auth {
@@ -653,10 +604,11 @@ impl Auth {
     pub fn hide_secrets(&mut self, mask: &str) {
         match self {
             Auth::Digest { password, .. } => hide(password, mask),
-            Auth::AwsSigV4(c) => {
-                hide(&mut c.access_key, mask);
-                hide(&mut c.secret_key, mask);
-                hide(&mut c.session_token, mask);
+            Auth::AwsSigV4(_) | Auth::OAuth1(_) | Auth::Hawk(_) | Auth::EdgeGrid(_) => {
+                if let Some(mut signing) = self.signing() {
+                    signing.hide_secrets(mask);
+                    *self = Auth::of_signing(signing);
+                }
             }
             Auth::Hmac(c) => hide(&mut c.key, mask),
             Auth::OAuth2(c) => {
@@ -670,7 +622,7 @@ impl Auth {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                if !["oauth2", "digest", "awsv4", "webprobe-hmac"].contains(&kind.as_str()) {
+                if !OWN_KINDS.contains(&kind.as_str()) {
                     return;
                 }
                 let secret = |name: &str| {

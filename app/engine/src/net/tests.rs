@@ -3354,7 +3354,7 @@ fn ws_intercept_queues_edits_and_drops() {
                     let edited = if verdict.is_empty() {
                         None
                     } else {
-                        Some(verdict.to_string())
+                        Some(verdict.as_bytes().to_vec())
                     };
                     item.tx.send(edited).unwrap();
                     break;
@@ -3980,10 +3980,16 @@ fn invisible_proxying_uses_host_header() {
     pt.join().unwrap();
 }
 
-/// A-08: an absolute-form request is converted to origin-form upstream.
+/// A-08: an absolute-form request is converted to origin-form upstream, and
+/// a rule for the request line sees it that way too (#2050).
 #[test]
 fn absolute_form_forwarded_as_origin_form() {
+    use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
     let shared = Shared::new();
+    let mut rule = MrRule::new(MrScope::RequestFirstLine);
+    (rule.enabled, rule.is_regex) = (true, true);
+    (rule.match_, rule.replacement) = ("^GET /abs ".into(), "GET /ruled ".into());
+    *shared.mr.request.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
     let origin_port = origin.local_addr().unwrap().port();
     let ot = std::thread::spawn(move || {
@@ -4018,10 +4024,14 @@ fn absolute_form_forwarded_as_origin_form() {
     let upstream_req = ot.join().unwrap();
     let text = String::from_utf8_lossy(&upstream_req);
     assert!(
-        text.starts_with("GET /abs HTTP/1.1"),
+        text.starts_with("GET /ruled HTTP/1.1"),
         "upstream got: {text}"
     );
     pt.join().unwrap();
+    let entry = shared.history.last().unwrap();
+    assert!(entry.req_raw.starts_with(b"GET /ruled HTTP/1.1\r\n"));
+    let original = entry.orig_req.as_ref().unwrap();
+    assert!(original.starts_with(b"GET /abs HTTP/1.1\r\n"));
 }
 
 #[test]
@@ -7511,7 +7521,8 @@ fn a_client_that_refuses_the_certificate_is_passed_through_next_time() {
 /// are not logged and no rule needs to read the request.
 #[test]
 fn a_host_out_of_scope_is_tunnelled_only_when_nothing_needs_its_requests() {
-    let tunnelled = |change: &dyn Fn(&Shared, &mut IncomingRequestEdits), rule: &str| -> bool {
+    type Change<'a> = &'a dyn Fn(&Shared, &mut IncomingRequestEdits);
+    let tunnelled_to = |host: &'static str, change: Change<'_>, rule: &str| -> bool {
         let shared = Shared::in_memory();
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
@@ -7527,13 +7538,7 @@ fn a_host_out_of_scope_is_tunnelled_only_when_nothing_needs_its_requests() {
         set_incoming_request_edits(&shared, edits);
         let (client, served) = socket_pair();
         let proxy = std::thread::spawn(move || {
-            handle_connect_pending(
-                shared,
-                served,
-                "127.0.0.1".into(),
-                port,
-                b"\x16hello".to_vec(),
-            );
+            handle_connect_pending(shared, served, host.into(), port, b"\x16hello".to_vec());
         });
         // Decrypting, the proxy answers the broken handshake itself and
         // connects to nobody.
@@ -7553,9 +7558,13 @@ fn a_host_out_of_scope_is_tunnelled_only_when_nothing_needs_its_requests() {
         proxy.join().unwrap();
         reached
     };
+    let tunnelled = |change: Change<'_>, rule: &str| tunnelled_to("localhost", change, rule);
     let as_is = |_: &Shared, _: &mut IncomingRequestEdits| {};
     assert!(tunnelled(&as_is, "https://app.example/"));
-    assert!(!tunnelled(&as_is, "https://127.0.0.1:PORT/admin"));
+    assert!(!tunnelled(&as_is, "https://localhost:PORT/admin"));
+    // The Host header of a request can name a host that is in scope.
+    assert!(!tunnelled_to("127.0.0.1", &as_is, "https://app.example/"));
+    assert!(!tunnelled_to("[127.0.0.1]", &as_is, "https://app.example/"));
     assert!(!tunnelled(&as_is, "app.example"), "may match any host");
     assert!(!tunnelled(
         &|_, e| e.tls_pass_through_out_of_scope = false,
@@ -7575,6 +7584,61 @@ fn a_host_out_of_scope_is_tunnelled_only_when_nothing_needs_its_requests() {
         );
     };
     assert!(!tunnelled(&drops, "https://app.example/"));
+}
+
+/// The tunnels to one host are named once in the event log, and one that is
+/// open when its host comes into scope ends: what the client sends next does
+/// not go past the history.
+#[test]
+fn an_out_of_scope_tunnel_ends_when_its_host_comes_into_scope() {
+    const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
+    let shared = Shared::in_memory();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let include = |url: String| ScopeRules::new(vec![ScopeRule::include(url, false)]);
+    *shared.scope.lock() = include("https://app.example/".to_string());
+    set_incoming_request_edits(
+        &shared,
+        IncomingRequestEdits {
+            disable_out_of_scope_logging: true,
+            ..Default::default()
+        },
+    );
+    let open = || {
+        let (mut client, served) = socket_pair();
+        let sh = shared.clone();
+        let proxy = std::thread::spawn(move || {
+            handle_connect_pending(sh, served, "localhost".into(), port, b"\x16one".to_vec());
+        });
+        let (mut upstream, _) = server.accept().unwrap();
+        for s in [&client, &upstream] {
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        }
+        let mut head = [0u8; ESTABLISHED.len()];
+        client.read_exact(&mut head).unwrap();
+        assert_eq!(head, ESTABLISHED);
+        let mut first = [0u8; 4];
+        upstream.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"\x16one");
+        (client, upstream, proxy)
+    };
+    let (mut client, mut upstream, proxy) = open();
+    let (other_client, other_upstream, other_proxy) = open();
+    let mut buf = [0u8; 4];
+    client.write_all(b"more").unwrap();
+    upstream.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"more");
+    let events = shared.events.lock().clone();
+    let named = events.iter().filter(|l| l.contains("pass-through tunnel"));
+    assert_eq!(named.count(), 1, "{events:?}");
+
+    *shared.scope.lock() = include(format!("https://localhost:{port}/"));
+    client.write_all(b"late").unwrap();
+    assert_eq!(client.read(&mut buf).unwrap(), 0, "closed to the client");
+    assert_eq!(upstream.read(&mut buf).unwrap(), 0, "not passed on");
+    proxy.join().unwrap();
+    drop((other_client, other_upstream));
+    other_proxy.join().unwrap();
 }
 
 /// "Set Connection header on incoming requests": on, the server sees the

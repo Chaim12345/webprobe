@@ -20,3 +20,5 @@ webprobe-report = { path = "../report" }
 base64.workspace = true
 ring.workspace = true
 serde_json.workspace = true
+# #2025: the signed-API test server reads the time a request was signed at.
+time.workspace = true

@@ -94,6 +94,8 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         "repeater_delete",
         "scope_add",
         "scope_remove",
+        "session_rules_get",
+        "session_rules_set",
         "settings_get",
         "settings_set",
     ] {

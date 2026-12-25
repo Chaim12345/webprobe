@@ -327,8 +327,11 @@ fn next_job(inner: &Inner) -> Option<Job> {
     loop {
         if inner.stop.load(Ordering::SeqCst) || (idle && state.jobs.is_empty()) {
             state.running = false;
-            // Pages nobody came back for, and at a stop those not begun.
-            state.done.clear();
+            // Pages nobody came back for, and at a stop those not begun. Who
+            // asked after the stop has its answer here already.
+            state
+                .done
+                .retain(|_, (_, outcome)| matches!(outcome, Err(RenderError::Stopped)));
             state.jobs.clear();
             return None;
         }
@@ -712,6 +715,11 @@ mod tests {
         b.wait();
         b.pages.0.stop.store(true, Ordering::SeqCst);
         let ticket = b.pages.ask("a", page("2"));
+        // The worker may end only now; the answer outlives it.
+        while b.pages.0.state.lock().running {
+            b.pages.0.asked.notify_all();
+            std::thread::yield_now();
+        }
         assert_eq!(
             done(b.pages.take("a", ticket)).unwrap_err(),
             RenderError::Stopped

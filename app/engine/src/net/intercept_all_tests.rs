@@ -66,22 +66,27 @@ fn response_rules_follow_burps_defaults() {
     }
 }
 
+/// What a held `message` goes out as after its text was edited.
+#[cfg(test)]
+fn text_edited(message: &[u8], edit: impl FnOnce(&str) -> String) -> Vec<u8> {
+    let (tx, _rx) = mpsc::channel();
+    let kind = InterceptKind::Request { https: false };
+    let mut item = InterceptItem::new(1, "h", 80, message, tx, kind);
+    let text = edit(&item.edited);
+    item.set_text(text);
+    assert_eq!(item.edited, String::from_utf8_lossy(&item.bytes));
+    item.bytes
+}
+
 /// Review finding 8: forwarding a held binary message unchanged sends
-/// its exact bytes and does not mark it edited.
+/// its exact bytes.
 #[test]
 fn unchanged_binary_messages_forward_exactly() {
-    let original = b"POST /up HTTP/1.1\r\nContent-Length: 4\r\n\r\n\xff\x00\xfe\x01".to_vec();
-    let shown = String::from_utf8_lossy(&original).into_owned();
-    assert_eq!(
-        forwarded(original.clone(), &shown, shown.clone()),
-        (original.clone(), false)
-    );
+    let original = b"POST /up HTTP/1.1\r\nContent-Length: 4\r\n\r\n\xff\x00\xfe\x01";
+    assert_eq!(text_edited(original, str::to_string), original);
     // An edit to the body's text changes the bytes edited and no others.
-    let edited = shown.replace("\u{fffd}\0", "ab");
-    let (bytes, changed) = forwarded(original, &shown, edited);
-    assert!(changed);
     assert_eq!(
-        bytes,
+        text_edited(original, |s| s.replace("\u{fffd}\0", "ab")),
         b"POST /up HTTP/1.1\r\nContent-Length: 4\r\n\r\nab\xfe\x01"
     );
 }
@@ -97,8 +102,7 @@ fn an_edit_in_a_held_upload_keeps_the_file() {
         [b"POST /".as_slice(), path, length.as_bytes(), &body].concat()
     };
     let original = upload(b"caf\xe9", "a.png");
-    let shown = String::from_utf8_lossy(&original).into_owned();
-    let (bytes, _) = forwarded(original, &shown, shown.replace("a.png", "shell.php"));
+    let bytes = text_edited(&original, |s| s.replace("a.png", "shell.php"));
     assert_eq!(
         IncomingRequestEdits::default().edited_request(bytes),
         upload(b"caf\xe9", "shell.php")
@@ -165,7 +169,7 @@ fn matching_responses_are_held_and_forwarded_edited() {
         q.remove(i)
     };
     item.tx
-        .send(Some(held.1.replace("body", "EDITED BODY")))
+        .send(Some(held.1.replace("body", "EDITED BODY").into_bytes()))
         .unwrap();
     let out = String::from_utf8(client.join().unwrap()).unwrap();
     assert!(out.ends_with("EDITED BODY"), "{out}");
@@ -198,9 +202,9 @@ fn release_all_forwards_or_drops_every_held_message() {
     assert_eq!(
         got,
         vec![
-            Some("req0".into()),
-            Some("req1".into()),
-            Some("req2".into())
+            Some(b"req0".to_vec()),
+            Some(b"req1".to_vec()),
+            Some(b"req2".to_vec())
         ]
     );
     let (tx, r) = mpsc::channel();
@@ -208,7 +212,7 @@ fn release_all_forwards_or_drops_every_held_message() {
         9,
         "h",
         80,
-        "x".into(),
+        "x",
         tx,
         InterceptKind::Request { https: false },
     ));
@@ -234,7 +238,7 @@ fn release_by_id_forwards_the_selected_message_with_its_edit() {
         rx.push(r);
     }
     assert!(intercept_release(&sh, 1, false, Some("edited".into())));
-    assert_eq!(rx[1].recv().unwrap(), Some("edited".into()));
+    assert_eq!(rx[1].recv().unwrap(), Some(b"edited".to_vec()));
     assert!(intercept_release(&sh, 2, true, None));
     assert_eq!(rx[2].recv().unwrap(), None);
     assert!(!intercept_release(&sh, 2, false, None), "already released");
@@ -275,7 +279,7 @@ fn a_held_https_request_on_another_port_keeps_its_scheme_and_port() {
         };
         assert_eq!((item.host.as_str(), item.port), ("h.test", 8443));
         assert_eq!(item.kind, InterceptKind::Request { https: true });
-        item.tx.send(Some(item.edited.clone())).unwrap();
+        item.tx.send(Some(item.bytes)).unwrap();
         assert!(worker.join().unwrap().is_some());
     });
 }
@@ -284,17 +288,27 @@ fn a_held_https_request_on_another_port_keeps_its_scheme_and_port() {
 /// makes it, and return what goes on to the server.
 #[cfg(test)]
 fn forward_edited(shared: &Shared, req: &[u8], edit: impl Fn(String) -> String) -> Vec<u8> {
+    forward_changed(shared, req, |item| {
+        let text = edit(item.edited.clone());
+        item.set_text(text);
+    })
+}
+
+/// As [`forward_edited`], with the held message itself to change.
+#[cfg(test)]
+fn forward_changed(shared: &Shared, req: &[u8], change: impl Fn(&mut InterceptItem)) -> Vec<u8> {
     std::thread::scope(|scope| {
         let worker = scope.spawn(|| intercept_request(shared, req.to_vec(), 80, false).0);
         let t0 = std::time::Instant::now();
-        let item = loop {
+        let mut item = loop {
             if let Some(i) = shared.intercept.queue.lock().pop() {
                 break i;
             }
             assert!(t0.elapsed() < Duration::from_secs(10), "no request held");
             std::thread::yield_now();
         };
-        item.tx.send(Some(edit(item.edited.clone()))).unwrap();
+        change(&mut item);
+        item.tx.send(Some(item.bytes)).unwrap();
         worker.join().unwrap().expect("forwarded")
     })
 }
@@ -422,13 +436,32 @@ fn restamping_the_length_keeps_the_rest_of_the_head_as_typed() {
     );
 }
 
+/// #2047: a byte set in the Hex view leaves as that byte, and the bytes
+/// around it that are not text stay. Setting one no text can hold and then
+/// editing the text keeps both.
+#[test]
+fn a_byte_set_in_a_held_message_leaves_as_that_byte() {
+    let shared = Shared::in_memory();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    let head = "POST /up HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\n";
+    let req = [head.as_bytes(), b"\x89PNG\xfe"].concat();
+    let out = forward_changed(&shared, &req, |item| {
+        assert_eq!(item.bytes, req);
+        let mut bytes = item.bytes.clone();
+        bytes[head.len() + 1] = 0xff;
+        item.set_bytes(bytes);
+        let text = item.edited.replace("/up", "/on");
+        item.set_text(text);
+    });
+    let want = [head.replace("/up", "/on").as_bytes(), b"\x89\xffNG\xfe"].concat();
+    assert_eq!(out, want);
+}
+
 /// A header edit on a message with a binary body keeps the body's bytes.
 #[test]
 fn a_head_only_edit_keeps_a_binary_body() {
-    let original = b"POST /up HTTP/1.1\r\nContent-Length: 4\r\n\r\n\xff\x00\xfe\x01".to_vec();
-    let shown = String::from_utf8_lossy(&original).into_owned();
-    let (bytes, changed) = forwarded(original, &shown, shown.replace("/up", "/up2"));
-    assert!(changed);
+    let original = b"POST /up HTTP/1.1\r\nContent-Length: 4\r\n\r\n\xff\x00\xfe\x01";
+    let bytes = text_edited(original, |s| s.replace("/up", "/up2"));
     assert_eq!(
         bytes,
         b"POST /up2 HTTP/1.1\r\nContent-Length: 4\r\n\r\n\xff\x00\xfe\x01"
