@@ -23,7 +23,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          for status in queued in_progress; do
+          for status in pending queued in_progress; do
             gh run list --commit "$HEAD" --event pull_request --status "$status" --limit 50 --json databaseId --jq '.[].databaseId'
           done | sort -u | while read -r id; do
             [ "$id" = "$GITHUB_RUN_ID" ] || gh run cancel "$id" || true
