@@ -364,6 +364,8 @@ fn what_is_harmless_is_shown() {
         "raw": "GET / HTTP/1.1",
         "ids": [1, 2, 3, 4, 5],
         "headers": {"Cookie": "a=b"},
+        "host": "shop.test",
+        "note": "shop.test",
     });
     let shown: BTreeMap<String, String> = shown(&args).into_iter().collect();
     assert_eq!(shown["url"], "https://shop.test:8443/api/v1/users/42?...");
@@ -373,6 +375,11 @@ fn what_is_harmless_is_shown() {
     assert_eq!(shown["raw"], "text, 14 characters");
     assert_eq!(shown["ids"], "[1, 2, 3, and 2 more]");
     assert_eq!(shown["headers"], "1 fields");
+    assert_eq!(shown["host"], "shop.test");
+    assert_eq!(shown["note"], "text, 9 characters");
+    // A token is no host.
+    let token = super::shown(&json!({"host": "eyJhbGciOiJ9.eyJzdWIi.c2ln"}));
+    assert_eq!(token[0].1, "text, 26 characters");
 }
 
 #[test]

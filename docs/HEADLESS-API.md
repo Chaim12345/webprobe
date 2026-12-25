@@ -82,6 +82,12 @@ Two things to know:
   running calls under `calls`, and `scan_cancel` takes the number as `call`.
   Over the REST API a call also stops when its client closes the connection.
 
+What a key may do can be limited, and paused, in the desktop app (Settings >
+REST API > Connected agents); see `docs/release-notes/connected-agents.md`.
+`webprobe-headless api` keeps to the same settings, as they were when it
+started. A refused tool call is answered with status 200, `"ok": false` and the
+reason in `content`; another route with status 403.
+
 ## MCP
 
 `webprobe-headless mcp` (or the `webprobe-mcp` binary) serves the catalog

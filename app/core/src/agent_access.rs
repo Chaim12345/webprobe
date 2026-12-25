@@ -586,10 +586,22 @@ fn shown_text(name: &str, text: &str) -> String {
     if let Some(address) = shown_url(text) {
         return address;
     }
+    if name == "host" && host(text) {
+        return text.to_string();
+    }
     match text.chars().count() {
         1 => "text, 1 character".into(),
         n => format!("text, {n} characters"),
     }
+}
+
+/// A server's name or address, and nothing that only looks a little like it.
+fn host(text: &str) -> bool {
+    text.len() <= 80
+        && text.contains('.')
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
 }
 
 /// `text` when it is an address: without user, password, query and fragment,

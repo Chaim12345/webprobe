@@ -162,6 +162,7 @@ fn choose(ui: &mut Ui, tools: &mut BTreeSet<String>) {
     egui::ScrollArea::vertical()
         .id_salt("tools")
         .max_height(220.0)
+        .min_scrolled_height(220.0)
         .show(ui, |ui| {
             for spec in agent_access::tools() {
                 if !spec.name.contains(&wanted) {
@@ -218,15 +219,7 @@ fn who(access: &AgentAccess, call: &Call, connections: &[(Connection, String)]) 
 
 fn calls(access: &AgentAccess, ui: &mut Ui, connections: &[(Connection, String)]) {
     let calls = access.calls(SHOWN_CALLS);
-    ui.horizontal(|ui| {
-        section(ui, "Calls");
-        if ui
-            .add_enabled(!calls.is_empty(), egui::Button::new("Clear"))
-            .clicked()
-        {
-            access.clear_calls();
-        }
-    });
+    section(ui, "Calls");
     if calls.is_empty() {
         hint(ui, "No agent has called a tool since WebProbe was started.");
         return;
@@ -234,6 +227,8 @@ fn calls(access: &AgentAccess, ui: &mut Ui, connections: &[(Connection, String)]
     egui::ScrollArea::both()
         .id_salt("agent_calls")
         .max_height(240.0)
+        // Inside a page that scrolls itself, or it shows a single row.
+        .min_scrolled_height(240.0)
         .show(ui, |ui| {
             egui::Grid::new("agent_calls_grid")
                 .num_columns(5)
@@ -255,6 +250,9 @@ fn calls(access: &AgentAccess, ui: &mut Ui, connections: &[(Connection, String)]
                     }
                 });
         });
+    if ui.button("Clear calls").clicked() {
+        access.clear_calls();
+    }
     hint(
         ui,
         "The newest 100 calls. The list is not saved, and it shows of a text only how long it is, since secrets can stand there.",
