@@ -265,6 +265,23 @@ fn action_from(
                 ));
             }
         }
+    } else if kind == SIGN_TYPE {
+        // #2025: WebProbe's own action; Burp's file has no key for it.
+        let scheme = action.get("signing").cloned().unwrap_or_default();
+        match serde_json::from_value::<crate::signing::Signing>(scheme) {
+            Ok(signing) => {
+                rule.action = crate::net::SIGN_ACTION.into();
+                rule.sign = Some(signing);
+            }
+            Err(why) => {
+                // The error names keys, never values.
+                notes.push(format!(
+                    "{kind}: its `signing` settings could not be read ({}); skipped",
+                    why.to_string().split(" at line").next().unwrap_or_default()
+                ));
+                return None;
+            }
+        }
     } else if kind == "use_cookies" {
         rule.action = "use cookie jar".into();
         rule.cookies = name_filter(action, "cookies");
@@ -381,8 +398,14 @@ fn same_rule(a: &SessionRule, b: &SessionRule) -> bool {
         && a.named_params == b.named_params
         && a.cookies == b.cookies
         && a.params == b.params
+        && a.sign == b.sign
         && url_scope_json(&a.urls) == url_scope_json(&b.urls)
 }
+
+/// #2025: the `type` of the "sign request" action in a settings file. Its
+/// `signing` object is the scheme with its settings, as
+/// `crate::signing::Signing` writes them: `{"scheme": "hawk", "id": ...}`.
+const SIGN_TYPE: &str = "sign_request";
 
 /// Put a file's session handling rules in force: one with the name of a rule
 /// that is there replaces it, the others are added in the file's order. A
@@ -424,6 +447,17 @@ pub fn apply_session_rules(
         ));
     }
     let mut live = shared.session.rules.lock();
+    // #2025: an exported file has no signing secrets; a rule read from one
+    // keeps those of the rule it replaces.
+    for new in read.iter_mut().filter(|r| !r.name.is_empty()) {
+        if let (Some(signing), Some(old)) = (
+            new.sign.as_mut(),
+            live.iter().find(|old| old.name == new.name),
+        ) && let Some(before) = &old.sign
+        {
+            signing.keep_secrets_of(before);
+        }
+    }
     live.retain(|old| {
         !read
             .iter()
@@ -476,6 +510,14 @@ pub fn add_session_rules(
                 continue;
             }
         };
+        if rule.sign.as_ref().is_some_and(|s| !s.secrets().is_empty())
+            && action["type"] == SIGN_TYPE
+        {
+            notes.push(format!(
+                "session rule {:?}: the secrets of its signing scheme are left out",
+                rule.name
+            ));
+        }
         let made = burp_rule(
             &rule.name,
             rule.enabled,
@@ -705,6 +747,15 @@ fn action_json(rule: &SessionRule) -> Result<Value, NoBurpForm> {
             action["add_if_not_present"] = json!(cookie);
             action["add_as"] = json!(if cookie { "cookie" } else { "url_parameter" });
             "set_param"
+        }
+        "sign request" => {
+            // Without the secrets, as the API client's auths are exported.
+            let Some(mut signing) = rule.sign.clone() else {
+                return Err(NoBurpForm("it has no signing scheme".into()));
+            };
+            signing.hide_secrets("");
+            action["signing"] = serde_json::to_value(&signing).unwrap_or_default();
+            SIGN_TYPE
         }
         other => {
             return Err(NoBurpForm(format!("Burp has no action like `{other}`")));

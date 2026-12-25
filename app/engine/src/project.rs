@@ -1260,6 +1260,11 @@ pub struct ProjectSessionRule {
     /// Rules saved before this was kept left the parameters alone.
     #[serde(default = "crate::net::NameFilter::none")]
     pub params: crate::net::NameFilter,
+    /// #2025: the scheme of a "sign request" rule with its settings, kept
+    /// as the API client's auths are. A project from before has none, and
+    /// a build from before leaves the rule without effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign: Option<crate::signing::Signing>,
 }
 
 impl ProjectSessionRule {
@@ -1284,6 +1289,7 @@ impl ProjectSessionRule {
             named_params: rule.named_params.clone(),
             cookies: rule.cookies.clone(),
             params: rule.params.clone(),
+            sign: rule.sign.clone(),
         }
     }
 
@@ -1305,6 +1311,7 @@ impl ProjectSessionRule {
             named_params: self.named_params.clone(),
             cookies: self.cookies.clone(),
             params: self.params.clone(),
+            sign: self.sign.clone(),
         }
     }
 }
@@ -5745,6 +5752,7 @@ mod tests {
                     names: vec!["sid".into()],
                 },
                 params: Default::default(),
+                sign: None,
             }],
             cookie_jar: Some(ProjectCookieJar {
                 cookies: vec![

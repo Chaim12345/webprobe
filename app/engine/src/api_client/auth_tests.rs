@@ -142,6 +142,118 @@ fn the_new_kinds_go_through_a_postman_document() {
     assert_eq!(again.items, c.items);
 }
 
+/// #2025: OAuth 1.0a, Hawk and EdgeGrid as auth kinds: read from Postman's
+/// form and written back, signed when the request is built with a new
+/// nonce each time, their secrets resolved from variables and hidden.
+#[test]
+fn the_signature_kinds_are_read_signed_and_hidden() {
+    let field = |k: &str, v: &str| serde_json::json!({"key": k, "value": v});
+    let doc = serde_json::json!({
+        "info": {"name": "c"},
+        "item": [
+            {"name": "o", "request": {"method": "POST", "url": "https://api.test/o?a=1",
+                "auth": {"type": "oauth1", "oauth1": [
+                    field("consumerKey", "ck"), field("consumerSecret", "{{cs}}"),
+                    field("token", "tk"), field("tokenSecret", "literal-token-value"),
+                    field("signatureMethod", "HMAC-SHA256"), field("version", "1.0"),
+                    field("addParamsToHeader", "true")]}}},
+            {"name": "h", "request": {"method": "GET", "url": "https://api.test:8443/h",
+                "auth": {"type": "hawk", "hawk": [
+                    field("authId", "dh37"), field("authKey", "literal-hawk-value"),
+                    field("algorithm", "sha256"), field("includePayloadHash", "true")]}}},
+            {"name": "e", "request": {"method": "GET", "url": "https://akab.test/e",
+                "auth": {"type": "edgegrid", "edgegrid": [
+                    field("accessToken", "akab-a"), field("clientToken", "akab-c"),
+                    field("clientSecret", "literal-edge-value"),
+                    field("headersToSign", "X-A, X-B")]}}},
+            // A value Postman fixes that the model has no room for.
+            {"name": "fixed", "request": {"method": "GET", "url": "https://api.test/f",
+                "auth": {"type": "hawk", "hawk": [
+                    field("authId", "dh37"), field("authKey", "literal-hawk-value"),
+                    field("nonce", "always-this")]}}},
+        ]
+    });
+    let c = import_postman(&doc.to_string()).unwrap();
+    let requests: Vec<&SavedRequest> = (c.items.iter())
+        .filter_map(|i| match i {
+            super::Item::Request(r) => Some(&**r),
+            super::Item::Folder(_) => None,
+        })
+        .collect();
+    let Auth::OAuth1(oauth) = &requests[0].auth else {
+        panic!("{:?}", requests[0].auth)
+    };
+    assert_eq!(oauth.signature_method, "HMAC-SHA256");
+    assert!(oauth.version && !oauth.in_query);
+    assert!(matches!(&requests[1].auth, Auth::Hawk(h) if h.payload_hash));
+    assert!(matches!(&requests[2].auth, Auth::EdgeGrid(e) if e.headers_to_sign == ["X-A", "X-B"]));
+    // Kept as Postman wrote it, and still signed, with a nonce of its own.
+    assert!(matches!(requests[3].auth, Auth::Other { .. }));
+    let again = import_postman(&export_postman(&c).to_string()).unwrap();
+    assert_eq!(again.items, c.items);
+
+    let mut vars = Vars::default();
+    vars.set("cs", "consumer-value");
+    let build = |r: &SavedRequest| String::from_utf8(r.to_raw(&vars).unwrap()).unwrap();
+    let signed = build(requests[0]);
+    assert!(
+        signed.contains("Authorization: OAuth oauth_consumer_key=\"ck\""),
+        "{signed}"
+    );
+    assert!(
+        signed.contains("oauth_signature_method=\"HMAC-SHA256\""),
+        "{signed}"
+    );
+    assert_ne!(signed, build(requests[0]), "a new nonce each time");
+    // What was sent is what a server with the resolved secret expects.
+    let head = crate::signing::Head::parse(signed.as_bytes());
+    let auth = head.get("authorization").unwrap();
+    let value = |name: &str| {
+        let at = auth.find(&format!("{name}=\"")).unwrap() + name.len() + 2;
+        auth[at..].split('"').next().unwrap().to_string()
+    };
+    let expected = crate::signing::OAuth1 {
+        consumer_secret: "consumer-value".into(),
+        ..(**oauth).clone()
+    };
+    let fresh = crate::signing::Fresh {
+        now: OffsetDateTime::from_unix_timestamp(value("oauth_timestamp").parse().unwrap())
+            .unwrap(),
+        nonce: value("oauth_nonce"),
+    };
+    let to = crate::signing::Target {
+        host: "api.test",
+        port: 443,
+        https: true,
+    };
+    assert_eq!(
+        String::from_utf8(expected.sign(signed.as_bytes(), to, &fresh).unwrap()).unwrap(),
+        signed
+    );
+    let hawk = build(requests[1]);
+    assert!(hawk.contains("Authorization: Hawk id=\"dh37\""), "{hawk}");
+    assert!(hawk.contains("hash=\""), "{hawk}");
+    let edge = build(requests[2]);
+    assert!(
+        edge.contains("Authorization: EG1-HMAC-SHA256 client_token=akab-c;access_token=akab-a;"),
+        "{edge}"
+    );
+    let fixed = build(requests[3]);
+    assert!(fixed.contains("Authorization: Hawk id=\"dh37\"") && !fixed.contains("always-this"));
+
+    // An export without secrets has none of the literal ones; the variable
+    // reference stays.
+    let hidden = export_without_secrets(&super::ProjectApiClient::default(), &c).to_string();
+    for secret in [
+        "literal-token-value",
+        "literal-hawk-value",
+        "literal-edge-value",
+    ] {
+        assert!(!hidden.contains(secret), "{secret} in {hidden}");
+    }
+    assert!(hidden.contains("{{cs}}"), "{hidden}");
+}
+
 #[test]
 fn literal_secrets_are_hidden_and_references_stay() {
     let mut auth = Auth::AwsSigV4(Box::new(AwsSigV4 {

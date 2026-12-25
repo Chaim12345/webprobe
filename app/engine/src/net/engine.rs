@@ -1813,6 +1813,19 @@ pub(super) fn deliver<S: ProxyIo>(
     } else {
         req_session.clone()
     };
+    // #2025: a "sign request" rule for the Proxy signs what the session
+    // rules and match and replace have left.
+    if !dropped {
+        match sign_proxied(shared, &req_out, default_port, use_tls) {
+            Ok(Some(signed)) => req_out = signed,
+            Ok(None) => {}
+            Err(error) => {
+                // Not sent unsigned; closed like a failed session rule.
+                shared.log(&error.0);
+                return true;
+            }
+        }
+    }
     // The "to be sent" hooks run after the built-in chain (session rules,
     // M&R); the "received" ones ran before interception.
     // Burp returns a local HTML error page when an extension drops a request;

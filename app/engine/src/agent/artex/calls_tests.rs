@@ -286,3 +286,72 @@ fn a_call_without_an_id_never_repeats_one() {
     ids.dedup();
     assert_eq!(ids.len(), 4);
 }
+
+/// #2025: the agent sets a signing rule and reads the rules back; the
+/// answer never has the scheme's secret.
+#[test]
+fn a_signing_rule_is_set_and_listed_without_its_secret() {
+    let shared = Shared::in_memory();
+    let rule = |key: &str| {
+        json!({
+            "description": "sign the API",
+            "enabled": true,
+            "tools_scope": ["Scanner", "Repeater"],
+            "url_scope": "all",
+            "actions": [{"type": "sign_request", "enabled": true, "signing": {
+                "scheme": "edgegrid", "client_token": "akab-c", "access_token": "akab-a",
+                "client_secret": key, "headers_to_sign": ["X-A"],
+            }}],
+        })
+    };
+    let set = call(
+        &shared,
+        0,
+        &[],
+        "session_rules_set",
+        json!({"rules": [rule("edge-value-of-the-test")]}),
+    );
+    assert_eq!(set["ok"], true, "{set}");
+    assert!(!set.to_string().contains("edge-value-of-the-test"), "{set}");
+    {
+        let rules = shared.session.rules.lock();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].action, crate::net::SIGN_ACTION);
+        let Some(crate::signing::Signing::EdgeGrid(edge)) = &rules[0].sign else {
+            panic!("no EdgeGrid scheme")
+        };
+        assert_eq!(edge.client_secret, "edge-value-of-the-test");
+        assert_eq!(edge.headers_to_sign, ["X-A"]);
+    }
+    let listed = call(&shared, 0, &[], "session_rules_get", json!({}));
+    let text = listed.to_string();
+    assert!(
+        text.contains("sign_request") && text.contains("edgegrid"),
+        "{text}"
+    );
+    assert!(!text.contains("edge-value-of-the-test"), "{text}");
+    assert!(!text.contains("akab-c"), "{text}");
+
+    // What was listed, sent back, changes the rule and keeps its secret.
+    let listed = answer(&shared, "session_rules_get", json!({}));
+    let mut changed = listed["rules"][0].clone();
+    changed["tools_scope"] = json!(["Intruder"]);
+    answer(&shared, "session_rules_set", json!({"rules": [changed]}));
+    {
+        let rules = shared.session.rules.lock();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].tools, ["Intruder"]);
+        let Some(crate::signing::Signing::EdgeGrid(edge)) = &rules[0].sign else {
+            panic!("no EdgeGrid scheme")
+        };
+        assert_eq!(edge.client_secret, "edge-value-of-the-test");
+        assert_eq!(edge.client_token, "akab-c");
+    }
+    let removed = answer(
+        &shared,
+        "session_rules_set",
+        json!({"remove": ["sign the API"]}),
+    );
+    assert_eq!(removed["removed"], 1, "{removed}");
+    assert!(shared.session.rules.lock().is_empty());
+}

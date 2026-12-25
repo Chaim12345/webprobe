@@ -430,6 +430,22 @@ pub fn specs() -> Vec<ToolSpec> {
             schema(json!({"pattern": str_prop("rule pattern")}), &["pattern"]),
         ).destroys(),
         ToolSpec::new(
+            "session_rules_get",
+            "The session handling rules in force, in the form session_rules_set takes. The secrets of a signing rule are left out.",
+            schema(json!({}), &[]),
+        ).reads(),
+        ToolSpec::new(
+            "session_rules_set",
+            "Put session handling rules in force: a rule with the description of one that is there replaces it, others are added. Each rule is an object as in a settings file's sessions.session_handling_rules.rules: {description, enabled, tools_scope: [Target|Proxy|Scanner|Repeater|Intruder|Sequencer|Extensions], url_scope: all|suite|custom, include_in_scope, exclude_from_scope, actions: [...]}. To sign requests (AWS Signature Version 4, OAuth 1.0a, Hawk, Akamai EdgeGrid) use the action {type: sign_request, enabled: true, signing: {scheme: aws_sigv4, access_key, secret_key, session_token, region, service} | {scheme: oauth1, consumer_key, consumer_secret, token, token_secret, signature_method: HMAC-SHA1|HMAC-SHA256|RSA-SHA256|PLAINTEXT, private_key, realm, version, body_hash, in_query} | {scheme: hawk, id, key, algorithm: sha256|sha1, payload_hash, ext, app, dlg} | {scheme: edgegrid, client_token, client_secret, access_token, headers_to_sign: [names], max_body}}. The signature is made after every other rule, with a new time and nonce for each request. A signing secret left empty keeps the one the replaced rule has. remove: descriptions of rules to take out.",
+            schema(
+                json!({
+                    "rules": {"type": "array", "items": {"type": "object"}, "description": "rules to add or replace"},
+                    "remove": arr_prop("descriptions of rules to remove", "string"),
+                }),
+                &[],
+            ),
+        ).changes(),
+        ToolSpec::new(
             "settings_get",
             "Current scan speed, accuracy, extra checks, concurrency, whether scanner and crawler requests are listed in HTTP history, proxy port and interception state.",
             schema(json!({}), &[]),
@@ -649,6 +665,8 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "request_convert_body" => request_convert_body(ctx, args),
         "scope_add" => scope_add(ctx, args),
         "scope_remove" => scope_remove(ctx, args),
+        "session_rules_get" => session_rules_get(ctx),
+        "session_rules_set" => session_rules_set(ctx, args),
         "settings_get" => settings_get(ctx),
         "settings_set" => settings_set(ctx, args),
         _ => return None,
@@ -1860,6 +1878,52 @@ fn scope_remove(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     scope.retain(|rule| rule.pattern != pattern);
     let removed = before - scope.len();
     ToolOutcome::ok(json!({"removed": removed, "pattern": pattern}).to_string())
+}
+
+/// The rules as a settings file has them; signing secrets are not in it.
+fn session_rules_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
+    let rules = ctx.shared.session.rules.lock().clone();
+    let mut options = json!({});
+    let left_out = crate::burp_config::session_rules::add_session_rules(&mut options, &[], &rules);
+    let listed = options
+        .pointer("/sessions/session_handling_rules/rules")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    ToolOutcome::ok(json!({"rules": listed, "notes": left_out}).to_string())
+}
+
+fn session_rules_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let remove: Vec<&str> = (args.get("remove").and_then(Value::as_array))
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let rules = args.get("rules").cloned().unwrap_or_else(|| json!([]));
+    if !rules.is_array() {
+        return ToolOutcome::err("session_rules_set: rules is a list of rule objects".into());
+    }
+    let removed = {
+        let mut live = ctx.shared.session.rules.lock();
+        let before = live.len();
+        live.retain(|rule| !remove.contains(&rule.name.as_str()));
+        before - live.len()
+    };
+    let file = json!({"sessions": {"session_handling_rules": {"rules": rules}}});
+    let mut notes = Vec::new();
+    let read = crate::burp_config::session_rules::apply_session_rules(
+        &file,
+        ctx.shared.as_ref(),
+        &mut notes,
+    )
+    .unwrap_or(0);
+    ctx.shared.wake();
+    ToolOutcome::ok(
+        json!({
+            "rules_read": read,
+            "removed": removed,
+            "rules_in_force": ctx.shared.session.rules.lock().len(),
+            "notes": notes,
+        })
+        .to_string(),
+    )
 }
 
 fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {

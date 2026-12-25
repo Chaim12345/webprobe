@@ -625,6 +625,10 @@ pub struct SessionRule {
     /// The request's parameters that are given the value of the same name in
     /// the macro's last response.
     pub params: NameFilter,
+    /// #2025: "sign request": the scheme and its settings. They hold
+    /// secrets: whatever shows or exports a rule hides them
+    /// (`Signing::hide_secrets`), and nothing logs them.
+    pub sign: Option<crate::signing::Signing>,
 }
 
 /// Burp's default tool scope for a new session rule: everything except the
@@ -663,6 +667,7 @@ impl SessionRule {
             named_params: Vec::new(),
             cookies: NameFilter::default(),
             params: NameFilter::default(),
+            sign: None,
         }
     }
 }

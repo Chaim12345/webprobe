@@ -75,6 +75,9 @@ openssl = { version = "0.10", features = ["vendored"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# #2025: SHA-1 for the request signing schemes that still use it (OAuth
+# 1.0a, Hawk). The version `webprobe-support` has.
+sha1 = "0.10"
 thiserror = "2"
 yaml_serde = "0.10.7"
 # Collection scripts. No features: `rust-alloc` and `allocator` would turn
