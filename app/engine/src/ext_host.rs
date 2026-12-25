@@ -1096,6 +1096,12 @@ impl JavaSidecar {
                 cmd.arg("--python-modules").arg(m);
             }
         }
+        // A Ruby extension the same way, with the user's JRuby JAR (UG-19).
+        if ext_jar.to_ascii_lowercase().ends_with(".rb")
+            && let Some(j) = &opts.jruby_jar
+        {
+            cmd.arg("--jruby").arg(j);
+        }
         if opts.startup {
             cmd.arg("--startup");
         }
@@ -3308,6 +3314,7 @@ mod tests {
             headless: true,
             library_jars: settings.library_jars(),
             python: Default::default(),
+            jruby_jar: None,
             ..Default::default()
         };
         let sc = JavaSidecar::spawn_opts(ext_dir.to_str().unwrap(), None, with_library)
@@ -3550,6 +3557,7 @@ mod tests {
             tap: None,
             library_jars: Vec::new(),
             python: Default::default(),
+            jruby_jar: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts)
             .expect("legacy scan extension loads");
@@ -3893,6 +3901,76 @@ mod tests {
         assert!(err.contains("Jython standalone JAR"), "{err}");
     }
 
+    /// UG-19: a Ruby (JRuby) legacy extension loads from its .rb with the
+    /// user's JRuby JAR and a file beside it, and its proxy listener edits
+    /// and drops requests. Needs WEBPROBE_JRUBY_JAR (jruby-complete).
+    #[test]
+    fn ruby_extension_proxy_listener_edits_and_drops() {
+        let Some(jruby) = std::env::var_os("WEBPROBE_JRUBY_JAR").map(std::path::PathBuf::from)
+        else {
+            eprintln!("skipping: set WEBPROBE_JRUBY_JAR");
+            return;
+        };
+        let Some(legacy) = legacy_burp_jar() else {
+            skip(NO_LEGACY_JAR);
+            return;
+        };
+        let rb = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../sidecar/stage-tests/ruby/proxy_listener.rb");
+        let opts = SidecarOptions {
+            headless: true,
+            library_jars: vec![legacy],
+            jruby_jar: Some(jruby),
+            ..Default::default()
+        };
+        let sc = JavaSidecar::spawn_opts(rb.to_str().unwrap(), None, opts).expect("the .rb loads");
+        let svc = HttpService::new("rb.test", 80, false);
+        let mut req = b"GET /x HTTP/1.1\r\nHost: rb.test\r\n\r\n".to_vec();
+        let kept = ProxyHooks::handle_request_received(&sc, &svc, "GET", "/x", &mut req);
+        let mut dropped_req = b"GET /drop HTTP/1.1\r\nHost: rb.test\r\n\r\n".to_vec();
+        let dropped =
+            ProxyHooks::handle_request_received(&sc, &svc, "GET", "/drop", &mut dropped_req);
+        let log = sc.errors();
+        sc.unload();
+        assert!(
+            log.iter().any(|l| l == "[out] ruby listener registered"),
+            "registration did not return: {log:#?}"
+        );
+        assert!(matches!(kept, ProxyAction::Continue), "{log:#?}");
+        let text = String::from_utf8_lossy(&req).into_owned();
+        assert!(
+            text.starts_with("GET /x HTTP/1.1\r\nX-Ruby: 1\r\n"),
+            "the listener's edit did not reach the request: {text:?} {log:#?}"
+        );
+        assert!(matches!(dropped, ProxyAction::Drop), "{log:#?}");
+    }
+
+    /// UG-19: without a JRuby JAR a .rb extension does not load, and the
+    /// error says where to set one.
+    #[test]
+    fn ruby_extension_without_jruby_explains_the_setting() {
+        if webprobe_support::paths::java().is_err()
+            || webprobe_support::paths::montoya_jar().is_err()
+        {
+            skip_without_java();
+            return;
+        }
+        let rb = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../sidecar/stage-tests/ruby/proxy_listener.rb");
+        let opts = SidecarOptions {
+            headless: true,
+            ..Default::default()
+        };
+        let err = match JavaSidecar::spawn_opts(rb.to_str().unwrap(), None, opts) {
+            Ok(sc) => {
+                sc.unload();
+                panic!("a .rb loaded without JRuby");
+            }
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("location of the JRuby JAR"), "{err}");
+    }
+
     /// #656: IBurpExtenderCallbacks.registerIntruderPayloadProcessor makes
     /// a processor that Intruder runs with the current payload, the original
     /// payload and the position's base value.
@@ -3960,6 +4038,7 @@ mod tests {
             tap: None,
             library_jars: Vec::new(),
             python: Default::default(),
+            jruby_jar: None,
         };
         let sc =
             JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts).expect("extension loads");
@@ -5071,6 +5150,7 @@ mod tests {
                 tap: None,
                 library_jars,
                 python: Default::default(),
+                jruby_jar: None,
             };
             let sc = match JavaSidecar::spawn_opts(
                 jar,
@@ -5357,6 +5437,7 @@ mod tests {
                 tap: None,
                 library_jars: Vec::new(),
                 python: Default::default(),
+                jruby_jar: None,
             };
             let sc =
                 JavaSidecar::spawn_opts(dir.to_str().unwrap(), Some(link), opts).expect("loads");
@@ -6073,6 +6154,7 @@ mod tests {
             tap: None,
             library_jars: Vec::new(),
             python: Default::default(),
+            jruby_jar: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("stage 3 loads");
         Some((sc, dir))
@@ -6110,6 +6192,7 @@ mod tests {
             tap: None,
             library_jars: Vec::new(),
             python: Default::default(),
+            jruby_jar: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         let u = eventually(|| {
@@ -6188,6 +6271,7 @@ mod tests {
             tap: None,
             library_jars: Vec::new(),
             python: Default::default(),
+            jruby_jar: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         eventually(|| {
@@ -6259,6 +6343,7 @@ mod tests {
             tap: None,
             library_jars: Vec::new(),
             python: Default::default(),
+            jruby_jar: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         let u = eventually(|| {
@@ -6895,6 +6980,7 @@ mod tests {
             tap: None,
             library_jars: Vec::new(),
             python: Default::default(),
+            jruby_jar: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         eventually(|| {
@@ -7980,6 +8066,7 @@ mod tests {
             tap: None,
             library_jars: Vec::new(),
             python: Default::default(),
+            jruby_jar: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         eventually(|| {
@@ -8119,6 +8206,7 @@ mod tests {
             tap: None,
             library_jars: Vec::new(),
             python: Default::default(),
+            jruby_jar: None,
         };
         let again = JavaSidecar::spawn_opts(&source.source, None, opts).unwrap();
         let second = eventually(|| again.extension_data().filter(|d| d["Integer"]["runs"] == 2));
@@ -8673,6 +8761,7 @@ mod tests {
             tap: None,
             library_jars: Vec::new(),
             python: Default::default(),
+            jruby_jar: None,
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("lanes loads");
         eventually(|| sc.ui().filter(|u| u.active_checks == 1));

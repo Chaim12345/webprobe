@@ -479,7 +479,13 @@ needs the setting. Each step is written to the event log.
 
 Tested with jython-standalone 2.7.4: a Python proxy listener edits and drops
 requests and imports a module from the modules folder. Not tested: Autorize
-or another real Python BApp; Ruby (JRuby) is still unsupported.
+or another real Python BApp.
+
+Ruby (2026-12-25, UG-19): a `.rb` extension loads the same way from the
+user's complete JRuby JAR ("Ruby environment", or `WEBPROBE_JRUBY_JAR`).
+WebProbe does not download JRuby: a Ruby BApp says where to set the JAR.
+Tried with jruby-complete 10.1.3.1: a proxy listener with a file beside it.
+Not tried: a real Ruby BApp.
 
 ## API-only scan from a definition (roadmap review R-16, second half)
 

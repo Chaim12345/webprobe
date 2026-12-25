@@ -546,10 +546,10 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
                 ui.label(*name);
                 let mut label = p.tab_labels.get(*name).cloned().unwrap_or_default();
                 if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut label)
-                            .desired_width(110.0)
-                            .hint_text(*name),
+                    // A grid narrows a plain field to what its column has.
+                    .add_sized(
+                        [110.0, ui.spacing().interact_size.y],
+                        egui::TextEdit::singleline(&mut label).hint_text(*name),
                     )
                     .changed()
                 {
