@@ -257,6 +257,10 @@ pub struct IncomingRequestEdits {
     /// (off): a host whose certificate the client refuses is passed through
     /// from its next connection.
     pub tls_pass_through_auto_add: bool,
+    /// TLS pass through's `apply_to_out_of_scope_items`: while out-of-scope
+    /// items are not logged, a host that can hold nothing in scope is
+    /// tunnelled, not decrypted.
+    pub tls_pass_through_out_of_scope: bool,
 }
 
 /// Where the head of an edited message ends: the offset of its blank
@@ -517,6 +521,7 @@ impl Default for IncomingRequestEdits {
             tool_requests_in_history: true,
             set_connection_header_on_requests: true,
             tls_pass_through_auto_add: false,
+            tls_pass_through_out_of_scope: true,
         }
     }
 }

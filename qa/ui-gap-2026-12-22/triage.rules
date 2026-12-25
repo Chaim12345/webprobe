@@ -55,7 +55,7 @@ present | Dashboard|Target|Proxy|Intruder|Decoder|Comparer|Logger|Organizer|Exte
 
 not planned | Settings | (Expand|Collapse) all | the list of settings pages is always open
 present | Settings | Master interception is turned off | Proxy > Intercept says it
-missing | Settings | Remove tags | UG-19: script and object tags have a switch, others do not
+present | Settings | Remove tags | Burp says "Remove <object> tags"; Proxy > Response modification has it
 present | Settings | Host / IP range|WebSocket messages|Support HTTP/2|Import / export CA certificate|Item|Edited | Tools > Proxy
 present | Settings | Restore the settings that was selected.* | Settings > Proxy: the default interception state can be the last one
 not planned | Settings | Include agent browser traffic in Proxy history | Burp's AI agent
@@ -64,11 +64,11 @@ present | Settings | Select (directory|folder|file) \.\.\.|Choose folder \.\.\. 
 present | Settings | Display mode|Left|Right|Payload list location | Tools > Intruder
 present | Settings | Message modification|Allow HTTP/2 ALPN override|Normalize HTTP/1 line endings|Strip Connection header over HTTP/2|Streaming response timeout \(seconds\)|Ungrouped | Tools > Repeater, and the Repeater menu
 missing | Settings | Clear all | UG-19: Burp's browser data is cleared from its settings page
-missing | Settings | Apply to out-of-scope items | UG-19
+present | Settings | Apply to out-of-scope items | Tools > Proxy, "TLS pass through"
 present | Settings | Paste URL|Include in scope|Exclude from scope|Prefix | Project > Scope
 present | Settings | Override options for this project only | each page says whether it is a user or a project setting
 present | Settings | Use the default Collaborator server|Use a private Collaborator server:|Server location|Burp Collaborator server | one field for the server, with the public ones to choose from
-missing | Settings | Polling location \(optional\) | UG-19
+present | Settings | Polling location \(optional\) | Project > Collaborator
 present | Settings | Schedule tasks | "Schedule task" in the engagement tools
 not planned | Settings | Show progress dialog during backups | a backup runs in the background and never stops the work
 present | Settings | Open sessions tracer | Sessions: what each rule did to a request, and why one did not act
@@ -87,8 +87,8 @@ present | Settings | Allowed redirect types | "Redirections"
 present | Settings | Remove 100 Continue headers|Understand 100 Continue responses | "Keep interim responses" is the opposite of the first; they are always understood
 missing | Settings | Wrap text | UG-19: one switch for all, not one for each widget
 present | Settings | Message editor (request|response) views|Header | User interface > Message editor
-missing | Settings | Change font \.\.\.|Font | UG-19: the size can be chosen, not the font
-missing | Settings | Hide decoded text on hover | UG-19
+present | Settings | Change font \.\.\.|Font | Settings > User interface > Message editor: a font file
+present | Settings | Hide decoded text on hover | User interface > Message editor
 missing | Settings | HTML rendering|Make additional HTTP requests if required to render the page | UG-19
 present | Settings | Action|Category | User interface > Hotkeys
 present | Settings | Display|Theme | "Appearance"
@@ -96,7 +96,7 @@ present | Settings | \d+ | an entry of the font size list; here a number field
 present | Settings | \d\.\d+|Scaling|Configure scaling settings|Use system DPI settings|Scale factor | the text size in Appearance scales the whole window, on top of the system's scale
 present | Settings | Title bar appearance|Merge top-level menu with system title bar | the menu bar can be hidden and shares the title's row
 present | Settings | Table appearance|Zebra stripe|No zebra stripe | "Shade alternate table rows"
-missing | Settings | Grouped evidence|Ungrouped evidence|Evidence groups|Expanded|Collapsed|Auto | UG-19
+present | Settings | Grouped evidence|Ungrouped evidence|Evidence groups|Expanded|Collapsed|Auto | Appearance, "Evidence groups"
 missing | Settings | Title bar actions|Add action or separator | UG-19
 present | Settings | Service URL|Change\.\.\.|Created | Suite > REST API
 not planned | Settings | Check for updates | WebProbe is built from source; the Help menu entry is disabled

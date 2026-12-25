@@ -68,7 +68,7 @@ pub fn start_configured(
     token: &str,
     timing: Timing,
 ) -> Result<Pump, PumpError> {
-    let (host, _) = crate::interactsh::parse_server(server)?;
+    crate::interactsh::parse_server(server)?;
     // #887: refuse a token with a control character before it is stored,
     // not only before it is sent.
     crate::interactsh::check_token(token.trim()).map_err(PumpError::Register)?;
@@ -76,10 +76,12 @@ pub fn start_configured(
     if settings.collaborator_off {
         return Err(PumpError::Disabled);
     }
+    let control = settings.collaborator_control();
+    let (host, _) = control.address(server)?;
     let route = shared.upstream_for(&host);
     let mut state = CollaboratorState::new();
     state.remote_token = token.to_string();
-    state.poll_http = settings.collaborator_poll_http;
+    state.control = control;
     if let Some(secs) = timing.poll_secs {
         state.set_poll_secs(secs);
     }

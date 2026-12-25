@@ -353,6 +353,44 @@ impl Default for Toasts {
     }
 }
 
+/// How the tabs of an issue with several pieces of evidence show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceTabs {
+    /// One tab for each piece; the open one shows its request and response.
+    Collapsed,
+    Expanded,
+    /// Every request and response while there are two pieces or fewer. Also
+    /// what an unknown name reads as.
+    #[default]
+    #[serde(other)]
+    Auto,
+}
+
+impl EvidenceTabs {
+    pub const ALL: [EvidenceTabs; 3] = [
+        EvidenceTabs::Collapsed,
+        EvidenceTabs::Auto,
+        EvidenceTabs::Expanded,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EvidenceTabs::Collapsed => "Collapsed",
+            EvidenceTabs::Auto => "Auto (expanded for two or fewer)",
+            EvidenceTabs::Expanded => "Expanded",
+        }
+    }
+
+    pub fn expanded(self, evidence: usize) -> bool {
+        match self {
+            EvidenceTabs::Collapsed => evidence < 2,
+            EvidenceTabs::Auto => evidence <= 2,
+            EvidenceTabs::Expanded => true,
+        }
+    }
+}
+
 /// The view a message editor opens in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -396,6 +434,8 @@ pub struct Editor {
     pub case_sensitive_search: bool,
     pub highlight_requests: bool,
     pub highlight_responses: bool,
+    /// Resting on encoded text shows what it says.
+    pub decode_on_hover: bool,
     /// `auto` (from the headers), `default` (UTF-8), `raw` (bytes), or a
     /// character set's name.
     pub charset: String,
@@ -417,6 +457,7 @@ impl Default for Editor {
             case_sensitive_search: false,
             highlight_requests: true,
             highlight_responses: true,
+            decode_on_hover: true,
             charset: CHARSET_AUTO.to_string(),
             scroll_to_match: false,
             hide_request_headers: false,
@@ -549,11 +590,11 @@ pub fn with_user_options(
     Ok(sanitized(prefs))
 }
 
-static EDITOR_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// Changes whenever what the message panes show would.
 pub fn editor_generation() -> u64 {
-    EDITOR_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+    slot()
+        .editor_generation
+        .load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// How times show in tables. All are UTC.
@@ -746,6 +787,8 @@ pub struct UiPrefs {
     pub colors: Colors,
     /// Message editor font size, a multiple of the default (13 px).
     pub editor_font_scale: f32,
+    /// The font file for messages and code; empty for the built-in font.
+    pub editor_font: String,
     /// Tool tabs left out of the tab row (still reachable from the command
     /// palette and the View menu).
     pub hidden_tabs: Vec<String>,
@@ -779,6 +822,7 @@ pub struct UiPrefs {
     pub side_panel: SidePanel,
     pub suite: Suite,
     pub tables: Tables,
+    pub evidence_tabs: EvidenceTabs,
     /// The folder a save or export last went to (#1702): where the next
     /// one starts. Absolute; see `save_dir`.
     pub last_save_dir: Option<String>,
@@ -791,6 +835,7 @@ impl Default for UiPrefs {
             accent: None,
             colors: Colors::default(),
             editor_font_scale: 1.0,
+            editor_font: String::new(),
             hidden_tabs: Vec::new(),
             hidden_status: Vec::new(),
             striped_rows: true,
@@ -813,6 +858,7 @@ impl Default for UiPrefs {
             side_panel: SidePanel::default(),
             suite: Suite::default(),
             tables: Tables::default(),
+            evidence_tabs: EvidenceTabs::default(),
             last_save_dir: None,
             tools: ToolPrefs::default(),
         }
@@ -878,9 +924,32 @@ impl ThemeFile {
     }
 }
 
-fn slot() -> &'static std::sync::RwLock<UiPrefs> {
-    static SLOT: std::sync::OnceLock<std::sync::RwLock<UiPrefs>> = std::sync::OnceLock::new();
-    SLOT.get_or_init(|| std::sync::RwLock::new(UiPrefs::default()))
+/// The customizations in force.
+#[derive(Default)]
+struct Slot {
+    prefs: std::sync::RwLock<UiPrefs>,
+    editor_generation: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(not(test))]
+fn slot() -> &'static Slot {
+    static SLOT: std::sync::OnceLock<Slot> = std::sync::OnceLock::new();
+    SLOT.get_or_init(Slot::default)
+}
+
+/// Tests that share a process run at the same time, and one that changes a
+/// setting must not change what another draws: each thread has its own.
+#[cfg(test)]
+fn slot() -> &'static Slot {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    static SLOTS: LazyLock<Mutex<HashMap<std::thread::ThreadId, &'static Slot>>> =
+        LazyLock::new(Default::default);
+    SLOTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(std::thread::current().id())
+        .or_insert_with(|| Box::leak(Box::default()))
 }
 
 /// The current customizations.
@@ -892,6 +961,7 @@ pub fn get() -> UiPrefs {
 /// complete value (writers only swap it whole), so it is read anyway.
 pub fn with<T>(f: impl FnOnce(&UiPrefs) -> T) -> T {
     let guard = slot()
+        .prefs
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     f(&guard)
@@ -900,13 +970,16 @@ pub fn with<T>(f: impl FnOnce(&UiPrefs) -> T) -> T {
 /// Replace the customizations (not saved; see [`save`]).
 pub fn set(prefs: UiPrefs) {
     let prefs = sanitized(prefs);
-    let mut slot = slot()
+    let slot = slot();
+    let mut held = slot
+        .prefs
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if slot.editor.shows_differently(&prefs.editor) {
-        EDITOR_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if held.editor.shows_differently(&prefs.editor) {
+        slot.editor_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
-    *slot = prefs;
+    *held = prefs;
 }
 
 fn sanitized(mut p: UiPrefs) -> UiPrefs {
@@ -1023,6 +1096,7 @@ pub fn save() -> std::io::Result<()> {
 /// thread does not put back an older copy of the other settings.
 pub fn set_last_save_dir(dir: String) {
     slot()
+        .prefs
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .last_save_dir = Some(dir);
@@ -1178,6 +1252,7 @@ mod tests {
                 ..Default::default()
             },
             editor_font_scale: 1.25,
+            editor_font: "/home/u/fonts/mono.ttf".into(),
             tools: Default::default(),
             hidden_tabs: vec!["Sequencer".into()],
             hidden_status: vec!["Memory".into()],
@@ -1240,6 +1315,7 @@ mod tests {
                 time_format: TimeFormat::Iso,
                 ..Default::default()
             },
+            evidence_tabs: EvidenceTabs::Expanded,
             last_save_dir: Some("/home/u/exports".into()),
         };
         let json = serde_json::to_string(&p).expect("json");

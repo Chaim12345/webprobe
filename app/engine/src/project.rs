@@ -3954,6 +3954,8 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
             out.collaborator.poll_secs = None;
             out.collaborator.retention_secs = None;
             out.tool_settings.collaborator_poll_http = d.tool_settings.collaborator_poll_http;
+            out.tool_settings.collaborator_polling_location =
+                d.tool_settings.collaborator_polling_location;
             out.tool_settings.collaborator_off = d.tool_settings.collaborator_off;
         }
         SettingsSection::Tasks => {
@@ -5619,6 +5621,7 @@ mod tests {
             capture_throttle_ms: 100,
             max_length_deviation: 1,
             collaborator_poll_http: true,
+            collaborator_polling_location: "poll.example".into(),
             default_tab_group: "Login".into(),
             ..Default::default()
         };
@@ -6062,6 +6065,7 @@ mod tests {
                     tool_requests_in_history: false,
                     set_connection_header_on_requests: false,
                     tls_pass_through_auto_add: true,
+                    tls_pass_through_out_of_scope: false,
                 },
                 response_modification: webprobe_analysis::response_mod::ResponseModification {
                     unhide_hidden_form_fields: true,

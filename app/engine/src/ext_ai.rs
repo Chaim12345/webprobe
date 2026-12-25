@@ -96,12 +96,12 @@ static EXT_AI: OnceLock<ExtAi> = OnceLock::new();
 /// (and puts the default back when it ends); a test that needs the default,
 /// unconfigured state (Montoya `ai().isEnabled()` false) holds it for
 /// reading, so the two never overlap.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_CONFIG: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 /// Hold while a test relies on the AI config being the default.
-#[cfg(test)]
-pub(crate) fn test_default_config() -> std::sync::RwLockReadGuard<'static, ()> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_default_config() -> std::sync::RwLockReadGuard<'static, ()> {
     TEST_CONFIG
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

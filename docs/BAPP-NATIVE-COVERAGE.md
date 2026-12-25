@@ -8,6 +8,10 @@ built or run, and no BApp was loaded. The tests named below exist in the tree; t
 for this document. "No" and "missing" mean a search of the code found nothing, not that a run
 proved it.
 
+**Rows 2 and 4 were checked again** for NX-3 and NX-4 against the code that added the user's key
+store and JWE (`docs/JWT-EDITOR.md`). For these two the tests named were run. Rows 12, 13 and 14
+were read against the code at `71a7978d` and are right as they stand.
+
 **About the BApp descriptions.** They are written from general knowledge of each extension, not
 copied from the BApp Store, and no store page was read for them. Where the knowledge is thin the
 entry says so; check the store page before building against it.
@@ -22,9 +26,9 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | # | BApp | Native | Task for the gap |
 |--:|---|---|---|
 | 1 | MCP Server | yes | |
-| 2 | JWT Editor | partly | NX-3, NX-4 |
+| 2 | JWT Editor | yes | NX-3, NX-4 |
 | 3 | JS Miner | partly | NX-11 |
-| 4 | JSON Web Tokens | partly | NX-3 |
+| 4 | JSON Web Tokens | yes | NX-3 |
 | 5 | Param Miner | partly | NX-8 |
 | 6 | Autorize | partly | NX-5, NX-6 |
 | 7 | Active Scan++ | partly | NX-12 |
@@ -32,7 +36,7 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 9 | Turbo Intruder | partly | NX-18, NX-19 |
 | 10 | HTTP Request Smuggler | partly | NX-13 |
 | 11 | Logger++ | partly | NX-14, NX-15 |
-| 12 | Content Type Converter | partly | NX-9 |
+| 12 | Content Type Converter | yes | NX-9 |
 | 13 | Hackvertor | partly | NX-10 |
 | 14 | InQL - GraphQL Scanner | partly | NX-16, NX-17 |
 | 15 | Auth Analyzer | partly | NX-7 |
@@ -40,7 +44,7 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 17 | Backslash Powered Scanner | partly | |
 | 18 | 403 Bypasser | yes | |
 | 19 | JWT Scanner | partly | |
-| 20 | IIS Tilde Enumeration Scanner | no | |
+| 20 | IIS Tilde Enumeration Scanner | yes | |
 | 21 | Software Vulnerability Scanner | partly | |
 | 22 | Sensitive Discoverer | partly | |
 | 23 | Bypass Bot Detection | partly | |
@@ -52,8 +56,8 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 29 | Java Deserialization Scanner | partly | |
 | 30 | ViewState Editor | yes | |
 
-5 yes, 24 partly, 1 no. In the top 15: 2 yes (MCP Server, Retire.js) and 13 partly, each with a
-task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
+9 yes, 21 partly, 0 no. In the top 15: 5 yes (MCP Server, JWT Editor, JSON Web Tokens, Retire.js, Content Type Converter)
+and 10 partly, each with a task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
 
 ## The top 15
 
@@ -71,20 +75,33 @@ requests, open Repeater and Intruder work, use Collaborator.
 - **Differences:** stdio only (no SSE endpoint). Driving the desktop needs its REST API started,
   which has no on/off control in the window (ledger UG-15 on the 2026-12-22 roadmap).
 
-### 2. JWT Editor: partly
+### 2. JWT Editor: yes
 
 A message editor tab that decodes a JWT, lets the tester edit header and claims, signs or
 encrypts it with keys from a key store, and applies known attacks to the edited token.
 
-- **Exists:** automatic attacks in the active scan (`engine/src/scan_checks/point_checks.rs`
-  `JwtAttacks`): unverified signature, `none`, embedded `jwk`, `jku`/`x5u` through Collaborator,
-  and, with "WebProbe extra checks" on, algorithm confusion and expired tokens. Weak HMAC secrets
-  are found passively (`engine/src/passive_checks.rs` `jwt_weak_secret`). The API workbench
-  signs tokens from a configured key (`src/api_workbench_ui.rs`; signing in
-  `support/src/jwt.rs` `sign_asymmetric`). Test: `a_jwt_rejected_with_a_different_message_is_not_accepted`
-  (`engine/src/scan/tests.rs`); QA record `qa/baseline-2026-12-12/README.md`.
-- **Missing:** any JWT view or editor in the message editor or Inspector, manual signing or
-  re-signing, a key store, JWE.
+- **Exists:** the "JSON Web Token" tab of a message pane (`src/jwt_tab.rs`, logic in
+  `engine/src/jwt_editor.rs`): header and claims as JSON, signing with a secret or an RSA or EC
+  key, verifying, a weak-secret run, and the attacks none, embedded JWK, algorithm confusion,
+  `kid` injection, zero ECDSA signature, empty key and key URL (`jku`, `x5u`). Encrypted tokens
+  (JWE) are decrypted, edited and encrypted again, and a signed token can be wrapped in one
+  (`support/src/jwe.rs`). Keys are the user's: a file only the user can read, outside every
+  project, with key generation (`engine/src/jwt_keys.rs`). The agent tools `jwt_decode`,
+  `jwt_sign`, `jwt_attack`, `jwt_decrypt`, `jwt_encrypt`, `jwt_keys_list` and `jwt_keys_edit` do
+  the same (`engine/src/agent/artex/jwt_ops.rs`). Described in `docs/JWT-EDITOR.md`.
+- **Also:** the automatic attacks of the active scan (`engine/src/scan_checks/point_checks.rs`
+  `JwtAttacks`) and the passive weak-secret check (`engine/src/passive_checks.rs`
+  `jwt_weak_secret`).
+- **Tests:** the RFC vectors in `support/src/jwe_tests.rs`
+  (`the_cookbook_tokens_decrypt_and_are_made_again_byte_for_byte` and others),
+  `an_encrypted_token_is_found_decrypted_and_put_back_encrypted_again` and
+  `the_empty_key_and_key_url_attacks_make_their_tokens` (`engine/src/jwt_editor.rs`),
+  `a_new_key_goes_to_the_users_file_and_not_into_the_project` (`engine/src/jwt_keys.rs`),
+  `a_token_signed_by_the_tool_is_accepted_by_a_loopback_server`
+  (`engine/src/agent/artex/jwt_ops.rs`), and in the tab
+  `an_encrypted_token_is_decrypted_with_a_stored_key_and_encrypted_again` (`src/ui/tests.rs`).
+- **Not covered:** EdDSA and P-521 keys, encrypted PEM files, the JSON serializations, and the
+  certificate an `x5u` or `x5c` attack needs. No comparison with the BApp on one fixture was run.
 
 ### 3. JS Miner: partly
 
@@ -104,13 +121,15 @@ as issues.
 - **Missing:** writing a source map's original files out; a source map is read only when it is in
   the traffic audited.
 
-### 4. JSON Web Tokens: partly
+### 4. JSON Web Tokens: yes
 
 Decodes JWTs in the message editor, checks a signature against a secret or key, and re-signs an
 edited token.
 
-- **Exists:** as for JWT Editor: scan checks and the weak-secret check.
-- **Missing:** the editor tab: decode, edit, verify and re-sign by hand.
+- **Exists:** the "JSON Web Token" tab and the `jwt_*` tools, as for JWT Editor: decode, edit,
+  verify and re-sign by hand. Tests `edited_claims_are_signed_kept_or_left_unsigned` and
+  `a_secret_and_a_key_verify_what_they_signed` (`engine/src/jwt_editor.rs`), and
+  `applying_from_the_tab_writes_the_token_back_and_leaves_an_unchanged_one` (`src/ui/tests.rs`).
 
 ### 5. Param Miner: partly
 
@@ -221,7 +240,7 @@ taken from messages, and export to files or a search server.
 - **Missing:** filter expressions over headers and bodies, highlight rules and regex columns
   without Java (a Bambda is Java and needs a JVM), and continuous export.
 
-### 12. Content Type Converter: partly
+### 12. Content Type Converter: yes
 
 Converts a request body between form, JSON and XML so the same input can be tried against other
 parsers.
@@ -229,7 +248,17 @@ parsers.
 - **Exists:** "Change body encoding" swaps URL-encoded and multipart in Repeater
   (`src/repeater_ops.rs`), "Convert body" converts between URL-encoded, JSON and XML in Repeater
   and Intercept (`engine/src/body_convert.rs`), and the `request_convert_body` agent tool.
-- **Missing:** XML attributes and namespaces (such a body is refused).
+- **Added (NX-9):** XML attributes and namespaces. An attribute is a member whose name starts
+  with `@`, the text of an element with attributes is `#text`, and prefixes and `xmlns`
+  declarations stay as they are written, so SOAP, WebDAV and NETCONF bodies convert and come
+  back. Tests `namespaces_of_the_rfc_examples_stay_as_prefixes_and_declarations` (the examples
+  of RFC 4918 section 9.1.3 and RFC 6241 section 4.1),
+  `attributes_text_and_repeated_elements_convert_both_ways` and
+  `a_request_with_attributes_and_namespaces_converts_and_comes_back`
+  (`engine/src/body_convert.rs`).
+- **By design:** a conversion that would lose something is refused with the reason, where the
+  BApp converts and drops it: comments, DOCTYPE, processing instructions, text mixed with
+  elements, and an attribute written after an element's other members.
 
 ### 13. Hackvertor: partly
 
@@ -241,7 +270,17 @@ is sent, from any tool.
   test `convert_selection_hotkeys_replace_only_the_selection`), Intruder payload processing.
 - **Exists too:** conversion tags expanded when Repeater or Intruder sends, one for each Decoder
   operation (`engine/src/conversion_tags.rs`, `docs/CONVERSION-TAGS.md`, the `tags_expand` tool).
-- **Missing:** tags with arguments (keys, encryption) and scripted or custom tags.
+- **Added (NX-10):** tags with arguments: HMAC with a key, AES encryption and decryption (CBC,
+  ECB, GCM), XOR, a signed JWT, and text operations (`engine/src/conversion_tags/ops.rs`); and
+  tags the user defines from other tags, with arguments of their own, saved with the project
+  (`conversion_tags::CustomTag`, "Conversion tags > My tags", the `conversion_tags_edit` tool,
+  `misc.conversion_tags` in project options). Tests `keyed_hashes_match_the_rfc_test_cases`,
+  `aes_matches_the_published_vectors`, `a_tag_is_defined_from_other_tags_with_its_text_and_arguments`
+  and `tags_that_multiply_work_stop_at_the_limits` (`engine/src/conversion_tags_tests.rs`).
+- **Missing:** expansion in tools other than Repeater and Intruder (Hackvertor also converts
+  proxied and scanned requests), and most of Hackvertor's several hundred tags.
+- **Not offered:** scripted tags (Hackvertor runs Python or JavaScript in a custom tag). A tag
+  here is text, so a project from someone else cannot carry code.
 
 ### 14. InQL - GraphQL Scanner: partly
 
@@ -256,7 +295,21 @@ editor, and attacks them.
   and mutations, with a request for each to Repeater, Intruder, a scan, the site map or an API
   collection (`engine/src/graphql`, Engagement tools > GraphQL operations, the tools
   `graphql_operations` and `graphql_build_request`), and a "GraphQL" tab in the message editor.
-- **Missing:** SDL schema files, subscriptions, batched (array) requests in the editor tab.
+- **Added (NX-16, NX-17):** schema files in the schema definition language
+  (`engine/src/graphql/sdl.rs`; a file is told from JSON by its first character), subscriptions
+  in the list and as built requests, with the WebSocket messages that start one
+  (`graphql-transport-ws` and the older `graphql-ws`), and batched requests in the "GraphQL"
+  tab: each operation of a JSON array is shown and edited in its place, and operations are
+  added and removed (`engine/src/graphql/message.rs`). Tests
+  `every_schema_example_of_the_specification_is_read`,
+  `a_schema_file_and_an_introspection_answer_of_one_schema_agree` and
+  `subscriptions_are_listed_built_and_given_their_websocket_messages`
+  (`engine/src/graphql/sdl/tests.rs`), `operations_are_added_to_and_taken_out_of_a_batch`
+  (`engine/src/graphql/tests.rs`).
+- **Missing:** InQL's attacks beyond what the scan checks do (a generated batch of aliases to
+  get round rate limits, cycle detection in the schema, the points-of-interest report), and
+  opening a WebSocket for a subscription from the operations window (the messages are given to
+  copy into the WebSocket Repeater).
 
 ### 15. Auth Analyzer: partly
 
@@ -308,10 +361,29 @@ Runs JWT attacks automatically against tokens in traffic.
 - **Missing:** no psychic-signature (ECDSA zero signature) probe was found, and no `x5c`
   self-signed certificate probe.
 
-### 20. IIS Tilde Enumeration Scanner: no
+### 20. IIS Tilde Enumeration Scanner: yes
 
-Uses the Windows 8.3 short name behaviour of IIS to enumerate file names. Nothing for it was
-found in the discovery or scan code.
+Uses the Windows 8.3 short name behaviour of IIS to enumerate file names.
+
+Checked against the code at `71a7978d` on 2026-12-25: a search of the discovery, scan and
+engagement code for "tilde", "short name" and "8.3" found nothing, so the row was right.
+
+- **Exists:** `engine/src/iis_short_names.rs`: detection (a pattern that matches every short
+  name against one that matches none, over four methods and eight URL endings) and
+  listing of the names of one folder, with numbers after the tilde and extensions. From
+  the site map (**Engagement tools > List IIS short names**, `src/short_names_ui.rs`),
+  `webprobe-headless shortnames` and the agent tool `iis_short_names`
+  (`docs/HEADLESS-API.md` "IIS short names"). A request cap, requests at once, a delay
+  between requests, Pause, Resume and Stop; the scope is asked before each request.
+- **Evidence:** tests `iis_short_names::tests` (a stand-in that shortens names as Windows
+  does and answers as IIS does: the classic 404 and 400, only some methods and endings,
+  pages that differ only in text, no one-character wildcard; a server without the
+  behaviour; scope, cap, pause, stop, delay), `a_loopback_server_s_short_names_are_listed_within_the_task_s_scope`,
+  `tests/headless_shortnames.rs`, `short_names_ui::tests`. Not run against a real IIS,
+  and not compared with the BApp.
+- **Not covered:** a name whose `~1` twin was deleted, and guessing the long name behind a
+  short one. The run is not a Dashboard task and does not use the scan's resource pool,
+  like the other engagement tools.
 
 ### 21. Software Vulnerability Scanner: partly
 
@@ -376,8 +448,9 @@ back-end requests.
 Applies a chosen JWT attack to a chosen token by hand, including key confusion and attacks on
 encrypted tokens. Knowledge of this one is limited.
 
-- **Exists:** the automatic checks (see JWT Editor).
-- **Missing:** choosing and editing an attack by hand, JWE attacks.
+- **Exists:** the automatic checks, and choosing an attack for a token by hand in the "JSON Web
+  Token" tab (see JWT Editor), which also decrypts and encrypts JWE.
+- **Missing:** attacks on encrypted tokens themselves (padding and invalid-curve oracles).
 
 ### 28. Server-Side Prototype Pollution Scanner: partly
 

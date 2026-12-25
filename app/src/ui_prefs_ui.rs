@@ -1,11 +1,51 @@
 //! The Customize section of Settings > Appearance: the controls for the
 //! user's interface customizations (`ui_prefs`).
 
+use crate::theme;
 use crate::ui_prefs::{
-    Colors, Corner, Editor, EditorView, Feel, Fonts, Rgb, STATUS_ITEMS, StatusBar, TOOLBAR_ITEMS,
-    Tables, TimeFormat, Toasts, ToolTabs, UiPrefs, export_theme, get, read_theme, update,
-    write_theme,
+    Colors, Corner, Editor, EditorView, EvidenceTabs, Feel, Fonts, Rgb, STATUS_ITEMS, StatusBar,
+    TOOLBAR_ITEMS, Tables, TimeFormat, Toasts, ToolTabs, UiPrefs, export_theme, get, read_theme,
+    update, write_theme,
 };
+
+/// The font file for messages and code: typed, checked when "Use this font" is
+/// pressed, and only then put in force.
+fn editor_font(ui: &mut egui::Ui, font: &mut String) {
+    let id = egui::Id::unique("ui_prefs_editor_font");
+    let mut draft: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| font.clone());
+    ui.horizontal(|ui| {
+        let label = ui.label("Font");
+        ui.add(
+            egui::TextEdit::singleline(&mut draft)
+                .hint_text("Source Code Pro (built in), or a .ttf or .otf file")
+                .desired_width(320.0),
+        )
+        .labelled_by(label.id);
+        let typed = draft.trim();
+        let new = !typed.is_empty() && typed != font.as_str();
+        if ui
+            .add_enabled(new, egui::Button::new("Use this font"))
+            .on_hover_text("It must be monospaced.")
+            .clicked()
+        {
+            match theme::read_code_font(typed) {
+                Ok(_) => *font = typed.to_string(),
+                Err(why) => crate::feedback::toast(
+                    crate::feedback::Level::Warn,
+                    format!("This font cannot be used: {why}"),
+                ),
+            }
+        }
+        if ui
+            .add_enabled(!font.is_empty(), egui::Button::new("Built-in font"))
+            .clicked()
+        {
+            font.clear();
+            draft.clear();
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, draft));
+}
 
 /// A labelled slider on one row.
 fn slider(
@@ -94,7 +134,6 @@ fn color_row(
 
 /// The customization controls under Settings > Appearance.
 pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
-    use crate::theme;
     let mut p = get();
     let before = p.clone();
     let tokens = theme::Tokens::for_palette(theme::appearance().0);
@@ -374,6 +413,7 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
                 .color(theme::ink_hint()),
         );
     });
+    editor_font(ui, &mut p.editor_font);
 
     heading(ui, "New message editors");
     let ed = &mut p.editor;
@@ -588,6 +628,16 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
         TimeFormat::label,
     );
     reset_section::<Tables>(ui, "Reset tables", tb);
+
+    heading(ui, "Issues");
+    choice(
+        ui,
+        "Evidence groups",
+        "ui_prefs_evidence_tabs",
+        &mut p.evidence_tabs,
+        &EvidenceTabs::ALL,
+        EvidenceTabs::label,
+    );
 
     ui.add_space(8.0);
     ui.label(

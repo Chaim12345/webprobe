@@ -343,7 +343,9 @@ fn https_request_with(
 pub struct Session {
     /// Payload domain (the server's host name).
     pub server: String,
-    /// API port (443 unless the server was given as `host:port`).
+    /// The host its requests go to: the server's, or the polling location.
+    host: String,
+    /// API port (443 unless one was given as `host:port`).
     pub port: u16,
     pub cid: String,
     secret: String,
@@ -371,17 +373,17 @@ pub fn health_check(
     server: &str,
     token: Option<&str>,
     route: &webprobe_upstream::upstream::UpstreamConfig,
-    plain: bool,
+    control: &Control,
 ) -> Vec<HealthStep> {
     let step = |what, ok, detail: String| HealthStep { what, ok, detail };
-    let session = match Session::register_over(server, token, route, plain) {
+    let session = match Session::register_over(server, token, route, control) {
         Ok(session) => session,
         Err(e) => return vec![step("Register with the server", false, e.to_string())],
     };
     let mut steps = vec![step(
         "Register with the server",
         true,
-        format!("{}:{}", session.server, session.port),
+        format!("{}:{}", session.host, session.port),
     )];
     let (_, host) = session.new_payload();
     steps.push(step("Generate a payload", true, host));
@@ -463,6 +465,30 @@ pub fn parse_server(server: &str) -> Result<(String, u16), RegisterError> {
     }
 }
 
+/// How the server is asked for what it saw: a registration, polls and the
+/// end of a session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Control {
+    /// Unencrypted HTTP.
+    pub plain: bool,
+    /// `host` or `host:port` to ask instead of the payload domain ("Polling
+    /// location"); blank for the server itself.
+    pub location: String,
+}
+
+impl Control {
+    /// Where requests go for the payload domain `server`. With no port given
+    /// it is 443, or 80 in clear.
+    pub fn address(&self, server: &str) -> Result<(String, u16), RegisterError> {
+        let own = self.location.trim();
+        let from = if own.is_empty() { server } else { own };
+        let (host, port) = parse_server(from)?;
+        let from = from.trim().trim_start_matches("https://");
+        let named = from.trim_end_matches('/').contains(':');
+        Ok((host, if self.plain && !named { 80 } else { port }))
+    }
+}
+
 impl Session {
     /// Generate an RSA key pair and register a correlation id, dialing
     /// over `route` (direct only when the route says direct).
@@ -482,26 +508,20 @@ impl Session {
         token: Option<&str>,
         route: &webprobe_upstream::upstream::UpstreamConfig,
     ) -> Result<Self, RegisterError> {
-        Self::register_over(server, token, route, false)
+        Self::register_over(server, token, route, &Control::default())
     }
 
-    /// [`register_with`](Self::register_with), with `plain` choosing
-    /// unencrypted HTTP for every control-server request of the session. A
-    /// server given without a port is then dialled on 80.
+    /// [`register_with`](Self::register_with), with `control` saying where
+    /// and how every control-server request of the session is sent.
     pub fn register_over(
         server: &str,
         token: Option<&str>,
         route: &webprobe_upstream::upstream::UpstreamConfig,
-        plain: bool,
+        control: &Control,
     ) -> Result<Self, RegisterError> {
         use rsa::pkcs8::EncodePublicKey;
-        let explicit_port = server
-            .trim()
-            .trim_start_matches("https://")
-            .trim_end_matches('/')
-            .contains(':');
-        let (server, port) = parse_server(server)?;
-        let port = if plain && !explicit_port { 80 } else { port };
+        let (host, port) = control.address(server)?;
+        let (server, _) = parse_server(server)?;
         if let Some(t) = token {
             check_token(t.trim())?;
         }
@@ -514,6 +534,7 @@ impl Session {
         let pem = webprobe_support::tls::pem_armor(der.as_bytes(), "RSA PUBLIC KEY");
         let s = Self {
             server,
+            host,
             port,
             token: token
                 .map(str::trim)
@@ -523,7 +544,7 @@ impl Session {
             secret: random_uuid(),
             key,
             route: route.clone(),
-            plain,
+            plain: control.plain,
         };
         let body = serde_json::json!({
             "public-key": B64.encode(pem.as_bytes()),
@@ -551,7 +572,7 @@ impl Session {
         body: Option<&str>,
     ) -> Result<(u16, Vec<u8>), String> {
         https_request(
-            &self.server,
+            &self.host,
             self.port,
             &self.route,
             self.token.as_deref(),
@@ -692,14 +713,21 @@ mod health_tests {
             }
         });
         let route = webprobe_upstream::upstream::UpstreamConfig::default();
-        let steps = health_check(&format!("127.0.0.1:{port}"), None, &route, true);
+        // The payloads' domain is never contacted: only the polling location.
+        let control = |location: String| Control {
+            plain: true,
+            location,
+        };
+        let at = control(format!("127.0.0.1:{port}"));
+        let steps = health_check("payloads.invalid", None, &route, &at);
+        assert!(steps[1].detail.ends_with(".payloads.invalid"), "{steps:?}");
         assert_eq!(steps.len(), 3, "{steps:?}");
         assert!(steps.iter().all(|s| s.ok), "{steps:?}");
         let lines: Vec<String> = seen_rx.iter().take(3).collect();
         assert!(lines[0].starts_with("POST /register "), "{lines:?}");
         assert!(lines[1].starts_with("GET /poll?"), "{lines:?}");
         assert!(lines[2].starts_with("POST /deregister "), "{lines:?}");
-        let gone = health_check("127.0.0.1:1", None, &route, true);
+        let gone = health_check("127.0.0.1:1", None, &route, &control(String::new()));
         assert_eq!(gone.len(), 1);
         assert!(!gone[0].ok);
     }

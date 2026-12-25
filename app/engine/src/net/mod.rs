@@ -298,9 +298,11 @@ pub use out_of_scope::{
     OutOfScopeRequests, OutOfScopeScope, out_of_scope_drop, out_of_scope_requests,
     set_out_of_scope_requests,
 };
-#[cfg(test)]
-pub use sni::tls_sni_lab;
+#[cfg(any(test, feature = "test-support"))]
+mod sni_lab_tests;
 pub use sni::{effective_server_name_with, sni_name_ok};
+#[cfg(any(test, feature = "test-support"))]
+pub use sni_lab_tests::{SniLog, tls_sni_lab};
 
 #[cfg(test)]
 mod intercept_all_tests;

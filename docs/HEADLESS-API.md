@@ -374,6 +374,49 @@ read in part. Not covered: decrypting, the purpose-derived keys of ASP.NET
 (`__VIEWSTATEFIELDCOUNT`), and working out a missing generator from the
 page's path.
 
+## IIS short names
+
+`webprobe-headless shortnames URL`, the `iis_short_names` agent tool and the
+desktop's site-map item **Engagement tools > List IIS short names** find out
+whether a server gives away the 8.3 short names of a folder (`WEBCON~1.BAK`
+for `web.config.bak`), and list them. This is the IIS tilde enumeration of the
+BApp of that name.
+
+How it works: IIS answers a path with a wildcard and a tilde one way when a
+short name matches it and another way when none does. Detection tries GET,
+OPTIONS, HEAD and TRACE with eight URL endings until `*~1*` is answered
+differently from a made-up name, twice over; a difference in the status is
+preferred to one in the page. Listing then asks for one more character at a
+time. A short name gives the first six characters of the real name and three
+of its extension.
+
+```sh
+webprobe-headless shortnames https://target.example/app/
+webprobe-headless shortnames https://target.example/ --max-requests 3000 --delay 50 --json
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--max-requests N` | 10000 | Stop after N requests; 0 for no cap. A name costs about 250. |
+| `--threads N` | 8 | Requests at once, up to 32. |
+| `--delay MS` | 0 | Wait between the starts of two requests, whatever the threads. |
+| `--rare-chars` | off | Also try `$()&!#%'@^`{}` in names. |
+| `--max-names N` | 500 | Stop after N names; 0 for no limit. |
+| `--scope-urls FILE`, `--scope-exclude-urls FILE` | none | The scope, as for `scan`. |
+| `--json` | off | One JSON object: `vulnerable`, `detection`, `names`, `requests_sent`, `requests_failed`, `stopped`. |
+
+The scope is asked about every request just before it is sent, so a rule added
+or removed during a run counts from the next request on, and a request that is
+out of scope ends the run. The desktop asks the Target scope and has Pause,
+Resume and Stop; the agent tool asks its task's scope and ends with the task.
+A server that starts giving answers that are neither of the two from the start
+ends the run after 20 of them.
+
+Not covered: names that only have a number above 1 left (the file with `~1`
+was deleted), and the long names behind the short ones, which have to be
+guessed. It has been tried against servers written for its tests, not against
+a real IIS.
+
 ## JavaScript recon
 
 `webprobe-headless jsrecon URL...`, the `js_recon` agent tool and the
@@ -1061,14 +1104,52 @@ webprobe-headless tool api_request_send '{"collection": "ID", "request": "ID"}' 
   --origins https://api.test/ --api http://127.0.0.1:8080
 ```
 
+## JSON Web Tokens
+
+`jwt_decode`, `jwt_sign`, `jwt_attack`, `jwt_decrypt` and `jwt_encrypt` work on
+a token given as `token`, or found in a `message` or in a history row
+(`history_id`). They send nothing. A key is a `secret`, a `private_key` or
+`public_key` (PEM or JWK, or a file with `_path`), or a stored key named by
+`key_id`. `jwt_keys_edit` adds, generates, moves and removes keys in the
+user's key store (`jwt-keys.json` in the settings folder, the same file the
+desktop app uses); no tool returns key material. `docs/JWT-EDITOR.md` has the
+algorithms and the attacks.
+
+```sh
+webprobe-headless tool jwt_keys_edit '{"action": "generate", "name": "lab", "type": "EC P-256"}'
+webprobe-headless tool jwt_sign '{"token": "eyJ...", "claims": "{\"admin\":true}", "key_id": "lab"}'
+webprobe-headless tool jwt_decrypt '{"token": "eyJ...", "secret": "password"}'
+```
+
+## Conversion tags
+
+`tags_expand` converts the tags in a text and returns the result:
+`<@base64-encode>`, a tag with arguments such as `<@hmac-sha256('key')>` or
+`<@aes-encrypt('key','AES/CBC/PKCS5Padding','iv')>`, or one of the project's
+own tags. `conversion_tags_edit` lists, defines and removes the project's own
+tags; a tag is text built from other tags and never a program. Sends by
+`repeater_send` and `intruder_attack` expand tags only with their switch on
+(`settings_set`). `docs/CONVERSION-TAGS.md` has the syntax and the tags.
+
+```sh
+webprobe-headless tool tags_expand '{"text": "sig=<@hmac-sha256(s3cret)>user=alice</@hmac-sha256>"}'
+```
+
 ## GraphQL
 
 `graphql_operations` and `graphql_build_request` read a schema from an
-introspection answer: a response already in history (`history_id`), the JSON
+introspection answer or from a file in the schema definition language (SDL,
+`schema.graphql`): a response already in history (`history_id`), the text
 itself (`schema`) or a file of it (`path`), or the answer to an introspection
-query sent to `url`, which the call's `origins` must name. SDL files are not
-read. `graphql_build_request` with `"save": "scan"` queues an active scan of
-the built requests; a request it returns can go to `repeater_create`.
+query sent to `url`, which the call's `origins` must name. Queries, mutations
+and subscriptions are listed; a subscription is also built with the WebSocket
+messages that start it. `graphql_build_request` with `"save": "scan"` queues
+an active scan of the built requests; a request it returns can go to
+`repeater_create`.
+
+```sh
+webprobe-headless tool graphql_operations '{"path": "schema.graphql"}'
+```
 
 ```sh
 webprobe-headless tool graphql_operations '{"url": "https://api.test/graphql"}' \
@@ -1182,6 +1263,7 @@ optional `delay_ms` between them).
 | `collaborator_payload` | A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions. |
 | `compare` | Compare two history exchanges in task scope by status, length and body. first_diff is an offset in the bodies; same_response also compares the headers. |
 | `bypass_forbidden` | 401/403 bypass testing (403 Bypasser style): path tricks, override headers and methods on a forbidden URL. |
+| `conversion_tags_edit` | List, define or remove the project's own conversion tags (a name, argument names and tag text); also lists the tags with arguments. |
 | `cookie_jar_clear` | Remove every cookie from the jar. |
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
 | `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
@@ -1205,12 +1287,13 @@ optional `delay_ms` between them).
 | `get_worker_output` | The last result a worker wrote for one intent. |
 | `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
 | `graphql_build_request` | Build a request with placeholder variables for one GraphQL operation or all of them; optionally save them as an API collection, add them to the site map or queue a scan of them. |
-| `graphql_operations` | List a GraphQL schema's queries and mutations, from a history row, a document, a file or an introspection query sent to a URL in the call's origins. |
+| `graphql_operations` | List a GraphQL schema's queries, mutations and subscriptions, from a history row, a document, a file (an introspection answer or SDL) or an introspection query sent to a URL in the call's origins. |
 | `history_annotate` | Set or clear the comment and highlight of one proxy history item. |
 | `history_list` | HTTP history rows in task scope, newest first, metadata only; each row ends with its source when that is not the proxy. source keeps one source's rows (proxy, scanner or crawler). |
 | `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |
 | `history_rows` | HTTP history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment, highlight and source (proxy, scanner or crawler). q keeps rows whose host or path contains it; source keeps one tool's rows. |
 | `history_search` | Search request and response text across proxy history in task scope. source keeps the HTTP history rows of one source (proxy, scanner or crawler). |
+| `iis_short_names` | Find out whether a server gives away the 8.3 short names of a folder (IIS tilde enumeration), and list them. The scope is asked before each request. |
 | `identify_technologies` | Technology fingerprinting (Wappalyzer style) from an origin's captured responses or fetched URLs. |
 | `intercept_list` | Held intercept items: id, host, port, kind, method, URL and size. |
 | `intercept_release` | Forward or drop held items. With id, one item (optionally with an edited message); without id, all held items. |
@@ -1220,6 +1303,13 @@ optional `delay_ms` between them).
 | `issue_set_false_positive` | Mark an issue as a false positive, or clear the mark. |
 | `issues_list` | Issues currently in WebProbe's Issues list. |
 | `js_recon` | Endpoints and masked secrets in an origin's captured scripts and pages, or in fetched URLs and their scripts. |
+| `jwt_attack` | Forge a token in one step (none, embedded JWK, algorithm confusion, kid, zero signature, empty key, key URL) or try a word list as its HMAC secret. |
+| `jwt_decode` | Find the JSON Web Tokens of a message, decode them and, with a key, say whether each signature verifies. |
+| `jwt_decrypt` | Decrypt an encrypted token (JWE) with a private key, a shared key or a password. |
+| `jwt_encrypt` | Make an encrypted token from plaintext or wrap a signed token in one. |
+| `jwt_keys_edit` | Add, generate, move or remove a key of the user's JWT key store. |
+| `jwt_keys_list` | The stored JWT keys by id, name, type and public half, and where each is kept. |
+| `jwt_sign` | Edit a token's header and claims and sign it again with a secret or key, keep its signature or use alg none. |
 | `list_assets` | Hosts seen in proxy history and their request counts. |
 | `list_facts` | Facts recorded by workers, newest first. |
 | `list_findings` | All confirmed findings in this task. |
@@ -1241,7 +1331,7 @@ optional `delay_ms` between them).
 | `proxy_status` | Whether the proxy listener is running, its port, whether interception is on and how many items are held. |
 | `recon` | Subdomains, live sites, technologies, endpoints, secrets and (optionally) content in one run. A domain is sent to Cert Spotter and crt.sh. |
 | `record_fact` | Write one exploration fact back to the graph (summary + detail + confidence + evidence). |
-| `request_convert_body` | Convert a request body between URL-encoded form, JSON and XML; refused with the reason when something would be lost. |
+| `request_convert_body` | Convert a request body between URL-encoded form, JSON and XML, XML attributes (`@name`) and namespaces included; refused with the reason when something would be lost. |
 | `render_response` | A picture (PNG, base64) of one history item's response, drawn by a browser from the project alone; sends nothing. What the page loads is answered from the history where it was recorded and left out otherwise. HTML and SVG only; needs Chromium. `scripts` runs the page's scripts, still without a network, and is refused where the browser has no sandbox. |
 | `repeater_create` | Create a Repeater tab with a raw request. Returns the tab id. |
 | `repeater_delete` | Delete a Repeater tab by id. |
@@ -1271,6 +1361,7 @@ optional `delay_ms` between them).
 | `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, and whether scanner and crawler requests are listed in HTTP history (`scanner_history`). |
 | `smuggling_probe` | Run only the request smuggling and desync checks on one request (URL, history item, Repeater tab or raw text); a row per technique with timing, verdict and messages. Other users of a shared server can be affected. |
 | `sitemap` | Unique host and path entries seen in proxy history. |
+| `tags_expand` | Expand conversion tags in a text and return the result, the project's own tags included. Sends nothing. |
 | `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
 | `task_engine` | Read the task execution engine's state, or pause or resume every scan task at once. |
 | `tasks_list` | Scan, crawl and agent tasks with progress. |

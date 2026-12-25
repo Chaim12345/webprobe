@@ -2,9 +2,11 @@
 // Every item in this file is test-only code gated by #[cfg(test)] in mod.rs.
 //
 // The server of these tests listens on 127.0.0.1, checks the signature of
-// each request and refuses one that is wrong, old or repeated.
+// each request and refuses one that is wrong, old or repeated. The test of
+// an active scan runs real checks, so it is in `app/check_tests`
+// (`sign_scan_tests.rs`).
 use super::*;
-use crate::signing::{AwsSigV4, EdgeGrid, Fresh, Hawk, OAuth1, Signing, Target};
+use crate::signing::{EdgeGrid, Fresh, Hawk, OAuth1, Signing, Target};
 use std::io::{Read, Write};
 
 /// What the server saw of one request.
@@ -330,80 +332,6 @@ fn an_intruder_attack_with_a_body_payload_is_signed_request_by_request() {
         .map(|s| claimed(&scheme, &s.request).unwrap().nonce)
         .collect();
     assert_eq!(nonces.len(), seen.len(), "a nonce for each request");
-}
-
-/// An active scan: every request the checks make, with their payloads in
-/// the query and the body, reaches the server signed (AWS Signature
-/// Version 4, which signs the body's hash). Without the rule none does.
-#[test]
-fn an_active_scans_requests_are_signed() {
-    let scheme = Signing::AwsSigV4(AwsSigV4 {
-        access_key: "AKIDTEST".into(),
-        secret_key: "aws-secret-of-the-test".into(),
-        session_token: String::new(),
-        region: "eu-west-1".into(),
-        service: "execute-api".into(),
-    });
-    let scan = |with_rule: bool| {
-        let (port, log) = signed_api(scheme.clone());
-        let shared = Shared::in_memory();
-        if with_rule {
-            (shared.session.rules.lock()).push(sign_rule("sign", &scheme, &["Scanner"]));
-        }
-        // Checks that put payloads into the request's parameters, and one
-        // that changes its method.
-        let mut cfg = crate::scan_config::ScanConfig::default();
-        let keep = ["active.input-returned-reflected", "active.http-put-enabled"];
-        for (id, ..) in crate::scan::check_catalogue() {
-            if !keep.contains(&id) {
-                cfg.disabled_checks.insert(id.into());
-            }
-        }
-        *crate::scan_config::shared_config(&shared).lock() = cfg;
-        let mut entry = HistEntry {
-            method: "POST".into(),
-            host: "127.0.0.1".into(),
-            port,
-            path: "/items?kind=book".into(),
-            ..Default::default()
-        };
-        entry.req_raw = format!(
-            "POST /items?kind=book HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\n\r\nname=alice"
-        )
-        .into_bytes()
-        .into();
-        crate::scan::start_active_scan(shared.clone(), entry, &[], &[]);
-        let t0 = std::time::Instant::now();
-        while shared.scan.is_busy() && t0.elapsed() < Duration::from_secs(120) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(!shared.scan.is_busy(), "the scan did not finish");
-        log.lock().clone()
-    };
-    let signed = scan(true);
-    assert!(
-        signed.len() > 3,
-        "the checks sent requests: {}",
-        signed.len()
-    );
-    let refused: Vec<String> = (signed.iter())
-        .filter(|s| s.verdict != "200")
-        .map(|s| format!("{}: {}", s.verdict, String::from_utf8_lossy(&s.request)))
-        .collect();
-    assert!(refused.is_empty(), "{refused:#?}");
-    // Requests that differ from the base one went out: the signature is
-    // over what the check sent, not over what was captured.
-    let changed = (signed.iter())
-        .filter(|s| {
-            let text = String::from_utf8_lossy(&s.request);
-            !(text.starts_with("POST /items?kind=book ") && text.ends_with("name=alice"))
-        })
-        .count();
-    assert!(changed > 0, "no payload was sent");
-    // The control: the same scan without the rule is refused throughout.
-    let unsigned = scan(false);
-    assert!(!unsigned.is_empty());
-    assert!(unsigned.iter().all(|s| s.verdict == "no signature"));
 }
 
 /// The Proxy signs after match and replace: a rule for the Proxy signs

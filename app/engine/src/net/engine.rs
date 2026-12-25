@@ -121,6 +121,24 @@ pub(super) fn guard_refuses(shared: &Shared, port: u16, url: &str) -> bool {
     admits.is_some_and(|admits| !admits(url))
 }
 
+/// TLS pass through, "Apply to out-of-scope items": the connection can hold
+/// nothing in scope and what is out of scope is not logged, so there is no
+/// reason to decrypt it. Never where a request has to be read to refuse it: a
+/// listener with a check of its own, or with out-of-scope requests dropped.
+fn passes_out_of_scope(shared: &Shared, listener: u16, host: &str, port: u16) -> bool {
+    let edits = super::incoming_request_edits(shared);
+    if !(edits.disable_out_of_scope_logging && edits.tls_pass_through_out_of_scope) {
+        return false;
+    }
+    let guards: Guards = shared.tool_state.get_or_insert();
+    let guarded = guards.lock().contains_key(&listener);
+    if guarded || super::out_of_scope_requests(shared).drop_all {
+        return false;
+    }
+    let scope = shared.scope.lock();
+    scope.has_includes() && !scope.may_include_host(host, port)
+}
+
 pub fn start_proxy(shared: Arc<Shared>) {
     // AR-05: live passive audits get their own thread from here on.
     start_passive_worker(&shared);
@@ -903,7 +921,8 @@ pub fn handle_connect_pending(
         .lock()
         .iter()
         .any(|pattern| host_matches(pattern, &host));
-    if bypassed {
+    let listener = stream.local_addr().map_or(0, |a| a.port());
+    if bypassed || passes_out_of_scope(&shared, listener, &host, port) {
         let config = shared.upstream_for(&host);
         let mut upstream = match webprobe_upstream::upstream::connect_target(&config, &host, port) {
             Ok(s) => s,

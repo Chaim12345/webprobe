@@ -8,27 +8,19 @@ use crate::msgpane::{InspectorState, PaneState, inspector, message_pane};
 use crate::net;
 use crate::ui_prefs::{self, EditorView, UiPrefs};
 
-/// The settings are one per process: a test holds them alone, starts from
-/// the defaults and puts back what it found.
+/// A test starts from the default settings and puts back what it found. The
+/// settings are its thread's own, so no other test sees them.
 struct Prefs {
     before: UiPrefs,
-    _held: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Prefs {
     fn with(change: impl FnOnce(&mut UiPrefs)) -> Self {
-        static HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let held = HELD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = ui_prefs::get();
         let mut prefs = UiPrefs::default();
         change(&mut prefs);
         ui_prefs::set(prefs);
-        Prefs {
-            before,
-            _held: held,
-        }
+        Prefs { before }
     }
 }
 
@@ -372,13 +364,57 @@ fn the_logger_names_the_interim_responses_of_a_proxied_row() {
     // a test that draws only the view does it itself.
     net::sync_logger(&app.shared);
     draw(&ctx, &mut |ui| crate::ui::logger_view(&mut app, ui));
-    let row = (net::log_store(&app.shared).lock().logger.entries.iter())
+    let row = (net::logger_rows(&app.shared).iter())
         .find(|e| e.hist_id == Some(1))
         .map(|e| e.id);
     assert!(row.is_some(), "the proxied item is a Logger row");
     app.log.sel = row;
     let painted = draw(&ctx, &mut |ui| crate::ui::logger_view(&mut app, ui));
     assert!(shows(&painted, INTERIM_LINE));
+}
+
+/// #1696: a proxied row reads its history item, and "Clear history" leaves
+/// the Logger's table as it was. So does a project that is saved and opened.
+#[test]
+fn the_logger_shows_its_rows_after_the_history_is_cleared_and_in_a_saved_project() {
+    let mut app = app_with_an_interim_response();
+    app.shared
+        .history
+        .update(2, |e| e.path = "/second?x=1".into());
+    let ctx = egui::Context::default();
+    net::sync_logger(&app.shared);
+    assert!(app.log.store.lock().logger.refers(), "no copy is kept");
+    app.log
+        .store
+        .lock()
+        .logger
+        .annotate(2, |m| m.note = "mine".into());
+    let before = net::logger_rows(&app.shared);
+    assert_eq!(before[1].path, "/second?x=1");
+    let table = |app: &mut App| {
+        let painted = draw(&ctx, &mut |ui| crate::ui::logger_view(app, ui));
+        ["a.example", "/second", "x=1", "mine"].map(|text| shows(&painted, text))
+    };
+    assert_eq!(table(&mut app), [true; 4]);
+
+    // Saved with the history, the rows refer to its items again.
+    let data = crate::project_io::project_snapshot(&mut app);
+    let mut opened = App::new(net::Shared::in_memory());
+    crate::project_io::apply_project(&mut opened, &data, true);
+    assert!(opened.log.store.lock().logger.refers());
+    assert_eq!(net::logger_rows(&opened.shared), before);
+    assert_eq!(table(&mut opened), [true; 4]);
+
+    app.shared.history.clear();
+    assert!(app.shared.history.is_empty());
+    assert_eq!(net::logger_rows(&app.shared), before);
+    assert_eq!(table(&mut app), [true; 4]);
+    // Saved without the history, they are the Logger's own.
+    let data = crate::project_io::project_snapshot(&mut app);
+    let mut opened = App::new(net::Shared::in_memory());
+    crate::project_io::apply_project(&mut opened, &data, true);
+    assert!(!opened.log.store.lock().logger.refers());
+    assert_eq!(net::logger_rows(&opened.shared), before);
 }
 
 /// The line follows the request shown, stepped through with < and >.

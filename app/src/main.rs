@@ -17,6 +17,7 @@ mod disk_view;
 mod file_chooser;
 mod gql_tab;
 mod graphql_ui;
+mod hover_decode;
 mod live_task_ui;
 use diag_state::DiagState;
 mod project_view;
@@ -141,6 +142,7 @@ mod scan_config_ui;
 mod scan_library_ui;
 mod settings_dialog;
 mod settings_pages;
+mod short_names_ui;
 mod shortcuts;
 mod site_index;
 mod site_map;
@@ -473,6 +475,7 @@ impl eframe::App for App {
         self.shell.toasts.tick(std::time::Instant::now());
         // The message panes reach the project's JWT keys through this.
         jwt_tab::publish(ctx, &self.shared);
+        conversion_tags_ui::publish(ctx, &self.shared);
         // And have pages drawn for the Render tab (#1707).
         render_tab::publish(ctx, &self.shared, msgpane::decode_image);
         // Mirror new proxy traffic before drawing, so the Logger view and the
@@ -1142,9 +1145,13 @@ fn main() {
     // One registration call for every seam between the engine and this
     // front end (AR-10): scanner hooks, task operations, check catalogue and
     // the browser crawl driver.
+    webprobe_active_checks::register();
+    webprobe_passive_checks::register();
     webprobe_core::register_runtime();
     #[cfg(feature = "agent")]
     webprobe_report::agent_tools::register();
+    // The user's JWT keys live in a file of their own, not in a project.
+    webprobe_core::jwt_keys::use_user_file(webprobe_core::jwt_keys::default_user_file());
     let shared = net::Shared::new();
     // Upstream and SOCKS proxies from `--user-config-file` need `shared`.
     for f in &user_config_files {
