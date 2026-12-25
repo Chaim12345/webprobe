@@ -1880,11 +1880,14 @@ pub fn dispatch(
                     serde_json::to_value(rules).unwrap_or_else(|_| json!([])),
                 );
             }
-            crate::burp_config::add_tls_pass_through_options(
+            let left_out = crate::burp_config::add_tls_pass_through_options(
                 &mut all,
                 &shared.egress.tls_bypass.lock(),
                 &crate::net::incoming_request_edits(shared),
             );
+            for note in left_out {
+                shared.log(&note);
+            }
             crate::burp_config::add_proxy_switches(
                 &mut all,
                 crate::burp_config::proxy_switches_in_force(shared),

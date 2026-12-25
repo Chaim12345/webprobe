@@ -23,6 +23,7 @@ options calls of extensions.
 - A line without a port means every port.
 - An IPv6 address or range needs square brackets when a port follows.
 - A line that cannot be read tunnels nothing. The settings page names such lines.
+- A dot at the end of a name is the same host: `bank.example.` and `bank.example` are one.
 
 ## Address ranges are not resolved
 
@@ -54,4 +55,6 @@ freer regex (`^(a|b)\.example$`, `^84.*$`), or whose protocol is `http`, is
 named in a note and left out whole. `file` is not used: a tunnel has no path.
 
 On export a host becomes an anchored regex, a range is written as it is, a port
-becomes `^8443$`, and a range of ports is written as every port of it.
+becomes `^8443$`, and a range of ports is written as every port of it. Ports 1 to
+65535 are every port and get no port rule. A line with more than 1,000 ports,
+or one that cannot be read, is left out and named in a note.

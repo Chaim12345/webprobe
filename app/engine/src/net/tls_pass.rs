@@ -112,12 +112,15 @@ fn who(text: &str) -> Option<Who> {
     if let Some(found) = range(text) {
         return Some(found);
     }
+    // A dot at the end of a name is the same host.
+    let text = text.strip_suffix('.').unwrap_or(text);
     let name = text.strip_prefix("*.").unwrap_or(text);
     let plain = |c: char| c.is_alphanumeric() || matches!(c, '-' | '.' | '_');
     // A last label of digits is a mistyped address, not a name.
     let last = name.rsplit('.').next().unwrap_or("");
     let numbers = last.chars().all(|c| c.is_ascii_digit() || c == '-');
-    (!numbers && name.chars().all(plain)).then(|| Who::Host(text.to_ascii_lowercase()))
+    (!name.is_empty() && !last.is_empty() && !numbers && name.chars().all(plain))
+        .then(|| Who::Host(text.to_ascii_lowercase()))
 }
 
 fn ports(text: &str) -> Option<(u16, u16)> {
@@ -170,7 +173,9 @@ impl Entry {
         }
         match &self.who {
             Who::Any => true,
-            Who::Host(pattern) => super::host_matches(pattern, host),
+            Who::Host(pattern) => {
+                super::host_matches(pattern, host.strip_suffix('.').unwrap_or(host))
+            }
             Who::Net(net, prefix) => address(host).is_some_and(|a| within(*net, *prefix, a)),
             Who::Parts(parts) => match address(host) {
                 Some(IpAddr::V4(a)) => a
@@ -236,7 +241,7 @@ pub fn passes(lines: &[String], host: &str, port: u16) -> bool {
 pub fn line_for(host: &str, port: u16) -> String {
     let who = match address(host) {
         Some(addr) => Who::Net(addr, bits(addr)),
-        None => Who::Host(host.to_ascii_lowercase()),
+        None => Who::Host(host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase()),
     };
     Entry {
         who,
@@ -386,5 +391,24 @@ mod tests {
         assert_eq!(line_for("Pinned.Test", 443), "pinned.test:443");
         assert_eq!(line_for("[::1]", 8443), "[::1]:8443");
         assert_eq!(line_for("192.0.2.7", 8443), "192.0.2.7:8443");
+    }
+
+    /// `pinned.test.` and `pinned.test` are one host, in a line and in
+    /// what the client asks for, and the line written for either is read.
+    #[test]
+    fn a_dot_at_the_end_of_a_name_is_the_same_host() {
+        assert!(passes_one("pinned.test.", "pinned.test", 443));
+        assert!(passes_one("pinned.test", "pinned.test.", 443));
+        assert!(passes_one("pinned.test.:8443", "pinned.test.", 8443));
+        assert!(passes_one("*.pinned.test", "api.pinned.test.", 443));
+        assert!(!passes_one("pinned.test", "pinned.test..", 443));
+        assert!(!passes_one("pinned.test", "other.test.", 443));
+        let line = line_for("Pinned.Test.", 443);
+        assert_eq!(line, "pinned.test:443");
+        assert!(passes_one(&line, "pinned.test.", 443));
+        assert!(passes_one(&line_for("localhost.", 1), "localhost.", 1));
+        for line in [".", "..", "*..", "pinned.test..", "10.1.300.1."] {
+            assert_eq!(Entry::parse(line), None, "{line}");
+        }
     }
 }

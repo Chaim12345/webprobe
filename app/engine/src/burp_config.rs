@@ -1921,27 +1921,53 @@ fn read_switch(path: &str, value: &Value, slot: &mut Option<bool>, notes: &mut V
 /// lines. A host becomes an anchored regex, as Burp's "Paste URL" writes
 /// it; `*.example.com` (one label) becomes `^[^.]+\.example\.com$`. An
 /// address range is written as it is, a port as `^8443$`, and a range of
-/// ports as every port of it (`^(8000|8001)$`). A line that cannot be read
-/// tunnels nothing and is not written. The section's two switches come
-/// from `edits`.
+/// ports as every port of it (`^(8000|8001)$`); ports 1 to 65535 are every
+/// port. The section's two switches come from `edits`.
+///
+/// A line is never written as more than it says. One that cannot be read,
+/// or whose range holds more than [`EXPORTED_PORTS`] ports, is left out
+/// and named in the notes this returns.
 pub fn add_tls_pass_through_options(
     options: &mut Value,
     hosts: &[String],
     edits: &crate::net::IncomingRequestEdits,
-) {
+) -> Vec<String> {
     use crate::net::tls_pass::{Entry, Who};
+    let mut notes = Vec::new();
     let Some(root) = options.as_object_mut() else {
-        return;
+        return notes;
     };
     let proxy = root
         .entry("proxy")
         .or_insert_with(|| Value::Object(Map::new()));
     let Some(p) = proxy.as_object_mut() else {
-        return;
+        return notes;
     };
     let rules: Vec<Value> = hosts
         .iter()
-        .filter_map(|line| Entry::parse(line))
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| {
+            let Some(mut entry) = Entry::parse(line) else {
+                notes.push(format!(
+                    "TLS pass through: `{}` cannot be read; not exported",
+                    line.trim()
+                ));
+                return None;
+            };
+            if entry.ports == Some((1, u16::MAX)) {
+                entry.ports = None;
+            }
+            if let Some((low, high)) = entry.ports
+                && usize::from(high - low) >= EXPORTED_PORTS
+            {
+                notes.push(format!(
+                    "TLS pass through: `{}` names more than {EXPORTED_PORTS} ports, which a Burp port rule would have to list one by one; not exported",
+                    line.trim()
+                ));
+                return None;
+            }
+            Some(entry)
+        })
         .map(|entry| {
             let mut rule = Map::new();
             rule.insert("enabled".into(), Value::Bool(true));
@@ -1989,7 +2015,11 @@ pub fn add_tls_pass_through_options(
             "rules": rules
         }),
     );
+    notes
 }
+
+/// The most ports of one line that are written into a Burp port rule.
+pub const EXPORTED_PORTS: usize = 1000;
 
 /// A host regex as the one host it names. Escaped characters are taken
 /// literally. A bare `.` stands for any character in a regex and is read
@@ -4126,7 +4156,8 @@ mod tls_pass_through_tests {
     fn hosts_round_trip_through_burp_rules() {
         let hosts = lines(&["bank.example", "*.pinned.example"]);
         let mut out = json!({});
-        add_tls_pass_through_options(&mut out, &hosts, &Default::default());
+        let notes = add_tls_pass_through_options(&mut out, &hosts, &Default::default());
+        assert!(notes.is_empty(), "{notes:?}");
         let rules = &out["proxy"]["ssl_pass_through"]["rules"];
         assert_eq!(rules[0]["host"], "^bank\\.example$");
         assert_eq!(rules[1]["host"], "^[^.]+\\.pinned\\.example$");
@@ -4151,7 +4182,8 @@ mod tls_pass_through_tests {
             "*:8443",
         ]);
         let mut out = json!({});
-        add_tls_pass_through_options(&mut out, &hosts, &Default::default());
+        let notes = add_tls_pass_through_options(&mut out, &hosts, &Default::default());
+        assert!(notes.is_empty(), "{notes:?}");
         let rules = &out["proxy"]["ssl_pass_through"]["rules"];
         assert_eq!(rules[0]["host"], "^shop\\.example\\.test$");
         assert_eq!(rules[0]["port"], "^8443$");
@@ -4170,8 +4202,44 @@ mod tls_pass_through_tests {
         assert!(notes.is_empty(), "{notes:?}");
         // A line that cannot be read tunnels nothing and is not written.
         let mut out = json!({});
-        add_tls_pass_through_options(&mut out, &lines(&["bank example"]), &Default::default());
+        let notes =
+            add_tls_pass_through_options(&mut out, &lines(&["bank example"]), &Default::default());
         assert_eq!(out["proxy"]["ssl_pass_through"]["rules"], json!([]));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+
+    /// A wide range of ports is not written as tens of thousands of
+    /// alternatives: all ports are no port rule, and a range past the
+    /// limit is left out with a note, not written as more or less.
+    #[test]
+    fn a_wide_range_of_ports_is_every_port_or_left_out() {
+        let hosts = lines(&[
+            "*:1-65535",
+            "a.example:1-65535",
+            "b.example:8000-8999",
+            "c.example:8000-9000",
+            "d.example:2-65535",
+        ]);
+        let mut out = json!({});
+        let notes = add_tls_pass_through_options(&mut out, &hosts, &Default::default());
+        let rules = out["proxy"]["ssl_pass_through"]["rules"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rules.len(), 3, "{rules:?}");
+        assert!(rules[0].get("host").is_none() && rules[0].get("port").is_none());
+        assert_eq!(rules[1]["host"], "^a\\.example$");
+        assert!(rules[1].get("port").is_none());
+        assert_eq!(rules[2]["host"], "^b\\.example$");
+        let port = rules[2]["port"].as_str().unwrap();
+        assert_eq!(port.split('|').count(), EXPORTED_PORTS);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("c.example:8000-9000"));
+        assert!(notes[1].contains("d.example:2-65535"));
+        let mut back = Vec::new();
+        assert_eq!(
+            tls_pass_through_from_options(&out, &mut back),
+            Some(lines(&["*", "a.example", "b.example:8000-8999"]))
+        );
     }
 
     /// The three rules Burp 2026.11.3 wrote for #2069.
@@ -6282,7 +6350,7 @@ mod intercept_rule_tests {
         );
         let mut tree = json!({});
         let edits = crate::net::incoming_request_edits(&shared);
-        add_tls_pass_through_options(&mut tree, &[], &edits);
+        let _ = add_tls_pass_through_options(&mut tree, &[], &edits);
         add_proxy_switches(&mut tree, proxy_switches_in_force(&shared));
         assert_eq!(
             tree["proxy"]["miscellaneous"]["set_connection_header_on_requests"],
