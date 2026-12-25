@@ -1,5 +1,5 @@
-// The test of `ext_host::tests` that goes through the tools, and the helpers
-// it uses.
+// The tests of `ext_host::tests` that go through the tools or a project file, and the helpers
+// they use.
 
 use super::*;
 use std::process::Command;
@@ -169,4 +169,113 @@ fn montoya_scan_checks_report_again_in_another_project() {
     assert_eq!(scan("/a"), Vec::<String>::new());
     sc.unload();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn stage3(
+    data: Option<serde_json::Value>,
+    prefs: &std::path::Path,
+) -> Option<(JavaSidecar, std::path::PathBuf)> {
+    let dir = stage_extension("Stage3Extension")?;
+    let opts = SidecarOptions {
+        headless: true,
+        startup: false,
+        data,
+        prefs_dir: Some(prefs.to_path_buf()),
+        tap: None,
+        library_jars: Vec::new(),
+        python: Default::default(),
+        jruby_jar: None,
+    };
+    let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("stage 3 loads");
+    Some((sc, dir))
+}
+
+/// extensionData() goes into the project file and comes back: a second
+/// load sees the first one's data, and loading a project hands a
+/// running extension that project's data.
+#[test]
+fn stage3_extension_data_round_trips_through_a_project_file() {
+    let prefs = std::env::temp_dir().join(format!(
+        "wp-prefs2-{}-{}",
+        std::process::id(),
+        webprobe_support::util::now_secs()
+    ));
+    let Some((sc, dir)) = stage3(None, &prefs) else {
+        skip_without_java();
+        return;
+    };
+    let source = webprobe_support::ext::Installed {
+        kind: webprobe_support::ext::Kind::Java,
+        source: dir.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let mut host = ExtensionHost::default();
+    host.extensions.push(LoadedExtension {
+        enabled: true,
+        hooks: Arc::new(sc),
+        source: Some(source.clone()),
+        launch: Default::default(),
+    });
+    let saved = eventually(|| {
+        host.data_to_save()
+            .get(&source.source)
+            .filter(|d| d.get("HttpRequest").is_some())
+            .cloned()
+    });
+    assert_eq!(saved["Integer"]["runs"], 1);
+    assert_eq!(
+        saved["ChildObject"]["child"]["StringList"]["names"],
+        serde_json::json!(["a", "b"])
+    );
+    // Through a project file.
+    let file = std::env::temp_dir().join(format!("wp-extdata-{}.json", std::process::id()));
+    let data = crate::project::ProjectData {
+        extension_data: host.data_to_save(),
+        ..Default::default()
+    };
+    crate::project::save(&file, &data).unwrap();
+    let back = crate::project::load(&file).unwrap();
+    assert_eq!(back.extension_data, data.extension_data);
+    // A new load of the extension with the project's data sees it.
+    let opts = SidecarOptions {
+        headless: true,
+        startup: true,
+        data: back.extension_data.get(&source.source).cloned(),
+        prefs_dir: Some(prefs.clone()),
+        tap: None,
+        library_jars: Vec::new(),
+        python: Default::default(),
+        jruby_jar: None,
+    };
+    let again = JavaSidecar::spawn_opts(&source.source, None, opts).unwrap();
+    let second = eventually(|| again.extension_data().filter(|d| d["Integer"]["runs"] == 2));
+    assert_eq!(
+        second["HttpRequest"]["req"]["request"],
+        saved["HttpRequest"]["req"]["request"]
+    );
+    again.unload();
+    assert!(
+        again
+            .errors()
+            .iter()
+            .any(|l| l == "[out] runs before=1 child=[a, b]"),
+        "{:#?}",
+        again.errors()
+    );
+    // Loading another project hands the running extension that data.
+    host.restore_data(
+        [(
+            source.source.clone(),
+            serde_json::json!({"Integer": {"runs": 7}}),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    assert_eq!(
+        host.extensions[0].hooks.extension_data().unwrap()["Integer"]["runs"],
+        7
+    );
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(prefs);
 }

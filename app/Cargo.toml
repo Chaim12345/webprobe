@@ -159,6 +159,7 @@ members = [
     "js_static",
     "passive_checks",
     "primitives",
+    "project",
     "repeater_run",
     "report",
     "rt",
@@ -215,7 +216,7 @@ regex = "1"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# The optional database form of a project (engine/src/project/db.rs).
+# The optional database form of a project (project/src/project/db.rs).
 # `bundled` compiles SQLite in, so no system library is needed.
 rusqlite = { version = "0.44", features = ["bundled", "backup"] }
 time = "0.3"
