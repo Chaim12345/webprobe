@@ -2520,6 +2520,7 @@ impl ProxyHooks for JavaSidecar {
 
     fn session_action(
         &self,
+        tool: &str,
         name: &str,
         svc: &HttpService,
         req: &[u8],
@@ -2532,6 +2533,9 @@ impl ProxyHooks for JavaSidecar {
             ..Default::default()
         });
         line["type"] = "session-action".into();
+        // The action may itself be what waits for a request of its own
+        // extension: such a message does not wait behind it for long.
+        line["tool"] = tool.into();
         line["name"] = name.into();
         line["macro"] = ran.iter().map(message_json).collect();
         let reply = self
@@ -8444,6 +8448,42 @@ mod tests {
         eventually_for(60, || said("early end").then_some(()));
         assert!(said("handled /from-thread"), "{:#?}", sc.errors());
         assert!(said("initialize waited false"), "{:#?}", sc.errors());
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #2158: with a session rule for Extensions, an action that sends
+    /// requests does not call itself for ever, nor hold itself up: they go
+    /// out as they are, also from a thread the action waits for.
+    #[test]
+    fn a_session_action_that_sends_requests_is_not_called_for_them() {
+        let Some(dir) = stage_extension("SessionSendExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let port = echo_responder();
+        let link = crate::ext_calls::host_link(&shared);
+        let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link)).expect("loads");
+        let sc = listed(&shared, sc);
+        shared.session.rules.lock().push(crate::net::SessionRule {
+            action: "invoke extension".into(),
+            value: "Send too".into(),
+            tools: vec!["Repeater".into(), "Extensions".into()],
+            ..crate::net::SessionRule::new()
+        });
+        let request = format!("GET /first HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let started = std::time::Instant::now();
+        let ctx = crate::net::SendContext::capture();
+        let send = crate::net::apply_session_rules_for;
+        let out = send(&shared, &ctx, "Repeater", request.as_bytes(), port, false).unwrap();
+        let log = sc.errors();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("X-Action: 1"), "{out} {log:#?}");
+        assert!(started.elapsed() < HOOK_TIMEOUT, "{:?}", started.elapsed());
+        assert!(!log.iter().any(|l| l.contains("no reply")), "{log:#?}");
+        let actions = log.iter().filter(|l| l.contains("action /")).count();
+        assert_eq!(actions, 1, "{log:#?}");
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
     }

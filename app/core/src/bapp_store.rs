@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use crate::bapp_bundle::{StoreError, uuid_of};
+pub use crate::bapp_bundle::{Signature, StoreError, uuid_of};
 use crate::bapp_bundle::{entry_point, script_entry, serial_of, unzip};
 use crate::net::Shared;
 
@@ -36,7 +36,7 @@ pub enum BappKind {
 }
 
 impl BappKind {
-    fn from_code(code: u32) -> Self {
+    pub(crate) fn from_code(code: u32) -> Self {
         match code {
             1 => BappKind::Java,
             2 => BappKind::Python,
@@ -349,20 +349,20 @@ pub fn store_dir() -> PathBuf {
 const LIST_CACHE: &str = "currentlist.txt";
 
 /// Fetches an address: at most so many bytes, within so many seconds.
-type Get<'a> = &'a dyn Fn(&str, u64, u32) -> Result<Vec<u8>, StoreError>;
+pub(crate) type Get<'a> = &'a dyn Fn(&str, u64, u32) -> Result<Vec<u8>, StoreError>;
 /// Loads an extension into the host: its name, or why it did not load.
-type Start<'a> =
+pub(crate) type Start<'a> =
     &'a dyn Fn(&Arc<Shared>, crate::ext_store::Installed) -> Result<String, StoreError>;
 
 /// Whether a downloaded bundle is the BApp's, and the bundle to keep of it.
-type Check<'a> = &'a dyn Fn(&[u8], &Bapp) -> Result<Vec<u8>, StoreError>;
+pub(crate) type Check<'a> = &'a dyn Fn(&[u8], &Bapp) -> Result<Vec<u8>, StoreError>;
 
 /// Where the store's bytes come from, how a bundle is checked and where the
 /// files go: curl, PortSwigger's signature and [`store_dir`], or a test's own.
-struct Source<'a> {
-    get: Get<'a>,
-    check: Check<'a>,
-    dir: PathBuf,
+pub(crate) struct Source<'a> {
+    pub get: Get<'a>,
+    pub check: Check<'a>,
+    pub dir: PathBuf,
 }
 
 impl Source<'static> {
@@ -533,12 +533,24 @@ fn download(
     // on; `bytes` are what the SHA-256 is of.
     let checked = (store.check)(&bytes, b)?;
     let dir = store.dir.join(&b.uuid).join(b.serial.to_string());
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    keep(shared, b, &bytes, &checked, &dir)
+}
+
+/// Put a bundle in the folder `dir` and work out what to load, as above:
+/// `checked` is kept, and `bytes`, as it came, is what the SHA-256 is of.
+pub(crate) fn keep(
+    shared: &Shared,
+    b: &Bapp,
+    bytes: &[u8],
+    checked: &[u8],
+    dir: &Path,
+) -> Result<crate::ext_store::Installed, StoreError> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let bundle = dir.join(format!("{}.bapp", file_safe(&b.name)));
     // Record what was installed (#1676): the bundle's SHA-256 goes in the
     // event log and beside the bundle; a later download of the same uuid and
     // serial that differs is reported.
-    let sha = sha256_hex(&bytes);
+    let sha = sha256_hex(bytes);
     let sha_file = dir.join("bundle.sha256");
     if let Ok(before) = std::fs::read_to_string(&sha_file)
         && before.trim() != sha
@@ -551,10 +563,10 @@ fn download(
             before.trim()
         ));
     }
-    write_atomic(&bundle, &checked)?;
+    write_atomic(&bundle, checked)?;
     write_atomic(&sha_file, sha.as_bytes())?;
     shared.log(&format!(
-        "BApp Store: downloaded {} ({} KB, SHA-256 {sha}) to {}",
+        "BApp Store: kept {} ({} KB, SHA-256 {sha}) in {}",
         b.name,
         bytes.len() / 1024,
         bundle.display()
@@ -568,10 +580,10 @@ fn download(
                 std::fs::remove_dir_all(&unpacked)
                     .map_err(|e| format!("{}: {e}", unpacked.display()))?;
             }
-            let files = unzip(&checked, &unpacked)?;
+            let files = unzip(checked, &unpacked)?;
             // The manifest's EntryPoint, else the one script that defines
             // BurpExtender; never a guess by zip order (#1679).
-            let entry = entry_point(&checked)
+            let entry = entry_point(checked)
                 .and_then(|e| files.iter().find(|f| f.ends_with(&e)).cloned())
                 .or_else(|| script_entry(&files))
                 .ok_or(
@@ -673,7 +685,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 }
 
 /// Lower-case hex SHA-256.
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::Digest as _;
     sha2::Sha256::digest(bytes)
         .iter()
@@ -683,12 +695,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// The parts of an install that reach outside the store's own files, so a
 /// test can stand in for the network, the JVM and the user's settings.
-struct Install<'a> {
-    store: Source<'a>,
-    jython: &'a dyn Fn(&Shared) -> Result<PathBuf, StoreError>,
-    start: Start<'a>,
+pub(crate) struct Install<'a> {
+    pub store: Source<'a>,
+    pub jython: &'a dyn Fn(&Shared) -> Result<PathBuf, StoreError>,
+    pub start: Start<'a>,
     /// Save the extension list.
-    save: &'a dyn Fn(&Shared) -> Result<(), StoreError>,
+    pub save: &'a dyn Fn(&Shared) -> Result<(), StoreError>,
 }
 
 /// The BApps being installed, each with the session it is for: an update at
@@ -700,11 +712,11 @@ fn busy() -> std::sync::MutexGuard<'static, Vec<(usize, String)>> {
 }
 
 /// A BApp's place in [`BUSY`], given up when this is dropped.
-struct Busy((usize, String));
+pub(crate) struct Busy((usize, String));
 
 impl Busy {
     /// None while another install of the BApp runs in this session.
-    fn claim(shared: &Arc<Shared>, uuid: &str) -> Option<Busy> {
+    pub(crate) fn claim(shared: &Arc<Shared>, uuid: &str) -> Option<Busy> {
         let key = (Arc::as_ptr(shared) as usize, uuid.to_string());
         let mut busy = busy();
         if busy.contains(&key) {
@@ -725,6 +737,36 @@ impl Drop for Busy {
 /// in the place of the version installed now (#1678). An update that does
 /// not download or load leaves the installed version running.
 fn install(shared: &Arc<Shared>, b: &Bapp, with: &Install<'_>) -> Result<String, StoreError> {
+    install_given(shared, b, None, with)
+}
+
+/// A bundle the user has already, and how the Add dialog is set.
+pub(crate) struct Given<'a> {
+    pub bytes: &'a [u8],
+    pub routing: webprobe_support::ext::OutputRouting,
+}
+
+/// Set up what a BApp of this kind runs on, or say what is missing.
+pub(crate) fn ready_for(shared: &Shared, b: &Bapp, with: &Install<'_>) -> Result<(), StoreError> {
+    if b.kind == BappKind::Python {
+        (with.jython)(shared)
+            .map_err(|e| format!("Jython is needed and could not be set up: {e}"))?;
+    }
+    let jruby = || crate::ext_store::load_ext_settings().jruby_jar();
+    if b.kind == BappKind::Ruby && !jruby().is_some_and(|p| p.is_file()) {
+        return Err("a Ruby BApp needs a complete JRuby JAR: set its location under Extensions > Extensions settings, Ruby environment".into());
+    }
+    Ok(())
+}
+
+/// [`install`], from the bundle in `given` when there is one. It passes the
+/// same check as one from the store.
+pub(crate) fn install_given(
+    shared: &Arc<Shared>,
+    b: &Bapp,
+    given: Option<&Given<'_>>,
+    with: &Install<'_>,
+) -> Result<String, StoreError> {
     let name = &b.name;
     let Some(_busy) = Busy::claim(shared, &b.uuid) else {
         return Err(format!("{name} is already being installed").into());
@@ -733,31 +775,31 @@ fn install(shared: &Arc<Shared>, b: &Bapp, with: &Install<'_>) -> Result<String,
         shared.log(&format!("BApp Store: could not install {name}: {e}"));
         e
     };
-    if b.kind == BappKind::Python {
-        (with.jython)(shared)
-            .map_err(|e| failed(format!("Jython is needed and could not be set up: {e}").into()))?;
+    ready_for(shared, b, with).map_err(failed)?;
+    let mut item = match given {
+        None => download(shared, b, &with.store),
+        Some(given) => (with.store.check)(given.bytes, b).and_then(|checked| {
+            let dir = with.store.dir.join(&b.uuid).join(b.serial.to_string());
+            keep(shared, b, given.bytes, &checked, &dir)
+        }),
     }
-    let jruby = || crate::ext_store::load_ext_settings().jruby_jar();
-    if b.kind == BappKind::Ruby && !jruby().is_some_and(|p| p.is_file()) {
-        return Err(failed(
-            "a Ruby BApp needs a complete JRuby JAR: set its location under Extensions > Extensions settings, Ruby environment".into(),
-        ));
-    }
-    let mut item = download(shared, b, &with.store).map_err(failed)?;
+    .map_err(failed)?;
     let old = take_installed(shared, &b.uuid, &item.source);
     if let Some(old) = &old {
         item.enabled = old.entry.enabled;
         item.routing = old.entry.routing.clone();
         item.auto_reload = old.entry.auto_reload;
     }
+    if let Some(given) = given {
+        item.enabled = true;
+        item.routing = given.routing.clone();
+    }
     let source = item.source.clone();
     let on = item.enabled;
     let loaded = match (with.start)(shared, item) {
         Ok(loaded) => loaded,
         Err(e) => {
-            shared.log(&format!(
-                "BApp Store: {name} was downloaded but did not load: {e}"
-            ));
+            shared.log(&format!("BApp Store: {name} did not load: {e}"));
             if let Some(old) = old {
                 put_back(shared, name, &source, old, with);
             }
@@ -915,7 +957,7 @@ pub fn removed_in_background(shared: &Arc<Shared>, source: &str) {
 }
 
 /// An install from the store itself, into the user's extension list.
-fn online() -> Install<'static> {
+pub(crate) fn online() -> Install<'static> {
     Install {
         store: Source::online(),
         jython: &ensure_jython,

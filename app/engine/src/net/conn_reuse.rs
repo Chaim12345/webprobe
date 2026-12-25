@@ -467,8 +467,9 @@ pub fn send_tls_raw_with(
             ..Upstream::default()
         };
     }
-    let request = jar_request(shared, ctx, host, true, request);
-    let request = match session_request(shared, ctx, port, true, request) {
+    let built = request;
+    let request = jar_request(shared, ctx, host, true, built);
+    let request = match session_request(shared, ctx, built, port, true, request) {
         Ok(request) => request,
         Err(error) => {
             return Upstream {

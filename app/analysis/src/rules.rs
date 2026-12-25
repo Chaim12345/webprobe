@@ -394,6 +394,43 @@ fn apply_with<'a>(
     }
 }
 
+/// A span of a message, and what goes in its place.
+pub type MessageEdit = (Range<usize>, Vec<u8>);
+
+/// The matches of `pattern` anywhere in `message` (the request line, the
+/// headers or the body, as in Burp's session rule action "Replace matching
+/// parts of the request") and what goes in the place of each, in order.
+/// Literal text and, with `is_regex`, an expression are read as in
+/// [`MrRule`], but over the whole message: as in Java, `.` stops at either
+/// byte of a line end.
+pub fn edits_in_message(
+    message: &[u8],
+    (pattern, is_regex): (&str, bool),
+    replacement: &str,
+) -> Result<Vec<MessageEdit>, &'static str> {
+    if pattern.is_empty() {
+        return Ok(Vec::new());
+    }
+    let build = |pattern: &str| {
+        let mut builder = RegexBuilder::new(pattern);
+        builder.unicode(false).crlf(true).build().ok()
+    };
+    let (regex, replacement) = if is_regex {
+        let regex = build(pattern).ok_or("the expression to match is not valid")?;
+        let replacement = java_replacement(replacement, regex.captures_len());
+        (regex, replacement)
+    } else {
+        let regex = build(&regex::escape(pattern)).ok_or("the text to match is too long")?;
+        (regex, replacement.replace('$', "$$"))
+    };
+    let edits = regex.captures_iter(message).filter_map(|found| {
+        let mut text = Vec::new();
+        found.expand(replacement.as_bytes(), &mut text);
+        Some((found.get(0)?.range(), text))
+    });
+    Ok(edits.collect())
+}
+
 /// An edit of a rule list from the rules table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuleEdit {
