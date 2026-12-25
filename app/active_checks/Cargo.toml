@@ -9,15 +9,11 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
-[features]
-# F-22: forwards the engine's agent support to the moved agent tests.
-agent = ["webprobe-engine/agent"]
-
 [dependencies]
 webprobe-analysis = { path = "../analysis" }
 webprobe-codec = { path = "../codec" }
 webprobe-collab = { path = "../collab" }
-webprobe-engine = { path = "../engine" }
+webprobe-engine-base = { path = "../engine" }
 webprobe-h2 = { path = "../h2" }
 webprobe-js-static = { path = "../js_static" }
 webprobe-scan-state = { path = "../scan_state" }
@@ -42,5 +38,5 @@ tracing.workspace = true
 [dev-dependencies]
 webprobe-intruder = { path = "../intruder" }
 base64.workspace = true
-webprobe-engine = { path = "../engine", features = ["test-ca", "test-support"] }
+webprobe-engine-base = { path = "../engine", features = ["test-ca", "test-support"] }
 webprobe-passive-checks = { path = "../passive_checks" }

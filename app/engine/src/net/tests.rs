@@ -6998,7 +6998,7 @@ fn grpc_trailers_reach_an_h2_client_as_trailers() {
 /// `qa/f27-grpc-2026-12-11/grpc_client.py`) makes a unary call through the
 /// proxy listener and gets the status from the trailers. Needs python3 with
 /// grpcio, so it runs on request:
-/// `cargo test -p webprobe-engine --lib grpc_client_interop -- --ignored`.
+/// `cargo test -p webprobe-engine-base --lib grpc_client_interop -- --ignored`.
 #[test]
 #[ignore = "needs python3 with grpcio"]
 fn grpc_client_interop_through_the_proxy() {

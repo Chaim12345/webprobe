@@ -84,7 +84,7 @@ keychain = ["webprobe-core/keychain"]
 # `webprobe-headless tools|tool|openapi|mcp`, the REST API's tool endpoints
 # and `webprobe-mcp`. On by default (owner request, 2026-12-17): a client
 # must be able to drive WebProbe without the window. No new dependencies.
-agent = ["webprobe-active-checks/agent", "webprobe-core/agent", "webprobe-report/agent"]
+agent = ["webprobe-core/agent", "webprobe-report/agent"]
 # F-26 (#1317): team-server item identity at capture and annotation
 # (docs/specs/F-26-collaboration-server-design.md). Off by default.
 f26 = ["webprobe-core/f26", "webprobe-teamclient/f26"]
@@ -138,6 +138,7 @@ debug = "line-tables-only"
 resolver = "3"
 members = [
     "active_checks",
+    "agent",
     "analysis",
     "bambda",
     "bcheck",
@@ -148,6 +149,7 @@ members = [
     "core",
     "crawl",
     "engine",
+    "engine_facade",
     "ext_process",
     "glenv",
     "h2",

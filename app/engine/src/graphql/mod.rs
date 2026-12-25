@@ -17,11 +17,13 @@ use crate::net::{HistEntry, ScopeRules, Shared};
 use crate::scan::INTROSPECTION_QUERY;
 
 pub mod attacks;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture_tests;
 pub mod format;
 pub mod message;
 mod sdl;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
 
 /// Selection sets go this many levels down unless the caller says otherwise.
 pub const DEFAULT_DEPTH: usize = 3;
