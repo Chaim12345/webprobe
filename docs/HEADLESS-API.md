@@ -1061,6 +1061,23 @@ webprobe-headless tool api_request_send '{"collection": "ID", "request": "ID"}' 
   --origins https://api.test/ --api http://127.0.0.1:8080
 ```
 
+## JSON Web Tokens
+
+`jwt_decode`, `jwt_sign`, `jwt_attack`, `jwt_decrypt` and `jwt_encrypt` work on
+a token given as `token`, or found in a `message` or in a history row
+(`history_id`). They send nothing. A key is a `secret`, a `private_key` or
+`public_key` (PEM or JWK, or a file with `_path`), or a stored key named by
+`key_id`. `jwt_keys_edit` adds, generates, moves and removes keys in the
+user's key store (`jwt-keys.json` in the settings folder, the same file the
+desktop app uses); no tool returns key material. `docs/JWT-EDITOR.md` has the
+algorithms and the attacks.
+
+```sh
+webprobe-headless tool jwt_keys_edit '{"action": "generate", "name": "lab", "type": "EC P-256"}'
+webprobe-headless tool jwt_sign '{"token": "eyJ...", "claims": "{\"admin\":true}", "key_id": "lab"}'
+webprobe-headless tool jwt_decrypt '{"token": "eyJ...", "secret": "password"}'
+```
+
 ## GraphQL
 
 `graphql_operations` and `graphql_build_request` read a schema from an
@@ -1227,6 +1244,13 @@ optional `delay_ms` between them).
 | `issue_set_false_positive` | Mark an issue as a false positive, or clear the mark. |
 | `issues_list` | Issues currently in WebProbe's Issues list. |
 | `js_recon` | Endpoints and masked secrets in an origin's captured scripts and pages, or in fetched URLs and their scripts. |
+| `jwt_attack` | Forge a token in one step (none, embedded JWK, algorithm confusion, kid, zero signature, empty key, key URL) or try a word list as its HMAC secret. |
+| `jwt_decode` | Find the JSON Web Tokens of a message, decode them and, with a key, say whether each signature verifies. |
+| `jwt_decrypt` | Decrypt an encrypted token (JWE) with a private key, a shared key or a password. |
+| `jwt_encrypt` | Make an encrypted token from plaintext or wrap a signed token in one. |
+| `jwt_keys_edit` | Add, generate, move or remove a key of the user's JWT key store. |
+| `jwt_keys_list` | The stored JWT keys by id, name, type and public half, and where each is kept. |
+| `jwt_sign` | Edit a token's header and claims and sign it again with a secret or key, keep its signature or use alg none. |
 | `list_assets` | Hosts seen in proxy history and their request counts. |
 | `list_facts` | Facts recorded by workers, newest first. |
 | `list_findings` | All confirmed findings in this task. |
