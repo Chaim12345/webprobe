@@ -30,7 +30,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec::new(
             "authz_identities_set",
-            "Replace the identities of the authorization matrix, highest privilege first. Each has a name, the whole Cookie header value and/or headers to send, and further session headers to remove. Values are not written to the project file or returned by any tool. An identity can also sign itself in (a login request) and take values from the answers (rules) into its replays.",
+            "Replace the identities of the authorization matrix, highest privilege first. Each has a name, the whole Cookie header value and/or headers to send, and further session headers to remove. Values are not written to the project file or returned by any tool. An identity can also sign itself in (a login request) and take values from the answers (rules) into its replays. refused_if says what a refusal looks like when the application refuses with status 200. What is not given stays as it is.",
             schema(
                 json!({
                     "identities": {
@@ -38,8 +38,9 @@ pub fn specs() -> Vec<ToolSpec> {
                         "description": "{name, cookies: \"a=1; b=2\", headers: [{name, value} or \"Name: value\"], remove: [header names], login: \"raw request(s), '### https' before each over TLS\" or login_item: history id (sent as this identity before its first replay and again when its session is judged expired, whatever the method), keep_login: keep its credentials in the project (default false), login_env: environment variable holding the login, expired_if: response text meaning the session is over (default: status 401), rules: [{name, from: header|cookie|regex|json|field, expr: header/cookie/field name, regex with one group or JSON pointer, into: cookie|header|parameter|placeholder, field, format: \"Bearer {value}\"}]}",
                         "items": {"type": "object"},
                     },
+                    "refused_if": {"type": "string", "description": "an expression true of an answer that refuses access, as logger_rows takes them, e.g. status == 200 AND response.body contains \"access denied\"; empty takes it away. An answer it is true of is enforced, unless it is true of the original answer too."},
                 }),
-                &["identities"],
+                &[],
             ),
         ).changes(),
         ToolSpec::new(
@@ -87,9 +88,27 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
 }
 
 fn identities_set(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
-    let identities =
-        authz::parse_identities_for(ctx.shared, args.get("identities").unwrap_or(&Value::Null))
-            .map_err(|e| ToolError(e.to_string()))?;
+    let failed = |e: authz::AuthzError| ToolError(e.to_string());
+    let refused_if = args.get("refused_if");
+    if refused_if.is_some_and(|v| !v.is_string()) {
+        return Err(ToolError("refused_if is an expression, as text".into()));
+    }
+    let given = match (args.get("identities"), refused_if) {
+        (None, Some(_)) => None,
+        (list, _) => Some(
+            authz::parse_identities_for(ctx.shared, list.unwrap_or(&Value::Null))
+                .map_err(failed)?,
+        ),
+    };
+    // Both are read before either is put in force.
+    if let Some(text) = refused_if.and_then(Value::as_str) {
+        authz::set_refused_if(ctx.shared, text).map_err(failed)?;
+    }
+    if let Some(identities) = given {
+        authz::set_identities(ctx.shared, identities).map_err(failed)?;
+    }
+    let section = authz::current(ctx.shared);
+    let identities = &section.identities;
     let listed: Vec<Value> = identities
         .iter()
         .map(|i| {
@@ -103,8 +122,7 @@ fn identities_set(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
             })
         })
         .collect();
-    authz::set_identities(ctx.shared, identities).map_err(|e| ToolError(e.to_string()))?;
-    Ok(json!({"identities": listed}).to_string())
+    Ok(json!({"identities": listed, "refused_if": section.refused_if}).to_string())
 }
 
 fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
@@ -259,6 +277,7 @@ fn results(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
         .collect();
     Ok(json!({
         "identities": section.identities.iter().map(|i| i.name.as_str()).chain([NONE_LABEL]).collect::<Vec<_>>(),
+        "refused_if": section.refused_if,
         "total": matching.len(),
         "rows": rows,
     })
@@ -309,6 +328,31 @@ mod tests {
                 assert!(!text.contains(secret), "{secret}: {text}");
             }
         }
+    }
+
+    #[test]
+    fn the_refusal_rule_is_set_by_itself_and_decides_the_verdict() {
+        use crate::authz::site_tests::{Site, proxied, shared_for};
+        let site = Site::start();
+        let shared = shared_for(&site);
+        proxied(&shared, &site, "GET", "/soft", 1);
+        let origins = [format!("http://127.0.0.1:{}/", site.port)];
+        let set = |args: Value| call(&shared, &origins, "authz_identities_set", args);
+        let (ok, text) = set(json!({"refused_if": "status >", "identities": []}));
+        assert!(!ok && text.contains("the refusal rule"), "{text}");
+        assert!(!set(json!({})).0);
+        let (ok, text) = set(json!({"refused_if": "response.body contains \"denied\""}));
+        assert!(ok, "{text}");
+        assert_eq!(authz::current(&shared).identities.len(), 2, "they stay");
+        assert!(!text.contains("user-session"), "{text}");
+        let (ok, text) = call(&shared, &origins, "authz_run", json!({"items": [1]}));
+        assert!(ok, "{text}");
+        assert!(
+            text.contains("\"without_credential\":\"enforced\""),
+            "{text}"
+        );
+        let (_, text) = call(&shared, &origins, "authz_results", json!({}));
+        assert!(text.contains("refused_if"), "{text}");
     }
 
     #[test]
