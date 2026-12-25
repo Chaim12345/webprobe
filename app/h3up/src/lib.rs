@@ -3,7 +3,7 @@
 //! [`send`] takes a raw HTTP/1.1-shaped request, sends it over QUIC and
 //! HTTP/3 to an endpoint the origin advertised in `Alt-Svc`, and returns
 //! the response in the HTTP/1.1 shape the HTTP/2 client also gives
-//! (`HTTP/1.1 200`, header lines, `Content-Length`, body), so history,
+//! (`HTTP/3 200 OK`, header lines, `Content-Length`, body), so history,
 //! the scanner and Repeater read it like any other. QUIC comes from quinn and HTTP/3 from h3; nothing
 //! here frames QUIC or QPACK by hand. Every call has a deadline, and the
 //! caller falls back to TCP on any error.
@@ -128,19 +128,31 @@ fn parse_request(raw: &[u8]) -> Result<Parsed, H3Error> {
     })
 }
 
-/// The response in the HTTP/1.1 shape the rest of the app reads, as the
-/// HTTP/2 client gives it: `HTTP/1.1 <status>`, the header lines without
-/// framing or connection headers, then `Content-Length` and the body. The
-/// caller records the protocol (`HTTP/3`) beside it.
+/// The version in the status line of a recorded HTTP/3 response. A client
+/// that speaks HTTP/1.1 gets `HTTP/1.1` on the wire.
+pub const RECORDED: &str = "HTTP/3";
+
+/// The response in the HTTP/1 text shape the rest of the app reads, as the
+/// HTTP/2 client gives it: `HTTP/3 <status>` with the usual phrase for the
+/// code, the header lines without framing or connection headers, then
+/// `Content-Length` and the body.
 pub fn render_response(head: &http::Response<()>, body: &[u8]) -> Vec<u8> {
-    let mut out = render_head(head, &format!("Content-Length: {}\r\n", body.len()));
+    let mut out = render_head(
+        RECORDED,
+        head,
+        &format!("Content-Length: {}\r\n", body.len()),
+    );
     out.extend_from_slice(body);
     out
 }
 
-/// The head of [`render_response`], with `framing` as its framing header.
-fn render_head(head: &http::Response<()>, framing: &str) -> Vec<u8> {
-    let mut out = format!("HTTP/1.1 {}\r\n", head.status().as_u16()).into_bytes();
+/// The head of [`render_response`] under `version`, with `framing` as its
+/// framing header.
+fn render_head(version: &str, head: &http::Response<()>, framing: &str) -> Vec<u8> {
+    let status = head.status();
+    let phrase = status.canonical_reason();
+    let phrase = phrase.map(|p| format!(" {p}")).unwrap_or_default();
+    let mut out = format!("{version} {}{phrase}\r\n", status.as_u16()).into_bytes();
     for (name, value) in head.headers() {
         let lower = name.as_str();
         if lower == "content-length" || DROPPED.contains(&lower) {
@@ -435,14 +447,14 @@ async fn request(
         to_first_byte,
         to_end: sent_at.elapsed(),
     };
-    let bare = render_head(&head, "");
+    let bare = render_head(RECORDED, &head, "");
     if let Some(sink) = sink.as_deref_mut() {
         match sink.head(&bare) {
             BodyMode::Buffer => {}
             // The dropped stream tells the server to stop.
             BodyMode::HeadOnly => return Ok(timed(bare)),
             BodyMode::Stream if is_head || matches!(head.status().as_u16(), 204 | 304) => {
-                let sent = sink.wire(&render_head(&head, "Content-Length: 0\r\n"));
+                let sent = sink.wire(&render_head("HTTP/1.1", &head, "Content-Length: 0\r\n"));
                 sink.end(sent.is_ok());
                 return Ok(timed(bare));
             }
@@ -496,7 +508,11 @@ async fn stream_body<S: h3::quic::RecvStream>(
         .idle_timeout_ms()
         .map_or(idle, webprobe_support::dns::wait);
     let mut taken = sink
-        .wire(&render_head(head, "Transfer-Encoding: chunked\r\n"))
+        .wire(&render_head(
+            "HTTP/1.1",
+            head,
+            "Transfer-Encoding: chunked\r\n",
+        ))
         .is_ok();
     if taken && !held.is_empty() {
         taken = pass_chunk(sink, &held);
