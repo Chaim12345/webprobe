@@ -2,7 +2,7 @@
 //! Intruder request is replaced by the converted text when the request is
 //! sent (docs/CONVERSION-TAGS.md has the syntax). A tag is a Decoder
 //! operation under the Decoder's own name, so the two never drift apart; or
-//! one of the tags with arguments (`conversion_tags/ops.rs`: keyed hashes,
+//! one of the tags with arguments (`webprobe_codec::arg_ops`: keyed hashes,
 //! encryption, text operations); or a tag the user defined from other tags.
 //! A user's tag is data, never a program: see [`CustomTag`].
 //!
@@ -16,14 +16,14 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
-use webprobe_codec::decoder_ops::{self, Op};
+use webprobe_codec::arg_ops as ops;
+use webprobe_codec::decoder_ops::{self, DecodeError, Op};
 use webprobe_intruder::intruder::Template;
 use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
 use crate::net::Shared;
 
-mod ops;
 mod rules;
 pub use rules::{RuleTags, install, marked_template, rule_tags, session_value};
 
@@ -33,7 +33,7 @@ pub use crate::conversion_tag_defs::CustomTag;
 pub const MAX_DEPTH: usize = 16;
 /// The most bytes all the tags of one request may produce together, inner
 /// results included: a few nested encodings grow without this.
-pub const MAX_CONVERTED: usize = 16 * 1024 * 1024;
+pub const MAX_CONVERTED: usize = ops::MAX_OUTPUT;
 /// The most tags one request may convert, those inside the user's own tags
 /// counted each time they run.
 pub const MAX_STEPS: usize = 10_000;
@@ -210,7 +210,7 @@ fn arguments(
     input: &[u8],
     from: usize,
     params: Option<&[String]>,
-) -> Result<(Vec<Arg>, usize), ops::Refused> {
+) -> Result<(Vec<Arg>, usize), DecodeError> {
     let mut args = Vec::new();
     let mut i = from;
     let spaces = |mut i: usize| {
@@ -972,16 +972,7 @@ pub fn escape(text: &[u8]) -> Cow<'_, [u8]> {
 }
 
 /// The tag name of a Decoder operation.
-pub fn name_of(op: Op) -> String {
-    match op {
-        Op::Hash(spec) => format!("hash:{}", spec.label),
-        _ => decoder_ops::OP_NAMES
-            .iter()
-            .find(|(_, o)| *o == op)
-            .map(|(name, _)| (*name).to_string())
-            .unwrap_or_default(),
-    }
-}
+pub use webprobe_codec::decoder_ops::op_name as name_of;
 
 /// `text` inside the tag of `op`.
 pub fn wrap(op: Op, text: &str) -> String {

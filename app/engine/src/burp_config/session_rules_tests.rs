@@ -645,3 +645,31 @@ fn burps_rule_with_every_kind_of_authentication_is_read() {
         assert!(!text.contains(secret), "{secret}");
     }
 }
+
+/// #2111: a settings file names an action of the library.
+#[test]
+fn an_action_of_the_library_is_read_by_its_name() {
+    let at = std::env::temp_dir().join(format!("wp-saved-file-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&at);
+    let library = Library::at(at.clone());
+    let from = SessionRule {
+        action: "run macro".into(),
+        value: "log in".into(),
+        ..SessionRule::new()
+    };
+    let item = SavedAction::of(&from, false);
+    library.save(Kind::SessionAction, "login", &item).unwrap();
+    let mut notes = Vec::new();
+    let serials = [(1, "log in".to_string())];
+    let rule = saved_action(&library, "login", &serials, &mut notes).unwrap();
+    assert_eq!(
+        (rule.action.as_str(), rule.value.as_str()),
+        ("run macro", "log in")
+    );
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(saved_action(&library, "login", &[], &mut notes).is_some());
+    assert!(saved_action(&library, "other", &serials, &mut notes).is_none());
+    let _ = std::fs::remove_dir_all(&at);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("no macro") && notes[1].contains("skipped"));
+}

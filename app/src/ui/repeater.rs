@@ -874,14 +874,9 @@ pub(crate) fn run_repeater_action(
             let origin = crate::engagement::origin_of(&e);
             let path = e.path.split('?').next().unwrap_or("/");
             match action {
-                RepAction::FindReferences if app.eng.job.is_some() => feedback::toast(
-                    feedback::Level::Info,
-                    "Another site map tool is running: stop it or wait for it first",
-                ),
                 RepAction::FindReferences => {
-                    use crate::engagement::{Find, ToolJob};
-                    let job = ToolJob::find(&app.shared, Find::References, &origin, &e.path);
-                    app.eng.job = Some(job);
+                    let address = format!("{origin}{}", e.path);
+                    crate::search_view::locate(app, SearchKind::References, address, String::new());
                 }
                 RepAction::DiscoverContent => app.eng.discovery.open_for(&origin, path),
                 RepAction::ScheduleTask => {

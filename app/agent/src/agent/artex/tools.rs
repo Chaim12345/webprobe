@@ -409,6 +409,8 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
             schema(
                 json!({
                     "q": str_prop("text to find (case-insensitive substring unless the options below say otherwise)"),
+                    "kind": str_prop("what to find: text (default), comments or scripts (q may be empty for all of them), references (q is an address: https://host/path, host or /path) or parameters (q is in a name, a value or name=value)"),
+                    "below": str_prop("only items at this address or below it: https://host/path, host or /path"),
                     "limit": int_prop("max rows, default 20"),
                     "regex": bool_prop("q is a regular expression"),
                     "case_sensitive": bool_prop("match case, default false"),
@@ -418,7 +420,7 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
                     "in_response_headers": bool_prop("search response headers, default true"),
                     "in_response_body": bool_prop("search response bodies, default true"),
                     "tools": arr_prop(
-                        "tools to search: proxy, repeater, scanner, websockets; default [\"proxy\"]",
+                        "tools to search: proxy, repeater, scanner, websockets, sitemap (crawled pages); default [\"proxy\"]",
                         "string",
                     ),
                     "source": str_prop("of HTTP history (tool proxy), only rows from this source: proxy, scanner or crawler; default every row"),
@@ -567,7 +569,9 @@ fn target_analyze(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
 /// scope. The old arguments (`q`, `limit`) mean what they did: a
 /// case-insensitive substring over Proxy history requests and responses.
 fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
-    use crate::search::{SearchOptions, SearchProgress, SearchSource, SearchTools};
+    use crate::search::{
+        Address, SearchKind, SearchOptions, SearchProgress, SearchSource, SearchTools,
+    };
     let flag = |name: &str, default: bool| {
         args.get(name)
             .and_then(serde_json::Value::as_bool)
@@ -579,12 +583,34 @@ fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
         for name in names {
             let Some(source) = name.as_str().and_then(SearchSource::parse) else {
                 return ToolOutcome::err(format!(
-                    "unknown tool {name}: use proxy, repeater, scanner or websockets"
+                    "unknown tool {name}: use proxy, repeater, scanner, websockets or sitemap"
                 ));
             };
             *tools.slot(source) = true;
         }
     }
+    let kind = match as_str(args.get("kind")) {
+        None => SearchKind::Text,
+        Some(name) => match SearchKind::parse(name) {
+            Some(kind) => kind,
+            None => {
+                return ToolOutcome::err(format!(
+                    "unknown kind {name}: use text, comments, scripts, references or parameters"
+                ));
+            }
+        },
+    };
+    let below = match as_str(args.get("below")) {
+        None | Some("") => None,
+        Some(text) => match Address::parse(text) {
+            Some(address) => Some(address),
+            None => {
+                return ToolOutcome::err(format!(
+                    "below: {text} is not an address, such as https://host/path, host or /path"
+                ));
+            }
+        },
+    };
     // #1666: `source` narrows the HTTP history rows to one tool's.
     let history_source = match as_str(args.get("source")) {
         None => None,
@@ -611,6 +637,9 @@ fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
         in_scope_only: ctx.scope.has_includes(),
         max_hits: (as_u64(args.get("limit")).unwrap_or(20) as usize).max(1),
         history_source,
+        kind,
+        below,
+        ..Default::default()
     };
     let progress = SearchProgress::default();
     let mut hits = Vec::new();

@@ -1434,6 +1434,7 @@ mod tests {
         let config = ScanConfig {
             disabled_checks: ["off".to_string()].into(),
             parallel_timing: true,
+            desync_checks: true,
             static_js: true,
             static_js_seconds: 7,
             disabled_insertion: ["cookie".to_string()].into(),

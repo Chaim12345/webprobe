@@ -338,13 +338,72 @@ pub fn allow_unsigned(allowed: bool) {
 /// Check each BApp file that a run was given and make the copy that is loaded
 /// in its place. The error lists every file that cannot be loaded.
 pub fn check_for_run(shared: &Shared, given: &[Installed]) -> Result<(), Vec<String>> {
+    let is_ours = |i: &Installed| i.kind == Kind::Java && is_bundle(&i.source);
+    if !given.iter().any(is_ours) {
+        return Ok(());
+    }
+    let dir = run_dir().map_err(|e| vec![format!("a folder for BApp files: {e}")])?;
+    let store = bapp_store::load_cached().map(|(list, _)| list);
     let allowed = UNSIGNED_ALLOWED.load(Ordering::SeqCst);
-    check_for_run_in(shared, given, &files_dir(), allowed)
+    check_for_run_in(shared, given, &store.unwrap_or_default(), &dir, allowed)
+}
+
+/// The folder for the copies of this process, which it holds until it ends.
+fn run_dir() -> std::io::Result<PathBuf> {
+    static HELD: Mutex<Option<RunFolder>> = Mutex::new(None);
+    let mut held = HELD.lock();
+    if held.is_none() {
+        let runs = crate::paths::Lookup::process().data_dir().join("bapp-runs");
+        *held = Some(RunFolder::new(&runs)?);
+    }
+    Ok(held.as_ref().map(|h| h.dir.clone()).unwrap_or_default())
+}
+
+/// A folder that no other process deletes while this is held. The system lets
+/// go of the lock when the process ends, in whatever way.
+struct RunFolder {
+    dir: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl RunFolder {
+    /// A new folder in `runs`, where those of runs that have ended are deleted.
+    fn new(runs: &Path) -> std::io::Result<RunFolder> {
+        std::fs::create_dir_all(runs)?;
+        for entry in std::fs::read_dir(runs)?.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "lock") {
+                continue;
+            }
+            let Ok(lock) = std::fs::File::open(&path) else {
+                continue;
+            };
+            if lock.try_lock().is_err() {
+                continue;
+            }
+            // Held until the folder is gone: a run that starts waits for it.
+            // What cannot be deleted is left for the next run.
+            let dir = path.with_extension("");
+            let gone = !dir.exists() || std::fs::remove_dir_all(&dir).is_ok();
+            drop(lock);
+            if gone {
+                let _ = webprobe_support::files::remove(&path);
+            }
+        }
+        let id = format!("{}-{:08x}", std::process::id(), rand::random::<u32>());
+        let dir = runs.join(id);
+        // Held before the folder is there: one without a lock is never deleted.
+        let lock = std::fs::File::create_new(dir.with_extension("lock"))?;
+        lock.lock()?;
+        std::fs::create_dir(&dir)?;
+        Ok(RunFolder { dir, _lock: lock })
+    }
 }
 
 fn check_for_run_in(
     shared: &Shared,
     given: &[Installed],
+    store: &[Bapp],
     dir: &Path,
     allowed: bool,
 ) -> Result<(), Vec<String>> {
@@ -358,6 +417,13 @@ fn check_for_run_in(
             if file.signature != Signature::Good && !allowed {
                 let why = file.questions_with(shared, &[]).remove(0);
                 return Err(format!("{why} --allow-unsigned-bapps loads it all the same").into());
+            }
+            let is_withdrawn = |b: &Bapp| b.uuid == file.bapp.uuid && b.revoked;
+            if store.iter().any(is_withdrawn) {
+                shared.log(&format!(
+                    "BApp file: PortSwigger has withdrawn {} from the store; it is loaded for this run",
+                    file.bapp.name
+                ));
             }
             kept(shared, &file, dir)
         });
@@ -708,21 +774,21 @@ mod tests {
                 source: source.clone(),
                 ..Default::default()
             }];
-            let refused = check_for_run_in(&shared, &given, &dir, false).unwrap_err();
+            let refused = check_for_run_in(&shared, &given, &[], &dir, false).unwrap_err();
             assert!(refused.len() == 1 && refused[0].contains("--allow-unsigned-bapps"));
             assert_eq!(
                 check_before_start(&source).unwrap(),
                 source,
                 "no copy was made"
             );
-            check_for_run_in(&shared, &given, &dir, true).unwrap();
+            check_for_run_in(&shared, &given, &[], &dir, true).unwrap();
             let copy = check_before_start(&source).unwrap();
             assert!(copy.ends_with("main.py"), "{copy}");
             // The second run uses what the first unpacked.
-            check_for_run_in(&shared, &given, &dir, true).unwrap();
+            check_for_run_in(&shared, &given, &[], &dir, true).unwrap();
             assert_eq!(check_before_start(&source).unwrap(), copy);
             std::fs::write(&path, unsigned(b"class BurpExtender: pass # 2\n")).unwrap();
-            check_for_run_in(&shared, &given, &dir, true).unwrap();
+            check_for_run_in(&shared, &given, &[], &dir, true).unwrap();
             assert_ne!(check_before_start(&source).unwrap(), copy);
         }
         // Not a bundle: nothing to check.
@@ -731,8 +797,49 @@ mod tests {
             source: "/x/a.jar".into(),
             ..Default::default()
         }];
-        check_for_run_in(&shared, &jar, &dir, false).unwrap();
+        check_for_run_in(&shared, &jar, &[], &dir, false).unwrap();
         assert_eq!(check_before_start("/x/a.jar").unwrap(), "/x/a.jar");
+    }
+
+    /// A run's folder stays while the run has it, and goes with a later run.
+    #[test]
+    fn a_runs_copies_are_deleted_by_a_later_run_and_not_while_in_use() {
+        let folder = Folder::new();
+        let runs = folder.0.join("bapp-runs");
+        let first = RunFolder::new(&runs).unwrap();
+        std::fs::write(first.dir.join("a.py"), "x").unwrap();
+        let second = RunFolder::new(&runs).unwrap();
+        assert!(first.dir.join("a.py").is_file() && second.dir.is_dir());
+        let ended = first.dir.clone();
+        drop(first);
+        let third = RunFolder::new(&runs).unwrap();
+        assert!(!ended.exists() && !ended.with_extension("lock").exists());
+        assert!(second.dir.is_dir() && third.dir.is_dir());
+    }
+
+    /// A run has nobody to ask about a BApp that was withdrawn: it says so.
+    #[test]
+    fn a_withdrawn_bapp_is_named_in_the_log_of_a_run() {
+        let folder = Folder::new();
+        let shared = Shared::in_memory();
+        let manifest = format!("Uuid: {UUID}\nName: Alpha\nExtensionType: 1\n");
+        let path = folder.file(
+            "x.bapp",
+            &zip_of(&[("BappManifest.bmf", manifest.as_bytes(), false)]),
+        );
+        let given = [Installed {
+            kind: Kind::Java,
+            source: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        }];
+        let mut listed = BundleFile::read(&path).unwrap().bapp;
+        let said = || shared.events.lock().iter().any(|e| e.contains("withdrawn"));
+        let dir = folder.0.join("run");
+        check_for_run_in(&shared, &given, &[listed.clone()], &dir, true).unwrap();
+        assert!(!said());
+        listed.revoked = true;
+        check_for_run_in(&shared, &given, &[listed], &dir, true).unwrap();
+        assert!(said());
     }
 
     /// Only a script that WebProbe unpacked is described by the bundle beside

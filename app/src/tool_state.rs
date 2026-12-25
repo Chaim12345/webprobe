@@ -3,6 +3,7 @@ use crate::sent::Sent;
 use crate::{analysis, compare, decoder_ops, net, seq_bits, sync::Mutex, table};
 use eframe::egui;
 use std::sync::Arc;
+use webprobe_core::steps::Step;
 
 pub struct ComparerState {
     /// Comparer items (shown in both tables), selections, comparison window.
@@ -371,13 +372,33 @@ impl Default for ComparerState {
     }
 }
 
+/// One stage of the Decoder below its input.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct DecoderStage {
+    /// Bytes, so a lone non-UTF-8 byte passes through exactly (#958).
+    pub bytes: Vec<u8>,
+    /// Shown as hex.
+    pub hex: bool,
+    /// What made it. None for a stage of an older project.
+    pub step: Option<Step>,
+}
+
 #[derive(Default)]
 pub struct DecoderState {
     /// Decoder: the input pane shows hex.
     pub hex: bool,
-    /// Decoder stages after the input: (bytes, hex view). Stages hold
-    /// bytes, so a lone non-UTF-8 byte passes through exactly (#958).
-    pub chain: Vec<(Vec<u8>, bool)>,
+    /// The stages after the input.
+    pub chain: Vec<DecoderStage>,
+    /// The operation whose arguments are being filled in, and the stage it
+    /// will read.
+    pub form: Option<(usize, Step)>,
+    /// The rest of a recipe that waits for the arguments in `form`.
+    pub pending: Vec<webprobe_core::saved_items::RecipeStep>,
+    /// The saved recipes (#2095).
+    pub saved: crate::saved_items_ui::SavedItems,
+    /// The key store, for an operation whose key is given by its name. The
+    /// page sets it; None (a test) has no stored key.
+    pub keys: Option<webprobe_core::jwt_keys::JwtKeyStore>,
     pub input: Vec<u8>,
     pub results: Vec<(String, String)>,
     /// Latest Decoder output (P-07).
