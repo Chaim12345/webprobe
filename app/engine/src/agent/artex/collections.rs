@@ -53,7 +53,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "api_collection_import",
-            "Import a Postman collection (v2.0/v2.1), an OpenAPI 3 / Swagger 2 document (JSON or YAML), a HAR, an Insomnia v4 export, a Bruno collection export, curl command lines or one raw HTTP request as a saved collection. Returns the new collection's id and counts, and in not_carried_over what the document has and the collection has not. Nothing is sent and no file the document names is read.",
+            "Import a Postman collection (v2.0/v2.1), an OpenAPI 3 / Swagger 2 document (JSON or YAML), a HAR, an Insomnia export (v4 JSON or v5 YAML), a Bruno collection export, curl command lines or one raw HTTP request as a saved collection. Returns the new collection's id and counts, and in not_carried_over what the document has and the collection has not. Nothing is sent and no file the document names is read.",
             schema(
                 json!({
                     "format": {"type": "string", "enum": ["postman", "openapi", "har", "insomnia", "bruno", "curl", "raw"]},
