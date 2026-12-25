@@ -78,7 +78,7 @@ pub const ACTIONS: &[ActionDef] = &[
     a(
         "explain_this",
         "Explain selected text",
-        "Burp AI",
+        "WebProbe AI",
         "Ctrl+E",
         Support::Wired,
     ),
