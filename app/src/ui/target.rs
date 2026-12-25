@@ -4164,7 +4164,7 @@ mod site_selection_tests {
         let tools: Vec<&str> = crate::engagement::ENGAGEMENT_TOOLS
             .iter()
             .map(|(label, ..)| *label)
-            .take(8)
+            .take(9)
             .collect();
         assert_eq!(
             tools,
@@ -4176,6 +4176,7 @@ mod site_selection_tests {
                 "Analyze target",
                 "Discover content",
                 "Schedule task",
+                "Simulate manual testing",
                 "Generate CSRF PoC",
             ]
         );

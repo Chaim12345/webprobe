@@ -352,6 +352,38 @@ webprobe-headless clickbandit --check response.txt  # can this saved response be
 `--check` reads a response as it came off the wire and says whether
 `X-Frame-Options` or a `frame-ancestors` policy stops other sites from framing
 the page. It ends with 0 when the page can be framed and with 2 when not.
+## Simulate manual testing
+
+`webprobe-headless simulate --project FILE` is Engagement tools > Simulate
+manual testing for a saved project: requests that look like a tester trying
+things by hand. Each is a recorded request of the project with the value of
+one parameter replaced by a common test input, sent one at a time at
+irregular intervals. No answer is read.
+
+Without `--send` it prints the hosts it would send to and what it leaves out,
+and sends nothing.
+
+```sh
+webprobe-headless simulate --project shop.wpproj                  # the plan only
+webprobe-headless simulate --project shop.wpproj --scope-urls scope.txt --send
+webprobe-headless simulate --project shop.wpproj --below https://shop.test/cart/ \
+    --max-requests 20 --min-gap 5 --max-gap 60 --send
+```
+
+The limits are the same as in the app, and the command cannot switch them
+off:
+
+- Only requests the scope includes: the project's scope, with the rules of
+  `--scope-urls` and `--scope-exclude-urls` added. An empty scope includes
+  nothing.
+- Only recorded requests. One without a parameter is left out.
+- GET, HEAD and OPTIONS, unless `--other-methods` is given.
+- The inputs are a fixed list of harmless ones; `--json` lists them.
+- At most 500 requests (`--max-requests`, 50 by default), at least a second
+  apart (`--min-gap`, `--max-gap`, in seconds).
+
+Ctrl-C stops it. It ends with 1 when there is nothing to send or the target
+stops answering.
 
 ## ASP.NET ViewState
 
