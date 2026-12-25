@@ -148,6 +148,7 @@ use row_cache::RowCache;
 mod rules_ui;
 mod save_as;
 mod save_dir;
+mod saved_items_ui;
 use webprobe_core::scan;
 use webprobe_core::scan_config;
 use webprobe_core::seq_bits;

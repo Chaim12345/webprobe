@@ -2936,7 +2936,19 @@ mod save_restore_tests {
             ..Default::default()
         });
         app.decoder.input = "a".into();
-        app.decoder.chain = vec![("b".into(), true), ("c".into(), false)];
+        let stages = vec![
+            crate::tool_state::DecoderStage {
+                bytes: b"b".to_vec(),
+                hex: true,
+                step: None,
+            },
+            crate::tool_state::DecoderStage {
+                bytes: b"c".to_vec(),
+                hex: false,
+                step: Some(webprobe_core::steps::Step::plain("rot13")),
+            },
+        ];
+        app.decoder.chain = stages.clone();
         // A finished attack's one row, as the results window would show it.
         let run = webprobe_core::intruder_run::RunState::restored(
             webprobe_core::intruder::Template::parse("GET /?p=§1§ HTTP/1.1\r\n\r\n").unwrap(),
@@ -2986,10 +2998,7 @@ mod save_restore_tests {
         assert_eq!(logger[0].source, "proxy");
         assert_eq!(logger[0].hist_id, Some(5));
         assert_eq!(logger[1].source, "repeater", "derived from the tool");
-        assert_eq!(
-            fresh.decoder.chain,
-            vec![("b".into(), true), ("c".into(), false)]
-        );
+        assert_eq!(fresh.decoder.chain, stages);
         let run = fresh
             .intr
             .x

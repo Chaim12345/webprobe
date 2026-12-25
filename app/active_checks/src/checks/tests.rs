@@ -5969,7 +5969,10 @@ fn request_smuggling_check_reports_h2_te_over_https() {
     crate::test_checks();
     let port = h2_downgrade_lab(Downgrade::PassTe);
     let shared = crate::net::Shared::in_memory();
-    let mut cfg = crate::scan_config::ScanConfig::default();
+    let mut cfg = crate::scan_config::ScanConfig {
+        desync_checks: true,
+        ..Default::default()
+    };
     for (id, ..) in crate::scan::check_catalogue() {
         if id != "active.request-smuggling-timeout" {
             cfg.disabled_checks.insert(id.into());
@@ -6081,7 +6084,10 @@ fn request_smuggling_check_does_not_take_a_closed_connection_for_a_hang() {
     let closed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let port = closes_on_a_bad_chunk(closed.clone());
     let shared = crate::net::Shared::in_memory();
-    let mut cfg = crate::scan_config::ScanConfig::default();
+    let mut cfg = crate::scan_config::ScanConfig {
+        desync_checks: true,
+        ..Default::default()
+    };
     for (id, ..) in crate::scan::check_catalogue() {
         if id != "active.request-smuggling-timeout" {
             cfg.disabled_checks.insert(id.into());

@@ -15,3 +15,7 @@ base64.workspace = true
 brotli = "7"
 flate2.workspace = true
 ruzstd = "0.9"
+serde_json.workspace = true
+# AES of Decoder and the conversion tags (arg_ops.rs): AES-GCM, and through its
+# `aes` block cipher AES-CBC and AES-ECB.
+aes-gcm = "0.11"
