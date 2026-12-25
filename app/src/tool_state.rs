@@ -867,8 +867,6 @@ mod repeater_body_tests {
 mod comparer_selection_tests {
     use super::ComparerState;
 
-    /// #1875: a comparison is made on a worker, and one of items that were
-    /// taken away meanwhile is given up.
     /// #2094: the list is filtered by the text of the items, and an item keeps
     /// the request it came with while others go.
     #[test]
@@ -897,6 +895,8 @@ mod comparer_selection_tests {
         assert_eq!(c.sent_of(0), None);
     }
 
+    /// #1875: a comparison is made on a worker, and one of items that were
+    /// taken away meanwhile is given up.
     #[test]
     fn a_comparison_opens_its_window_when_it_is_made() {
         let ctx = eframe::egui::Context::default();
