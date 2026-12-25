@@ -50,6 +50,7 @@ fn offer_reflections(app: &mut App, response: &net::TabResponse) {
             wire: (tab.response_sources.get(tab.hist_pos).cloned().flatten()).map(|s| s.request),
             selected: crate::repeater_ops::selected_text(&tab.request, sel),
             response: response.clone(),
+            read: |bytes| crate::msgpane::display_text(bytes).into_owned(),
         },
     );
 }

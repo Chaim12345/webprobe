@@ -493,7 +493,7 @@ impl FrameWork {
     }
 }
 
-pub(crate) type Lines = std::sync::Arc<Vec<(LineKind, String)>>;
+type Lines = crate::reflections_ui::Lines<LineKind>;
 type LineRanges = std::sync::Arc<Vec<Vec<(usize, usize)>>>;
 /// #1398 highlight ranges and where they fall in the lines (`None`: nowhere).
 type MarksCache = (Vec<(usize, usize)>, Option<LineRanges>);
@@ -2265,7 +2265,8 @@ pub fn message_pane_ex(
             let (bytes, clipped) = preview_of(full_bytes);
             if reflections && st.view >= 2 {
                 // No lines to mark: the button still counts.
-                st.reflections.found(ui.ctx(), "none", None);
+                st.reflections
+                    .found(ui.ctx(), "none", None::<&Lines>);
             }
             let scroll = egui::ScrollArea::both()
                 .id_salt(id)

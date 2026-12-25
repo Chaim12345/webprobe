@@ -4,7 +4,6 @@
 //! `webprobe_core::reflection`.
 
 use crate::background_view::{Build, FRAME_ROWS, Stop};
-use crate::msgpane::Lines;
 use crate::{net, theme};
 use eframe::egui::{self, RichText, Ui};
 use std::sync::Arc;
@@ -21,6 +20,9 @@ const MAX_MARKS: usize = 5_000;
 /// Values a tooltip names, of each group.
 const MAX_NAMED: usize = 20;
 
+/// The lines of a view, each with what kind of line it is.
+pub type Lines<K> = Arc<Vec<(K, String)>>;
+
 /// The exchange on screen.
 pub struct Asked {
     /// The request as it was typed.
@@ -29,6 +31,8 @@ pub struct Asked {
     pub wire: Option<String>,
     pub selected: Option<String>,
     pub response: net::TabResponse,
+    /// The response's bytes as the pane shows them.
+    pub read: fn(&[u8]) -> String,
 }
 
 /// The search of one response in one view.
@@ -117,11 +121,11 @@ fn named(names: &[&str]) -> String {
 
 /// Look for what `asked` sent: counted in the whole response, and marked in
 /// the `lines` of the view, whatever Pretty made of them.
-fn find(asked: &Asked, lines: Option<&Lines>, stop: &Stop) -> Found {
+fn find<K>(asked: &Asked, lines: Option<&Lines<K>>, stop: &Stop) -> Found {
     let stopped = || stop.is_set();
     let selected = asked.selected.as_deref();
     let looked_for = reflection::probes(&asked.request, asked.wire.as_deref(), selected);
-    let whole = crate::msgpane::display_text(&asked.response).replace("\r\n", "\n");
+    let whole = (asked.read)(&asked.response).replace("\r\n", "\n");
     let mut shown = String::new();
     let mut starts = Vec::new();
     for (_, line) in lines.iter().flat_map(|lines| lines.iter()) {
@@ -220,11 +224,11 @@ impl Slot {
 
     /// The search for the `lines` on screen (`None`: a view without text),
     /// which `view` names; `None` while it runs.
-    pub fn found(
+    pub fn found<K: Send + Sync + 'static>(
         &mut self,
         ctx: &egui::Context,
         view: &str,
-        lines: Option<&Lines>,
+        lines: Option<&Lines<K>>,
     ) -> Option<Arc<Found>> {
         let (key, asked) = self.asked.as_ref().filter(|_| self.on)?;
         let key = format!("{view}|{key}");
@@ -298,7 +302,6 @@ pub fn tooltip(ui: &Ui, view: &egui::Response, found: &Found, line: usize, byte:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::msgpane::message_lines;
 
     fn asked(request: &str, response: &str) -> Asked {
         Asked {
@@ -306,10 +309,22 @@ mod tests {
             wire: None,
             selected: None,
             response: response.as_bytes().to_vec().into(),
+            read: |bytes| String::from_utf8_lossy(bytes).into_owned(),
         }
     }
 
-    fn marked(found: &Found, lines: &Lines) -> Vec<String> {
+    /// The lines of a view, with Pretty's changes to a JSON body.
+    fn lines_of(page: &str, pretty: bool) -> Lines<()> {
+        let (head, body) = page.split_once("\r\n\r\n").unwrap();
+        let nicer = crate::pretty::body(Some("application/json"), body).filter(|_| pretty);
+        let shown = format!("{head}\n\n{}", nicer.as_deref().unwrap_or(body));
+        Arc::new(shown.lines().map(|line| ((), line.to_string())).collect())
+    }
+
+    /// A view without lines.
+    const NO_LINES: Option<&Lines<()>> = None;
+
+    fn marked(found: &Found, lines: &Lines<()>) -> Vec<String> {
         let mut out = Vec::new();
         for (i, (_, line)) in lines.iter().enumerate() {
             out.extend(
@@ -330,7 +345,7 @@ mod tests {
         let page = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Name: alice\r\n\r\n{\"hi\":\"alice\",\"list\":[\"alice\"]}";
         let asked = asked(REQUEST, page);
         for pretty in [false, true] {
-            let lines: Lines = Arc::new(message_lines(page.as_bytes(), pretty));
+            let lines = lines_of(page, pretty);
             let found = find(&asked, Some(&lines), &Stop::default());
             assert_eq!(marked(&found, &lines), ["alice"; 3], "pretty: {pretty}");
             let summary = found.summary();
@@ -342,14 +357,14 @@ mod tests {
             );
         }
         // Hex has no lines; the count is the same.
-        let found = find(&asked, None, &Stop::default());
+        let found = find(&asked, NO_LINES, &Stop::default());
         assert_eq!(found.values[0].1, 3);
     }
 
     #[test]
     fn a_value_of_two_lines_is_marked_in_both() {
         let page = "HTTP/1.1 200 OK\r\n\r\nx a\r\nb1 y";
-        let lines: Lines = Arc::new(message_lines(page.as_bytes(), false));
+        let lines = lines_of(page, false);
         let found = find(&asked(REQUEST, page), Some(&lines), &Stop::default());
         assert_eq!(marked(&found, &lines), ["a", "b1"]);
         let last = lines.len() - 1;
@@ -360,7 +375,7 @@ mod tests {
     #[test]
     fn many_marks_are_counted_and_not_all_drawn() {
         let page = format!("HTTP/1.1 200 OK\r\n\r\n{}", "alice ".repeat(MAX_MARKS + 9));
-        let lines: Lines = Arc::new(message_lines(page.as_bytes(), false));
+        let lines = lines_of(&page, false);
         let found = find(&asked(REQUEST, &page), Some(&lines), &Stop::default());
         assert_eq!(found.values[0].1, MAX_MARKS + 9);
         assert_eq!(marked(&found, &lines).len(), MAX_MARKS);
@@ -374,13 +389,13 @@ mod tests {
         let page = format!("HTTP/1.1 200 OK\r\n\r\nalice{}", "x".repeat(FRAME_BYTES));
         let mut slot = Slot::default();
         slot.offer(|| unreachable!("off"), || unreachable!("off"));
-        assert!(slot.found(&ctx, "raw", None).is_none());
+        assert!(slot.found(&ctx, "raw", NO_LINES).is_none());
         slot.on = true;
         slot.offer(|| "1".into(), || asked(REQUEST, &page));
-        assert!(slot.found(&ctx, "raw", None).is_none(), "on a worker");
+        assert!(slot.found(&ctx, "raw", NO_LINES).is_none(), "on a worker");
         let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let found = loop {
-            if let Some(found) = slot.found(&ctx, "raw", None) {
+            if let Some(found) = slot.found(&ctx, "raw", NO_LINES) {
                 break found;
             }
             assert!(std::time::Instant::now() < end, "it never ended");
@@ -395,9 +410,9 @@ mod tests {
                 ..asked(REQUEST, "HTTP/1.1 200 OK\r\n\r\n")
             },
         );
-        let found = slot.found(&ctx, "raw", None).expect("small");
+        let found = slot.found(&ctx, "raw", NO_LINES).expect("small");
         assert_eq!(found.values[0], ("Selected text".into(), 1));
         assert!(slot.take_offer() && !slot.take_offer());
-        assert!(slot.found(&ctx, "raw", None).is_none(), "forgotten");
+        assert!(slot.found(&ctx, "raw", NO_LINES).is_none(), "forgotten");
     }
 }
