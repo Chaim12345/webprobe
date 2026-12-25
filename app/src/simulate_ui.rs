@@ -148,8 +148,10 @@ impl State {
 
 /// The requests recorded under the branch, as the site map has them.
 fn recorded(shared: &Shared, origin: &str, branch: &str) -> Vec<Recorded> {
+    // The site map's own test of what is under a branch.
     crate::site_index::site_entries(shared, |e| {
-        crate::engagement::is_in_branch(e, origin, branch)
+        crate::net::history_host_is(e, origin)
+            && webprobe_core::sitemap_compare::path_in_branch(e.path(), branch)
     })
     .iter()
     .map(|e| Recorded {

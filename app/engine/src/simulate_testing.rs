@@ -426,8 +426,12 @@ pub struct Outcome {
     pub ended: Ended,
 }
 
+/// Why a request got no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoAnswer(pub String);
+
 /// Sends one request to where its recorded one went, and gives the answer.
-pub type Sender<'a> = &'a (dyn Fn(&Recorded, &[u8]) -> Result<Vec<u8>, String> + Sync);
+pub type Sender<'a> = &'a (dyn Fn(&Recorded, &[u8]) -> Result<Vec<u8>, NoAnswer> + Sync);
 
 /// Small and repeatable; picking a request needs no more.
 struct Pick(u64);
@@ -519,7 +523,7 @@ fn run_with_floor(
                 control.sent.fetch_add(1, Ordering::SeqCst);
                 unanswered = 0;
             }
-            Err(why) => {
+            Err(NoAnswer(why)) => {
                 control.failed.fetch_add(1, Ordering::SeqCst);
                 unanswered += 1;
                 if unanswered >= UNANSWERED_IN_A_ROW {
@@ -571,7 +575,7 @@ pub fn target_scope(shared: Arc<crate::net::Shared>) -> impl Fn(&Recorded) -> bo
 /// Logger lists each request with the source [`TOOL`].
 pub fn sender(
     shared: Arc<crate::net::Shared>,
-) -> impl Fn(&Recorded, &[u8]) -> Result<Vec<u8>, String> + Sync {
+) -> impl Fn(&Recorded, &[u8]) -> Result<Vec<u8>, NoAnswer> + Sync {
     move |item: &Recorded, request: &[u8]| {
         let _tool = crate::net::tool_scope(TOOL);
         let up = if item.https {
@@ -580,7 +584,7 @@ pub fn sender(
             crate::net::send_raw(&shared, &item.host, item.port, request)
         };
         up.resp
-            .ok_or_else(|| up.error.unwrap_or_else(|| "no answer".into()))
+            .ok_or_else(|| NoAnswer(up.error.unwrap_or_else(|| "no answer".into())))
     }
 }
 

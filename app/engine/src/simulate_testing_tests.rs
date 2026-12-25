@@ -568,7 +568,7 @@ fn a_target_that_does_not_answer_ends_the_run() {
     let sent = AtomicUsize::new(0);
     let send = |_: &Recorded, _: &[u8]| {
         sent.fetch_add(1, Ordering::SeqCst);
-        Err("connection refused".to_string())
+        Err(NoAnswer("connection refused".into()))
     };
     let outcome = run_with_floor(
         &planned,
