@@ -2,9 +2,9 @@
 //! message (NX-17, in [`message`] and [`format`]).
 //!
 //! The schema is read from an introspection answer, as a response or as the
-//! JSON file a tester saved. SDL files are not read: that is a second
-//! language with its own parser, and every server that can give SDL out can
-//! also answer introspection.
+//! JSON file a tester saved, or from a file in the schema definition
+//! language ([`sdl`]): the `schema.graphql` of a repository or a leaked
+//! bundle is often at hand when introspection is turned off.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -18,6 +18,7 @@ use crate::scan::INTROSPECTION_QUERY;
 
 pub mod format;
 pub mod message;
+mod sdl;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -36,15 +37,25 @@ pub const SCHEMA_MAX_BYTES: usize = 32 << 20;
 /// Why a schema could not be read or a request could not be made.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum GraphqlError {
-    #[error(
-        "the schema is not JSON: {0} (SDL files are not supported: use an introspection answer)"
-    )]
+    #[error("the schema is not JSON: {0}")]
     NotJson(String),
+    #[error("the schema file cannot be read at line {line}, column {column}: {problem}")]
+    Sdl {
+        line: usize,
+        column: usize,
+        problem: String,
+    },
+    #[error("the file defines no type: it is not a schema")]
+    NoTypes,
+    #[error(
+        "the schema has no Query, Mutation or Subscription type and no schema block that names one"
+    )]
+    NoRoots,
     #[error(
         "there is no __schema here: it is not an introspection answer (introspection may be turned off)"
     )]
     NoSchema,
-    #[error("the schema has no query or mutation named {0}")]
+    #[error("the schema has no such operation named {0}")]
     NoOperation(String),
     #[error("{0:?} is not an http:// or https:// URL")]
     BadUrl(String),
@@ -56,12 +67,15 @@ pub enum GraphqlError {
     VariablesNotJson(String),
     #[error("the message no longer carries GraphQL there")]
     NoCarrier,
+    #[error("a batch keeps at least one operation")]
+    LastOperation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperationKind {
     Query,
     Mutation,
+    Subscription,
 }
 
 impl OperationKind {
@@ -70,13 +84,22 @@ impl OperationKind {
         match self {
             OperationKind::Query => "query",
             OperationKind::Mutation => "mutation",
+            OperationKind::Subscription => "subscription",
         }
     }
+
+    /// Every kind, in the order a list shows them.
+    pub const ALL: [OperationKind; 3] = [
+        OperationKind::Query,
+        OperationKind::Mutation,
+        OperationKind::Subscription,
+    ];
 
     pub fn parse(word: &str) -> Option<Self> {
         match word {
             "query" => Some(OperationKind::Query),
             "mutation" => Some(OperationKind::Mutation),
+            "subscription" => Some(OperationKind::Subscription),
             _ => None,
         }
     }
@@ -174,6 +197,7 @@ pub struct Schema {
     types: BTreeMap<String, TypeDef>,
     query: Option<String>,
     mutation: Option<String>,
+    subscription: Option<String>,
 }
 
 /// An argument of an operation as a list shows it.
@@ -280,25 +304,45 @@ impl Schema {
         let out = Schema {
             query: root("queryType"),
             mutation: root("mutationType"),
+            subscription: root("subscriptionType"),
             types,
         };
-        if out.types.is_empty() || (out.query.is_none() && out.mutation.is_none()) {
+        let no_root = out.query.is_none() && out.mutation.is_none() && out.subscription.is_none();
+        if out.types.is_empty() || no_root {
             return Err(GraphqlError::NoSchema);
         }
         Ok(out)
     }
 
-    /// From an HTTP response carrying an introspection answer.
-    pub fn from_response(resp: &[u8]) -> Result<Schema, GraphqlError> {
-        Schema::from_json(&api_client::decoded_body(resp))
+    /// From a file in the schema definition language.
+    pub fn from_sdl(text: &[u8]) -> Result<Schema, GraphqlError> {
+        sdl::parse(text)
     }
 
-    /// From what a file holds: the JSON, or a saved response.
+    /// From a schema as text: an introspection answer's JSON, or the schema
+    /// definition language. JSON starts with a bracket, and no schema file
+    /// does.
+    pub fn from_text(text: &[u8]) -> Result<Schema, GraphqlError> {
+        let start = text.strip_prefix(&b"\xef\xbb\xbf"[..]).unwrap_or(text);
+        match start.iter().find(|b| !b.is_ascii_whitespace()) {
+            Some(b'{' | b'[') => Schema::from_json(text),
+            _ => Schema::from_sdl(text),
+        }
+    }
+
+    /// From an HTTP response carrying an introspection answer, or a schema
+    /// file a server gives out.
+    pub fn from_response(resp: &[u8]) -> Result<Schema, GraphqlError> {
+        Schema::from_text(&api_client::decoded_body(resp))
+    }
+
+    /// From what a file holds: the JSON, a schema in the definition
+    /// language, or a saved response.
     pub fn from_document(bytes: &[u8]) -> Result<Schema, GraphqlError> {
         if bytes.starts_with(b"HTTP/") {
             Schema::from_response(bytes)
         } else {
-            Schema::from_json(bytes)
+            Schema::from_text(bytes)
         }
     }
 
@@ -306,15 +350,17 @@ impl Schema {
         let root = match kind {
             OperationKind::Query => &self.query,
             OperationKind::Mutation => &self.mutation,
+            OperationKind::Subscription => &self.subscription,
         };
         root.as_ref()
             .and_then(|n| self.types.get(n))
             .map_or(&[], |t| t.fields.as_slice())
     }
 
-    /// Queries, then mutations, each in the schema's order.
+    /// Queries, then mutations, then subscriptions, each in the schema's
+    /// order.
     pub fn operations(&self) -> Vec<Operation> {
-        [OperationKind::Query, OperationKind::Mutation]
+        OperationKind::ALL
             .into_iter()
             .flat_map(|kind| {
                 self.root_fields(kind).iter().map(move |f| Operation {
@@ -564,6 +610,53 @@ impl Schema {
     }
 }
 
+/// A WebSocket protocol that carries subscriptions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WsProtocol {
+    /// `graphql-transport-ws`, the protocol of the graphql-ws library.
+    TransportWs,
+    /// `graphql-ws`, the older protocol of subscriptions-transport-ws.
+    LegacyWs,
+}
+
+impl WsProtocol {
+    pub const ALL: [WsProtocol; 2] = [WsProtocol::TransportWs, WsProtocol::LegacyWs];
+
+    /// What the handshake names in `Sec-WebSocket-Protocol`.
+    pub fn subprotocol(self) -> &'static str {
+        match self {
+            WsProtocol::TransportWs => "graphql-transport-ws",
+            WsProtocol::LegacyWs => "graphql-ws",
+        }
+    }
+}
+
+impl Built {
+    /// The two text messages that start this operation over a WebSocket:
+    /// the connection's first message, then the operation. A server answers
+    /// a subscription with a message for each event. Queries and mutations
+    /// travel the same way.
+    pub fn websocket_messages(&self, protocol: WsProtocol) -> [String; 2] {
+        let start = match protocol {
+            WsProtocol::TransportWs => "subscribe",
+            WsProtocol::LegacyWs => "start",
+        };
+        [
+            json!({"type": "connection_init", "payload": {}}).to_string(),
+            json!({
+                "id": "1",
+                "type": start,
+                "payload": {
+                    "query": self.query,
+                    "operationName": self.name,
+                    "variables": self.variables,
+                },
+            })
+            .to_string(),
+        ]
+    }
+}
+
 /// Where the built requests go, and the headers they carry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
@@ -789,6 +882,7 @@ pub fn collection(endpoint: &Endpoint, built: &[Built]) -> Collection {
         items: [
             folder(OperationKind::Query, "Queries"),
             folder(OperationKind::Mutation, "Mutations"),
+            folder(OperationKind::Subscription, "Subscriptions"),
         ]
         .into_iter()
         .flatten()

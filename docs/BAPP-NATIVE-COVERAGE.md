@@ -285,7 +285,21 @@ editor, and attacks them.
   and mutations, with a request for each to Repeater, Intruder, a scan, the site map or an API
   collection (`engine/src/graphql`, Engagement tools > GraphQL operations, the tools
   `graphql_operations` and `graphql_build_request`), and a "GraphQL" tab in the message editor.
-- **Missing:** SDL schema files, subscriptions, batched (array) requests in the editor tab.
+- **Added (NX-16, NX-17):** schema files in the schema definition language
+  (`engine/src/graphql/sdl.rs`; a file is told from JSON by its first character), subscriptions
+  in the list and as built requests, with the WebSocket messages that start one
+  (`graphql-transport-ws` and the older `graphql-ws`), and batched requests in the "GraphQL"
+  tab: each operation of a JSON array is shown and edited in its place, and operations are
+  added and removed (`engine/src/graphql/message.rs`). Tests
+  `every_schema_example_of_the_specification_is_read`,
+  `a_schema_file_and_an_introspection_answer_of_one_schema_agree` and
+  `subscriptions_are_listed_built_and_given_their_websocket_messages`
+  (`engine/src/graphql/sdl/tests.rs`), `operations_are_added_to_and_taken_out_of_a_batch`
+  (`engine/src/graphql/tests.rs`).
+- **Missing:** InQL's attacks beyond what the scan checks do (a generated batch of aliases to
+  get round rate limits, cycle detection in the schema, the points-of-interest report), and
+  opening a WebSocket for a subscription from the operations window (the messages are given to
+  copy into the WebSocket Repeater).
 
 ### 15. Auth Analyzer: partly
 
