@@ -108,6 +108,13 @@ class CompareTests(unittest.TestCase):
         verdict, _ = module.compare(entry(), None)
         self.assertEqual(verdict, "harness_error")
 
+    def test_a_signature_late_in_a_long_message_is_found(self):
+        e = entry(status="load_failed")
+        e["baseline"]["failure_signature"] = "HeadlessException"
+        line = "BAPP reshaper-28.bin | LOAD FAILED | " + "x" * 2000 + " java.awt.HeadlessException\n"
+        out = module.parse_survey_line(line, "/tmp/reshaper-28.bin")
+        self.assertEqual(module.compare(e, out)[0], "ok")
+
     def test_load_failed_with_matching_signature_is_ok(self):
         e = entry(status="load_failed")
         e["baseline"]["failure_signature"] = "ReshaperComponent"

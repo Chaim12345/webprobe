@@ -50,6 +50,24 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
         table::Column::new("Length", 70.0),
         table::Column::new("Data", 900.0),
     ];
+    // #2094: both lists show the items that have this text.
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Filter:").size(12.5));
+        ui.add(
+            egui::TextEdit::singleline(&mut app.comparer.filter)
+                .hint_text("Text in the items")
+                .desired_width(260.0),
+        );
+        if !app.comparer.filter.is_empty() {
+            if ui.button("Show all").clicked() {
+                app.comparer.filter.clear();
+            }
+            let count = format!("{} of {}", app.comparer.matching().len(), previews.len());
+            ui.label(RichText::new(count).size(12.0).color(theme::ink_faint()));
+        }
+    });
+    ui.add_space(6.0);
+    let matching = app.comparer.matching();
     let full_h = ui.available_height();
     let btn_w = 96.0;
     egui_extras::StripBuilder::new(ui)
@@ -70,13 +88,15 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         app.comparer.sel2
                     };
                     let mut pick = None;
-                    let mut rows: Vec<(usize, &str)> =
-                        previews.iter().map(String::as_str).enumerate().collect();
+                    let mut rows: Vec<(usize, &str)> = (matching.iter())
+                        .filter_map(|i| Some((*i, previews.get(*i)?.as_str())))
+                        .collect();
                     // #1703: an empty list says how to fill it.
-                    st.empty_message = Some(
-                        "No items yet. Paste or load one, or send it here from another tool (Send to Comparer)."
-                            .into(),
-                    );
+                    st.empty_message = Some(if previews.is_empty() {
+                        "No items yet. Paste or load one, or send it here from another tool (Send to Comparer).".into()
+                    } else {
+                        "No item has this text.".into()
+                    });
                     table::sort_rows(&mut rows, &st, |r, col| match col {
                         0 => format!("{:020}", r.0),
                         1 => format!("{:020}", lens.get(r.0).copied().unwrap_or(0)),
@@ -201,7 +221,7 @@ if row.clicked() {
                     app.comparer.sel1 = None;
                     app.comparer.sel2 = None;
                 }
-                ui.add_space((ui.available_height() - 108.0).max(10.0));
+                ui.add_space((ui.available_height() - 134.0).max(10.0));
                 ui.label(RichText::new("Compare ...").size(12.5).color(theme::ink()));
                 let ready = app.comparer.sel1.is_some() && app.comparer.sel2.is_some();
                 let comparing = app.comparer.is_comparing();
@@ -217,6 +237,23 @@ if row.clicked() {
                     {
                         app.comparer.compare(ui.ctx(), a, b, label);
                     }
+                }
+                let pair = (app.comparer.sel1).zip(app.comparer.sel2).and_then(|(a, b)| {
+                    let sent = |i| app.comparer.sent_of(i).cloned();
+                    Some(((a, b), sent(a)?, sent(b)?))
+                });
+                let masked = ui
+                    .add_enabled(
+                        pair.is_some() && !comparing,
+                        egui::Button::new(RichText::new("Masked...").strong())
+                            .min_size(egui::vec2(btn_w, 22.0)),
+                    )
+                    .on_hover_text("Send the two requests several times, and grey out what varies between the answers. Asks first.")
+                    .on_disabled_hover_text("Needs two items that another tool sent here, whose requests can be sent again");
+                if masked.clicked()
+                    && let Some((items, first, second)) = pair
+                {
+                    app.comparer.masked.ask(items, first, second);
                 }
                 if comparing {
                     ui.spinner();
@@ -238,6 +275,7 @@ if row.clicked() {
             app.comparer.paste_pending = false;
         }
     }
+    crate::masked_compare::window(app, ui.ctx());
     app.comparer.compare_reopened(ui.ctx());
     app.comparer.take_compared();
     if let Some((a, b, bytes)) = app.comparer.window {
@@ -249,6 +287,7 @@ if row.clicked() {
             return;
         };
         let unit_name = match app.comparer.unit_label {
+            _ if app.comparer.is_masked() => "Masked",
             "Bytes" => "Byte",
             "Characters" => "Character",
             _ => "Word",
@@ -286,6 +325,9 @@ if row.clicked() {
                                 );
                             });
                     }
+                    if app.comparer.is_masked() {
+                        ui.label(RichText::new("Varies").size(12.0).color(theme::ink_faint()));
+                    }
                     if result.capped {
                         ui.label(
                             RichText::new("(very different: the middle is shown as one block)")
@@ -295,10 +337,23 @@ if row.clicked() {
                     }
                     // Burp's result window: Text | Hex view and Sync views.
                     ui.add_space(16.0);
-                    ui.radio_value(&mut app.comparer.hex, false, "Text");
-                    ui.radio_value(&mut app.comparer.hex, true, "Hex");
+                    let mut view = (app.comparer.by_meaning, app.comparer.hex);
+                    ui.radio_value(&mut view, (false, false), "Text");
+                    ui.radio_value(&mut view, (false, true), "Hex");
+                    let hex = view.1;
+                    ui.radio_value(&mut view, (true, hex), "Semantic")
+                        .on_hover_text("What differs in the method, path, status, headers, cookies and parameters");
+                    (app.comparer.by_meaning, app.comparer.hex) = view;
                     ui.add_space(8.0);
-                    ui.checkbox(&mut app.comparer.sync, "Sync views");
+                    ui.add_enabled_ui(!app.comparer.by_meaning, |ui| {
+                        ui.checkbox(&mut app.comparer.inline, "Inline")
+                            .on_hover_text("Both items in one text: what only the first has, then what only the second has");
+                        let sides = !app.comparer.inline;
+                        ui.add_enabled(
+                            sides,
+                            egui::Checkbox::new(&mut app.comparer.sync, "Sync views"),
+                        );
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .button("Export")
@@ -335,13 +390,23 @@ if row.clicked() {
                     });
                 });
                 ui.add_space(6.0);
-                let (hex, sync) = (app.comparer.hex, app.comparer.sync);
+                if app.comparer.by_meaning {
+                    semantic_table(ui, (a, b), app.comparer.semantic.as_ref());
+                    return;
+                }
+                let sides: &[usize] = if app.comparer.inline {
+                    &[crate::compare_view::INLINE]
+                } else {
+                    &[0, 1]
+                };
+                let hex = app.comparer.hex;
+                let sync = app.comparer.sync && !app.comparer.inline;
                 let mut scroll = app.comparer.scroll;
                 let mut cursor = app.comparer.diff_cursor;
                 let pending = app.comparer.diff_pending;
-                let mut new_pending: [Option<f32>; 2] = [None; 2];
-                ui.columns(2, |cols2| {
-                    for (side, col) in cols2.iter_mut().enumerate() {
+                let mut new_pending: [Option<f32>; 3] = [None; 3];
+                ui.columns(sides.len(), |cols2| {
+                    for (&side, col) in sides.iter().zip(cols2) {
                         // Byte compares show unprintable bytes as dots so the
                         // highlighted runs keep their position.
                         let look = crate::compare_view::Look {
@@ -355,10 +420,11 @@ if row.clicked() {
                         let mut moved = false;
                         col.horizontal(|ui| {
                             ui.label(
-                                RichText::new(format!(
-                                    "#{}  Length: {len}",
-                                    if side == 0 { a + 1 } else { b + 1 }
-                                ))
+                                RichText::new(match side {
+                                    0 => format!("#{}  Length: {len}", a + 1),
+                                    1 => format!("#{}  Length: {len}", b + 1),
+                                    _ => format!("#{} and #{}", a + 1, b + 1),
+                                })
                                 .size(12.5)
                                 .color(theme::ink_dim()),
                             );
@@ -439,6 +505,62 @@ if row.clicked() {
             app.comparer.window = None;
         }
     }
+}
+
+/// The Comparer's Semantic view (#2094): what two messages say differently.
+fn semantic_table(
+    ui: &mut Ui,
+    (a, b): (usize, usize),
+    found: Option<&crate::tool_state::Semantic>,
+) {
+    let rows = match found {
+        Some(Ok(rows)) if rows.is_empty() => {
+            ui.label(
+                "They say the same: method, path, status, headers, cookies, parameters and body.",
+            );
+            return;
+        }
+        Some(Ok(rows)) => rows,
+        Some(Err(why)) => {
+            ui.label(*why);
+            return;
+        }
+        None => return,
+    };
+    egui::ScrollArea::both()
+        .id_salt("cmp_semantic")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            egui::Grid::new("cmp_semantic_rows")
+                .num_columns(4)
+                .striped(true)
+                .spacing([16.0, 6.0])
+                .show(ui, |ui| {
+                    for title in ["", "Name", &format!("#{}", a + 1), &format!("#{}", b + 1)] {
+                        ui.label(RichText::new(title).strong().size(12.5));
+                    }
+                    ui.end_row();
+                    let width = ((ui.available_width() - 260.0) / 2.0).max(160.0);
+                    for row in rows {
+                        ui.label(RichText::new(row.part).size(12.5).color(theme::ink_dim()));
+                        ui.label(RichText::new(&row.name).size(12.5));
+                        for value in [&row.left, &row.right] {
+                            let text = match value {
+                                Some(value) => RichText::new(value).monospace().size(12.5),
+                                None => RichText::new("not there")
+                                    .italics()
+                                    .size(12.5)
+                                    .color(theme::ink_faint()),
+                            };
+                            ui.scope(|ui| {
+                                ui.set_max_width(width);
+                                ui.add(egui::Label::new(text).wrap());
+                            });
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
 }
 
 /// Burp's AI tab slot (build 52685 `burp.Zg4s.ZF` case 7, "Burp AI"). Burp's

@@ -1466,6 +1466,7 @@ optional `delay_ms` between them).
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
 | `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
 | `crawl_start` | Queue a crawl (site-map discovery, no auditing) from one or more URLs. A URL outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id. |
+| `crawled_pages` | The pages a crawl loaded, newest first: address, title, how the crawl got there and the requests each made. `url` gives one page with all its requests and the steps to it; `dom` adds its DOM and `picture` its picture (JPEG, base64), which can show a signed-in session's data. Sends nothing. |
 | `decode` | Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input. |
 | `discover_content` | Content discovery (Burp's Discover content, feroxbuster-style): brute-force files and directories under a URL with word lists, skip soft 404s, walk directories in parallel, follow links, and add hits to the site map. Runs to the end and returns the results. |
 | `discover_params` | Hidden parameter discovery (x8 / Param Miner style) on a URL or a history item; returns each name with what changed. |

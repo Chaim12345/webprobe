@@ -1293,15 +1293,15 @@ pub fn previous_request<E: std::borrow::Borrow<net::RepHistoryEntry>>(
     (history.iter().rev().nth(1)).map(|e| sent_bytes(e.borrow()))
 }
 
-/// The response before the latest one in a tab's send history.
-pub fn previous_response<E: std::borrow::Borrow<net::RepHistoryEntry>>(
+/// The response before the latest one in a tab's send history, and the request
+/// it answers.
+pub fn previous_exchange<E: std::borrow::Borrow<net::RepHistoryEntry>>(
     history: &[E],
-) -> Option<Vec<u8>> {
-    history
-        .iter()
-        .rev()
-        .skip(1)
-        .find_map(|e| e.borrow().response.as_ref().map(|b| b.to_vec()))
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    history.iter().rev().skip(1).find_map(|e| {
+        let e = e.borrow();
+        Some((e.response.as_ref()?.to_vec(), sent_bytes(e)))
+    })
 }
 
 pub use webprobe_core::api_client::python_requests;
@@ -2720,6 +2720,26 @@ pub fn current_tab(app: &crate::App) -> Option<(String, Service, Option<net::Tab
     Some((r.request.clone(), service, r.response.clone()))
 }
 
+fn sent_to(service: &Service, request: &[u8]) -> crate::sent::Sent {
+    crate::sent::Sent {
+        request: request.to_vec(),
+        host: service.host.clone(),
+        port: service.port,
+        https: service.https,
+    }
+}
+
+/// The request the response on screen answers: the one that was sent for it
+/// when the tab knows it, else `req`, the editor's.
+fn answered(app: &crate::App, req: &str, svc: &Service) -> crate::sent::Sent {
+    match redirect_source(app) {
+        Some((request, service, _)) => {
+            sent_to(&service, &util::restore_binary_body(request.as_bytes()))
+        }
+        None => sent_to(svc, &wire_of(app, req)),
+    }
+}
+
 fn selected_tab_id(app: &crate::App) -> Option<u64> {
     let reps = app.shared.repeaters.lock();
     selected(app.repeater.sel, reps.len()).map(|i| reps[i].id)
@@ -3006,11 +3026,15 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::ToComparerRequest => {
-            app.comparer.push_bytes(&wire_of(app, &req));
+            let wire = wire_of(app, &req);
+            let sent = sent_to(&svc, &wire);
+            app.comparer.push_sent(&wire, sent);
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToComparerResponse => {
-            app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
+            let sent = answered(app, &req, &svc);
+            app.comparer
+                .push_sent(resp.as_deref().unwrap_or_default(), sent);
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToDecoder => {
@@ -3199,11 +3223,14 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .repeaters
                 .lock()
                 .get(app.repeater.sel)
-                .and_then(|t| previous_response(&t.history));
+                .and_then(|t| previous_exchange(&t.history));
             match previous {
                 Some(prev) => {
+                    let earlier = sent_to(&svc, &prev.1);
+                    let sent = answered(app, &req, &svc);
+                    let response = resp.as_deref().unwrap_or_default();
                     app.comparer
-                        .push_pair(&prev, resp.as_deref().unwrap_or_default());
+                        .push_sent_pair((&prev.0, earlier), (response, sent));
                     app.tab = Tab::Comparer;
                     toast(
                         Level::Success,
@@ -3225,7 +3252,10 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .and_then(|t| previous_request(&t.history));
             match previous {
                 Some(prev) => {
-                    app.comparer.push_pair(&prev, &wire_of(app, &req));
+                    let wire = wire_of(app, &req);
+                    let sent = [&prev, &wire].map(|raw| sent_to(&svc, raw));
+                    let [first, second] = sent;
+                    app.comparer.push_sent_pair((&prev, first), (&wire, second));
                     app.tab = Tab::Comparer;
                     toast(
                         Level::Success,
@@ -5442,16 +5472,16 @@ mod tests {
             status: String::new(),
             request_body: None,
         };
-        assert_eq!(previous_response::<net::RepHistoryEntry>(&[]), None);
-        assert_eq!(previous_response(&[h(Some("one"))]), None);
+        assert_eq!(previous_exchange::<net::RepHistoryEntry>(&[]), None);
+        assert_eq!(previous_exchange(&[h(Some("one"))]), None);
         assert_eq!(
-            previous_response(&[h(Some("one")), h(Some("two"))]),
-            Some(b"one".to_vec())
+            previous_exchange(&[h(Some("one")), h(Some("two"))]),
+            Some((b"one".to_vec(), b"req".to_vec()))
         );
         // A failed send in between is skipped.
         assert_eq!(
-            previous_response(&[h(Some("one")), h(None), h(Some("three"))]),
-            Some(b"one".to_vec())
+            previous_exchange(&[h(Some("one")), h(None), h(Some("three"))]),
+            Some((b"one".to_vec(), b"req".to_vec()))
         );
         let r = |q: &str| net::RepHistoryEntry {
             request: q.to_string(),
