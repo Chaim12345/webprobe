@@ -122,13 +122,11 @@ fn no_project_option_of_burp_is_dropped_in_silence() {
         "../../qa/burp-comparison-2026-12-07/mcp/project-options.json"
     ))
     .unwrap();
-    let mut left = dropped(&burp, &|file| {
+    let left = dropped(&burp, &|file| {
         let mut app = App::new(webprobe_core::net::Shared::in_memory());
         let notes = apply_project_options(&mut app, "file", &file.to_string(), file);
         (notes, in_force(&app))
     });
-    // #2157 (#2168) makes these two settings of a listener.
-    left.retain(|path| !path.ends_with("/certificate_mode") && !path.ends_with("tls_protocols"));
     assert!(left.is_empty(), "{left:#?}");
 }
 

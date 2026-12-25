@@ -11,9 +11,11 @@
 //! support are ignored on import with a note, the same way Burp ignores
 //! keys it does not know.
 
+mod listener_extras;
 mod macro_params;
 pub mod session_rules;
 pub mod shown_options;
+pub use listener_extras::ListenerExtras;
 
 use crate::net::NEVER_MATCHING;
 use crate::net::Shared;
@@ -113,6 +115,8 @@ pub struct ProxyListener {
     pub http2: bool,
     /// The other listeners of the file or of the project.
     pub others: Vec<crate::net::ListenerSpec>,
+    /// The redirect and the TLS settings of those that have any, by port.
+    pub extras: Vec<ListenerExtras>,
 }
 
 impl ProxyListener {
@@ -126,6 +130,7 @@ impl ProxyListener {
             listen_mode: if all { ALL_INTERFACES } else { LOOPBACK_ONLY }.to_string(),
             http2: listen.http2.load(Ordering::SeqCst),
             others: crate::net::listener_specs_of(shared),
+            extras: listener_extras::in_force(shared),
         }
     }
 
@@ -136,6 +141,7 @@ impl ProxyListener {
         if self.others != now.others {
             crate::net::set_listeners(shared, self.others.clone())?;
         }
+        listener_extras::apply(shared, &self.extras);
         let listen = &shared.listen;
         listen.http2.store(self.http2, Ordering::SeqCst);
         let all = self.listen_mode == ALL_INTERFACES;
@@ -197,17 +203,6 @@ fn listener_entry(
             return None;
         }
     };
-    for key in ["custom_tls_protocols", "redirect_to_host"] {
-        let used = match key {
-            "custom_tls_protocols" => get_bool(entry, "use_custom_tls_protocols") == Some(true),
-            _ => entry.get(key).is_some(),
-        };
-        if used {
-            notes.push(format!(
-                "`{key}` of the listener on port {port} is not applied"
-            ));
-        }
-    }
     let spec = crate::net::ListenerSpec {
         http2: get_bool(entry, "enable_http2").unwrap_or(true),
         enabled: get_bool(entry, "running").unwrap_or(true),
@@ -223,6 +218,7 @@ fn listener_entry(
 /// leaves the primary where it was, switched off.
 fn listeners_from_entries(entries: &[Value], to: &mut ProxyListener, notes: &mut Vec<String>) {
     let mut read: Vec<(String, crate::net::ListenerSpec)> = Vec::new();
+    let mut extras: Vec<ListenerExtras> = Vec::new();
     for entry in entries.iter().filter_map(Value::as_object) {
         let Some((mode, spec)) = listener_entry(entry, notes) else {
             continue;
@@ -236,6 +232,15 @@ fn listeners_from_entries(entries: &[Value], to: &mut ProxyListener, notes: &mut
                 spec.bind, spec.port
             ));
         } else {
+            let of_this = ListenerExtras::read(entry, spec.port, notes);
+            match extras.iter().find(|e| e.port == spec.port) {
+                Some(first) if *first != of_this => notes.push(format!(
+                    "the listeners on port {} share one redirect and one certificate; those of the first are used",
+                    spec.port
+                )),
+                Some(_) => {}
+                None => extras.push(of_this),
+            }
             read.push((mode, spec));
         }
     }
@@ -259,6 +264,9 @@ fn listeners_from_entries(entries: &[Value], to: &mut ProxyListener, notes: &mut
         None => to.running = false,
     }
     to.others = read.into_iter().map(|(_, spec)| spec).collect();
+    extras.retain(|e| !e.is_usual());
+    extras.sort_by_key(|e| e.port);
+    to.extras = extras;
 }
 
 impl Default for ProxyListener {
@@ -270,6 +278,7 @@ impl Default for ProxyListener {
             listen_mode: LOOPBACK_ONLY.to_string(),
             http2: true,
             others: Vec::new(),
+            extras: Vec::new(),
         }
     }
 }
@@ -562,6 +571,12 @@ pub fn export_project_options(listener: &ProxyListener, http: &HttpOptions) -> V
             entry[LISTEN_ADDRESS] = json!(other.bind);
         }
         listeners.push(entry);
+    }
+    for entry in &mut listeners {
+        let port = entry["listener_port"].as_u64();
+        if let Some(extras) = (listener.extras.iter()).find(|e| Some(u64::from(e.port)) == port) {
+            extras.write(entry);
+        }
     }
     obj(vec![
         (
@@ -3715,8 +3730,8 @@ fn ntlm_username(username: String, domain: &str) -> String {
         format!("{}\\{username}", domain.trim())
     }
 }
-/// The hosts of `host_bypass_list`. No capture shows an entry, so what is
-/// not text is named and left out.
+/// The hosts of `host_bypass_list`. Burp writes each as text, as it was
+/// typed; what is not text is named and left out.
 fn bypass_list(socks: &Value, notes: &mut Vec<String>) -> Vec<String> {
     const KEY: &str = "socks_proxy.host_bypass_list";
     let entries = match socks.get("host_bypass_list") {
@@ -5104,6 +5119,7 @@ mod tests {
                     ..ListenerSpec::new("192.0.2.7", 8083)
                 },
             ],
+            extras: Vec::new(),
         };
         let http = HttpOptions {
             http2_enabled: false,

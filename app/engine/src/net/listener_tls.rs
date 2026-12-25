@@ -192,6 +192,29 @@ pub fn set_listener_tls(
     Ok(())
 }
 
+/// [`set_listener_tls`] for the settings of a settings file. They are kept
+/// when the certificate cannot be used as well: TLS to that listener then
+/// fails, as after [`restore_listeners_tls`], and the error says why.
+pub fn import_listener_tls(
+    shared: &Shared,
+    port: u16,
+    settings: ListenerTls,
+    password: &str,
+) -> Result<(), ListenerTlsError> {
+    let settings = tidy(settings);
+    let Err(why) = set_listener_tls(shared, port, settings.clone(), password) else {
+        return Ok(());
+    };
+    slot(shared).lock().insert(
+        port,
+        InForce {
+            settings,
+            certificate: None,
+        },
+    );
+    Err(why)
+}
+
 /// Put the settings of a project or a settings file in force, where no
 /// password is at hand. A certificate file that opens without one is used.
 /// Any other one waits: TLS to that listener fails, and says why, until

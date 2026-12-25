@@ -16,6 +16,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Restore the setting that was selected when WebProbe closed",
             "Do nothing",
             "Support HTTP/2: HTTPS clients may negotiate h2 with this listener",
+            "Force use of TLS",
             "Certificate of the selected listener",
             "TLS protocols it offers",
             "TLS 1.2",

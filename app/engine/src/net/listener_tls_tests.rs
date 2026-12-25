@@ -240,3 +240,71 @@ fn a_certificate_file_is_used_once_its_password_was_given_and_never_replaced() {
     serving.join().unwrap();
     assert!(!format!("{:?}", listeners_tls(&shared)).contains(FIXTURE_PASSWORD));
 }
+
+/// A TLS server on a loopback port that answers one request with `answer`
+/// and gives the head it got.
+fn tls_origin(answer: &'static str) -> (u16, std::thread::JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = (Shared::in_memory().mitm)
+        .listener_config_with("127.0.0.1", false, &Default::default(), &[])
+        .unwrap();
+    let serving = std::thread::spawn(move || {
+        let (tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let conn = rustls::ServerConnection::new(config).unwrap();
+        let mut tls = rustls::StreamOwned::new(conn, tcp);
+        let (mut head, mut byte) = (Vec::new(), [0u8; 1]);
+        while !head.ends_with(b"\r\n\r\n") && tls.read(&mut byte).is_ok_and(|n| n == 1) {
+            head.push(byte[0]);
+        }
+        let _ = tls.write_all(answer.as_bytes());
+        tls.conn.send_close_notify();
+        let _ = tls.flush();
+        String::from_utf8_lossy(&head).into_owned()
+    });
+    (port, serving)
+}
+
+/// "Force use of TLS": a plain request, and a plain WebSocket handshake, go
+/// to the redirect's server over TLS.
+#[test]
+fn a_redirect_can_force_tls_to_the_server() {
+    for (more, answer) in [
+        (
+            "Connection: close\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        ),
+        (
+            "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+        ),
+    ] {
+        let shared = Shared::in_memory();
+        let (to, origin) = tls_origin(answer);
+        let (port, serving) = proxy(&shared, 1);
+        let redirect = Redirect {
+            host: "127.0.0.1".into(),
+            port: to,
+            force_tls: true,
+        };
+        shared.listen.redirects.lock().insert(port, redirect);
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            client,
+            "GET http://plain.test/y HTTP/1.1\r\nHost: plain.test\r\n{more}\r\n"
+        )
+        .unwrap();
+        let mut got = [0u8; 12];
+        client.read_exact(&mut got).unwrap();
+        assert_eq!(got, answer.as_bytes()[..12]);
+        drop(client);
+        let head = origin.join().unwrap();
+        assert!(head.starts_with("GET /y HTTP/1.1\r\n"), "{head}");
+        assert!(head.contains("Host: plain.test\r\n"), "{head}");
+        serving.join().unwrap();
+    }
+}

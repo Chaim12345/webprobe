@@ -4,6 +4,35 @@
 
 use super::*;
 
+/// Where a listener sends every request that arrives on it (Burp's "Redirect
+/// to host / port").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Redirect {
+    pub host: String,
+    pub port: u16,
+    /// "Force use of TLS": TLS to that server, whatever the client used.
+    pub force_tls: bool,
+}
+
+impl From<(String, u16)> for Redirect {
+    /// With the scheme the client used.
+    fn from((host, port): (String, u16)) -> Self {
+        Redirect {
+            host,
+            port,
+            force_tls: false,
+        }
+    }
+}
+
+impl std::fmt::Display for Redirect {
+    /// `host:port`, with `https://` before it when TLS is forced.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let scheme = if self.force_tls { "https://" } else { "" };
+        write!(f, "{scheme}{}:{}", self.host, self.port)
+    }
+}
+
 pub struct ListenState {
     /// Extra proxy listeners beyond the primary one (bind address + port).
     pub all: Mutex<Vec<Arc<ListenerState>>>,
@@ -18,7 +47,7 @@ pub struct ListenState {
     /// Burp's listener "Redirect to host / port": requests arriving on the
     /// listener with this port all go to the given host and port, whatever
     /// host they name.
-    pub redirects: Mutex<std::collections::HashMap<u16, (String, u16)>>,
+    pub redirects: Mutex<std::collections::HashMap<u16, Redirect>>,
     pub proxy_port: std::sync::atomic::AtomicU16,
     /// The primary listener is switched off (Burp's "Running" box clear).
     /// Read, as `proxy_port` is, when the listener starts or restarts.

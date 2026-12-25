@@ -17,6 +17,9 @@ pub struct HeldBack {
     pub upstream: Option<UpstreamConfig>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<(u16, String, u16)>,
+    /// The listener ports of those redirects that force TLS to the server.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub redirects_over_tls: Vec<u16>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub listener_tls: Vec<(u16, crate::net::ListenerTls)>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,6 +62,7 @@ impl HeldBack {
         Self {
             upstream: (upstream.kind != UpstreamKind::None).then_some(upstream),
             redirects: std::mem::take(&mut proxy.redirects),
+            redirects_over_tls: std::mem::take(&mut proxy.redirects_over_tls),
             listener_tls: std::mem::take(&mut proxy.listener_tls),
             response_modification: (modification != Default::default()).then_some(modification),
             client_certificates: std::mem::take(&mut proxy.client_certificates),
@@ -80,6 +84,9 @@ impl HeldBack {
         self.upstream = self.upstream.take().or(other.upstream);
         for redirect in other.redirects {
             if !self.redirects.iter().any(|(port, ..)| *port == redirect.0) {
+                if other.redirects_over_tls.contains(&redirect.0) {
+                    self.redirects_over_tls.push(redirect.0);
+                }
                 self.redirects.push(redirect);
             }
         }
@@ -111,6 +118,7 @@ impl HeldBack {
         data.upstream = now.upstream.unwrap_or_default();
         let proxy = &mut data.proxy;
         proxy.redirects = now.redirects;
+        proxy.redirects_over_tls = now.redirects_over_tls;
         proxy.listener_tls = now.listener_tls;
         proxy.response_modification = now.response_modification.unwrap_or_default();
         proxy.client_certificates = now.client_certificates;

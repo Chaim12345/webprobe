@@ -3030,7 +3030,7 @@ fn listener_redirect_and_non_proxy_style_requests() {
         .listen
         .redirects
         .lock()
-        .insert(spec.port, ("127.0.0.1".to_string(), origin_port));
+        .insert(spec.port, ("127.0.0.1".to_string(), origin_port).into());
     let redirected = ask("GET http://no-such-host.invalid/y HTTP/1.1\r\nHost: no-such-host.invalid\r\nConnection: close\r\n\r\n".to_string());
     assert!(
         redirected.contains("origin saw [Host: no-such-host.invalid]"),
@@ -5527,7 +5527,7 @@ fn connect_tunnel_inner_destination_follows_configured_listener_redirect() {
         .listen
         .redirects
         .lock()
-        .insert(proxy_port, ("127.0.0.1".to_string(), origin_port));
+        .insert(proxy_port, ("127.0.0.1".to_string(), origin_port).into());
     let sh = shared.clone();
     let proxy_thread = std::thread::spawn(move || {
         let (s, _) = proxy.accept().unwrap();
@@ -6404,7 +6404,7 @@ fn ws_handshake_follows_the_listener_redirect() {
         .listen
         .redirects
         .lock()
-        .insert(spec.port, ("127.0.0.1".to_string(), origin_port));
+        .insert(spec.port, ("127.0.0.1".to_string(), origin_port).into());
     let r#gen = shared.listen.generation.load(Ordering::SeqCst);
     let (sh, st) = (shared.clone(), state.clone());
     let worker = std::thread::spawn(move || listener_worker(sh, st, r#gen));

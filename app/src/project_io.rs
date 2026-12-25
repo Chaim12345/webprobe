@@ -494,10 +494,17 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
                 .redirects
                 .lock()
                 .iter()
-                .map(|(lp, (h, p))| (*lp, h.clone(), *p))
+                .map(|(lp, to)| (*lp, to.host.clone(), to.port))
                 .collect();
             v.sort();
             v
+        },
+        redirects_over_tls: {
+            let redirects = app.shared.listen.redirects.lock();
+            let forced = redirects.iter().filter(|(_, to)| to.force_tls);
+            let mut ports: Vec<u16> = forced.map(|(port, _)| *port).collect();
+            ports.sort_unstable();
+            ports
         },
         listener_tls: net::listeners_tls(&app.shared),
         response_rules: Some(app.shared.intercept.response_rules.lock().rules()),
@@ -1601,7 +1608,14 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .proxy
         .redirects
         .iter()
-        .map(|(lp, h, p)| (*lp, (h.clone(), *p)))
+        .map(|(lp, h, p)| {
+            let to = net::Redirect {
+                host: h.clone(),
+                port: *p,
+                force_tls: data.proxy.redirects_over_tls.contains(lp),
+            };
+            (*lp, to)
+        })
         .collect();
     // #2157: the project has no password of a certificate file, so a
     // listener with one waits and says so.

@@ -2187,6 +2187,9 @@ pub struct ProjectProxy {
     /// Listener redirects: (listener port, target host, target port).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub redirects: Vec<(u16, String, u16)>,
+    /// The listener ports of those redirects that force TLS to the server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub redirects_over_tls: Vec<u16>,
     /// The certificate and TLS protocols of the listeners that have their
     /// own, by listener port (#2157). The password of a certificate file is
     /// never here. Absent in older files: the usual ones.
@@ -2275,6 +2278,7 @@ impl Default for ProjectProxy {
             ws_intercept_client: true,
             ws_intercept_server: true,
             redirects: Vec::new(),
+            redirects_over_tls: Vec::new(),
             listener_tls: Vec::new(),
             listener_off: false,
             listener_all_interfaces: false,
@@ -6092,6 +6096,7 @@ mod tests {
                 ws_intercept_client: false,
                 ws_intercept_server: true,
                 redirects: vec![(18_090, "127.0.0.1".into(), 3001)],
+                redirects_over_tls: vec![18_090],
                 listener_tls: vec![(
                     18_090,
                     crate::net::ListenerTls {

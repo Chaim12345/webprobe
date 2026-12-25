@@ -563,13 +563,17 @@ pub fn listener_port<S: ProxyIo + ?Sized>(stream: &S, shared: &Shared) -> u16 {
 }
 
 pub fn upstream_target(shared: &Shared, listener: u16, host: &str, port: u16) -> (String, u16) {
-    shared
-        .listen
-        .redirects
-        .lock()
-        .get(&listener)
-        .cloned()
-        .unwrap_or_else(|| (host.to_string(), port))
+    match shared.listen.redirects.lock().get(&listener) {
+        Some(to) => (to.host.clone(), to.port),
+        None => (host.to_string(), port),
+    }
+}
+
+/// Whether the listener's redirect asks for TLS to the server, whatever the
+/// client used ("Force use of TLS").
+pub(super) fn redirect_forces_tls(shared: &Shared, listener: u16) -> bool {
+    let redirects = shared.listen.redirects.lock();
+    redirects.get(&listener).is_some_and(|to| to.force_tls)
 }
 
 /// Whether a request for `host:port` that came in on `stream` would be sent
@@ -2122,7 +2126,8 @@ pub(super) fn deliver<S: ProxyIo>(
         let to = service.origin();
         shared.log(&format!("An extension sent {host}:{port} to {to}"));
     }
-    let up = if service.secure {
+    let secure = service.secure || (!moved && redirect_forces_tls(shared, came_in_on));
+    let up = if secure {
         send_tls_raw_with(
             shared,
             &context,
