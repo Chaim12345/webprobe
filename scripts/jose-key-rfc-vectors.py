@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Test vectors for the key kinds of support/src/jose.rs, from the RFCs' text.
 
-Reads the plain-text RFCs 7515, 7914, 8037 and 8410 from a directory and
+Reads the plain-text RFCs 7515, 7520, 7914, 8037 and 8410 from a directory and
 writes app/support/src/jose_rfc_vectors.json, which the tests of
 support/src/jose.rs read. Nothing here computes a vector: every value is cut
 out of an RFC.
 
 Usage:
-    for n in 7515 7914 8037 8410; do
+    for n in 7515 7520 7914 8037 8410; do
         curl -sSO https://www.rfc-editor.org/rfc/rfc$n.txt
     done
     python3 scripts/jose-key-rfc-vectors.py DIR_WITH_THE_RFCS [OUTPUT.json]
@@ -63,6 +63,13 @@ def main():
     es512_jwk = json.loads(squeeze(one(r"(\{\"kty\":\"EC\".*?\})", r7515)))
     es512_jws = squeeze(one(r"\n( +eyJhbGciOiJFUzUxMiJ9\n +\.\n.*?)\n\n", r7515 + "\n\n"))
 
+    # RFC 7520: the P-521 key of section 3.2 and the token of section 4.3.
+    r7520 = rfc(directory, 7520)
+    key = section(r7520, "3.2.  EC Private Key", "3.3.")
+    r7520_jwk = json.loads(squeeze(one(r"\n(   \{\n.*?\n   \})\n", key)))
+    out43 = section(r7520, "4.3.3.  Output Results", "4.4.")
+    r7520_jws = squeeze(one(r"JWS Compact Serialization:\n\n(.*?)\n\n +Figure 27:", out43))
+
     r8037 = rfc(directory, 8037)
     a1 = section(r8037, "A.1.  Ed25519 Private Key", "A.2.")
     a2 = section(r8037, "A.2.  Ed25519 Public Key", "A.3.")
@@ -76,8 +83,9 @@ def main():
     r7914 = section(rfc(directory, 7914), "13.  Test Vectors for PKCS#8", "14.")
 
     out = {
-        "source": "Cut from RFC 7515, 7914, 8037 and 8410 by scripts/jose-key-rfc-vectors.py",
+        "source": "Cut from RFC 7515, 7520, 7914, 8037 and 8410 by scripts/jose-key-rfc-vectors.py",
         "rfc7515_a4": {"jwk": es512_jwk, "jws": es512_jws},
+        "rfc7520_4_3": {"jwk": r7520_jwk, "jws": r7520_jws},
         "rfc8037": {
             "a1_private_jwk": json.loads(one(r"(\{.*?\})", a1)),
             "a2_public_jwk": json.loads(one(r"(\{.*?\})", a2)),

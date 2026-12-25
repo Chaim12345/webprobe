@@ -914,6 +914,37 @@ mod tests {
         );
     }
 
+    /// RFC 7520, sections 3.2 and 4.3: its ES512 token, with r and s of 66
+    /// bytes each, verifies with its P-521 key, and what the key signs here
+    /// has the same shape and verifies too.
+    #[test]
+    fn the_es512_example_of_rfc_7520_verifies_and_its_key_signs() {
+        let v = &rfc()["rfc7520_4_3"];
+        let key = parse_key(&v["jwk"].to_string()).unwrap();
+        assert!(key.is_private());
+        assert_eq!(key.type_name(), "EC P-521");
+        let (input, signature) = parts(v["jws"].as_str().unwrap());
+        assert_eq!(signature.len(), 132);
+        assert!(key.verify("ES512", input.as_bytes(), &signature).unwrap());
+        // One bit of r, of s, or of the text changed: no longer valid.
+        for at in [0, 65, 66, 131] {
+            let mut other = signature.clone();
+            other[at] ^= 1;
+            assert!(
+                !key.verify("ES512", input.as_bytes(), &other).unwrap(),
+                "{at}"
+            );
+        }
+        assert!(
+            !key.verify("ES512", &input.as_bytes()[1..], &signature)
+                .unwrap()
+        );
+        let ours = key.sign("ES512", input.as_bytes()).unwrap();
+        assert_eq!(ours.len(), 132);
+        let public = parse_key(&key.public_pem()).unwrap();
+        assert!(public.verify("ES512", input.as_bytes(), &ours).unwrap());
+    }
+
     /// RFC 8037, appendix A.1 to A.5: Ed25519 signs the same bytes every
     /// time, so the signature must be the RFC's.
     #[test]

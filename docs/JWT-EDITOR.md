@@ -106,7 +106,7 @@ tokens of RFC 7520 section 5. Six of those nine are also made again byte for byt
 keys, content keys and initialization vectors.
 
 The key kinds are tested the same way, with `scripts/jose-key-rfc-vectors.py` and
-`app/support/src/jose_rfc_vectors.json`: the ES512 token of RFC 7515 appendix A.4, the Ed25519
+`app/support/src/jose_rfc_vectors.json`: the ES512 tokens of RFC 7515 appendix A.4 and RFC 7520 section 4.3, the Ed25519
 key and token of RFC 8037 appendix A (the signature must be the RFC's, byte for byte), the
 Ed25519 PEM blocks of RFC 8410 section 10, and the scrypt-encrypted PKCS#8 key of RFC 7914
 section 13. No RFC has an example of a PBKDF2-encrypted key or of the older OpenSSL form: those
