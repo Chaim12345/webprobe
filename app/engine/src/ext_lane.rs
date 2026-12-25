@@ -55,8 +55,12 @@ impl Sent {
     /// How long the handler has had the message, without the time it spent
     /// waiting for WebProbe.
     fn running(&self) -> Option<Duration> {
-        let excused = self.excused + self.calling.map_or(Duration::ZERO, |t| t.elapsed());
-        Some(self.started?.elapsed().saturating_sub(excused))
+        // One reading of the clock: with two, what passes between them would
+        // count as the handler's.
+        let now = Instant::now();
+        let calling = (self.calling).map_or(Duration::ZERO, |t| now.duration_since(t));
+        let had = now.duration_since(self.started?);
+        Some(had.saturating_sub(self.excused + calling))
     }
 }
 
