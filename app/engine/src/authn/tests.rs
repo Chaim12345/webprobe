@@ -203,6 +203,50 @@ fn file_of(credential: &Credential) -> Value {
     serde_json::to_value(Authentication::from(credential.clone())).unwrap()
 }
 
+/// Some services take the key in the query of the token URL: its values are
+/// secrets, its names are not.
+#[test]
+fn the_values_in_a_token_urls_query_are_secrets() {
+    let at = |url: &str| {
+        let fetch = Fetch {
+            url: url.into(),
+            ..Fetch::default()
+        };
+        Credential::Bearer(Bearer {
+            token: String::new(),
+            fetch: Some(fetch),
+        })
+    };
+    let old = at(&format!(
+        "https://id.test/token?a={SECRET}&v={{{{ver}}}}&{SECRET}"
+    ));
+    assert!(old.has_secrets() && !format!("{old:?}").contains(SECRET));
+    let mut shown = old.clone();
+    shown.hide_secrets("");
+    assert_eq!(shown, at("https://id.test/token?a=&v={{ver}}&"));
+    assert!(!file_of(&shown).to_string().contains(SECRET));
+    let mut back = shown.clone();
+    assert!(back.would_lose(&old) && back.keep_secrets_of(&old));
+    assert_eq!(back, old);
+    for other in [
+        "https://evil.test/token?a=&v={{ver}}&",
+        "https://id.test/token?b=&v={{ver}}&",
+    ] {
+        let mut other = at(other);
+        assert!(other.would_lose(&old) && !other.keep_secrets_of(&old));
+        assert!(!format!("{other:?}").contains(SECRET));
+    }
+    let plain = at("https://id.test/token");
+    assert!(!plain.has_secrets() && !plain.would_lose(&plain));
+    let oauth = Credential::OAuth2(Box::new(OAuth2 {
+        token_url: format!("https://id.test/token?key={SECRET}"),
+        ..OAuth2::default()
+    }));
+    let mut shown = oauth.clone();
+    shown.hide_secrets("***");
+    assert!(!format!("{oauth:?}{shown:?}").contains(SECRET));
+}
+
 /// No secret is in `Debug` or in what is exported; a file without them
 /// keeps those in force only when nothing else changes.
 #[test]
