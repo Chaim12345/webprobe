@@ -137,8 +137,8 @@ pub fn clear_issue_owners(shared: &Shared) {
 }
 
 pub fn add_issues(shared: &Shared, issues: Vec<ScanIssue>) {
-    // Reported while a scan runs: that scan's finding.
-    let owner = shared.scan.is_busy().then(|| shared.scan.current_task());
+    // Reported by a scan's thread, or while a scan runs: that scan's finding.
+    let owner = shared.scan.owner();
     add_issues_owned_by(shared, issues, owner);
 }
 
