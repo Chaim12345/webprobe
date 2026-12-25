@@ -948,7 +948,13 @@ fn a_subscription_starts_by_itself_and_its_events_arrive() {
     let srv = ws_server(101, Vec::new());
     let shared = Shared::in_memory();
     let (endpoint, built) = ticks(srv.port);
-    let s = rep::subscription(&shared, &endpoint, &built, WsProtocol::TransportWs);
+    let s = rep::subscription(
+        &shared,
+        &endpoint,
+        &built,
+        WsProtocol::TransportWs,
+        &serde_json::json!({}),
+    );
     rep::connect(&shared, &s).unwrap();
 
     // The upgrade names the protocol and carries the session's cookie.
@@ -1020,7 +1026,13 @@ fn a_subscription_over_the_older_protocol_starts_again_on_a_reconnect() {
     let srv = ws_server(101, Vec::new());
     let shared = Shared::in_memory();
     let (endpoint, built) = ticks(srv.port);
-    let s = rep::subscription(&shared, &endpoint, &built, WsProtocol::LegacyWs);
+    let s = rep::subscription(
+        &shared,
+        &endpoint,
+        &built,
+        WsProtocol::LegacyWs,
+        &serde_json::json!({"Authorization": "Bearer t0k"}),
+    );
     for conn in [0, 1] {
         rep::connect(&shared, &s).unwrap();
         let Ev::Handshake(_, head) = srv.wait(
@@ -1034,7 +1046,14 @@ fn a_subscription_over_the_older_protocol_starts_again_on_a_reconnect() {
             "{head}"
         );
         let (_, init) = srv.wait_frame(conn, 1);
-        assert_eq!(json_of(&init)["type"], "connection_init");
+        // The payload the user gave goes in the first message, each time.
+        assert_eq!(
+            json_of(&init),
+            serde_json::json!({
+                "type": "connection_init",
+                "payload": {"Authorization": "Bearer t0k"},
+            })
+        );
         srv.send_raw(conn, net::ws_frame(0x81, br#"{"type":"ka"}"#, false));
         srv.send_raw(
             conn,
@@ -1055,7 +1074,13 @@ fn a_fragmented_ack_starts_the_subscription_once() {
     let srv = ws_server(101, Vec::new());
     let shared = Shared::in_memory();
     let (endpoint, built) = ticks(srv.port);
-    let s = rep::subscription(&shared, &endpoint, &built, WsProtocol::TransportWs);
+    let s = rep::subscription(
+        &shared,
+        &endpoint,
+        &built,
+        WsProtocol::TransportWs,
+        &serde_json::json!({}),
+    );
     rep::connect(&shared, &s).unwrap();
     let (_, init) = srv.wait_frame(0, 1);
     assert_eq!(json_of(&init)["type"], "connection_init");

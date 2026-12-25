@@ -1229,9 +1229,12 @@ query sent to `url`, which the call's `origins` must name. Queries, mutations
 and subscriptions are listed; a subscription is also built with the WebSocket
 messages that start it and, as `websocket_send`, the arguments that make the
 `websocket_send` tool open it (the protocol in the upgrade, then the two
-messages) and collect its events for up to five seconds. In the desktop the
+messages) and collect its events for up to five seconds. `connection_init`
+is the payload of the first message, where many servers take the token:
+`{"Authorization": "Bearer ..."}` or whatever the server reads. In the desktop the
 operations window has "Subscribe", which opens the subscription in a WebSocket
-Repeater tab and keeps it open. `graphql_build_request` with `"save": "scan"` queues
+Repeater tab and keeps it open, and a field for the same payload, which is
+not saved with the project. `graphql_build_request` with `"save": "scan"` queues
 an active scan of the built requests; a request it returns can go to
 `repeater_create`.
 

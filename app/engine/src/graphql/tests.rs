@@ -810,3 +810,33 @@ fn the_websocket_handshake_of_an_endpoint_carries_its_session() {
         key(&endpoint.websocket_handshake(WsProtocol::LegacyWs))
     );
 }
+
+/// The payload of `connection_init`: the protocols say an object. An empty
+/// field is no payload, and anything that is not an object is refused.
+#[test]
+fn a_connection_init_payload_is_a_json_object_or_nothing() {
+    assert_eq!(init_payload("").unwrap(), json!({}));
+    assert_eq!(init_payload("  \n").unwrap(), json!({}));
+    let token = init_payload(r#"{"Authorization": "Bearer t0k", "n": 1}"#).unwrap();
+    assert_eq!(token["Authorization"], "Bearer t0k");
+    for bad in ["Bearer t0k", "\"text\"", "[1]", "7", "null", "{"] {
+        assert!(
+            matches!(init_payload(bad), Err(GraphqlError::InitPayload)),
+            "{bad}"
+        );
+    }
+    let built = Built {
+        kind: OperationKind::Subscription,
+        name: "ticks".into(),
+        query: "subscription ticks { ticks }".into(),
+        variables: json!({}),
+    };
+    for protocol in WsProtocol::ALL {
+        let [init, start] = built.websocket_messages_with(protocol, &token);
+        let init: Value = serde_json::from_str(&init).unwrap();
+        assert_eq!(init, json!({"type": "connection_init", "payload": token}));
+        // Only the first message carries it.
+        assert!(!start.contains("t0k"));
+        assert_eq!(built.websocket_messages(protocol)[1], start);
+    }
+}
