@@ -40,8 +40,9 @@ The command-line programs are in `WebProbe.app/Contents/MacOS`.
 
 ## What it downloads
 
-Nothing at start. `curl` is used when you ask for something from the network: the BApp Store, Help > Check for
-updates, and a Java runtime for Java extensions when the machine has none.
+Nothing at start, unless you switch on "Automatically update installed BApps on startup" in the extension settings.
+`curl` is used when you ask for something from the network: the BApp Store, Help > Check for updates, and a Java
+runtime for Java extensions when the machine has none.
 
 ## Updating
 

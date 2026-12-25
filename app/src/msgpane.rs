@@ -2528,7 +2528,7 @@ pub fn editable_pane_ex(
                 let extra_tabs = [has_jwt, has_viewstate];
                 let tabs_rect = ui
                     .horizontal(|ui| {
-                         view_tabs(ui, labels, extra_tabs, &mut st.view, 1);
+                        view_tabs(ui, labels, extra_tabs, &mut st.view, 1);
                         st.editor_picked = crate::ext_follow::buttons(ui, &st.editors);
                     })
                     .response
