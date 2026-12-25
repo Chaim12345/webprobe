@@ -238,11 +238,14 @@ if row.clicked() {
             app.comparer.paste_pending = false;
         }
     }
+    app.comparer.compare_reopened(ui.ctx());
     app.comparer.take_compared();
     if let Some((a, b, bytes)) = app.comparer.window {
         let mut open = true;
         let Some(result) = app.comparer.result.clone() else {
-            app.comparer.window = None;
+            if !app.comparer.is_comparing() {
+                app.comparer.window = None;
+            }
             return;
         };
         let unit_name = match app.comparer.unit_label {

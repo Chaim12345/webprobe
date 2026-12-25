@@ -1951,7 +1951,8 @@ fn apply_history_filter(
 }
 
 /// The comparison window is derived: the saved choice is which items, which
-/// unit, Text or Hex, and whether it was open. The diff is computed again.
+/// unit, Text or Hex, and whether it was open. The diff is computed again,
+/// when the Comparer is drawn.
 fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
     // A restore switches projects: clear the previous project's comparison
     // before deciding whether this one had any window to rebuild.
@@ -1974,11 +1975,7 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
     let (Some(a), Some(b)) = (app.comparer.sel1, app.comparer.sel2) else {
         return;
     };
-    let unit = crate::tool_state::compare_unit(app.comparer.unit_label);
-    app.comparer.diff_cursor = [None; 2];
-    let made = crate::compare::compare(&app.comparer.bytes_of(a), &app.comparer.bytes_of(b), unit);
-    app.comparer.result = Some(made.into());
-    app.comparer.window = Some((a, b, view.bytes));
+    app.comparer.reopen(a, b, view.bytes);
 }
 
 /// Said where a project's size and contents are shown, of a database of the
