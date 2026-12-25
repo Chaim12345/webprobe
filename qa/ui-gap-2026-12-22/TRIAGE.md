@@ -4,9 +4,9 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 373 |
-| missing | 7 |
-| not planned | 46 |
+| present | 374 |
+| missing | 3 |
+| not planned | 49 |
 | not a control | 15 |
 
 ## Menu bar
@@ -67,11 +67,11 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | option | Add all links observed in traffic through Proxy to site map | Dashboard > New live task [New live task] | the walk did not open it; the text is in the code of the interface |
 | present | tab | Custom | Dashboard > New live task [New live task] > step 2 | the walk did not open it; the text is in the code of the interface |
 | present | column | JavaScript | Dashboard > New live task [New live task] > step 2 > Built-in | the walk did not open it; the text is in the code of the interface |
+| present | column | Detection methods | Dashboard > New live task [New live task] > step 2 > Built-in | beside each type under "Select individual issues" |
 | present | column | Check | Dashboard > New live task [New live task] > step 2 > Extension | the walk did not open it; the text is in the code of the interface |
 | present | check box | Automatic throttling | Dashboard > New live task [New live task] > step 3 | the walk did not open it; the text is in the code of the interface |
 | present | label | Other | Dashboard > New live task [New live task] > step 3 | the walk did not open it; the text is in the code of the interface |
-| missing | column | Check runs | Dashboard > New live task [New live task] > step 2 > Extension | UG-19 |
-| missing | column | Detection methods | Dashboard > New live task [New live task] > step 2 > Built-in | UG-19 |
+| not planned | column | Check runs | Dashboard > New live task [New live task] > step 2 > Extension | every check of a loaded extension runs, as often as it was registered for; "Loaded" in Extensions turns them off |
 
 ## Target
 
@@ -101,7 +101,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | column | Prefix | Target > Scope | the walk did not open it; the text is in the code of the interface |
 | present | column | Include subdomains | Target > Scope | a check box on each scope prefix |
 | present | button | Open in browser | Target > Issues | the walk did not open it; the text is in the code of the interface |
-| missing | context menu item | Engagement tools > Simulate manual testing | Target > Site map [menu on tree] | UG-19 |
+| missing | context menu item | Engagement tools > Simulate manual testing | Target > Site map [menu on tree] | UG-19; waits for the decision in #1710 |
 | not a control | label | Site map filter | Target > Site map | the name of the filter bar, which reads "Filter: ..." |
 | not a control | context menu item | Highlight > 127.0.0.1 | Target > Site map > Contents [menu on table [Host, Method, URL, Params...]] | the menu's last entry is named after the host in the table |
 
@@ -496,8 +496,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | button | Change... | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | column | Created | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | button | Select file ... | Settings [Settings] > Settings > Extensions > Core extension settings | the browse button beside the path |
-| missing | label | HTML rendering | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
-| missing | check box | Make additional HTTP requests if required to render the page | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | label | Ruby environment | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | missing | label | Location of JRuby JAR file | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | not planned | button | Expand all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |
@@ -510,6 +508,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | not planned | label | Java TLS settings | Settings [Settings] > Settings > Network > TLS | WebProbe has no Java TLS; its own protocols and ciphers are listed |
 | not planned | check box | Enable algorithms blocked by Java security policy (requires restart) | Settings [Settings] > Settings > Network > TLS | WebProbe has no Java TLS; its own protocols and ciphers are listed |
 | not planned | check box | Disable Java SNI extension (requires restart) | Settings [Settings] > Settings > Network > TLS | WebProbe has no Java TLS; its own protocols and ciphers are listed |
+| not planned | label | HTML rendering | Settings [Settings] > Settings > User interface > Message editor | Render never reaches the network, so looking at a stored response tells its server nothing |
+| not planned | check box | Make additional HTTP requests if required to render the page | Settings [Settings] > Settings > User interface > Message editor | Render never reaches the network, so looking at a stored response tells its server nothing |
 | not planned | label | Updates | Settings [Settings] > Settings > Suite > Updates | WebProbe is built from source and has no update channels |
 | not planned | label | Updates [installer version only] | Settings [Settings] > Settings > Suite > Updates | WebProbe is built from source and has no update channels |
 | not planned | check box | Enable auto-updates (requires restart) | Settings [Settings] > Settings > Suite > Updates | WebProbe is built from source and has no update channels |
