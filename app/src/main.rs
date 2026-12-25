@@ -99,6 +99,7 @@ mod nav;
 mod param_guess_ui;
 mod reqfmt;
 mod timefmt;
+mod viewstate_tab;
 use webprobe_core::net;
 use webprobe_core::notice;
 mod body_kind;

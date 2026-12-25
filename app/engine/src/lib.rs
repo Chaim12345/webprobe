@@ -77,4 +77,5 @@ pub mod tasks;
 pub mod tech_detect;
 pub mod tool_settings;
 pub mod vhost_discovery;
+pub mod viewstate;
 pub use net::traffic_log;
