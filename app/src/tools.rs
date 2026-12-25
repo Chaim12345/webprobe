@@ -1783,6 +1783,30 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
 /// Settings page and by Project > Project settings.
 pub(crate) fn save_project_options(app: &mut App, path: &str) {
     use crate::feedback::{Level, toast};
+    let (json, scope_notes) = project_options_of(app);
+    // The file holds the REST API keys: private from the first write.
+    match webprobe_core::util::write_private_atomic(
+        std::path::Path::new(path.trim()),
+        webprobe_core::burp_config::burp_json(&json).as_bytes(),
+    ) {
+        Ok(()) => {
+            // The notes describe the file; log them only once the
+            // write has succeeded.
+            for note in &scope_notes {
+                app.shared.log(note);
+            }
+            toast(
+                Level::Success,
+                format!("Project options saved to {}", path.trim()),
+            )
+        }
+        Err(e) => toast(Level::Error, format!("Could not save project options: {e}")),
+    }
+}
+
+/// The project options in force, as "Save project options" writes them, and
+/// what the file cannot say of the target scope.
+fn project_options_of(app: &App) -> (serde_json::Value, Vec<String>) {
     let listener = webprobe_core::burp_config::ProxyListener::of(&app.shared);
     let http = webprobe_core::scan_config::http_options(&app.shared);
     let mut json = webprobe_core::burp_config::export_project_options(&listener, &http);
@@ -1966,24 +1990,7 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
     }
     // Burp's layout and printing (sections under project_options).
     webprobe_core::burp_config::nest_project_options(&mut json);
-    // The file holds the REST API keys: private from the first write.
-    match webprobe_core::util::write_private_atomic(
-        std::path::Path::new(path.trim()),
-        webprobe_core::burp_config::burp_json(&json).as_bytes(),
-    ) {
-        Ok(()) => {
-            // The notes describe the file; log them only once the
-            // write has succeeded.
-            for note in &scope_notes {
-                app.shared.log(note);
-            }
-            toast(
-                Level::Success,
-                format!("Project options saved to {}", path.trim()),
-            )
-        }
-        Err(e) => toast(Level::Error, format!("Could not save project options: {e}")),
-    }
+    (json, scope_notes)
 }
 
 /// Load Burp project options JSON into the running session.
@@ -1998,96 +2005,7 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
         });
     match loaded {
         Ok((text, json)) => {
-            let mut listener = webprobe_core::burp_config::ProxyListener::of(&app.shared);
-            // What the file does not name stays as it is (#1869).
-            let mut http = webprobe_core::scan_config::http_options(&app.shared);
-            let mut notes = Vec::new();
-            webprobe_core::burp_config::apply_project_options(
-                &json,
-                &mut listener,
-                &mut http,
-                &mut notes,
-            );
-            if let Err(e) = listener.apply(&app.shared) {
-                notes.push(format!("proxy listeners not applied: {e}"));
-            }
-            webprobe_core::scan_config::apply_http_options(&app.shared, &http);
-            if let Some(scope) = webprobe_core::burp_config::scope_from_options(&json, &mut notes) {
-                *app.shared.scope.lock() = scope;
-                // Loaded, not the user's first entry.
-                app.shell.scope_had_entry = None;
-                webprobe_core::ext_host::scope_changed(&app.shared);
-            }
-            if let Some(oos) =
-                webprobe_core::burp_config::out_of_scope_from_options(&json, &mut notes)
-            {
-                webprobe_core::net::set_out_of_scope_requests(&app.shared, oos);
-            }
-            if let Some(t) = webprobe_core::burp_config::timeouts_from_options(&json, &mut notes) {
-                webprobe_core::dns::set_project_timeouts(t);
-            }
-            if let Some(rows) =
-                webprobe_core::burp_config::hostname_resolution_from_options(&json, &mut notes)
-            {
-                webprobe_core::dns::set_hostname_overrides(rows);
-            }
-            webprobe_core::burp_config::apply_platform_auth_options(&json, &app.shared, &mut notes);
-            webprobe_core::burp_config::apply_network_options(&json, &app.shared, &mut notes);
-            webprobe_core::burp_config::apply_tls_negotiation_options(
-                &json,
-                &app.shared,
-                &mut notes,
-            );
-            if let Some(r) =
-                webprobe_core::burp_config::redirections_from_options(&json, &mut notes)
-            {
-                webprobe_core::net::set_redirections(&app.shared, r);
-            }
-            if let Some(logging) =
-                webprobe_core::burp_config::traffic_logging_from_options(&json, &mut notes)
-            {
-                webprobe_core::traffic_log::set(&app.shared, logging);
-            }
-            apply_view_options(app, &json, &mut notes);
-            if let Some(hosts) =
-                webprobe_core::burp_config::tls_pass_through_from_options(&json, &mut notes)
-            {
-                *app.shared.egress.tls_bypass.lock() = hosts;
-            }
-            for line in webprobe_core::burp_config::apply_proxy_message_options(
-                &json,
-                &app.shared,
-                &mut notes,
-            ) {
-                app.shared.log(&format!("Load project options: {line}"));
-            }
-            webprobe_core::resource_pool::apply_to(&app.shared, &json, &mut notes);
-            if let Ok(mut cfg) =
-                webprobe_core::scan_library::parse_config(path.trim(), text.as_bytes(), false)
-            {
-                cfg.tree.as_object_mut().map(|m| m.remove("proxy"));
-                let refs = [&cfg];
-                notes.extend(webprobe_core::scan_library::not_applied_desktop_import(
-                    &refs,
-                ));
-                let slot = webprobe_core::scan_config::shared_config(&app.shared);
-                let base = slot.lock().clone();
-                let applied = webprobe_core::scan_library::apply(
-                    &refs,
-                    &base,
-                    app.shared.scan_cfg.speed.load(Ordering::SeqCst),
-                    app.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
-                );
-                *slot.lock() = applied.config;
-                app.shared
-                    .scan_cfg
-                    .speed
-                    .store(applied.speed, Ordering::SeqCst);
-                app.shared
-                    .scan_cfg
-                    .accuracy
-                    .store(applied.accuracy, Ordering::SeqCst);
-            }
+            let notes = apply_project_options(app, path.trim(), &text, &json);
             if notes.is_empty() {
                 toast(
                     Level::Success,
@@ -2108,6 +2026,89 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
         }
         Err(e) => toast(Level::Error, format!("Could not load project options: {e}")),
     }
+}
+
+/// Put the project options of a file (`text`, read as `json`) in force; what
+/// WebProbe does not take from it, in words.
+fn apply_project_options(
+    app: &mut App,
+    name: &str,
+    text: &str,
+    json: &serde_json::Value,
+) -> Vec<String> {
+    let mut listener = webprobe_core::burp_config::ProxyListener::of(&app.shared);
+    // What the file does not name stays as it is (#1869).
+    let mut http = webprobe_core::scan_config::http_options(&app.shared);
+    let mut notes = Vec::new();
+    webprobe_core::burp_config::apply_project_options(json, &mut listener, &mut http, &mut notes);
+    if let Err(e) = listener.apply(&app.shared) {
+        notes.push(format!("proxy listeners not applied: {e}"));
+    }
+    webprobe_core::scan_config::apply_http_options(&app.shared, &http);
+    if let Some(scope) = webprobe_core::burp_config::scope_from_options(json, &mut notes) {
+        *app.shared.scope.lock() = scope;
+        // Loaded, not the user's first entry.
+        app.shell.scope_had_entry = None;
+        webprobe_core::ext_host::scope_changed(&app.shared);
+    }
+    if let Some(oos) = webprobe_core::burp_config::out_of_scope_from_options(json, &mut notes) {
+        webprobe_core::net::set_out_of_scope_requests(&app.shared, oos);
+    }
+    if let Some(t) = webprobe_core::burp_config::timeouts_from_options(json, &mut notes) {
+        webprobe_core::dns::set_project_timeouts(t);
+    }
+    if let Some(rows) =
+        webprobe_core::burp_config::hostname_resolution_from_options(json, &mut notes)
+    {
+        webprobe_core::dns::set_hostname_overrides(rows);
+    }
+    webprobe_core::burp_config::apply_platform_auth_options(json, &app.shared, &mut notes);
+    webprobe_core::burp_config::apply_network_options(json, &app.shared, &mut notes);
+    webprobe_core::burp_config::apply_tls_negotiation_options(json, &app.shared, &mut notes);
+    if let Some(r) = webprobe_core::burp_config::redirections_from_options(json, &mut notes) {
+        webprobe_core::net::set_redirections(&app.shared, r);
+    }
+    if let Some(logging) =
+        webprobe_core::burp_config::traffic_logging_from_options(json, &mut notes)
+    {
+        webprobe_core::traffic_log::set(&app.shared, logging);
+    }
+    apply_view_options(app, json, &mut notes);
+    if let Some(hosts) = webprobe_core::burp_config::tls_pass_through_from_options(json, &mut notes)
+    {
+        *app.shared.egress.tls_bypass.lock() = hosts;
+    }
+    for line in
+        webprobe_core::burp_config::apply_proxy_message_options(json, &app.shared, &mut notes)
+    {
+        app.shared.log(&format!("Load project options: {line}"));
+    }
+    webprobe_core::resource_pool::apply_to(&app.shared, json, &mut notes);
+    if let Ok(mut cfg) = webprobe_core::scan_library::parse_config(name, text.as_bytes(), false) {
+        cfg.tree.as_object_mut().map(|m| m.remove("proxy"));
+        let refs = [&cfg];
+        notes.extend(webprobe_core::scan_library::not_applied_desktop_import(
+            &refs,
+        ));
+        let slot = webprobe_core::scan_config::shared_config(&app.shared);
+        let base = slot.lock().clone();
+        let applied = webprobe_core::scan_library::apply(
+            &refs,
+            &base,
+            app.shared.scan_cfg.speed.load(Ordering::SeqCst),
+            app.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
+        );
+        *slot.lock() = applied.config;
+        app.shared
+            .scan_cfg
+            .speed
+            .store(applied.speed, Ordering::SeqCst);
+        app.shared
+            .scan_cfg
+            .accuracy
+            .store(applied.accuracy, Ordering::SeqCst);
+    }
+    notes
 }
 
 /// Save the user settings as Burp's user options JSON.
@@ -4884,3 +4885,7 @@ mod legacy_tls_host_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "options_named_tests.rs"]
+mod options_named_tests;
