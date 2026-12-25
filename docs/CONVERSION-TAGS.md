@@ -189,8 +189,8 @@ hold tags. The Proxy expands them each time the rule matches:
 
 ## Session rules
 
-With the switch on, the value of "set header", "set cookie" and "set
-parameter" may hold tags. They are expanded for every request the rule is
+With the switch on, the value of a rule that sets a header, a cookie or a
+parameter may hold tags; the replacement of "match and replace" may not. They are expanded for every request the rule is
 applied to, in every tool the rule is for: Proxy, Repeater, Intruder, Scanner
 and the others.
 

@@ -315,6 +315,7 @@ public class MontoyaBridge {
         int mid = (int) Wire.num(msg.get("id"));
         long started = Wire.TRACE ? System.nanoTime() : 0;
         Wire.HANDLED.set(mid);
+        if (type.equals("session-action")) Wire.SESSION_ACTION.set(mid);
         try {
             String reply = switch (type) {
                 case "menu" -> Ui.menu(mid, msg);
@@ -346,6 +347,7 @@ public class MontoyaBridge {
             if (!type.equals("ws-close") && !type.equals("scope-change")) Wire.send("{\"id\":" + mid + ",\"error\":" + Wire.Json.esc(String.valueOf(t)) + "}");
         } finally {
             Wire.HANDLED.remove();
+            Wire.SESSION_ACTION.remove();
         }
     }
 

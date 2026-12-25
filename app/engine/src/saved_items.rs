@@ -187,15 +187,19 @@ pub struct SavedAction {
 /// What stands between the name and the value of an action that sets one.
 fn separator(action: &str) -> Option<char> {
     match action {
-        "set header" => Some(':'),
+        "set header" | crate::net::UPDATE_HEADER => Some(':'),
         "set cookie" | "set parameter" => Some('='),
-        _ => None,
+        other => crate::net::set_value_action(other).map(|_| '='),
     }
 }
 
 /// Whether the rule's action holds a fixed value, which may be a secret. One
 /// that a macro fills in ("Bearer {token}") is not fixed.
 pub fn has_fixed_value(rule: &SessionRule) -> bool {
+    // The replacement of "match and replace" is all fixed.
+    if rule.action == crate::net::MATCH_REPLACE {
+        return !rule.value.is_empty();
+    }
     let value = separator(&rule.action).and_then(|s| rule.value.split_once(s));
     value.is_some_and(|(_, v)| {
         let filled = v
@@ -221,11 +225,9 @@ impl SavedAction {
             auth: None,
             left_out: Vec::new(),
         };
-        if !keep_value
-            && has_fixed_value(rule)
-            && let Some(at) = separator(&rule.action).and_then(|s| rule.value.find(s))
-        {
-            saved.value.truncate(at + 1);
+        if !keep_value && has_fixed_value(rule) {
+            let name = separator(&rule.action).and_then(|s| rule.value.find(s));
+            saved.value.truncate(name.map_or(0, |at| at + 1));
             saved.left_out.push("the value".into());
         }
         // The settings of an action the rule had before stay behind.

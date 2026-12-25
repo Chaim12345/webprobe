@@ -277,6 +277,7 @@ fn jar_and_session_hooks_pass_through_without_a_tool() {
     let same = session_request(
         &shared,
         &SendContext::capture(),
+        req,
         80,
         false,
         std::borrow::Cow::Borrowed(&req[..]),
