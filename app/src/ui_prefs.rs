@@ -472,10 +472,35 @@ impl EditorView {
     }
 }
 
-/// How a new message editor starts.
+/// The colours messages are shown in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorTheme {
+    Light,
+    Dark,
+    /// Those of the window; also what an unknown name reads as.
+    #[default]
+    #[serde(other)]
+    Window,
+}
+
+impl EditorTheme {
+    pub const ALL: [EditorTheme; 3] = [EditorTheme::Window, EditorTheme::Light, EditorTheme::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EditorTheme::Window => "Same as the window",
+            EditorTheme::Light => "Light",
+            EditorTheme::Dark => "Dark",
+        }
+    }
+}
+
+/// How messages are shown, and how a new message editor starts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Editor {
+    pub theme: EditorTheme,
     pub wrap: bool,
     pub show_non_printing: bool,
     pub default_view: EditorView,
@@ -499,6 +524,7 @@ pub struct Editor {
 impl Default for Editor {
     fn default() -> Self {
         Editor {
+            theme: EditorTheme::Window,
             wrap: true,
             show_non_printing: false,
             default_view: EditorView::Pretty,
