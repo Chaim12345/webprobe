@@ -1,0 +1,23 @@
+{
+ "user_options": {
+  "display": {
+   "tool_tabs": {
+    "centre_icon_tabs": false,
+    "expand_on_hover": false,
+    "style": "text"
+   },
+   "user_interface": {
+    "font_size": 11,
+    "theme": "Burp",
+    "theme_mode": "follow_os"
+   },
+   "http_message_display": {
+    "theme": ""
+   }
+  },
+  "mcp_server": {
+   "enabled": true,
+   "port": 9877
+  }
+ }
+}

@@ -1,0 +1,144 @@
+{
+ "project_options": {
+  "sessions": {
+   "session_handling_rules": {
+    "rules": [
+     {
+      "actions": [
+       {
+        "authentication_type": "bearer",
+        "enabled": true,
+        "label": "bearer1",
+        "token": "<token>",
+        "token_source": "static",
+        "type": "authentication"
+       },
+       {
+        "authentication_type": "api_key",
+        "enabled": true,
+        "label": "k1",
+        "location": "header",
+        "name": "X-Api-Key",
+        "token": "<token>",
+        "token_source": "static",
+        "type": "authentication"
+       },
+       {
+        "authentication_type": "oauth2_client_credentials",
+        "client_authentication": "request_body",
+        "client_id": "cid",
+        "client_secret": "<client_secret>",
+        "enabled": true,
+        "label": "cc1",
+        "parameters": [
+         {
+          "name": "scope",
+          "value": "s1"
+         }
+        ],
+        "refresh_interval_seconds": 600,
+        "token_url": "http://127.0.0.1:18499/token",
+        "type": "authentication"
+       },
+       {
+        "authentication_type": "oauth2_password",
+        "client_authentication": "request_body",
+        "client_id": "cid",
+        "client_secret": "<client_secret>",
+        "enabled": true,
+        "label": "pw1",
+        "parameters": [
+         {
+          "name": "scope",
+          "value": "s1"
+         }
+        ],
+        "password": "<password>",
+        "refresh_interval_seconds": 600,
+        "token_url": "http://127.0.0.1:18499/token",
+        "type": "authentication",
+        "username": "user1"
+       },
+       {
+        "authentication_type": "ws_security_username_token",
+        "enabled": true,
+        "label": "wss1",
+        "password": "<password>",
+        "password_digest": true,
+        "timestamp_required": false,
+        "type": "authentication",
+        "username": "user1"
+       },
+       {
+        "algorithm": "HS256",
+        "authentication_type": "jwt",
+        "destination": "header",
+        "enabled": true,
+        "header_prefix": "Bearer",
+        "jwt_headers": "{}",
+        "label": "jwt1",
+        "lifetime_seconds": 300,
+        "payload": "{}",
+        "query_parameter_name": "token",
+        "secret": "<secret>",
+        "secret_base64_encoded": false,
+        "type": "authentication"
+       },
+       {
+        "additional_claims": "{}",
+        "algorithm": "RS256",
+        "audience": "aud1",
+        "authentication_type": "asap",
+        "enabled": true,
+        "expiry_seconds": 3600,
+        "issuer": "iss1",
+        "key_id": "kid1",
+        "label": "asap1",
+        "private_key": "<private_key>",
+        "subject": "sub1",
+        "type": "authentication"
+       },
+       {
+        "authentication_type": "basic",
+        "enabled": true,
+        "label": "basic1",
+        "password": "<password>",
+        "type": "authentication",
+        "username": "user1"
+       },
+       {
+        "authentication_type": "bearer",
+        "enabled": true,
+        "label": "dyn1",
+        "refresh_interval_seconds": 900,
+        "token_extract_path": "data.token",
+        "token_request_body": "",
+        "token_request_headers": [],
+        "token_request_method": "POST",
+        "token_request_url": "http://127.0.0.1:18499/t",
+        "token_source": "fetched",
+        "type": "authentication"
+       }
+      ],
+      "description": "Rule 1",
+      "enabled": true,
+      "exclude_from_scope": [],
+      "include_in_scope": [],
+      "named_params": [],
+      "restrict_scope_to_named_params": false,
+      "tools_scope": [
+       "Target",
+       "Scanner",
+       "Intruder",
+       "Repeater",
+       "Sequencer",
+       "Burp AI"
+      ],
+      "url_scope": "custom",
+      "url_scope_advanced_mode": false
+     }
+    ]
+   }
+  }
+ }
+}
