@@ -888,6 +888,7 @@ const CONFIG_FILE_APPLIED: &[&str] = &[
     "connections.out_of_scope_requests.",
     "connections.platform_authentication.credentials",
     "connections.platform_authentication.do_platform_authentication",
+    "connections.platform_authentication.prompt_on_authentication_failure",
     "connections.timeouts.connect_timeout",
     "connections.timeouts.domain_name_resolution_timeout",
     "connections.timeouts.failed_domain_name_resolution_timeout",

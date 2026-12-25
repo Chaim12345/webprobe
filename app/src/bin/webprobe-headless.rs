@@ -2692,9 +2692,11 @@ fn scan_urls(mut args: Vec<String>) {
     let mut api_tests_failed = 0;
     let mut api_test_cases: Vec<webprobe_report::junit::ApiTestCase> = Vec::new();
     for (file, ops, ws) in &api_requests {
-        let run = webprobe_core::api_workbench::run_operations(&shared, ops, ws, &mut |line| {
-            eprintln!("{file}: {line}")
-        });
+        let go_on = || signals.stopped_by().is_none();
+        let run =
+            webprobe_core::api_workbench::run_operations(&shared, ops, ws, &go_on, &mut |line| {
+                eprintln!("{file}: {line}")
+            });
         if !run.tests.is_empty() {
             eprintln!(
                 "{file}: tests: {} passed, {} failed, {} not run",
@@ -2706,7 +2708,8 @@ fn scan_urls(mut args: Vec<String>) {
         webprobe_core::api_workbench::session::install(&shared, ops, ws, &run, &mut |line| {
             eprintln!("{file}: {line}")
         });
-        if run.entries.iter().all(|e| e.resp_raw.is_none())
+        if go_on()
+            && run.entries.iter().all(|e| e.resp_raw.is_none())
             && webprobe_core::api_workbench::enabled(ops, ws)
                 .next()
                 .is_some()

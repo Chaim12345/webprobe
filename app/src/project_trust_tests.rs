@@ -101,6 +101,41 @@ fn a_project_opened_without_its_settings_is_asked_about_until_it_is_saved() {
     done(&dir);
 }
 
+/// Opening without them and saving does not lose the settings: they come back
+/// from the saved file, out of force, until the user puts them back (#1999).
+#[test]
+fn settings_held_back_survive_a_save_and_can_be_put_back() {
+    let dir = folder("put-back");
+    let file = foreign(&dir, "theirs.json");
+    let mut first = app(&dir);
+    open_in_background(&mut first, &file).unwrap();
+    assert!(asked(&mut first));
+    give(&mut first, Answer::HoldBack);
+    crate::project_io::save_project(&mut first, true).unwrap();
+
+    let mut next = app(&dir);
+    open_in_background(&mut next, &file).unwrap();
+    assert!(!asked(&mut next));
+    assert!(!proxied(&next));
+    crate::held_back_ui::put_in_force(&mut next);
+    assert!(next.proj.held_back.is_none());
+    assert_eq!(next.shared.egress.upstream.lock().host, "proxy.example");
+    crate::project_io::save_project(&mut next, true).unwrap();
+    let saved = project::load(Path::new(&file)).unwrap();
+    assert_eq!(saved.upstream.host, "proxy.example");
+    assert!(saved.held_back.is_none());
+
+    // Another project has nothing of it.
+    let mut third = app(&dir);
+    third.proj.held_back = Some(Default::default());
+    let other = dir.join("other.json");
+    project::save(&other, &ProjectData::new_project()).unwrap();
+    open_in_background(&mut third, &other.display().to_string()).unwrap();
+    assert!(!asked(&mut third));
+    assert!(third.proj.held_back.is_none());
+    done(&dir);
+}
+
 #[test]
 fn a_trusted_project_opens_whole_and_is_not_asked_about_again() {
     let dir = folder("trusted");

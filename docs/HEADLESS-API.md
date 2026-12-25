@@ -1081,7 +1081,7 @@ between calls run `webprobe-headless api` (or `mcp`) and keep it with
   call's `origins` must name the target, as for `repeater_send`. A request
   whose body needs a file from disk is refused.
 
-- `api_collection_import` also reads `har`, `insomnia` (a v4 export),
+- `api_collection_import` also reads `har`, `insomnia` (v4 or v5),
   `bruno` (a collection exported as one JSON file), `curl` command lines and
   `raw`, one HTTP request. Files a document names are not read. Its answer
   lists in `not_carried_over` what the document has and the collection has

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=WebProbe
+Comment=Web security testing workbench
+Exec=webprobe
+Terminal=false
+Categories=Development;Network;Security;

@@ -13,6 +13,7 @@
 //! never truncates an existing project file.
 
 pub mod db;
+pub mod held_back;
 pub mod hold;
 pub mod kept;
 pub mod recovery_log;
@@ -822,15 +823,16 @@ pub fn load_client_certificates(
 
 /// True when a snapshot written to disk would hold client-certificate
 /// private keys as cleartext: the opt-in is on and at least one entry
-/// carries key material (#698 f). The save warning reads this, not the
+/// carries key material (#698 f), or a held back one does. The save warning reads this, not the
 /// live opt-in toggle, so it always describes the file that was written.
 pub fn snapshot_holds_client_keys(data: &ProjectData) -> bool {
-    data.proxy.embed_client_keys
+    let in_force = data.proxy.embed_client_keys
         && data
             .proxy
             .client_certificates
             .iter()
-            .any(|c| !c.key_pem.is_empty() || has_private_key(&c.certificate_pem))
+            .any(|c| !c.key_pem.is_empty() || has_private_key(&c.certificate_pem));
+    in_force || (data.held_back.as_ref()).is_some_and(|held| held.holds_client_keys())
 }
 
 /// The lines to tell the user after opening `data`, from the one read of
@@ -2339,9 +2341,11 @@ pub struct ProjectTaskCounts {
 }
 
 /// Tasks the project keeps: every one but an agent task (the agent journal
-/// is its record, F-22 D1).
+/// is its record, F-22 D1) and one that has not sent its requests yet, which
+/// has nothing to start again from.
 fn kept_task(t: &crate::tasks::ScanTask) -> bool {
-    !matches!(t.kind, crate::tasks::TaskKind::Agent(_))
+    use crate::tasks::TaskKind;
+    !matches!(t.kind, TaskKind::Agent(_) | TaskKind::Send(_))
 }
 
 impl ProjectScanTask {
@@ -2443,8 +2447,8 @@ impl ProjectScanTask {
                         counts: None,
                     },
                     // Filtered above; the match still wants the arm.
-                    crate::tasks::TaskKind::Agent(_) => {
-                        unreachable!("agent tasks are filtered before save")
+                    crate::tasks::TaskKind::Agent(_) | crate::tasks::TaskKind::Send(_) => {
+                        unreachable!("filtered before save")
                     }
                 };
                 ProjectScanTask {
@@ -3477,6 +3481,9 @@ pub struct ProjectData {
     /// database has it in a table of its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<kept::Kept>,
+    /// Settings that are out of force until the user decides ([`held_back`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_back: Option<Box<held_back::HeldBack>>,
 }
 
 /// The interim heads of one history item.
@@ -3607,6 +3614,7 @@ impl Default for ProjectData {
             burp_origin: None,
             interim_responses: Vec::new(),
             kept: Vec::new(),
+            held_back: None,
         }
     }
 }
@@ -6193,6 +6201,10 @@ mod tests {
                 Some(b"{\"item\":{\"id\":7,\xff"),
                 "cut off".into(),
             )],
+            held_back: Some(Box::new(held_back::HeldBack {
+                browser_without_sandbox: true,
+                ..Default::default()
+            })),
         }
     }
 

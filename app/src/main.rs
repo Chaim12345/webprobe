@@ -38,6 +38,7 @@ mod crawl_live_ui;
 mod dash_view;
 mod event_log_view;
 use dash_view::DashView;
+mod held_back_ui;
 mod help_guides;
 mod hist_view;
 mod macro_editor;
@@ -72,6 +73,7 @@ use webprobe_core::decoder_ops;
 mod discovery;
 mod engagement;
 mod export_guard;
+mod ext_follow;
 mod ext_menu;
 mod fast_send_ui;
 mod feedback;
@@ -123,6 +125,7 @@ mod report;
 mod sequencer_run;
 mod sequencer_ui;
 mod sessions_ui;
+mod sign_in_ui;
 use webprobe_core::rules;
 mod conversion_tags_ui;
 mod row_cache;
@@ -162,6 +165,7 @@ mod ui;
 mod ui_prefs;
 mod ui_prefs_ui;
 mod undo;
+mod update_check;
 mod widgets;
 mod ws_rows;
 use webprobe_core::upstream;
@@ -489,6 +493,7 @@ impl eframe::App for App {
         extensions_ui::show_java_ask(self, ctx);
         // A project someone else made is being opened.
         project_trust::window(self, ctx);
+        sign_in_ui::window(self, ctx);
         // #1702: the "Save as" chooser of Save item, and its write.
         save_as::show(ctx);
         self.shell.toasts.show(ctx);
@@ -1009,6 +1014,10 @@ fn main() {
         );
         return;
     }
+    if let Some(missing) = gl_env::missing_libraries() {
+        eprintln!("{missing}");
+        std::process::exit(1);
+    }
     // As Burp, a project file that does not exist yet is created (its
     // folder must exist); a directory or an unreachable folder is refused.
     if let Some(f) = &project_file
@@ -1401,9 +1410,12 @@ fn main() {
         let shared = Arc::clone(&shared);
         webprobe_core::jdk::set_ask_hook(java_ask.hook(move || shared.wake()));
     }
-    webprobe_core::ext_store::load_startup_extensions(&shared, disable_extensions, |k| {
-        std::env::var(k).ok()
-    });
+    webprobe_core::ext_store::load_startup_extensions(
+        &shared,
+        disable_extensions,
+        |k| std::env::var(k).ok(),
+        webprobe_core::bapp_store::update_at_start,
+    );
     // The desktop Collaborator pump (started with App) is the payload
     // supplier. Mark it before the window exists so a scan at startup waits
     // for the pool instead of skipping out-of-band probes.

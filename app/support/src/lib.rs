@@ -54,5 +54,6 @@ pub mod seq_bits;
 pub mod streaming;
 pub mod sync;
 pub mod tasks;
+pub mod text_edit;
 pub mod tls;
 pub mod util;

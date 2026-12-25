@@ -131,10 +131,33 @@ fn unchanged_binary_messages_forward_exactly() {
         forwarded(original.clone(), &shown, shown.clone()),
         (original.clone(), false)
     );
-    // An edit to the body's text sends the text as edited.
+    // An edit to the body's text changes the bytes edited and no others.
     let edited = shown.replace("\u{fffd}\0", "ab");
-    let (bytes, changed) = forwarded(original, &shown, edited.clone());
-    assert!(changed && bytes == edited.into_bytes());
+    let (bytes, changed) = forwarded(original, &shown, edited);
+    assert!(changed);
+    assert_eq!(
+        bytes,
+        b"POST /up HTTP/1.1\r\nContent-Length: 4\r\n\r\nab\xfe\x01"
+    );
+}
+
+/// The file name in a held upload is changed: the file stays as it was, and
+/// so does a raw byte in the path.
+#[test]
+fn an_edit_in_a_held_upload_keeps_the_file() {
+    let upload = |path: &[u8], name: &str| {
+        let part = format!("--b\r\nfilename=\"{name}\"\r\n\r\n");
+        let body = [part.as_bytes(), b"\x89PNG\xff\xd8\r\n--b--"].concat();
+        let length = format!(" HTTP/1.1\r\nContent-Length: {}\r\n\r\n", body.len());
+        [b"POST /".as_slice(), path, length.as_bytes(), &body].concat()
+    };
+    let original = upload(b"caf\xe9", "a.png");
+    let shown = String::from_utf8_lossy(&original).into_owned();
+    let (bytes, _) = forwarded(original, &shown, shown.replace("a.png", "shell.php"));
+    assert_eq!(
+        IncomingRequestEdits::default().edited_request(bytes),
+        upload(b"caf\xe9", "shell.php")
+    );
 }
 
 #[test]
