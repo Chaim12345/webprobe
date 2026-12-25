@@ -29,8 +29,8 @@ fn cell(ui: &mut Ui, width: f32, text: &str, colour: egui::Color32) {
 
 /// Burp's proxy listeners table: Running, Interface, Invisible, Redirect,
 /// Certificate, TLS protocols, with Add / Edit / Remove. WebProbe listeners
-/// take plain HTTP that is not written for a proxy, so Invisible says
-/// "HTTP". The certificate and the TLS protocols of the selected listener
+/// also serve a client that knows of no proxy, over plain HTTP and over TLS:
+/// Invisible always says so. The certificate and the TLS protocols of the selected listener
 /// are set below the table (#2157).
 pub fn listeners_table(app: &mut App, ui: &mut Ui) {
     heading(ui, "Proxy listeners");
@@ -116,9 +116,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                         port = p.to_string();
                     }
                 }
-                // Every listener accepts non-proxy-style plain HTTP requests
-                // (Burp's invisible proxying); direct TLS is not supported.
-                cell(ui, W[2], "HTTP", theme::ink_dim());
+                cell(ui, W[2], "HTTP, TLS", theme::ink_dim());
                 let listener_port = addr
                     .rsplit_once(':')
                     .and_then(|(_, p)| p.parse::<u16>().ok());

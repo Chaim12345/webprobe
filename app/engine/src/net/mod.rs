@@ -294,6 +294,7 @@ pub use session_state::SessionState;
 mod intercept_state;
 pub use conn_state::ConnState;
 pub use intercept_state::InterceptState;
+mod direct_tls;
 mod listen_state;
 pub use listen_state::{ListenState, Redirect};
 mod listener_tls;
