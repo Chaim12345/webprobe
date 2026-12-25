@@ -2467,7 +2467,7 @@
       "acceptance": "Each row marked missing in qa/ui-gap-2026-12-22/TRIAGE.md is built with a test, or marked not planned with a reason. Built first: a question before a project from someone else is opened; Query and Param count in the Logger; Include subdomains in the scope; Expand all and Collapse all in the Inspector.",
       "effort": "L",
       "status": "todo",
-      "notes": "From UG-18, which listed 76 rows. 2026-12-24: a second look at the source showed that 21 of them were there already (the scale of the window, opening one section of the Inspector, the last interception state, the reload dialog, a certificate's name and issuer), and 5 are not planned (AI is off until an endpoint is set and each extension asks; the list of settings pages is always open). Built: Query, Param count and Start response timer in the Logger, Length in the Organizer, Include subdomains, Expand all and Collapse all. 35 rows left. 2026-12-25: 31 left; sessions tracer, Start response timer in the Proxy history (#1997), the question about unknown projects (#1992)."
+      "notes": "From UG-18, which listed 76 rows. 2026-12-24: a second look at the source showed that 21 of them were there already (the scale of the window, opening one section of the Inspector, the last interception state, the reload dialog, a certificate's name and issuer), and 5 are not planned (AI is off until an endpoint is set and each extension asks; the list of settings pages is always open). Built: Query, Param count and Start response timer in the Logger, Length in the Organizer, Include subdomains, Expand all and Collapse all. 35 rows left. 2026-12-25: 31 left; sessions tracer, Start response timer in the Proxy history (#1997), the question about unknown projects (#1992). 2026-12-25, batches 14 to 18: 15 left. Built since: a font of one's own, decoding on hover, evidence tabs, hosts out of scope passed through, a polling location, clearing the embedded browser's data."
     },
     {
       "id": "DL-1",
@@ -2766,8 +2766,8 @@
       "title": "macOS portability job gets a runner and a verdict",
       "acceptance": "Ten consecutive pull request runs that were not superseded finish with pass or fail.",
       "effort": "S",
-      "status": "todo",
-      "notes": "A cancelled run reports no hosted runner acquired; the job limit is 90 minutes. 2026-12-24: pull requests use macos-15-intel, because GitHub cancelled the Arm jobs for lack of machines. Counting ten runs from #1982."
+      "status": "done",
+      "notes": "A cancelled run reports no hosted runner acquired; the job limit is 90 minutes. 2026-12-24: pull requests use macos-15-intel, because GitHub cancelled the Arm jobs for lack of machines. Counting ten runs from #1982. 2026-12-25: met. The ten newest runs with a macOS job (#1990 to batch 16, 2026-12-24 20:45 to 2026-12-25 02:42) all finished: nine passed, one failed on a real fault (#1989). No cancelled run in that time had a macOS job; drafts run Windows only."
     },
     {
       "id": "CI-3",
