@@ -64,6 +64,16 @@ impl DrivenBrowser {
         running.push((child.id(), profile.clone()));
         Ok(DrivenBrowser { child, profile })
     }
+
+    /// Whether the browser's main process has not ended.
+    pub fn is_running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// The main process.
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
 }
 
 impl Drop for DrivenBrowser {

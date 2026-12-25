@@ -1413,6 +1413,8 @@ fn crawl_run(
     // is crawled: run them up front, several browsers at a time, and let the
     // loop below take each result. Not with a recorded login, whose session
     // must exist before its origin is crawled.
+    // The browser stays between these crawls, and ends with the last.
+    let browser = crate::crawl_browser::hold(shared);
     let mut prefetched = prefetch_browser_crawls(shared, &starts, audit_only, login.is_some());
     while next < starts.len() {
         let url = &starts[next].clone();
@@ -1598,6 +1600,7 @@ fn crawl_run(
             return;
         }
     }
+    drop(browser);
     if !audit_only
         && crate::scan_config::run_config(shared)
             .lock()

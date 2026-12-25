@@ -17,6 +17,7 @@ pub mod collection_security;
 pub mod conversion_tag_defs;
 pub mod conversion_tags;
 pub mod crawl;
+mod crawl_browser;
 pub mod crawl_confine;
 pub mod crawl_extended;
 pub mod crawl_live;
