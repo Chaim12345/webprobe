@@ -562,3 +562,51 @@ fn the_same_refusal_again_is_counted() {
     assert_eq!(calls.len(), 2);
     assert_eq!((calls[0].times, calls[1].times), (1, 200));
 }
+
+/// What an agent makes is marked, what the user makes is not.
+#[test]
+fn what_an_agent_made_is_marked() {
+    let (shared, port) = server(&api(&["one"], false));
+    let named = Setup {
+        name: "Report helper".into(),
+        ..Setup::default()
+    };
+    access(&shared).set(&key("one"), Some(named)).unwrap();
+    let args = json!({"host": "a.test", "port": 80, "request": "GET / HTTP/1.1\r\n\r\n"});
+    let content = |answer: &Value| serde_json::from_str::<Value>(said(answer)).unwrap();
+    let made = content(&call(port, "/one", "repeater_create", &args));
+    let marked = access(&shared).made_tabs();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[&made["id"].as_u64().unwrap()], "Report helper");
+
+    let entry = crate::net::HistEntry {
+        id: 7,
+        host: "a.test".into(),
+        port: 80,
+        req_raw: b"GET / HTTP/1.1\r\nHost: a.test\r\n\r\n".to_vec().into(),
+        ..Default::default()
+    };
+    shared.push_history(entry);
+    let args = json!({"id": 7});
+    let highlight = |answer: &Value| {
+        let id = content(answer)["id"].as_u64().unwrap();
+        let organizer = shared.organizer();
+        let organizer = organizer.lock();
+        organizer.get(id).unwrap().highlight
+    };
+    let theirs = call(port, "/one", "organizer_add", &args);
+    assert_eq!(highlight(&theirs), Some(MADE_HIGHLIGHT));
+    // The program's own session, and a call that failed.
+    let caller = catalog::Caller {
+        task: 0,
+        project: "t",
+        goal: "g",
+        origins: &[],
+        cancel: Arc::default(),
+    };
+    let own = run(&shared, &Connection::Local, &caller, "organizer_add", args);
+    assert_eq!(highlight(&own), None);
+    let failed = call(port, "/one", "repeater_create", &json!({}));
+    assert_eq!(failed["ok"], false);
+    assert_eq!(access(&shared).made_tabs().len(), 1);
+}
