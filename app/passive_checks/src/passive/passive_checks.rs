@@ -2747,7 +2747,7 @@ mod tests {
     fn asp_net_viewstate_parser() {
         // burp.Zcnd.ZD (burp.Zpqd 2.x, burp.Zbdj 1.x). Every outcome below
         // is the one Burp's own parser gives for the same value.
-        use pack::viewstate::{State, state};
+        use webprobe_engine::viewstate::mac::{State, state};
         let st = |b: &[u8]| state(util::b64_encode(b).as_bytes());
         let cat = |parts: &[&[u8]]| parts.concat();
         let trail = |b: &[u8], n: usize| cat(&[b, &vec![0x5a; n]]);
