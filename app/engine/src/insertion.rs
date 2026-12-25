@@ -1272,6 +1272,54 @@ fn is_graphql_number(text: &str) -> bool {
     i == b.len()
 }
 
+/// `value` as it can stand between a GraphQL string's quotes. A value that
+/// is escaped already stays as it is. In one that is not, a quote, a line
+/// end and a backslash at the very end are escaped: any of them would end
+/// the string early or run past its closing quote, and the server would
+/// refuse the whole document.
+fn graphql_string_kept(value: &str) -> std::borrow::Cow<'_, str> {
+    let b = value.as_bytes();
+    let last_is_lone_backslash = {
+        let run = b.iter().rev().take_while(|c| **c == b'\\').count();
+        run % 2 == 1
+    };
+    if !last_is_lone_backslash && !b.iter().any(|c| matches!(c, b'"' | b'\n' | b'\r')) {
+        return value.into();
+    }
+    let mut out = String::with_capacity(value.len() + 8);
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // An escape, kept with what it escapes; alone at the end it is
+            // a backslash that was meant.
+            '\\' => match chars.next() {
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                None => out.push_str("\\\\"),
+            },
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out.into()
+}
+
+/// The request with `value` at the insertion point, written for the
+/// document the point is in. For a check that builds the whole value itself
+/// and so places it with [`inject`]: inside a GraphQL document that value
+/// still has to be written as GraphQL, or the server reads none of it. For
+/// every other kind this is [`inject`].
+pub fn inject_written(req: &str, ip: &InsertionPoint, value: &str) -> String {
+    match &ip.kind {
+        IpKind::GraphqlArg { .. } => inject_payload(req, ip, value),
+        _ => inject(req, ip, value),
+    }
+}
+
 /// Whether `text` is one whole GraphQL string literal in quotes, as
 /// [`graphql_written`] makes it.
 fn is_graphql_string(text: &str) -> bool {
@@ -1651,11 +1699,14 @@ fn place_in_content(content: &str, ip: &InsertionPoint, value: &str) -> String {
         }
         IpKind::XmlTag { close, end } => open_tag(content, *close, *end, &ip.name, value),
         // The value arrives GraphQL-escaped (inject_payload).
+        // Inside a string's quotes. The value arrives GraphQL-escaped
+        // (inject_payload), or as a check wrote it; what would end the
+        // string early in the second case is escaped here.
         IpKind::GraphqlArg {
             start,
             end,
             bare: false,
-        } => splice(content, *start, *end, value),
+        } => splice(content, *start, *end, &graphql_string_kept(value)),
         // In a number's place. A check that places its value as it is, with
         // no encoding for the point, would leave a document no server
         // reads: such a value is written as a string here.
@@ -2832,6 +2883,82 @@ y" }) { id } }"#,
         // The span of the point in the request is the number.
         let span = crate::scan::audit_ranges::span_of(&req, id).expect("a span");
         assert_eq!(&req[span.0..span.1], "5");
+    }
+
+    /// The fault: a check that places its value as it is put `seed'"<`
+    /// between a string's quotes, and the `"` ended the string. The server
+    /// refused the document, so the check tested nothing there.
+    #[test]
+    fn a_value_placed_as_it_is_cannot_end_a_graphql_string() {
+        let req = graphql_post("query{book(title:\"seed\",n:1){title}}");
+        let pts = audit_points(&req, &ScanConfig::default());
+        let title = pts
+            .iter()
+            .find(|p| matches!(p.kind, IpKind::GraphqlArg { bare: false, .. }))
+            .unwrap();
+        let query = |out: String| {
+            let body = &out[out.find("\r\n\r\n").unwrap() + 4..];
+            let v: serde_json::Value = serde_json::from_str(body).expect("still JSON");
+            v["query"].as_str().unwrap().to_string()
+        };
+        // Every string of the document must still be the one argument's
+        // value: the document has the same points afterwards.
+        let still_one_string = |q: &str| {
+            let args = graphql_value_args(q, 10);
+            assert_eq!(args.len(), 2, "{q}");
+            assert_eq!(
+                (args[0].name.as_str(), args[1].value.as_str()),
+                ("title", "1"),
+                "{q}"
+            );
+            args[0].value.clone()
+        };
+        for value in [
+            "seedwbfq001z'\"<",
+            "a\"b\"c",
+            "line\nend",
+            "cr\rend",
+            "tail\\",
+            "\"",
+            "x\\\"y",
+        ] {
+            let q = query(inject(&req, title, value));
+            still_one_string(&q);
+        }
+        // The quick scan's value arrives whole.
+        let q = query(inject(&req, title, "seedwbfq001z'\"<"));
+        assert_eq!(q, "query{book(title:\"seedwbfq001z'\\\"<\",n:1){title}}");
+        assert_eq!(still_one_string(&q), "seedwbfq001z'\"<");
+        // What inject_payload escaped is not escaped a second time.
+        for payload in ["a\"b", "a\\b", "a\nb", "tail\\", "plain", ""] {
+            let direct = query(inject_payload(&req, title, payload));
+            assert_eq!(still_one_string(&direct), payload, "{payload:?}");
+            let written = query(inject_written(&req, title, payload));
+            assert_eq!(written, direct);
+        }
+        // For a point that is not in a GraphQL document nothing changes.
+        let plain = "GET /a?x=1 HTTP/1.1\r\nHost: h\r\n\r\n";
+        let pts = audit_points(plain, &ScanConfig::default());
+        let x = pts.iter().find(|p| p.name == "x").unwrap();
+        assert_eq!(inject_written(plain, x, "a\"b"), inject(plain, x, "a\"b"));
+    }
+
+    #[test]
+    fn a_string_that_is_escaped_already_is_kept() {
+        for kept in [
+            "", "plain", r#"a\"b"#, r"a\\", r"a\nb", r"\u0041", "é", r#"\\\""#,
+        ] {
+            assert_eq!(graphql_string_kept(kept), kept, "{kept}");
+        }
+        assert_eq!(graphql_string_kept("a\"b"), r#"a\"b"#);
+        assert_eq!(graphql_string_kept("a\\"), r"a\\");
+        assert_eq!(graphql_string_kept("a\\\\\\"), r"a\\\\");
+        assert_eq!(graphql_string_kept("a\nb\r"), r"a\nb\r");
+        // Doing it twice changes nothing more.
+        for value in ["a\"b", "x\\", "l\n", r#"a\"b"c"#] {
+            let once = graphql_string_kept(value).into_owned();
+            assert_eq!(graphql_string_kept(&once), once);
+        }
     }
 
     #[test]

@@ -57,7 +57,7 @@ impl PointCheck for ExternalInteraction {
                 return;
             }
             let shown = webprobe_url_payloads::url_payloads::payload(&value, variant, domain);
-            let new_req = inject(&cx.req, ip, &shown);
+            let new_req = inject_written(&cx.req, ip, &shown);
             let resp = cx.send(new_req.as_bytes());
             let issue = mk(
                 "medium",
