@@ -172,10 +172,18 @@ hold tags. The Proxy expands them each time the rule matches:
 - Groups are filled into the text of the replacement, not into the arguments
   of a tag.
 - The message the rule works on is not expanded.
+- The rules apply to WebSocket upgrade requests as to any other request.
+- Outside the body (header, first line and parameter rules) a tag may not
+  give a line break: that would add a line to the head of the request. In a
+  body rule a line break is a byte like any other.
 - A replacement that cannot be made (an unknown tag, one never closed, a group
-  its tag cannot convert) changes nothing in that message. The event log says
-  why, once for each problem. The rule dialog's Test shows the same result as
-  the Proxy.
+  its tag cannot convert, a line break in the head) changes nothing in that
+  message. The event log says why, once for each problem. It names the rule
+  by its place in the list and its comment or match text, and never quotes
+  the replacement, which may hold a key. The rule dialog's Test shows the
+  same result as the Proxy.
+- A replacement is read once for a message and made for each match. All that
+  one message converts is within the 16 MiB limit.
 - Rules for responses, Script-mode rules and WebSocket rules do not expand
   tags.
 

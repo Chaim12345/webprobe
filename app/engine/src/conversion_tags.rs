@@ -490,12 +490,18 @@ pub fn parse_with<'a>(input: &'a [u8], library: &'a Library) -> Result<Tagged<'a
 /// What one expansion may still use. Custom tags multiply work: a tag whose
 /// body uses another ten times, and so on down, would otherwise run for as
 /// long as its author liked.
-struct Budget {
+#[derive(Debug, Default)]
+pub struct Budget {
     converted: usize,
     steps: usize,
 }
 
 impl Budget {
+    /// A budget of which nothing is used.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     fn add(&mut self, bytes: usize) -> bool {
         self.converted = self.converted.saturating_add(bytes);
         self.converted <= MAX_CONVERTED
@@ -678,18 +684,20 @@ impl<'a> Tagged<'a> {
     /// The tags were read before anything is filled in, and what `fill`
     /// writes is never read for tags: it is converted as it is. Arguments
     /// are not filled.
-    pub fn expand_filled(&self, fill: &Fill<'_>) -> Result<Vec<u8>, TagError> {
-        let mut budget = Budget {
-            converted: 0,
-            steps: 0,
-        };
+    ///
+    /// A template is expanded many times, once for each place it goes to in
+    /// a message: `budget` is theirs together, so that the size limit holds
+    /// for all that one message has converted. The limit of steps is each
+    /// expansion's own.
+    pub fn expand_filled(&self, fill: &Fill<'_>, budget: &mut Budget) -> Result<Vec<u8>, TagError> {
+        budget.steps = 0;
         run(
             self.input,
             &self.pieces,
             self.library,
             None,
             0,
-            &mut budget,
+            budget,
             Some(fill),
         )
     }

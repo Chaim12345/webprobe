@@ -11,15 +11,18 @@
 //! in is converted by the user's tags, and is never read for tags itself.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use webprobe_analysis::rules::Replacements;
+use webprobe_analysis::rules::{Made, MrRule, MrScope, Replacements};
 use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
-use super::{Library, TagError, TagTool, has_tags, library, parse_with, switched_on};
+use super::{
+    Budget, Library, TagError, TagTool, Tagged, has_tags, library, parse_with, switched_on,
+};
 use crate::net::{Named, NotMade, RuleText, Shared};
 
 /// The most problems of rules that are written to the event log: a rule
@@ -34,47 +37,108 @@ crate::net::tool_slot!(
     ReportedSlot(Reported)
 );
 
-/// Say once why the text of a rule was not used.
-fn report(shared: &Shared, whose: &str, text: &[u8], why: &TagError) {
+/// How a rule is named in the event log: its place in the list and its
+/// comment or, without one, the start of what it matches. Never its
+/// replacement: that is where the key of a signing rule is.
+fn rule_name(at: usize, rule: &MrRule) -> String {
+    let shown = |text: &str| -> String { text.chars().take(40).collect() };
+    if !rule.comment.is_empty() {
+        format!("request rule {} (\"{}\")", at + 1, shown(&rule.comment))
+    } else if !rule.match_.is_empty() {
+        format!(
+            "request rule {}, matching \"{}\"",
+            at + 1,
+            shown(&rule.match_)
+        )
+    } else {
+        format!("request rule {}", at + 1)
+    }
+}
+
+/// Say once why a rule changed nothing.
+fn report(shared: &Shared, at: usize, rule: &MrRule, why: &str) {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (whose, text, why.to_string()).hash(&mut hasher);
+    (at, &rule.match_, &rule.replacement, why).hash(&mut hasher);
     let slot: ReportedSlot = shared.tool_state.get_or_insert();
     let mut seen = slot.0.0.lock();
     if seen.len() < MAX_REPORTED && seen.insert(hasher.finish()) {
-        let shown: String = String::from_utf8_lossy(text).chars().take(80).collect();
-        shared.log(&format!("{whose} \"{shown}\" was not used: {why}"));
+        shared.log(&format!(
+            "Match and replace: {} changed nothing: {why}",
+            rule_name(at, rule)
+        ));
     }
 }
 
 /// Makes the replacements of match and replace rules with their tags
-/// expanded.
+/// expanded. One is made for each message: what all the rules convert for
+/// that message is within one size limit.
 pub struct RuleTags<'a> {
     shared: &'a Shared,
     library: Arc<Library>,
+    budget: RefCell<Budget>,
+}
+
+/// A rule's replacement with its tags read.
+struct Read<'a> {
+    tags: &'a RuleTags<'a>,
+    tagged: Tagged<'a>,
+    at: usize,
+    rule: &'a MrRule,
+}
+
+fn line_breaks(text: &[u8]) -> usize {
+    text.iter().filter(|b| matches!(b, b'\r' | b'\n')).count()
 }
 
 impl Replacements for RuleTags<'_> {
-    fn make(&self, replacement: &[u8], fill: &dyn Fn(&[u8], &mut Vec<u8>)) -> Option<Vec<u8>> {
-        parse_with(replacement, &self.library)
-            .and_then(|tagged| tagged.expand_filled(fill))
-            .map_err(|why| {
-                report(
-                    self.shared,
-                    "The match and replace replacement",
-                    replacement,
-                    &why,
-                );
-            })
+    fn read<'a>(&'a self, at: usize, rule: &'a MrRule) -> Option<Box<dyn Made + 'a>> {
+        match parse_with(rule.replacement.as_bytes(), &self.library) {
+            Ok(tagged) => Some(Box::new(Read {
+                tags: self,
+                tagged,
+                at,
+                rule,
+            })),
+            Err(why) => {
+                report(self.shared, at, rule, &why.to_string());
+                None
+            }
+        }
+    }
+}
+
+impl Made for Read<'_> {
+    fn make(&self, fill: &dyn Fn(&[u8], &mut Vec<u8>)) -> Option<Vec<u8>> {
+        let made = self
+            .tagged
+            .expand_filled(fill, &mut self.tags.budget.borrow_mut())
+            .map_err(|why| why.to_string())
+            .and_then(|made| {
+                // Outside the body a line break is another line of the
+                // head: a tag must not make one out of text from elsewhere.
+                let in_head = self.rule.scope != MrScope::RequestBody;
+                if in_head && line_breaks(&made) > line_breaks(self.rule.replacement.as_bytes()) {
+                    Err(
+                        "with its conversion tags expanded the replacement holds a line break, \
+                         which would add a line to the head of the request"
+                            .to_string(),
+                    )
+                } else {
+                    Ok(made)
+                }
+            });
+        made.map_err(|why| report(self.tags.shared, self.at, self.rule, &why))
             .ok()
     }
 }
 
-/// What makes the replacements of the request rules; None unless the user
-/// switched conversion tags on for match and replace.
+/// What makes the replacements of the request rules for one message; None
+/// unless the user switched conversion tags on for match and replace.
 pub fn rule_tags(shared: &Shared) -> Option<RuleTags<'_>> {
     switched_on(shared, TagTool::MatchReplace).then(|| RuleTags {
         shared,
         library: library(shared),
+        budget: RefCell::new(Budget::new()),
     })
 }
 
@@ -142,7 +206,7 @@ pub fn session_value(
         });
     };
     let made = parse_with(value.as_bytes(), &library)
-        .and_then(|tagged| tagged.expand_filled(&fill))
+        .and_then(|tagged| tagged.expand_filled(&fill, &mut Budget::new()))
         .map_err(|why| NotMade(why.to_string()))
         .and_then(|bytes| {
             String::from_utf8(bytes).map_err(|_| {

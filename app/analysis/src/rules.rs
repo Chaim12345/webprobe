@@ -142,45 +142,75 @@ pub fn register_script_runner(runner: ScriptRunner) {
 /// Another way to make the text a Settings-mode rule puts in a message
 /// than taking its replacement as written: the engine's conversion tags.
 pub trait Replacements {
-    /// `replacement` as it goes into the message. `fill` writes one run of
-    /// the replacement's plain text with its blanks filled (the groups of a
-    /// regex match); what it writes did not come from the user. `None` when
-    /// the text cannot be made: the rule then changes nothing.
-    fn make(&self, replacement: &[u8], fill: &dyn Fn(&[u8], &mut Vec<u8>)) -> Option<Vec<u8>>;
+    /// Read the replacement of `rule`, which is number `at` (from 0) in its
+    /// list. Asked once for a message the rule matches. `None` when the
+    /// replacement cannot be read: the rule then changes nothing.
+    fn read<'a>(&'a self, at: usize, rule: &'a MrRule) -> Option<Box<dyn Made + 'a>>;
+}
+
+/// A replacement that was read, made once for each match.
+pub trait Made {
+    /// The replacement as it goes into the message. `fill` writes one run
+    /// of the replacement's plain text with its blanks filled (the groups of
+    /// a regex match); what it writes did not come from the user. `None`
+    /// when the text cannot be made: the rule then changes nothing.
+    fn make(&self, fill: &dyn Fn(&[u8], &mut Vec<u8>)) -> Option<Vec<u8>>;
 }
 
 /// A rule's replacement, and how it is made.
 struct Replacement<'a> {
+    rule: &'a MrRule,
+    at: usize,
     text: &'a [u8],
     made: Option<&'a dyn Replacements>,
-    /// `made` could not make it for one of the matches.
+    read: std::cell::OnceCell<Option<Box<dyn Made + 'a>>>,
+    /// It could not be read, or not be made for one of the matches.
     failed: std::cell::Cell<bool>,
-    /// What `made` gave for a literal rule: the same for every match.
+    /// What was made for a literal rule: the same for every match.
     literal: std::cell::OnceCell<Option<Vec<u8>>>,
 }
 
 impl<'a> Replacement<'a> {
-    fn new(text: &'a [u8], made: Option<&'a dyn Replacements>) -> Self {
+    fn new(rule: &'a MrRule, at: usize, made: Option<&'a dyn Replacements>) -> Self {
         Self {
-            text,
+            rule,
+            at,
+            text: rule.replacement.as_bytes(),
             made,
+            read: std::cell::OnceCell::new(),
             failed: std::cell::Cell::new(false),
             literal: std::cell::OnceCell::new(),
         }
     }
 
-    /// The replacement with no blank to fill; `None` when it cannot be made.
-    fn whole(&self) -> Option<&[u8]> {
-        let Some(made) = self.made else {
-            return Some(self.text);
-        };
-        let whole = self
-            .literal
-            .get_or_init(|| made.make(self.text, &|run, out| out.extend_from_slice(run)));
-        if whole.is_none() {
+    /// The replacement as `made` read it; `None` when there is no `made`
+    /// or it could not read it.
+    fn reader(&self) -> Option<&(dyn Made + 'a)> {
+        let made = self.made?;
+        let read = self.read.get_or_init(|| made.read(self.at, self.rule));
+        if read.is_none() {
             self.failed.set(true);
         }
-        whole.as_deref()
+        read.as_deref()
+    }
+
+    /// One match's replacement, its blanks filled by `fill`.
+    fn make(&self, fill: &dyn Fn(&[u8], &mut Vec<u8>)) -> Option<Vec<u8>> {
+        let made = self.reader().and_then(|read| read.make(fill));
+        if made.is_none() {
+            self.failed.set(true);
+        }
+        made
+    }
+
+    /// The replacement with no blank to fill; `None` when it cannot be made.
+    fn whole(&self) -> Option<&[u8]> {
+        if self.made.is_none() {
+            return Some(self.text);
+        }
+        self.literal
+            .get_or_init(|| self.make(&|run, out| out.extend_from_slice(run)))
+            .as_deref()
     }
 }
 
@@ -342,9 +372,9 @@ fn apply_with<'a>(
 ) -> Vec<u8> {
     let mut current: Option<Vec<u8>> = None;
     let mut body_edited = false;
-    for (rule, precompiled) in rules {
+    for (at, (rule, precompiled)) in rules.enumerate() {
         let input = current.as_deref().unwrap_or(bytes);
-        if let Some(next) = apply_rule_with(input, rule, precompiled, ctx, made) {
+        if let Some(next) = apply_rule_with(input, (at, rule), precompiled, ctx, made) {
             // A script returns the whole message as Montoya built it.
             body_edited |= rule.script.is_none()
                 && matches!(
@@ -421,7 +451,7 @@ impl<'a> MatchEngine<'a> {
 
 fn apply_rule_with(
     bytes: &[u8],
-    rule: &MrRule,
+    (at, rule): (usize, &MrRule),
     precompiled: Option<&Regex>,
     ctx: Option<&MessageContext>,
     made: Option<&dyn Replacements>,
@@ -440,7 +470,7 @@ fn apply_rule_with(
         let run = SCRIPT_RUNNER.get()?;
         return run(source, bytes, parts.is_response, ctx).filter(|out| out != bytes);
     }
-    let replacement = Replacement::new(rule.replacement.as_bytes(), made);
+    let replacement = Replacement::new(rule, at, made);
     if rule.adds_header() {
         return Some(add_header(bytes, &parts, replacement.whole()?));
     }
@@ -496,17 +526,19 @@ fn replace_target(
         (MatchEngine::Regex(regex), None) => {
             regex.replace_all(target, groups(replacement.text, regex).as_bytes())
         }
-        (MatchEngine::Regex(regex), Some(made)) => {
+        (MatchEngine::Regex(regex), Some(_)) => {
+            // Read once, and only for a message the rule matches.
+            if !regex.is_match(target) {
+                return None;
+            }
+            replacement.reader()?;
             regex.replace_all(target, |found: &regex::bytes::Captures<'_>| {
                 // The groups are filled into the plain text only, after the
                 // replacement was read: a group is never read as part of it.
                 let fill = |run: &[u8], out: &mut Vec<u8>| {
                     found.expand(groups(run, regex).as_bytes(), out);
                 };
-                made.make(replacement.text, &fill).unwrap_or_else(|| {
-                    replacement.failed.set(true);
-                    found[0].to_vec()
-                })
+                replacement.make(&fill).unwrap_or_else(|| found[0].to_vec())
             })
         }
     };

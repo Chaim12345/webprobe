@@ -6462,6 +6462,51 @@ fn ws_handshake_response_passes_response_rules_and_hooks() {
     );
 }
 
+/// #1752: a WebSocket upgrade passes the same request rules as any request,
+/// so with conversion tags on for the rules it gets a rule's replacement
+/// expanded: a tag, with the key in it, never goes to the target as written.
+#[test]
+fn a_websocket_upgrade_gets_the_tags_of_a_request_rule_expanded() {
+    use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
+    crate::conversion_tags::install();
+    let shared = Shared::in_memory();
+    let mut settings = crate::tool_settings::get(&shared);
+    settings.match_replace_expand_tags = true;
+    crate::tool_settings::set(&shared, settings);
+    let mut rule = MrRule::new(MrScope::RequestHeader);
+    // RFC 4231, test case 2: HMAC-SHA-256 of this text under "Jefe".
+    rule.replacement =
+        "X-Signature: <@hmac-sha256('Jefe')>what do ya want for nothing?</@hmac-sha256>".into();
+    *shared.mr.request.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    let (origin_port, origin) = ws_handshake_origin();
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let sh = shared.clone();
+    std::thread::spawn(move || {
+        let (s, _) = proxy.accept().unwrap();
+        handle_conn(sh, s);
+    });
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let host = format!("127.0.0.1:{origin_port}");
+    client
+        .write_all(ws_upgrade_request(&format!("http://{host}/ws"), &host).as_bytes())
+        .unwrap();
+    let head = read_head_from(&mut client);
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    drop(client);
+    let sent = origin.join().unwrap();
+    assert!(
+        sent.contains(
+            "X-Signature: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843\r\n"
+        ),
+        "{sent}"
+    );
+    assert!(!sent.contains("<@") && !sent.contains("Jefe"), "{sent}");
+}
+
 /// AR-06: a non-blocking write larger than the socket buffers, to a peer
 /// that reads slowly, waits for the socket to drain (no sleep-and-retry)
 /// and delivers every byte in order.

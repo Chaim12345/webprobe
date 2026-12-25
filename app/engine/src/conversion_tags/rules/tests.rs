@@ -191,9 +191,14 @@ fn a_replacement_that_cannot_be_made_changes_nothing_and_says_so_once() {
     }
     let said: Vec<String> = logged(&on)
         .into_iter()
-        .filter(|line| line.contains("was not used"))
+        .filter(|line| line.contains("changed nothing"))
         .collect();
     assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said.iter()
+            .all(|line| line.contains("request rule 1, matching")),
+        "{said:?}"
+    );
     // A group that the rule's tag cannot convert: that match is left alone.
     let decode = rule(
         MrScope::RequestHeader,
@@ -345,4 +350,128 @@ fn intruders_request_for_a_scan_has_its_tags_expanded_outside_the_positions() {
     let makes =
         "GET /?a=<@url-decode>%C2%A7</@url-decode>&b=\u{a7}1\u{a7} HTTP/1.1\nHost: h.test\n\n";
     assert!(marked_template(&on, makes).is_err());
+}
+
+/// The replacement of a signing rule holds its key: the event log names the
+/// rule by its place and comment, and quotes nothing of the replacement.
+#[test]
+fn the_event_log_names_a_rule_and_never_quotes_its_replacement() {
+    let on = shared(true, false, false);
+    let request = "GET / HTTP/1.1\r\nHost: h.test\r\nX-A: 1\r\n\r\n";
+    let mut broken = rule(
+        MrScope::RequestHeader,
+        false,
+        "X-A: 1",
+        "X-A: <@hmac-sha256('s3cret-key')>1</@hmac-sha256><@nosuchtag>",
+    );
+    assert_eq!(replaced(&on, vec![broken.clone()], request), request);
+    broken.comment = "sign the user".into();
+    assert_eq!(
+        replaced(
+            &on,
+            vec![rule(MrScope::RequestHeader, false, "no", "no"), broken],
+            request
+        ),
+        request
+    );
+    let said = logged(&on).join("\n");
+    assert!(said.contains("request rule 1, matching"), "{said}");
+    assert!(
+        said.contains("request rule 2 (\\\"sign the user\\\")"),
+        "{said}"
+    );
+    assert!(
+        said.contains("unknown conversion tag <@nosuchtag>"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("s3cret-key") && !said.contains("hmac"),
+        "{said}"
+    );
+}
+
+/// Outside the body a tag may not make a line break out of text from
+/// elsewhere: that would add a header line to the request.
+#[test]
+fn a_tag_does_not_add_a_line_to_the_head_of_the_request() {
+    let on = shared(true, false, false);
+    // "a\r\nX-Evil: 1" as hex, in a header the browser sent.
+    let request = "POST /?p=610d0a583a31 HTTP/1.1\r\nHost: h.test\r\nX-Hex: 610d0a582d4576696c3a2031\r\nContent-Length: 12\r\n\r\n610d0a583a31";
+    for (scope, match_) in [
+        (MrScope::RequestHeader, "^X-Hex: (.*)$"),
+        (MrScope::RequestParamValue, "^(.*)$"),
+        (MrScope::RequestFirstLine, "(610d0a583a31)"),
+    ] {
+        let decode = rule(
+            scope,
+            true,
+            match_,
+            "<@ascii-hex-decode>$1</@ascii-hex-decode>",
+        );
+        assert_eq!(replaced(&on, vec![decode], request), request, "{scope:?}");
+    }
+    // In the body a line break is only a byte of the body.
+    let decode = rule(
+        MrScope::RequestBody,
+        true,
+        "^(.*)$",
+        "<@ascii-hex-decode>$1</@ascii-hex-decode>",
+    );
+    assert!(replaced(&on, vec![decode], request).ends_with("\r\n\r\na\r\nX:1"));
+    let said = logged(&on).join("\n");
+    assert!(said.contains("holds a line break"), "{said}");
+}
+
+/// What all the matches of one message convert is within one size limit.
+#[test]
+fn the_size_limit_is_for_the_whole_message() {
+    let on = shared(true, false, false);
+    // Each match converts 1 MiB; the limit is 16 MiB.
+    let big = "a".repeat(1 << 20);
+    let request = |lines: usize| {
+        let body = format!("{big}\n").repeat(lines);
+        format!(
+            "POST / HTTP/1.1\r\nHost: h.test\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let upper = || {
+        vec![rule(
+            MrScope::RequestBody,
+            true,
+            "(?m)^(a+)$",
+            "<@uppercase>$1</@uppercase>",
+        )]
+    };
+    let few = replaced(&on, upper(), &request(3));
+    assert!(few.ends_with(&format!("{}\n", "A".repeat(1 << 20))));
+    let many = request(20);
+    assert_eq!(replaced(&on, upper(), &many), many);
+    assert!(logged(&on).join("\n").contains("MiB limit"));
+}
+
+/// Not a test of behaviour: how long a body rule with 100,000 matches in
+/// 1 MB takes. Run with `--ignored --nocapture` to read the time.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn measure_a_body_rule_with_many_matches() {
+    let on = shared(true, false, false);
+    let body = "id=12345\n".repeat(110_000);
+    let request = format!(
+        "POST / HTTP/1.1\r\nHost: h.test\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let rules = vec![rule(
+        MrScope::RequestBody,
+        true,
+        "id=([0-9]+)",
+        "id=<@base64-encode>$1</@base64-encode>",
+    )];
+    let started = std::time::Instant::now();
+    let out = replaced(&on, rules, &request);
+    eprintln!(
+        "{} matches in {:?}",
+        out.matches("id=MTIzNDU=").count(),
+        started.elapsed()
+    );
 }

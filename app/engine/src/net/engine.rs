@@ -1818,22 +1818,10 @@ pub(super) fn deliver<S: ProxyIo>(
     // #939: with "Only apply to in-scope items", out-of-scope traffic
     // passes both rule lists untouched.
     let mr_on = !dropped && mr_applies(shared, &host, port, use_tls, &req_session);
-    let req_rules = shared.mr.request.lock().clone();
-    let mut req_out = if mr_on {
-        // With conversion tags on for these rules, they make the replacements.
-        let tags = rule_text().and_then(|tags| tags.replacements(shared));
-        req_rules.apply_made(
-            &req_session,
-            &webprobe_analysis::rules::MessageContext {
-                host: &host,
-                port,
-                secure: use_tls,
-                request: None,
-            },
-            tags.as_deref(),
-        )
-    } else {
+    let mut req_out = if dropped {
         req_session.clone()
+    } else {
+        request_rules_applied(shared, &host, port, use_tls, &req_session)
     };
     // The "to be sent" hooks run after the built-in chain (session rules,
     // M&R); the "received" ones ran before interception.

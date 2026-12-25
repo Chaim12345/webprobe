@@ -1087,14 +1087,9 @@ pub fn handle_websocket<C: ProxyIo>(
             return;
         }
     };
-    let req_rules = shared.mr.request.lock().clone();
     // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
     let mr_on = mr_applies(&shared, &host, port, false, &req_session);
-    let mut req_out = if mr_on {
-        req_rules.apply(&req_session)
-    } else {
-        req_session.clone()
-    };
+    let mut req_out = request_rules_applied(&shared, &host, port, false, &req_session);
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
     }
@@ -1463,14 +1458,9 @@ pub fn handle_tls_websocket<C: ProxyIo>(
             return;
         }
     };
-    let req_rules = shared.mr.request.lock().clone();
     // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
     let mr_on = mr_applies(shared, &host, port, true, &req_session);
-    let mut req_out = if mr_on {
-        req_rules.apply(&req_session)
-    } else {
-        req_session.clone()
-    };
+    let mut req_out = request_rules_applied(shared, &host, port, true, &req_session);
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
     }
