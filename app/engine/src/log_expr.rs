@@ -847,8 +847,20 @@ impl Compiled {
                 .any(|(f, _)| f.needs_history())
     }
 
+    /// The same for the filter expression alone. When this is false and
+    /// [`Self::needs_history`] true, [`Self::keeps`] answers without the
+    /// messages, which only the highlights and columns read.
+    pub fn filter_needs_history(&self) -> bool {
+        self.filter.as_ref().is_some_and(Expr::needs_history)
+    }
+
+    /// What the filter expression alone says: true when there is none.
+    pub fn keeps(&self, row: &Exchange) -> bool {
+        self.filter.as_ref().is_none_or(|f| f.matches(row))
+    }
+
     pub fn evaluate(&self, row: &Exchange) -> RowVerdict {
-        let keep = self.filter.as_ref().is_none_or(|f| f.matches(row));
+        let keep = self.keeps(row);
         let colour = self
             .highlights
             .iter()

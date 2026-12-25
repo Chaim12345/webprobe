@@ -1,0 +1,42 @@
+== before
+no rules: first frame 91.7ms, then at most 1.2ms
+status >= 400 OR path matches /item\/\d+000$/, sorted by 18446744073709551615: 100 rows kept after 126.0ms; first frame 126.0ms, longest frame 126.0ms, 2 frames
+response.body contains "admin", sorted by 18446744073709551615: 100 rows kept after 192.5ms; first frame 192.5ms, longest frame 192.5ms, 2 frames
+response.body matches /"role":"(admin|root)"/, sorted by 18446744073709551615: 100 rows kept after 181.3ms; first frame 181.3ms, longest frame 181.3ms, 2 frames
+response.body contains "lorem", sorted by 18446744073709551615: 100000 rows kept after 180.0ms; first frame 180.0ms, longest frame 180.0ms, 2 frames
+response.body contains "ipsum", sorted by 3: 100000 rows kept after 201.4ms; first frame 201.4ms, longest frame 201.4ms, 2 frames
+== after
+no rules: first frame 110.0ms, then at most 1.2ms
+status >= 400 OR path matches /item\/\d+000$/, sorted by 18446744073709551615: 100 rows kept after 136.6ms; first frame 136.6ms, longest frame 136.6ms, 2 frames
+response.body contains "admin", sorted by 18446744073709551615: 100 rows kept after 278.0ms; first frame 104.0ms, longest frame 104.0ms, 108 frames
+response.body matches /"role":"(admin|root)"/, sorted by 18446744073709551615: 100 rows kept after 217.6ms; first frame 101.1ms, longest frame 101.1ms, 91 frames
+response.body contains "lorem", sorted by 18446744073709551615: 100000 rows kept after 332.9ms; first frame 100.9ms, longest frame 100.9ms, 123 frames
+response.body contains "ipsum", sorted by 3: 100000 rows kept after 820.5ms; first frame 117.2ms, longest frame 117.2ms, 125 frames
+== before
+no rules: first frame 88.5ms, then at most 1.1ms
+status >= 400 OR path matches /item\/\d+000$/, sorted by 18446744073709551615: 100 rows kept after 115.6ms; first frame 115.6ms, longest frame 115.6ms, 2 frames
+response.body contains "admin", sorted by 18446744073709551615: 100 rows kept after 195.6ms; first frame 195.6ms, longest frame 195.6ms, 2 frames
+response.body matches /"role":"(admin|root)"/, sorted by 18446744073709551615: 100 rows kept after 181.7ms; first frame 181.7ms, longest frame 181.7ms, 2 frames
+response.body contains "lorem", sorted by 18446744073709551615: 100000 rows kept after 181.7ms; first frame 181.7ms, longest frame 181.7ms, 2 frames
+response.body contains "ipsum", sorted by 3: 100000 rows kept after 200.1ms; first frame 200.1ms, longest frame 200.1ms, 2 frames
+== after
+no rules: first frame 109.3ms, then at most 1.4ms
+status >= 400 OR path matches /item\/\d+000$/, sorted by 18446744073709551615: 100 rows kept after 138.7ms; first frame 138.7ms, longest frame 138.7ms, 2 frames
+response.body contains "admin", sorted by 18446744073709551615: 100 rows kept after 274.6ms; first frame 104.4ms, longest frame 104.4ms, 113 frames
+response.body matches /"role":"(admin|root)"/, sorted by 18446744073709551615: 100 rows kept after 209.2ms; first frame 94.7ms, longest frame 94.7ms, 99 frames
+response.body contains "lorem", sorted by 18446744073709551615: 100000 rows kept after 324.9ms; first frame 94.2ms, longest frame 94.2ms, 129 frames
+response.body contains "ipsum", sorted by 3: 100000 rows kept after 765.8ms; first frame 100.0ms, longest frame 100.0ms, 122 frames
+== before
+no rules: first frame 102.2ms, then at most 1.3ms
+status >= 400 OR path matches /item\/\d+000$/, sorted by 18446744073709551615: 100 rows kept after 130.4ms; first frame 130.4ms, longest frame 130.4ms, 2 frames
+response.body contains "admin", sorted by 18446744073709551615: 100 rows kept after 200.7ms; first frame 200.7ms, longest frame 200.7ms, 2 frames
+response.body matches /"role":"(admin|root)"/, sorted by 18446744073709551615: 100 rows kept after 174.1ms; first frame 174.1ms, longest frame 174.1ms, 2 frames
+response.body contains "lorem", sorted by 18446744073709551615: 100000 rows kept after 166.9ms; first frame 166.9ms, longest frame 166.9ms, 2 frames
+response.body contains "ipsum", sorted by 3: 100000 rows kept after 191.8ms; first frame 191.8ms, longest frame 191.8ms, 2 frames
+== after
+no rules: first frame 101.0ms, then at most 1.2ms
+status >= 400 OR path matches /item\/\d+000$/, sorted by 18446744073709551615: 100 rows kept after 132.6ms; first frame 132.6ms, longest frame 132.6ms, 2 frames
+response.body contains "admin", sorted by 18446744073709551615: 100 rows kept after 279.4ms; first frame 100.6ms, longest frame 100.6ms, 119 frames
+response.body matches /"role":"(admin|root)"/, sorted by 18446744073709551615: 100 rows kept after 266.0ms; first frame 103.7ms, longest frame 103.7ms, 102 frames
+response.body contains "lorem", sorted by 18446744073709551615: 100000 rows kept after 291.0ms; first frame 98.0ms, longest frame 98.0ms, 132 frames
+response.body contains "ipsum", sorted by 3: 100000 rows kept after 800.3ms; first frame 100.9ms, longest frame 100.9ms, 127 frames

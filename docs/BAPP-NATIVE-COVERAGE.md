@@ -240,8 +240,16 @@ taken from messages, and export to files or a search server.
   filter, view filter by text, tool, status class and MIME type, notes, CSV export, Bambda filter
   and column, `logger_rows` and `logger_control` agent tools. Tests
   `the_capture_filter_decides_what_becomes_a_row`, `annotations_are_set_by_id_and_exported`.
-- **Missing:** filter expressions over headers and bodies, highlight rules and regex columns
-  without Java (a Bambda is Java and needs a JVM), and continuous export.
+- **Exists, without Java (NX-14, NX-15):** one expression language (`engine/src/log_expr.rs`) over
+  tool, method, host, path, URL, status, length, type, time, headers and bodies, with a regex
+  match. The Logger tab's filter expression, its highlight rules, `logger_control` and the
+  `filter` of `logger_rows` all read it, and an extra column shows a regex group of any of its
+  fields. The rules are kept in the project. Continuous export to CSV or JSON Lines
+  (`engine/src/logger_export.rs`): the Logger tab, `--logger-export` and `logger_export_set`.
+- **Added:** an expression that reads messages is evaluated by a worker, and its rows join the
+  table as they are answered for, so the window does not wait for the bodies of the whole log
+  (`src/logger_rules_ui.rs`). Figures for 100,000 rows: `qa/logger-rules-2026-12-25`.
+- **Missing:** export to a search server (Logger++ sends rows to Elasticsearch).
 
 ### 12. Content Type Converter: yes
 
