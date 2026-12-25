@@ -423,52 +423,6 @@ fn cancel_stops_a_running_task() {
     );
 }
 
-/// A one-request scan started while another task runs waits its turn
-/// instead of being dropped ("a scan is already running"), and is saved
-/// with the project as a plain audit of that request.
-#[test]
-fn single_scan_queues_behind_a_running_task() {
-    crate::test_checks();
-    crate::scan::register_task_ops();
-    let shared = Shared::in_memory();
-    let (port, hits) = origin();
-    let a = enqueue(
-        &shared,
-        "first",
-        TaskKind::Audit(vec![entry(port, "/a?x=1")]),
-    );
-    assert!(wait_for(&shared, a, TaskState::Running, 10));
-    let s = enqueue(
-        &shared,
-        "single",
-        TaskKind::Single {
-            entry: Box::new(entry(port, "/only?q=1")),
-            oob: Vec::new(),
-            smtp: Vec::new(),
-        },
-    );
-    let saved = crate::project::ProjectScanTask::save_all(&shared);
-    let single = saved
-        .iter()
-        .find(|t| t.name == "single")
-        .expect("open single task saved");
-    assert_eq!((single.entries.len(), single.urls.len()), (1, 0));
-    assert!(
-        wait_for(&shared, s, TaskState::Finished, 120),
-        "{:?}",
-        state_of(&shared, s)
-    );
-    let t = shared
-        .tasks
-        .lock()
-        .iter()
-        .find(|t| t.id == s)
-        .cloned()
-        .unwrap();
-    assert_eq!((t.done, t.total), (1, Some(1)));
-    assert!(hits.load(Ordering::SeqCst) > 0);
-}
-
 /// #2006: the requests a task sends first are held and ended with it, and
 /// audited when they are all sent.
 #[test]

@@ -300,6 +300,23 @@ pub fn decode_chunked(body: &[u8]) -> Option<(Vec<u8>, usize)> {
     }
 }
 
+/// A response's body as the server meant it: chunks joined and the content
+/// encoding undone.
+pub fn decoded_body(resp: &[u8]) -> Vec<u8> {
+    let parts = util::parse_http(resp);
+    let mut body = resp[parts.head_len.min(resp.len())..].to_vec();
+    if util::get_header(&parts.headers, "transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+        && let Some((plain, _)) = decode_chunked(&body)
+    {
+        body = plain;
+    }
+    if let Some(encoding) = util::get_header(&parts.headers, "content-encoding") {
+        body = decode_content(&body, &encoding);
+    }
+    body
+}
+
 /// Inflate a body according to `Content-Encoding`. Unknown or empty encodings
 /// are returned unchanged; a codec failure yields the original bytes so a broken
 /// body still shows up in the editor rather than disappearing.

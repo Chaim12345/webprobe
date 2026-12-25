@@ -405,7 +405,7 @@ impl<'a> Parts<'a> {
                 .to_ascii_lowercase()
                 .contains("chunked");
         let response_body = if coded {
-            let mut plain = crate::api_client::decoded_body(response);
+            let mut plain = webprobe_codec::codec::decoded_body(response);
             plain.truncate(SCAN_MAX_BYTES);
             Cow::Owned(plain)
         } else {
@@ -636,7 +636,7 @@ impl Masker {
             return any.then_some(out);
         }
         // The head is masked whatever the body holds.
-        let Some(body) = self.mask(&crate::api_client::decoded_body(message)) else {
+        let Some(body) = self.mask(&webprobe_codec::codec::decoded_body(message)) else {
             return any.then_some(out);
         };
         let head = String::from_utf8_lossy(&out[..head_len]).into_owned();

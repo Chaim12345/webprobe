@@ -21,7 +21,7 @@ IN is only read; OUT must not exist. KIND is one of:
 
 It builds on burp-append-check.py, prints what Burp should show, and checks
 every hash index of the result (size, hash, bucket) before it writes OUT.
-app/engine/src/burp_project/write.rs writes the same records.
+app/project/src/burp_project/write.rs writes the same records.
 """
 import importlib.util
 import os

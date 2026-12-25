@@ -1,6 +1,6 @@
 # Burp Suite project file (.burp) format
 
-What WebProbe's importer (`app/engine/src/burp_project.rs`) relies on. It was
+What WebProbe's importer (`app/project/src/burp_project.rs`) relies on. It was
 worked out from a decompile of Burp Suite Professional 2026.7.1 and checked
 against two projects written by 2026.11.3 (schema 231): one of 512 KiB holding
 nine proxied exchanges, one Repeater tab, one Organizer item, one scope entry
@@ -372,7 +372,7 @@ Collections (Zyy field 1, Zyg) are not imported; items land in the Inbox.
 ## Writing
 
 `scripts/burp-append-check.py` (history), `scripts/burp-tools-check.py` (the
-rest) and `app/engine/src/burp_project/write.rs` with its modules write this
+rest) and `app/project/src/burp_project/write.rs` with its modules write this
 layout; change them together. Burp has accepted plain HTTP/1 history items from
 the first script and from the Rust writer (see "Confirmed by Burp"), and, on
 2026-12-23, an export of every kind: annotations, site map entries, issues, a
@@ -750,7 +750,7 @@ importing: the file is mapped.
 
 ## Import of a large project, measured (BP-5)
 
-Measured 2026-12-23 with `engine/examples/burp_open.rs` (release build), which prints counts, times and sizes only.
+Measured 2026-12-23 with `project/examples/burp_open.rs` (release build), which prints counts, times and sizes only.
 
 The file: a project made by Burp Suite Professional 2026.11.3 from a local demo target through its proxy: 4,400 requests with a 270 KB body each (half random text that does not compress or repeat, half repetitive text) and 600 small ones, on top of a small seeded project. Burp was stopped by killing it, so the count Burp itself would show was not read off its window.
 

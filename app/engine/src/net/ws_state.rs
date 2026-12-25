@@ -81,7 +81,7 @@ pub struct ClosedServices {
 }
 
 impl ClosedServices {
-    pub(crate) fn insert(&mut self, socket: u64, tls: bool, port: u16) {
+    pub fn insert(&mut self, socket: u64, tls: bool, port: u16) {
         self.insert_with_upgrade(socket, tls, port, None);
     }
 

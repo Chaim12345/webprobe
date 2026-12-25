@@ -7375,6 +7375,7 @@ dependencies = [
  "webprobe-codec",
  "webprobe-engine-base",
  "webprobe-intruder",
+ "webprobe-project",
  "webprobe-session",
  "webprobe-support",
 ]
@@ -7567,6 +7568,7 @@ version = "0.1.0"
 dependencies = [
  "webprobe-agent",
  "webprobe-engine-base",
+ "webprobe-project",
 ]
 
 [[package]]
@@ -7577,7 +7579,6 @@ dependencies = [
  "flate2",
  "hpack-patched",
  "keyring",
- "libdeflater",
  "memmap2",
  "openssl",
  "openssl-src",
@@ -7586,7 +7587,6 @@ dependencies = [
  "rand 0.8.8",
  "regex",
  "rquickjs",
- "rusqlite",
  "rustls",
  "serde",
  "serde_json",
@@ -7736,6 +7736,32 @@ dependencies = [
  "time",
  "webprobe-codec",
  "webprobe-support",
+]
+
+[[package]]
+name = "webprobe-project"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "flate2",
+ "libdeflater",
+ "memmap2",
+ "rand 0.8.8",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "time",
+ "tracing",
+ "webprobe-analysis",
+ "webprobe-collab",
+ "webprobe-engine-base",
+ "webprobe-intruder",
+ "webprobe-scan-state",
+ "webprobe-session",
+ "webprobe-support",
+ "webprobe-upstream",
 ]
 
 [[package]]
