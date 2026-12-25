@@ -59,9 +59,19 @@ fn facts(message: &str) -> Facts {
             say("Header", &name.to_ascii_lowercase(), value.trim());
         }
     }
+    let body = message.as_bytes().get(parts.head_len..).unwrap_or_default();
+    // A scan takes any body it does not know for a form. Here it is one when
+    // it says so, or says nothing and looks like one.
+    let form = match util::get_header(&parts.headers, "content-type") {
+        Some(kind) => (kind.to_ascii_lowercase()).contains("x-www-form-urlencoded"),
+        None => body.contains(&b'='),
+    };
     let mut in_body = false;
     if !response {
         for (name, place, value) in request_parameters(message) {
+            if place == "body" && !form {
+                continue;
+            }
             in_body |= !matches!(place, "URL" | "cookie");
             let part = if place == "cookie" {
                 "Cookie"
@@ -78,7 +88,6 @@ fn facts(message: &str) -> Facts {
     }
     // A body whose parameters are listed says nothing more.
     if !in_body {
-        let body = message.as_bytes().get(parts.head_len..).unwrap_or_default();
         let kind = if body.is_empty() {
             "none".to_string()
         } else {
