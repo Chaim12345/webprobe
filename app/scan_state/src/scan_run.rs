@@ -112,6 +112,10 @@ pub struct TaskRun {
     /// batch auditing several items at once): it shares that run's stop
     /// token and stored-input store, and that run's pause holds it too.
     pub parent: Option<Arc<TaskRun>>,
+    /// How many of the runs that audit items for this one a scan holds now
+    /// (#2175). While a batch audits several items at once, this run is not
+    /// held itself, and it still works.
+    working_for: AtomicUsize,
     /// A scan holds this run (one scan per run at a time).
     busy: Mutex<bool>,
     idle: Condvar,
@@ -164,6 +168,13 @@ impl TaskRun {
         *self.busy.lock()
     }
 
+    /// A scan holds this run or one of the runs that audit items for it.
+    /// What a wait on this run waits for is [`is_busy`](Self::is_busy)
+    /// alone; this says what the interface shows as working.
+    pub fn is_working(&self) -> bool {
+        self.is_busy() || self.working_for.load(Ordering::SeqCst) > 0
+    }
+
     /// Block until no scan holds this run, or until `timeout` passes.
     pub fn wait_idle(&self, timeout: Option<Duration>) -> bool {
         let deadline = timeout.map(|t| Instant::now() + t);
@@ -193,6 +204,9 @@ impl TaskRun {
             return false;
         }
         *busy = true;
+        if let Some(parent) = &self.parent {
+            parent.working_for.fetch_add(1, Ordering::SeqCst);
+        }
         true
     }
 
@@ -201,6 +215,9 @@ impl TaskRun {
         self.total
             .store(self.done.load(Ordering::SeqCst), Ordering::SeqCst);
         *self.busy.lock() = false;
+        if let Some(parent) = &self.parent {
+            parent.working_for.fetch_sub(1, Ordering::SeqCst);
+        }
         self.idle.notify_all();
     }
 }
@@ -244,6 +261,24 @@ impl ScanRun {
         match RESOLVER.get().and_then(|resolve| resolve()) {
             Some(run) if run.id != 0 => run.id,
             _ => self.running_task.load(Ordering::SeqCst),
+        }
+    }
+
+    /// The scan task that what the calling thread reports belongs to: an
+    /// issue, a line of the event log, an out-of-band payload (#2175).
+    ///
+    /// A thread that works for a task's run reports as that task, whether a
+    /// scan holds the run at that moment or not: a batch that audits several
+    /// items at once holds only its workers' runs, and an item's passive
+    /// checks run before its scan claims the run. A thread without a task's
+    /// run reports as the running task while any scan is busy, and as no
+    /// task otherwise.
+    pub fn owner(&self) -> Option<u64> {
+        match RESOLVER.get().and_then(|resolve| resolve()) {
+            Some(run) if run.id != 0 => Some(run.id),
+            _ => self
+                .is_busy()
+                .then(|| self.running_task.load(Ordering::SeqCst)),
         }
     }
 
@@ -409,9 +444,10 @@ impl ScanRun {
         }
     }
 
-    /// A scan runs in any run: the default run or a task's.
+    /// A scan runs in any run: the default run, a task's, or a run that
+    /// audits items for one of them.
     pub fn is_busy(&self) -> bool {
-        self.default_run.is_busy() || self.runs.lock().values().any(|r| r.is_busy())
+        self.default_run.is_working() || self.runs.lock().values().any(|r| r.is_working())
     }
 
     /// Fence off every open task run (#1482, a project switch): each is
@@ -649,6 +685,34 @@ mod child_run_tests {
         assert!(!parent.is_busy());
         child.release();
         assert!(!child.is_busy());
+    }
+
+    /// #2175: while a batch audits several items at once, only the runs of
+    /// its workers are held. The scan is busy all the same, a wait on the
+    /// task's own run does not get longer, and without a thread's run the
+    /// owner is the running task.
+    #[test]
+    fn a_scan_is_busy_while_a_run_that_works_for_a_task_is_held() {
+        let scan = ScanRun::default();
+        let parent = scan.open_task_run(7);
+        let (first, second) = (parent.child(), parent.child());
+        assert!(!scan.is_busy() && scan.owner().is_none());
+        assert!(first.claim() && second.claim());
+        assert!(scan.is_busy() && parent.is_working());
+        assert!(!parent.is_busy(), "the task's own run is not held");
+        assert!(parent.wait_idle(Some(Duration::ZERO)), "no wait for it");
+        scan.running_task.store(7, Ordering::SeqCst);
+        assert_eq!(scan.owner(), Some(7));
+        first.release();
+        assert!(scan.is_busy(), "the second worker still audits");
+        second.release();
+        assert!(!scan.is_busy() && !parent.is_working());
+        assert_eq!(scan.owner(), None, "nothing is busy: nobody's");
+        // The default run's workers count too (a scan outside the queue).
+        let child = scan.default_run().child();
+        assert!(child.claim() && scan.is_busy());
+        child.release();
+        assert!(!scan.is_busy());
     }
 
     /// #1819: a project switch knows the task's run only, and its workers are

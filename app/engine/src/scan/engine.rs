@@ -1936,6 +1936,9 @@ fn audit_items(
         .into_iter()
         .filter(|e| crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs))
         .collect();
+    // #2175: the task's card counts these items, with one worker or several.
+    let task = shared.scan.current_task();
+    crate::tasks::audit_items_found(shared, task, audited.len());
     // #1031: every item is queued for both phases before the first runs.
     let records = super::audit_record::AuditRecords::of(shared);
     let analyses_scripts = {
@@ -1985,7 +1988,7 @@ fn audit_items(
         }
         shared.scan.collect(collect_gen, &passive);
         // The task's own findings (#1483): its card counts them.
-        let owner = shared.scan.is_busy().then(|| shared.scan.current_task());
+        let owner = shared.scan.owner();
         super::passive_merge::add_passive_issues_owned(shared, passive, owner);
         records.update(e.id, |r| {
             r.passive = Some(super::audit_record::Phase::Done);
@@ -2028,6 +2031,7 @@ fn audit_items(
             start_active_scan_collecting(shared.clone(), retry, &oob, &smtp, collect_gen);
             shared.scan.wait_idle(None);
         }
+        crate::tasks::audit_item_done(shared, task);
         true
     };
     let workers = parallel_items(shared, audited.len());

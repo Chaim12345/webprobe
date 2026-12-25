@@ -6359,6 +6359,42 @@ mod tests {
         assert!(old.config_name.is_none());
     }
 
+    /// #2175: an ended crawl and audit comes back with the number of audit
+    /// items it had and how many it audited.
+    #[test]
+    fn an_ended_crawl_and_audit_keeps_its_audit_item_numbers() {
+        use crate::tasks::{ScanTask, TaskKind, TaskScanSettings, TaskState};
+        let shared = crate::net::Shared::in_memory();
+        let task = ScanTask {
+            id: 0,
+            name: "crawl and audit".into(),
+            kind: TaskKind::CrawlAudit {
+                urls: vec!["http://127.0.0.1:1/".into()],
+                audit_only: false,
+            },
+            state: TaskState::Finished,
+            done: 6,
+            total: Some(7),
+            issues_found: 3,
+            errors: 0,
+            created: 10,
+            finished: Some(20),
+            config_name: None,
+        };
+        let settings = TaskScanSettings::current(&shared);
+        crate::tasks::insert_ended(&shared, task, settings);
+        let saved = ProjectScanTask::save_all(&shared);
+        let text = serde_json::to_string(&saved).unwrap();
+        let saved: Vec<ProjectScanTask> = serde_json::from_str(&text).unwrap();
+
+        let opened = crate::net::Shared::in_memory();
+        ProjectScanTask::restore_all(&saved, &opened);
+        let tasks = opened.tasks.lock();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!((tasks[0].done, tasks[0].total), (6, Some(7)));
+        assert_eq!(tasks[0].state, TaskState::Finished);
+    }
+
     /// #1028: added live tasks survive the project file; an older file has
     /// none.
     #[test]

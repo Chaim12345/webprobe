@@ -147,6 +147,8 @@ mod scan_tests;
 #[cfg(test)]
 mod smuggling_probe_tests;
 #[cfg(test)]
+mod task_owner_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod timing_gate_tests;
