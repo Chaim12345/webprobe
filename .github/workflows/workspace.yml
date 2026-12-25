@@ -2,6 +2,8 @@ name: Workspace acceptance
 
 on:
   pull_request:
+    # ready_for_review: marking a draft ready starts the full suite.
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: ["parity/**"]
 
@@ -39,6 +41,8 @@ jobs:
       contents: read
     outputs:
       run_ci: ${{ steps.scope.outputs.run_ci }}
+      full: ${{ steps.scope.outputs.full }}
+      tests: ${{ steps.scope.outputs.tests }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -96,17 +100,42 @@ jobs:
       - run: cargo clippy --workspace --all-targets --features mcp --locked -- -D warnings
       - name: Default features (no mcp) still build the desktop binary
         run: cargo check --locked --bin webprobe
+      # A draft: everything compiles, the tests of the changed crates run.
+      - name: Tests of the crates this draft changes
+        if: ${{ needs.changes.outputs.full == 'false' }}
+        env:
+          TESTS: ${{ needs.changes.outputs.tests }}
+        run: cargo nextest run --workspace --features mcp --locked --no-fail-fast --no-tests=pass -E "$TESTS"
       - name: Execute all workspace tests with the mcp feature, unfiltered
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: |
           cargo nextest run --workspace --features mcp --locked --no-fail-fast
           cargo test --workspace --features mcp --locked --doc
+      # The Repeater handlers of an extension, in a real JVM: the run above
+      # has no API jar and passes over them. It uses the binary built there.
+      - uses: actions/setup-java@v4
+        if: ${{ needs.changes.outputs.full != 'false' }}
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore and verify pinned Montoya test API
+        if: ${{ needs.changes.outputs.full != 'false' }}
+        uses: ./.github/actions/montoya-api
+      - name: Real JVM and loopback Repeater HTTP handlers
+        if: ${{ needs.changes.outputs.full != 'false' }}
+        env:
+          WEBPROBE_REQUIRE_JAVA: '1'
+          WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
+        run: cargo test --workspace --locked --features mcp --bin webprobe repeater_ -- --test-threads=1 --nocapture
       # F-26 (#1481): the collaboration feature is opt-in, so the default
       # checks above never build it. Build the desktop with it on and run
       # its own tests; the listing check keeps them from being skipped
       # unseen if the feature is renamed or a cfg changes.
       - name: Collaboration (f26) builds into the desktop binary
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: cargo check --locked --features f26 --bin webprobe
       - name: Collaboration (f26) tests
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: |
           cargo test -p webprobe-teamclient -p webprobe-teamserver --features f26 --locked
           cargo test -p webprobe-support -p webprobe-engine --features f26 --locked --lib -- f26_
@@ -124,6 +153,7 @@ jobs:
       # listing check keeps them from being skipped unseen if the feature
       # is renamed or a cfg changes.
       - name: Legacy TLS (legacy-tls) tests
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: |
           cargo test -p webprobe-engine --features legacy-tls --locked --lib -- legacy_tls tls_seen
           cargo test -p webprobe-core --features legacy-tls --locked --lib -- legacy_tls
@@ -143,6 +173,7 @@ jobs:
       # store must fail closed. The default-features variant is covered by
       # the workspace run above.
       - name: Extension store with the wasm-ext feature off
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: cargo test -p webprobe-core --no-default-features --lib ext_store --locked
       # F-25 (#1316): webprobe-wasmext's own default feature set leaves its
       # `runtime` feature (the wasmtime host) off, and the host tests are
@@ -155,6 +186,7 @@ jobs:
       # the acceptance test pins the reviewed bytes by sha256, and this
       # proves they come from the committed source.
       - name: Sample Wasm guest builds byte-identical to the committed artifact
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: |
           rustup target add wasm32-unknown-unknown
           sh wasmext/examples/server-header/build-guest.sh
@@ -163,8 +195,10 @@ jobs:
             exit 1
           }
       - name: Wasmtime host tests (F-25, wasmext runtime feature)
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: cargo test -p webprobe-wasmext --features runtime --locked
       - name: Wasmtime host tests are present, not silently skipped
+        if: ${{ needs.changes.outputs.full != 'false' }}
         run: |
           listing="$(cargo test -p webprobe-wasmext --features runtime --locked -- --list)"
           missing=0
@@ -210,7 +244,8 @@ jobs:
   # feature-on break fails the gate wherever it lands.
   agent-feature:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false') }}
+    # Not on a draft, where the all-features lint of ci.yml covers its code.
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     name: agent feature
     runs-on: ubuntu-latest
     timeout-minutes: 45

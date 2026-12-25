@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 import importlib.util
+import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("scope", Path(__file__).with_name("ci-change-scope.py"))
 scope = importlib.util.module_from_spec(spec)
@@ -64,6 +67,53 @@ class ScopeTests(unittest.TestCase):
             paths = scope.changed_paths({"before": base, "after": head}, lambda args: git(*args[1:]))
             self.assertEqual(set(paths), {"source.rs", "README.md"})
             self.assertTrue(scope.requires_ci(paths))
+
+
+class DraftTests(unittest.TestCase):
+    def test_a_path_belongs_to_the_nearest_member(self):
+        for path, crate in {
+            "app/engine/src/net.rs": "webprobe-engine",
+            "app/h3up/src/lib.rs": "webprobe-h3",
+            "app/src/main.rs": "webprobe",
+            "app/tests/fixture.md": "webprobe",
+        }.items():
+            with self.subTest(path=path):
+                self.assertEqual(scope.crate_of(path), crate)
+
+    def test_a_path_outside_the_crates_runs_every_test(self):
+        for path in ["app/Cargo.lock", "app/Cargo.toml", "app/engine/Cargo.toml", "app/gone/src/lib.rs",
+                     "app/.config/nextest.toml", "vendor/egui-pop-phosphor/src/lib.rs", "scripts/test.py",
+                     ".github/workflows/ci.yml"]:
+            with self.subTest(path=path):
+                self.assertEqual(scope.test_filter(["app/src/main.rs", path]), "all()")
+        self.assertEqual(scope.test_filter([]), "all()")
+
+    def test_the_filter_names_each_changed_crate_once(self):
+        self.assertEqual(
+            scope.test_filter(["app/src/a.rs", "app/src/b.rs", "app/engine/src/net.rs", "docs/x.md"]),
+            "package(=webprobe) or package(=webprobe-engine)")
+
+    def outputs(self, event, paths):
+        with tempfile.TemporaryDirectory() as d:
+            files = {k: str(Path(d, k)) for k in ("GITHUB_EVENT_PATH", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY")}
+            Path(files["GITHUB_EVENT_PATH"]).write_text(json.dumps(event))
+            with mock.patch.dict(os.environ, files), mock.patch.object(scope, "changed_paths", side_effect=paths):
+                scope.main()
+            return dict(line.split("=", 1) for line in Path(files["GITHUB_OUTPUT"]).read_text().splitlines())
+
+    def test_only_a_draft_leaves_out_the_full_suite(self):
+        code, docs = [["app/engine/src/net.rs"]], [["README.md"]]
+        engine = "package(=webprobe-engine)"
+        for event, paths, want in [
+            ({"pull_request": {"draft": True}}, code, ("true", "false", engine)),
+            ({"pull_request": {"draft": False}}, code, ("true", "true", "all()")),
+            ({"before": "a", "after": "b"}, code, ("true", "true", "all()")),
+            ({"pull_request": {"draft": False}}, docs, ("false", "false", "all()")),
+            ({"pull_request": {"draft": True}}, ValueError("no history"), ("true", "true", "all()")),
+        ]:
+            with self.subTest(event=event, paths=paths):
+                got = self.outputs(event, paths)
+                self.assertEqual((got["run_ci"], got["full"], got["tests"]), want)
 
 
 if __name__ == "__main__":
