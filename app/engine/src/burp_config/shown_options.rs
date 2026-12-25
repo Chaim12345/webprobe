@@ -116,7 +116,7 @@ const SHOWN: [(&str, &str); 7] = [
 ];
 
 /// The sections of [`SHOWN`] as they are now, and what was left out.
-fn shown(shared: &Shared) -> (Value, Vec<String>) {
+fn shown(shared: &Shared) -> (Value, Vec<LeftOut>) {
     let mut notes = Vec::new();
     let mut connections = export_connections(
         &shared.egress.rules.lock(),
@@ -149,6 +149,9 @@ fn shown(shared: &Shared) -> (Value, Vec<String>) {
             "scheduled_tasks": { "tasks": [] }
         }
     });
+    let mut left_out: Vec<LeftOut> = (notes.into_iter())
+        .map(|note| ("project_options.connections.upstream_proxy", note))
+        .collect();
     // Burp's form of a certificate row is not known, and the row would name
     // a private key: a project with any leaves the section out, rather than
     // say that it has none.
@@ -158,16 +161,38 @@ fn shown(shared: &Shared) -> (Value, Vec<String>) {
             "client_certificates": { "certificates": [], "use_user_options": true }
         });
     } else {
-        notes.push(format!(
-            "ssl.client_certificates left out: {certificates} client certificate(s) are not shown to extensions"
+        left_out.push((
+            "project_options.ssl.client_certificates",
+            format!(
+                "ssl.client_certificates left out: {certificates} client certificate(s) are not shown to extensions"
+            ),
         ));
     }
-    (sections, notes)
+    (sections, left_out)
+}
+
+/// The section something was left out of, and what to say of it.
+pub(crate) type LeftOut = (&'static str, String);
+
+/// Whether an export limited to `paths` asks for `section`, for a part of
+/// it or for what it is in.
+pub(crate) fn asked_for(section: &str, paths: &[String]) -> bool {
+    let keys = |path: &str| -> Vec<String> {
+        path.split('.')
+            .filter(|key| !key.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let section = keys(section);
+    paths
+        .iter()
+        .map(|path| keys(path))
+        .any(|path| !path.is_empty() && path.iter().zip(&section).all(|(a, b)| a == b))
 }
 
 /// Write the sections of [`SHOWN`] into an export. Returns what was left
 /// out, for the event log.
-pub fn add_shown_options(options: &mut Value, shared: &Shared) -> Vec<String> {
+pub(crate) fn add_shown_options(options: &mut Value, shared: &Shared) -> Vec<LeftOut> {
     let (sections, notes) = shown(shared);
     merge(options, &sections);
     notes

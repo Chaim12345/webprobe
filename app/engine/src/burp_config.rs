@@ -3202,8 +3202,6 @@ pub fn apply_project_options(
                 | "sequencer"
                 | "logger"
                 | "repeater"
-                | "ai"
-                | "ssl"
         ) {
             notes.push(format!("unsupported section `{section}` ignored"));
         }

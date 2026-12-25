@@ -1941,8 +1941,8 @@ pub fn dispatch(
                 }
             }
             // As for the scope: said when the sections it is about are asked for.
-            if paths.is_empty() || paths.iter().any(|p| p.contains("ssl") || p.contains("connections")) {
-                for note in left_out {
+            for (section, note) in left_out {
+                if chosen == all || crate::burp_config::shown_options::asked_for(section, &paths) {
                     shared.log(&format!("exportProjectOptionsAsJson: {note}"));
                 }
             }

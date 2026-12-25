@@ -193,6 +193,27 @@ fn client_certificates_are_left_out_and_said() {
     );
     let log = shared.events.lock().join("\n");
     assert!(log.contains("ssl.client_certificates left out: 1"), "{log}");
+    // Said again when the paths ask for it, and only then.
+    let said = |paths: Value| {
+        let before = shared.events.lock().len();
+        dispatch(
+            &shared,
+            "x",
+            "suite.project-options",
+            &json!({"paths": paths}),
+        )
+        .unwrap();
+        shared.events.lock()[before..]
+            .join("\n")
+            .contains("left out")
+    };
+    assert!(said(json!(["project_options"])));
+    assert!(said(json!(["repeater", "project_options.ssl"])));
+    assert!(said(json!([
+        "project_options.ssl.client_certificates.certificates"
+    ])));
+    assert!(!said(json!(["project_options.connections"])));
+    assert!(!said(json!(["repeater"])));
 }
 
 /// The display filters go to the desktop, and are named without one.
