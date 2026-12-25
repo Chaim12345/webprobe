@@ -27,7 +27,7 @@ field 4 (a lazy cache) and both cached hash fields of new records are left
 empty, except the editable string's hash, which is computed.
 
 If IN's service registry has no 127.0.0.1:8008 one is written and registered.
-app/engine/src/burp_project/write.rs writes the same records.
+app/project/src/burp_project/write.rs writes the same records.
 """
 import struct
 import sys

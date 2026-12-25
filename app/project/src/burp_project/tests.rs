@@ -263,7 +263,7 @@ fn an_unknown_schema_is_reported() {
 }
 
 /// Run by hand against a real project:
-/// `WEBPROBE_BURP_PROJECT_FIXTURE=x.burp cargo test -p webprobe-engine-base
+/// `WEBPROBE_BURP_PROJECT_FIXTURE=x.burp cargo test -p webprobe-project
 /// burp_project -- --ignored --nocapture`.
 #[test]
 #[ignore = "needs a real Burp project"]
@@ -559,7 +559,7 @@ fn the_writer_agrees_with_the_script() {
 
 /// Run by hand: appends one item to a copy of a real project, which Burp
 /// should then open. \`WEBPROBE_BURP_PROJECT_FIXTURE=x.burp
-/// WEBPROBE_BURP_EXPORT_OUT=y.burp cargo test -p webprobe-engine-base
+/// WEBPROBE_BURP_EXPORT_OUT=y.burp cargo test -p webprobe-project
 /// burp_project -- --ignored --nocapture\`.
 #[test]
 #[ignore = "needs a real Burp project"]
