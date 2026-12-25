@@ -124,6 +124,7 @@ mod report;
 mod sequencer_run;
 mod sequencer_ui;
 mod sessions_ui;
+mod sign_in_ui;
 use webprobe_core::rules;
 mod conversion_tags_ui;
 mod row_cache;
@@ -489,6 +490,7 @@ impl eframe::App for App {
         extensions_ui::show_java_ask(self, ctx);
         // A project someone else made is being opened.
         project_trust::window(self, ctx);
+        sign_in_ui::window(self, ctx);
         // #1702: the "Save as" chooser of Save item, and its write.
         save_as::show(ctx);
         self.shell.toasts.show(ctx);
@@ -1401,9 +1403,12 @@ fn main() {
         let shared = Arc::clone(&shared);
         webprobe_core::jdk::set_ask_hook(java_ask.hook(move || shared.wake()));
     }
-    webprobe_core::ext_store::load_startup_extensions(&shared, disable_extensions, |k| {
-        std::env::var(k).ok()
-    });
+    webprobe_core::ext_store::load_startup_extensions(
+        &shared,
+        disable_extensions,
+        |k| std::env::var(k).ok(),
+        webprobe_core::bapp_store::update_at_start,
+    );
     // The desktop Collaborator pump (started with App) is the payload
     // supplier. Mark it before the window exists so a scan at startup waits
     // for the pool instead of skipping out-of-band probes.

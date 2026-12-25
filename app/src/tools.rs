@@ -1154,6 +1154,14 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
             &mut now.do_platform_authentication,
             "Do platform authentication",
         );
+        ui.add_enabled(
+            now.do_platform_authentication,
+            egui::Checkbox::new(
+                &mut now.prompt_on_authentication_failure,
+                "Prompt for credentials on platform authentication failure",
+            ),
+        )
+        .on_hover_text("When a server answers 401 all the same, a window asks for a username and password for it. The request is not held up: the next one to that server signs in.");
         let mut remove = None;
         let mut menu = RowMenu::new("platform_authentication");
         egui::Grid::new("platform_authentication")

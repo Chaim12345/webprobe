@@ -165,6 +165,7 @@ pub fn send_raw_with(
         };
         request = std::borrow::Cow::Owned(authed);
         super::platform_auth::resent(shared, host, port, false, &up);
+        preempted = true;
     }
     if let Some(again) = super::api_auth::answer(shared, ctx, host, &request, &up)
         && !sink.as_ref().is_some_and(|s| s.streamed())
@@ -176,6 +177,9 @@ pub fn send_raw_with(
         };
         super::api_auth::resent(shared, ctx, host, &again, &up);
         request = std::borrow::Cow::Owned(again);
+    }
+    if !ctx.as_written {
+        super::platform_auth::finished(shared, to, &request, preempted, &up);
     }
     if let Some(tool) = hook_tool {
         super::tool_hooks::after_receive(shared, tool, &hook_svc, &request, &mut up, &mut hook_ann);
