@@ -59,6 +59,8 @@ struct Entry {
     url: String,
     /// Title, URL, notes, and the head of the request.
     parts: [String; 4],
+    /// The notes and the head as they are written, to be shown.
+    written: [String; 2],
 }
 
 impl Entry {
@@ -75,6 +77,7 @@ impl Entry {
         let head = &request[..end.unwrap_or(request.len())];
         Entry {
             parts: [&item.title, &item.url, &item.note, head].map(str::to_lowercase),
+            written: [item.note.clone(), head.to_string()],
             place: item.place,
             title: item.title,
             url: item.url,
@@ -97,8 +100,11 @@ impl Entry {
         if part < 2 {
             return None;
         }
-        let mut lines = self.parts[part].lines();
-        let line = lines.find(|line| words.iter().any(|w| line.contains(w.as_str())))?;
+        let mut lines = self.written[part - 2].lines();
+        let line = lines.find(|line| {
+            let line = line.to_lowercase();
+            words.iter().any(|w| line.contains(w.as_str()))
+        })?;
         Some(shortened(line.trim()))
     }
 }
@@ -292,13 +298,17 @@ impl QuickSearch {
             }
         });
         let left_out = results.found.len().saturating_sub(MAX_SHOWN);
-        (decoded.chain(found).collect(), left_out)
+        // Items first: a pasted URL with an escape in it is decoded too, and
+        // Enter has to open its tab.
+        (found.chain(decoded).collect(), left_out)
     }
 }
 
 /// Open it, over the items the tools have now.
 pub fn open(app: &mut App) {
     let items = items(app);
+    // One of the two at a time: both take what is typed.
+    app.shell.palette.open = false;
     app.shell.quick_search = QuickSearch {
         open: true,
         items: Some(items),
@@ -420,6 +430,10 @@ pub fn go(app: &mut App, ctx: &egui::Context, place: Place) -> bool {
 
 /// Draw it, and do what is chosen in it.
 pub fn window(app: &mut App, ctx: &egui::Context) {
+    if app.shell.palette.open {
+        // It was opened after this.
+        app.shell.quick_search.close();
+    }
     if !app.shell.quick_search.open {
         return;
     }
@@ -610,7 +624,7 @@ mod tests {
         let words = words("admin");
         assert_eq!(
             entries[0].why(3, &words).as_deref(),
-            Some("cookie: admin=1")
+            Some("Cookie: Admin=1")
         );
         assert_eq!(entries[1].why(0, &words), None);
     }
@@ -744,8 +758,27 @@ mod tests {
         frame(&mut app, vec![key(Key::K, Modifiers::COMMAND)]);
         frame(&mut app, vec![key(Key::Escape, Modifiers::NONE)]);
         assert!(!app.shell.quick_search.open);
+        // Each closes the other, and has what is typed next to itself.
         let shift = Modifiers::COMMAND | Modifiers::SHIFT;
+        frame(&mut app, vec![key(Key::K, Modifiers::COMMAND)]);
         frame(&mut app, vec![key(Key::K, shift)]);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::Text("proxy".into())]);
         assert!(app.shell.palette.open && !app.shell.quick_search.open);
+        assert_eq!(app.shell.palette.query, "proxy");
+        frame(&mut app, vec![key(Key::K, Modifiers::COMMAND)]);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![egui::Event::Text("cart".into())]);
+        assert!(app.shell.quick_search.open && !app.shell.palette.open);
+        assert_eq!(app.shell.quick_search.query, "cart");
+        // A pasted URL that can be decoded still opens its tab.
+        app.shared.repeaters.lock()[0].request = "GET /s?q=a%20b HTTP/1.1\r\n\r\n".into();
+        open(&mut app);
+        frame(&mut app, vec![]);
+        let url = "https://shop.test/s?q=a%20b";
+        assert!(!decoded(url).is_empty());
+        frame(&mut app, vec![egui::Event::Paste(url.into())]);
+        frame(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!((app.tab, app.repeater.sel), (Tab::Repeater, 0));
     }
 }

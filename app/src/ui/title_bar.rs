@@ -126,7 +126,7 @@ pub(crate) fn search_box(
 ) -> (f32, Option<usize>) {
     const WIDTH: f32 = 170.0;
     // The title is in the middle: its half and the box have to fit.
-    const TITLE: f32 = 130.0;
+    const TITLE: f32 = 220.0;
     let left = bar.right() - WIDTH - 6.0;
     let command = crate::shortcuts::index_of("open_quick_search");
     let Some(command) = command.filter(|_| left > (bar.center().x + TITLE).max(menus_right)) else {
