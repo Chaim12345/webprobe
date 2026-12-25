@@ -68,8 +68,8 @@ mod tests;
 mod tls_column_tests;
 
 /// Burp's 13 top-level tools, in Burp's order (live 52685 window), and
-/// WebProbe's API client after them.
-const TABS: [(&str, Tab); 14] = [
+/// after them its Locator (2026.12) and WebProbe's API client.
+const TABS: [(&str, Tab); 15] = [
     ("Dashboard", Tab::Dashboard),
     ("Target", Tab::Target),
     ("Proxy", Tab::Proxy),
@@ -83,6 +83,7 @@ const TABS: [(&str, Tab); 14] = [
     ("Organizer", Tab::Organizer),
     ("Extensions", Tab::Extensions),
     ("Discover", Tab::Discover),
+    ("Locator", Tab::Search),
     ("API", Tab::Api),
 ];
 
@@ -184,6 +185,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     {
         run_shortcut(app, idx);
     }
+    // Before the tabs are drawn: what the Locator's searches have found.
+    let now = ctx.input(|i| i.time);
+    let in_front = app.tab == Tab::Search;
+    app.search.frame(&app.shared, in_front, now);
     // What the Settings pages' choices watch for, once a frame.
     crate::tool_pages::frame(app, ctx);
     settings_window(app, ctx);
@@ -226,8 +231,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.menu_button("WebProbe", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().button_padding.y = 4.0;
-                    if ui.button("Search").clicked() {
-                        app.search.open = true;
+                    if ui.button("Locator").clicked() {
+                        app.tab = Tab::Search;
                         ui.close();
                     }
                     if ui.button("Settings").clicked() {
@@ -503,6 +508,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             egui::Stroke::new(thick, theme::accent_strong()),
                         );
                     }
+                    search::news_mark(app, ui, &[*tab], rect);
                     if resp.clicked() {
                         app.tab = *tab;
                     }
@@ -580,6 +586,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.ctx().data_mut(|d| d.remove::<egui::Rect>(menu_memory));
                     }
                     overflow_rect = Some(more.rect);
+                    let hidden: Vec<Tab> = ordered[shown..].iter().map(|(_, t)| *t).collect();
+                    search::news_mark(app, ui, &hidden, more.rect);
                     if hidden_selected {
                         let rect = more.rect;
                         ui.painter().line_segment(
@@ -686,8 +694,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     if toolbar("Settings") && icon_btn(ui, theme::icon::GEAR, "Settings") {
                         app.shell.settings_open = true;
                     }
-                    if toolbar("Search") && icon_btn(ui, theme::icon::MAGNIFYING_GLASS, "Search") {
-                        app.search.open = true;
+                    if toolbar("Search") && icon_btn(ui, theme::icon::MAGNIFYING_GLASS, "Locator") {
+                        app.tab = Tab::Search;
                     }
                     if toolbar("Command palette")
                         && icon_btn(ui, theme::icon::TERMINAL, "Command palette (Ctrl+K)")
@@ -868,7 +876,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     event_log_window(app, ctx);
-    search_window(app, ctx);
     history_menu_windows(app, ctx);
     site_map_windows(app, ctx);
 

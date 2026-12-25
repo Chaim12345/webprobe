@@ -1005,7 +1005,7 @@ fn clear_session_tools(app: &mut App) {
     // Applied Bambda filters and columns are verdicts on the old rows.
     app.bambdas.tables.reset_all();
     // Search results point into the old history.
-    app.search.clear_results();
+    app.search.project_changed();
     // A site map comparison is of the old site map: stopped, then gone.
     app.eng.compare.stop();
     app.eng.compare = Default::default();

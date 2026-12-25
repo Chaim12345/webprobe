@@ -611,6 +611,7 @@ fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
         in_scope_only: ctx.scope.has_includes(),
         max_hits: (as_u64(args.get("limit")).unwrap_or(20) as usize).max(1),
         history_source,
+        ..Default::default()
     };
     let progress = SearchProgress::default();
     let mut hits = Vec::new();

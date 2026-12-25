@@ -60,8 +60,7 @@ impl Address {
         // The colon after an IPv6 address's bracket, or the only one.
         let (host, port) = match service.rfind(':') {
             Some(colon)
-                if service[..colon].ends_with(']')
-                    || !service[..colon].contains([':', '[']) =>
+                if service[..colon].ends_with(']') || !service[..colon].contains([':', '[']) =>
             {
                 (&service[..colon], Some(service[colon + 1..].parse().ok()?))
             }
@@ -100,7 +99,12 @@ impl Address {
     /// it.
     pub(super) fn covers_issue(&self, base: &Address, path: &str) -> bool {
         let (https, host) = (base.https != Some(false), base.host.as_deref());
-        self.covers(https, host.unwrap_or_default(), base.port.unwrap_or(0), path)
+        self.covers(
+            https,
+            host.unwrap_or_default(),
+            base.port.unwrap_or(0),
+            path,
+        )
     }
 
     /// Whether anything on this host may be meant: for an item that has a
@@ -111,7 +115,11 @@ impl Address {
             Some((name, port)) if port.parse::<u16>().is_ok() && !name.ends_with(':') => name,
             _ => host,
         };
-        let same = |wanted: &str| [name, host].iter().any(|h| wanted.eq_ignore_ascii_case(bare(h)));
+        let same = |wanted: &str| {
+            [name, host]
+                .iter()
+                .any(|h| wanted.eq_ignore_ascii_case(bare(h)))
+        };
         self.path == "/" && self.host.as_deref().is_none_or(same)
     }
 
@@ -149,10 +157,34 @@ mod tests {
             let address = Address::parse(text).unwrap_or_else(|| panic!("{text}"));
             address.covers(https, host, port, path)
         };
-        assert!(covers("https://a.test/admin", true, "a.test", 443, "/admin/x"));
-        assert!(covers("https://a.test/admin", true, "A.test", 0, "/admin?x=1"));
-        assert!(!covers("https://a.test/admin", true, "a.test", 443, "/admin2"));
-        assert!(!covers("https://a.test/admin", false, "a.test", 80, "/admin"));
+        assert!(covers(
+            "https://a.test/admin",
+            true,
+            "a.test",
+            443,
+            "/admin/x"
+        ));
+        assert!(covers(
+            "https://a.test/admin",
+            true,
+            "A.test",
+            0,
+            "/admin?x=1"
+        ));
+        assert!(!covers(
+            "https://a.test/admin",
+            true,
+            "a.test",
+            443,
+            "/admin2"
+        ));
+        assert!(!covers(
+            "https://a.test/admin",
+            false,
+            "a.test",
+            80,
+            "/admin"
+        ));
         assert!(!covers("https://a.test", true, "a.test", 8443, "/"));
         assert!(covers("a.test", true, "a.test", 8443, "/x"));
         assert!(covers("a.test:8443/", true, "a.test", 8443, "/x"));
@@ -164,7 +196,15 @@ mod tests {
 
     #[test]
     fn what_is_no_address_is_refused() {
-        for text in ["", " ", "ftp://a.test/", "https://", "a.test:port", "two words", "u@a.test"] {
+        for text in [
+            "",
+            " ",
+            "ftp://a.test/",
+            "https://",
+            "a.test:port",
+            "two words",
+            "u@a.test",
+        ] {
             assert_eq!(Address::parse(text), None, "{text:?}");
         }
     }

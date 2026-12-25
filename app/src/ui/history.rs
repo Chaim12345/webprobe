@@ -810,9 +810,7 @@ fn history_item_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
             crate::save_as::ask(vec![saved_item(e)]);
         }
         "find_refs" => {
-            app.search.query = history_url(e);
-            app.search.open = true;
-            app.search.start(&app.shared);
+            crate::search_view::locate(app, SearchKind::References, history_url(e), String::new());
         }
         "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(e)),
         "guess_params" => app.eng.guess.open_for(e.https, &e.host, e.port, &e.req_raw),

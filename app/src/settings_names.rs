@@ -316,6 +316,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Quoted strings",
             "Proxy",
             "Organizer",
+            "Locator",
             "Logger",
             "Secondary labels",
             "Hints and captions",

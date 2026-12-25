@@ -1,10 +1,31 @@
-// The Search tool (Burp's Search window): the term and its options, the
-// running search's progress, a results table and the selected hit's
-// message. The search is the engine's (`webprobe_core::search`) and runs on
-// a worker; no frame waits for it.
+// The Locator tab: what the items of the project contain. For each of its
+// searches the kind, the term and the options, the progress, a results table
+// and the selected hit's message. The search is the engine's
+// (`webprobe_core::search`) and runs on a worker; no frame waits for it.
 
 use super::*;
+use crate::search_view::{MAX_RESULTS, MAX_SEARCHES, one_line, tools_of};
+pub(crate) use webprobe_core::search::SearchKind;
 use webprobe_core::search::{SearchHit, SearchSource};
+
+/// Mark the Locator's name, drawn in `rect` with those of `tabs`, while a
+/// watch has matches nobody has seen: a few flashes, then a dot that stays.
+pub(super) fn news_mark(app: &App, ui: &Ui, tabs: &[Tab], rect: egui::Rect) {
+    if !app.search.has_news() || !tabs.contains(&Tab::Search) {
+        return;
+    }
+    let now = ui.input(|i| i.time);
+    if let Some((lit, next)) = app.search.flash(now) {
+        if lit {
+            let glow = theme::accent().gamma_multiply(0.35);
+            ui.painter().rect_filled(rect, 0.0, glow);
+        }
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(next));
+    }
+    let at = egui::pos2(rect.right() - 6.0, rect.top() + 8.0);
+    ui.painter().circle_filled(at, 3.5, theme::accent());
+}
 
 /// Results table columns: label and default width.
 pub(crate) const SEARCH_COLUMNS: [(&str, f32); 10] = [
@@ -36,7 +57,7 @@ pub(crate) fn search_cells(hit: &SearchHit) -> [String; 10] {
         hit.location
             .map(|l| l.label().to_string())
             .unwrap_or_default(),
-        hit.excerpt.clone(),
+        one_line(&hit.excerpt),
     ]
 }
 
@@ -57,7 +78,7 @@ pub(crate) fn search_sort_key(hit: &SearchHit, col: usize) -> String {
 /// rows stay in the order they arrive: sorting a growing list every frame
 /// would cost more than the search.
 fn search_order(app: &mut App) {
-    let s = &mut app.search;
+    let s = &mut *app.search;
     let sort_col = if s.is_running() {
         usize::MAX
     } else {
@@ -80,7 +101,7 @@ fn search_order(app: &mut App) {
 /// The line under the options: progress while the search runs, then how it
 /// ended.
 pub(crate) fn search_status(app: &App) -> String {
-    let s = &app.search;
+    let s = &*app.search;
     let n = s.results.len();
     let results = if n == 1 {
         "1 result".to_string()
@@ -102,7 +123,17 @@ pub(crate) fn search_status(app: &App) -> String {
         );
     }
     match s.summary {
+        None if s.opts.kind.lists_all() => {
+            "Click Go to list them all, or enter a term first".to_string()
+        }
+        None if s.opts.kind == SearchKind::References => {
+            "Enter the address to find references to and click Go".to_string()
+        }
         None => "Enter a search term and click Go".to_string(),
+        Some(_) if s.watch && s.is_full() => {
+            format!("The watch has the {MAX_RESULTS} results it can keep and looks no further")
+        }
+        Some(_) if s.watch => format!("{results}, watching for new items"),
         Some(sum) if sum.truncated => format!(
             "Stopped at the first {n} results (searched {} of {} items); narrow the search to see the rest",
             sum.searched, s.progress.1
@@ -147,28 +178,44 @@ fn search_options(app: &mut App, ui: &mut Ui) {
     let group = |ui: &mut Ui, title: &str| {
         ui.label(RichText::new(title).size(12.0).color(theme::ink_faint()));
     };
+    let text = o.kind == SearchKind::Text;
     ui.horizontal_wrapped(|ui| {
         group(ui, "Options");
-        ui.checkbox(&mut o.case_sensitive, "Case sensitive");
-        ui.checkbox(&mut o.regex, "Regex");
-        ui.checkbox(&mut o.negative_match, "Negative match")
-            .on_hover_text("List the items that do not contain the search term");
+        if o.kind != SearchKind::References {
+            ui.checkbox(&mut o.case_sensitive, "Case sensitive");
+            ui.checkbox(&mut o.regex, "Regex");
+        }
+        if text {
+            ui.checkbox(&mut o.negative_match, "Negative match")
+                .on_hover_text("List the items that do not contain the search term");
+        }
         ui.checkbox(&mut o.in_scope_only, "In-scope only");
     });
-    ui.horizontal_wrapped(|ui| {
-        group(ui, "Locations");
-        ui.checkbox(&mut o.in_request_headers, "Request headers");
-        ui.checkbox(&mut o.in_request_body, "Request body");
-        ui.checkbox(&mut o.in_response_headers, "Response headers");
-        ui.checkbox(&mut o.in_response_body, "Response body");
-    });
+    if text {
+        ui.horizontal_wrapped(|ui| {
+            group(ui, "Locations");
+            ui.checkbox(&mut o.in_request_headers, "Request headers");
+            ui.checkbox(&mut o.in_request_body, "Request body");
+            ui.checkbox(&mut o.in_response_headers, "Response headers");
+            ui.checkbox(&mut o.in_response_body, "Response body");
+        });
+    }
+    if o.kind == SearchKind::Parameters {
+        ui.horizontal_wrapped(|ui| {
+            group(ui, "Look in");
+            ui.checkbox(&mut o.in_names, "Names");
+            ui.checkbox(&mut o.in_values, "Values");
+        });
+    }
     ui.horizontal_wrapped(|ui| {
         group(ui, "Tools");
         for source in SearchSource::ALL {
-            ui.checkbox(o.tools.slot(source), source.label());
+            if o.kind.looks_in(source) {
+                ui.checkbox(o.tools.slot(source), source.label());
+            }
         }
         if ui.small_button("All").clicked() {
-            o.tools = webprobe_core::search::SearchTools::all();
+            o.tools = tools_of(o.kind);
         }
         if ui.small_button("None").clicked() {
             o.tools = webprobe_core::search::SearchTools::none();
@@ -176,24 +223,102 @@ fn search_options(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// The searches side by side: one to pick, close or add.
+fn search_list(app: &mut App, ui: &mut Ui) {
+    let (mut pick, mut close) = (None, None);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        for (at, search) in app.search.searches.iter().enumerate() {
+            let mut name = search.title();
+            if search.watch {
+                name = format!("{}  {name}", theme::icon::EYE);
+            }
+            if search.fresh > 0 {
+                name = format!("{name} ({} new)", search.fresh);
+            }
+            let mut text = RichText::new(name).size(12.5);
+            if search.fresh > 0 {
+                text = text.strong();
+            }
+            if (ui.push_id(search.number, |ui| {
+                ui.selectable_label(at == app.search.current, text)
+            }))
+            .inner
+            .clicked()
+            {
+                pick = Some(at);
+            }
+            let x = ui.add(egui::Button::new(RichText::new("\u{d7}").size(12.5)).frame(false));
+            x.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, "Close search")
+            });
+            if x.on_hover_text("Close this search").clicked() {
+                close = Some(at);
+            }
+            ui.add_space(6.0);
+        }
+        let room = app.search.searches.len() < MAX_SEARCHES;
+        if ui
+            .add_enabled(room, egui::Button::new("+"))
+            .on_hover_text("Another search beside this one")
+            .on_disabled_hover_text(format!("No more than {MAX_SEARCHES} searches"))
+            .clicked()
+        {
+            app.search.open_blank();
+        }
+    });
+    if let Some(at) = pick {
+        app.search.current = at;
+    }
+    if let Some(at) = close {
+        app.search.close(at);
+    }
+}
+
 pub(crate) fn search_view(app: &mut App, ui: &mut Ui) {
     // Before anything is drawn: this frame shows what the worker has found.
     app.search.poll();
-    ui.heading(RichText::new("Search").color(theme::ink()).size(15.0));
+    search_list(app, ui);
     ui.add_space(4.0);
     let mut go = false;
     ui.horizontal(|ui| {
+        let kind = &mut app.search.opts.kind;
+        egui::ComboBox::from_id_salt("locator_kind")
+            .selected_text(kind.label())
+            .width(110.0)
+            .show_ui(ui, |ui| {
+                for each in SearchKind::ALL {
+                    ui.selectable_value(kind, each, each.label());
+                }
+            });
+        let hint = match *kind {
+            SearchKind::Text => "Search term",
+            SearchKind::Comments | SearchKind::Scripts => "Term, or empty for all",
+            SearchKind::References => "https://host/path, host or /path",
+            SearchKind::Parameters => "Name, value or name=value",
+        };
         let field = ui.add(
             egui::TextEdit::singleline(&mut app.search.query)
-                .desired_width((ui.available_width() - 190.0).clamp(160.0, 520.0))
-                .hint_text("Search term")
+                .desired_width((ui.available_width() - 520.0).clamp(160.0, 520.0))
+                .hint_text(hint)
                 .font(egui::TextStyle::Monospace),
+        );
+        go |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.label(RichText::new("Where").size(12.0).color(theme::ink_faint()));
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut app.search.below)
+                .desired_width(200.0)
+                .hint_text("Whole project")
+                .font(egui::TextStyle::Monospace),
+        );
+        let field = field.on_hover_text(
+            "Only items at this address or below it: https://host/path, host or /path",
         );
         go |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let running = app.search.is_running();
         go |= ui
             .add_enabled(!running, egui::Button::new("Go"))
-            .on_hover_text("Search the chosen tools")
+            .on_hover_text("Search what is in the items of the chosen tools")
             .clicked();
         if ui
             .add_enabled(running, egui::Button::new("Cancel"))
@@ -201,14 +326,21 @@ pub(crate) fn search_view(app: &mut App, ui: &mut Ui) {
         {
             app.search.cancel();
         }
+        let mut watch = app.search.watch;
+        if ui
+            .checkbox(&mut watch, "Watch")
+            .on_hover_text(
+                "Keep searching new Proxy history items, WebSocket messages and site map items. \
+                 The Locator tab flashes when one matches.",
+            )
+            .changed()
+        {
+            app.search.set_watch(watch);
+        }
     });
     search_options(app, ui);
     if go && !app.search.is_running() {
-        if app.search.query.is_empty() {
-            app.search.error = Some("Enter a search term".into());
-        } else {
-            app.search.start(&app.shared);
-        }
+        app.search.start(&app.shared);
     }
     ui.add_space(2.0);
     ui.horizontal(|ui| {
@@ -231,6 +363,9 @@ pub(crate) fn search_view(app: &mut App, ui: &mut Ui) {
             );
         }
         ui.label(RichText::new(status).size(12.0).color(colour));
+        if !app.search.results.is_empty() && ui.small_button("Copy all").clicked() {
+            ui.ctx().copy_text(app.search.as_text());
+        }
     });
     ui.add_space(4.0);
 

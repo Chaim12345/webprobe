@@ -55,7 +55,10 @@ fn references(pages: &[(&str, &str)], to: &str) -> Vec<(String, String)> {
 #[test]
 fn comments_and_scripts_are_listed_with_and_without_a_term() {
     let shared = project(&[
-        ("/p", "<!-- one --><!-- two --><script src=\"/a.js\"></script>"),
+        (
+            "/p",
+            "<!-- one --><!-- two --><script src=\"/a.js\"></script>",
+        ),
         ("/p", "<!-- one --><p>loaded again</p>"),
         ("/q", "nothing"),
     ]);
@@ -74,7 +77,10 @@ fn comments_and_scripts_are_listed_with_and_without_a_term() {
 #[test]
 fn a_reference_is_found_in_every_answer_of_a_url() {
     // Only the second answer of /p has it.
-    let found = references(&[("/p", "none"), ("/p", "<a href=\"/admin\">a</a>")], "/admin");
+    let found = references(
+        &[("/p", "none"), ("/p", "<a href=\"/admin\">a</a>")],
+        "/admin",
+    );
     assert_eq!(found, [row("/p", "/admin")]);
 }
 
@@ -128,7 +134,9 @@ fn another_site_refers_to_an_address_by_its_whole_name_only() {
     shared
         .history
         .push(other(2, "see http://app.local/admin/panel now"));
-    shared.history.push(other(3, "<a href=\"/admin/panel\">own</a>"));
+    shared
+        .history
+        .push(other(3, "<a href=\"/admin/panel\">own</a>"));
     let to = |text| found(&shared, &options(SearchKind::References, text));
     let there = ("http://other.local/".to_string(), "//app.local/admin/panel");
     assert_eq!(
@@ -302,7 +310,10 @@ fn a_watch_goes_on_after_the_history_was_cleared() {
     shared.crawl.items.push(page(9, "/crawled", "<!-- c -->"));
     let (mut kept, _) = kept(&shared, options(SearchKind::Comments, ""));
     shared.history.clear();
-    assert_eq!(look(&mut kept, &shared), (vec![], vec![SearchSource::Proxy]));
+    assert_eq!(
+        look(&mut kept, &shared),
+        (vec![], vec![SearchSource::Proxy])
+    );
     shared.history.push(page(1, "/1", "<!-- c -->"));
     assert_eq!(look(&mut kept, &shared), (vec![1], vec![]));
 }

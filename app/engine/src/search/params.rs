@@ -29,7 +29,10 @@ impl ParamPlace {
 
     /// Whether names and values are URL-encoded there.
     fn encoded(self) -> bool {
-        matches!(self, ParamPlace::Url | ParamPlace::Body | ParamPlace::Cookie)
+        matches!(
+            self,
+            ParamPlace::Url | ParamPlace::Body | ParamPlace::Cookie
+        )
     }
 }
 
@@ -185,9 +188,7 @@ mod tests {
 
     fn listed(request: &str) -> Vec<(&'static str, String, String)> {
         let params = params_of(request.as_bytes()).into_iter();
-        params
-            .map(|p| (p.place.label(), p.name, p.value))
-            .collect()
+        params.map(|p| (p.place.label(), p.name, p.value)).collect()
     }
 
     fn row(place: &'static str, name: &str, value: &str) -> (&'static str, String, String) {
@@ -242,7 +243,10 @@ mod tests {
         let xml = listed(
             "POST / HTTP/1.1\r\nContent-Type: text/xml\r\n\r\n<order id=\"9\"><item>pen</item></order>",
         );
-        assert!(xml.contains(&row("XML parameter", "item", "pen")), "{xml:?}");
+        assert!(
+            xml.contains(&row("XML parameter", "item", "pen")),
+            "{xml:?}"
+        );
         assert!(xml.contains(&row("XML parameter", "id", "9")), "{xml:?}");
     }
 

@@ -573,7 +573,10 @@ impl Query {
                 verdict(&self.opts, found).into_iter().collect()
             }
             SearchKind::Comments => read().map_or_else(Vec::new, |(ct, body)| {
-                listed(MatchLocation::Comment, find::find_comments(&ct, path, &body))
+                listed(
+                    MatchLocation::Comment,
+                    find::find_comments(&ct, path, &body),
+                )
             }),
             SearchKind::Scripts => read().map_or_else(Vec::new, |(ct, body)| {
                 listed(MatchLocation::Script, find::find_scripts(&ct, path, &body))
@@ -936,12 +939,17 @@ impl Run<'_> {
                     .is_none_or(|u| !u.starts_with("http://"));
                 let scope = &self.scope;
                 let base = (issue.base_url.as_deref()).and_then(Address::parse);
-                let below = self.query.opts.below.as_ref().is_none_or(|below| match &base {
-                    Some(base) => below.covers_issue(base, &issue.path),
-                    None => [true, false]
-                        .iter()
-                        .any(|https| below.covers(*https, &issue.host, 0, &issue.path)),
-                });
+                let below = self
+                    .query
+                    .opts
+                    .below
+                    .as_ref()
+                    .is_none_or(|below| match &base {
+                        Some(base) => below.covers_issue(base, &issue.path),
+                        None => [true, false]
+                            .iter()
+                            .any(|https| below.covers(*https, &issue.host, 0, &issue.path)),
+                    });
                 let in_scope = !self.query.opts.in_scope_only
                     || match issue.base_url.as_deref().filter(|u| u.contains("://")) {
                         Some(base) => {
@@ -958,11 +966,10 @@ impl Run<'_> {
                         issue.name, issue.host, issue.path, issue.detail
                     );
                     let mut evidence = 0;
-                    let mut found = self
-                        .query
-                        .matcher
-                        .find(text.as_bytes())
-                        .map(|(s, e)| (MatchLocation::IssueText, excerpt(text.as_bytes(), s, e)));
+                    let mut found =
+                        self.query.matcher.find(text.as_bytes()).map(|(s, e)| {
+                            (MatchLocation::IssueText, excerpt(text.as_bytes(), s, e))
+                        });
                     if found.is_none() {
                         for (i, ev) in issue.evidence.iter().enumerate() {
                             found = find_in_exchange(
@@ -1703,16 +1710,16 @@ mod tests {
         let (hits, summary) = search_all(&shared, &SearchOptions::text("NEEDLE")).unwrap();
         let sources: Vec<SearchSource> = hits.iter().map(|h| h.source).collect();
         assert_eq!(sources, SearchSource::ALL);
-        assert_eq!(summary.searched, 4 + 1 + 1 + 1);
-        assert_eq!(summary.hits, 4);
-        let rep = &hits[1];
+        assert_eq!(summary.searched, 4 + 1 + 1 + 1 + 1);
+        assert_eq!(summary.hits, 5);
+        let rep = &hits[2];
         assert_eq!(
             (rep.label.as_str(), rep.method.as_str(), rep.status.as_str()),
             ("login", "GET", "302")
         );
         assert_eq!(rep.url, "https://r.example:8443/rep");
-        assert_eq!(hits[2].location, Some(MatchLocation::IssueText));
-        assert_eq!(hits[3].location, Some(MatchLocation::ResponseBody));
+        assert_eq!(hits[3].location, Some(MatchLocation::IssueText));
+        assert_eq!(hits[4].location, Some(MatchLocation::ResponseBody));
 
         // An issue is also found by its evidence, and the hit names it.
         let (hits, _) = search_all(&shared, &SearchOptions::text("evidence-only")).unwrap();

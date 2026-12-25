@@ -21,10 +21,12 @@ use std::collections::BTreeSet;
 
 use crate::item_commands::{Wanted, after};
 use crate::net::{HistEntry, HistRow, Shared};
+use crate::search_view::locate;
 use crate::site_map::MapNode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use webprobe_core::history::{ProxyHistory, Row, Which};
+use webprobe_core::search::SearchKind;
 use webprobe_core::steady::aside;
 
 /// Everything this area keeps between frames. One field on `App` (`eng`).
@@ -116,27 +118,21 @@ impl ToolJob {
     }
 
     /// One of the menu's searches of what was captured; nothing is sent.
-    pub fn find(shared: &Arc<Shared>, find: Find, origin: &str, branch: &str) -> Self {
+    pub fn find(shared: &Arc<Shared>, find: Find, origin: &str) -> Self {
         let (title, column) = match find {
-            Find::Comments => (format!("Comments search | {origin}{branch}"), "Comment"),
-            Find::Scripts => (format!("Scripts search | {origin}{branch}"), "Script"),
-            Find::References => (format!("References to {origin}{branch}"), "Reference"),
             Find::Secrets => (format!("Endpoints and secrets | {origin}"), "Finding"),
             Find::Technologies => (format!("Technologies | {origin}"), "Technology"),
         };
         let shared = shared.clone();
-        let (origin, branch) = (origin.to_string(), branch.to_string());
+        let origin = origin.to_string();
         Self::start(
             format!("Reading the captured responses of {origin}"),
             title,
             column,
             move |stop| {
-                // Any site's page can refer to the branch; the other searches
-                // read the site's own.
-                let entries = site_entries(&shared, |e| {
-                    find == Find::References || crate::net::history_host_is(e, &origin)
-                });
-                find.rows(&entries, &origin, &branch, stop)
+                let of_site = |e: &Row| crate::net::history_host_is(e, &origin);
+                let entries = site_entries(&shared, of_site);
+                find.rows(&entries, &origin, stop)
             },
         )
     }
@@ -446,9 +442,6 @@ impl ToolJob {
 /// What the site map menu looks for in the captured responses.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Find {
-    Comments,
-    Scripts,
-    References,
     Secrets,
     Technologies,
 }
@@ -456,11 +449,8 @@ pub enum Find {
 impl Find {
     /// The rows for the Find results window, as far as it got when `stop`
     /// is set. Every response is unpacked for it, so not on the UI thread.
-    pub fn rows(self, entries: &[HistRow], origin: &str, branch: &str, stop: &AtomicBool) -> Rows {
+    pub fn rows(self, entries: &[HistRow], origin: &str, stop: &AtomicBool) -> Rows {
         match self {
-            Find::Comments => find_in_branch(entries, origin, branch, false, stop),
-            Find::Scripts => find_in_branch(entries, origin, branch, true, stop),
-            Find::References => find_references(entries, origin, branch, stop),
             Find::Secrets => {
                 let r = webprobe_core::js_recon::from_history(entries, origin, stop);
                 let mut rows: Rows = r
@@ -896,10 +886,7 @@ impl Tool {
     fn is_job(self) -> bool {
         matches!(
             self,
-            Tool::Comments
-                | Tool::Scripts
-                | Tool::References
-                | Tool::Secrets
+            Tool::Secrets
                 | Tool::Technologies
                 | Tool::GuessParameters
                 | Tool::ScanPorts
@@ -1014,17 +1001,16 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
     let branch = if branch.is_empty() { "/" } else { branch };
     let url = format!("{origin}{branch}");
     match tool {
-        // Burp's first entry: the Search window.
-        Tool::Search => app.search.open = true,
-        Tool::Comments => {
-            app.eng.job = Some(ToolJob::find(&app.shared, Find::Comments, origin, branch))
+        // Burp's first four entries: the Locator's searches.
+        Tool::Search => {
+            if app.search.open_blank() {
+                app.search.below = url;
+            }
+            app.tab = crate::nav::Tab::Search;
         }
-        Tool::Scripts => {
-            app.eng.job = Some(ToolJob::find(&app.shared, Find::Scripts, origin, branch))
-        }
-        Tool::References => {
-            app.eng.job = Some(ToolJob::find(&app.shared, Find::References, origin, branch))
-        }
+        Tool::Comments => locate(app, SearchKind::Comments, String::new(), url),
+        Tool::Scripts => locate(app, SearchKind::Scripts, String::new(), url),
+        Tool::References => locate(app, SearchKind::References, url, String::new()),
         Tool::Analyze => {
             app.eng.analyze.open_for(&app.shared, origin, branch);
         }
@@ -1047,16 +1033,9 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
         }
         Tool::ShortNames => app.eng.short_names.open_for(origin, branch),
         Tool::SensitiveData => app.eng.sensitive.open_for(origin, branch),
-        Tool::Secrets => {
-            app.eng.job = Some(ToolJob::find(&app.shared, Find::Secrets, origin, branch))
-        }
+        Tool::Secrets => app.eng.job = Some(ToolJob::find(&app.shared, Find::Secrets, origin)),
         Tool::Technologies => {
-            app.eng.job = Some(ToolJob::find(
-                &app.shared,
-                Find::Technologies,
-                origin,
-                branch,
-            ))
+            app.eng.job = Some(ToolJob::find(&app.shared, Find::Technologies, origin))
         }
     }
 }
@@ -1605,18 +1584,14 @@ mod tests {
         );
     }
 
-    /// Not stopped.
-    static GO: AtomicBool = AtomicBool::new(false);
-
-    /// The menu's searches run on a worker and end where Stop finds them.
     #[test]
-    fn a_menu_search_runs_in_the_background_and_stops() {
+    fn a_menu_search_runs_in_the_background() {
         let shared = Shared::in_memory();
         let html = "HTTP/1.1 200 OK\r\nServer: nginx/1.2\r\nContent-Type: text/html\r\n\r\n<!-- c1 --><script src=\"/a.js\"></script>";
         shared.history.push(entry(1, "/p", html));
         let origin = "http://app.local";
         let rows = |find| {
-            let job = ToolJob::find(&shared, find, origin, "/");
+            let job = ToolJob::find(&shared, find, origin);
             loop {
                 if let Some(rows) = job.out.lock().take() {
                     return rows;
@@ -1624,16 +1599,8 @@ mod tests {
                 std::thread::yield_now();
             }
         };
-        assert_eq!(rows(Find::Comments)[0].1, "<!-- c1 -->");
-        assert_eq!(rows(Find::Scripts).len(), 1);
-        assert_eq!(rows(Find::References)[0].0, "http://app.local/p");
         assert!(rows(Find::Technologies)[0].1.starts_with("Nginx 1.2"));
         assert_eq!(rows(Find::Secrets).len(), 1);
-        let stop = AtomicBool::new(true);
-        let all = shared.history.every_row();
-        for find in [Find::Comments, Find::Scripts, Find::References] {
-            assert!(find.rows(&all, origin, "/", &stop).is_empty());
-        }
     }
 
     /// Issues of a project's messages do not land in the project opened
@@ -1656,5 +1623,4 @@ mod tests {
         assert!(scan(false) > 0);
         assert_eq!(scan(true), 0);
     }
-
 }

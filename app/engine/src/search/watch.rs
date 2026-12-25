@@ -63,7 +63,11 @@ impl Kept {
         let mut emptied = Vec::new();
         for (list, place, source) in [
             (&shared.history, &mut places.history, SearchSource::Proxy),
-            (&shared.crawl.items, &mut places.site_map, SearchSource::SiteMap),
+            (
+                &shared.crawl.items,
+                &mut places.site_map,
+                SearchSource::SiteMap,
+            ),
         ] {
             if list.loads() != place.loads {
                 *place = Place::start(list);
@@ -87,10 +91,18 @@ impl Kept {
             seen,
         };
         // A search that was told to stop is not finished behind the user's
-        // back: it goes on with what comes from now on.
-        let pass_over = std::mem::take(stopped);
+        // back: it goes on with what comes from now on. One that is full goes
+        // past what it could not keep.
+        let most = query.opts.max_hits;
+        let full = most != 0 && run.seen.hits() >= most;
+        let pass_over = std::mem::take(stopped) || full;
         if query.looks_in(SearchSource::Proxy) {
-            run.added(&shared.history, SearchSource::Proxy, &mut places.history, pass_over);
+            run.added(
+                &shared.history,
+                SearchSource::Proxy,
+                &mut places.history,
+                pass_over,
+            );
         }
         if query.looks_in(SearchSource::SiteMap) {
             let (items, place) = (&shared.crawl.items, &mut places.site_map);
