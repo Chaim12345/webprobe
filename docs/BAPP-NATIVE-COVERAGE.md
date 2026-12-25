@@ -447,8 +447,8 @@ database (Vulners, which needs a network connection and, for more than a few req
   (`webprobe-headless cve-list`, **Settings > Tasks**); it shows in "Identify technologies",
   `tech`, `identify_technologies` and `known_vulnerabilities`, and as one Tentative issue for each
   host, product and version (`passive.known-vulnerabilities`, an extra check). Unlike the BApp,
-  nothing about a target is sent. `docs/HEADLESS-API.md` "Known vulnerabilities of software
-  versions".
+  nothing about a target is sent. CISA's list of exploited CVEs, fetched the same way, marks
+  those that are on it. `docs/HEADLESS-API.md` "Known vulnerabilities of software versions".
 - **Evidence:** `cve_list::tests` (the version rules of the CVE schema, ranges in words, an archive
   cut or damaged at every byte), `known_cves::tests`, `tests/headless_cve_list.rs` (a scan of a
   server on 127.0.0.1). A real archive was read once: `qa/cve-list-2026-12-25`.
@@ -456,7 +456,7 @@ database (Vulners, which needs a network connection and, for more than a few req
   product and are not looked at (the answers say how many; NVD has product data for these and
   could fill the gap). Products outside the table, Microsoft IIS and ASP.NET (their headers show
   no version the records can be compared with); sites of Drupal, Ghost and Joomla, which show too
-  little of their version; and whether a CVE is exploited (CISA's KEV list). Not compared with the BApp.
+  little of their version. Not compared with the BApp.
 
 ### 22. Sensitive Discoverer: yes
 

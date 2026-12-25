@@ -164,7 +164,7 @@ fn build_within(
     std::fs::create_dir_all(out.join("META-INF/services")).map_err(io)?;
     let source = out.join(format!("{CLASS}.java"));
     std::fs::write(&source, extension_source(script)).map_err(io)?;
-    let mut javac = std::process::Command::new(java);
+    let mut javac = crate::program::command(java);
     javac
         .args([
             "-Xmx256m",

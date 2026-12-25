@@ -463,7 +463,11 @@ fn export(section: &ProjectApiClient, args: &Value) -> ToolReply {
     };
     let text = serde_json::to_string_pretty(&doc).map_err(|e| ToolError(e.to_string()))?;
     std::fs::write(path, &text).map_err(|e| ToolError(format!("could not write {path}: {e}")))?;
-    Ok(json!({"written": path, "bytes": text.len()}).to_string())
+    let mut done = json!({"written": path, "bytes": text.len()});
+    if let Some(note) = api_client::export_note(c) {
+        done["note"] = json!(note);
+    }
+    Ok(done.to_string())
 }
 
 fn delete(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {

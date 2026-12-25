@@ -65,7 +65,7 @@ fn discover_body(app: &mut App, ui: &mut Ui) {
                     "Keyboard shortcuts",
                     "Settings > Hotkeys",
                 ),
-                (theme::icon::TERMINAL, "Command palette", "Ctrl+K"),
+                (theme::icon::TERMINAL, "Command palette", "Ctrl+Shift+K"),
             ]
             .into_iter()
             .enumerate()
@@ -2639,9 +2639,14 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 return;
                             }
                             let e = app.target.entry;
-                            let e = e
-                                .and_then(|key| contents.find_shown(&app.shared, key))
-                                .filter(|e| crate::detail_view::at_hand(&app.shared, e));
+                            let e = e.and_then(|key| contents.find_shown(&app.shared, key));
+                            // #2099: how a crawled page looked and was found.
+                            app.target.page.follow(&app.shared, e.as_deref());
+                            if app.target.page.tabs(ui) {
+                                app.target.page.show(ui, &app.shared);
+                                return;
+                            }
+                            let e = e.filter(|e| crate::detail_view::at_hand(&app.shared, e));
                             let (req, resp) = site_messages(e.as_deref());
                             // #1693: stored bodies are known by their place in
                             // the store; the panes need not fingerprint them.

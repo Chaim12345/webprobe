@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
@@ -86,7 +86,7 @@ impl Browser {
             NEXT.fetch_add(1, Ordering::Relaxed),
             util::now_millis(),
         ));
-        let mut cmd = Command::new(bin);
+        let mut cmd = webprobe_support::program::command(bin);
         webprobe_support::child_env::restore(&mut cmd);
         util::own_process_group(&mut cmd);
         let mut child = cmd

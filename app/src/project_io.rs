@@ -722,6 +722,9 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             }
         },
         site_links: locked_site_links,
+        crawled_pages: (webprobe_core::crawled_pages::all(&app.shared).iter())
+            .map(|page| (**page).clone())
+            .collect(),
         scanner: locked_scanner,
         extension_data: webprobe_core::ext_host::with_host(&app.shared, |h| h.data_to_save()),
         proxy: locked_proxy,
@@ -1523,6 +1526,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             .items
             .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
         *app.shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
+        webprobe_core::crawled_pages::replace(&app.shared, data.crawled_pages.clone());
     }
     let cs = &data.collaborator;
     {

@@ -96,7 +96,8 @@ fn a_list_from_disk_is_read_and_looked_up() {
 
     // Without the list: said, and never "none known".
     let (code, out, _) = dir.run(&["cve-list", "status"]);
-    assert_eq!((code, out.trim()), (1, "The CVE List is not downloaded"));
+    let said = "The CVE List is not downloaded\nCISA's list of exploited CVEs is not downloaded";
+    assert_eq!((code, out.trim()), (1, said));
     let (_, out, _) = dir.run(&["tech", &url]);
     assert!(out.contains("the CVE List is not downloaded"), "{out}");
 
@@ -129,6 +130,29 @@ fn a_list_from_disk_is_read_and_looked_up() {
     assert_eq!(look("Microsoft IIS", "10.0")["state"], "not_looked_up");
     let (_, terms, _) = dir.run(&["cve-list", "licence"]);
     assert!(terms.contains("Copyright ©") && terms.contains("this license in any such copy"));
+
+    // CISA's list, from a file too: the CVE on it is marked.
+    assert_eq!(
+        look("nginx", "1.25.3")["exploited"],
+        serde_json::Value::Null
+    );
+    let kev = dir.0.join("kev.json");
+    std::fs::write(&kev, br#"{"dateReleased":"2099-01-02T00:00:00Z","count":1,"vulnerabilities":[{"cveID":"CVE-2099-0007","dateAdded":"2099-01-01"}]}"#).unwrap();
+    let (code, out, err) = dir.run(&["cve-list", "import", kev.to_str().unwrap()]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.starts_with("1 CVEs on CISA's list") && err.contains("CC0"));
+    assert_eq!(
+        look("nginx", "1.25.3")["exploited"],
+        serde_json::json!({"CVE-2099-0007": "2099-01-01"})
+    );
+    let (_, out, _) = dir.run(&["cve-list", "lookup", "nginx", "1.25.3"]);
+    assert_eq!(out.trim(), "CVE-2099-0007\texploited 2099-01-01");
+    let (_, out, _) = dir.run(&["cve-list", "status", "--json"]);
+    let status: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (&status["records"], &status["exploited"]["cves"]),
+        (&1.into(), &1.into())
+    );
 
     // A damaged archive leaves the index as it was.
     let cut = dir.0.join("cut.zip");

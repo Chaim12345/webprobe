@@ -510,7 +510,11 @@ pub(super) fn to_postman(auth: &Auth) -> Option<Value> {
 
 // ------------------------------------------------------------- secrets
 
+use crate::authn::fetch::for_each_query_secret;
 use crate::signing::hide;
+
+/// The addresses in the Postman form of OAuth 2.0; their query may have a key.
+const URL_FIELDS: [&str; 2] = ["accessTokenUrl", "authUrl"];
 
 /// Names of the secret fields in the Postman form of these kinds.
 const SECRET_FIELDS: [&str; 12] = [
@@ -556,6 +560,9 @@ impl Auth {
                 hide(&mut c.client_secret, mask);
                 hide(&mut c.password, mask);
                 hide(&mut c.refresh_token, mask);
+                for url in [&mut c.token_url, &mut c.auth_url] {
+                    for_each_query_secret(url, &mut |value| hide(value, mask));
+                }
             }
             Auth::Other { postman } => {
                 let kind = postman
@@ -569,24 +576,29 @@ impl Auth {
                 let secret = |name: &str| {
                     SECRET_FIELDS.contains(&name) || (kind == "webprobe-hmac" && name == "key")
                 };
-                let hide_value = |v: &mut Value| {
+                let hide_value = |name: &str, v: &mut Value| {
                     if let Value::String(s) = v {
-                        hide(s, mask);
+                        if secret(name) {
+                            hide(s, mask);
+                        } else if URL_FIELDS.contains(&name) {
+                            for_each_query_secret(s, &mut |value| hide(value, mask));
+                        }
                     }
                 };
                 match postman.get_mut(kind.as_str()) {
                     Some(Value::Array(rows)) => {
                         for row in rows {
-                            if row.get("key").and_then(Value::as_str).is_some_and(secret)
+                            let name = row.get("key").and_then(Value::as_str);
+                            if let Some(name) = name.map(str::to_string)
                                 && let Some(v) = row.get_mut("value")
                             {
-                                hide_value(v);
+                                hide_value(&name, v);
                             }
                         }
                     }
                     Some(Value::Object(map)) => {
-                        for (_, v) in map.iter_mut().filter(|(k, _)| secret(k)) {
-                            hide_value(v);
+                        for (name, v) in map.iter_mut() {
+                            hide_value(name, v);
                         }
                     }
                     _ => {}

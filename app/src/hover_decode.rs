@@ -14,7 +14,12 @@ const SHORTEST: usize = 8;
 /// The value around byte `at` of `line`, decoded, and the encodings undone.
 /// None when nothing there is encoded.
 pub fn decoded_at(line: &str, at: usize) -> Option<(String, String)> {
-    let mut text = value_at(line, at)?.to_string();
+    decoded(value_at(line, at)?)
+}
+
+/// `value` decoded, and the encodings undone. None when it is not encoded.
+pub fn decoded(value: &str) -> Option<(String, String)> {
+    let mut text = value.to_string();
     let mut undone: Vec<&str> = Vec::new();
     while undone.len() < LAYERS {
         let Some((name, next)) = undo_one(&text) else {

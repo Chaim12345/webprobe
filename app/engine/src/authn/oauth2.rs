@@ -90,7 +90,7 @@ impl std::fmt::Debug for OAuth2 {
         let shown: [(&str, &dyn std::fmt::Debug); 6] = [
             ("grant", &self.grant),
             ("token_url", &super::fetch::shown_url(&self.token_url)),
-            ("auth_url", &self.auth_url),
+            ("auth_url", &super::fetch::shown_url(&self.auth_url)),
             ("client_id", &self.client_id),
             ("username", &self.username),
             ("scope", &self.scope),

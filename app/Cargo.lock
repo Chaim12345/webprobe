@@ -7832,6 +7832,7 @@ dependencies = [
  "tracing-subscriber",
  "webpki-roots 0.26.11",
  "whirlpool",
+ "windows-sys 0.61.2",
  "x509-parser 0.16.0",
  "zeroize",
 ]

@@ -2,6 +2,10 @@
 // Normal start: opens the desktop app. `--screenshot <file.png>`: draws ~120
 // frames without taking focus, saves the window picture as PNG and exits.
 
+// #2017: Windows opens no console window beside the app. Not for the tests,
+// which are a console program. See webprobe_core::program for what follows.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 use webprobe_core::ai;
 use webprobe_core::analysis;
 use webprobe_core::burp_config;
@@ -36,6 +40,7 @@ mod api_workbench_ui;
 mod authz_session_ui;
 mod authz_view;
 mod crawl_live_ui;
+mod crawled_page_ui;
 mod dash_view;
 mod event_log_view;
 use dash_view::DashView;
@@ -98,6 +103,7 @@ mod mcp_hook;
 mod message_search;
 mod msgpane;
 mod nav;
+mod pane_job;
 mod param_guess_ui;
 mod perf_log;
 mod reqfmt;
@@ -119,12 +125,15 @@ mod project_io;
 mod project_start;
 mod project_trust;
 mod proxy_settings;
+mod quick_search;
 mod recovery;
+mod reflections_ui;
 mod render_tab;
 mod repaint;
 mod repeater_groups;
 mod repeater_ops;
 mod report;
+mod response_diff;
 mod rule_auth_ui;
 mod sequencer_run;
 mod sequencer_ui;
@@ -887,6 +896,8 @@ pub(crate) const USAGE: &str = "Usage:
 ";
 
 fn main() {
+    // Before anything prints or starts a program (#2017).
+    webprobe_core::program::use_parents_console();
     // #1191: Script-mode match and replace rules run through the sidecar.
     webprobe_core::mr_script::install();
     // Environment mutation precedes diagnostics, signal setup and worker/window libraries.
@@ -1759,6 +1770,8 @@ fn main() {
 
     app.hold_listeners(app.proj.restoring_at_start());
     let marker = app.eng.marker.clone();
+    // What there is to say on a terminal is said.
+    webprobe_core::program::leave_console();
     if let Err(e) = eframe::run_native(
         "WebProbe",
         options,
@@ -1768,6 +1781,7 @@ fn main() {
             Ok(Box::new(app) as Box<dyn eframe::App>)
         }),
     ) {
+        webprobe_core::program::use_parents_console();
         tracing::error!(target: "webprobe", event_code = "ui.start_failed", "Failed to start the window");
         // Nothing ran yet: leave no crash marker for the restarted copy.
         if let Some(m) = &marker {

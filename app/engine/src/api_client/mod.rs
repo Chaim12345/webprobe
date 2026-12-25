@@ -64,7 +64,7 @@ pub use runner::{
     scope_refusal, script_hosts, scripts, select, stop_run,
 };
 pub use send::{
-    Prepared, SendAuth, TOOL, active_environment, authorize, counts, decoded_body,
+    Prepared, SendAuth, TOOL, active_environment, authorize, counts, decoded_body, export_note,
     export_without_secrets, find_environment, find_request, inherited_auth, prepare,
     rewrite_strings, secrets, send, send_with, variables, with_cached_auth,
 };

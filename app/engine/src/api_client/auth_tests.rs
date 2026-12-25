@@ -254,6 +254,51 @@ fn the_signature_kinds_are_read_signed_and_hidden() {
     assert!(hidden.contains("{{cs}}"), "{hidden}");
 }
 
+/// #2130: the query of the token and the authorization URL may have a key.
+/// What only says which version or tenant is meant stays.
+#[test]
+fn an_export_has_no_secret_of_a_token_url() {
+    use super::{Collection, SavedRequest, export_note};
+    const KEY: &str = "made-up-value";
+    let oauth = |token: String, auth: String| {
+        Auth::OAuth2(Box::new(OAuth2 {
+            token_url: token,
+            auth_url: auth,
+            ..OAuth2::default()
+        }))
+    };
+    let mut c = Collection {
+        auth: oauth(
+            format!("https://id.test/token?client_secret={KEY}&API-Version=2&k={{{{key}}}}"),
+            format!("https://id.test/authorize?tenant=acme&code={KEY}"),
+        ),
+        ..Collection::default()
+    };
+    // A kind kept as Postman wrote it.
+    let postman = |url: &str| Auth::Other {
+        postman: serde_json::json!({"type": "oauth2", "oauth2": [
+            {"key": "accessTokenUrl", "value": url}, {"key": "tokenName", "value": "mine"}]}),
+    };
+    c.items.push(super::Item::Request(Box::new(SavedRequest {
+        auth: postman(&format!("https://other.test/token?{KEY}")),
+        ..SavedRequest::default()
+    })));
+    let doc = export_without_secrets(&ProjectApiClient::default(), &c).to_string();
+    assert!(!doc.contains(KEY), "{doc}");
+    for kept in [
+        "https://id.test/token?client_secret=&API-Version=2&k={{key}}",
+        "https://id.test/authorize?tenant=acme&code=",
+        "https://other.test/token?",
+        "mine",
+    ] {
+        assert!(doc.contains(kept), "{kept} in {doc}");
+    }
+    assert!(export_note(&c).is_some_and(|note| note.contains("token or authorization URL")));
+    c.items.clear();
+    c.auth = oauth("https://id.test/token?version=2".into(), String::new());
+    assert_eq!(export_note(&c), None);
+}
+
 #[test]
 fn literal_secrets_are_hidden_and_references_stay() {
     let mut auth = Auth::AwsSigV4(Box::new(AwsSigV4 {

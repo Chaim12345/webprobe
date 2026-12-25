@@ -383,7 +383,8 @@ machine. Nothing about a target is sent anywhere.
 
 ```sh
 webprobe-headless cve-list update                  # download the list and index it
-webprobe-headless cve-list import cves.zip.zip     # the same from a file, without a network
+webprobe-headless cve-list update --exploited      # CISA's list of the CVEs that are exploited
+webprobe-headless cve-list import FILE             # either of them from a file, without a network
 webprobe-headless cve-list status [--json]
 webprobe-headless cve-list lookup Nginx 1.25.3 [--json]
 webprobe-headless cve-list licence
@@ -399,6 +400,11 @@ webprobe-headless cve-list licence
 - **The archive is not kept.** It is read while it arrives, and an index of the
   products below stays in the data folder (`cve-list/index.json`, under 1 MB).
   An update that fails, is cut off or is stopped leaves the old index.
+- **Exploited CVEs** are optional and a second list: CISA's Known Exploited
+  Vulnerabilities (one JSON file of about 2 MB, fetched by `update --exploited`
+  or the desktop's second button, or read with `import`). A CVE on it is marked
+  in every answer and in the issue, and comes first. It adds nothing alone,
+  since it has no versions. A CVE that is not on it may be exploited too.
 - **Products:** Nginx, Apache HTTP Server, OpenResty, Gunicorn, Jetty, Apache
   Tomcat, Werkzeug, Squid, PHP, Next.js, Phusion Passenger, WordPress, Drupal,
   Joomla, Ghost, Hugo, Gatsby and Jenkins. A site of Drupal, Ghost or Joomla
@@ -414,7 +420,7 @@ The answers are kept apart:
 
 | `state` | Meaning |
 |---|---|
-| `looked_up` | `cves` has the CVEs whose records name this version as affected. Empty means that no record does, not that there is no vulnerability: `records_without_a_product` is how many records name no product and were not looked at. `cve_list_date` is the day of the data. |
+| `looked_up` | `cves` has the CVEs whose records name this version as affected. Empty means that no record does, not that there is no vulnerability: `records_without_a_product` is how many records name no product and were not looked at. `cve_list_date` is the day of the data. `exploited` has those of `cves` on CISA's list, each with the day it was added, and `exploited_list_date` the date of that list; both are `null` when it is not on this machine. |
 | `no_data` | The list is not on this machine. |
 | `not_looked_up` | The product is not one of those above. This says nothing about vulnerabilities. |
 | `no_version` | The site does not show the version. |
@@ -434,7 +440,8 @@ Entries that name the product, but the versions in words that are not
 understood, are counted for each product by `status`.
 
 The data is the CVE List, Copyright © 1999-2026, The MITRE Corporation, used
-under the CVE Terms of Use (`cve-list licence`).
+under the CVE Terms of Use (`cve-list licence`). CISA's list is CC0 1.0; CISA does
+not endorse WebProbe.
 
 ## IIS short names
 
