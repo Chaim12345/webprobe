@@ -9,7 +9,7 @@ use std::time::Instant;
 /// it answers each request with its path, after the milliseconds a
 /// `wait=N` in the path asks for. Returns its port and how many
 /// connections it has accepted.
-fn lab(shared: &Shared, alpn: &[&str]) -> (u16, Arc<AtomicUsize>) {
+pub(crate) fn lab(shared: &Shared, alpn: &[&str]) -> (u16, Arc<AtomicUsize>) {
     let alpn = alpn.iter().map(|p| p.as_bytes().to_vec()).collect();
     let config = (shared.mitm)
         .server_config_with_alpn("localhost", alpn)

@@ -240,8 +240,16 @@ taken from messages, and export to files or a search server.
   filter, view filter by text, tool, status class and MIME type, notes, CSV export, Bambda filter
   and column, `logger_rows` and `logger_control` agent tools. Tests
   `the_capture_filter_decides_what_becomes_a_row`, `annotations_are_set_by_id_and_exported`.
-- **Missing:** filter expressions over headers and bodies, highlight rules and regex columns
-  without Java (a Bambda is Java and needs a JVM), and continuous export.
+- **Exists, without Java (NX-14, NX-15):** one expression language (`engine/src/log_expr.rs`) over
+  tool, method, host, path, URL, status, length, type, time, headers and bodies, with a regex
+  match. The Logger tab's filter expression, its highlight rules, `logger_control` and the
+  `filter` of `logger_rows` all read it, and an extra column shows a regex group of any of its
+  fields. The rules are kept in the project. Continuous export to CSV or JSON Lines
+  (`engine/src/logger_export.rs`): the Logger tab, `--logger-export` and `logger_export_set`.
+- **Added:** an expression that reads messages is evaluated by a worker, and its rows join the
+  table as they are answered for, so the window does not wait for the bodies of the whole log
+  (`src/logger_rules_ui.rs`). Figures for 100,000 rows: `qa/logger-rules-2026-12-25`.
+- **Missing:** export to a search server (Logger++ sends rows to Elasticsearch).
 
 ### 12. Content Type Converter: yes
 
@@ -328,8 +336,14 @@ editor, and attacks them.
   `graphql_build_request` returns the arguments that make `websocket_send` open it. The
   connection's first message can carry a payload (a token), from a field of the window or the
   tool's `connection_init`; the window's is saved with no project.
-- **Missing:** InQL's attacks beyond what the scan checks do (a generated batch of aliases to
-  get round rate limits, cycle detection in the schema, the points-of-interest report).
+- **Added (#1752):** InQL's two attacks. An alias batch: one request with one query or mutation
+  many times under aliases, each with another value for one argument, 10 copies unless the user
+  raises it and 1,000 at most, built in Repeater or returned by `graphql_build_request` and never
+  sent by itself. And the cycles among a schema's types, listed in the operations window and by
+  `graphql_operations` (`engine/src/graphql/attacks.rs`; tests
+  `one_operation_is_written_once_for_each_value_under_an_alias`,
+  `the_cycles_of_a_schema_are_each_listed_once_shortest_first`).
+- **Missing:** InQL's points-of-interest report, and a query built to follow a cycle.
 
 ### 15. Auth Analyzer: partly
 
@@ -375,11 +389,22 @@ Retries forbidden requests with path spellings, override headers and other metho
 
 Runs JWT attacks automatically against tokens in traffic.
 
+Checked against the code at `7bb9265f` on 2026-12-25: the active check (`active.jwt`) had no
+zero-signature probe and no `x5c` probe, so the row was right. Both are added since.
+
 - **Exists:** the checks listed under JWT Editor, plus two WebProbe extras in
-  `engine/src/scan_checks/jwt_extra_checks.rs` (exposed credential, signature cut at a null
-  byte). Test and QA record as under JWT Editor.
-- **Missing:** no psychic-signature (ECDSA zero signature) probe was found, and no `x5c`
-  self-signed certificate probe.
+  `active_checks/src/checks/jwt_extra_checks.rs` (exposed credential, signature cut at a null
+  byte). With WebProbe's own checks switched on, the active check also sends: an ECDSA
+  signature of zeros (CVE-2022-21449) to a token signed with ES256, ES384 or ES512, reported
+  only when another wrong signature of the same length is refused; a token signed with
+  WebProbe's key that carries its self-signed certificate in `x5c`; and a token signed with
+  HS256 under an empty key. Each can be switched off by its own id.
+- **Evidence:** `active_jwt_zero_signature_is_found_where_only_zeros_pass`,
+  `active_jwt_x5c_is_found_where_the_tokens_own_certificate_is_trusted`,
+  `active_jwt_a_token_signed_with_an_empty_key_is_tried` and the tests beside them for
+  applications that must not be reported (`check_tests/src/jwt_tests.rs`). The test
+  applications are written for the tests; no Java version with the fault was run.
+- **Missing:** a `kid` that injects an operating system command.
 
 ### 20. IIS Tilde Enumeration Scanner: yes
 
@@ -408,13 +433,15 @@ engagement code for "tilde", "short name" and "8.3" found nothing, so the row wa
 ### 21. Software Vulnerability Scanner: partly
 
 Takes software versions seen in responses and looks up their known vulnerabilities in an online
-database. Knowledge of this one is limited.
+database (Vulners, which needs a network connection and, for more than a few requests, a key).
 
 - **Exists:** technology and version identification (`engine/src/tech_detect.rs`, "Identify
   technologies", `identify_technologies`, `webprobe-headless tech`; test
   `identify_technologies_reads_captured_responses`), and known vulnerabilities for JavaScript
   libraries (Retire.js) and React2Shell.
 - **Missing:** a vulnerability lookup for server software and other products.
+- **Not built yet:** the owner decided on 2026-12-25 that WebProbe may download and use the CVE
+  List or NVD. See "Software versions: sources of known vulnerabilities" below.
 
 ### 22. Sensitive Discoverer: yes
 
@@ -495,11 +522,24 @@ encrypted tokens. Knowledge of this one is limited.
 
 Detects server-side prototype pollution with several non-destructive techniques.
 
-- **Exists:** the JSON indentation probe with clean-up
-  (`engine/src/scan_checks/proto_pollution_checks.rs`; test
-  `a_merge_that_keeps_proto_is_found_and_cleaned_up`).
-- **Missing:** the other techniques (status, charset and similar) and pollution through query
-  parameters.
+Checked against the code at `7bb9265f` on 2026-12-25: only the JSON indentation probe in a JSON
+body's `__proto__` was there, so the row was right. The rest is added since.
+
+- **Exists:** `active_checks/src/checks/proto_pollution_checks.rs` (`active.server-side-prototype-pollution`,
+  one of WebProbe's own checks). Three techniques: JSON indentation, a name in the CORS
+  `Access-Control-Expose-Headers` header, and HEAD missing from `Allow`. Each through `__proto__`
+  and `constructor.prototype` in a JSON body, and through query parameters in four spellings.
+  What was set is set back in the same run, also when the scan is stopped, and the issue says
+  whether the effect is gone. A host that keeps a property is given no other one.
+- **Evidence:** `each_technique_is_found_through_each_vector_and_put_back`,
+  `a_stop_at_any_request_does_not_leave_a_property_behind`,
+  `a_host_that_keeps_a_property_is_left_alone_until_it_is_restarted`; by hand against
+  applications on Express 4.17.1 and 4.22.3.
+- **Missing, on purpose:** the status technique (what is left of it makes `new Response()` throw
+  in the server until it is restarted), the charset technique (`content-type`) and the ones that
+  change how query strings are read (`parameterLimit`, `allowDots`). So a vulnerable application
+  on current Express without the `cors` package is not found through a route that takes only POST.
+- **Missing:** form bodies, and detection through a Collaborator.
 
 ### 29. Java Deserialization Scanner: partly
 
@@ -539,6 +579,55 @@ ViewState only inside the passive "without MAC" check (`engine/src/passive_pack.
   Burp byte for byte. `viewstate::scanner_reports` asks it, so the tab says when the
   check reports the value. Making the check use the new reader waits for the move of
   the checks into their own crate (#2001).
+
+## Software versions: sources of known vulnerabilities
+
+Looked at on 2026-12-25 for row 21, to see whether a lookup can work without a network
+connection and under a licence that allows it. Nothing was built. What "read" means below: the
+text was fetched and read that day; "not read" means the page could not be fetched from the
+build machine, and what is said about it is from memory and has to be checked before anyone
+relies on it.
+
+| Source | What it holds | Offline | Licence |
+|---|---|---|---|
+| Vulners (the BApp's source) | CVEs by software and version | no: an online API with a key | not looked at |
+| CVE List V5 (`CVEProject/cvelistV5`) | every CVE record; `affected` has vendor, product and version ranges | yes: a zip of all records each day (712 MB on 2026-12-25), and hourly changes (0.4 MB) | CVE Terms of Use, **read** in the SPDX copy (`cve-tou`), not on cve.org, whose page needs a browser: free to copy, change and pass on, when MITRE's copyright designation and the licence go with each copy |
+| NVD data feeds | CVE records with CPE names and version ranges | yes, as downloads | **not read** at the source (the site answered 403). Search results that quote it say: public domain; a program that uses the API is asked to show that NVD does not endorse it; changed data may not be called NVD's |
+| CISA Known Exploited Vulnerabilities | about 1,500 CVEs that are exploited, with vendor and product names | yes: one small JSON file | CC0 1.0, **read** in `cisagov/kev-data` `LICENSE` |
+| OSV | advisories for package ecosystems (npm, PyPI, Go, crates, Linux distributions) | yes: a zip for each ecosystem | by source, **read** in OSV's data page: CC-BY 4.0 for most, CC0 or MIT for some |
+
+What follows from it:
+
+- **KEV alone cannot do the job.** It has no version ranges, so it cannot say whether
+  `nginx/1.25.3` is affected. It can add "exploited in the wild" to a CVE found another way.
+- **OSV is the wrong data for this row.** It is about packages a build pulls in, not about
+  the server software a response names. It would suit a lookup for JavaScript and other
+  package names, which Retire.js already covers in part.
+- **The CVE list or NVD could do it**, each as a file the user downloads (hundreds of
+  megabytes), not as data shipped in WebProbe: shipped data is out of date by the next
+  morning. WebProbe already treats the Retire.js repository this way: it is found on disk,
+  not built in (`engine/src/retirejs.rs`).
+
+**Decided (owner, 2026-12-25):** WebProbe may download and use the CVE List or NVD. The CVE
+List is the one to build on: its licence was read, and it needs no key.
+
+What the work has to solve:
+
+1. **Licence.** The index made from the records carries MITRE's copyright designation and the
+   licence text, and the program shows them where it names the source.
+2. **Names.** `tech_detect` calls a product "nginx"; the records call it vendor `f5` or
+   `nginx`, product `nginx`, or a CPE. A table from the roughly 120 technology rules to those
+   names is needed, and it is work that has to be kept up.
+3. **Versions that lie.** Distributions patch old versions without changing the banner
+   (`Apache/2.4.52 (Ubuntu)` is not the 2.4.52 the record means). Every finding would have to
+   be Tentative and say so, or the list drowns the real ones.
+4. **Where the file lives and how it is refreshed**: the data folder, a command to fetch it,
+   and what an air-gapped user does.
+
+A shape that would fit the code: a module beside `tech_detect` that reads a downloaded CVE
+list into an index by product name, a passive check that raises one Tentative issue for each
+product and version with its CVE numbers, and KEV as a flag on them. It is a task of its own
+and has none in `tasks.json` yet.
 
 ## What a tester still needs Java for
 

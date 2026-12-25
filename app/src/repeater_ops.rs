@@ -1694,6 +1694,8 @@ impl State {
             normalize_line_endings: self.normalize_line_endings,
             process_cookies_in_redirections: self.process_cookies,
             strip_connection_header_over_http2: self.h2_strip_connection,
+            // Kept elsewhere: `tools::repeater_options` fills them in.
+            ..Default::default()
         }
     }
 
@@ -6245,6 +6247,7 @@ mod protocol_tests {
                 normalize_line_endings: false,
                 process_cookies_in_redirections: true,
                 strip_connection_header_over_http2: false,
+                ..Default::default()
             }
         );
         // Applying it to a fresh state restores every send option.

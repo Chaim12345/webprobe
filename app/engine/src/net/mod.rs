@@ -287,6 +287,7 @@ pub use ws_state::WsState;
 
 pub mod legacy_tls;
 mod tls_client;
+pub mod tls_pass;
 pub mod tls_seen;
 pub use tls_client::*;
 
@@ -345,7 +346,7 @@ mod url_scope_tests;
 #[cfg(test)]
 mod h2_measure_tests;
 #[cfg(test)]
-mod h2_share_tests;
+pub(crate) mod h2_share_tests;
 #[cfg(test)]
 mod h3_tests;
 #[cfg(test)]
