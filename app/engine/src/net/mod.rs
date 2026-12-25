@@ -199,6 +199,7 @@ pub use live_tasks::*;
 
 mod rule_text;
 mod scan_hooks;
+pub(crate) mod scan_reuse;
 mod send;
 mod send_abort;
 pub use rule_text::*;

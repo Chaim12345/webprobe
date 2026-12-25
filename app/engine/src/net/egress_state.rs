@@ -157,6 +157,14 @@ impl IdleConns {
         found
     }
 
+    /// Take out every idle connection to `host:port`, over any route.
+    pub(crate) fn take_host(&mut self, host: &str, port: u16) -> Vec<UpstreamConn> {
+        let ours = |key: &IdleKey| key.0.eq_ignore_ascii_case(host) && key.1 == port;
+        let gone = self.0.extract_if(|key, _| ours(key));
+        gone.flat_map(|(_, idle)| idle.into_iter().map(|(conn, _)| conn))
+            .collect()
+    }
+
     /// Keep `conn` for the next request to `key`.
     pub(crate) fn put(&mut self, key: IdleKey, conn: UpstreamConn) {
         self.put_limited(key, conn, Self::MAX_HOSTS);

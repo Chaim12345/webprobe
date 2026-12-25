@@ -150,7 +150,11 @@ impl ScanCtx {
         // (burp.Zuvm.Zq: the item's base request re-fetched).
         // Its time is the target's own, without the wait for its turn: the
         // time-based checks compare every probe with it.
-        let ctx = crate::net::SendContext::capture();
+        // On a connection of its own, as they are.
+        let ctx = crate::net::SendContext {
+            scan_conn: crate::net::scan_reuse::ScanConn::Own,
+            ..crate::net::SendContext::capture()
+        };
         let (up, took) = {
             let _shared = cx.take_gate(Turn::Ordinary);
             cx.exchange_ungated(cx.req.as_bytes(), &ctx)
