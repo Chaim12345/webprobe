@@ -575,7 +575,7 @@ fn what_an_agent_made_is_marked() {
     let args = json!({"host": "a.test", "port": 80, "request": "GET / HTTP/1.1\r\n\r\n"});
     let content = |answer: &Value| serde_json::from_str::<Value>(said(answer)).unwrap();
     let made = content(&call(port, "/one", "repeater_create", &args));
-    let marked = access(&shared).made_tabs();
+    let marked = made_tabs(&shared);
     assert_eq!(marked.len(), 1);
     assert_eq!(marked[&made["id"].as_u64().unwrap()], "Report helper");
 
@@ -608,5 +608,5 @@ fn what_an_agent_made_is_marked() {
     assert_eq!(highlight(&own), None);
     let failed = call(port, "/one", "repeater_create", &json!({}));
     assert_eq!(failed["ok"], false);
-    assert_eq!(access(&shared).made_tabs().len(), 1);
+    assert_eq!(made_tabs(&shared).len(), 1);
 }

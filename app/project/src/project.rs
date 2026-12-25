@@ -1389,6 +1389,11 @@ pub struct ProjectRepeater {
     /// comes back as a disconnected WebSocket tab. Absent for HTTP tabs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ws: Option<ProjectWsTab>,
+    /// A connected agent made the tab (#2105): the name the user gave its
+    /// connection, which can be empty. Absent for the user's own tabs and in
+    /// older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<String>,
 }
 
 /// What a WebSocket Repeater tab needs to open its connection again.
@@ -5862,6 +5867,7 @@ mod tests {
                     request_body_b64: None,
                 }],
                 sni: None,
+                made_by: None,
                 ws: None,
             }],
             repeater_groups: Vec::new(),
@@ -7255,6 +7261,7 @@ mod tests {
             request_body_b64: ProjectRepeater::encode_request_body(&text),
             history: Vec::new(),
             sni: None,
+            made_by: None,
             ws: None,
         };
         assert!(tab.request_body_b64.is_some());
@@ -7452,6 +7459,7 @@ mod tests {
             request_body_b64: None,
             history: Vec::new(),
             sni: None,
+            made_by: None,
             ws: None,
         };
         let back: ProjectRepeater =
@@ -8134,6 +8142,7 @@ mod engine_restore_tests {
                 request_body_b64: None,
                 history: Vec::new(),
                 sni: None,
+                made_by: None,
                 ws: None,
             }],
             ..Default::default()
@@ -8317,6 +8326,7 @@ mod engine_restore_tests {
         };
         data.repeaters[0].history = vec![sent];
         data.repeaters[0].sni = Some("front.test".into());
+        data.repeaters[0].made_by = Some("Report helper".into());
         let mut socket = data.repeaters[0].clone();
         socket.name = "socket".into();
         socket.history.clear();

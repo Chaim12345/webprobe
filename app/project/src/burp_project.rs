@@ -1778,6 +1778,7 @@ pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
             request_body_b64,
             history,
             sni: None,
+            made_by: None,
             ws: None,
         });
     }

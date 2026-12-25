@@ -27,7 +27,7 @@ use sha2::{Digest, Sha256};
 use crate::agent::artex::catalog;
 use crate::agent::artex::model::ToolSpec;
 use crate::burp_config::ApiConfig;
-use crate::net::Shared;
+use crate::net::{Shared, made_tabs};
 use webprobe_support::sync::Mutex;
 
 /// The calls kept for the list, over all connections.
@@ -259,10 +259,6 @@ pub struct AccessState {
     /// The connections the running API lets in. The settings can change
     /// meanwhile: a key that is gone there still signs in until a restart.
     serving: Mutex<Vec<Connection>>,
-    /// The Repeater tabs that were made from outside, by their id, and by
-    /// whom. For this session: a tab gets another id when a project is
-    /// opened again.
-    tabs: Mutex<BTreeMap<u64, Connection>>,
     last_id: AtomicU64,
 }
 
@@ -279,7 +275,6 @@ impl AccessState {
             calls: Mutex::default(),
             running: Mutex::default(),
             serving: Mutex::default(),
-            tabs: Mutex::default(),
             last_id: AtomicU64::new(0),
         }
     }
@@ -522,20 +517,6 @@ impl AgentAccess {
         *self.serving.lock() = connections;
     }
 
-    /// The Repeater tabs an agent has made, each with the name the user
-    /// gave its connection, which can be empty.
-    pub fn made_tabs(&self) -> BTreeMap<u64, String> {
-        let tabs = self.tabs.lock().clone();
-        if tabs.is_empty() {
-            return BTreeMap::new();
-        }
-        let setups = self.setups.lock();
-        let name = |c: &Connection| setups.by_id.get(c.id()).map(|s| s.name.clone());
-        tabs.into_iter()
-            .map(|(id, c)| (id, name(&c).unwrap_or_default()))
-            .collect()
-    }
-
     /// The connections the running API lets in.
     pub fn serving(&self) -> Vec<Connection> {
         self.serving.lock().clone()
@@ -659,6 +640,23 @@ pub fn run(
     )
 }
 
+/// The Repeater tabs an agent has made, each with the name the user gives its
+/// connection now, else the one the project has. It can be empty.
+pub fn made_tabs(shared: &Shared) -> BTreeMap<u64, String> {
+    let tabs = made_tabs::all(shared);
+    if tabs.is_empty() {
+        return BTreeMap::new();
+    }
+    let access = access(shared);
+    let setups = access.setups.lock();
+    tabs.into_iter()
+        .map(|(id, maker)| {
+            let setup = maker.connection.and_then(|c| setups.by_id.get(&c));
+            (id, setup.map_or(maker.name, |setup| setup.name.clone()))
+        })
+        .collect()
+}
+
 /// The highlight of an Organizer item that was made from outside, an index
 /// into Burp's colours.
 pub const MADE_HIGHLIGHT: u8 = 4;
@@ -679,12 +677,12 @@ fn mark(shared: &Shared, connection: &Connection, tool: &str, answer: &Value) {
     match tool {
         "repeater_create" => {
             let access = access(shared);
-            let mut tabs = access.tabs.lock();
-            if tabs.len() >= MAX_CALLS {
-                let open: BTreeSet<u64> = shared.repeaters.lock().iter().map(|t| t.id).collect();
-                tabs.retain(|id, _| open.contains(id));
-            }
-            tabs.insert(id, connection.clone());
+            let setup = access.setups.lock().by_id.get(connection.id()).cloned();
+            let maker = made_tabs::Maker {
+                connection: Some(connection.id().into()),
+                name: setup.map(|setup| setup.name).unwrap_or_default(),
+            };
+            made_tabs::mark(shared, id, maker);
         }
         "organizer_add" => {
             let organizer = shared.organizer();

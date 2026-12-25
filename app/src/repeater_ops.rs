@@ -2554,7 +2554,7 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
     let can_reopen = !app.rops.closed.is_empty();
     let view = app.rops.tab_view;
     #[cfg(feature = "agent")]
-    let made = webprobe_core::agent_access::access(&app.shared).made_tabs();
+    let made = webprobe_core::agent_access::made_tabs(&app.shared);
     #[cfg(not(feature = "agent"))]
     let made = std::collections::BTreeMap::<u64, String>::new();
     let mut cmd: Option<(usize, TabCommand)> = None;
@@ -5742,6 +5742,7 @@ mod tests {
             request_body_b64: None,
             history: Vec::new(),
             sni: None,
+            made_by: None,
             ws: None,
         };
         let d = crate::project::ProjectData {
