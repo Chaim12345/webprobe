@@ -3,9 +3,9 @@
 
 use crate::theme;
 use crate::ui_prefs::{
-    Colors, Corner, Editor, EditorView, Feel, Fonts, Rgb, STATUS_ITEMS, StatusBar, TOOLBAR_ITEMS,
-    Tables, TimeFormat, Toasts, ToolTabs, UiPrefs, export_theme, get, read_theme, update,
-    write_theme,
+    Colors, Corner, Editor, EditorView, EvidenceTabs, Feel, Fonts, Rgb, STATUS_ITEMS, StatusBar,
+    TOOLBAR_ITEMS, Tables, TimeFormat, Toasts, ToolTabs, UiPrefs, export_theme, get, read_theme,
+    update, write_theme,
 };
 
 /// The font file for messages and code: typed, checked when "Use this font" is
@@ -628,6 +628,16 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
         TimeFormat::label,
     );
     reset_section::<Tables>(ui, "Reset tables", tb);
+
+    heading(ui, "Issues");
+    choice(
+        ui,
+        "Evidence groups",
+        "ui_prefs_evidence_tabs",
+        &mut p.evidence_tabs,
+        &EvidenceTabs::ALL,
+        EvidenceTabs::label,
+    );
 
     ui.add_space(8.0);
     ui.label(

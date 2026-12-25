@@ -28,6 +28,7 @@ pub mod ops;
 pub mod render;
 pub mod roles;
 pub mod session;
+pub mod short_names_ops;
 pub mod smuggling;
 pub mod suite;
 pub mod tools;

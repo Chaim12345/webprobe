@@ -11,6 +11,15 @@
 //! - XML has one root element: an object with a single member that is not a
 //!   list becomes that element, anything else goes inside `<root>`. A list is
 //!   a repeated element.
+//! - An XML attribute is a member whose name starts with `@`, written before
+//!   the element's other members: `<a id="1"><b>x</b></a>` is
+//!   `{"a":{"@id":"1","b":"x"}}`. The text of an element that has attributes
+//!   is the member `#text`: `<a id="1">x</a>` is `{"a":{"@id":"1","#text":"x"}}`.
+//! - A namespace prefix stays in the name (`soap:Body`), and a namespace
+//!   declaration is an attribute like any other (`@xmlns:soap`, `@xmlns`).
+//!   Nothing is resolved, so the same prefixes and declarations come back.
+//!   A prefix that no element around it declares is refused, as an XML
+//!   parser with namespaces would refuse it.
 
 use std::collections::BTreeSet;
 
@@ -413,6 +422,69 @@ fn xml_name(name: &str) -> bool {
         && chars.all(|c| c.is_alphanumeric() || "_-.".contains(c))
 }
 
+/// The prefix of an element's or attribute's name, when it has one; `None`
+/// when `name` is not a name at all.
+fn prefix_of(name: &str) -> Option<Option<&str>> {
+    match name.split_once(':') {
+        None => xml_name(name).then_some(None),
+        Some((prefix, local)) => (xml_name(prefix) && xml_name(local)).then_some(Some(prefix)),
+    }
+}
+
+/// What starts the name of a member that is an XML attribute.
+const ATTRIBUTE: char = '@';
+/// The member that holds the text of an element with attributes.
+const TEXT: &str = "#text";
+
+/// The prefix an attribute declares: `xmlns:p` declares `p`.
+fn declared_by(attribute: &str) -> Option<&str> {
+    attribute.strip_prefix("xmlns:")
+}
+
+/// The namespace prefixes declared around the element being read or
+/// written. `xml` always is.
+#[derive(Default)]
+struct Prefixes(Vec<String>);
+
+impl Prefixes {
+    fn declared(&self, prefix: &str) -> bool {
+        prefix == "xml" || self.0.iter().any(|p| p == prefix)
+    }
+
+    /// Whether the prefix of `name` is declared; an attribute that is a
+    /// declaration itself needs none.
+    fn covers(&self, name: &str) -> bool {
+        name == "xmlns"
+            || declared_by(name).is_some()
+            || prefix_of(name).is_some_and(|prefix| prefix.is_none_or(|p| self.declared(p)))
+    }
+
+    /// Add the prefixes an element's attributes declare.
+    fn declare<'a>(
+        &mut self,
+        attributes: impl Iterator<Item = &'a str>,
+    ) -> Result<(), ConvertError> {
+        for name in attributes {
+            if let Some(prefix) = declared_by(name) {
+                if !xml_name(prefix) || matches!(prefix, "xml" | "xmlns") {
+                    return Err(xml_invalid(&format!(
+                        "'{name}' does not declare a usable prefix"
+                    )));
+                }
+                self.0.push(prefix.to_string());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn undeclared(name: &str) -> String {
+    format!(
+        "the prefix of '{name}' is not declared (an xmlns:{} attribute on it or around it)",
+        name.split(':').next().unwrap_or_default()
+    )
+}
+
 fn xml_invalid(why: &str) -> ConvertError {
     ConvertError::Invalid("XML", why.to_string())
 }
@@ -447,6 +519,7 @@ fn entities(text: &str) -> Result<String, ConvertError> {
 
 struct Xml<'a> {
     rest: &'a str,
+    prefixes: Prefixes,
 }
 
 impl<'a> Xml<'a> {
@@ -473,6 +546,47 @@ impl<'a> Xml<'a> {
         lossy("comments, DOCTYPE and processing instructions have no place in the other formats")
     }
 
+    /// The attributes of a start tag, up to its `>` or `/>`, in the order
+    /// written. A value is read as an XML parser reads it: a line break or
+    /// tab written in it is a space.
+    fn attributes(&mut self) -> Result<Vec<(String, String)>, ConvertError> {
+        let mut found: Vec<(String, String)> = Vec::new();
+        loop {
+            self.rest = self.rest.trim_start();
+            if self.rest.starts_with(['/', '>']) {
+                return Ok(found);
+            }
+            let end = self
+                .rest
+                .find(|c: char| c.is_whitespace() || matches!(c, '=' | '/' | '>'))
+                .ok_or_else(|| xml_invalid("it ends early"))?;
+            let name = &self.rest[..end];
+            self.rest = self.rest[end..].trim_start();
+            if !self.eat("=") {
+                return Err(xml_invalid("an attribute has no value"));
+            }
+            self.rest = self.rest.trim_start();
+            let quote = match self.rest.chars().next() {
+                Some(q @ ('"' | '\'')) => q,
+                _ => return Err(xml_invalid("an attribute's value is not in quotes")),
+            };
+            self.rest = &self.rest[1..];
+            let mut buffer = [0u8; 4];
+            let raw = self.until(quote.encode_utf8(&mut buffer))?;
+            if raw.contains('<') {
+                return Err(xml_invalid("an attribute's value holds a '<'"));
+            }
+            if name != "xmlns" && declared_by(name).is_none() && prefix_of(name).is_none() {
+                return Err(xml_invalid("a bad attribute name"));
+            }
+            if found.iter().any(|(n, _)| n == name) {
+                return Err(xml_invalid("an attribute is written twice"));
+            }
+            let spaced = raw.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+            found.push((name.to_string(), entities(&spaced)?));
+        }
+    }
+
     fn element(&mut self, depth: usize) -> Result<(String, Node), ConvertError> {
         if depth > MAX_DEPTH {
             return Err(ConvertError::Unsupported("it is nested too deeply".into()));
@@ -488,19 +602,47 @@ impl<'a> Xml<'a> {
             .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
             .ok_or_else(|| xml_invalid("it ends early"))?;
         let name = self.rest[..end].to_string();
-        self.rest = self.rest[end..].trim_start();
-        if name.contains(':') {
-            return Err(lossy("namespaces have no place in the other formats"));
-        }
-        if !xml_name(&name) {
+        self.rest = &self.rest[end..];
+        if prefix_of(&name).is_none() {
             return Err(xml_invalid("a bad element name"));
         }
-        if self.eat("/>") {
-            return Ok((name, Node::Text(String::new())));
+        let attributes = self.attributes()?;
+        // What this element declares holds for it and for what is inside.
+        let outer = self.prefixes.0.len();
+        self.prefixes
+            .declare(attributes.iter().map(|(n, _)| n.as_str()))?;
+        let names =
+            std::iter::once(name.as_str()).chain(attributes.iter().map(|(n, _)| n.as_str()));
+        if let Some(bad) = names.into_iter().find(|n| !self.prefixes.covers(n)) {
+            return Err(xml_invalid(&undeclared(bad)));
         }
-        if !self.eat(">") {
-            return Err(lossy("attributes have no place in the other formats"));
+        let mut members: Vec<(String, Node)> = attributes
+            .into_iter()
+            .map(|(n, v)| (format!("{ATTRIBUTE}{n}"), Node::Text(v)))
+            .collect();
+        let content = if self.eat("/>") {
+            Node::Text(String::new())
+        } else {
+            if !self.eat(">") {
+                return Err(xml_invalid("a start tag is not closed"));
+            }
+            self.content(&name, depth)?
+        };
+        self.prefixes.0.truncate(outer);
+        if members.is_empty() {
+            return Ok((name, content));
         }
+        match content {
+            Node::Object(children) => members.extend(children),
+            Node::Text(text) if text.is_empty() => {}
+            text => members.push((TEXT.to_string(), text)),
+        }
+        Ok((name, Node::Object(members)))
+    }
+
+    /// What stands between the start tag of `name` and its end tag: text,
+    /// or child elements.
+    fn content(&mut self, name: &str, depth: usize) -> Result<Node, ConvertError> {
         let mut text = String::new();
         let mut children = Vec::new();
         loop {
@@ -523,14 +665,14 @@ impl<'a> Xml<'a> {
             }
         }
         if children.is_empty() {
-            return Ok((name, Node::Text(text)));
+            return Ok(Node::Text(text));
         }
         if !text.trim().is_empty() {
             return Err(lossy(
                 "text mixed with elements has no place in the other formats",
             ));
         }
-        Ok((name, grouped(children)?))
+        grouped(children)
     }
 }
 
@@ -566,14 +708,25 @@ fn grouped(children: Vec<(String, Node)>) -> Result<Node, ConvertError> {
     ))
 }
 
-/// Whether an object needs `<root>` around it.
+/// Whether a member is an attribute or the text of its element, not a
+/// child element.
+fn of_the_element(name: &str) -> bool {
+    name.starts_with(ATTRIBUTE) || name == TEXT
+}
+
+/// Whether an object needs `<root>` around it: it is not one element, or
+/// it holds attributes or text, which need an element to be on.
 fn wraps(members: &[(String, Node)]) -> bool {
-    !matches!(members, [(name, node)] if name != "root" && !matches!(node, Node::List(_)))
+    !matches!(
+        members,
+        [(name, node)] if name != "root" && !of_the_element(name) && !matches!(node, Node::List(_))
+    )
 }
 
 fn parse_xml(body: &str) -> Result<Vec<(String, Node)>, ConvertError> {
     let mut xml = Xml {
         rest: body.trim_start_matches('\u{feff}').trim_start(),
+        prefixes: Prefixes::default(),
     };
     if xml.eat("<?xml ") {
         xml.until("?>")?;
@@ -610,37 +763,152 @@ fn xml_text(s: &str, out: &mut String) -> Result<(), ConvertError> {
     Ok(())
 }
 
-fn element(name: &str, node: &Node, out: &mut String) -> Result<(), ConvertError> {
-    if !xml_name(name) {
+/// An attribute's value between double quotes. A line break or tab is
+/// written as a character reference: written out, a parser reads a space.
+fn xml_attribute(s: &str, out: &mut String) -> Result<(), ConvertError> {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' => out.push_str("&#9;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            c if c < ' ' || c == '\u{fffe}' || c == '\u{ffff}' => {
+                return Err(lossy("a value has a character XML cannot carry"));
+            }
+            c => out.push(c),
+        }
+    }
+    Ok(())
+}
+
+/// An object's members as XML writes them.
+#[derive(Default)]
+struct Split<'a> {
+    /// Name and value of each attribute.
+    attributes: Vec<(&'a str, &'a str)>,
+    /// The members after the attributes: child elements, or the text.
+    rest: &'a [(String, Node)],
+}
+
+/// The attributes at the head of `members`, and the members after them.
+/// Attributes come first: XML has them in the start tag, so one after a
+/// child element would come back in another place.
+fn attributes_first<'a>(
+    element: &str,
+    members: &'a [(String, Node)],
+) -> Result<Split<'a>, ConvertError> {
+    let count = members
+        .iter()
+        .take_while(|(name, _)| name.starts_with(ATTRIBUTE))
+        .count();
+    let (head, rest) = members.split_at(count);
+    if let Some((late, _)) = rest.iter().find(|(name, _)| name.starts_with(ATTRIBUTE)) {
+        return Err(lossy(format!(
+            "the attribute '{late}' of '{element}' comes after other members; XML writes attributes first"
+        )));
+    }
+    let mut attributes = Vec::with_capacity(count);
+    for (name, value) in head {
+        let name = &name[ATTRIBUTE.len_utf8()..];
+        let value = value.scalar().ok_or_else(|| {
+            lossy(format!(
+                "the attribute '{name}' of '{element}' is not text, a number or a boolean"
+            ))
+        })?;
+        attributes.push((name, value));
+    }
+    Ok(Split { attributes, rest })
+}
+
+fn element(
+    name: &str,
+    node: &Node,
+    prefixes: &mut Prefixes,
+    out: &mut String,
+) -> Result<(), ConvertError> {
+    if prefix_of(name).is_none() {
         return Err(lossy(format!("'{name}' is not a usable XML element name")));
     }
+    let Split {
+        attributes,
+        rest: members,
+    } = match node {
+        Node::Object(members) => attributes_first(name, members)?,
+        _ => Split::default(),
+    };
+    let outer = prefixes.0.len();
+    prefixes.declare(attributes.iter().map(|(n, _)| *n))?;
     out.push('<');
     out.push_str(name);
+    for (attribute, value) in &attributes {
+        if *attribute != "xmlns"
+            && declared_by(attribute).is_none()
+            && prefix_of(attribute).is_none()
+        {
+            return Err(lossy(format!(
+                "'{attribute}' is not a usable XML attribute name"
+            )));
+        }
+        out.push(' ');
+        out.push_str(attribute);
+        out.push_str("=\"");
+        xml_attribute(value, out)?;
+        out.push('"');
+    }
+    let names = std::iter::once(name).chain(attributes.iter().map(|(n, _)| *n));
+    if let Some(bad) = names.into_iter().find(|n| !prefixes.covers(n)) {
+        return Err(lossy(undeclared(bad)));
+    }
     out.push('>');
     match node {
         Node::Null => return Err(lossy("XML has no way to write null")),
         Node::List(_) => return Err(lossy("XML cannot hold a list of lists")),
-        Node::Object(members) if members.is_empty() => {
+        Node::Object(all) if all.is_empty() => {
             return Err(lossy("XML cannot tell an empty object from empty text"));
         }
-        Node::Object(members) => {
-            for (key, value) in members {
-                member(key, value, out)?;
+        Node::Object(_) => match members {
+            // Attributes alone: an element with nothing in it.
+            [] => {}
+            [(key, text)] if key == TEXT => {
+                let text = text.scalar().ok_or_else(|| {
+                    lossy(format!(
+                        "the text of '{name}' is not text, a number or a boolean"
+                    ))
+                })?;
+                xml_text(text, out)?;
             }
-        }
+            _ => {
+                if members.iter().any(|(key, _)| key == TEXT) {
+                    return Err(lossy(format!(
+                        "'{name}' has both text and elements, and XML read back would not say where the text was"
+                    )));
+                }
+                for (key, value) in members {
+                    member(key, value, prefixes, out)?;
+                }
+            }
+        },
         Node::Bool(_) | Node::Number(_) | Node::Text(_) => {
             xml_text(node.scalar().unwrap_or_default(), out)?;
         }
     }
+    prefixes.0.truncate(outer);
     out.push_str("</");
     out.push_str(name);
     out.push('>');
     Ok(())
 }
 
-fn member(name: &str, node: &Node, out: &mut String) -> Result<(), ConvertError> {
+fn member(
+    name: &str,
+    node: &Node,
+    prefixes: &mut Prefixes,
+    out: &mut String,
+) -> Result<(), ConvertError> {
     let Node::List(items) = node else {
-        return element(name, node, out);
+        return element(name, node, prefixes, out);
     };
     if items.len() < 2 {
         return Err(lossy(format!(
@@ -648,23 +916,24 @@ fn member(name: &str, node: &Node, out: &mut String) -> Result<(), ConvertError>
         )));
     }
     for item in items {
-        element(name, item, out)?;
+        element(name, item, prefixes, out)?;
     }
     Ok(())
 }
 
 fn write_xml(members: Vec<(String, Node)>) -> Result<String, ConvertError> {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+    let mut prefixes = Prefixes::default();
     // {"root": {...}} whose members would not be wrapped is its own root.
     let own_root = matches!(
         members.as_slice(),
         [(name, Node::Object(inner))] if name == "root" && !inner.is_empty() && !wraps(inner)
     );
     if !own_root && wraps(&members) {
-        element("root", &Node::Object(members), &mut out)?;
+        element("root", &Node::Object(members), &mut prefixes, &mut out)?;
     } else {
         for (name, node) in &members {
-            element(name, node, &mut out)?;
+            element(name, node, &mut prefixes, &mut out)?;
         }
     }
     Ok(out)
@@ -864,8 +1133,8 @@ mod tests {
             ("a=1&a[b]=2", Form, Json),
             ("a[=1", Form, Json),
             ("a=%ff", Form, Json),
-            ("<a x=\"1\">t</a>", Xml, Json),
             ("<a>t<b/></a>", Xml, Json),
+            ("<a x=\"1\">t<b/></a>", Xml, Json),
             ("<a><b/><c/><b/></a>", Xml, Json),
             ("<!DOCTYPE a><a/>", Xml, Json),
             ("<a><!-- c --></a>", Xml, Json),
@@ -908,5 +1177,237 @@ mod tests {
         let null = "POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{\"a\":null}";
         let why = convert_request(null, Form).unwrap_err().to_string();
         assert!(why.contains("null"), "{why}");
+    }
+
+    /// The PROPFIND body of RFC 4918 section 9.1.3: two prefixes, the second
+    /// declared on an inner element, and empty elements.
+    const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8" ?>
+     <D:propfind xmlns:D="DAV:">
+       <D:prop xmlns:R="http://ns.example.com/boxschema/">
+         <R:bigbox/>
+         <R:author/>
+         <R:DingALing/>
+         <R:Random/>
+       </D:prop>
+     </D:propfind>
+"#;
+
+    /// The `<rpc>` of RFC 6241 section 4.1: an attribute, a default
+    /// namespace, and another default namespace inside it.
+    const RPC: &str = r#"<rpc message-id="101"
+          xmlns="urn:ietf:params:xml:ns:netconf:base:1.0">
+       <my-own-method xmlns="http://example.net/me/my-own/1.0">
+         <my-first-parameter>14</my-first-parameter>
+         <another-parameter>fred</another-parameter>
+       </my-own-method>
+     </rpc>"#;
+
+    #[test]
+    fn namespaces_of_the_rfc_examples_stay_as_prefixes_and_declarations() {
+        let json = convert_body(PROPFIND, Xml, Json).unwrap();
+        assert_eq!(
+            json,
+            r#"{"D:propfind":{"@xmlns:D":"DAV:","D:prop":{"@xmlns:R":"http://ns.example.com/boxschema/","R:bigbox":"","R:author":"","R:DingALing":"","R:Random":""}}}"#
+        );
+        let xml = convert_body(&json, Json, Xml).unwrap();
+        assert_eq!(
+            xml,
+            format!(
+                "{DECL}<D:propfind xmlns:D=\"DAV:\"><D:prop xmlns:R=\"http://ns.example.com/boxschema/\"><R:bigbox></R:bigbox><R:author></R:author><R:DingALing></R:DingALing><R:Random></R:Random></D:prop></D:propfind>"
+            )
+        );
+        // What was written reads back to the same values.
+        assert_eq!(convert_body(&xml, Xml, Json).unwrap(), json);
+
+        let json = convert_body(RPC, Xml, Json).unwrap();
+        assert_eq!(
+            json,
+            r#"{"rpc":{"@message-id":"101","@xmlns":"urn:ietf:params:xml:ns:netconf:base:1.0","my-own-method":{"@xmlns":"http://example.net/me/my-own/1.0","my-first-parameter":"14","another-parameter":"fred"}}}"#
+        );
+        both_ways(
+            &json,
+            Json,
+            &format!(
+                "{DECL}<rpc message-id=\"101\" xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><my-own-method xmlns=\"http://example.net/me/my-own/1.0\"><my-first-parameter>14</my-first-parameter><another-parameter>fred</another-parameter></my-own-method></rpc>"
+            ),
+            Xml,
+        );
+    }
+
+    /// From the dead property of RFC 4918 section 4.3: elements that repeat,
+    /// each with attributes in single quotes and text, under `xml:lang`.
+    #[test]
+    fn attributes_text_and_repeated_elements_convert_both_ways() {
+        let xml = "<D:prop xml:lang=\"en\" xmlns:D=\"DAV:\">\n  <x:author xmlns:x='http://example.com/ns'>\n    <x:name>Jane Doe</x:name>\n    <x:uri type='email'\n           added='2005-11-26'>mailto:jane.doe@example.com</x:uri>\n    <x:uri type='web'\n           added='2005-11-27'>http://www.example.com</x:uri>\n  </x:author>\n</D:prop>";
+        let json = r##"{"D:prop":{"@xml:lang":"en","@xmlns:D":"DAV:","x:author":{"@xmlns:x":"http://example.com/ns","x:name":"Jane Doe","x:uri":[{"@type":"email","@added":"2005-11-26","#text":"mailto:jane.doe@example.com"},{"@type":"web","@added":"2005-11-27","#text":"http://www.example.com"}]}}}"##;
+        assert_eq!(convert_body(xml, Xml, Json).as_deref(), Ok(json));
+        both_ways(
+            json,
+            Json,
+            &format!(
+                "{DECL}<D:prop xml:lang=\"en\" xmlns:D=\"DAV:\"><x:author xmlns:x=\"http://example.com/ns\"><x:name>Jane Doe</x:name><x:uri type=\"email\" added=\"2005-11-26\">mailto:jane.doe@example.com</x:uri><x:uri type=\"web\" added=\"2005-11-27\">http://www.example.com</x:uri></x:author></D:prop>"
+            ),
+            Xml,
+        );
+        // A form names an attribute like any other member.
+        both_ways(
+            "u[%40id]=7&u[%40role]=a%20b&u[name]=x",
+            Form,
+            &format!("{DECL}<u id=\"7\" role=\"a b\"><name>x</name></u>"),
+            Xml,
+        );
+        both_ways(
+            "u[%40id]=7&u[%23text]=x",
+            Form,
+            r##"{"u":{"@id":"7","#text":"x"}}"##,
+            Json,
+        );
+    }
+
+    #[test]
+    fn an_attribute_is_read_as_a_parser_reads_it_and_written_so_that_it_comes_back() {
+        // Entities and character references are decoded; a line break or
+        // tab written in a value is a space, as XML says.
+        let xml = "<a t=\"x&amp;y &lt; &quot;z&#10;w\" u='it&apos;s \"q\"' v=\"one\ntwo\tthree\" w = \"\"/>";
+        let json = r#"{"a":{"@t":"x&y < \"z\nw","@u":"it's \"q\"","@v":"one two three","@w":""}}"#;
+        assert_eq!(convert_body(xml, Xml, Json).as_deref(), Ok(json));
+        // Written back, what a parser would change is escaped.
+        let written = convert_body(json, Json, Xml).unwrap();
+        assert_eq!(
+            written,
+            format!(
+                "{DECL}<a t=\"x&amp;y &lt; &quot;z&#10;w\" u=\"it's &quot;q&quot;\" v=\"one two three\" w=\"\"></a>"
+            )
+        );
+        assert_eq!(convert_body(&written, Xml, Json).as_deref(), Ok(json));
+        // Numbers and booleans are attribute values too; they come back as text.
+        assert_eq!(
+            convert_body(r#"{"a":{"@n":1.50,"@b":true,"c":"x"}}"#, Json, Xml).unwrap(),
+            format!("{DECL}<a n=\"1.50\" b=\"true\"><c>x</c></a>")
+        );
+    }
+
+    #[test]
+    fn attributes_and_text_of_the_root_need_an_element_to_be_on() {
+        // Attributes on <root> come back as members of the body itself.
+        both_ways(
+            r#"{"@v":"2","a":"1","b":"2"}"#,
+            Json,
+            &format!("{DECL}<root v=\"2\"><a>1</a><b>2</b></root>"),
+            Xml,
+        );
+        both_ways(
+            r##"{"@v":"2","#text":"x"}"##,
+            Json,
+            &format!("{DECL}<root v=\"2\">x</root>"),
+            Xml,
+        );
+        both_ways(
+            r#"{"@v":"2"}"#,
+            Json,
+            &format!("{DECL}<root v=\"2\"></root>"),
+            Xml,
+        );
+        // A root of another name keeps them inside it.
+        both_ways(
+            r#"{"e":{"@v":"2","a":"1"}}"#,
+            Json,
+            &format!("{DECL}<e v=\"2\"><a>1</a></e>"),
+            Xml,
+        );
+        both_ways(
+            r#"{"root":{"@v":"2","a":"1"}}"#,
+            Json,
+            &format!("{DECL}<root><root v=\"2\"><a>1</a></root></root>"),
+            Xml,
+        );
+    }
+
+    #[test]
+    fn attributes_and_prefixes_that_would_not_come_back_are_refused() {
+        let why = |body: &str, from, to| match convert_body(body, from, to) {
+            Err(ConvertError::Lossy(why) | ConvertError::Invalid(_, why)) => why,
+            other => panic!("{body}: {other:?}"),
+        };
+        // JSON to XML.
+        assert!(
+            why(r#"{"a":{"b":"1","@id":"2"}}"#, Json, Xml).contains("comes after other members")
+        );
+        assert!(
+            why(r#"{"a":{"@id":{"x":"1"}}}"#, Json, Xml)
+                .contains("is not text, a number or a boolean")
+        );
+        assert!(why(r#"{"a":{"@id":null}}"#, Json, Xml).contains("is not text"));
+        assert!(
+            why(r##"{"a":{"@id":"1","#text":"t","b":"2"}}"##, Json, Xml)
+                .contains("both text and elements")
+        );
+        assert!(
+            why(r##"{"a":{"@id":"1","#text":["t","u"]}}"##, Json, Xml).contains("the text of 'a'")
+        );
+        assert!(
+            why(r#"{"a":{"@b c":"1"}}"#, Json, Xml).contains("not a usable XML attribute name")
+        );
+        assert!(why(r#"{"p:a":"1"}"#, Json, Xml).contains("the prefix of 'p:a' is not declared"));
+        assert!(
+            why(r#"{"a":{"@p:b":"1"}}"#, Json, Xml).contains("the prefix of 'p:b' is not declared")
+        );
+        assert!(
+            why(r#"{"a":{"b":{"@xmlns:p":"u"},"p:c":"1"}}"#, Json, Xml)
+                .contains("'p:c' is not declared")
+        );
+        assert!(why(r#"{"a:b:c":"1"}"#, Json, Xml).contains("not a usable XML element name"));
+        assert!(
+            why(r#"{"a":{"@xmlns:xml":"u"}}"#, Json, Xml)
+                .contains("does not declare a usable prefix")
+        );
+        assert!(
+            why("{\"a\":{\"@b\":\"\\u0001\"}}", Json, Xml).contains("a character XML cannot carry")
+        );
+        // A declaration covers the element it is on and what is inside it.
+        assert!(convert_body(r#"{"p:a":{"@xmlns:p":"u","p:b":{"@p:c":"1"}}}"#, Json, Xml).is_ok());
+        // XML in.
+        assert!(why("<p:a>1</p:a>", Xml, Json).contains("the prefix of 'p:a' is not declared"));
+        assert!(why("<a p:b=\"1\"/>", Xml, Json).contains("'p:b' is not declared"));
+        assert!(
+            why("<a><b xmlns:p=\"u\"/><p:c/></a>", Xml, Json).contains("'p:c' is not declared")
+        );
+        assert!(why("<a b=\"1\" b=\"2\"/>", Xml, Json).contains("written twice"));
+        assert!(why("<a b=1/>", Xml, Json).contains("not in quotes"));
+        assert!(why("<a b/>", Xml, Json).contains("has no value"));
+        assert!(why("<a b=\"<\"/>", Xml, Json).contains("holds a '<'"));
+        assert!(why("<a b=\"1/>", Xml, Json).contains("ends early"));
+        assert!(why("<a 1b=\"1\"/>", Xml, Json).contains("bad attribute name"));
+        assert!(why("<a b=\"&nbsp;\"/>", Xml, Json).contains("not a standard one"));
+        assert!(
+            why("<a xmlns:xmlns=\"u\"/>", Xml, Json).contains("does not declare a usable prefix")
+        );
+    }
+
+    #[test]
+    fn a_request_with_attributes_and_namespaces_converts_and_comes_back() {
+        let request = format!(
+            "POST /netconf HTTP/1.1\r\nHost: h.test\r\nContent-Type: text/xml; charset=utf-8\r\nContent-Length: {}\r\n\r\n{RPC}",
+            RPC.len()
+        );
+        let json = convert_request(&request, Json).unwrap();
+        let body = r#"{"rpc":{"@message-id":"101","@xmlns":"urn:ietf:params:xml:ns:netconf:base:1.0","my-own-method":{"@xmlns":"http://example.net/me/my-own/1.0","my-first-parameter":"14","another-parameter":"fred"}}}"#;
+        assert_eq!(
+            json,
+            format!(
+                "POST /netconf HTTP/1.1\r\nHost: h.test\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        );
+        let form = convert_request(&json, Form).unwrap();
+        assert!(form.ends_with(
+            "rpc[%40message-id]=101&rpc[%40xmlns]=urn%3Aietf%3Aparams%3Axml%3Ans%3Anetconf%3Abase%3A1.0&rpc[my-own-method][%40xmlns]=http%3A%2F%2Fexample.net%2Fme%2Fmy-own%2F1.0&rpc[my-own-method][my-first-parameter]=14&rpc[my-own-method][another-parameter]=fred"
+        ));
+        let xml = convert_request(&form, Xml).unwrap();
+        assert!(xml.contains("Content-Type: application/xml\r\n"));
+        assert!(xml.ends_with(
+            "<rpc message-id=\"101\" xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><my-own-method xmlns=\"http://example.net/me/my-own/1.0\"><my-first-parameter>14</my-first-parameter><another-parameter>fred</another-parameter></my-own-method></rpc>"
+        ));
+        assert_eq!(convert_request(&xml, Json).unwrap(), json);
     }
 }

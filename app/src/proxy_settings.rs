@@ -649,6 +649,24 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         {
             crate::net::set_incoming_request_edits(&app.shared, m);
         }
+        let not_logged = m.disable_out_of_scope_logging;
+        let mut on = m.tls_pass_through_out_of_scope && not_logged;
+        let changed = ui
+            .add_enabled(
+                not_logged,
+                egui::Checkbox::new(&mut on, "Apply to out-of-scope items"),
+            )
+            .on_hover_text(
+                "Hosts that can hold nothing in scope are tunnelled, not decrypted. A scope rule that is not a whole URL can match any host, so with one nothing is tunnelled.",
+            )
+            .on_disabled_hover_text(
+                "Needs \"Don't send items to Proxy history or live tasks, if out of scope\".",
+            )
+            .changed();
+        if changed {
+            m.tls_pass_through_out_of_scope = on;
+            crate::net::set_incoming_request_edits(&app.shared, m);
+        }
     }
     ui.label(RichText::new("TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).").size(12.5).color(theme::ink_dim()));
     let fields = |ui: &mut Ui, hosts: &mut Vec<String>| {

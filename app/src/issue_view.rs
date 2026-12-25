@@ -389,6 +389,24 @@ pub fn tab_labels(evidence: usize) -> Vec<String> {
     labels
 }
 
+/// The tabs to draw, each with the tab index it opens. Collapsed, a piece of
+/// evidence is one tab until it is the one shown.
+fn shown_tabs(evidence: usize, open: usize, expanded: bool) -> Vec<(String, usize)> {
+    let open = tab_target(open).map(|(n, _)| n);
+    let mut tabs = Vec::new();
+    for (i, label) in tab_labels(evidence).into_iter().enumerate() {
+        match tab_target(i) {
+            Some((n, response)) if !expanded && open != Some(n) => {
+                if !response {
+                    tabs.push((format!("Evidence {}", n + 1), i));
+                }
+            }
+            _ => tabs.push((label, i)),
+        }
+    }
+    tabs
+}
+
 /// Which evidence item and which side a tab index shows (`None` = Advisory).
 pub fn tab_target(tab: usize) -> Option<(usize, bool)> {
     let t = tab.checked_sub(1)?;
@@ -621,13 +639,16 @@ pub fn issue_detail(
     sev_colour: egui::Color32,
 ) -> bool {
     let mut toggle_fp = false;
-    let labels = tab_labels(issue.evidence.len());
-    if app.detail.issue_tab >= labels.len() {
+    let evidence = issue.evidence.len();
+    if app.detail.issue_tab > 2 * evidence {
         app.detail.issue_tab = 0;
     }
-    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    if let Some(i) = crate::msgpane::sub_tabs(ui, &refs, app.detail.issue_tab) {
-        app.detail.issue_tab = i;
+    let expanded = crate::ui_prefs::with(|p| p.evidence_tabs).expanded(evidence);
+    let tabs = shown_tabs(evidence, app.detail.issue_tab, expanded);
+    let refs: Vec<&str> = tabs.iter().map(|t| t.0.as_str()).collect();
+    let at = tabs.iter().position(|t| t.1 == app.detail.issue_tab);
+    if let Some(i) = crate::msgpane::sub_tabs(ui, &refs, at.unwrap_or(0)) {
+        app.detail.issue_tab = tabs[i].1;
     }
     let h = ui.available_height().max(120.0);
     match tab_target(app.detail.issue_tab) {
@@ -1019,6 +1040,24 @@ mod tests {
                 "Response 2"
             ]
         );
+        let shown = |open, expanded| shown_tabs(3, open, expanded);
+        assert_eq!(shown(0, true).len(), 7);
+        let names = |open| -> Vec<String> { shown(open, false).into_iter().map(|t| t.0).collect() };
+        assert_eq!(
+            names(0),
+            ["Advisory", "Evidence 1", "Evidence 2", "Evidence 3"]
+        );
+        assert_eq!(
+            names(4),
+            [
+                "Advisory",
+                "Evidence 1",
+                "Request 2",
+                "Response 2",
+                "Evidence 3"
+            ]
+        );
+        assert_eq!(shown(4, false)[4].1, 5, "opens the third request");
         assert_eq!(tab_target(0), None);
         assert_eq!(tab_target(1), Some((0, false)));
         assert_eq!(tab_target(2), Some((0, true)));

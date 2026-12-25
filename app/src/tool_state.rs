@@ -35,12 +35,16 @@ pub struct ComparerState {
     pub unit_label: &'static str,
     /// The comparison being made of the items as they are now.
     comparing: crate::background_job::Job<Compared>,
+    /// `window` came with a project and its comparison is still to be made.
+    reopen: bool,
 }
 
 struct Compared {
     items: (usize, usize),
     label: &'static str,
     result: compare::Comparison,
+    /// The window of an opened project: it keeps its saved view.
+    reopened: bool,
 }
 
 /// What the Compare button `label` compares by.
@@ -56,11 +60,41 @@ impl ComparerState {
     /// Compare items `a` and `b` on a worker, by the bytes they stand for: a
     /// binary body's text is lossy. [`Self::take_compared`] opens the window.
     pub fn compare(&mut self, window: &egui::Context, a: usize, b: usize, label: &'static str) {
+        self.start(window, (a, b), label, false);
+    }
+
+    /// An opened project had the comparison of `a` and `b` on the screen. It
+    /// is open again from now on, for a save too, and compared when the
+    /// Comparer is first drawn: opening a project does not wait for it.
+    pub fn reopen(&mut self, a: usize, b: usize, bytes: bool) {
+        self.window = Some((a, b, bytes));
+        self.result = None;
+        self.diff_cursor = [None; 2];
+        self.reopen = true;
+    }
+
+    /// Make the comparison [`Self::reopen`] left to be made (every frame).
+    pub fn compare_reopened(&mut self, window: &egui::Context) {
+        if std::mem::take(&mut self.reopen)
+            && let Some((a, b, _)) = self.window
+        {
+            self.start(window, (a, b), self.unit_label, true);
+        }
+    }
+
+    fn start(
+        &mut self,
+        window: &egui::Context,
+        (a, b): (usize, usize),
+        label: &'static str,
+        reopened: bool,
+    ) {
         let (left, right) = (self.bytes_of(a), self.bytes_of(b));
         self.comparing.start(window, "comparer", move || Compared {
             items: (a, b),
             label,
             result: compare::compare(&left, &right, compare_unit(label)),
+            reopened,
         });
     }
 
@@ -73,10 +107,13 @@ impl ComparerState {
         let Some(made) = self.comparing.take() else {
             return;
         };
+        self.result = Some(made.result.into());
+        if made.reopened {
+            return;
+        }
         let bytes = made.label == "Bytes";
         self.unit_label = made.label;
         self.diff_cursor = [None; 2];
-        self.result = Some(made.result.into());
         self.window = Some((made.items.0, made.items.1, bytes));
         // "Sync views in new Comparer results windows".
         self.sync = crate::ui_prefs::with(|p| p.tools.comparer_sync_views);
@@ -226,6 +263,7 @@ impl Default for ComparerState {
                 .to_string(),
             unit_label: "Words",
             comparing: Default::default(),
+            reopen: false,
             drawn: Default::default(),
         }
     }

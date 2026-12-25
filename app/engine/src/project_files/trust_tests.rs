@@ -152,6 +152,26 @@ fn what_was_taken_out_is_kept_and_can_be_put_back() {
     assert!(!risks(&data).contains(&Risk::Tasks), "switched off is off");
 }
 
+/// A project must not have the user's own Collaborator server asked at a place
+/// of its choice.
+#[test]
+fn a_polling_location_is_held_back_even_with_a_public_server() {
+    let mut data = loaded();
+    let public = webprobe_collab::interactsh::DEFAULT_SERVERS[0].to_string();
+    data.collaborator.server = Some(public.clone());
+    data.tool_settings.collaborator_polling_location = "elsewhere.example".into();
+    assert!(risks(&data).contains(&Risk::CollaboratorServer));
+    hold_back(&mut data);
+    assert_eq!(data.tool_settings.collaborator_polling_location, "");
+    let kept = *data.held_back.take().unwrap();
+    kept.put_back(&mut data);
+    assert_eq!(data.collaborator.server, Some(public));
+    assert_eq!(
+        data.tool_settings.collaborator_polling_location,
+        "elsewhere.example"
+    );
+}
+
 #[test]
 fn what_the_user_set_since_wins_over_what_was_held_back() {
     let mut data = loaded();

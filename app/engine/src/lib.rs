@@ -40,6 +40,7 @@ pub mod forbidden_bypass;
 pub mod fuzz;
 pub mod graphql;
 pub mod host_probe_state;
+pub mod iis_short_names;
 pub mod intruder_run;
 pub mod js_recon;
 pub mod jwt_editor;
