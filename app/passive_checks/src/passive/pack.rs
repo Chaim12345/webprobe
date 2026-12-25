@@ -7,7 +7,7 @@
 use super::passive_checks::{PassiveCtx, attr, forms, page_url, resolve};
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
-use webprobe_engine::viewstate::mac::{self as viewstate, is_base64};
+use webprobe_engine_base::viewstate::mac::{self as viewstate, is_base64};
 use webprobe_support::util::NextAt;
 
 pub const CH_SESSION_TOKEN_URL: CheckDef = CheckDef {

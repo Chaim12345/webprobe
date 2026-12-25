@@ -21,7 +21,7 @@ pub(crate) use crate::net;
 pub use crate::net::{HistEntry, Shared};
 pub use std::sync::Arc;
 pub use std::sync::atomic::Ordering;
-pub use webprobe_engine::scan::*;
+pub use webprobe_engine_base::scan::*;
 pub use webprobe_support::util;
 
 #[path = "cache_checks.rs"]
@@ -103,7 +103,7 @@ pub use time_checks::*;
 pub use tls_protocol_checks::*;
 pub use upload_checks::*;
 
-/// The table [`webprobe_engine::scan::register_active_checks`] takes.
+/// The table [`webprobe_engine_base::scan::register_active_checks`] takes.
 static CHECKS: ActiveChecks = ActiveChecks {
     point: POINT_CHECKS,
     stored: STORED_CHECKS,

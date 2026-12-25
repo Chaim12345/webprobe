@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 webprobe-analysis = { path = "../analysis" }
 webprobe-crawl = { path = "../crawl" }
-webprobe-engine = { path = "../engine" }
+webprobe-engine-base = { path = "../engine" }
 webprobe-js-static = { path = "../js_static" }
 webprobe-scan-state = { path = "../scan_state" }
 webprobe-session = { path = "../session" }
@@ -25,4 +25,4 @@ time.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-webprobe-engine = { path = "../engine", features = ["test-ca", "test-support"] }
+webprobe-engine-base = { path = "../engine", features = ["test-ca", "test-support"] }

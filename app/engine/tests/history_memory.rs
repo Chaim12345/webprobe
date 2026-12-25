@@ -61,11 +61,11 @@ fn exchange(i: usize) -> (Vec<u8>, Vec<u8>) {
 #[test]
 fn heap_per_proxied_exchange_besides_the_bodies() {
     const ROWS: usize = 20_000;
-    let shared = webprobe_engine::net::Shared::in_memory();
+    let shared = webprobe_engine_base::net::Shared::in_memory();
     // Warm up: first-use tables, the body store's first segment, the pools.
     for i in 0..200 {
         let (req, resp) = exchange(i);
-        webprobe_engine::net::record(
+        webprobe_engine_base::net::record(
             &shared,
             &req,
             Some(resp),
@@ -81,7 +81,7 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
     let before = live();
     for i in 200..200 + ROWS {
         let (req, resp) = exchange(i);
-        webprobe_engine::net::record(
+        webprobe_engine_base::net::record(
             &shared,
             &req,
             Some(resp),
@@ -148,14 +148,14 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
 /// What a row of the Logger costs (#1696). Run from the one test of this
 /// file: see the top.
 fn logger_rows() {
-    use webprobe_engine::net::{log_store, logger_rows, sync_logger};
+    use webprobe_engine_base::net::{log_store, logger_rows, sync_logger};
     use webprobe_support::logger::LogEntry;
     // Under the Logger's cap of 5,000 rows, so that every row stays.
     const ROWS: usize = 4_000;
-    let shared = webprobe_engine::net::Shared::in_memory();
+    let shared = webprobe_engine_base::net::Shared::in_memory();
     let record = |i: usize| {
         let (req, resp) = exchange(i);
-        webprobe_engine::net::record(
+        webprobe_engine_base::net::record(
             &shared,
             &req,
             Some(resp),

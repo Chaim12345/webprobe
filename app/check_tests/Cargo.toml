@@ -14,7 +14,7 @@ workspace = true
 flate2.workspace = true
 hpack = { package = "hpack-patched", version = "=0.3.0" }
 webprobe-active-checks = { path = "../active_checks" }
-webprobe-core = { path = "../core", features = ["test-ca"] }
+webprobe-core = { path = "../core", features = ["agent", "test-ca"] }
 webprobe-passive-checks = { path = "../passive_checks" }
 webprobe-report = { path = "../report" }
 base64.workspace = true

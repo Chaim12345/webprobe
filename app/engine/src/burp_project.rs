@@ -2314,5 +2314,7 @@ pub fn export_opened(
     Ok(report)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod image_tests;
 #[cfg(test)]
 mod tests;

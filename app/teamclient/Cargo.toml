@@ -20,7 +20,7 @@ thiserror = "2"
 [dev-dependencies]
 rcgen.workspace = true
 # The acceptance test's fixture upload builds a real project document.
-webprobe-engine = { path = "../engine" }
+webprobe-engine = { path = "../engine_facade" }
 
 [features]
 # F-26 (#1317): the flag itself lives in support/engine; the client

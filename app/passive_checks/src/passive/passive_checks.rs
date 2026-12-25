@@ -1748,7 +1748,7 @@ mod tests {
 
     /// Not a test of behaviour: prints what each passive check costs on a
     /// large HTML page, slowest first. Run with
-    /// `cargo test --release -p webprobe-engine --lib passive_check_cost -- --ignored --nocapture`.
+    /// `cargo test --release -p webprobe-engine-base --lib passive_check_cost -- --ignored --nocapture`.
     #[test]
     #[ignore = "a timing report, run by hand"]
     fn passive_check_cost_on_a_large_page() {
@@ -2747,7 +2747,7 @@ mod tests {
     fn asp_net_viewstate_parser() {
         // burp.Zcnd.ZD (burp.Zpqd 2.x, burp.Zbdj 1.x). Every outcome below
         // is the one Burp's own parser gives for the same value.
-        use webprobe_engine::viewstate::mac::{State, state};
+        use webprobe_engine_base::viewstate::mac::{State, state};
         let st = |b: &[u8]| state(util::b64_encode(b).as_bytes());
         let cat = |parts: &[&[u8]]| parts.concat();
         let trail = |b: &[u8], n: usize| cat(&[b, &vec![0x5a; n]]);
