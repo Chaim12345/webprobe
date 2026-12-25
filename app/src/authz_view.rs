@@ -19,6 +19,9 @@ use crate::row_cache::RowCache;
 use crate::{feedback, msgpane, table, theme};
 
 pub(crate) const FOLLOW_LABEL: &str = "Replay proxied requests as they arrive";
+const REFUSAL_LABEL: &str = "Access is also refused when";
+pub(crate) const REFUSAL_HINT: &str =
+    "for example status == 200 AND response.body contains \"access denied\"";
 const ROW_HEIGHT: f32 = 19.0;
 
 /// The Target sub-tab this view is.
@@ -84,6 +87,15 @@ impl Draft {
     }
 }
 
+/// The refusal rule as typed.
+#[derive(Default)]
+struct RefusalDraft {
+    /// What is typed and not in force: still being typed, or not readable.
+    text: Option<String>,
+    typing: bool,
+    error: String,
+}
+
 /// A table cell: its text, the verdict that colours it and the evidence a
 /// click on it opens.
 struct ViewCell {
@@ -119,6 +131,7 @@ pub struct AuthzView {
     unapplied: bool,
     pub session: SessionDialog,
     error: String,
+    refusal: RefusalDraft,
     pub branch: String,
     pub items: String,
     include_state_changing: bool,
@@ -140,6 +153,7 @@ impl Default for AuthzView {
             unapplied: false,
             session: SessionDialog::default(),
             error: String::new(),
+            refusal: RefusalDraft::default(),
             branch: String::new(),
             items: String::new(),
             include_state_changing: false,
@@ -216,6 +230,7 @@ pub fn show<P: Copy>(
     follow_bar(view, shared, ui);
     identities(view, shared, ui);
     session_dialog(view, shared, ui.ctx());
+    refusal_bar(&mut view.refusal, shared, ui);
     run_bar(view, shared, ui);
     ui.add_space(theme::SPACE_XS);
     matrix(view, shared, issue_menu, ui)
@@ -367,6 +382,48 @@ pub(crate) fn settle(view: &mut AuthzView, shared: &Arc<Shared>, ctx: &egui::Con
             apply(view, shared);
         }
         view.unapplied = false;
+    }
+    let rule = &mut view.refusal;
+    if rule.typing && (!ctx.text_edit_focused() || crate::widgets::typing_ends(ctx)) {
+        rule.typing = false;
+        let typed = rule.text.as_deref().unwrap_or_default();
+        rule.error = match authz::set_refused_if(shared, typed) {
+            Ok(()) => {
+                rule.text = None;
+                String::new()
+            }
+            Err(e) => format!("Not applied: {e}"),
+        };
+    }
+}
+
+/// What a refusal looks like, for an application that refuses with a page of
+/// its own.
+fn refusal_bar(rule: &mut RefusalDraft, shared: &Shared, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.label(REFUSAL_LABEL);
+        let mut text = match &rule.text {
+            Some(typed) => typed.clone(),
+            None => authz::current(shared).refused_if.clone(),
+        };
+        let field = egui::TextEdit::singleline(&mut text)
+            .id_salt("authz_refused_if")
+            .hint_text(REFUSAL_HINT)
+            .desired_width(520.0);
+        let field = ui.add(field).on_hover_text(
+            "An expression, as in the Logger: status, length, mime, response.body, \
+             response.header.NAME; contains, matches /regex/, AND, OR, NOT.\n\
+             It is used beside the built-in signs (status 401, 403, 404 or a redirect), \
+             for requests sent from now on. It decides nothing where the original \
+             answer matches it too.",
+        );
+        if field.changed() {
+            rule.text = Some(text);
+            rule.typing = true;
+        }
+    });
+    if !rule.error.is_empty() {
+        ui.label(RichText::new(&rule.error).size(12.0).color(theme::bad()));
     }
 }
 

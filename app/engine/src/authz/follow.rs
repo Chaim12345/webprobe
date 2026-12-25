@@ -199,17 +199,17 @@ fn replay_next(shared: &Arc<Shared>) -> Option<Summary> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::site_tests::{Site, proxied, shared_for};
     use super::super::{NONE_LABEL, Verdict, current};
     use super::*;
 
     /// Switch on without the thread, so the test drives the steps.
-    fn armed(shared: &Shared) {
+    pub(crate) fn armed(shared: &Shared) {
         assert!(arm(shared, true).is_some());
     }
 
-    fn drain(shared: &Arc<Shared>) {
+    pub(crate) fn drain(shared: &Arc<Shared>) {
         collect(shared);
         while replay_next(shared).is_some() {}
     }

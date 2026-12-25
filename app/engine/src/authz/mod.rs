@@ -10,6 +10,9 @@
 //!
 //! [`follow`] does the same for proxied traffic as it arrives (NX-6).
 //!
+//! What a refusal looks like can be said with an expression ([`set_refused_if`]),
+//! for an application that refuses with a page of its own and status 200.
+//!
 //! An identity can also sign itself in and take values from the answers
 //! (NX-7, [`values`]): those requests are its own, sent the same way.
 
@@ -28,9 +31,12 @@ use crate::net::{HistEntry, SendContext, Shared, Upstream, history_host, tool_sl
 
 pub mod follow;
 pub mod message;
+mod refusal;
 mod values;
 
 pub use message::{REDACTED, redacted};
+use refusal::RefusalRule;
+pub use refusal::set_refused_if;
 pub use values::{MAX_RULES, Place, Source, ValueRule};
 use values::{Session, Sessions};
 
@@ -52,6 +58,8 @@ const MAX_KEPT_RESPONSE: usize = 256 * 1024;
 pub enum AuthzError {
     #[error("{0}")]
     Identity(String),
+    #[error("the refusal rule: {0}")]
+    RefusalRule(#[from] crate::log_expr::ExprError),
     #[error("history item {0} does not exist")]
     NoItem(u64),
     #[error("not a URL: {0} (give scheme://host/path)")]
@@ -304,6 +312,10 @@ impl Row {
 pub struct ProjectAuthz {
     #[serde(default)]
     pub identities: Vec<Identity>,
+    /// An expression (`log_expr`) true of an answer that refuses access;
+    /// empty for none.
+    #[serde(default)]
+    pub refused_if: String,
     #[serde(default, deserialize_with = "shared_rows")]
     pub rows: Vec<Arc<Row>>,
 }
@@ -318,8 +330,9 @@ fn shared_rows<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Arc<Row>>, 
 impl Serialize for ProjectAuthz {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
-        struct Saved {
+        struct Saved<'a> {
             identities: Vec<Identity>,
+            refused_if: &'a str,
             rows: Vec<Row>,
         }
         let hide = |e: &mut Exchange, named: &BTreeSet<String>| {
@@ -348,13 +361,18 @@ impl Serialize for ProjectAuthz {
                 row
             })
             .collect();
-        Saved { identities, rows }.serialize(s)
+        Saved {
+            identities,
+            refused_if: &self.refused_if,
+            rows,
+        }
+        .serialize(s)
     }
 }
 
 impl ProjectAuthz {
     pub fn is_empty(&self) -> bool {
-        self.identities.is_empty() && self.rows.is_empty()
+        self.identities.is_empty() && self.refused_if.is_empty() && self.rows.is_empty()
     }
 }
 
@@ -715,6 +733,7 @@ struct Job<'a> {
     logins: Vec<Option<String>>,
     sessions: Sessions,
     named: BTreeSet<String>,
+    refusal: Option<Arc<RefusalRule>>,
     options: RunOptions,
     /// A narrower scope than the project's (an agent call's origins).
     allowed: &'a dyn Fn(&str) -> bool,
@@ -729,7 +748,9 @@ impl<'a> Job<'a> {
         allowed: &'a dyn Fn(&str) -> bool,
         stop: &'a dyn Fn() -> bool,
     ) -> Result<Self, AuthzError> {
-        let identities = current(shared).identities.clone();
+        let section = current(shared);
+        let refusal = RefusalRule::parse(&section.refused_if)?.map(Arc::new);
+        let identities = section.identities.clone();
         if let Some(i) = identities.iter().find(|i| !i.complete()) {
             return Err(AuthzError::Identity(format!(
                 "{}: enter its cookie or header values (a project file keeps the names only)",
@@ -750,6 +771,7 @@ impl<'a> Job<'a> {
             },
             named: message::named_headers(&identities),
             identities,
+            refusal,
             options,
             allowed,
             stop,
@@ -992,6 +1014,10 @@ impl<'a> Job<'a> {
         }
         let who: Vec<Option<usize>> = (0..self.identities.len()).map(Some).chain([None]).collect();
         let expected = values::masked(&original, &self.identities);
+        let rule = self.refusal.clone();
+        let rule = rule
+            .as_ref()
+            .map(|r| r.beside(e, &original_request, &original));
         let mut cells = Vec::with_capacity(who.len());
         // Kept whole until every value of the row is known and taken out.
         let mut evidence = Vec::with_capacity(who.len());
@@ -1028,6 +1054,12 @@ impl<'a> Job<'a> {
                         } else {
                             let answer = values::masked(&sent.response, &self.identities);
                             let (verdict, alike, why) = message::verdict(&expected, &answer);
+                            let (verdict, why) = match &rule {
+                                Some(rule) => {
+                                    rule.judge((verdict, why), &sent.request, &sent.response)
+                                }
+                                None => (verdict, why),
+                            };
                             cell.verdict = verdict;
                             cell.similarity = alike;
                             cell.status = message::status(&sent.response);
