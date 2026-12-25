@@ -2024,7 +2024,7 @@ fn ext_ui_section(
     }
     if u.request_editors + u.response_editors > 0 {
         also.push(webprobe_core::util::plurals(format!(
-            "{} message editor(s) (Repeater request menu > Extension editors)",
+            "{} message editor(s) (buttons beside Pretty, Raw and Hex, for the messages they handle)",
             u.request_editors + u.response_editors
         )));
     }

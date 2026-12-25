@@ -4,8 +4,7 @@
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::io::Read;
 use std::io::Write;
-use std::net::{TcpListener, TcpStream};
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::net::TcpStream;
 use std::time::Duration;
 
 /// A body without length information is bounded by the open-ended
@@ -63,18 +62,39 @@ pub fn keep_alive(socket: &TcpStream) {
         .set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(KEEP_ALIVE_AFTER));
 }
 
-/// A loopback port that closes every connection at once, and that no other
-/// program gets while this is kept. It listens: a port that is only bound
-/// refuses connections on Linux and Windows, but macOS lets them time out.
+/// A loopback port where nothing answers, and that no other program gets
+/// while this is kept. It is bound and not listened on, so that a connection
+/// is refused. macOS lets such a connection time out: there the port listens
+/// and closes each one at once. Not so elsewhere: with it a page of the DOM
+/// check now and then hung or was missed on a busy machine.
 pub struct DeadPort {
     port: u16,
+    #[cfg(not(target_os = "macos"))]
+    _socket: socket2::Socket,
     /// Its thread ends when this is gone.
-    kept: Option<Sender<()>>,
+    #[cfg(target_os = "macos")]
+    kept: Option<std::sync::mpsc::Sender<()>>,
 }
 
 impl DeadPort {
+    #[cfg(not(target_os = "macos"))]
     pub fn reserve() -> std::io::Result<Self> {
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
+        let any = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
+        socket.bind(&any.into())?;
+        let bound = socket.local_addr()?.as_socket().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no loopback port")
+        })?;
+        Ok(DeadPort {
+            port: bound.port(),
+            _socket: socket,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn reserve() -> std::io::Result<Self> {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
         let port = listener.local_addr()?.port();
         let (kept, end) = channel::<()>();
         crate::util::spawn_contained("dead_port", move || {
@@ -98,6 +118,7 @@ impl DeadPort {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for DeadPort {
     fn drop(&mut self) {
         self.kept = None;
@@ -362,7 +383,7 @@ impl<S: ProxyIo> ProxyIo for Preloaded<S> {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::net::Shutdown;
+    use std::net::{Shutdown, TcpListener};
 
     #[test]
     fn a_dead_port_answers_nothing_and_stays_taken() {
