@@ -24,6 +24,7 @@ mod hand;
 #[cfg(test)]
 mod hand_tests;
 mod import;
+mod insomnia_v5;
 mod live;
 mod oauth;
 mod openapi;

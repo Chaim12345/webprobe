@@ -205,12 +205,21 @@ pub struct ProjectSensitive {
     pub in_scope_only: bool,
     /// Do not record finds as issues: list them only.
     pub no_issues: bool,
+    /// The rules were run in this project at least once. Reports hide
+    /// finds only for a project that uses the tool.
+    pub used: bool,
 }
 
 impl ProjectSensitive {
     /// Nothing to write into a project file.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Whether the project uses the tool: it has a list of its own, follows
+    /// new traffic, or ran the rules before.
+    pub fn in_use(&self) -> bool {
+        self.rules.is_some() || self.live || self.used
     }
 
     /// The rules in force.
@@ -519,15 +528,46 @@ impl Scanner {
 
 /// Hides what the rules find, for reports: each find becomes as many
 /// asterisks as it was long, so offsets and lengths around it stay true.
+///
+/// Hiding fails closed where reading may stop early. The whole of a text
+/// is masked, not its first [`SCAN_MAX_BYTES`]; every rule is run on every
+/// part of a message, whatever parts it reads when it searches; and a
+/// find that opens a PEM block hides the block, not its first line.
 pub struct Masker {
     compiled: Arc<Compiled>,
 }
 
+/// Where a find that begins a PEM block ends: after the END line, or at
+/// the end of the text when there is none. `None` for any other find.
+fn pem_end(text: &[u8], start: usize) -> Option<usize> {
+    const BEGIN: &[u8] = b"-----BEGIN";
+    const END: &[u8] = b"-----END";
+    if !text[start..].starts_with(BEGIN) {
+        return None;
+    }
+    let find = |from: usize, what: &[u8]| {
+        webprobe_support::util::find_sub(&text[from..], what).map(|i| from + i)
+    };
+    let Some(end_line) = find(start + BEGIN.len(), END) else {
+        return Some(text.len());
+    };
+    Some(match find(end_line + END.len(), b"-----") {
+        Some(dashes) => dashes + 5,
+        None => text.len(),
+    })
+}
+
 impl Masker {
-    /// A masker of the rules of `shared` that ask for it; `None` when no
-    /// rule does, so a report costs nothing more.
+    /// A masker of the rules of `shared` that ask for it. `None` when no
+    /// rule does, or when the project has not used the tool: a project
+    /// that never ran a rule and has no list of its own gets its reports
+    /// as it always did.
     pub fn of(shared: &Shared) -> Option<Masker> {
-        let rules: Vec<Rule> = current(shared)
+        let section = current(shared);
+        if !section.in_use() {
+            return None;
+        }
+        let rules: Vec<Rule> = section
             .rules()
             .iter()
             .filter(|r| r.enabled && r.mask_in_reports)
@@ -543,18 +583,26 @@ impl Masker {
         })
     }
 
-    /// `text` with every find hidden; `None` when there is none.
-    pub fn mask(&self, text: &[u8]) -> Option<Vec<u8>> {
-        let mut out: Option<Vec<u8>> = None;
-        let read = capped(text);
+    /// Hide the finds of every rule in `part`, which is `out[at..]` before
+    /// any masking. Whether there was one.
+    fn mask_part(&self, part: &[u8], out: &mut [u8], at: usize) -> bool {
+        let mut any = false;
         for rule in &self.compiled.rules {
-            for caps in rule.re.captures_iter(read) {
+            for caps in rule.re.captures_iter(part) {
                 if let Some(m) = find_of(&caps) {
-                    out.get_or_insert_with(|| text.to_vec())[m.range()].fill(b'*');
+                    let end = pem_end(part, m.start()).unwrap_or(m.end());
+                    out[at + m.start()..at + end].fill(b'*');
+                    any = true;
                 }
             }
         }
-        out
+        any
+    }
+
+    /// `text` with every find hidden; `None` when there is none.
+    pub fn mask(&self, text: &[u8]) -> Option<Vec<u8>> {
+        let mut out = text.to_vec();
+        self.mask_part(text, &mut out, 0).then_some(out)
     }
 
     /// [`Self::mask`] for text.
@@ -563,36 +611,52 @@ impl Masker {
             .map(|b| String::from_utf8_lossy(&b).into_owned())
     }
 
-    /// A message with its finds hidden. A body that is compressed or
-    /// chunked is given decoded, under a head without the headers that
-    /// said so, because the find is only readable there.
+    /// A message with its finds hidden; `None` when it has none. The
+    /// rules are run on the parts the scanner runs them on (the first
+    /// line, the headers, the body), so a pattern anchored to a part finds
+    /// here what it found there. A body that is compressed or chunked is
+    /// given decoded when it holds a find, under a head without the
+    /// headers that said so, because the find is only readable there.
     pub fn mask_message(&self, message: &[u8]) -> Option<Vec<u8>> {
         let parts = webprobe_support::util::parse_http(message);
+        let head_len = parts.head_len.min(message.len());
+        let line = message[..head_len]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(head_len, |i| i + 1);
+        let mut out = message.to_vec();
+        let mut any = self.mask_part(&message[..line], &mut out, 0);
+        any |= self.mask_part(&message[line..head_len], &mut out, line);
         let coded = webprobe_support::util::get_header(&parts.headers, "content-encoding")
             .is_some()
             || webprobe_support::util::get_header(&parts.headers, "transfer-encoding")
                 .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
         if !coded {
-            return self.mask(message);
+            any |= self.mask_part(&message[head_len..], &mut out, head_len);
+            return any.then_some(out);
         }
-        let body = crate::api_client::decoded_body(message);
-        let masked = self.mask(&body)?;
-        let head = String::from_utf8_lossy(&message[..parts.head_len.min(message.len())]);
-        let mut out = String::new();
+        // The head is masked whatever the body holds.
+        let Some(body) = self.mask(&crate::api_client::decoded_body(message)) else {
+            return any.then_some(out);
+        };
+        let head = String::from_utf8_lossy(&out[..head_len]).into_owned();
+        let mut rebuilt = String::new();
         for line in head.lines().filter(|l| !l.is_empty()) {
             let name = line.split(':').next().unwrap_or("").to_ascii_lowercase();
             match name.as_str() {
                 "content-encoding" | "transfer-encoding" => {}
-                "content-length" => out.push_str(&format!("Content-Length: {}\r\n", masked.len())),
+                "content-length" => {
+                    rebuilt.push_str(&format!("Content-Length: {}\r\n", body.len()));
+                }
                 _ => {
-                    out.push_str(line);
-                    out.push_str("\r\n");
+                    rebuilt.push_str(line);
+                    rebuilt.push_str("\r\n");
                 }
             }
         }
-        out.push_str("\r\n");
-        let mut out = self.mask(out.as_bytes()).unwrap_or(out.into_bytes());
-        out.extend(masked);
+        rebuilt.push_str("\r\n");
+        let mut out = rebuilt.into_bytes();
+        out.extend(body);
         Some(out)
     }
 }

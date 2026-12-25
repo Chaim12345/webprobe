@@ -103,16 +103,20 @@ fn write_report(
         Arc::new(kb)
     });
     let mut ris = build_report_issues(&selected, &history, &kb);
-    webprobe_report::mask_sensitive(shared, &mut ris);
+    let hidden = webprobe_report::mask_sensitive(shared, &mut ris);
     let status = match webprobe_report::write_file(&ris, options, crate::util::now_secs(), path) {
         Ok(bytes) => {
             crate::save_dir::remember(path);
             toast(Level::Success, format!("Report saved to {path}"));
-            webprobe_core::util::plurals(format!(
+            let mut status = webprobe_core::util::plurals(format!(
                 "Wrote {} issue(s), {bytes} bytes, to {}",
                 ris.len(),
                 crate::save_dir::full_path(path)
-            ))
+            ));
+            if let Some(note) = webprobe_report::masked_note(hidden) {
+                status.push_str(&format!(". {note}"));
+            }
+            status
         }
         Err(e) => {
             let failed = format!("Could not write {path}: {e}");

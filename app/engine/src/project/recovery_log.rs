@@ -14,6 +14,11 @@
 //! the rows became, so applying it to a project that has them already
 //! changes nothing.
 //!
+//! That holds for the end of the log, not for an old part of it alone, which
+//! would undo what came after. So the files are deleted in order, up to the
+//! first one that cannot be, and a save reaches the disk only when the log is
+//! written up to its mark ([`Mark::written`]).
+//!
 //! The file is written without waiting for the disk: it survives the end of
 //! the process, not a power cut. Issues, Repeater tabs, Logger rows and
 //! settings are not in it: they are as old as the last save.
@@ -108,13 +113,17 @@ enum Op {
 struct Queue {
     ops: Mutex<Vec<Op>>,
     ready: Condvar,
+    /// The last mark the writer has come to.
+    passed: Mutex<u64>,
+    passing: Condvar,
 }
 
 impl Queue {
     fn push(&self, op: Op) {
         let mut ops = self.ops.lock();
-        // The writer needs waking once for a batch, and at once to stop.
-        let wake = ops.is_empty() || matches!(op, Op::Stop);
+        // The writer needs waking once for a batch, and at once when someone
+        // waits for it.
+        let wake = ops.is_empty() || matches!(op, Op::Stop | Op::Mark(_));
         ops.push(op);
         drop(ops);
         if wake {
@@ -127,11 +136,16 @@ impl Queue {
         while ops.is_empty() {
             ops = self.ready.wait(ops).unwrap_or_else(|p| p.into_inner());
         }
-        if !matches!(ops.last(), Some(Op::Stop)) {
+        if !matches!(ops.last(), Some(Op::Stop | Op::Mark(_))) {
             let waited = self.ready.wait_timeout(ops, GATHER);
             ops = waited.unwrap_or_else(|p| p.into_inner()).0;
         }
         std::mem::take(&mut *ops)
+    }
+
+    fn pass(&self, number: u64) {
+        *self.passed.lock() = number;
+        self.passing.notify_all();
     }
 }
 
@@ -229,6 +243,7 @@ pub fn start(shared: &Arc<Shared>, project: &Path, known: Known) -> Result<(), R
         project: project.to_path_buf(),
         id: crate::ext_calls::project_id(shared),
         shared: Arc::downgrade(shared),
+        queue: queue.clone(),
         first: number,
         number,
         saved: false,
@@ -302,9 +317,35 @@ pub struct Mark {
 }
 
 impl Mark {
+    /// To wait for before the save replaces the project file.
+    pub fn written(&self) -> Written {
+        Written {
+            queue: self.queue.clone(),
+            number: self.number,
+        }
+    }
+
     /// The save is on disk: what was logged before it is no longer needed.
     pub fn saved(self) {
         self.queue.push(Op::Saved(self.number));
+    }
+}
+
+/// The log up to a [`Mark`]. A project file newer than its log would have
+/// the older part of the log put over it by the next load.
+pub struct Written {
+    queue: Arc<Queue>,
+    number: u64,
+}
+
+impl Written {
+    /// Wait until the writer has come to the mark, or has ended.
+    pub fn wait(self) {
+        let mut passed = self.queue.passed.lock();
+        while *passed < self.number {
+            let woken = self.queue.passing.wait(passed);
+            passed = woken.unwrap_or_else(|p| p.into_inner());
+        }
     }
 }
 
@@ -349,15 +390,23 @@ pub fn rename(from: &Path, to: &Path) {
 
 /// Delete the log files numbered below `end` that belong to the project
 /// `id`: another project's may lie there when its file was replaced. One that
-/// is being written stays.
+/// is being written or cannot be deleted stays, and so do the ones after it.
 fn delete(project: &Path, end: u64, id: &str) {
     for (number, path) in files(project) {
         let own = || {
             let mut head = File::open(&path).map(std::io::BufReader::new).ok()?;
             read_head(&mut head).map(|head| head.id)
         };
-        if number < end && !locked(&path) && own().is_none_or(|found| found == id) {
-            let _ = webprobe_support::files::remove(&path);
+        if number >= end {
+            return;
+        }
+        let locked = locked(&path);
+        if own().is_some_and(|found| found != id) {
+            continue;
+        }
+        let gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        if locked || !webprobe_support::files::remove(&path).map_or_else(gone, |()| true) {
+            return;
         }
     }
 }
@@ -366,6 +415,7 @@ struct Writer {
     project: PathBuf,
     id: String,
     shared: Weak<Shared>,
+    queue: Arc<Queue>,
     /// The first number of this session, and the one written to now.
     first: u64,
     number: u64,
@@ -376,6 +426,13 @@ struct Writer {
     /// Writing failed: nothing more goes to this file, whose end is torn.
     failed: bool,
     buf: Vec<u8>,
+}
+
+/// However the writer ends, no save waits for it.
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.queue.pass(u64::MAX);
+    }
 }
 
 impl Writer {
@@ -415,6 +472,7 @@ impl Writer {
                     self.flush();
                     self.number = number;
                     self.failed = false;
+                    self.queue.pass(number);
                 }
                 Op::Saved(number) => {
                     if self.file.as_ref().is_some_and(|(n, _)| *n < number) {
@@ -800,8 +858,13 @@ pub(super) fn recover(project: &Path, mut data: ProjectData) -> (ProjectData, bo
     let mut saved = HashSet::new();
     let mut payload = Vec::new();
     let mut applied = false;
-    for (_, path) in &files {
-        let Ok(file) = File::open(path) else { continue };
+    // The newest first: a save that ends now deletes the oldest first, and an
+    // old file must not be read without the ones after it.
+    let newest_first = files.iter().rev();
+    let opened: Vec<File> = newest_first
+        .map_while(|(_, path)| File::open(path).ok())
+        .collect();
+    for file in opened.into_iter().rev() {
         let mut file = std::io::BufReader::with_capacity(1 << 20, file);
         // An older project file has no id. One that has another id took the
         // place of the project the log is for.

@@ -83,6 +83,39 @@ pub fn mask_sensitive(shared: &webprobe_core::net::Shared, issues: &mut [ReportI
     changed
 }
 
+/// [`mask_sensitive`] for a scan comparison, which prints each issue's
+/// path.
+pub fn mask_sensitive_diff(shared: &webprobe_core::net::Shared, d: &mut diff::Diff) -> usize {
+    let Some(masker) = webprobe_core::sensitive::Masker::of(shared) else {
+        return 0;
+    };
+    let mut changed = 0;
+    for issue in d
+        .new_issues
+        .iter_mut()
+        .chain(d.open.iter_mut())
+        .chain(d.resolved.iter_mut())
+    {
+        for field in [&mut issue.path, &mut issue.point] {
+            if let Some(masked) = masker.mask_text(field) {
+                *field = masked;
+                changed += 1;
+            }
+        }
+    }
+    changed
+}
+
+/// What a report's writer says when [`mask_sensitive`] hid something:
+/// a reader has to know the report is not the traffic as it was.
+pub fn masked_note(places: usize) -> Option<String> {
+    (places > 0).then(|| {
+        webprobe_core::util::plurals(format!(
+            "{places} place(s) hidden by the sensitive data rules"
+        ))
+    })
+}
+
 #[cfg(test)]
 mod mask_tests {
     use super::report::{KnowledgeBase, ReportFormat, build_report_issues};
@@ -176,6 +209,22 @@ mod mask_tests {
         );
         let clear = render(&shared, &issues, ReportFormat::Xml, false);
         assert!(clear.contains(&b64(&response)) || clear.contains(&response));
+        // A scan comparison prints paths: the key in one is hidden too.
+        let mut d = diff::diff(&[] as &[ScanIssue], &issues);
+        assert!(diff::render_html(&d).contains(KEY));
+        let hidden = mask_sensitive_diff(&shared, &mut d);
+        assert_eq!(hidden, 1);
+        assert!(!diff::render_html(&d).contains(KEY));
+        assert_eq!(
+            masked_note(3).as_deref(),
+            Some("3 places hidden by the sensitive data rules")
+        );
+        assert_eq!(masked_note(0), None);
+        // A project that never used the tool: its reports are as they were,
+        // though the built-in list would find the key.
+        let untouched = Shared::in_memory();
+        let mut items = build_report_issues(&issues, &[], &KnowledgeBase::default());
+        assert_eq!(mask_sensitive(&untouched, &mut items), 0);
         // With the rule's "mask in reports" off, reports are as before.
         sensitive::store(&shared).update(|s| s.rules.as_mut().unwrap()[0].mask_in_reports = false);
         let mut items = build_report_issues(&issues, &[], &KnowledgeBase::default());

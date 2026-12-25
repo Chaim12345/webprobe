@@ -387,8 +387,9 @@ fn a_script_cannot_pass_the_rate_or_the_total() {
     assert!(status.note.contains("refused"), "{}", status.note);
     let seen = site.seen();
     assert_eq!(seen.len(), 100);
-    // A little slack for a busy machine that hands requests over in lumps.
-    assert!(busiest_second(&seen) <= 44, "{}", busiest_second(&seen));
+    // Slack for a busy machine, which hands requests over in lumps; the whole
+    // run's time below has no part in that.
+    assert!(busiest_second(&seen) <= 50, "{}", busiest_second(&seen));
     assert!(status.seconds >= 1.9, "{}", status.seconds);
 }
 

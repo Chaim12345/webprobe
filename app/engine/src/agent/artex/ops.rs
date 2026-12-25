@@ -570,7 +570,17 @@ fn api_scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         return ToolOutcome::err(format!("{} ({}) is out of scope", op.name, op_url(op)));
     }
     let mut log = Vec::new();
-    let run = crate::api_workbench::run_operations(ctx.shared, &ops, &ws, &mut |l| log.push(l));
+    let cancelled = || ctx.cancel.load(std::sync::atomic::Ordering::Relaxed);
+    let run =
+        crate::api_workbench::run_operations(ctx.shared, &ops, &ws, &|| !cancelled(), &mut |l| {
+            log.push(l)
+        });
+    if cancelled() {
+        return ToolOutcome::err(format!(
+            "cancelled after {} operation(s); no scan was started",
+            run.entries.len()
+        ));
+    }
     let tests: Vec<String> = run
         .tests
         .iter()
@@ -1503,6 +1513,9 @@ fn project_save(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         project_id: id.clone(),
         ..crate::project::capture_engine(shared)
     };
+    if let Some(mark) = &mark {
+        mark.written().wait();
+    }
     match crate::project::save(file, &data) {
         Ok(()) => {
             match mark {

@@ -1179,29 +1179,15 @@ pub fn serve_h2_client<S: ProxyIo>(
 }
 
 /// What Forward sends for a held message: the original bytes when the text
-/// is unchanged from what was shown (a binary body survives exactly, its
-/// lossy text view would replace bytes with U+FFFD), else the edited text.
-/// An edit that leaves the body's text alone keeps the original body
-/// bytes for the same reason. Returns the bytes and whether the user
-/// changed the message.
+/// is unchanged from what was shown, else those bytes with the user's edit
+/// ([`webprobe_support::text_edit`]): a file in the body, or a raw byte in
+/// the path, is not touched by an edit beside it. Returns the bytes and
+/// whether the user changed the message.
 pub fn forwarded(original: Vec<u8>, shown: &str, edited: String) -> (Vec<u8>, bool) {
     if edited == shown {
         return (original, false);
     }
-    const SEP: &[u8] = b"\r\n\r\n";
-    let body_at = |b: &[u8]| b.windows(4).position(|w| w == SEP).map(|i| i + 4);
-    if let (Some(o), Some(s), Some(e)) = (
-        body_at(&original),
-        body_at(shown.as_bytes()),
-        body_at(edited.as_bytes()),
-    ) && shown.as_bytes()[s..] == edited.as_bytes()[e..]
-        && std::str::from_utf8(&original[o..]).is_err()
-    {
-        let mut bytes = edited.as_bytes()[..e].to_vec();
-        bytes.extend_from_slice(&original[o..]);
-        return (bytes, true);
-    }
-    (edited.into_bytes(), true)
+    (webprobe_support::text_edit::apply(&original, &edited), true)
 }
 
 /// The Proxy's response sink: a streaming response is written to the
@@ -1789,9 +1775,10 @@ pub(super) fn deliver<S: ProxyIo>(
         ));
         return true;
     }
-    // "Request in browser > In original session": the browser's repeat of a
-    // stored item goes out with that item's cookies.
+    // "Request in browser": the stored request goes out in place of the
+    // browser's, or the browser's with the stored cookies.
     let repeated = apply_repeat_session(shared, &req, &host, port, use_tls);
+    let parts = repeated.as_deref().map_or(parts, util::parse_http);
     let req_in: &[u8] = repeated.as_deref().unwrap_or(&req);
     // Session rules run before match-and-replace, matching Burp's handling chain.
     // Neither sees a request an extension dropped on arrival.

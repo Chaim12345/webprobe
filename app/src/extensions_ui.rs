@@ -227,6 +227,14 @@ fn extension_settings(app: &mut App, ui: &mut Ui) {
         "Automatically reload extensions on startup",
     )
     .on_hover_text("Off: the installed extensions are listed at start but not loaded.");
+    ui.add_enabled(
+        s.reload_on_startup,
+        egui::Checkbox::new(
+            &mut s.update_bapps_on_startup,
+            "Automatically update installed BApps on startup",
+        ),
+    )
+    .on_hover_text("Asks the BApp Store (portswigger.net) at each start, and installs the newer version of each BApp you have. If one does not load, the installed version stays. The event log says what was done.");
     ui.checkbox(
         &mut s.hide_reload_dialog,
         "Hide the load dialog when an extension loads successfully",
@@ -2024,7 +2032,7 @@ fn ext_ui_section(
     }
     if u.request_editors + u.response_editors > 0 {
         also.push(webprobe_core::util::plurals(format!(
-            "{} message editor(s) (Repeater request menu > Extension editors)",
+            "{} message editor(s) (buttons beside Pretty, Raw and Hex, for the messages they handle)",
             u.request_editors + u.response_editors
         )));
     }

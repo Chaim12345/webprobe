@@ -152,6 +152,10 @@ fn a_scan_records_finds_as_issues_and_hides_them_in_its_report() {
         "a find is in the report"
     );
     assert!(html.contains("********************"));
+    assert!(
+        err.contains("places hidden by the sensitive data rules"),
+        "the run says the report was changed: {err}"
+    );
 
     // The saved project, read again: the finds, their middle hidden.
     let (code, out, err) = headless(

@@ -804,7 +804,8 @@ pub fn project_file_box(app: &mut App, ui: &mut Ui) {
 pub(crate) fn save_project_at(app: &mut App, ctx: &egui::Context, path: &str) {
     if is_open_project(app, path) {
         app.proj.path_draft = None;
-        crate::project_io::save_own_project(app);
+        // A failure is reported by the save.
+        let _ = crate::project_io::save_own_project(app, false);
         return;
     }
     if path.trim().is_empty() {

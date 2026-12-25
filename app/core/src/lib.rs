@@ -102,10 +102,10 @@ pub use webprobe_analysis::analysis;
 pub use webprobe_codec::codec;
 pub use webprobe_codec::decoder_ops;
 pub use webprobe_support::{
-    body, browser_sandbox, charset, child_env, compare, diagnostics, dns, driven_browser, ext,
-    files, graphql_ws, grpc, hash_list, hist, intercept_rules, jdk, jwt, logger, maven, mime,
-    notice, organizer, paths, payload_lists, redirect, sandbox, seq_bits, streaming, sync, tls,
-    util,
+    body, browser_sandbox, charset, child_env, compare, curl, diagnostics, dns, driven_browser,
+    ext, files, graphql_ws, grpc, hash_list, hist, intercept_rules, jdk, jwt, logger, maven, mime,
+    notice, organizer, paths, payload_lists, redirect, sandbox, seq_bits, streaming, sync,
+    text_edit, tls, util,
 };
 // Phase 1 crate split: analysis logic (analysis, rules) and the Burp audit
 // checks live in the webprobe-analysis crate downstream of support.

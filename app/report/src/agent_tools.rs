@@ -66,7 +66,7 @@ fn report_write(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
     ));
     let kb = report::KnowledgeBase::discover();
     let mut items = report::build_report_issues(&chosen, &known, &kb);
-    crate::mask_sensitive(shared, &mut items);
+    let hidden = crate::mask_sensitive(shared, &mut items);
     let bytes = if junit {
         let fail_at = match args.get("fail_on").and_then(Value::as_str) {
             None => 0,
@@ -86,6 +86,7 @@ fn report_write(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
         "format": if junit { "junit" } else { options.format.extension() },
         "issues": items.len(),
         "bytes": bytes,
+        "places_hidden_by_sensitive_data_rules": hidden,
     })
     .to_string())
 }
