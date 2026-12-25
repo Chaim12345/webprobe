@@ -539,6 +539,8 @@ fn new_traffic_is_read_as_it_comes_and_old_traffic_is_not() {
     });
     wait_for("the late response", || matches(&shared).1 == 1);
     assert_eq!(matches(&shared).0[0].url, "https://a.test/new");
+    // The issue is added after the match is listed (#2110).
+    wait_for("its issue", || !shared.issues.lock().is_empty());
     assert_eq!(shared.issues.lock().len(), 1);
     // A changed list counts for the next exchange.
     set_rules(&shared, vec![Rule::new("Card", r"\d{4}-\d{4}-\d{4}-\d{4}")]).unwrap();
