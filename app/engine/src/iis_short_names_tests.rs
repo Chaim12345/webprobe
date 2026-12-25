@@ -741,3 +741,53 @@ fn a_loopback_server_is_listed_through_the_engine_s_own_sender_and_scope() {
         ShortNameError::NotUrl("not a url".into())
     );
 }
+
+/// A run that ends by itself (the cap, the name limit, the scope) must not
+/// set a stop flag it was only given to read: for the agent tool that flag
+/// is the whole task's cancel.
+#[test]
+fn a_run_that_ends_by_itself_leaves_the_caller_s_stop_flag_alone() {
+    for (cfg, gate_limit, want) in [
+        (
+            ShortNameConfig {
+                max_requests: 30,
+                ..Default::default()
+            },
+            usize::MAX,
+            "Request cap of 30 reached",
+        ),
+        (
+            ShortNameConfig {
+                max_names: 1,
+                ..Default::default()
+            },
+            usize::MAX,
+            "1 names listed, the limit",
+        ),
+        (ShortNameConfig::default(), 25, "is out of scope"),
+    ] {
+        let flag = Arc::new(AtomicBool::new(false));
+        let (send, _) = sender(Iis::classic(&FILES));
+        let control = Control::with_stop(flag.clone());
+        let asked = AtomicUsize::new(0);
+        let gate = |_: &str| asked.fetch_add(1, Ordering::SeqCst) < gate_limit;
+        let out = run(ORIGIN, "iis.test", "/", &cfg, &send, &gate, &control).unwrap();
+        assert!(
+            out.stopped
+                .as_deref()
+                .is_some_and(|why| why.ends_with(want)),
+            "{:?}",
+            out.stopped
+        );
+        assert!(control.stopped(), "this run is over");
+        assert!(
+            !flag.load(Ordering::SeqCst),
+            "{want}: the caller's flag was set"
+        );
+    }
+    // The window's Stop ends its run and nothing else either.
+    let flag = Arc::new(AtomicBool::new(false));
+    let control = Control::with_stop(flag.clone());
+    control.stop();
+    assert!(control.stopped() && !flag.load(Ordering::SeqCst));
+}

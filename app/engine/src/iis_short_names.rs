@@ -147,7 +147,12 @@ pub enum ShortNameError {
 /// window that started the run and the run itself both hold it.
 #[derive(Default)]
 pub struct Control {
-    stop: Arc<AtomicBool>,
+    /// This run is over: it was stopped from its window, or ended by
+    /// itself (the cap, the scope, a server that cannot be read).
+    over: AtomicBool,
+    /// A stop someone else holds (an agent task's cancel). It is read,
+    /// never written: a run that ends by itself must not end its caller.
+    outside: Option<Arc<AtomicBool>>,
     paused: StdMutex<bool>,
     changed: Condvar,
     sent: AtomicUsize,
@@ -161,10 +166,11 @@ impl Control {
         Self::default()
     }
 
-    /// A control that also stops when `stop` is set by someone else.
+    /// A control that also stops when `stop` is set by someone else. The
+    /// run only reads that flag.
     pub fn with_stop(stop: Arc<AtomicBool>) -> Self {
         Self {
-            stop,
+            outside: Some(stop),
             ..Self::default()
         }
     }
@@ -178,8 +184,10 @@ impl Control {
         self.changed.notify_all();
     }
 
+    /// End this run. A flag given to [`Control::with_stop`] is left as it
+    /// is.
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.over.store(true, Ordering::SeqCst);
         self.changed.notify_all();
     }
 
@@ -188,7 +196,11 @@ impl Control {
     }
 
     pub fn stopped(&self) -> bool {
-        self.stop.load(Ordering::SeqCst)
+        self.over.load(Ordering::SeqCst)
+            || self
+                .outside
+                .as_ref()
+                .is_some_and(|stop| stop.load(Ordering::SeqCst))
     }
 
     /// Requests sent so far.
