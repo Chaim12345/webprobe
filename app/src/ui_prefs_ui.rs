@@ -1,12 +1,12 @@
 //! The Customize section of Settings > Appearance: the controls for the
 //! user's interface customizations (`ui_prefs`).
 
+use crate::theme;
 use crate::ui_prefs::{
     Colors, Corner, Editor, EditorView, EvidenceTabs, Feel, Fonts, Rgb, STATUS_ITEMS, StatusBar,
     TOOLBAR_ITEMS, Tables, TimeFormat, Toasts, ToolTabs, UiPrefs, export_theme, get, read_theme,
     update, write_theme,
 };
-use crate::theme;
 
 /// The font file for messages and code: typed, checked when "Use this font" is
 /// pressed, and only then put in force.
