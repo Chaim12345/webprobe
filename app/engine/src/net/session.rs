@@ -16,7 +16,7 @@ tool_slot!(
 /// header, set a cookie value, use the cookie jar, run a macro, check the
 /// session is valid, run a post-request macro). "use cookie" is WebProbe's
 /// older "reuse the newest Set-Cookie value from history".
-pub const SESSION_ACTIONS: [&str; 9] = [
+pub const SESSION_ACTIONS: [&str; 10] = [
     "set header",
     "set cookie",
     "set parameter",
@@ -26,7 +26,14 @@ pub const SESSION_ACTIONS: [&str; 9] = [
     "check session",
     "post-request macro",
     "invoke extension",
+    SIGN_ACTION,
 ];
+
+/// #2025: the action that signs the request with the rule's
+/// [`SessionRule::sign`] scheme. Whatever its place in the list, it is
+/// done after every other rule (and, for the Proxy, after match and
+/// replace), over the request as it is then: see [`sign_proxied`].
+pub const SIGN_ACTION: &str = "sign request";
 
 /// "check session" recovery choice, offered next to the macros: instead of
 /// running a login macro, ask the user to log in again in the browser
@@ -347,14 +354,101 @@ pub fn apply_session_rules(
     default_port: u16,
     https: bool,
 ) -> Result<Vec<u8>, String> {
-    apply_session_rules_for(
+    // The Proxy signs later, after match and replace (`sign_proxied`).
+    apply_rules(
         shared,
         &SendContext::capture(),
         "Proxy",
         req,
-        default_port,
-        https,
+        (default_port, https),
+        false,
     )
+    .map_err(|e| e.0)
+}
+
+/// #2025: the "sign request" rules that take this request of `tool`, each
+/// with a time and a nonce of this request's own. `fill` fills a `{name}`
+/// of the settings from a macro's answer, `say` reports.
+fn sign_pass(
+    shared: &Shared,
+    trace: &super::session_trace::Recording<'_>,
+    tool: &str,
+    at: (&str, u16, bool),
+    mut out: Vec<u8>,
+    rules: &[SessionRule],
+    fill: &dyn Fn(&str) -> String,
+) -> Result<Vec<u8>, crate::signing::SignError> {
+    let (host, port, https) = at;
+    for rule in rules.iter().filter(|r| r.action == SIGN_ACTION) {
+        let skipped = rule_skipped(shared, rule, tool, at, &out);
+        trace.rule(rule, skipped, &out);
+        if skipped.is_some() {
+            continue;
+        }
+        // Never the settings themselves: they hold the secrets.
+        let say = |text: String| {
+            shared.log(&text);
+            trace.note(&text);
+        };
+        let Some(signing) = &rule.sign else {
+            say(format!(
+                "Session rule '{}' has no signing scheme: the request is not signed",
+                rule.name
+            ));
+            continue;
+        };
+        let to = crate::signing::Target { host, port, https };
+        let fresh = crate::signing::Fresh::new();
+        match signing.resolved(fill).sign(&out, to, &fresh) {
+            Ok(signed) => {
+                out = signed;
+                say(format!(
+                    "Session rule '{}' signed the request with {}",
+                    rule.name,
+                    signing.label()
+                ));
+            }
+            Err(why) => {
+                let why = crate::signing::SignError(format!(
+                    "Session rule '{}' could not sign the request: {why}",
+                    rule.name
+                ));
+                trace.failed(&why.0);
+                return Err(why);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// #2025: the Proxy's "sign request" rules, for a request that the other
+/// session rules and match and replace are through with. The tools sign
+/// at the end of their session rules; the Proxy's match and replace comes
+/// after its session rules, so its signature is made here. The tracer
+/// shows it as an entry of its own.
+pub fn sign_proxied(
+    shared: &Shared,
+    req: &[u8],
+    default_port: u16,
+    https: bool,
+) -> Result<Option<Vec<u8>>, crate::signing::SignError> {
+    let rules: Vec<SessionRule> = (shared.session.rules.lock().iter())
+        .filter(|r| r.action == SIGN_ACTION && r.enabled)
+        .cloned()
+        .collect();
+    if rules.is_empty() {
+        return Ok(None);
+    }
+    let (host, port) = host_of(&util::parse_http(req), default_port);
+    let at = (host.as_str(), port, https);
+    if !(rules.iter()).any(|rule| rule_applies(shared, rule, "Proxy", at, req)) {
+        return Ok(None);
+    }
+    let trace = shared.session.tracer.follow("Proxy", &host, req);
+    let fill = |value: &str| expand_placeholders(shared, value);
+    let out = sign_pass(shared, &trace, "Proxy", at, req.to_vec(), &rules, &fill)?;
+    trace.done(&out);
+    Ok(Some(out))
 }
 
 /// Whether `rule` is for this request of `tool`.
@@ -447,6 +541,9 @@ pub(super) fn rules_need_body(
 ///   macro, and look for the rule's expression in the response; when that
 ///   shows the session is invalid, run the named macro (a login) and update
 ///   the request's cookies. When it is valid, `stop_if_valid` ends the rules
+/// * sign request: after all the rules above, whatever its place among
+///   them, and also when a valid session ended them: the rule's scheme
+///   signs the request as it then is ([`SIGN_ACTION`])
 ///
 /// A `{name}` in a value is filled from the macro that ran for this request,
 /// if one did: requests of other threads run the same macros meanwhile, and
@@ -460,6 +557,23 @@ pub fn apply_session_rules_for(
     default_port: u16,
     https: bool,
 ) -> Result<Vec<u8>, String> {
+    apply_rules(shared, ctx, tool, req, (default_port, https), true).map_err(|e| e.0)
+}
+
+/// Why the rules stopped a request: what the caller reports in its place.
+struct Refused(String);
+
+/// [`apply_session_rules_for`]; `sign` is whether the "sign request" rules
+/// are done at the end, or left to the caller (the Proxy, which has match
+/// and replace to do first).
+fn apply_rules(
+    shared: &Shared,
+    ctx: &SendContext,
+    tool: &str,
+    req: &[u8],
+    (default_port, https): (u16, bool),
+    sign: bool,
+) -> Result<Vec<u8>, Refused> {
     if ctx.in_session {
         return Ok(req.to_vec());
     }
@@ -568,7 +682,11 @@ pub fn apply_session_rules_for(
         ));
         out
     };
-    for rule in rules {
+    for rule in rules.iter().cloned() {
+        // Signing is the last thing done to the request.
+        if rule.action == SIGN_ACTION {
+            continue;
+        }
         let skipped = rule_skipped(shared, &rule, tool, (&host, port, https), &out);
         trace.rule(&rule, skipped, &out);
         if skipped.is_some() {
@@ -701,7 +819,7 @@ pub fn apply_session_rules_for(
                         probe.error.as_deref().unwrap_or("missing response")
                     );
                     trace.failed(&why);
-                    return Err(why);
+                    return Err(Refused(why));
                 };
                 if util::find_head_end(&resp).is_none()
                     || !util::parse_http(&resp)
@@ -712,7 +830,7 @@ pub fn apply_session_rules_for(
                     let why =
                         "session validation returned no final response; unknown origin outcome";
                     trace.failed(why);
-                    return Err(why.into());
+                    return Err(Refused(why.into()));
                 }
                 match session_invalid(shared, &rule, &crate::macros::plain(&resp)) {
                     Some(true) => out = recover(&rule, &out),
@@ -726,6 +844,10 @@ pub fn apply_session_rules_for(
             }
             _ => {}
         }
+    }
+    if sign {
+        let at = (host.as_str(), port, https);
+        out = sign_pass(shared, &trace, tool, at, out, &rules, &fill).map_err(|e| Refused(e.0))?;
     }
     trace.done(&out);
     Ok(out)

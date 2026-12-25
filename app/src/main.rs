@@ -127,6 +127,7 @@ mod sequencer_run;
 mod sequencer_ui;
 mod sessions_ui;
 mod sign_in_ui;
+mod signing_ui;
 use webprobe_core::rules;
 mod conversion_tags_ui;
 mod row_cache;

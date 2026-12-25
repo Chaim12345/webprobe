@@ -1095,6 +1095,15 @@ pub fn handle_websocket<C: ProxyIo>(
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
     }
+    // #2025: a "sign request" rule for the Proxy signs the handshake too.
+    match sign_proxied(&shared, &req_out, default_port, false) {
+        Ok(Some(signed)) => req_out = signed,
+        Ok(None) => {}
+        Err(error) => {
+            shared.log(&error.0);
+            return;
+        }
+    }
     // #1101: the handshake follows the listener's redirect, as HTTP
     // requests on the same listener do; the destination is where it goes.
     let (up_host, up_port) =
@@ -1470,6 +1479,15 @@ pub fn handle_tls_websocket<C: ProxyIo>(
     };
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
+    }
+    // #2025: a "sign request" rule for the Proxy signs the handshake too.
+    match sign_proxied(shared, &req_out, port, true) {
+        Ok(Some(signed)) => req_out = signed,
+        Ok(None) => {}
+        Err(error) => {
+            shared.log(&error.0);
+            return;
+        }
     }
     // #1101: the handshake follows the listener's redirect, as HTTPS
     // requests on the same listener do; the destination is where it goes.
