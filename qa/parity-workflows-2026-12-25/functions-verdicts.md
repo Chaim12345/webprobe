@@ -11,13 +11,13 @@ Verdicts: match, partial, gap, better, code only, not checked. match or better n
 | F1.1 Several listeners at once | not checked |  |
 | F1.2 Bind to loopback, all interfaces or one address | not checked |  |
 | F1.3 Per-host certificates signed by the CA | not checked |  |
-| F1.4 Self-signed, fixed-name and custom PKCS#12 certificate modes | gap | The modes are in Burp's options export. WebProbe has per-host certificates only; importing self-signed or specific-host mode gives a CA-signed per-host certificate with no message (the listener settings have no certificate mode: source) |
+| F1.4 Self-signed, fixed-name and custom PKCS#12 certificate modes | gap | The modes are in Burp's options export. WebProbe's listeners make a per-host certificate only (source: listener settings, TLS server set-up); importing self-signed or specific-host mode gives a CA-signed per-host certificate with no message |
 | F1.5 Export and import the CA key pair | not checked |  |
 | F1.6 Invisible proxying of a plain request | not checked |  |
 | F1.7 Invisible proxying of TLS (SNI) | not checked |  |
-| F1.8 Listener redirect to another host and port | gap | Option in Burp's export. WebProbe says `redirect_to_host` is not applied; the listener settings have no redirect (source) |
+| F1.8 Listener redirect to another host and port | not checked | WebProbe has a listener redirect (listener settings and engine tests; source). Not compared with Burp. Importing Burp's `redirect_to_host` is not supported |
 | F1.9 HTTP/2 to the client (ALPN) | not checked |  |
-| F1.10 Listener TLS protocol and cipher choice | gap | Option in Burp's export. WebProbe says `custom_tls_protocols` is not applied, and accepts a TLS 1.2 client with only TLS 1.3 configured; the listener settings have no TLS protocol choice (source) |
+| F1.10 Listener TLS protocol and cipher choice | gap | Option in Burp's export. WebProbe says `custom_tls_protocols` is not applied, and accepts a TLS 1.2 client with only TLS 1.3 configured. Source: listeners have no protocol or cipher choice (the settings that exist are for upstream connections) |
 | F1.11 Request interception rules | not checked |  |
 | F1.12 Response interception rules | not checked |  |
 | F1.13 Match and replace: request header and body | not checked |  |
@@ -47,7 +47,7 @@ Verdicts: match, partial, gap, better, code only, not checked. match or better n
 | F2.8 Upstream proxy authentication (Basic) | not checked |  |
 | F2.9 Upstream proxy authentication (NTLM or digest) | not checked |  |
 | F2.10 SOCKS5 proxy | not checked |  |
-| F2.11 SOCKS with remote DNS and bypass list | partial | Option in Burp's export. Remote DNS works; WebProbe says the SOCKS bypass list is not supported; there is no bypass setting elsewhere (source) |
+| F2.11 SOCKS with remote DNS and bypass list | not checked | Remote DNS seen working. A bypass exists in WebProbe's own form, an upstream proxy rule that sends a destination directly (source). Not compared with Burp. Importing Burp's SOCKS `host_bypass_list` is not supported |
 | F2.12 Platform authentication Basic | not checked |  |
 | F2.13 Platform authentication NTLMv1 and v2 | not checked |  |
 | F2.14 Platform authentication Digest | not checked |  |
@@ -95,13 +95,13 @@ Verdicts: match, partial, gap, better, code only, not checked. match or better n
 
 | Function | Verdict | Evidence and difference |
 |---|---|---|
-| F4.1 Cookie jar updated by chosen tools | partial | Burp's export can give the cookie jar to Proxy. WebProbe says its jar does not serve Proxy; Proxy is not among the jar's users (source) |
+| F4.1 Cookie jar updated by chosen tools | partial | Burp's export can give the cookie jar to Extensions. WebProbe's jar takes cookies from Proxy, Scanner, Repeater, Intruder, Sequencer and Target, not from extension traffic (source) |
 | F4.2 Cookie jar editor | not checked |  |
 | F4.3 Session rule: use cookies from the jar | not checked |  |
-| F4.4 Session rule: set a header or parameter | partial | capture burp-captures-2026-12-24/macro-custom-params (2026.11.3): imported into WebProbe, the match-and-replace session action is unsupported and "add if not present" is not honoured |
+| F4.4 Session rule: set a header or parameter | partial | Source: no match-and-replace session action (capture burp-captures-2026-12-24/macro-custom-params, 2026.11.3: import skips it). "Set header" adds a missing header even where Burp's "add if not present" is off; "set parameter" does not add a missing parameter where it is on (a cookie can be chosen instead) |
 | F4.5 Session rule: check session and run macro | not checked |  |
 | F4.6 Session rule: prompt or browser re-login | not checked |  |
-| F4.7 Session rule: tool and URL scope | partial | Burp's export. WebProbe says session rules do not run for Extensions |
+| F4.7 Session rule: tool and URL scope | partial | Burp's export has Extensions in a rule's tool scope. WebProbe's rule tools do not include Extensions, and an extension's own send skips session rules (source) |
 | F4.8 Macro: record from history, order, test | not checked |  |
 | F4.9 Macro: derive parameter from a response | match | capture burp-captures-2026-12-24/macro-custom-params (2026.11.3): same macro, same derived parameters in the bytes sent |
 | F4.10 Macro: custom parameter locations | match | capture burp-captures-2026-12-24/macro-custom-params (2026.11.3): same bytes sent |
@@ -136,7 +136,7 @@ Verdicts: match, partial, gap, better, code only, not checked. match or better n
 | F6.1 Simple scope rules | not checked |  |
 | F6.2 Advanced scope rules | not checked |  |
 | F6.3 Site map tree and contents | not checked | The Burp site map was looked at while the discarded scan filled it, so it is not used. |
-| F6.4 Site map filter | partial | Burp 2026.11.3 filter dialog seen: it has a content search term; WebProbe's filter has none (#954) |
+| F6.4 Site map filter | partial | Burp 2026.11.3 filter dialog seen: it has a content search term. WebProbe's filter settings have none (#954); a Bambda site map filter can match content instead (source; not run) |
 | F6.5 Issue list and advisory data | not checked |  |
 | F6.6 Set issue severity, confidence, delete | not checked |  |
 | F6.7 Compare site maps | not checked |  |

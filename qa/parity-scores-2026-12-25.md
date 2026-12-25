@@ -50,7 +50,7 @@ demo-target is the regression fixture of BurpSy, another scanner of the owner's:
 
 ## Other areas
 
-10 of 171 functions and 15 of 87 workflows are verified at parity or better; 21 and 5 differ; 140 and 67 are not checked. The two tables overlap; do not add them. Largely or wholly unchecked: crawler and audit (26 of 27 rows), requests and connections, Target, the Collaborator, extensions, automation, speed and size, platforms and accessibility; among the tabs Dashboard, Proxy, Collaborator, Logger, Discover. Scanner detection is the section above, not rows of area 3.
+10 of 171 functions and 15 of 87 workflows are verified at parity or better; 19 and 5 differ; 142 and 67 are not checked. The two tables overlap; do not add them. Largely or wholly unchecked: crawler and audit (26 of 27 rows), requests and connections, Target, the Collaborator, extensions, automation, speed and size, platforms and accessibility; among the tabs Dashboard, Proxy, Collaborator, Logger, Discover. Scanner detection is the section above, not rows of area 3.
 
 A match or better needs the behaviour run on both with the same input. A partial or gap may also be given when WebProbe lacks the function and Burp has it, or when it fails on its own. A percentage is shown only where at least 80% of the rows are checked; partial gets no credit.
 
@@ -58,8 +58,8 @@ A match or better needs the behaviour run on both with the same input. A partial
 
 | Area | rows | match | better | partial | gap | not checked | match or better, of checked |
 |---|---:|---:|---:|---:|---:|---:|---|
-| 1 Proxy engine | 24 | 1 | 1 | 3 | 3 | 16 | - |
-| 2 Requests and connections | 21 | 1 | 0 | 1 | 0 | 19 | - |
+| 1 Proxy engine | 24 | 1 | 1 | 3 | 2 | 17 | - |
+| 2 Requests and connections | 21 | 1 | 0 | 0 | 0 | 20 | - |
 | 3 Crawler and audit | 27 | 0 | 0 | 1 | 0 | 26 | - |
 | 4 Sessions | 11 | 2 | 0 | 3 | 0 | 6 | - |
 | 5 Intruder, Sequencer, Decoder, Comparer | 17 | 4 | 1 | 2 | 0 | 10 | - |

@@ -6,20 +6,18 @@ WebProbe 68e59241. No issue was filed from this list.
 
 | Function | Verdict | Evidence and difference |
 |---|---|---|
-| F1.4 Self-signed, fixed-name and custom PKCS#12 certificate modes | gap | The modes are in Burp's options export. WebProbe has per-host certificates only; importing self-signed or specific-host mode gives a CA-signed per-host certificate with no message (the listener settings have no certificate mode: source) |
-| F1.8 Listener redirect to another host and port | gap | Option in Burp's export. WebProbe says `redirect_to_host` is not applied; the listener settings have no redirect (source) |
-| F1.10 Listener TLS protocol and cipher choice | gap | Option in Burp's export. WebProbe says `custom_tls_protocols` is not applied, and accepts a TLS 1.2 client with only TLS 1.3 configured; the listener settings have no TLS protocol choice (source) |
+| F1.4 Self-signed, fixed-name and custom PKCS#12 certificate modes | gap | The modes are in Burp's options export. WebProbe's listeners make a per-host certificate only (source: listener settings, TLS server set-up); importing self-signed or specific-host mode gives a CA-signed per-host certificate with no message |
+| F1.10 Listener TLS protocol and cipher choice | gap | Option in Burp's export. WebProbe says `custom_tls_protocols` is not applied, and accepts a TLS 1.2 client with only TLS 1.3 configured. Source: listeners have no protocol or cipher choice (the settings that exist are for upstream connections) |
 | F1.16 Response modification: unhide fields, enable disabled, remove limits and validation | partial | capture burp-captures-2026-12-25/proxy-session (2026.11.3), same client bytes sent to WebProbe: unhide, validation the same; WebProbe also enables disabled select and button and lifts limits on textarea, Burp on inputs only |
 | F1.17 Response modification: remove JavaScript and object tags, https to http, secure flag | partial | capture burp-captures-2026-12-25/proxy-session (2026.11.3), same client bytes: WebProbe removes what Burp overwrites with spaces, so the result differs (on purpose) |
 | F1.22 Interim 100 and 103 responses | partial | capture burp-captures-2026-12-25/proxy-session (2026.11.3), same client bytes sent to WebProbe: WebProbe does not pass a 100 Continue to the client; its handling of 103 is better (the answer is not held up) |
-| F2.11 SOCKS with remote DNS and bypass list | partial | Option in Burp's export. Remote DNS works; WebProbe says the SOCKS bypass list is not supported; there is no bypass setting elsewhere (source) |
 | F3.16 Issue definition coverage | partial | issue definition lists of both (Burp 2026.11.3 export, this run): 183 names in common; in Burp only: 7 (excluding 5 retired), among them HTTP request header injection and PHP remote code execution. Lists only: not evidence that a check raises each |
-| F4.1 Cookie jar updated by chosen tools | partial | Burp's export can give the cookie jar to Proxy. WebProbe says its jar does not serve Proxy; Proxy is not among the jar's users (source) |
-| F4.4 Session rule: set a header or parameter | partial | capture burp-captures-2026-12-24/macro-custom-params (2026.11.3): imported into WebProbe, the match-and-replace session action is unsupported and "add if not present" is not honoured |
-| F4.7 Session rule: tool and URL scope | partial | Burp's export. WebProbe says session rules do not run for Extensions |
+| F4.1 Cookie jar updated by chosen tools | partial | Burp's export can give the cookie jar to Extensions. WebProbe's jar takes cookies from Proxy, Scanner, Repeater, Intruder, Sequencer and Target, not from extension traffic (source) |
+| F4.4 Session rule: set a header or parameter | partial | Source: no match-and-replace session action (capture burp-captures-2026-12-24/macro-custom-params, 2026.11.3: import skips it). "Set header" adds a missing header even where Burp's "add if not present" is off; "set parameter" does not add a missing parameter where it is on (a cookie can be chosen instead) |
+| F4.7 Session rule: tool and URL scope | partial | Burp's export has Extensions in a rule's tool scope. WebProbe's rule tools do not include Extensions, and an extension's own send skips session rules (source) |
 | F5.9 Attack resource pool, pause and resume | partial | driven in both this run (Burp 2026.11.3) (Burp panel): Burp attacks share named resource pools with automatic throttling; WebProbe has a pool per attack |
 | F5.13 Decoder: same input, same output (URL, HTML, base64, hex, octal, binary, gzip) | partial | driven in both this run (Burp 2026.11.3): URL and Base64 identical; HTML encode differs (Burp encodes every character). Hex, octal, binary, gzip not compared |
-| F6.4 Site map filter | partial | Burp 2026.11.3 filter dialog seen: it has a content search term; WebProbe's filter has none (#954) |
+| F6.4 Site map filter | partial | Burp 2026.11.3 filter dialog seen: it has a content search term. WebProbe's filter settings have none (#954); a Bambda site map filter can match content instead (source; not run) |
 | F8.10 Python extensions | gap | Fails on its own: a legacy Python extension's IHttpListener fails on every message with a NullPointerException. Burp not run; Ruby not tried |
 | F8.14 Native replacements for popular BApps | partial | Fails on its own: with a chunked JSON body the server-side prototype pollution replacement finds nothing and says nothing. Burp and the BApp not run |
 | F9.1 Open a Burp project file | partial | The project of the stopped Burp 2026.11.3 scan, read on a copy by WebProbe: 301 issues, no exchanges, Burp's detail text not imported |
@@ -47,13 +45,15 @@ WebProbe 68e59241. No issue was filed from this list.
 
 ## Differences with no open issue found by search
 
-A 100 Continue is not passed to the client; no "Do intercept, response to this request" in the held-message menu (Burp not run); no shared, named Intruder resource pool; Decoder HTML-encodes markup characters only; listener TLS protocols and redirect-to-host are not applied; no SOCKS bypass list; session actions "match and replace" unsupported and "add if not present" not honoured; seven Burp issue definitions have no WebProbe definition; the three defects above.
+A 100 Continue is not passed to the client; no "Do intercept, response to this request" in the held-message menu (Burp not run); no shared, named Intruder resource pool; Decoder HTML-encodes markup characters only; listeners have no TLS protocol or cipher choice; no "match and replace" session action, and "add if not present" behaves differently; Burp's `redirect_to_host` and SOCKS `host_bypass_list` are not imported although WebProbe has its own redirect and direct rules; seven Burp issue definitions have no WebProbe definition; the three defects above.
 
 ## Seen once, not confirmed (may be the test harness)
 
 An invisible TLS client timed out; platform Digest and NTLM authentication sent nothing; a client certificate gave 502; upstream proxy Basic authentication gave 407; a Java legacy listener added nothing headless. These are not scored.
 
 ## Burp 2026.12 features missing or partial (from `docs/parity/BURP-2026.12.md`)
+
+A snapshot of that file at commit 68e59241, the build scored here. It is not current: by 2026-12-25, after this run started, the issues #2092, #2093, #2094, #2095, #2096, #2097, #2098, #2099, #2101, #2103 and #2104 had been closed (not checked in a build). #2100, #2102, #2105 and #1710 were still open.
 
 | Feature | Since | WebProbe | Issue |
 |---|---|---|---|
