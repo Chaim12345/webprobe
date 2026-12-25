@@ -64,7 +64,7 @@ pub use runner::{
     scope_refusal, script_hosts, scripts, select, stop_run,
 };
 pub use send::{
-    Prepared, SendAuth, TOOL, active_environment, authorize, counts, decoded_body, export_note,
+    Prepared, SendAuth, TOOL, active_environment, authorize, counts, export_note,
     export_without_secrets, find_environment, find_request, inherited_auth, prepare,
     rewrite_strings, secrets, send, send_with, variables, with_cached_auth,
 };
@@ -72,6 +72,7 @@ pub use stream::{
     MAX_STREAM_MESSAGES, Outgoing, StreamError, StreamEvent, StreamKind, run_event_stream,
     run_websocket, stream_kind,
 };
+pub use webprobe_codec::codec::decoded_body;
 /// What [`SignIn::wait`] takes to be cancelled by.
 pub use webprobe_support::cancel::CancelToken;
 

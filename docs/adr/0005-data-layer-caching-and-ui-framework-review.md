@@ -19,7 +19,7 @@
 ### Data
 
 - Proxy history is a `Vec<HistEntry>` under one mutex (`session/src/history.rs`). Message bytes live in memory-mapped segment files (`support/src/body.rs`), which are **unlinked as soon as they are created**: nothing survives a crash except the last project save.
-- A project is one JSON document, or a SQLite file (`.wpdb`, the default for new desktop projects since this week). In the SQLite form only `history` is stored row by row; issues, WebSocket history, the Logger and settings are one `document` blob rewritten on every save (`engine/src/project/db.rs`: three tables, `meta`, `history`, `history_order`).
+- A project is one JSON document, or a SQLite file (`.wpdb`, the default for new desktop projects since this week). In the SQLite form only `history` is stored row by row; issues, WebSocket history, the Logger and settings are one `document` blob rewritten on every save (`project/src/project/db.rs`: three tables, `meta`, `history`, `history_order`).
 - Autosave runs once a minute. Search, filters and the site map walk the in-memory rows.
 
 ### Measured (issues #1690, #1694, #1696; release build, 2026-12-21)
