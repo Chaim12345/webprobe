@@ -12,6 +12,9 @@ pub mod clickbandit;
 pub mod conversion_tag_defs;
 pub mod conversion_tags;
 pub mod crawl;
+mod crawl_browser;
+#[cfg(test)]
+mod crawl_browser_tests;
 pub mod crawl_confine;
 pub mod crawl_extended;
 pub mod crawl_live;

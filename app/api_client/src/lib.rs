@@ -5,8 +5,8 @@
 
 // The names the files know the engine by.
 use webprobe_engine_base::{
-    authn, crawl, discovery, intruder_run, macros, net, param_discovery, resource_pool, scan,
-    signing, subdomains, tasks,
+    authn, crawl, discovery, intruder_run, log_expr, macros, net, param_discovery, resource_pool,
+    scan, signing, subdomains, tasks,
 };
 
 pub mod api_client;
