@@ -133,6 +133,9 @@ fn start(dir: String, shared: &Arc<Shared>, every: Duration) -> Running {
 /// Resident memory in MB and processor time in percent of one core.
 fn process_now(sys: &mut sysinfo::System) -> (f64, f32) {
     let pid = sysinfo::Pid::from_u32(std::process::id());
+    // Without the list of processors, which only this reads, a process's
+    // share of them stays 0.
+    sys.refresh_cpu_usage();
     sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
     sys.process(pid).map_or((0.0, 0.0), |p| {
         (p.memory() as f64 / 1_048_576.0, p.cpu_usage())
@@ -191,7 +194,7 @@ mod tests {
         let run = start(
             dir.to_string_lossy().into_owned(),
             &shared,
-            Duration::from_millis(30),
+            Duration::from_millis(300),
         );
         run.frames.add(0.004);
         run.frames.add(0.008);
@@ -211,6 +214,8 @@ mod tests {
                 .all(|r| r.len() == HEADER.split(',').count() && r[1] > 0.0),
             "{text}"
         );
+        // This thread has been busy all the time.
+        assert!(rows.iter().any(|r| r[2] > 1.0), "{text}");
         // Both frames are in the file once, with their mean and the longest.
         let drawn: Vec<_> = rows.iter().filter(|r| r[3] > 0.0).collect();
         assert_eq!(drawn.iter().map(|r| r[3]).sum::<f64>(), 2.0, "{text}");
