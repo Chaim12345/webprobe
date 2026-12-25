@@ -258,6 +258,14 @@ fn a_typed_refusal_rule_counts_on_enter_and_a_wrong_one_is_explained() {
         "{texts:?}"
     );
     assert!(texts.iter().any(|(t, _)| t == "status == 200 AND"));
+
+    // Set elsewhere (an agent) meanwhile: that wins over what is typed.
+    authz::set_refused_if(&app.shared, "length < 300").unwrap();
+    frame(&ctx, &mut app, Vec::new());
+    let texts = frame(&ctx, &mut app, Vec::new());
+    assert!(texts.iter().any(|(t, _)| t == "length < 300"), "{texts:?}");
+    assert!(!texts.iter().any(|(t, _)| t.starts_with("Not applied")));
+    assert_eq!(rule(&app), "length < 300");
 }
 
 #[test]

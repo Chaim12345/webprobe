@@ -19,7 +19,8 @@ impl Site {
     /// `/public` answers anyone. `/me` answers a signed-in user with their
     /// own record. `/admin` answers the admin only. `/soft` and `/long` do
     /// too, but refuse with status 200 and a page that says so; `/long` is
-    /// so long that the refusal hardly changes it.
+    /// so long that the refusal hardly changes it. `/moved` sends the admin
+    /// to one page and the others to another.
     pub fn start() -> Site {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -72,6 +73,11 @@ fn answer(path: &str, request: &str) -> String {
         ("/admin", Some(_)) => ("403 Forbidden", "no".to_string()),
         _ => ("401 Unauthorized", "sign in".to_string()),
     };
+    let (status, moved) = match (path, who) {
+        ("/moved", Some(("alice", ..))) => ("302 Found", "Location: /accounts\r\n"),
+        ("/moved", _) => ("302 Found", "Location: /sign-in\r\n"),
+        _ => (status, ""),
+    };
     // A challenge a platform credential would answer, were it asked.
     let challenge = if status.starts_with("401") {
         "WWW-Authenticate: Basic realm=\"site\"\r\n"
@@ -79,7 +85,7 @@ fn answer(path: &str, request: &str) -> String {
         ""
     };
     format!(
-        "HTTP/1.1 {status}\r\n{challenge}Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\n{challenge}{moved}Content-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
 }

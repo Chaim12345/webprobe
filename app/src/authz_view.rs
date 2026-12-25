@@ -92,6 +92,8 @@ impl Draft {
 struct RefusalDraft {
     /// What is typed and not in force: still being typed, or not readable.
     text: Option<String>,
+    /// The rule in force when the typing began.
+    before: String,
     typing: bool,
     error: String,
 }
@@ -384,6 +386,10 @@ pub(crate) fn settle(view: &mut AuthzView, shared: &Arc<Shared>, ctx: &egui::Con
         view.unapplied = false;
     }
     let rule = &mut view.refusal;
+    if rule.text.is_some() && rule.before != authz::current(shared).refused_if {
+        // Changed elsewhere in the meantime: that wins.
+        *rule = RefusalDraft::default();
+    }
     if rule.typing && (!ctx.text_edit_focused() || crate::widgets::typing_ends(ctx)) {
         rule.typing = false;
         let typed = rule.text.as_deref().unwrap_or_default();
@@ -404,7 +410,10 @@ fn refusal_bar(rule: &mut RefusalDraft, shared: &Shared, ui: &mut Ui) {
         ui.label(REFUSAL_LABEL);
         let mut text = match &rule.text {
             Some(typed) => typed.clone(),
-            None => authz::current(shared).refused_if.clone(),
+            None => {
+                rule.before = authz::current(shared).refused_if.clone();
+                rule.before.clone()
+            }
         };
         let field = egui::TextEdit::singleline(&mut text)
             .id_salt("authz_refused_if")
@@ -414,7 +423,7 @@ fn refusal_bar(rule: &mut RefusalDraft, shared: &Shared, ui: &mut Ui) {
             "An expression, as in the Logger: status, length, mime, response.body, \
              response.header.NAME; contains, matches /regex/, AND, OR, NOT.\n\
              It is used beside the built-in signs (status 401, 403, 404 or a redirect), \
-             for requests sent from now on. It decides nothing where the original \
+             for what is run or replayed from now on. It decides nothing where the original \
              answer matches it too.",
         );
         if field.changed() {

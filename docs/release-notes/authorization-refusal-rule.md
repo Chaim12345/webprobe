@@ -17,8 +17,8 @@ response.header.location contains "/login" OR length < 300
   rule decided it.
 - Where the expression is true of the original answer too, it decides nothing
   and the cell says so. A rule that is too wide cannot hide a bypass.
-- It holds for every identity and for "No credential", in a run and in live
-  replay, for requests sent from now on. Rows already in the table keep their
+- It holds for every identity and for "No credential", in runs started and
+  requests replayed live from then on. Rows already in the table keep their
   verdict: run them again.
 - It is saved in the project.
 

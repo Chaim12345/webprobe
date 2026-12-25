@@ -1054,20 +1054,17 @@ impl<'a> Job<'a> {
                         } else {
                             let answer = values::masked(&sent.response, &self.identities);
                             let (verdict, alike, why) = message::verdict(&expected, &answer);
-                            let (verdict, why) = match &rule {
-                                Some(rule) => {
-                                    rule.judge((verdict, why), &sent.request, &sent.response)
-                                }
-                                None => (verdict, why),
+                            let (verdict, by_rule) = match &rule {
+                                Some(rule) => rule.judge(verdict, &sent.request, &sent.response),
+                                None => (verdict, ""),
                             };
                             cell.verdict = verdict;
                             cell.similarity = alike;
                             cell.status = message::status(&sent.response);
                             cell.length = message::body_length(&sent.response);
                             let mut said = Vec::new();
-                            if !why.is_empty() {
-                                said.push(why.to_string());
-                            }
+                            let reasons = [why, by_rule].into_iter().filter(|r| !r.is_empty());
+                            said.extend(reasons.map(str::to_string));
                             if verdict == Verdict::Refused {
                                 if let Some(rule) = &sent.missing {
                                     cell.verdict = Verdict::Different;

@@ -19,7 +19,7 @@ const PROVES_NOTHING: &str =
     "the refusal rule is also true of the original answer, so it proves nothing here";
 
 /// Say what a refusal looks like; an empty text takes the rule away. It
-/// counts for what is sent from now on.
+/// counts for the runs started and the requests followed from now on.
 pub fn set_refused_if(shared: &Shared, text: &str) -> Result<(), AuthzError> {
     RefusalRule::parse(text)?;
     let slot = slot(shared);
@@ -98,17 +98,17 @@ impl Beside<'_> {
     /// true of the original too: that would hide a bypass.
     pub(super) fn judge(
         &self,
-        built_in: (Verdict, &'static str),
+        built_in: Verdict,
         request: &[u8],
         response: &[u8],
     ) -> (Verdict, &'static str) {
         if !self.comparable
-            || !matches!(built_in.0, Verdict::Same | Verdict::Different)
+            || !matches!(built_in, Verdict::Same | Verdict::Different)
             || !self.rule.is_true_of(self.entry, request, response)
         {
-            built_in
+            (built_in, "")
         } else if self.on_original {
-            (built_in.0, PROVES_NOTHING)
+            (built_in, PROVES_NOTHING)
         } else {
             (Verdict::Refused, DECIDED)
         }
@@ -178,6 +178,14 @@ mod tests {
         let (found, notes) = verdicts(&shared, "/public");
         assert_eq!(found, [Verdict::Same; 3]);
         assert_eq!(notes, [PROVES_NOTHING; 3]);
+        // It does not displace what the built-in verdict had to say.
+        set_refused_if(&shared, "status == 302").unwrap();
+        let (found, notes) = verdicts(&shared, "/moved");
+        assert_eq!(
+            found,
+            [Verdict::Same, Verdict::Different, Verdict::Different]
+        );
+        assert_eq!(notes[1], format!("redirects elsewhere; {PROVES_NOTHING}"));
     }
 
     #[test]
