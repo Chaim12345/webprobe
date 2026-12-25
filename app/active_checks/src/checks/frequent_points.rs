@@ -5,15 +5,50 @@
 //!
 //! Burp does not publish how many times a point must occur, nor what its
 //! lightweight audit sends. WebProbe's choices: a point is frequent after
-//! [`FREQUENT_AFTER`] full audits in the same task that raised no issue,
+//! [`FREQUENT_AFTER`] full audits in the same task that raised no issue
+//! ([`FREQUENT_PARAM_AFTER`] for a parameter's value),
 //! and the lightweight audit is one request with a marker appended to the
 //! value. Its response shows processing when the marker comes back, or the
-//! status or body length moves away from the base response.
+//! status or the body is not the base response's. When the bodies differ,
+//! the base request is sent once more: a page that changes by itself is
+//! judged by its length only.
 
 use super::*;
 
 /// Full audits without an issue before a point counts as frequent.
 pub const FREQUENT_AFTER: u32 = 3;
+
+/// The same for the value of a query or body parameter. A header or a cookie
+/// goes with every request and means the same on each page; `id=1` belongs
+/// to the page it is on, and three pages that ignore it say little about the
+/// fourth (#2183).
+pub const FREQUENT_PARAM_AFTER: u32 = 20;
+
+/// The full audits after which `ip` counts as frequent. A value inside
+/// another goes by the point that carries it.
+fn frequent_after(ip: &InsertionPoint) -> u32 {
+    if let Some(parent) = &ip.parent {
+        return frequent_after(parent);
+    }
+    match ip.kind {
+        IpKind::Header
+        | IpKind::Cookie
+        | IpKind::ParamName(_)
+        | IpKind::EntireBody
+        | IpKind::PathFolder(_)
+        | IpKind::PathFilename(_) => FREQUENT_AFTER,
+        IpKind::Query
+        | IpKind::Body
+        | IpKind::Json(_)
+        | IpKind::GraphqlArg { .. }
+        | IpKind::Multipart { .. }
+        | IpKind::MultipartFilename { .. }
+        | IpKind::XmlParam { .. }
+        | IpKind::XmlTag { .. }
+        | IpKind::XmlAttr { .. }
+        | IpKind::Base64 { .. } => FREQUENT_PARAM_AFTER,
+    }
+}
 
 /// The point's identity across audit items: task, origin, type, name and
 /// base value.
@@ -36,12 +71,12 @@ pub fn frequent_key(cx: &ScanCtx, ip: &InsertionPoint) -> String {
 }
 
 /// Whether the point is frequent and gets the lightweight audit.
-pub fn is_frequent(cx: &ScanCtx, key: &str) -> bool {
+pub fn is_frequent(cx: &ScanCtx, ip: &InsertionPoint, key: &str) -> bool {
     cx.state()
         .frequent_points
         .lock()
         .get(key)
-        .is_some_and(|(clean, issue)| !issue && *clean >= FREQUENT_AFTER)
+        .is_some_and(|(clean, issue)| !issue && *clean >= frequent_after(ip))
 }
 
 /// Whether an issue added at or after index `before` was found at this
@@ -98,11 +133,21 @@ pub fn quick_scan_shows_processing(cx: &ScanCtx, idx: usize, ip: &InsertionPoint
     if b.status != r.status {
         return true;
     }
-    let (bl, rl) = (
-        base.len().saturating_sub(b.head_len),
-        resp.len().saturating_sub(r.head_len),
-    );
-    bl.abs_diff(rl) > (bl / 10).max(64)
+    let base_body = &base[b.head_len.min(base.len())..];
+    let body = &resp[r.head_len.min(resp.len())..];
+    if body == base_body {
+        return false;
+    }
+    let (bl, rl) = (base_body.len(), body.len());
+    if bl.abs_diff(rl) > (bl / 10).max(64) {
+        return true;
+    }
+    // Another body of about the same length: an encrypted or hashed value
+    // looks like this (#2183), and so does a page with a clock on it.
+    cx.send(cx.req.as_bytes()).is_some_and(|again| {
+        let a = util::parse_http(&again);
+        &again[a.head_len.min(again.len())..] == base_body
+    })
 }
 
 #[cfg(test)]
@@ -135,6 +180,74 @@ mod tests {
         // Issues before the audit started are not this audit's.
         assert!(!raised_at_point(&issues, 1, "a", "/x", "q parameter"));
         assert!(!raised_at_point(&issues, 0, "b", "/x", "q parameter"));
+    }
+
+    /// #2183: three pages that ignore `id=1` do not speak for the next one.
+    #[test]
+    fn a_parameter_is_frequent_later_than_a_header() {
+        use webprobe_support::insertion::{InsertionPoint, IpKind};
+        let shared = crate::net::Shared::in_memory();
+        let cx = super::super::timing_gate_tests::ctx(&shared, 9);
+        let clean = |ip: &InsertionPoint, times: u32| {
+            let key = super::frequent_key(&cx, ip);
+            for _ in 0..times {
+                super::record_full_audit(&cx, key.clone(), false);
+            }
+            super::is_frequent(&cx, ip, &key)
+        };
+        let id = InsertionPoint::new(IpKind::Query, "id", "1");
+        assert!(!clean(&id, super::FREQUENT_AFTER));
+        assert!(clean(
+            &id,
+            super::FREQUENT_PARAM_AFTER - super::FREQUENT_AFTER
+        ));
+        let agent = InsertionPoint::new(IpKind::Header, "User-Agent", "x");
+        assert!(clean(&agent, super::FREQUENT_AFTER));
+    }
+
+    /// #2183: an answer of the same length can still be another answer. A
+    /// page that encrypts its input is processed; one that ignores it, or
+    /// that shows something new each time, is not.
+    #[test]
+    fn a_changed_body_of_the_same_length_shows_processing() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let hits = AtomicU64::new(0);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = super::super::tests::lab_serve(listener, move |_, path, _| {
+            let body = if path.starts_with("/sealed") {
+                let sum = path.bytes().fold(7u64, |a, b| {
+                    a.wrapping_mul(1_000_003).wrapping_add(u64::from(b))
+                });
+                format!("sealed: {sum:016x}")
+            } else if path.starts_with("/clock") {
+                format!("now: {:016}", hits.fetch_add(1, Ordering::SeqCst))
+            } else {
+                "nothing to see here".to_string()
+            };
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        });
+        let shared = crate::net::Shared::in_memory();
+        let processed = |path: &str| {
+            let mut cx = super::super::timing_gate_tests::ctx(&shared, port);
+            cx.req = format!("GET {path}?data=hello HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+            let resp = cx.send(cx.req.as_bytes());
+            assert!(resp.is_some(), "{path}");
+            cx.baseline = std::sync::Arc::new(crate::scan::Baseline {
+                resp,
+                raw: Vec::new(),
+                body: String::new(),
+                elapsed_ms: 0,
+            });
+            let points = crate::scan::insertion::insertion_points(&cx.req);
+            let point = points.iter().find(|p| p.name == "data").unwrap();
+            super::quick_scan_shows_processing(&cx, 0, point)
+        };
+        assert!(processed("/sealed"));
+        assert!(!processed("/clock"), "it changes by itself");
+        assert!(!processed("/still"));
     }
 
     /// RV-21: some point checks build their issues without a point name; an

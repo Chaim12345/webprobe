@@ -367,9 +367,9 @@ pub fn run_point_checks_counted(
                 .frequent_points
                 .covers(ip)
                 .then(|| frequent_key(cx, ip));
-            let quick_only = frequent
-                .as_deref()
-                .is_some_and(|k| is_frequent(cx, k) && !quick_scan_shows_processing(cx, idx, ip));
+            let quick_only = frequent.as_deref().is_some_and(|k| {
+                is_frequent(cx, ip, k) && !quick_scan_shows_processing(cx, idx, ip)
+            });
             if quick_only {
                 cx.shared.event(
                     webprobe_support::diagnostics::Level::Info,

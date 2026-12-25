@@ -408,7 +408,9 @@ impl StoredInputs {
 }
 
 /// Every distinct token in `bytes`: the prefix, then exactly TOKEN_BODY
-/// lowercase letters or digits.
+/// letters or digits. A page may show what it stored in another case (a
+/// display name in capitals), so the search ignores case and gives the
+/// token as it was sent (#2183).
 pub fn find_tokens(bytes: &[u8]) -> Vec<String> {
     find_tokens_counted(bytes, &mut 0)
 }
@@ -421,7 +423,10 @@ fn find_tokens_counted(bytes: &[u8], work: &mut usize) -> Vec<String> {
     let mut i = 0;
     while i + p.len() + TOKEN_BODY <= bytes.len() {
         // Skip to the next prefix start byte.
-        match bytes[i..].iter().position(|&b| b == p[0]) {
+        match bytes[i..]
+            .iter()
+            .position(|b| b.eq_ignore_ascii_case(&p[0]))
+        {
             Some(off) => {
                 *work += off + 1;
                 i += off;
@@ -435,14 +440,12 @@ fn find_tokens_counted(bytes: &[u8], work: &mut usize) -> Vec<String> {
             break;
         }
         *work += p.len();
-        if &bytes[i..i + p.len()] == p {
+        if bytes[i..i + p.len()].eq_ignore_ascii_case(p) {
             let body = &bytes[i + p.len()..i + p.len() + TOKEN_BODY];
             *work += TOKEN_BODY;
-            if body
-                .iter()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            {
-                let t = String::from_utf8_lossy(&bytes[i..i + p.len() + TOKEN_BODY]).into_owned();
+            if body.iter().all(u8::is_ascii_alphanumeric) {
+                let t = String::from_utf8_lossy(&bytes[i..i + p.len() + TOKEN_BODY])
+                    .to_ascii_lowercase();
                 if !out.contains(&t) {
                     out.push(t);
                 }
@@ -568,6 +571,26 @@ mod tests {
         assert_eq!(s.pairs().len(), 1);
         s.clear();
         assert!(s.pairs().is_empty() && s.is_empty());
+    }
+
+    /// #2183: a page that shows a stored name in capitals still pairs with
+    /// the point it came from, and the request that carries the token
+    /// itself in another case does not.
+    #[test]
+    fn a_token_shown_in_another_case_pairs_with_its_point() {
+        let s = StoredInputs::default();
+        let a = s.add_item(item("/nickname"));
+        let b = s.add_item(item("/card"));
+        let t = s.token(a, &InsertionPoint::new(IpKind::Query, "nickname", "seed"));
+        let shown = format!("<p>{}</p>", t.to_uppercase());
+        assert!(
+            s.observe(b, format!("GET /card?q={t}").as_bytes(), shown.as_bytes())
+                .is_empty(),
+            "this request carried it"
+        );
+        let got = s.observe(b, b"GET /card", shown.as_bytes());
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].point.name, "nickname");
     }
 
     #[test]

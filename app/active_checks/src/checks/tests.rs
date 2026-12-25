@@ -1523,7 +1523,9 @@ fn lab_scan_with(
     e.req_raw = req_raw.into_bytes().into();
     crate::scan::start_active_scan(shared.clone(), e, &[], &[]);
     let t0 = std::time::Instant::now();
-    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(60) {
+    // A page takes a browser of its own: on a busy Windows machine more than
+    // a minute.
+    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(180) {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(!shared.scan.is_busy(), "scan did not finish");
@@ -1540,6 +1542,52 @@ fn lab_scan_with(
         .iter()
         .map(|i| (i.name.clone(), i.sev.clone(), i.confidence.clone()))
         .collect()
+}
+
+/// #2183: a value put into a shell command line. The shell complains about
+/// the open quote in the words a database uses, and there is no database.
+/// And a page that lists the headers it got uses none of them.
+#[test]
+fn a_shells_error_is_not_sql_and_a_header_list_trusts_no_address() {
+    crate::test_checks();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(listener, |_, path, raw| {
+        let body = if let Some((_, host)) = path.split_once("host=") {
+            let host = util::url_decode(host.split('&').next().unwrap_or(""));
+            if host.matches('\'').count() % 2 == 1 {
+                "sh: 1: Syntax error: Unterminated quoted string".to_string()
+            } else {
+                "ping: Name or service not known".to_string()
+            }
+        } else if path == "/headers" {
+            raw.split("\r\n\r\n")
+                .next()
+                .unwrap_or("")
+                .replace("\r\n", "\n")
+        } else if raw.contains("X-Forwarded-For: 127.0.0.1") {
+            "Welcome to the internal console, all functions are open".to_string()
+        } else {
+            "Forbidden".to_string()
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let names = |checks: &[&str], path: &str| -> Vec<String> {
+        lab_scan(port, checks, "GET", path, get(path))
+            .into_iter()
+            .map(|(name, ..)| name)
+            .collect()
+    };
+    assert_eq!(
+        names(&["active.sql-injection-error"], "/ping?host=127.0.0.1"),
+        ["OS command injection"]
+    );
+    let spoof = ["active.spoofable-client-ip"];
+    assert!(names(&spoof, "/headers").is_empty());
+    assert_eq!(names(&spoof, "/console"), ["Spoofable client IP address"]);
 }
 
 /// R-13 batch 3: the WebSocket-poisoning, denial-of-service and
