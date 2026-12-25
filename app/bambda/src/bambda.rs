@@ -454,7 +454,7 @@ impl Program {
         let runner = classes.0.join("BambdaRunner.java");
         std::fs::write(&runner, include_str!("../../sidecar/BambdaRunner.java"))?;
         sources.push(runner);
-        let mut cmd = Command::new(&java);
+        let mut cmd = webprobe_support::program::command(&java);
         cmd.args([
             "-Xmx256m",
             "-m",
@@ -585,7 +585,7 @@ struct Jvm {
 
 impl Jvm {
     fn start(program: &Program) -> Result<Self, Error> {
-        let mut cmd = Command::new(&program.java);
+        let mut cmd = webprobe_support::program::command(&program.java);
         // The serial collector: a fifth faster here, and a third less memory.
         cmd.args(["-Xmx256m", "-XX:+UseSerialGC", "-Djava.awt.headless=true"]);
         if program.kind == Kind::CustomAction {

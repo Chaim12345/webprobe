@@ -17,7 +17,7 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -172,7 +172,7 @@ impl ProcessExtension {
         timeout: Duration,
         tap: Option<webprobe_support::ext::LineTap>,
     ) -> Result<Self, ProcessError> {
-        let mut cmd = Command::new(program);
+        let mut cmd = webprobe_support::program::command(program);
         cmd.args(args)
             .env_clear()
             .env("WEBPROBE_EXT_API", API_VERSION.to_string())
@@ -582,6 +582,7 @@ impl ProxyHooks for ProcessExtension {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn example() -> String {
         concat!(

@@ -72,7 +72,10 @@ pub trait HeadlessBrowser: Send + Sync {
     /// Version string, for pinning (`--version`).
     fn version(&self) -> Option<String> {
         let bin = self.binary()?;
-        let out = Command::new(bin).arg("--version").output().ok()?;
+        let out = crate::program::command(bin)
+            .arg("--version")
+            .output()
+            .ok()?;
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (!text.is_empty()).then_some(text)
     }
@@ -247,7 +250,7 @@ impl HeadlessBrowser for Chromium {
             .ok_or_else(|| HeadlessError::NotInstalled("no Chromium/Chrome binary found".into()))?;
         let profile = temporary("headless", "");
         let sandbox = crate::browser_sandbox::args_for(std::path::Path::new(&bin));
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::program::command(bin);
         cmd.args(sandbox);
         cmd.args([
             "--headless=new",
@@ -280,7 +283,7 @@ impl HeadlessBrowser for Chromium {
             .ok_or_else(|| HeadlessError::NotInstalled("no Chromium/Chrome binary found".into()))?;
         let profile = temporary("headless-shot", "");
         let sandbox = crate::browser_sandbox::args_for(std::path::Path::new(&bin));
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::program::command(bin);
         cmd.args(sandbox);
         cmd.args([
             "--headless=new",
@@ -311,7 +314,10 @@ impl HeadlessBrowser for Lightpanda {
         on_path(&["lightpanda"])
     }
     fn version(&self) -> Option<String> {
-        let out = Command::new(self.binary()?).arg("version").output().ok()?;
+        let out = crate::program::command(self.binary()?)
+            .arg("version")
+            .output()
+            .ok()?;
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (!text.is_empty()).then(|| format!("lightpanda {text}"))
     }
@@ -324,7 +330,7 @@ impl HeadlessBrowser for Lightpanda {
         let bin = self
             .binary()
             .ok_or_else(|| HeadlessError::NotInstalled("lightpanda is not installed".into()))?;
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::program::command(bin);
         // Host verification off: WebProbe's own CA signs intercepted sites.
         cmd.args([
             "fetch",
@@ -364,7 +370,7 @@ impl HeadlessBrowser for Obscura {
                 "obscura is not installed (see docs/EVAL-OBSCURA.md)".into(),
             )
         })?;
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::program::command(bin);
         // Private targets need --allow-private-network; the WebProbe CA is
         // trusted through SSL_CERT_FILE (the only variable it reads).
         // Never --stealth: it fakes the fingerprint and blocks trackers,
@@ -394,7 +400,7 @@ impl HeadlessBrowser for Obscura {
         let bin = self
             .binary()
             .ok_or_else(|| HeadlessError::NotInstalled("obscura is not installed".into()))?;
-        let mut cmd = Command::new(bin);
+        let mut cmd = crate::program::command(bin);
         cmd.args([
             "fetch",
             url,

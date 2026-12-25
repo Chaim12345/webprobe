@@ -107,7 +107,7 @@ fn starts_sandboxed(bin: &Path) -> bool {
     if crate::util::private_dir(&profile).is_err() {
         return false;
     }
-    let mut cmd = std::process::Command::new(bin);
+    let mut cmd = crate::program::command(bin);
     cmd.args([
         "--headless=new",
         "--disable-gpu",

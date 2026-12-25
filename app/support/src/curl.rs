@@ -46,7 +46,7 @@ pub fn save(url: &str, to: &Path, limit: Limit) -> Result<(), CurlError> {
 }
 
 fn command(url: &str, to: Option<&Path>, limit: Limit) -> Command {
-    let mut cmd = Command::new("curl");
+    let mut cmd = crate::program::command("curl");
     // Not the window's own renderer and runtime folder (#1682).
     crate::child_env::restore(&mut cmd);
     // --disable must come first: it keeps the user's ~/.curlrc (insecure, a
