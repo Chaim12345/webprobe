@@ -9,7 +9,7 @@ use super::*;
 pub struct Image(pub Vec<u8>);
 
 impl Image {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut bytes = vec![0u8; HEADER_LEN];
         bytes[..4].copy_from_slice(&MAGIC);
         // The container format. Every real file has it; the writer checks it.
