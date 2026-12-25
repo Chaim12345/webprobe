@@ -328,8 +328,14 @@ editor, and attacks them.
   `graphql_build_request` returns the arguments that make `websocket_send` open it. The
   connection's first message can carry a payload (a token), from a field of the window or the
   tool's `connection_init`; the window's is saved with no project.
-- **Missing:** InQL's attacks beyond what the scan checks do (a generated batch of aliases to
-  get round rate limits, cycle detection in the schema, the points-of-interest report).
+- **Added (#1752):** InQL's two attacks. An alias batch: one request with one query or mutation
+  many times under aliases, each with another value for one argument, 10 copies unless the user
+  raises it and 1,000 at most, built in Repeater or returned by `graphql_build_request` and never
+  sent by itself. And the cycles among a schema's types, listed in the operations window and by
+  `graphql_operations` (`engine/src/graphql/attacks.rs`; tests
+  `one_operation_is_written_once_for_each_value_under_an_alias`,
+  `the_cycles_of_a_schema_are_each_listed_once_shortest_first`).
+- **Missing:** InQL's points-of-interest report, and a query built to follow a cycle.
 
 ### 15. Auth Analyzer: partly
 
