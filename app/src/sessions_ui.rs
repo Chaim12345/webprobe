@@ -1019,7 +1019,7 @@ mod tracer_tests {
         });
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1600.0));
-        let mut texts = |app: &mut App| {
+        let texts = |app: &mut App| {
             let mut texts = Vec::new();
             for _ in 0..3 {
                 let raw = egui::RawInput {
