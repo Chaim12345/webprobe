@@ -320,9 +320,14 @@ fn packer(with: Option<&Arc<dict::Dictionary>>) -> Packer {
 /// least a tenth, so images and compressed downloads are not made slower to
 /// load for nothing.
 fn encode_body<'a>(packer: &mut Packer, bytes: &'a [u8]) -> (i64, Cow<'a, [u8]>) {
-    let packed = packer.dictionary.as_mut().and_then(|p| p.message(bytes));
-    if let Some(packed) = packed {
-        return (CODEC_DICTIONARY, Cow::Owned(packed));
+    if let Some(dictionary) = packer.dictionary.as_mut()
+        && (dict::LEAST..=dict::MOST).contains(&bytes.len())
+    {
+        // What it does not make shorter, deflate does not either.
+        return match dictionary.message(bytes) {
+            Some(packed) => (CODEC_DICTIONARY, Cow::Owned(packed)),
+            None => (CODEC_STORED, Cow::Borrowed(bytes)),
+        };
     }
     if bytes.len() >= MIN_COMPRESS {
         // Room for nine tenths and no more: a body that needs more is
@@ -658,15 +663,12 @@ fn keep_indexed(
         }
         let looking_for = &*dropped;
         let used = par_map_all(stored, |(block, unnamed, sum, records)| {
-            let whole =
-                crc(&records) == sum && webprobe_session::history::are_records(&records, block.1);
-            whole.then(|| {
-                let named = webprobe_session::history::messages_in(&records).into_iter();
-                let used = (named.map(|named| BodyHash(named.hash)))
-                    .filter(|hash| looking_for.contains(hash))
-                    .collect::<Vec<_>>();
-                (used, unnamed.then(|| (block, sum, short_names(&records))))
-            })
+            let records = sound_texts(records, sum, block.1)?;
+            let named = webprobe_session::history::messages_in(&records).into_iter();
+            let used = (named.map(|named| BodyHash(named.hash)))
+                .filter(|hash| looking_for.contains(hash))
+                .collect::<Vec<_>>();
+            Some((used, unnamed.then(|| (block, sum, short_names(&records)))))
         });
         for used in used {
             let Some((used, names)) = used else {
@@ -1071,6 +1073,34 @@ fn unpack_lines(packed: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The records of a block as the file has them: a zstd frame, or as they are
+/// in a file that an older build is to read. They begin with their version, a
+/// frame with another byte. No dictionary: a block is long enough without one.
+fn pack_texts(records: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(zstd_safe::compress_bound(records.len()));
+    zstd_safe::compress(&mut out, records, 1).ok()?;
+    out.shrink_to_fit();
+    Some(out)
+}
+
+/// The records of `rows` items from what the file has; `None` when they are
+/// damaged. `sum` is the checksum of the records before they were packed.
+fn sound_texts(stored: Vec<u8>, sum: u32, rows: usize) -> Option<Vec<u8>> {
+    // A thousand items are some hundred kilobytes, and their notes.
+    const MOST: u64 = 1 << 30;
+    let records = if stored.starts_with(&zstd_safe::MAGICNUMBER.to_le_bytes()) {
+        let len = zstd_safe::get_frame_content_size(&stored).ok()??;
+        let len = usize::try_from(len).ok().filter(|_| len <= MOST)?;
+        let mut out = Vec::with_capacity(len);
+        zstd_safe::decompress(&mut out, &stored).ok()?;
+        out
+    } else {
+        stored
+    };
+    (crc(&records) == sum && webprobe_session::history::are_records(&records, rows))
+        .then_some(records)
+}
+
 /// How many blocks are put together at a time, all cores working on them.
 const INDEX_BLOCKS: usize = 64;
 
@@ -1107,9 +1137,18 @@ fn names_of(
         .unwrap_or_else(hashed))
 }
 
+/// What a file has when its index is written.
+#[derive(Default)]
+struct OldIndex<'a> {
+    order: &'a [i64],
+    blocks: &'a [IndexBlock],
+    /// An older build is to read the file.
+    older_layout: bool,
+}
+
 /// Write the index of `history`: the blocks whose items changed, came or
-/// went, and nothing else. `old` is the order and the blocks this process
-/// knows the file to have; `written` are the messages of the changed items.
+/// went, and nothing else. `old` is what this process knows the file to have;
+/// `written` are the messages of the changed items.
 /// Returns the blocks there are now.
 fn write_index(
     tx: &rusqlite::Transaction<'_>,
@@ -1118,10 +1157,14 @@ fn write_index(
     keys: &[i64],
     changed: &[bool],
     written: &[WantedBody],
-    old: (&[i64], &[IndexBlock]),
+    old: OldIndex<'_>,
 ) -> Result<Vec<IndexBlock>, ProjectError> {
     let err = db_error(path);
-    let (old_order, old_blocks) = old;
+    let OldIndex {
+        order: old_order,
+        blocks: old_blocks,
+        older_layout,
+    } = old;
     if old_blocks.is_empty() {
         tx.execute_batch(
             "DELETE FROM history_index; DELETE FROM history_texts; DELETE FROM history_names;",
@@ -1232,12 +1275,14 @@ fn write_index(
                     }
                 }
                 let short = short_names(&records);
-                (key, count, pack_lines(&chunk.encode()), records, short)
+                let sum = crc(&records);
+                let packed = (!older_layout).then(|| pack_texts(&records)).flatten();
+                let texts = packed.unwrap_or(records);
+                (key, count, pack_lines(&chunk.encode()), (sum, texts), short)
             },
         );
-        for (key, count, lines, texts, short) in made {
+        for (key, count, lines, (sum, texts), short) in made {
             all_lines.push((key, lines));
-            let sum = crc(&texts);
             put_texts
                 .execute(rusqlite::params![key, sum, texts])
                 .map_err(&err)?;
@@ -2016,10 +2061,22 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         let old_blocks = previous.as_ref().filter(|_| !rebuilt);
         let old_blocks = old_blocks.map_or(&[][..], |w| &w.blocks);
         blocks = if by_id {
-            let old = (old_order, old_blocks);
+            let old = OldIndex {
+                order: old_order,
+                blocks: old_blocks,
+                older_layout,
+            };
             write_index(&tx, path, source, &keys, &changed, &wanted, old)?
         } else {
-            write_index(&tx, path, Source::Items(&[]), &[], &[], &[], (&[], &[]))?
+            write_index(
+                &tx,
+                path,
+                Source::Items(&[]),
+                &[],
+                &[],
+                &[],
+                OldIndex::default(),
+            )?
         };
         times.index = lap(&mut clock);
         bodies.add_all(path, source, wanted)?;
@@ -4076,6 +4133,13 @@ mod tests {
             ..Default::default()
         };
         save(&path, &data, false).unwrap();
+        // Packed, but for an older build that is to read the file.
+        let magic = zstd_safe::MAGICNUMBER.to_le_bytes();
+        for texts in stored_texts(&path) {
+            let plain = webprobe_session::history::are_records(&texts, index::ROWS);
+            assert_eq!(plain, has_older_layout(&path));
+            assert_ne!(plain, texts.starts_with(&magic));
+        }
         let session = opened(&path);
         assert_eq!(session.len() as u64, n);
         // The newest are complete at once, for the table's first frame.
@@ -4105,6 +4169,38 @@ mod tests {
                 assert_eq!(item.note.as_deref(), note);
             }
         }
+    }
+
+    /// The records of each block as they are in the file.
+    fn stored_texts(path: &Path) -> Vec<Vec<u8>> {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let mut read = conn.prepare("SELECT data FROM history_texts").unwrap();
+        let rows = read.query_map([], |r| r.get(0)).unwrap();
+        let texts: Vec<Vec<u8>> = rows.collect::<Result<_, _>>().unwrap();
+        assert!(!texts.is_empty());
+        texts
+    }
+
+    /// Records that are damaged, or whose length is not what the frame says,
+    /// are none.
+    #[test]
+    fn packed_records_that_are_damaged_are_not_used() {
+        let records = webprobe_session::history::encode_records(std::iter::empty());
+        let records = [records, vec![7; 5_000]].concat();
+        let sum = crc(&records);
+        let packed = pack_texts(&records).unwrap();
+        assert!(packed.len() < records.len());
+        assert_eq!(sound_texts(packed.clone(), sum, 0), Some(records.clone()));
+        assert_eq!(sound_texts(records.clone(), sum, 0), Some(records));
+        assert_eq!(sound_texts(packed.clone(), sum, 1), None);
+        assert_eq!(sound_texts(packed.clone(), sum ^ 1, 0), None);
+        for len in 0..packed.len() {
+            assert_eq!(sound_texts(packed[..len].to_vec(), sum, 0), None, "{len}");
+        }
+        // A frame that says it holds four gigabytes.
+        let mut long = zstd_safe::MAGICNUMBER.to_le_bytes().to_vec();
+        long.extend([0xe0, 0, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(sound_texts(long, sum, 0), None);
     }
 
     /// The items the stored index lists.

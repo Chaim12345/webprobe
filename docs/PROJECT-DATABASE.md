@@ -167,6 +167,8 @@ nothing to write. A JSON project still copies its messages when it is opened.
   `body` say: with another `generation` in the file, as after a save by an
   older build, or in another form, they are not used, and the next save writes
   them again. A damaged block of titles and notes is made anew from the two.
+  Since format 5 a block of `history_texts` is a zstd frame, without a
+  dictionary; its checksum is that of the block before it was packed.
 - `history_names`: for each block of `history_texts`, the first four bytes of
   every message hash in it. A save after a deletion looks here first and reads
   only the blocks that may name a deleted item's messages. A row belongs to the
@@ -217,8 +219,8 @@ shrinks one: what it repeats is in the other messages, not in itself. Since form
 5 a file has two zstd dictionaries made from its own items, one for messages
 (up to 32 KB) and one for the history rows (up to 16 KB).
 
-- They are made by the first save of 1,000 items or more, from about 4 MB of
-  messages and rows taken from all over the project. What the file held before
+- They are made by the first save of 1,000 items or more, from up to 512 KB
+  each of messages and rows taken from all over the project. What the file held before
   stays as it is. When the items have nothing to make one from, a save tries
   again once there are twice as many.
 - A dictionary is never replaced, because what is packed with it cannot be read

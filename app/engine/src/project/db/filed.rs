@@ -504,10 +504,8 @@ impl ProjectFile {
                 })
                 .optional()
         })?;
-        let sound = stored.filter(|(sum, bytes)| {
-            super::crc(bytes) == *sum && webprobe_session::history::are_records(bytes, part.rows)
-        });
-        if let Some((_, bytes)) = sound {
+        let sound = stored.and_then(|(sum, bytes)| super::sound_texts(bytes, sum, part.rows));
+        if let Some(bytes) = sound {
             return Ok(store_all(&bytes));
         }
         let made = self.with(|conn| super::unindexed::records(conn, part.start, part.rows))?;

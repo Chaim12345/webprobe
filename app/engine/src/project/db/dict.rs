@@ -33,8 +33,10 @@ pub(super) const MOST: usize = 128 << 10;
 
 const MESSAGES_BYTES: usize = 32 << 10;
 const ROWS_BYTES: usize = 16 << 10;
-/// How much of a project a dictionary is made from.
-const SAMPLE_BYTES: usize = 4 << 20;
+/// How much of a project a dictionary is made from. From eight times as much it
+/// takes four times as long and the messages come out less than a hundredth
+/// shorter.
+const SAMPLE_BYTES: usize = 512 << 10;
 const SAMPLE_ITEMS: usize = 3_000;
 /// How much of one message.
 const PIECE: usize = 16 << 10;
@@ -183,8 +185,12 @@ pub(super) fn for_save(
     let mut put = conn.prepare(
         "INSERT OR REPLACE INTO dictionary(kind, copy, name, data) VALUES (?1, ?2, ?3, ?4)",
     )?;
-    let mut write = |kind, sample: &Sample, size| -> Result<_, rusqlite::Error> {
-        let Some(data) = sample.dictionary(size) else {
+    // Side by side: each takes a tenth of a second.
+    let samples = vec![(messages, MESSAGES_BYTES), (rows, ROWS_BYTES)];
+    let mut trained = super::par_map_all(samples, |(sample, size)| sample.dictionary(size));
+    let (rows, messages) = (trained.pop().flatten(), trained.pop().flatten());
+    let mut write = |kind, data: Option<Vec<u8>>| -> Result<_, rusqlite::Error> {
+        let Some(data) = data else {
             return Ok(None);
         };
         let Some(made) = add(&data) else {
@@ -196,8 +202,8 @@ pub(super) fn for_save(
         Ok(Some(made))
     };
     let made = Dictionaries {
-        messages: write(MESSAGES, &messages, MESSAGES_BYTES)?,
-        rows: write(ROWS, &rows, ROWS_BYTES)?,
+        messages: write(MESSAGES, messages)?,
+        rows: write(ROWS, rows)?,
     };
     if made.messages.is_none() && made.rows.is_none() {
         conn.execute(
