@@ -312,7 +312,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::graphql::tests::{fixture, introspection_server};
+    use crate::graphql::fixture_tests::{fixture, introspection_server};
     use crate::net::Shared;
 
     fn call(shared: &Arc<Shared>, origins: &[String], name: &str, args: Value) -> (bool, Value) {

@@ -1,6 +1,6 @@
 // Tests of `net::shared::diagnostic_tests` that run real checks, and the helpers they use.
 
-use webprobe_engine::net::*;
+use webprobe_engine_base::net::*;
 
 #[test]
 fn scanner_rejection_does_not_log_request_or_cookie() {

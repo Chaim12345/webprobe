@@ -67,7 +67,7 @@ Lets an AI client drive Burp over the Model Context Protocol: read traffic and i
 requests, open Repeater and Intruder work, use Collaborator.
 
 - **Native:** `webprobe-mcp` and `webprobe-headless mcp` serve the whole tool catalog
-  (`core/src/mcp_server.rs` `serve_stdio`, `engine/src/agent/artex/catalog.rs` `call`): history,
+  (`core/src/mcp_server.rs` `serve_stdio`, `agent/src/agent/artex/catalog.rs` `call`): history,
   Repeater, Intruder, scanner, issues, Collaborator, decoder, scope and more. `mcp --api URL`
   drives a running desktop window over its REST API.
 - **Evidence:** tests `tools_list_and_call_project_info` and
@@ -88,7 +88,7 @@ encrypts it with keys from a key store, and applies known attacks to the edited 
   (`support/src/jwe.rs`). Keys are the user's: a file only the user can read, outside every
   project, with key generation (`engine/src/jwt_keys.rs`). The agent tools `jwt_decode`,
   `jwt_sign`, `jwt_attack`, `jwt_decrypt`, `jwt_encrypt`, `jwt_keys_list` and `jwt_keys_edit` do
-  the same (`engine/src/agent/artex/jwt_ops.rs`). Described in `docs/JWT-EDITOR.md`.
+  the same (`agent/src/agent/artex/jwt_ops.rs`). Described in `docs/JWT-EDITOR.md`.
 - **Also:** the automatic attacks of the active scan (`engine/src/scan_checks/point_checks.rs`
   `JwtAttacks`) and the passive weak-secret check (`engine/src/passive_checks.rs`
   `jwt_weak_secret`).
@@ -98,7 +98,7 @@ encrypts it with keys from a key store, and applies known attacks to the edited 
   `the_empty_key_and_key_url_attacks_make_their_tokens` (`engine/src/jwt_editor.rs`),
   `a_new_key_goes_to_the_users_file_and_not_into_the_project` (`engine/src/jwt_keys.rs`),
   `a_token_signed_by_the_tool_is_accepted_by_a_loopback_server`
-  (`engine/src/agent/artex/jwt_ops.rs`), and in the tab
+  (`agent/src/agent/artex/jwt_ops.rs`), and in the tab
   `an_encrypted_token_is_decrypted_with_a_stored_key_and_encrypted_again` (`src/ui/tests.rs`).
 - **Added (#1752):** P-521 keys (ES512, ECDH-ES), Ed25519 keys (EdDSA) and encrypted PEM files
   opened with their password (`support/src/jose.rs`, `support/src/pem_decrypt.rs`; tests against
@@ -115,7 +115,7 @@ as issues.
 - **Exists:** "Find endpoints and secrets" on a site map host (`src/engagement.rs`), the
   `js_recon` agent tool and `webprobe-headless jsrecon`, all over
   `engine/src/js_recon.rs` `Collector`. Tests `endpoints_and_secrets_from_a_script` there and
-  `js_recon_reads_captured_scripts` (`engine/src/agent/artex/tests.rs`). The extended crawl
+  `js_recon_reads_captured_scripts` (`agent/src/agent/artex/tests.rs`). The extended crawl
   setting follows `sourceMappingURL` (`engine/src/crawl_extended.rs`).
 - **Added (NX-11):** passive checks `passive.js-*` (`engine/src/scan/js_mining.rs`) report
   secrets (masked), source map files, npm package names, cloud storage and API addresses,

@@ -18,7 +18,7 @@ runs a jar.
 Run the same check locally:
 
 ```sh
-cargo test -p webprobe-engine --locked --lib --no-run   # from app/
+cargo test -p webprobe-engine-base --locked --lib --no-run   # from app/
 python3 scripts/bapp_registry_check.py --all \
   --test-binary <the printed Executable path> \
   --java /path/to/jdk21/bin/java \

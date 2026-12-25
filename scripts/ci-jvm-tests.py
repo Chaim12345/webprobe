@@ -50,9 +50,14 @@ CORPUS_FILTERS = ("ext_host::tests::montoya_", "ext_host::tests::persist_")
 CORPUS_MIN_TESTS = 50
 APP = Path(__file__).resolve().parent.parent / "app"
 # The extension host's tests: in the engine and, those that run real scan
-# checks, in the check crate above it. Every run covers both.
-CORPUS_SOURCES = (APP / "engine/src/ext_host.rs", APP / "active_checks/src/ext_host/tests.rs")
-PACKAGES = ("webprobe-engine", "webprobe-active-checks")
+# checks or call the agent's tools, in the crates above it. Every run covers
+# all of them.
+CORPUS_SOURCES = (
+    APP / "engine/src/ext_host.rs",
+    APP / "active_checks/src/ext_host/tests.rs",
+    APP / "agent/src/ext_host/tests.rs",
+)
+PACKAGES = ("webprobe-engine-base", "webprobe-active-checks", "webprobe-agent")
 SUMMARY = re.compile(r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;")
 
 
@@ -201,7 +206,7 @@ def main():
     # Issue #602: the committed demo-ext.jar contract, separately invoked so
     # its single-test summary validates independently of the stage run.
     result = subprocess.run(
-        ["cargo", "test", "-p", "webprobe-engine", "--locked", "--lib",
+        ["cargo", "test", "-p", "webprobe-engine-base", "--locked", "--lib",
          DEMO_TEST, "--", "--nocapture"],
         env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )

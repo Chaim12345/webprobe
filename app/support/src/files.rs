@@ -14,9 +14,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// How long to wait before each further try, in milliseconds: 0.6 seconds in
-/// all, since a person may be waiting.
-const WAITS: [u64; 6] = [10, 20, 40, 80, 160, 300];
+/// How long to wait before each further try: 0.6 seconds in all, since a
+/// person may be waiting.
+const WAITS: [Duration; 6] = [
+    Duration::from_millis(10),
+    Duration::from_millis(20),
+    Duration::from_millis(40),
+    Duration::from_millis(80),
+    Duration::from_millis(160),
+    Duration::from_millis(300),
+];
 
 /// The error says that somebody else has the file open.
 fn is_held(e: &Error) -> bool {
@@ -25,22 +32,8 @@ fn is_held(e: &Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32))
 }
 
-fn retry(
-    held: impl Fn(&Error) -> bool,
-    mut wait: impl FnMut(Duration),
-    mut attempt: impl FnMut() -> Result<()>,
-) -> Result<()> {
-    for pause in WAITS {
-        match attempt() {
-            Err(e) if held(&e) => wait(Duration::from_millis(pause)),
-            done => return done,
-        }
-    }
-    attempt()
-}
-
 fn patiently(attempt: impl FnMut() -> Result<()>) -> Result<()> {
-    retry(is_held, std::thread::sleep, attempt)
+    crate::retry::patiently(&WAITS, is_held, attempt)
 }
 
 /// Give the file or directory `from` the name `to`, in place of a file that
@@ -222,7 +215,8 @@ mod tests {
         let held = |e: &Error| e.kind() == ErrorKind::PermissionDenied;
         let run = |free_after: usize, error: ErrorKind| {
             let (mut waited, mut tries) = (Duration::ZERO, 0);
-            let done = retry(
+            let done = crate::retry::with(
+                &WAITS,
                 held,
                 |pause| waited += pause,
                 || {

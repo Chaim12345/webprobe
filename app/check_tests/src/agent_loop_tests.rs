@@ -1,17 +1,18 @@
 // Tests of `agent::r#loop::tests` that run real checks, and the helpers they use.
 
-use crate::ai::{AiError, AiMessage};
-use crate::checks::*;
+use crate::net::Shared;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use webprobe_engine::agent::journal::{JournalEntry, OutcomeRecord};
-use webprobe_engine::agent::journal::{TaskSpec, TerminalState};
-use webprobe_engine::agent::r#loop::*;
-use webprobe_engine::agent::rails::Budgets;
-use webprobe_engine::agent::steering::SteeringChannel;
-use webprobe_support::sync::Mutex;
+use webprobe_core::agent::journal::{JournalEntry, OutcomeRecord};
+use webprobe_core::agent::journal::{TaskSpec, TerminalState};
+use webprobe_core::agent::r#loop::*;
+use webprobe_core::agent::rails::Budgets;
+use webprobe_core::agent::steering::SteeringChannel;
+use webprobe_core::ai::{AiError, AiMessage};
+use webprobe_core::sync::Mutex;
 
 /// A mock model that replays a fixed script and can poke the
 /// steering channel at a chosen turn.
@@ -166,7 +167,7 @@ fn intruder_attack_and_passive_scan_run_under_the_rails() {
     let (port, seen) = echo_app(3);
     let shared = Shared::in_memory();
     let template = format!("GET /?q=§1§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-    let b64 = webprobe_support::util::b64_encode(template.as_bytes());
+    let b64 = webprobe_core::util::b64_encode(template.as_bytes());
     let too_many: Vec<String> = (0..20).map(|k| format!("p{k}")).collect();
     let model = Scripted::new(vec![
         call_json(

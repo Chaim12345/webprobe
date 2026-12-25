@@ -10,7 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-webprobe-engine = { path = "../engine" }
+webprobe-engine = { path = "../engine_facade" }
 webprobe-support = { path = "../support" }
 rand.workspace = true
 rustls.workspace = true

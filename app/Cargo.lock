@@ -7345,7 +7345,7 @@ dependencies = [
  "webprobe-analysis",
  "webprobe-codec",
  "webprobe-collab",
- "webprobe-engine",
+ "webprobe-engine-base",
  "webprobe-h2",
  "webprobe-intruder",
  "webprobe-js-static",
@@ -7359,6 +7359,24 @@ dependencies = [
  "webprobe-url-payloads",
  "webprobe-variations",
  "webprobe-xss",
+]
+
+[[package]]
+name = "webprobe-agent"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "rand 0.8.8",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "webprobe-analysis",
+ "webprobe-codec",
+ "webprobe-engine-base",
+ "webprobe-intruder",
+ "webprobe-session",
+ "webprobe-support",
 ]
 
 [[package]]
@@ -7547,6 +7565,14 @@ dependencies = [
 name = "webprobe-engine"
 version = "0.1.0"
 dependencies = [
+ "webprobe-agent",
+ "webprobe-engine-base",
+]
+
+[[package]]
+name = "webprobe-engine-base"
+version = "0.1.0"
+dependencies = [
  "base64",
  "flate2",
  "hpack-patched",
@@ -7696,7 +7722,7 @@ dependencies = [
  "tracing",
  "webprobe-analysis",
  "webprobe-crawl",
- "webprobe-engine",
+ "webprobe-engine-base",
  "webprobe-js-static",
  "webprobe-scan-state",
  "webprobe-session",

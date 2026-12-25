@@ -5,6 +5,9 @@
 //! over the contents of all other files in the order of the zip's directory
 //! (#1676). The store's bundles all carry one: 40 were tried on 2026-12-25,
 //! the most used, the oldest and some of each kind.
+//!
+//! What is stored and loaded is a new zip of the entries that were checked, in
+//! its plainest form.
 
 use std::path::{Path, PathBuf};
 
@@ -72,12 +75,15 @@ pub(crate) const PORTSWIGGER: Signer = Signer {
 /// Whether `bundle` is what `signer` signed as serial `serial` of the BApp
 /// `uuid`. The manifest is signed too, so a bundle of another BApp, or an
 /// older one of this, does not pass for it.
+///
+/// Returns the bundle to keep and load: a new zip of the entries checked here.
+/// The result passes again, and gives the same bytes.
 pub(crate) fn check(
     bundle: &[u8],
     uuid: &str,
     serial: u32,
     signer: &Signer,
-) -> Result<(), StoreError> {
+) -> Result<Vec<u8>, StoreError> {
     let entries = zip_entries(bundle)?;
     let mut names = std::collections::HashSet::new();
     if let Some(twice) = entries.iter().find(|e| !names.insert(e.name.as_str())) {
@@ -89,9 +95,12 @@ pub(crate) fn check(
         .ok_or("the bundle is not signed by PortSwigger")?;
     let signature = read_entry(bundle, signature)?;
     let mut signed = Vec::new();
+    // The files, each with where its contents end in `signed`.
+    let mut files: Vec<(&str, usize)> = Vec::new();
     for e in &entries {
         if e.name != SIGNATURE && !e.name.ends_with('/') {
             append_entry(bundle, e, SIGNED_MAX - signed.len(), &mut signed)?;
+            files.push((&e.name, signed.len()));
         }
     }
     let key = ring::signature::RsaPublicKeyComponents {
@@ -102,7 +111,15 @@ pub(crate) fn check(
     let algorithm = &ring::signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY;
     key.verify(algorithm, &signed, &signature)
         .map_err(|_| "PortSwigger's signature does not match the bundle: it was changed")?;
-    let manifest = manifest(bundle).ok_or("the bundle has no manifest")?;
+    let mut clean = ZipWriter::default();
+    let mut from = 0;
+    for (name, to) in files {
+        clean.add(name, &signed[from..to])?;
+        from = to;
+    }
+    clean.add(SIGNATURE, &signature)?;
+    let clean = clean.finish()?;
+    let manifest = manifest(&clean).ok_or("the bundle has no manifest")?;
     let has = |name| manifest_value(&manifest, name).unwrap_or("none");
     if !has("Uuid").eq_ignore_ascii_case(uuid) || has("SerialVersion") != serial.to_string() {
         return Err(format!(
@@ -112,7 +129,136 @@ pub(crate) fn check(
         )
         .into());
     }
+    Ok(clean)
+}
+
+/// The BApp uuid an installed extension's source comes from: the folder
+/// after `bapps/` in its path.
+pub fn uuid_of(source: &str) -> Option<&str> {
+    let sep = std::path::MAIN_SEPARATOR;
+    let marker = format!("bapps{sep}");
+    let at = source.find(&marker)? + marker.len();
+    let rest = &source[at..];
+    let end = rest.find(sep)?;
+    (end > 0).then(|| &rest[..end])
+}
+
+/// The serial of the bundle an installed extension's source is in: the
+/// folder after the uuid.
+pub(crate) fn serial_of(source: &str) -> Option<u32> {
+    let sep = std::path::MAIN_SEPARATOR;
+    let uuid = uuid_of(source)?;
+    let marker = format!("bapps{sep}{uuid}{sep}");
+    let rest = &source[source.find(&marker)? + marker.len()..];
+    rest.split(sep).next()?.parse().ok()
+}
+
+/// Check a Java BApp of the store again before it starts, and keep the bundle
+/// that the check returns: one that an older WebProbe installed is there as it
+/// was downloaded. Any other extension passes. One that does not pass must not
+/// start.
+pub(crate) fn check_before_start(source: &str) -> Result<(), StoreError> {
+    check_again(source, &PORTSWIGGER)
+}
+
+/// The uuid and serial of a bundle that the store's install put at `path`,
+/// which ends in `bapps/UUID/SERIAL/NAME.bapp`; read from its end, as the
+/// folders before may have any name. `None` for any other path.
+fn stored_as(path: &Path) -> Option<(&str, Result<u32, StoreError>)> {
+    let mut parts = path.components().rev().map(|c| c.as_os_str().to_str());
+    let (file, serial, uuid, bapps) = (
+        parts.next()??,
+        parts.next()??,
+        parts.next()??,
+        parts.next()??,
+    );
+    let is_bundle = Path::new(file)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("bapp"));
+    let is_uuid = uuid.len() == 32 && uuid.bytes().all(|b| b.is_ascii_hexdigit());
+    (is_bundle && is_uuid && bapps == "bapps").then(|| {
+        let bad = |_| StoreError(format!("{}: not a folder of the store", path.display()));
+        (uuid, serial.parse().map_err(bad))
+    })
+}
+
+fn check_again(source: &str, signer: &Signer) -> Result<(), StoreError> {
+    let path = Path::new(source);
+    let Some((uuid, serial)) = stored_as(path) else {
+        return Ok(());
+    };
+    let failed = |e: StoreError| {
+        StoreError(format!(
+            "{e}. It was not started; install it again from the BApp Store"
+        ))
+    };
+    let bytes = std::fs::read(path).map_err(|e| format!("{source}: {e}"))?;
+    let checked = check(&bytes, uuid, serial.map_err(failed)?, signer).map_err(failed)?;
+    if checked != bytes {
+        webprobe_support::files::write_atomic(path, &checked)
+            .map_err(|e| format!("{source}: {e}"))?;
+    }
     Ok(())
+}
+
+/// Writes a zip in its plainest form: the files as they are, one after
+/// another, and one directory.
+#[derive(Default)]
+struct ZipWriter {
+    out: Vec<u8>,
+    directory: Vec<u8>,
+    files: usize,
+}
+
+impl ZipWriter {
+    fn add(&mut self, name: &str, contents: &[u8]) -> Result<(), StoreError> {
+        let big = |_| StoreError::from("the bundle is too large");
+        let offset = u32::try_from(self.out.len()).map_err(big)?;
+        let size = u32::try_from(contents.len()).map_err(big)?;
+        let name_len = u16::try_from(name.len()).map_err(big)?;
+        let mut crc = flate2::Crc::new();
+        crc.update(contents);
+        // Version 2.0, the name in UTF-8, not compressed, 1 January 1980.
+        let mut common = Vec::with_capacity(26);
+        for n in [20u16, 0x0800, 0, 0, 0x21] {
+            common.extend_from_slice(&n.to_le_bytes());
+        }
+        for n in [crc.sum(), size, size] {
+            common.extend_from_slice(&n.to_le_bytes());
+        }
+        common.extend_from_slice(&name_len.to_le_bytes());
+        common.extend_from_slice(&[0; 2]);
+        self.out.extend_from_slice(b"PK\x03\x04");
+        self.out.extend_from_slice(&common);
+        self.out.extend_from_slice(name.as_bytes());
+        self.out.extend_from_slice(contents);
+        self.directory.extend_from_slice(b"PK\x01\x02\x14\0");
+        self.directory.extend_from_slice(&common);
+        // No comment, first disk, no attributes.
+        self.directory.extend_from_slice(&[0; 10]);
+        self.directory.extend_from_slice(&offset.to_le_bytes());
+        self.directory.extend_from_slice(name.as_bytes());
+        self.files += 1;
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Vec<u8>, StoreError> {
+        let big = |_| StoreError::from("the bundle is too large");
+        let mut out = self.out;
+        let at = u32::try_from(out.len()).map_err(big)?;
+        let length = u32::try_from(self.directory.len()).map_err(big)?;
+        let files = u16::try_from(self.files).map_err(big)?;
+        out.extend_from_slice(&self.directory);
+        out.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+        for n in [files, files] {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+        for n in [length, at] {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+        out.extend_from_slice(&[0; 2]);
+        Ok(out)
+    }
 }
 
 /// The bundle's manifest (BappManifest.bmf), if it has one.
@@ -157,8 +303,7 @@ fn u32_at(b: &[u8], i: usize) -> Option<u32> {
 }
 
 /// The entries of a zip file, from its central directory. The directory must
-/// lie right before the end record, and the record end the file, so that Java,
-/// which reads the bundle later, cannot find another directory in it.
+/// lie right before the end record, and the record end the file.
 fn zip_entries(zip: &[u8]) -> Result<Vec<ZipEntry>, StoreError> {
     let bad = || StoreError::from("the bundle is not a readable zip file".to_string());
     let start = zip.len().saturating_sub(22 + 65_535);
@@ -172,6 +317,16 @@ fn zip_entries(zip: &[u8]) -> Result<Vec<ZipEntry>, StoreError> {
     }
     let count = u16_at(zip, eocd + 10).ok_or_else(bad)? as usize;
     let mut at = u32_at(zip, eocd + 16).ok_or_else(bad)? as usize;
+    let length = u32_at(zip, eocd + 12).ok_or_else(bad)? as usize;
+    if at.checked_add(length) != Some(eocd) {
+        return Err(bad());
+    }
+    // No bundle is large enough to need ZIP64.
+    let directory = &zip[at..eocd];
+    let zip64 = |w: &[u8]| w == b"PK\x06\x06" || w == b"PK\x06\x07";
+    if count == usize::from(u16::MAX) || directory.windows(4).any(zip64) {
+        return Err("the bundle is a ZIP64 file, which no BApp needs to be".into());
+    }
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         if !zip.get(at..).is_some_and(|r| r.starts_with(b"PK\x01\x02")) {
@@ -369,13 +524,14 @@ pub(crate) fn zip_of(files: &[(&str, &[u8], bool)]) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    const UUID: &str = "e2a137ad44984ccb908375fa5b2c618d";
-    const MANIFEST: &[u8] = b"Uuid: e2a137ad44984ccb908375fa5b2c618d \nSerialVersion: 7\n";
+    pub(super) const UUID: &str = "e2a137ad44984ccb908375fa5b2c618d";
+    pub(super) const MANIFEST: &[u8] =
+        b"Uuid: e2a137ad44984ccb908375fa5b2c618d \nSerialVersion: 7\n";
 
     /// A key made for this test, whose private half is not kept, and what it
     /// signed: the manifest above and then "the code".
     #[rustfmt::skip]
-    const TEST_KEY: Signer = Signer {
+    pub(super) const TEST_KEY: Signer = Signer {
         modulus: [
             0xb1, 0x16, 0x5a, 0xb7, 0xb0, 0x11, 0xa8, 0x33, 0xad, 0x2f, 0x21, 0x0c,
             0x79, 0xd9, 0x7f, 0xbe, 0x40, 0x59, 0x1f, 0x82, 0x90, 0x16, 0x98, 0xc1,
@@ -391,7 +547,7 @@ mod tests {
         ],
     };
     #[rustfmt::skip]
-    const TEST_SIGNATURE: &[u8] = &[
+    pub(super) const TEST_SIGNATURE: &[u8] = &[
         0x79, 0x19, 0x13, 0xb7, 0xd7, 0x00, 0xc6, 0x70, 0x7e, 0x3f, 0x0f, 0xa7,
         0x5b, 0xb6, 0x04, 0xc0, 0xa5, 0xb3, 0x04, 0xec, 0x30, 0x59, 0x4c, 0x81,
         0xc9, 0x11, 0xae, 0x00, 0x82, 0xf8, 0xab, 0x0b, 0xdc, 0x30, 0x83, 0x62,
@@ -412,7 +568,7 @@ mod tests {
         let signature = (SIGNATURE, TEST_SIGNATURE, false);
         let test = |files: &[(&str, &[u8], bool)], uuid: &str, serial: u32| {
             let checked = check(&zip_of(files), uuid, serial, &TEST_KEY);
-            checked.map_err(|e| e.0)
+            checked.map(|_| ()).map_err(|e| e.0)
         };
         // Wherever the signature lies, and with a folder's own entry.
         assert_eq!(test(&[manifest, code, signature], UUID, 7), Ok(()));
@@ -444,6 +600,86 @@ mod tests {
         assert!(check(&zip, UUID, 7, &PORTSWIGGER).is_err());
     }
 
+    /// The files of a zip and their contents, as this module reads them.
+    pub(super) fn files_of(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
+        let entries = zip_entries(zip).unwrap().into_iter();
+        let mut files: Vec<(String, Vec<u8>)> = entries
+            .filter(|e| !e.name.ends_with('/'))
+            .map(|e| {
+                let mut contents = Vec::new();
+                append_entry(zip, &e, SIGNED_MAX, &mut contents).unwrap();
+                (e.name, contents)
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    pub(super) fn signed_bundle() -> Vec<u8> {
+        zip_of(&[
+            ("BappManifest.bmf", MANIFEST, true),
+            ("lib/", b"not signed", false),
+            ("a.jar", b"the code", false),
+            (SIGNATURE, TEST_SIGNATURE, false),
+        ])
+    }
+
+    /// What is kept has the files that were checked and nothing else.
+    #[test]
+    fn a_checked_bundle_is_written_anew() {
+        let bundle = signed_bundle();
+        let clean = check(&bundle, UUID, 7, &TEST_KEY).unwrap();
+        assert_ne!(clean, bundle);
+        assert_eq!(files_of(&clean), files_of(&bundle));
+        assert!(!clean.windows(10).any(|w| w == b"not signed"));
+        assert_eq!(check(&clean, UUID, 7, &TEST_KEY).unwrap(), clean);
+    }
+
+    /// A bundle that an older version installed is checked when it starts: the
+    /// good one is rewritten, a changed one is left alone and refused.
+    #[test]
+    fn an_installed_bundle_is_checked_before_it_starts() {
+        let folder = std::env::temp_dir().join(format!("wp-bapp-again-{}", std::process::id()));
+        let dir = folder.join("bapps").join(UUID).join("7");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Alpha.bapp");
+        let source = file.to_string_lossy().into_owned();
+        let bundle = signed_bundle();
+        std::fs::write(&file, &bundle).unwrap();
+        check_again(&source, &TEST_KEY).unwrap();
+        let kept = std::fs::read(&file).unwrap();
+        assert_ne!(kept, bundle);
+        check_again(&source, &TEST_KEY).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), kept);
+        let mut changed = bundle.clone();
+        let at = changed.windows(8).position(|w| w == b"the code").unwrap();
+        changed[at] = b'T';
+        std::fs::write(&file, &changed).unwrap();
+        let err = check_again(&source, &TEST_KEY).unwrap_err();
+        assert!(err.0.contains("install it again"), "{err}");
+        assert_eq!(std::fs::read(&file).unwrap(), changed);
+        // Whatever the folders before are called, and never without a serial.
+        for place in ["bapps/a/bapps", "other/x/y/bapps"] {
+            let dir = folder.join(place).join(UUID).join("7");
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("Alpha.BAPP");
+            std::fs::write(&file, &changed).unwrap();
+            let err = check_again(&file.to_string_lossy(), &TEST_KEY).unwrap_err();
+            assert!(err.0.contains("does not match"), "{err}");
+        }
+        let unnumbered = folder.join("bapps").join(UUID).join("x").join("A.bapp");
+        std::fs::create_dir_all(unnumbered.parent().unwrap()).unwrap();
+        std::fs::write(&unnumbered, &bundle).unwrap();
+        assert!(check_again(&unnumbered.to_string_lossy(), &TEST_KEY).is_err());
+        // Not of the store, or not opened by Java as a bundle.
+        for other in ["/x/ext.jar", "/x/My.bapp"] {
+            check_again(other, &TEST_KEY).unwrap();
+        }
+        let script = dir.join("files").join("main.py");
+        check_again(&script.to_string_lossy(), &TEST_KEY).unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     /// The store's own bundles, which are not in the repository:
     ///
     ///     WEBPROBE_BAPP_BUNDLES=DIR cargo test -p webprobe-core --lib \
@@ -462,7 +698,8 @@ mod tests {
             let uuid = manifest_value(&manifest, "Uuid").unwrap();
             let serial = manifest_value(&manifest, "SerialVersion").unwrap();
             let result = check(&bundle, uuid, serial.parse().unwrap(), &PORTSWIGGER);
-            assert_eq!(result, Ok(()), "{}", file.path().display());
+            let clean = result.unwrap_or_else(|e| panic!("{}: {e}", file.path().display()));
+            assert_eq!(files_of(&clean), files_of(&bundle));
             checked += 1;
         }
         println!("{checked} bundles are signed");
@@ -477,6 +714,12 @@ mod tests {
         assert!(zip_entries(&[b"x", &zip[..]].concat()).is_err());
         let end = zip.len() - 22;
         assert!(zip_entries(&[&zip[..end], b"x", &zip[end..]].concat()).is_err());
+        // A directory length that is not the directory's.
+        for length in [0u32, 1, 45, 1 << 20, u32::MAX] {
+            let mut other = zip.clone();
+            other[end + 12..end + 16].copy_from_slice(&length.to_le_bytes());
+            assert!(zip_entries(&other).is_err(), "{length}");
+        }
     }
 
     #[test]
