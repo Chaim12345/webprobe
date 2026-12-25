@@ -18,7 +18,7 @@ Dashboard has no task.
 
 The contents go through the code of burp-append-check.py and
 burp-tools-check.py. The project options (root field 4) are left null: Burp
-makes its defaults then. app/engine/src/burp_project/write/fresh.rs writes the
+makes its defaults then. app/project/src/burp_project/write/fresh.rs writes the
 same records.
 """
 import importlib.util

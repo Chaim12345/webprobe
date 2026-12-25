@@ -243,7 +243,7 @@ pub fn find(message: &[u8]) -> Found {
                 .to_ascii_lowercase()
                 .contains("chunked");
         if encoded {
-            let plain = crate::api_client::decoded_body(message);
+            let plain = webprobe_codec::codec::decoded_body(message);
             found.page(&plain[..plain.len().min(SCAN_MAX_BYTES)], None);
         } else {
             found.page(body, Some(head_len));

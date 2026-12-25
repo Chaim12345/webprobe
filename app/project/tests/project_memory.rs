@@ -7,7 +7,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use webprobe_engine_base::project::{self, ProjectData, ProjectHistory};
+use webprobe_project::project::{self, ProjectData, ProjectHistory};
 use webprobe_support::hist::HistEntry;
 
 struct Counting;

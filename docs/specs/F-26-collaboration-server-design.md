@@ -34,12 +34,12 @@ was executed.
 ### 2.1 The project file is the unit of persistence, and it is single-user
 
 - A project is one pretty-JSON document (`ProjectData`,
-  `app/engine/src/project.rs`): format version 2, or 3 when a
+  `app/project/src/project.rs`): format version 2, or 3 when a
   client-certificate key is named by keychain reference (#1026). It holds
   `history`, `issues`, `repeaters` and the rest of the tool state in one
   file.
 - Load/save is whole-file. `project_files::check`
-  (`app/engine/src/project_files.rs`) validates header, version and JSON
+  (`app/project/src/project_files.rs`) validates header, version and JSON
   before opening and refuses a damaged file rather than half-loading it.
 - `AGENTS.md` rules: new project-file fields need `#[serde(default)]` so
   older projects still load; a feature must work from the desktop app,

@@ -407,6 +407,14 @@ pub const ACTIONS: &[ActionDef] = &[
         "Ctrl+K",
         Support::Wired,
     ),
+    // Burp 2026.12.1 (#2102); its id there is not known.
+    a(
+        "paste_from_clipboard_history",
+        "Paste from clipboard history",
+        "Edit",
+        "Ctrl+Shift+V",
+        Support::Wired,
+    ),
 ];
 
 /// Everything the app may need to know about a key, independent of egui.
@@ -1228,8 +1236,9 @@ mod tests {
     #[test]
     fn table_matches_burp_user_defaults() {
         // 50 pairs in UserDefaults.json → user_options.misc.hotkeys, and
-        // quick search of 2026.12, which took Ctrl+K from the palette.
-        assert_eq!(ACTIONS.len(), 51);
+        // quick search of 2026.12, which took Ctrl+K from the palette, and
+        // the clipboard history of 2026.12.1.
+        assert_eq!(ACTIONS.len(), 52);
         let want = [
             ("send_to_repeater", "Ctrl+R"),
             ("toggle_proxy_interception", "Ctrl+T"),
@@ -1237,6 +1246,7 @@ mod tests {
             ("issue_repeater_request", "Ctrl+Space"),
             ("open_command_palette", "Ctrl+Shift+K"),
             ("open_quick_search", "Ctrl+K"),
+            ("paste_from_clipboard_history", "Ctrl+Shift+V"),
             ("go_to_previous_tab", "Ctrl+Minus"),
             ("go_to_next_tab", "Ctrl+Equals"),
             ("editor_copy_prettified", "Ctrl+Alt+C"),

@@ -2,7 +2,7 @@
 //! database (whole messages in each history row) and as a format 3 one (the
 //! body table). The table in docs/PROJECT-DATABASE.md comes from this:
 //!
-//! `cargo run --release -p webprobe-engine-base --example proj_bench -- N DIR`
+//! `cargo run --release -p webprobe-project --example proj_bench -- N DIR`
 //!
 //! With `walk` in place of DIR it measures reading a history of N rows in
 //! memory instead (the rows have no messages, so a million fit): a visit of
@@ -49,8 +49,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Instant;
 use webprobe_engine_base::net::Shared;
-use webprobe_engine_base::project::{self, HistoryItems, ProjectData, ProjectHistory};
 use webprobe_engine_base::search::{SearchOptions, SearchSource, SearchTools, search_all};
+use webprobe_project::project::{self, HistoryItems, ProjectData, ProjectHistory};
 use webprobe_session::history::{ProxyHistory, Row, Which};
 use webprobe_support::body::{Body, spill};
 use webprobe_support::hist::HistEntry;

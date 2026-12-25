@@ -108,6 +108,12 @@ fn title_fits(bar: egui::Rect, menus_right: f32, width: f32) -> bool {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = &ui.ctx().clone();
+    // The clipboard history comes before any text field: it takes the keys and
+    // gives the field the paste. When it is open, also before the shortcuts.
+    let listed = app.shell.clipboard.is_open();
+    if listed {
+        crate::clipboard_history::window(app, ctx);
+    }
     // M-06: key capture for the hotkey settings table comes first, so the
     // pressed chord becomes a binding instead of firing a command.
     if app.shell.hotkey_capture.is_some() {
@@ -153,6 +159,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         for idx in app.shell.shortcuts.handle(ctx) {
             run_shortcut(app, idx);
         }
+    }
+    if !listed {
+        crate::clipboard_history::window(app, ctx);
     }
     // Quick search, the command palette and the Settings window are drawn
     // above every tab.
@@ -234,7 +243,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     ui.menu_button("User settings", settings_menu::user_settings_menu);
                     ui.separator();
                     off(ui, "WebProbe Infiltrator");
-                    off(ui, "WebProbe Clickbandit");
+                    if ui.button("WebProbe Clickbandit").clicked() {
+                        app.eng.clickbandit.open();
+                        ui.close();
+                    }
                     if ui.button("WebProbe Collaborator client").clicked() {
                         app.tab = Tab::Collaborator;
                         ui.close();
