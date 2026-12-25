@@ -1126,12 +1126,7 @@ fn follow_switch(shared: &Arc<Shared>, row: &Arc<StandIn>, startup: bool) {
     }
 }
 
-/// Load every remembered extension, one after another, in order.
-pub fn load_all(shared: &Arc<Shared>) {
-    load_all_with(shared, load(), &webprobe_support::ext::load_ext_settings());
-}
-
-/// [`load_all`] for a given list and settings. With "Automatically reload
+/// Start the extensions of `list`, as `settings` say. With "Automatically reload
 /// extensions on startup" off (#1009), every extension is listed as not
 /// loaded and none is started. One that is switched off is listed in its
 /// place and not started (#1796).
@@ -1139,6 +1134,17 @@ pub fn load_all_with(
     shared: &Arc<Shared>,
     list: InstalledList,
     settings: &webprobe_support::ext::ExtSettings,
+) {
+    load_all_then(shared, list, settings, |_| ());
+}
+
+/// [`load_all_with`], and `then` once each extension has been started; not
+/// when there is none to start.
+fn load_all_then(
+    shared: &Arc<Shared>,
+    list: InstalledList,
+    settings: &webprobe_support::ext::ExtSettings,
+    then: impl FnOnce(&Arc<Shared>) + Send + 'static,
 ) {
     // Entries this build does not understand are kept for the next save
     // before anything else can return early (F-25). A load error goes to
@@ -1177,16 +1183,18 @@ pub fn load_all_with(
         // Each start says for itself what came of it.
         let _ = crate::jdk::java_fetching();
     });
-    start_all(shared, list, ask);
+    start_all(shared, list, ask, then);
 }
 
 /// Start the remembered extensions in the background, one after another. With
 /// `ask`, the user is to be asked for Java first: those that need it wait in
-/// their places, and hold up neither the others nor a save (#1753).
+/// their places, and hold up neither the others nor a save (#1753). `then`
+/// runs last, when each has been started.
 fn start_all(
     shared: &Arc<Shared>,
     list: Vec<Installed>,
     ask: Option<impl FnOnce() + Send + 'static>,
+    then: impl FnOnce(&Arc<Shared>) + Send + 'static,
 ) {
     let shared = Arc::clone(shared);
     crate::ext_host::with_host(&shared, |h| h.startup_loading = true);
@@ -1239,6 +1247,7 @@ fn start_all(
                 shared.wake();
             }
         }
+        then(&shared);
     });
 }
 
@@ -1429,6 +1438,7 @@ pub fn load_startup_extensions(
     shared: &Arc<Shared>,
     disable_extensions: bool,
     env: impl Fn(&str) -> Option<String>,
+    then: impl FnOnce(&Arc<Shared>) + Send + 'static,
 ) {
     if disable_extensions {
         return;
@@ -1481,7 +1491,8 @@ pub fn load_startup_extensions(
     // in the background. Burp's --disable-extensions skips them, and so does
     // WEBPROBE_NO_EXTENSIONS=1 (QA runs).
     if env("WEBPROBE_NO_EXTENSIONS").is_none() {
-        load_all(shared);
+        let settings = webprobe_support::ext::load_ext_settings();
+        load_all_then(shared, load(), &settings, then);
         // S-03: the enabled active Bambda scan checks run as extensions.
         crate::bambda_active::load_enabled_in_background(shared);
     }
@@ -1797,7 +1808,7 @@ mod tests {
         let ask = move || {
             let _ = asked.recv();
         };
-        start_all(&shared, list.clone(), Some(ask));
+        start_all(&shared, list.clone(), Some(ask), |_| ());
         wait_for("the others", || !current(&shared).loading);
         assert_eq!(names(&shared), ["needs.jar", "a"]);
         assert_eq!(state(&shared, 0), RunState::Changing);
@@ -2154,9 +2165,8 @@ mod tests {
     #[test]
     fn disable_extensions_blocks_all_startup_sources() {
         let shared = Shared::in_memory();
-        load_startup_extensions(&shared, true, |key| {
-            panic!("disabled extensions must not inspect startup source {key}")
-        });
+        let env = |key: &str| panic!("disabled extensions must not inspect startup source {key}");
+        load_startup_extensions(&shared, true, env, |_| ());
         crate::ext_host::with_host(&shared, |host| assert!(host.extensions.is_empty()));
         assert!(!shared.events.lock().iter().any(|e| e.contains("extension")));
     }
@@ -2165,11 +2175,12 @@ mod tests {
     #[test]
     fn an_empty_extension_jar_variable_loads_nothing() {
         let shared = Shared::in_memory();
-        load_startup_extensions(&shared, false, |key| match key {
+        let env = |key: &str| match key {
             "WEBPROBE_EXT_JAR" => Some("  ".into()),
             "WEBPROBE_NO_EXTENSIONS" => Some("1".into()),
             _ => None,
-        });
+        };
+        load_startup_extensions(&shared, false, env, |_| ());
         crate::ext_host::with_host(&shared, |host| assert!(host.extensions.is_empty()));
         assert!(!shared.events.lock().iter().any(|e| e.contains("Sidecar")));
     }
@@ -2177,10 +2188,11 @@ mod tests {
     #[test]
     fn enabled_startup_can_load_example_hook() {
         let shared = Shared::in_memory();
-        load_startup_extensions(&shared, false, |key| match key {
+        let env = |key: &str| match key {
             "WEBPROBE_EXT_TEST" | "WEBPROBE_NO_EXTENSIONS" => Some("1".into()),
             _ => None,
-        });
+        };
+        load_startup_extensions(&shared, false, env, |_| ());
         crate::ext_host::with_host(&shared, |host| assert_eq!(host.extensions.len(), 1));
     }
 

@@ -578,6 +578,10 @@ pub struct ExtSettings {
     /// "Automatically reload extensions on startup" (Burp's default: on).
     /// Off: the installed extensions are listed but not loaded at start.
     pub reload_on_startup: bool,
+    /// "Automatically update installed BApps on startup": ask the BApp Store
+    /// once the installed extensions are loaded, and install what is newer.
+    /// Off by default: it contacts the store and runs what it downloads.
+    pub update_bapps_on_startup: bool,
     /// Do not show the load dialog when an extension loads successfully.
     pub hide_reload_dialog: bool,
     /// "Folder for loading library JAR files (optional)".
@@ -592,6 +596,7 @@ impl Default for ExtSettings {
     fn default() -> Self {
         ExtSettings {
             reload_on_startup: true,
+            update_bapps_on_startup: false,
             hide_reload_dialog: false,
             java_library_dir: String::new(),
             jython_jar: String::new(),

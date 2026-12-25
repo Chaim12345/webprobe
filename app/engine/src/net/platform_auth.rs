@@ -12,7 +12,7 @@
 //! this module decides when. A request that already has an `Authorization`
 //! header of its own is never touched.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use webprobe_support::digest_auth::Challenge;
 use webprobe_upstream::ntlm::{self, Login, Version};
@@ -125,6 +125,9 @@ impl Credential {
 pub struct PlatformAuth {
     #[serde(default = "yes")]
     pub do_platform_authentication: bool,
+    /// Ask the user when a server still answers 401 ([`asked`]).
+    #[serde(default)]
+    pub prompt_on_authentication_failure: bool,
     #[serde(default)]
     pub credentials: Vec<Credential>,
 }
@@ -133,6 +136,7 @@ impl Default for PlatformAuth {
     fn default() -> Self {
         PlatformAuth {
             do_platform_authentication: true,
+            prompt_on_authentication_failure: false,
             credentials: Vec::new(),
         }
     }
@@ -158,9 +162,34 @@ pub struct PlatformAuthState {
     /// Servers that challenged and were answered: requests to them carry
     /// an answer from the start.
     challenged: Mutex<HashMap<(String, u16, bool), Remembered>>,
+    /// The servers to ask the user a credential for.
+    sign_ins: Mutex<SignIns>,
     /// Idle connections logged in with NTLM (`super::ntlm_auth`).
     pub(super) logged_in: Mutex<super::egress_state::IdleConns>,
 }
+
+#[derive(Default)]
+struct SignIns {
+    waiting: Vec<SignIn>,
+    /// Asked for already, and the user did not want to: not asked again
+    /// until the settings change.
+    declined: HashSet<(String, u16, bool)>,
+}
+
+/// A server that answered 401, and that the user is to be asked about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignIn {
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+    /// As [`Credential::auth_type`].
+    pub auth_type: &'static str,
+    /// The username that was refused; empty when none was sent.
+    pub username: String,
+}
+
+/// More servers than this do not wait for an answer at once.
+const SIGN_INS_MAX: usize = 20;
 
 /// What a server asked for.
 enum Remembered {
@@ -196,6 +225,7 @@ pub fn set(shared: &Shared, auth: PlatformAuth) {
     let slot = slot(shared);
     *slot.settings.lock() = auth;
     slot.challenged.lock().clear();
+    *slot.sign_ins.lock() = SignIns::default();
     // Logged in as someone the settings may no longer name.
     *slot.logged_in.lock() = Default::default();
 }
@@ -382,6 +412,97 @@ pub(crate) fn preemptive(
     with_authorization(request, &value)
 }
 
+/// `up` is what the user of the tool gets to see. When it is a 401 that a
+/// credential could answer, and the settings say so, the user is asked for
+/// one ([`asked`]); the request is not held up for it. `ours` says that the
+/// request's `Authorization` came from the settings: one the user wrote is
+/// theirs to change.
+pub(crate) fn finished(
+    shared: &Shared,
+    to: super::ntlm_auth::Server<'_>,
+    request: &[u8],
+    ours: bool,
+    up: &Upstream,
+) {
+    let slot = slot(shared);
+    let username = {
+        let settings = slot.settings.lock();
+        if !settings.prompt_on_authentication_failure || !settings.do_platform_authentication {
+            return;
+        }
+        (settings.credential(to.host)).map_or_else(String::new, |c| c.username)
+    };
+    let Some(resp) = up.resp.as_deref() else {
+        return;
+    };
+    let end = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
+    let head = String::from_utf8_lossy(&resp[..end]);
+    let mut lines = head.lines();
+    let status = lines.next().and_then(|l| l.split_whitespace().nth(1));
+    if status != Some("401") || (!ours && has_authorization(request)) {
+        return;
+    }
+    let challenges: Vec<&str> = lines
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("www-authenticate"))
+        .map(|(_, v)| v.trim())
+        .collect();
+    let offers = |scheme| challenges.iter().any(|v| challenge_at(v, scheme).is_some());
+    // The one that shows the password least comes first.
+    let auth_type = if offers("digest") {
+        "digest"
+    } else if super::ntlm_auth::wanted(resp) {
+        "NTLM_V2"
+    } else if offers("basic") {
+        "basic"
+    } else {
+        return;
+    };
+    let key = key(to.host, to.port, to.tls);
+    let mut sign_ins = slot.sign_ins.lock();
+    let known = |s: &SignIn| s.host == key.0 && s.port == to.port && s.tls == to.tls;
+    if sign_ins.declined.contains(&key)
+        || sign_ins.waiting.iter().any(known)
+        || sign_ins.waiting.len() >= SIGN_INS_MAX
+    {
+        return;
+    }
+    sign_ins.waiting.push(SignIn {
+        host: key.0,
+        port: to.port,
+        tls: to.tls,
+        auth_type,
+        username,
+    });
+    drop(sign_ins);
+    shared.wake();
+}
+
+/// The server to ask the user a credential for, if one waits.
+pub fn asked(shared: &Shared) -> Option<SignIn> {
+    slot(shared).sign_ins.lock().waiting.first().cloned()
+}
+
+/// The user does not want to sign in to `to` now.
+pub fn decline(shared: &Shared, to: &SignIn) {
+    let slot = slot(shared);
+    let mut sign_ins = slot.sign_ins.lock();
+    sign_ins.waiting.retain(|s| s != to);
+    sign_ins.declined.insert(key(&to.host, to.port, to.tls));
+}
+
+/// Put `credential` in the settings for the host it names, in place of the
+/// row for exactly that host, else before the others, so that it is the one
+/// used. The next request to the server signs in.
+pub fn sign_in(shared: &Shared, credential: Credential) {
+    let mut now = settings(shared);
+    let host = &credential.destination_host;
+    let same = |c: &Credential| c.destination_host.trim().eq_ignore_ascii_case(host);
+    now.credentials.retain(|c| !(c.enabled && same(c)));
+    now.credentials.insert(0, credential);
+    set(shared, now);
+}
+
 /// The request to send again when `up` is a 401 with a challenge the
 /// settings can answer; the server is remembered. `preempted` says the
 /// request's `Authorization` is one [`preemptive`] added. None when there
@@ -504,6 +625,7 @@ mod tests {
     fn auth(host: &str, kind: &str) -> PlatformAuth {
         PlatformAuth {
             do_platform_authentication: true,
+            prompt_on_authentication_failure: false,
             credentials: vec![Credential {
                 destination_host: host.into(),
                 auth_type: kind.into(),
@@ -705,12 +827,66 @@ mod tests {
     fn burps_section_reads_with_its_defaults() {
         let read: PlatformAuth = serde_json::from_value(serde_json::json!({
             "credentials": [{"destination_host": "h", "username": "u", "password": "p"}],
-            "prompt_on_authentication_failure": false,
+            "prompt_on_authentication_failure": true,
             "use_user_options": true
         }))
         .unwrap();
-        assert!(read.do_platform_authentication);
+        assert!(read.do_platform_authentication && read.prompt_on_authentication_failure);
         assert!(read.credentials[0].enabled && read.credentials[0].applied());
+    }
+
+    #[test]
+    fn a_401_asks_the_user_once_for_each_server_and_only_when_wanted() {
+        let shared = Shared::in_memory();
+        let to = |host| super::super::ntlm_auth::Server {
+            host,
+            port: 80,
+            tls: false,
+        };
+        let refused = response(CHALLENGE);
+        finished(&shared, to("app.example"), REQUEST, false, &refused);
+        assert_eq!(asked(&shared), None, "off by default");
+
+        let mut on = auth("*.example", "basic");
+        on.prompt_on_authentication_failure = true;
+        set(&shared, on);
+        let ok = response("HTTP/1.1 200 OK\r\n\r\n");
+        finished(&shared, to("app.example"), REQUEST, false, &ok);
+        let own = with_authorization(REQUEST, "Bearer x").unwrap();
+        finished(&shared, to("app.example"), &own, false, &refused);
+        assert_eq!(asked(&shared), None, "a header the user wrote is theirs");
+
+        for host in ["APP.example", "app.example", "other.example"] {
+            finished(&shared, to(host), &own, true, &refused);
+        }
+        let first = asked(&shared).unwrap();
+        assert_eq!(
+            (
+                first.host.as_str(),
+                first.auth_type,
+                first.username.as_str()
+            ),
+            ("app.example", "basic", "user")
+        );
+        decline(&shared, &first);
+        finished(&shared, to("app.example"), REQUEST, false, &refused);
+        let second = asked(&shared).unwrap();
+        assert_eq!(second.host, "other.example", "not asked again");
+
+        let with = Credential {
+            destination_host: second.host,
+            auth_type: second.auth_type.into(),
+            username: "admin".into(),
+            password: "pass".into(),
+            ..Credential::default()
+        };
+        sign_in(&shared, with.clone());
+        sign_in(&shared, with.clone());
+        assert_eq!(asked(&shared), None);
+        let now = settings(&shared);
+        assert_eq!(now.credentials.len(), 2, "one row for the host");
+        assert_eq!(now.credential("other.example"), Some(with));
+        assert_eq!(now.credential("app.example").unwrap().username, "user");
     }
 
     #[test]
