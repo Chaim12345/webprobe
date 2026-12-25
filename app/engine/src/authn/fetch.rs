@@ -35,11 +35,38 @@ impl Default for Fetch {
     }
 }
 
+/// Give each value in the query of `url` to `each`, which may change it. A
+/// part without a `=` is a value: it may be the key itself.
+pub(super) fn for_each_query_value(url: &mut String, each: &mut dyn FnMut(&mut String)) {
+    let Some((before, query)) = url.split_once('?') else {
+        return;
+    };
+    let parts: Vec<String> = (query.split('&'))
+        .map(|part| {
+            let (name, value) = match part.split_once('=') {
+                Some((name, value)) => (format!("{name}="), value),
+                None => (String::new(), part),
+            };
+            let mut value = value.to_string();
+            each(&mut value);
+            name + &value
+        })
+        .collect();
+    *url = format!("{before}?{}", parts.join("&"));
+}
+
+/// `url` without the values in its query, for `Debug`.
+pub(super) fn shown_url(url: &str) -> String {
+    let mut url = url.to_string();
+    for_each_query_value(&mut url, &mut |value| crate::signing::hide(value, "***"));
+    url
+}
+
 impl std::fmt::Debug for Fetch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names: Vec<&str> = self.headers.iter().map(|(name, _)| name.as_str()).collect();
         let shown: [(&str, &dyn std::fmt::Debug); 4] = [
-            ("url", &self.url),
+            ("url", &shown_url(&self.url)),
             ("method", &self.method),
             ("headers", &names),
             ("path", &self.path),

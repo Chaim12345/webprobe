@@ -559,17 +559,41 @@ impl Credential {
         }
     }
 
+    /// The URL a token is asked at, whose query may have a key.
+    fn token_url(&mut self) -> Option<&mut String> {
+        match self {
+            Credential::Bearer(Bearer { fetch, .. }) | Credential::ApiKey(ApiKey { fetch, .. }) => {
+                fetch.as_mut().map(|f| &mut f.url)
+            }
+            Credential::OAuth2(c) => Some(&mut c.token_url),
+            _ => None,
+        }
+    }
+
+    /// Give each setting that is a secret to `each`, which may change it:
+    /// the fields, then the values in the query of the token URL.
+    fn for_each_secret(&mut self, each: &mut dyn FnMut(&mut String)) {
+        self.secret_fields().into_iter().for_each(&mut *each);
+        if let Some(url) = self.token_url() {
+            fetch::for_each_query_value(url, each);
+        }
+    }
+
+    fn secrets(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        (self.clone()).for_each_secret(&mut |secret| out.push(secret.clone()));
+        out
+    }
+
     /// Whether any of the settings that are secrets is set.
     pub fn has_secrets(&self) -> bool {
-        (self.clone().secret_fields().iter()).any(|s| !s.is_empty())
+        self.secrets().iter().any(|s| !s.is_empty())
     }
 
     /// Hide the secrets, for an export or an answer to a tool. A
     /// `{{variable}}` reference stays.
     pub fn hide_secrets(&mut self, mask: &str) {
-        for secret in self.secret_fields() {
-            hide(secret, mask);
-        }
+        self.for_each_secret(&mut |secret| hide(secret, mask));
     }
 
     /// Whether a secret given to `old` would go to the same place, for the
@@ -577,7 +601,7 @@ impl Credential {
     fn same_but_for_secrets(&self, old: &Credential) -> bool {
         let bare = |credential: &Credential| {
             let mut bare = credential.clone();
-            bare.secret_fields().into_iter().for_each(String::clear);
+            bare.for_each_secret(&mut String::clear);
             bare
         };
         bare(self) == bare(old)
@@ -590,8 +614,7 @@ impl Credential {
         if std::mem::discriminant(self) != std::mem::discriminant(old) {
             return !self.has_secrets();
         }
-        let (mut new, mut old) = (self.clone(), old.clone());
-        (new.secret_fields().iter().zip(old.secret_fields()))
+        (self.secrets().iter().zip(old.secrets()))
             .any(|(new, old)| new.is_empty() && !old.is_empty())
     }
 
@@ -604,12 +627,13 @@ impl Credential {
         if !self.same_but_for_secrets(old) {
             return false;
         }
-        let mut old = old.clone();
-        for (new, old) in self.secret_fields().into_iter().zip(old.secret_fields()) {
+        let mut old = old.secrets().into_iter();
+        self.for_each_secret(&mut |new| {
+            let old = old.next().unwrap_or_default();
             if new.is_empty() {
-                new.clone_from(old);
+                *new = old;
             }
-        }
+        });
         true
     }
 
