@@ -30,11 +30,7 @@ pub fn host_of(parts: &util::HttpParts, default_port: u16) -> (String, u16) {
 
 pub fn path_of(parts: &util::HttpParts) -> String {
     if parts.path.starts_with("http://") {
-        // origin-form conversion happens upstream; log absolute form
-        if let Some(slash) = parts.path["http://".len()..].find('/') {
-            return parts.path["http://".len() + slash..].to_string();
-        }
-        return "/".into();
+        return util::target_path(&parts.path).into_owned();
     }
     if parts.path.is_empty() {
         "/".into()

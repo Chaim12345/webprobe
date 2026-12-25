@@ -51,19 +51,24 @@ pub fn admit(app: &App, path: &str, data: &mut ProjectData, answer: Option<Answe
     }
     trust::hold_back(data);
     app.shared.log(&format!(
-        "{path} was not saved by WebProbe on this computer. Switched off or taken out:"
+        "{path} was not saved by WebProbe on this computer. Switched off or held back:"
     ));
     for risk in &risks {
         app.shared.log(&format!("  {risk}"));
     }
+    if data.held_back.is_some() {
+        app.shared.log(HELD_WHERE);
+    }
     feedback::toast(
         Level::Warn,
         format!(
-            "Opened without {} of the project's settings; the event log lists them. The next save writes the project without them.",
+            "Opened without {} of the project's settings; the event log lists them. They stay in the project, out of force.",
             risks.len()
         ),
     );
 }
+
+const HELD_WHERE: &str = "What has no switch of its own is kept in the project: Settings > Suite > Project file puts it in force or deletes it.";
 
 /// The open question, over whichever view is shown. Called every frame.
 pub fn window(app: &mut App, ctx: &egui::Context) {
@@ -90,7 +95,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 ui.label(format!("\u{2022} {risk}"));
             }
             ui.add_space(4.0);
-            ui.label("Trust it only if you know who made it. Without these settings the project opens with its recorded items, and the next save writes the file without them.");
+            ui.label("Trust it only if you know who made it. Without these settings the project opens with its recorded items. They stay in it, out of force, until you switch them on or put them back.");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button("Open without them").clicked() {

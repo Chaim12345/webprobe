@@ -32,6 +32,10 @@ pub enum TaskKind {
     /// New scan > Crawl (#1153): crawl from the URLs and fill the site map;
     /// nothing is audited.
     Crawl { urls: Vec<String> },
+    /// Send requests, then actively audit what came of them: a scan of an
+    /// API definition (#2006). It is an `Audit` once they are sent; before
+    /// that a project does not keep it.
+    Send(SendFirst),
     /// An agentic task (F-22 D1): the engine's agent loop runs it on a
     /// dedicated worker, never on the scan runner, and the agent journal
     /// is its durable record - it is never saved with the project.
@@ -46,9 +50,22 @@ impl TaskKind {
             TaskKind::Single { .. } => "single",
             TaskKind::CrawlAudit { .. } => "crawl_audit",
             TaskKind::Crawl { .. } => "crawl",
+            TaskKind::Send(_) => "api_scan",
             TaskKind::Agent(_) => "agent",
         }
     }
+}
+
+/// Sends requests and gives their exchanges. It asks before each one whether
+/// to go on, which also waits while the task is paused.
+pub type SendRequests = dyn Fn(&dyn Fn() -> bool) -> Vec<HistEntry> + Send + Sync;
+
+/// The requests a task sends before it audits them.
+#[derive(Clone)]
+pub struct SendFirst {
+    /// How many there are.
+    pub count: usize,
+    pub send: std::sync::Arc<SendRequests>,
 }
 
 /// An agentic task's specification (F-22 D1, design 5.1). The engine

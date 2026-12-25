@@ -1082,7 +1082,9 @@ fn proxy_history_with_browser_launcher(
         table::Column::new("Extension", 66.0),
         table::Column::new("Title", 96.0),
         table::Column::new("Notes", 50.0),
-        table::Column::new("TLS", 38.0),
+        // #1709: the protocol agreed with the server ("TLS 1.2"); the
+        // cipher suite is in the cell's tooltip.
+        table::Column::new("TLS", 56.0),
         table::Column::new("IP", 90.0),
         table::Column::new("Cookies", 64.0),
         table::Column::new("Time", 140.0),
@@ -1258,6 +1260,8 @@ fn proxy_history_with_browser_launcher(
                 }
                 HistoryRowBackground::Zebra | HistoryRowBackground::Plain => {}
             }
+            // #1709: what the TLS cell shows, and its tooltip.
+            let mut tls: Option<(String, String)> = None;
             let row = ui
                 .horizontal(|ui| {
                     let tick = |b: bool| {
@@ -1271,6 +1275,7 @@ fn proxy_history_with_browser_launcher(
                         Some(k) if selected != Some(e.id) => highlight_colours(k).1,
                         _ => theme::ink_dim(),
                     });
+                    tls = net::tls_seen::column(&ext_shared, e.https, &e.host, e.port);
                     let mut cells = vec![
                         (0, e.id.to_string(), ink),
                         (1, history_host(e), ink),
@@ -1299,7 +1304,11 @@ fn proxy_history_with_browser_launcher(
                             },
                             ink,
                         ),
-                        (12, tick(e.https), ink),
+                        (
+                            12,
+                            (tls.as_ref()).map_or_else(|| tick(e.https), |t| t.0.clone()),
+                            ink,
+                        ),
                         (13, e.ip.clone(), ink),
                         (14, e.cookies.clone(), ink),
                         (15, crate::timefmt::display_time(e.ts), ink),
@@ -1324,6 +1333,9 @@ fn proxy_history_with_browser_launcher(
                 })
                 .response
                 .interact(egui::Sense::click());
+            if let Some((_, agreed)) = &tls {
+                table::tls_cell_tooltip(ui, &columns, &col_state, &row, 12, agreed);
+            }
             if row.clicked() {
                 selected = Some(e.id);
                 let m = ui.input(|i| i.modifiers);

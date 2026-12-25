@@ -24,8 +24,19 @@ agent = []
 f26 = ["webprobe-support/f26"]
 # #1709: a second upstream TLS connector (vendored OpenSSL) for servers
 # that speak only TLS 1.0/1.1 or old cipher suites. Off by default; used
-# only for the hosts the user lists.
-legacy-tls = ["dep:openssl"]
+# only for the hosts the user lists. `openssl-src` is named so that its
+# features put the suites OpenSSL leaves out by default into the build
+# (see the build dependencies).
+legacy-tls = ["dep:openssl", "dep:openssl-src"]
+
+# #1709: nothing here is built by this crate (it has no build script).
+# `openssl-src` is the build dependency of `openssl-sys` that compiles the
+# vendored OpenSSL; naming it here turns on the features that add the old
+# cipher suites to that one build: RC4 and 3DES (`weak-crypto`), IDEA, SEED
+# and Camellia. Cargo keeps one set of features for a build dependency, so
+# this must stay a build dependency to reach it.
+[build-dependencies]
+openssl-src = { version = "400", optional = true, features = ["weak-crypto", "idea", "seed", "camellia"] }
 
 [dependencies]
 webprobe-bambda = { path = "../bambda" }
