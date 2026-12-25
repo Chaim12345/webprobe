@@ -2523,6 +2523,12 @@ pub fn cookie_jar_users_from_options(json: &Value, notes: &mut Vec<String>) -> O
             skipped = true;
             continue;
         };
+        session_rules::jar_rule_notes(&format!("{KEY}.rules[{i}]"), rule, notes);
+        if scope.iter().any(|tool| !tool.is_string()) {
+            notes.push(format!(
+                "{KEY}.rules[{i}].tools_scope: what is not text is left out"
+            ));
+        }
         let before = tools.len();
         let mut served = false;
         for tool in scope.iter().filter_map(Value::as_str) {
@@ -2939,14 +2945,13 @@ pub fn out_of_scope_from_options(
     rules.remove("scope_option");
     let custom = scope_from_options(&json!({ "target": { "scope": rules } }), &mut custom_notes)
         .unwrap_or_default();
-    // The custom rules only matter when they are the ones in use.
-    if scope == crate::net::OutOfScopeScope::Custom {
-        notes.extend(
-            custom_notes
-                .into_iter()
-                .map(|n| n.replace("target.scope", KEY)),
-        );
-    }
+    // That nothing is in the custom scope matters only when it is in use.
+    let in_use = scope == crate::net::OutOfScopeScope::Custom;
+    notes.extend(
+        (custom_notes.into_iter())
+            .filter(|n| in_use || !n.contains(NO_INCLUDE_RULE))
+            .map(|n| n.replace("target.scope", KEY)),
+    );
     Some(crate::net::OutOfScopeRequests {
         drop_all,
         scope,
@@ -3126,12 +3131,15 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
             });
         }
         scope = ScopeRules::with_advanced(simple, advanced, advanced_mode);
-        notes.push(
-            "target.scope has no enabled include rule: nothing is in scope, as in Burp".to_string(),
-        );
+        notes.push(format!(
+            "target.scope {NO_INCLUDE_RULE}: nothing is in scope, as in Burp"
+        ));
     }
     Some(scope)
 }
+
+/// What `scope_from_options` says of a scope that lets nothing in.
+const NO_INCLUDE_RULE: &str = "has no enabled include rule";
 
 /// Host labels before the host of a simple rule with `include_subdomains`.
 const SUBDOMAINS: &str = "([A-Za-z0-9_-]+\\.)*";
@@ -4143,21 +4151,116 @@ pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &m
     }
 }
 
-/// Read a user options JSON into `api`; unknown sections are noted.
+/// What of `user_options.misc` WebProbe reads: the REST API's settings
+/// ([`apply_user_options`]) and its own tool settings, which the desktop
+/// app reads.
+const USER_MISC: [&str; 2] = ["api", "webprobe_tools"];
+/// The same for `user_options.misc.api`: whether [`apply_user_options`] can
+/// take this value for this key.
+fn reads_api_setting(key: &str, value: &Value) -> bool {
+    match key {
+        "address" => value.is_null() || value.is_string(),
+        "listen_mode" => value.is_string(),
+        "dashboard_only" | "enabled" | "insecure_mode" => value.is_boolean(),
+        "keys" => (value.as_array()).is_some_and(|keys| keys.iter().all(Value::is_string)),
+        "port" => value.is_u64(),
+        _ => false,
+    }
+}
+
+/// The same for `user_options.connections` ([`apply_user_connections`]).
+const USER_CONNECTIONS: [(&str, &[&str]); 3] = [
+    ("platform_authentication", &[]),
+    (
+        "socks_proxy",
+        &[
+            "dns_over_socks",
+            "host",
+            "host_bypass_list",
+            "password",
+            "port",
+            "use_proxy",
+            "username",
+        ],
+    ),
+    ("upstream_proxy", &["servers"]),
+];
+
+/// Name every setting of the user options that nothing reads. Burp has far
+/// more of them than any capture shows, so what is known is what is read,
+/// not what Burp has.
+fn note_unread_user_options(user_options: &Map<String, Value>, notes: &mut Vec<String>) {
+    let mut unread = |path: String| {
+        notes.push(format!("unsupported setting `user_options.{path}` ignored"));
+    };
+    for (key, value) in user_options {
+        // `webprobe` (the desktop's own settings) is read by the desktop app.
+        if !["misc", "connections", "webprobe"].contains(&key.as_str()) {
+            for path in setting_paths(value) {
+                unread(format!("{key}{path}"));
+            }
+        }
+    }
+    let section = |name: &str| user_options.get(name).and_then(Value::as_object);
+    for (key, value) in section("misc").into_iter().flatten() {
+        if !USER_MISC.contains(&key.as_str()) {
+            for path in setting_paths(value) {
+                unread(format!("misc.{key}{path}"));
+            }
+        }
+    }
+    let api = section("misc").and_then(|misc| misc.get("api"));
+    for (key, value) in api.and_then(Value::as_object).into_iter().flatten() {
+        if !reads_api_setting(key, value) {
+            unread(format!("misc.api.{key}"));
+        }
+    }
+    for (key, value) in section("connections").into_iter().flatten() {
+        match USER_CONNECTIONS.iter().find(|(name, _)| name == key) {
+            None => {
+                for path in setting_paths(value) {
+                    unread(format!("connections.{key}{path}"));
+                }
+            }
+            // Its own reader names what it does not take.
+            Some((_, [])) => {}
+            Some((_, read)) => {
+                let keys = value.as_object().into_iter().flat_map(Map::keys);
+                for name in keys.filter(|name| !read.contains(&name.as_str())) {
+                    unread(format!("connections.{key}.{name}"));
+                }
+            }
+        }
+    }
+}
+
+/// The settings below `value`, each as `.key.key`; one empty path when it is
+/// a setting itself. A list is one setting.
+fn setting_paths(value: &Value) -> Vec<String> {
+    match value.as_object().filter(|map| !map.is_empty()) {
+        None => vec![String::new()],
+        Some(map) => (map.iter())
+            .flat_map(|(key, value)| {
+                let below = setting_paths(value).into_iter();
+                below.map(move |path| format!(".{key}{path}"))
+            })
+            .collect(),
+    }
+}
+
+/// Read a user options JSON into `api`; what is not read is named.
 pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<String>) {
     let Some(user_options) = json.get("user_options").and_then(Value::as_object) else {
         notes.push("no `user_options` section; ignored".to_string());
         return;
     };
-    for section in user_options.keys() {
-        // `connections` is read by [`apply_connections`], `webprobe` (the
-        // desktop's own settings) by the desktop app.
-        if section != "misc" && section != "connections" && section != "webprobe" {
-            notes.push(format!(
-                "unsupported user_options section `{section}` ignored"
-            ));
-        }
+    let root = json.as_object().into_iter().flat_map(Map::keys);
+    for section in root.filter(|key| *key != "user_options") {
+        notes.push(format!(
+            "`{section}` is not a section of user options; ignored"
+        ));
     }
+    note_unread_user_options(user_options, notes);
     let misc = user_options.get("misc").and_then(Value::as_object).cloned();
     let Some(api_obj) = misc
         .as_ref()

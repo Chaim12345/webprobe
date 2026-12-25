@@ -394,6 +394,12 @@ pub fn apply_options(json: &Value, settings: &mut ToolSettings, notes: &mut Vec<
         match value.as_str() {
             Some(kind) => {
                 settings.collaborator_off = kind == "none";
+                if !["none", "default"].contains(&kind) {
+                    notes.push(format!(
+                        "{} = {kind:?} is not read: the Collaborator server set in WebProbe stays",
+                        dotted(path)
+                    ));
+                }
                 seen = true;
             }
             None => notes.push(format!("{} is not a string; ignored", dotted(path))),
