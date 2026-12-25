@@ -348,7 +348,7 @@ impl PointCheck for ServerSideJsInjection {
             webprobe_variations::Accuracy::Normal => 3,
             webprobe_variations::Accuracy::MinimizeFalsePositives => 6,
         };
-        let kind = ValueKind::of(&ip.value, crate::scan::insertion::value_is_json);
+        let kind = ValueKind::of(&ip.decoded_value(), crate::scan::insertion::value_is_json);
         let list = ssjs::payloads(&ip.value, speed, kind);
         let mut sender = PointSender::new(cx, ip, &cfg);
         let mut canary = || crate::scan::active_checks::rnd_alnum(5);
@@ -639,18 +639,23 @@ mod look_tests {
                     let head = String::from_utf8_lossy(&buf[..n]).into_owned();
                     let line = head.lines().next().unwrap_or("").to_string();
                     let mut answer = "200 OK";
+                    let mut slept = None;
                     if let Some((_, rest)) = line.split_once("sleep-") {
                         answer = status(timed.fetch_add(1, Ordering::SeqCst));
                         let digits: String =
                             rest.chars().take_while(char::is_ascii_digit).collect();
                         if sleeps && answer == "200 OK" {
-                            std::thread::sleep(UNIT * digits.parse().unwrap_or(0));
+                            let time = UNIT * digits.parse().unwrap_or(0);
+                            std::thread::sleep(time);
+                            slept = Some(came + time);
                         }
                     }
                     log.lock().unwrap().push(Seen {
                         line,
                         came,
-                        answered: Instant::now(),
+                        // A slow machine wakes late, when the client may have
+                        // given up on the answer.
+                        answered: slept.unwrap_or_else(Instant::now),
                     });
                     let _ = s.write_all(
                         format!(
@@ -662,6 +667,21 @@ mod look_tests {
             }
         });
         (port, seen)
+    }
+
+    /// What the server saw, once it has seen `timed` timed requests: it notes
+    /// one when it answers, which can be after the client gave up on it.
+    fn seen_with(seen: &Mutex<Vec<Seen>>, timed: usize) -> Vec<Seen> {
+        let from = Instant::now();
+        loop {
+            let now = seen.lock().unwrap().clone();
+            if now.iter().filter(|s| s.timed()).count() >= timed
+                || from.elapsed() > Duration::from_secs(5)
+            {
+                return now;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn context(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
@@ -717,7 +737,7 @@ mod look_tests {
         let shared = crate::net::Shared::in_memory();
         let cx = context(&shared, port);
         assert!(matches!(test_under_load(&cx), Outcome::Hit(_)));
-        let seen = seen.lock().unwrap().clone();
+        let seen = seen_with(&seen, 6);
         let beside = |probe: &Seen| {
             (seen.iter())
                 .filter(|other| !other.timed() && other.overlaps(probe))
@@ -775,7 +795,7 @@ mod look_tests {
             .lock()
             .parallel_timing = true;
         assert!(matches!(test(&context(&shared, port)), Outcome::Hit(_)));
-        assert_eq!(seen.lock().unwrap().len(), 5);
+        assert_eq!(seen_with(&seen, 5).len(), 5);
     }
 
     /// The wait for a place in the pool is not the target's delay.

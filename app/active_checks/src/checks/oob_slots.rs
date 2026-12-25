@@ -24,7 +24,7 @@ pub(super) fn slots_for(
             out.push(format!("#{i}:x5u"));
         }
         if check_applies(&XmlInjectionOob, ip, config)
-            && active_checks::xml_oob_applies(&ip.kind, &ip.value)
+            && active_checks::xml_oob_applies(&ip.kind, &ip.decoded_value())
         {
             out.push(format!("#{i}:xsd"));
             out.push(format!("#{i}:xi"));

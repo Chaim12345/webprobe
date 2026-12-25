@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{ApiDefError, ApiRequest, requests};
+use super::{ApiDefError, ApiRequest, requests, requests_at};
 
 fn text(r: &ApiRequest) -> String {
     String::from_utf8_lossy(&r.raw).into_owned()
@@ -264,4 +264,70 @@ fn recursive_schemas_end_quickly() {
         "children": {"type": "array", "items": {"$ref": "#/components/schemas/s0"}}}});
     doc["components"]["schemas"] = json!({"s0": own});
     assert_eq!(body(&all(&doc)[0]), r#"{"children":[],"name":"string"}"#);
+}
+
+/// A definition a crawl found: its servers are read as the specifications say.
+#[test]
+fn a_found_definition_is_placed_at_its_own_url() {
+    let first = |doc: Value, url: &str| {
+        let r = requests_at(&doc.to_string(), url).unwrap().remove(0);
+        let raw = text(&r);
+        let host = raw.lines().find_map(|l| l.strip_prefix("Host: ")).unwrap();
+        let scheme = if r.https { "https" } else { "http" };
+        format!("{scheme}://{host}{}", target(&r))
+    };
+    let paths = json!({"/pets": {"get": {}}});
+    let v3 = |servers: Value| json!({"openapi": "3.0.3", "servers": servers, "paths": paths});
+    let at = "http://api.test:8080/docs/openapi.json";
+    for (servers, want) in [
+        (json!([]), "http://api.test:8080/pets"),
+        (json!([{"url": "/v1"}]), "http://api.test:8080/v1/pets"),
+        (json!([{"url": "../v2/"}]), "http://api.test:8080/v2/pets"),
+        (
+            json!([{"url": "https://prod.test/v1"}, {"url": "http://api.test:8080/v1"}]),
+            "http://api.test:8080/v1/pets",
+        ),
+        (
+            json!([{"url": "https://prod.test/v1"}]),
+            "https://prod.test/v1/pets",
+        ),
+        (
+            json!([{"url": "/{stage}", "variables": {"stage": {"default": "dev"}}}]),
+            "http://api.test:8080/dev/pets",
+        ),
+    ] {
+        assert_eq!(first(v3(servers.clone()), at), want, "{servers}");
+    }
+    let v2 = |more: Value| {
+        let mut doc = json!({"swagger": "2.0", "basePath": "/v1", "paths": paths});
+        for (k, v) in more.as_object().unwrap() {
+            doc[k] = v.clone();
+        }
+        doc
+    };
+    for (more, want) in [
+        (json!({}), "http://api.test:8080/v1/pets"),
+        (
+            json!({"schemes": ["https"]}),
+            "http://api.test:8080/v1/pets",
+        ),
+        (
+            json!({"host": "api.test:8080", "schemes": ["https", "http"]}),
+            "http://api.test:8080/v1/pets",
+        ),
+        (
+            json!({"host": "prod.test", "schemes": ["https"]}),
+            "https://prod.test/v1/pets",
+        ),
+    ] {
+        assert_eq!(first(v2(more.clone()), at), want, "{more}");
+    }
+    let own = json!({"openapi": "3.0.3", "paths": {"/a": {"get": {"servers": [{"url": "/x"}]}}}});
+    assert_eq!(first(own, at), "http://api.test:8080/x/a");
+    let script = json!({"swaggerDoc": v2(json!({})), "customOptions": {}});
+    assert_eq!(first(script, at), "http://api.test:8080/v1/pets");
+    assert!(matches!(
+        requests_at(r#"{"name": "x"}"#, at),
+        Err(ApiDefError::Unknown(_))
+    ));
 }

@@ -24,6 +24,16 @@ const BUDGET: Duration = Duration::from_millis(250);
 /// Most entries one issue lists.
 const MAX_LISTED: usize = 100;
 
+/// When the time for one response is over. The patterns are prepared first:
+/// that is done once, and on a busy machine it can take longer than
+/// [`BUDGET`], which would leave the first script unread.
+fn after_preparing(patterns: &[&LazyLock<Regex>]) -> Instant {
+    for pattern in patterns {
+        LazyLock::force(pattern);
+    }
+    Instant::now() + BUDGET
+}
+
 pub const CH_JS_SECRETS: CheckDef = CheckDef {
     id: "passive.js-secrets",
     name: "Secret in script",
@@ -154,10 +164,10 @@ struct Found<'a> {
 
 /// The secrets of `text`. A private key is the material after its opening
 /// line; an opening line alone (a PEM parser names it) is not one.
-fn find_secrets(text: &str, deadline: Option<Instant>) -> Vec<Found<'_>> {
+fn find_secrets(text: &str, budget: Option<Duration>) -> Vec<Found<'_>> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for hit in js_recon::secret_hits(text, deadline) {
+    for hit in js_recon::secret_hits(text, budget) {
         let value = if hit.kind == "Private key" {
             let after = &text[hit.start + hit.value.len()..];
             let mut end = after.len().min(16 * 1024);
@@ -273,7 +283,7 @@ fn report(
 
 pub fn secrets(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     let Some(s) = script(cx) else { return };
-    let found = find_secrets(&s.text, Some(Instant::now() + BUDGET));
+    let found = find_secrets(&s.text, Some(BUDGET));
     if found.is_empty() {
         return;
     }
@@ -500,7 +510,7 @@ fn package_of(specifier: &str) -> Option<String> {
     (NAME.is_match(&name) && !NODE_MODULES.contains(&name.as_str())).then_some(name)
 }
 
-fn packages(s: &Script, deadline: Instant) -> BTreeSet<String> {
+fn packages(s: &Script) -> BTreeSet<String> {
     static IMPORT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?:\brequire\s*\(\s*|\bimport\s*\(\s*|\bimport\s*|\b(?:import|export)\b[^;'"()=]{0,300}?\bfrom\s*)["']([^"'\s]{1,214})["']"#,
@@ -511,6 +521,7 @@ fn packages(s: &Script, deadline: Instant) -> BTreeSet<String> {
     static FOLDER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"node_modules/((?:@[^/"'\\\s]+/)?[^/"'\\\s]+)/"#).expect("folder pattern")
     });
+    let deadline = after_preparing(&[&IMPORT, &FOLDER]);
     let mut out = BTreeSet::new();
     let imports = (s.kind != Kind::SourceMap).then(|| IMPORT.captures_iter(&s.text));
     for c in imports
@@ -528,7 +539,7 @@ fn packages(s: &Script, deadline: Instant) -> BTreeSet<String> {
 
 pub fn npm_packages(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     let Some(s) = script(cx) else { return };
-    let names = packages(s, Instant::now() + BUDGET);
+    let names = packages(s);
     if names.is_empty() {
         return;
     }
@@ -581,11 +592,12 @@ fn address_class(host: &str, path: &str) -> Option<&'static str> {
     )
 }
 
-fn addresses(text: &str, deadline: Instant) -> BTreeSet<(&'static str, String)> {
+fn addresses(text: &str) -> BTreeSet<(&'static str, String)> {
     static URL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)\b(https?|wss?|s3|gs)://([a-z0-9._-]+)(?::[0-9]+)?(/[^\s"'`<>\\]*)?"#)
             .expect("url pattern")
     });
+    let deadline = after_preparing(&[&URL]);
     let mut out = BTreeSet::new();
     for c in URL.captures_iter(text) {
         if Instant::now() >= deadline || out.len() >= 1_000 {
@@ -610,7 +622,7 @@ fn addresses(text: &str, deadline: Instant) -> BTreeSet<(&'static str, String)> 
 
 pub fn cloud_urls(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     let Some(s) = script(cx) else { return };
-    let found = addresses(&s.text, Instant::now() + BUDGET);
+    let found = addresses(&s.text);
     if found.is_empty() {
         return;
     }
@@ -650,7 +662,7 @@ fn registered_domain(host: &str) -> Option<String> {
     (n >= take).then(|| labels[n - take..].join("."))
 }
 
-fn named_subdomains(text: &str, host: &str, deadline: Instant) -> BTreeSet<String> {
+fn named_subdomains(text: &str, host: &str) -> BTreeSet<String> {
     static NAME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.){2,}[a-z]{2,24}\b")
             .expect("host name pattern")
@@ -661,6 +673,7 @@ fn named_subdomains(text: &str, host: &str, deadline: Instant) -> BTreeSet<Strin
         return out;
     };
     let suffix = format!(".{domain}");
+    let deadline = after_preparing(&[&NAME]);
     for m in NAME.find_iter(text) {
         if Instant::now() >= deadline || out.len() >= 1_000 {
             break;
@@ -675,7 +688,7 @@ fn named_subdomains(text: &str, host: &str, deadline: Instant) -> BTreeSet<Strin
 
 pub fn subdomains(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     let Some(s) = script(cx) else { return };
-    let names = named_subdomains(&s.text, &cx.e.host, Instant::now() + BUDGET);
+    let names = named_subdomains(&s.text, &cx.e.host);
     if names.is_empty() {
         return;
     }

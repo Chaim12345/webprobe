@@ -22,6 +22,8 @@ mod agent_artex_tests;
 #[cfg(test)]
 mod agent_loop_tests;
 #[cfg(test)]
+mod api_definition_tests;
+#[cfg(test)]
 mod bcheck_library_tests;
 #[cfg(test)]
 mod fuzz_tests;

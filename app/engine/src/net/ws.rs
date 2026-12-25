@@ -1077,6 +1077,10 @@ pub fn handle_websocket<C: ProxyIo>(
 ) {
     let parts = util::parse_http(&req);
     let (host, port) = host_of(&parts, default_port);
+    if super::engine::redirect_forces_tls(&shared, listener_port(&client, &shared)) {
+        // The listener's redirect asks for TLS to the server.
+        return handle_tls_websocket(&shared, &mut client, req, host, port);
+    }
     let req_session = match apply_session_rules(&shared, &req, default_port, false) {
         Ok(request) => request,
         Err(error) => {

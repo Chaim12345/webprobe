@@ -563,13 +563,17 @@ pub fn listener_port<S: ProxyIo + ?Sized>(stream: &S, shared: &Shared) -> u16 {
 }
 
 pub fn upstream_target(shared: &Shared, listener: u16, host: &str, port: u16) -> (String, u16) {
-    shared
-        .listen
-        .redirects
-        .lock()
-        .get(&listener)
-        .cloned()
-        .unwrap_or_else(|| (host.to_string(), port))
+    match shared.listen.redirects.lock().get(&listener) {
+        Some(to) => (to.host.clone(), to.port),
+        None => (host.to_string(), port),
+    }
+}
+
+/// Whether the listener's redirect asks for TLS to the server, whatever the
+/// client used ("Force use of TLS").
+pub(super) fn redirect_forces_tls(shared: &Shared, listener: u16) -> bool {
+    let redirects = shared.listen.redirects.lock();
+    redirects.get(&listener).is_some_and(|to| to.force_tls)
 }
 
 /// Whether a request for `host:port` that came in on `stream` would be sent
@@ -724,8 +728,17 @@ pub fn handle_conn(shared: Arc<Shared>, stream: TcpStream) {
     let _ = stream.set_read_timeout(webprobe_support::dns::socket_timeout(
         webprobe_support::dns::read_timeout_ms(),
     ));
-    serve_plain(shared, stream, Vec::new(), 80);
+    let mut first = [0u8; 1];
+    match stream.peek(&mut first) {
+        Ok(1) if first[0] == TLS_HANDSHAKE => super::direct_tls::serve(shared, stream),
+        Ok(1) => serve_plain(shared, stream, Vec::new(), 80),
+        // Closed, or silent for too long.
+        _ => {}
+    }
 }
+
+/// The type of a TLS record that starts a handshake: its first byte.
+const TLS_HANDSHAKE: u8 = 0x16;
 
 /// Cleartext request serving for direct proxy traffic and cleartext CONNECT
 /// tunnels alike: pipelined requests under strict framing, intercept,
@@ -956,30 +969,73 @@ pub fn handle_connect(shared: Arc<Shared>, stream: TcpStream, host: String, port
 /// start of the TLS handshake when the client did not wait for the 200).
 pub fn handle_connect_pending(
     shared: Arc<Shared>,
+    stream: TcpStream,
+    host: String,
+    port: u16,
+    pending: Vec<u8>,
+) {
+    serve_tunnel(shared, stream, host, port, pending, Opened::ByConnect);
+}
+
+/// How a client came to speak TLS to the proxy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Opened {
+    /// It sent CONNECT, and waits for the answer.
+    ByConnect,
+    /// It started TLS at once: it knows of no proxy, and an HTTP answer
+    /// would not be read as one.
+    Directly,
+}
+
+impl Opened {
+    /// Answer CONNECT. False when the client is gone.
+    fn answer(self, stream: &mut TcpStream, answer: &[u8]) -> bool {
+        self == Self::Directly || stream.write_all(answer).is_ok()
+    }
+}
+
+const TUNNEL_OPEN: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
+const TUNNEL_FAILED: &[u8] = b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n";
+
+/// Serve a client that speaks, or is about to speak, to `host` on `port`.
+/// `pending` is what was read from it already.
+pub(super) fn serve_tunnel(
+    shared: Arc<Shared>,
     mut stream: TcpStream,
     host: String,
     port: u16,
     pending: Vec<u8>,
+    opened: Opened,
 ) {
     // SSL pass-through: matching hosts get a byte-relay tunnel, not MITM.
     let bypassed = super::tls_pass::passes(&shared.egress.tls_bypass.lock(), &host, port);
     let listener = stream.local_addr().map_or(0, |a| a.port());
     if bypassed || passes_out_of_scope(&shared, listener, &host, port) {
-        let config = shared.upstream_for(&host);
-        let mut upstream = match webprobe_upstream::upstream::connect_target(&config, &host, port) {
+        // A client that knows of no proxy goes where the listener sends it,
+        // and never back to the listener.
+        let (to, to_port) = match opened {
+            Opened::ByConnect => (host.clone(), port),
+            Opened::Directly => upstream_target(&shared, listener, &host, port),
+        };
+        if opened == Opened::Directly && is_own_listener(&shared, &stream, &to, to_port) {
+            shared.log(&format!(
+                "TLS pass-through to {to}:{to_port} leads back to this listener; closed"
+            ));
+            return;
+        }
+        let config = shared.upstream_for(&to);
+        let mut upstream = match webprobe_upstream::upstream::connect_target(&config, &to, to_port)
+        {
             Ok(s) => s,
             Err(e) => {
                 shared.log(&format!(
-                    "pass-through connect to {host}:{port} failed: {e}"
+                    "pass-through connect to {to}:{to_port} failed: {e}"
                 ));
-                let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+                opened.answer(&mut stream, TUNNEL_FAILED);
                 return;
             }
         };
-        if stream
-            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            .is_err()
-        {
+        if !opened.answer(&mut stream, TUNNEL_OPEN) {
             return;
         }
         if !pending.is_empty() {
@@ -1009,10 +1065,7 @@ pub fn handle_connect_pending(
     // served as plain HTTP.
     let cleartext = pending.first().map(|first| *first != 0x16);
     if cleartext == Some(true) {
-        if stream
-            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            .is_err()
-        {
+        if !opened.answer(&mut stream, TUNNEL_OPEN) {
             return;
         }
         shared.log(&format!(
@@ -1031,14 +1084,11 @@ pub fn handle_connect_pending(
         Ok(config) => config,
         Err(e) => {
             shared.log(&format!("HTTPS certificate for {host} failed: {e}"));
-            let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+            opened.answer(&mut stream, TUNNEL_FAILED);
             return;
         }
     };
-    if stream
-        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
-        .is_err()
-    {
+    if !opened.answer(&mut stream, TUNNEL_OPEN) {
         return;
     }
     // With no read-ahead bytes a cleartext tunneller speaks only after the
@@ -2122,7 +2172,8 @@ pub(super) fn deliver<S: ProxyIo>(
         let to = service.origin();
         shared.log(&format!("An extension sent {host}:{port} to {to}"));
     }
-    let up = if service.secure {
+    let secure = service.secure || (!moved && redirect_forces_tls(shared, came_in_on));
+    let up = if secure {
         send_tls_raw_with(
             shared,
             &context,

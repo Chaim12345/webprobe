@@ -316,11 +316,11 @@ pub fn sample_traffic_to(shared: &std::sync::Arc<net::Shared>, host: &str) {
 /// button then sends nothing and says why.
 fn sample_route_is_local(shared: &net::Shared, listener_port: u16) -> Result<(), String> {
     let loopback = |h: &str| matches!(h, "127.0.0.1" | "localhost" | "::1" | "[::1]");
-    if let Some((host, port)) = shared.listen.redirects.lock().get(&listener_port).cloned()
-        && !loopback(&host)
+    if let Some(to) = shared.listen.redirects.lock().get(&listener_port).cloned()
+        && !loopback(&to.host)
     {
         return Err(format!(
-            "the listener on port {listener_port} redirects to {host}:{port}"
+            "the listener on port {listener_port} redirects to {to}"
         ));
     }
     let up = shared.upstream_for("127.0.0.1");
@@ -484,7 +484,7 @@ mod tests {
             .listen
             .redirects
             .lock()
-            .insert(8080, ("example.test".into(), 80));
+            .insert(8080, ("example.test".to_string(), 80).into());
         assert!(
             sample_route_is_local(&shared, 8080)
                 .unwrap_err()

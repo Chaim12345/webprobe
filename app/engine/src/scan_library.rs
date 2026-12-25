@@ -103,6 +103,7 @@ const TYPED: &[(&str, Kind)] = &[
     ("crawler.crawl_limits.maximum_unique_locations", Kind::Int),
     ("crawler.crawl_optimization.crawl_strategy", Kind::Str),
     ("crawler.crawl_optimization.maximum_link_depth", Kind::Int),
+    ("crawler.customization.parse_api_definitions", Kind::Bool),
     ("crawler.customization.request_robots_txt", Kind::Bool),
     ("crawler.customization.request_sitemap", Kind::Bool),
     ("scanner.audit_optimization.scan_speed", Kind::Str),
@@ -606,6 +607,7 @@ pub const APPLIED: &[&str] = &[
     "crawler.crawl_limits.maximum_request_count",
     "crawler.crawl_limits.maximum_unique_locations",
     "crawler.crawl_optimization.maximum_link_depth",
+    "crawler.customization.parse_api_definitions",
     "crawler.customization.request_robots_txt",
     "crawler.customization.request_sitemap",
     "scanner.audit_optimization.scan_speed",
@@ -716,6 +718,9 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
     }
     if let Some(v) = int("crawler.crawl_optimization.maximum_link_depth") {
         c.crawl.max_depth = (v as usize).clamp(1, 50);
+    }
+    if let Some(v) = flag("crawler.customization.parse_api_definitions") {
+        c.crawl.api_definitions = v;
     }
     if let Some(v) = flag("crawler.customization.request_robots_txt") {
         c.crawl.robots = v;

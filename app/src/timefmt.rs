@@ -32,6 +32,7 @@ fn zone_known() -> bool {
 
 /// The machine's offset from UTC at `ts`, in seconds east. None for a
 /// moment the zone has no single answer for.
+#[cfg(any(not(test), unix))]
 fn system_offset(ts: u64) -> Option<i32> {
     use chrono::{Offset, TimeZone};
     let at = chrono::Local
@@ -239,6 +240,7 @@ mod tests {
 
     /// A day in winter and one in summer, 12:00:00 UTC each.
     const WINTER: u64 = 1_768_478_400; // 2026-01-15
+    #[cfg(unix)]
     const SUMMER: u64 = 1_784_116_800; // 2026-07-15
 
     #[test]

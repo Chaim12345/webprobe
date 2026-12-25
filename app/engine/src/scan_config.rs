@@ -40,6 +40,10 @@ pub struct ProjectScanner {
     /// connections. "Smuggling probe" on one request does not ask for this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub desync_checks: bool,
+    /// Scans send PUT, PATCH and DELETE requests of their own. Off by
+    /// default: see [`ScanConfig::write_methods`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub write_methods: bool,
     /// S-04: "Use static JavaScript analysis" (off unless turned on).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub static_js_analysis: bool,
@@ -56,6 +60,9 @@ pub struct ProjectScanner {
     pub crawl_max_locations: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_robots: Option<bool>,
+    /// Read API definitions the crawl finds; on unless turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_api_definitions: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_sitemap: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -549,12 +556,14 @@ impl Default for ProjectScanner {
             disabled_checks: Vec::new(),
             parallel_timing: false,
             desync_checks: false,
+            write_methods: false,
             static_js_analysis: false,
             static_js_seconds: None,
             disabled_insertion_points: Vec::new(),
             crawl_max_depth: None,
             crawl_max_locations: None,
             crawl_robots: None,
+            crawl_api_definitions: None,
             crawl_sitemap: None,
             crawl_engine: None,
             crawl_max_minutes: None,
@@ -786,6 +795,11 @@ pub struct ScanConfig {
     /// the checks can disturb other users of a server that shares its
     /// connections. "Smuggling probe" on one request does not ask for this.
     pub desync_checks: bool,
+    /// Scans send PUT, PATCH and DELETE requests of their own: those of an
+    /// API definition the crawl finds, and the check that uploads a file. Off
+    /// by default, since they change or delete what is on the target. A
+    /// request the user has a scan audit keeps its method either way.
+    pub write_methods: bool,
     /// S-04: "Use static JavaScript analysis". Off unless the user turns
     /// it on (Burp's `use_static_analysis`); it gates every check whose id
     /// starts with [`webprobe_js_static::js_static::report::ID_PREFIX`].
@@ -862,6 +876,10 @@ pub struct CrawlLimits {
     pub max_locations: usize,
     pub robots: bool,
     pub sitemap: bool,
+    /// customization.parse_api_definitions: look for an OpenAPI or Swagger
+    /// definition, and request and audit the operations of one the crawl
+    /// finds.
+    pub api_definitions: bool,
     /// crawl_limits.maximum_crawl_time in minutes (0: no limit).
     pub max_minutes: u64,
     /// crawl_limits.maximum_request_count (0: no limit).
@@ -926,6 +944,7 @@ impl Default for CrawlLimits {
             max_locations: 1500,
             robots: true,
             sitemap: true,
+            api_definitions: true,
             max_minutes: 150,
             max_requests: 0,
             engine: String::new(),
@@ -1018,6 +1037,7 @@ impl Default for ScanConfig {
             disabled_checks: BTreeSet::new(),
             parallel_timing: false,
             desync_checks: false,
+            write_methods: false,
             static_js: false,
             static_js_seconds: webprobe_js_static::js_static::report::DEFAULT_SECONDS,
             disabled_insertion: BTreeSet::new(),
@@ -1049,14 +1069,30 @@ pub const DESYNC_CHECKS: [&str; 2] = [
     "active.client-side-desync",
 ];
 
+/// The checks that send a request that changes what is on the target
+/// ([`ScanConfig::write_methods`]).
+pub const WRITE_CHECKS: [&str; 1] = ["active.http-put-enabled"];
+
 impl ScanConfig {
+    /// The setting that keeps check `id` from running, by its name in the
+    /// scan configuration.
+    pub fn held_back_by(&self, id: &str) -> Option<&'static str> {
+        if DESYNC_CHECKS.contains(&id) && !self.desync_checks {
+            Some("Request smuggling and desync checks")
+        } else if WRITE_CHECKS.contains(&id) && !self.write_methods {
+            Some("Send PUT, PATCH and DELETE requests")
+        } else {
+            None
+        }
+    }
+
     pub fn check_enabled(&self, id: &str) -> bool {
         if id.starts_with(webprobe_js_static::js_static::report::ID_PREFIX)
             && !(self.static_js && self.static_js_seconds > 0)
         {
             return false;
         }
-        if DESYNC_CHECKS.contains(&id) && !self.desync_checks {
+        if self.held_back_by(id).is_some() {
             return false;
         }
         !self.disabled_checks.contains(id)
@@ -1136,6 +1172,7 @@ impl ScanConfig {
             disabled_checks: s.disabled_checks.iter().cloned().collect(),
             parallel_timing: s.parallel_timing,
             desync_checks: s.desync_checks,
+            write_methods: s.write_methods,
             static_js: s.static_js_analysis,
             static_js_seconds: s
                 .static_js_seconds
@@ -1150,6 +1187,7 @@ impl ScanConfig {
                     .clamp(1, 100_000),
                 robots: s.crawl_robots.unwrap_or(d.robots),
                 sitemap: s.crawl_sitemap.unwrap_or(d.sitemap),
+                api_definitions: s.crawl_api_definitions.unwrap_or(d.api_definitions),
                 max_minutes: s.crawl_max_minutes.unwrap_or(d.max_minutes),
                 max_requests: s.crawl_max_requests.unwrap_or(d.max_requests),
                 engine: s.crawl_engine.clone().unwrap_or_default(),
@@ -1204,6 +1242,7 @@ impl ScanConfig {
         s.disabled_checks = self.disabled_checks.iter().cloned().collect();
         s.parallel_timing = self.parallel_timing;
         s.desync_checks = self.desync_checks;
+        s.write_methods = self.write_methods;
         s.static_js_analysis = self.static_js;
         s.static_js_seconds = Some(self.static_js_seconds)
             .filter(|n| *n != webprobe_js_static::js_static::report::DEFAULT_SECONDS);
@@ -1212,6 +1251,7 @@ impl ScanConfig {
         s.crawl_max_locations = Some(self.crawl.max_locations);
         s.crawl_robots = Some(self.crawl.robots);
         s.crawl_sitemap = Some(self.crawl.sitemap);
+        s.crawl_api_definitions = Some(self.crawl.api_definitions).filter(|on| !on);
         s.crawl_engine = Some(self.crawl.engine.clone()).filter(|e| !e.is_empty());
         s.crawl_max_minutes = Some(self.crawl.max_minutes);
         s.crawl_max_requests = Some(self.crawl.max_requests);
@@ -1312,7 +1352,11 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "maximum_link_depth": c.crawl.max_depth,
                 "crawl_strategy": c.crawl.strategy,
             },
-            "customization": {"request_robots_txt": c.crawl.robots, "request_sitemap": c.crawl.sitemap},
+            "customization": {
+                "request_robots_txt": c.crawl.robots,
+                "request_sitemap": c.crawl.sitemap,
+                "parse_api_definitions": c.crawl.api_definitions,
+            },
             "crawl_project_option_overrides": c.crawl.timeouts.to_tree(),
             "error_handling": c.crawl.errors.to_tree(),
         },
@@ -1622,11 +1666,24 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_writes_to_the_target_only_when_told_to() {
+        let mut c = ScanConfig::from_saved(&ProjectScanner::default());
+        assert!(!c.check_enabled(WRITE_CHECKS[0]));
+        c.write_methods = true;
+        assert!(c.check_enabled(WRITE_CHECKS[0]));
+        assert!(
+            !c.check_enabled(DESYNC_CHECKS[0]),
+            "that has its own switch"
+        );
+    }
+
+    #[test]
     fn round_trips_through_a_project_file() {
         let mut c = ScanConfig::default();
         c.disabled_checks.insert("passive.ssn-disclosed".into());
         c.parallel_timing = true;
         c.desync_checks = true;
+        c.write_methods = true;
         c.disabled_insertion.insert("header".into());
         c.disabled_insertion.insert(NESTED_KEY.into());
         c.crawl = CrawlLimits {
@@ -1634,6 +1691,7 @@ mod tests {
             max_locations: 200,
             robots: false,
             sitemap: true,
+            api_definitions: false,
             max_minutes: 10,
             max_requests: 500,
             engine: "Lightpanda".into(),

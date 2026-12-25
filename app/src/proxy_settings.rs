@@ -29,8 +29,8 @@ fn cell(ui: &mut Ui, width: f32, text: &str, colour: egui::Color32) {
 
 /// Burp's proxy listeners table: Running, Interface, Invisible, Redirect,
 /// Certificate, TLS protocols, with Add / Edit / Remove. WebProbe listeners
-/// take plain HTTP that is not written for a proxy, so Invisible says
-/// "HTTP". The certificate and the TLS protocols of the selected listener
+/// also serve a client that knows of no proxy, over plain HTTP and over TLS:
+/// Invisible always says so. The certificate and the TLS protocols of the selected listener
 /// are set below the table (#2157).
 pub fn listeners_table(app: &mut App, ui: &mut Ui) {
     heading(ui, "Proxy listeners");
@@ -116,9 +116,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                         port = p.to_string();
                     }
                 }
-                // Every listener accepts non-proxy-style plain HTTP requests
-                // (Burp's invisible proxying); direct TLS is not supported.
-                cell(ui, W[2], "HTTP", theme::ink_dim());
+                cell(ui, W[2], "HTTP, TLS", theme::ink_dim());
                 let listener_port = addr
                     .rsplit_once(':')
                     .and_then(|(_, p)| p.parse::<u16>().ok());
@@ -127,9 +125,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                 cell(
                     ui,
                     W[3],
-                    &redirect
-                        .map(|(h, p)| format!("{h}:{p}"))
-                        .unwrap_or_default(),
+                    &redirect.map(|to| to.to_string()).unwrap_or_default(),
                     theme::ink(),
                 );
                 let tls = listener_port.map(|lp| {
@@ -251,13 +247,19 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
     // Redirect to host / port for the selected listener (Burp: Edit listener
     // > Request handling).
     let redirect_id = egui::Id::unique("proxy_listener_redirect_draft");
-    let mut target: String = ui.data_mut(|d| d.get_temp(redirect_id)).unwrap_or_default();
+    let (filled_for, mut target, mut force_tls): (Option<u16>, String, bool) =
+        ui.data_mut(|d| d.get_temp(redirect_id)).unwrap_or_default();
     let selected_port = selected
         .and_then(|i| status.get(i))
         .and_then(|(addr, _, _)| {
             addr.rsplit_once(':')
                 .and_then(|(_, p)| p.parse::<u16>().ok())
         });
+    if let Some(port) = selected_port.filter(|port| filled_for != Some(*port))
+        && let Some(to) = app.shared.listen.redirects.lock().get(&port)
+    {
+        (target, force_tls) = (format!("{}:{}", to.host, to.port), to.force_tls);
+    }
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Redirect the selected listener to")
@@ -270,21 +272,27 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                 .desired_width(170.0)
                 .font(egui::TextStyle::Monospace),
         );
+        ui.checkbox(&mut force_tls, "Force use of TLS")
+            .on_hover_text(
+                "Use TLS to that server for every request, also when the client sent plain HTTP",
+            );
         if ui
             .add_enabled(selected_port.is_some(), egui::Button::new("Set redirect"))
             .on_disabled_hover_text("Select a listener first")
             .clicked()
         {
             match (selected_port, parse_target(&target)) {
-                (Some(lp), Some(t)) => {
-                    app.shared.listen.redirects.lock().insert(lp, t.clone());
+                (Some(lp), Some((host, port))) => {
+                    let to = net::Redirect {
+                        host,
+                        port,
+                        force_tls,
+                    };
                     feedback::toast(
                         Level::Success,
-                        format!(
-                            "Listener {lp} now redirects every request to {}:{}",
-                            t.0, t.1
-                        ),
+                        format!("Listener {lp} now redirects every request to {to}"),
                     );
+                    app.shared.listen.redirects.lock().insert(lp, to);
                 }
                 _ => feedback::toast(Level::Error, "Enter the target as host:port"),
             }
@@ -301,7 +309,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
     ui.data_mut(|d| {
         d.insert_temp(sel_id, selected);
         d.insert_temp(draft_id, (bind, port));
-        d.insert_temp(redirect_id, target);
+        d.insert_temp(redirect_id, (selected_port, target, force_tls));
     });
 }
 
@@ -1507,7 +1515,11 @@ mod tests {
     #[test]
     fn a_redirect_follows_its_listener() {
         let shared = crate::net::Shared::in_memory();
-        let target = ("app.test".to_string(), 443);
+        let target = crate::net::Redirect {
+            host: "app.test".into(),
+            port: 443,
+            force_tls: true,
+        };
         shared
             .listen
             .redirects

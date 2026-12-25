@@ -77,7 +77,10 @@ impl PointCheck for ExternalInteraction {
             // Collaborator served for this id (Ze2n.Zt): the server fetched the
             // URL and returned its content in-band.
             if let Some(r) = resp.as_deref()
-                && inband_hit(r, token)
+                && fetched_in_band(r, token, |host| {
+                    let shown = webprobe_url_payloads::url_payloads::payload(&value, variant, host);
+                    cx.send(inject_written(&cx.req, ip, &shown).as_bytes())
+                })
             {
                 cx.report(vec![oob_resource_load_issue(
                     &cx.entry,

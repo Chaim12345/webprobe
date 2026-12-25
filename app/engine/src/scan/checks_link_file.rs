@@ -6,19 +6,22 @@ pub struct LinkManipHit {
     pub target: String,
 }
 
-/// burp.Zb_5 reflected link manipulation: inject an absolute URL and report
-/// when it becomes a link or redirect target the page points at (value
-/// replaced then appended, burp.Zw7s REPLACE/APPEND).
+/// Reflected link manipulation: a value that chooses the site or the page of a
+/// link or redirect. One in the query of a link only passes a parameter on,
+/// which is [`run_hpp_reflected`]'s to judge (#2183).
+///
+/// [`run_hpp_reflected`]: super::run_hpp_reflected
 pub fn run_link_manip_check<F: FnMut(&str) -> Option<Vec<u8>>>(
-    _value: &str,
+    value: &str,
     mut send: F,
 ) -> Option<LinkManipHit> {
     // burp.Zb_5 (LINK_MANIPULATION_REFLECTED): the value is replaced by a
     // random 10-character token, which must come back unmodified inside a
     // URL: a link in the page or the Location / Refresh target (Burp, lab
     // /redirect: "echoed unmodified within the response header Location").
-    // Nothing is appended to the original value, so allowlisting redirectors
-    // (Juice Shop /redirect) reject the probe as they do Burp's.
+    // An address of another site is never kept in front of the token, so an
+    // allowlisting redirector (Juice Shop /redirect) rejects the probe. A path
+    // is, for a page that takes only paths of its own.
     let token: String = {
         use rand::Rng;
         let mut g = rand::thread_rng();
@@ -32,15 +35,12 @@ pub fn run_link_manip_check<F: FnMut(&str) -> Option<Vec<u8>>>(
             })
             .collect()
     };
-    let resp = send(&token)?;
-    let target = crate::crawl::link_targets(&resp)
-        .into_iter()
-        .chain(crate::crawl::redirect_targets(&resp))
-        .find(|t| t.contains(&token))?;
-    Some(LinkManipHit {
-        payload: token,
-        target,
-    })
+    let mut probe = |payload: String| {
+        let target = super::led_elsewhere(&send(&payload)?, &token)?;
+        Some(LinkManipHit { payload, target })
+    };
+    let own_path = value.starts_with('/') && !value.starts_with("//");
+    probe(token.clone()).or_else(|| own_path.then(|| probe(format!("{value}{token}")))?)
 }
 
 /// burp.Zulm: valid (same-file) and invalid path variants of a path-like
@@ -87,19 +87,16 @@ pub struct FilePathManipHit {
     pub attributes: Vec<webprobe_variations::Attr>,
 }
 
-/// burp.Zsl1: for a path-like value, the redundant-path variants (same file)
-/// must respond consistently differently from the bogus variants, proving the
-/// parameter selects a file. Runs Burp's differential engine (Zmaq).
+/// burp.Zsl1: the redundant-path variants (same file) must respond
+/// consistently differently from the bogus variants, proving the parameter
+/// selects a file. Runs Burp's differential engine (Zmaq).
 pub fn run_file_path_manip_check<F: FnMut(&str) -> Option<Vec<u8>>>(
     value: &str,
     baseline: &[u8],
     accuracy: webprobe_variations::Accuracy,
     mut send: F,
 ) -> Option<FilePathManipHit> {
-    // Only applies to a value that looks like a path (burp.Zsl1 gate).
-    if !value.contains(['/', '\\', '.']) || value.len() < 3 {
-        return None;
-    }
+    // Also for a plain word: `name=carlos` can be pasted into a path (#2183).
     let (_, valid, invalid) = file_path_variants(value)?;
     let (vi, ii) = (std::cell::Cell::new(0usize), std::cell::Cell::new(0usize));
     let sent = std::cell::RefCell::new(&mut send);

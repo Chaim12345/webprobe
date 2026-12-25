@@ -1036,22 +1036,6 @@ pub fn g11_css_match(c: &G11Context) -> bool {
     }
 }
 
-/// The HPP family's selector (burp.Zpy2's transformed-reflection match):
-/// an attribute value, a JavaScript string or a response header.
-pub fn g11_hpp_match(c: &G11Context) -> bool {
-    // Attribute hits only count on URL-bearing attributes: a parameter
-    // pair in a URL is what client-side navigation reads.
-    match c {
-        // A form's target is form action hijacking's position, not this
-        // family's: Burp 52685 reports a value stored into `<form action>`
-        // as form action hijacking only, and whichever family hits first
-        // here keeps the others from being reported.
-        G11Context::Attr { attr, .. } => matches!(attr.as_str(), "href" | "src"),
-        G11Context::JsText | G11Context::Head => true,
-        _ => false,
-    }
-}
-
 /// The form action family's selector (burp.Zc51): a <form>'s action or
 /// any element's formaction attribute.
 pub fn g11_form_action_match(c: &G11Context) -> bool {
@@ -1087,13 +1071,10 @@ where
     None
 }
 
-/// Stored link manipulation's hit (burp.Ze20 with Zpy2's transformed
-/// reflection): the injected URL must come back as a link or redirect
-/// target of the retrieval response.
+/// Stored link manipulation's hit: the injected URL must come back as the
+/// site or path of a link or redirect of the retrieval response.
 pub fn g11_link_stored_hit(resp: &[u8], probe: &str) -> Option<String> {
-    let target = crate::crawl::link_targets(resp)
-        .into_iter()
-        .find(|t| t.contains(probe))?;
+    let target = led_elsewhere(resp, probe)?;
     // A form's target and a script or frame source are other families'
     // positions (burp.Zi9s: map ZK is form action, map Zn the script-like
     // resources; link manipulation is map ZV, which has neither). When the
@@ -1131,7 +1112,7 @@ pub fn g11_script_resource_match(c: &G11Context) -> bool {
     }
 }
 
-/// The stored CSS/HPP/form-action hit: the probe's reflection context in
+/// The stored CSS hit: the probe's reflection context in
 /// the retrieval response, per the family's selector.
 pub fn g11_stored_context_hit(
     resp: &[u8],
@@ -1153,6 +1134,8 @@ pub fn g11_stored_context_hit(
 /// mode only (Burp also tries APPEND).
 /// Returns (payload, context description, response).
 pub fn run_css_reflected<F: FnMut(&str) -> Option<Vec<u8>>>(
+    _value: &str,
+    _baseline: &[u8],
     mut send: F,
 ) -> Option<(String, String, Vec<u8>)> {
     let token = g11_css_probes().remove(0);
@@ -1163,39 +1146,38 @@ pub fn run_css_reflected<F: FnMut(&str) -> Option<Vec<u8>>>(
     Some((token, cx.describe(), resp))
 }
 
-/// Client-side HTTP parameter pollution (reflected), burp.Zb_5 -> Zi4q
-/// (KB 00501400): burp.Zpy1 builds `<random3>&<random3>=1`, optionally
-/// prefixed by '?' (not sent here, see [`g11_hpp_probes`]). Reported when
-/// the probe reflects in an
-/// HTML attribute value, a JavaScript string or a response header — the
-/// contexts client-side code reads query parameters from (Zpy2's
-/// transformed-reflection match is verbatim here; transformations are
-/// not established). REPLACE mode only.
+/// Client-side HTTP parameter pollution (reflected): `a&b=1` in place of the
+/// value adds a parameter to a link, a form target or a redirect of the page
+/// (see [`added_parameter`]). When `baseline` passes the value on in a query,
+/// the pair is also tried behind the value, for a page that checks how it
+/// starts.
 pub fn run_hpp_reflected<F: FnMut(&str) -> Option<Vec<u8>>>(
+    value: &str,
+    baseline: &[u8],
     mut send: F,
 ) -> Option<(String, String, Vec<u8>)> {
-    let probe = g11_hpp_probes().remove(0);
-    let resp = send(&probe)?;
-    let cx = g11_contexts(&resp, &probe)
-        .into_iter()
-        .find(g11_hpp_match)?;
-    Some((probe, cx.describe(), resp))
+    let pair = g11_hpp_probes().remove(0);
+    let mut probe = |payload: String| {
+        let resp = send(&payload)?;
+        let what = added_parameter(&resp, &pair)?;
+        Some((payload, what, resp))
+    };
+    probe(pair.clone())
+        .or_else(|| query_holds(baseline, value).then(|| probe(format!("{value}{pair}")))?)
 }
 
-/// Form action hijacking (reflected), burp.Zb_5 -> Zc51 (KB 00501500):
-/// an injected URL must reflect as a form submission target — the action
-/// of a <form> or any element's formaction attribute (the Zi9s map's
-/// decoded form/action/input entries; the full map is not established).
-/// REPLACE mode only.
+/// Form action hijacking (reflected): an injected URL becomes the place a form
+/// is sent to, by its `action` or a button's `formaction` (see
+/// [`form_led_elsewhere`]).
 pub fn run_form_action_reflected<F: FnMut(&str) -> Option<Vec<u8>>>(
+    _value: &str,
+    _baseline: &[u8],
     mut send: F,
 ) -> Option<(String, String, Vec<u8>)> {
     let probe = g11_form_action_probes().remove(0);
     let resp = send(&probe)?;
-    let cx = g11_contexts(&resp, &probe)
-        .into_iter()
-        .find(g11_form_action_match)?;
-    Some((probe, cx.describe(), resp))
+    let what = form_led_elsewhere(&resp, &probe)?;
+    Some((probe, what, resp))
 }
 
 impl Drop for StoredBatch {
@@ -1424,6 +1406,11 @@ fn crawl_run(
     // Origins whose robots.txt and sitemap.xml an earlier crawl of this run
     // already fetched (#763), keyed as the crawler keys them (#827 review).
     let mut extras_done = std::collections::BTreeSet::new();
+    // The kinds of answer seen at each location, and the URLs fetched: see
+    // `Answers`.
+    let mut answers = Answers::default();
+    // The API definitions the run has read.
+    let mut definitions = super::api_definitions::Definitions::default();
     // Pages the run's crawls fetched and expanded, so a later crawl does not
     // fetch what an earlier one covered (#828).
     let mut memory = crate::crawl::CrawlMemory::default();
@@ -1448,11 +1435,12 @@ fn crawl_run(
     while next < starts.len() {
         let url = &starts[next].clone();
         next += 1;
-        // A start URL is not fetched again when an earlier one already did
-        // what it would do: see `seed_is_covered`.
-        if seed_location(url)
-            .is_some_and(|key| seed_is_covered(audit_only, &key, &audited, &expanded))
-        {
+        // A start URL is not crawled again when an earlier one already did
+        // what it would do: see `seed_is_covered`. With parameter values no
+        // crawl has sent, it is still fetched once, for `Answers`.
+        let covered = seed_location(url)
+            .is_some_and(|key| seed_is_covered(audit_only, &key, &audited, &expanded));
+        if covered && answers.fetched(url) {
             shared.event(
                 Level::Info,
                 "crawl.seed.skipped",
@@ -1468,7 +1456,8 @@ fn crawl_run(
         {
             starts.push(landing);
         }
-        let mut items = if audit_only {
+        let single = audit_only || covered;
+        let mut items = if single {
             crate::crawl::crawl_single(shared, url)
         } else {
             let first_of_origin = extras_done.insert(crate::crawl::origin_key(url));
@@ -1490,14 +1479,14 @@ fn crawl_run(
             .lock()
             .crawl
             .fastest();
-        if !audit_only && fastest {
+        if !single && fastest {
             shared.event(
                 Level::Info,
                 "crawl.browser.skipped",
                 "Crawl strategy Fastest: static crawl only, no browser-driven crawl",
                 &[],
             );
-        } else if !audit_only && !devtools_engine(&engine) {
+        } else if !single && !devtools_engine(&engine) {
             // Another headless engine (headless.rs): render through the
             // proxy, then fetch each page it found as a crawl item.
             let js_crawl = crate::scan::browser_crawl()
@@ -1539,7 +1528,7 @@ fn crawl_run(
                     &[],
                 ),
             }
-        } else if !audit_only {
+        } else if !single {
             // Live progress (D-05): say what the static pass found and that
             // the browser pass has begun, so a long crawl is not silent.
             shared.event(
@@ -1601,7 +1590,10 @@ fn crawl_run(
                 }
             }
         }
-        let items = first_seen_items(&mut audited, items);
+        if !audit_only {
+            items.extend(definitions.items(shared, url, &items, &audited));
+        }
+        let items = answers.new_items(&mut audited, url, items);
         if crawl_only {
             shared.event(
                 Level::Info,
@@ -1828,9 +1820,65 @@ fn first_seen_items(
         .collect()
 }
 
+/// What a run's crawls were answered. A location leaves out the parameter
+/// values, so that a page is audited once and not once per value. A start URL
+/// is a request somebody chose, though: `/authorize` that redirects with one
+/// set of values and shows an error with another has two things to audit
+/// (#2183). So a start URL with an answer its location has not given yet is
+/// audited too.
+#[derive(Default)]
+struct Answers {
+    /// Location, status and content type.
+    kinds: std::collections::BTreeSet<String>,
+    /// The GET requests sent: [`crate::crawl::location_id`]'s origin, and the
+    /// whole path.
+    urls: std::collections::BTreeSet<(bool, String, u16, String)>,
+}
+
+impl Answers {
+    /// Whether a crawl of this run has fetched exactly `url`.
+    fn fetched(&self, url: &str) -> bool {
+        seed_parts(url).is_none_or(|parts| self.urls.contains(&parts))
+    }
+
+    /// The items of the crawl of `start` to audit: those at a new location
+    /// ([`first_seen_items`]), and `start` itself when its answer is new.
+    fn new_items(
+        &mut self,
+        seen: &mut std::collections::BTreeSet<String>,
+        start: &str,
+        items: Vec<HistEntry>,
+    ) -> Vec<HistEntry> {
+        let start = seed_parts(start);
+        let mut out = Vec::new();
+        for e in items {
+            let mut new_start = false;
+            if e.method == "GET" && !crate::crawl::no_response(&e) {
+                let location = crate::crawl::location_id("GET", e.https, &e.host, e.port, &e.path);
+                let kind =
+                    crate::crawl_extended::content_type(e.resp_raw.as_deref().unwrap_or(&[]));
+                let new = self.kinds.insert(format!("{location} {} {kind}", e.status));
+                let parts = (e.https, e.host.to_ascii_lowercase(), e.port, e.path.clone());
+                new_start = new && start.as_ref() == Some(&parts);
+                self.urls.insert(parts);
+            }
+            let first = first_seen_items(seen, vec![e.clone()]).pop();
+            out.extend(first.or_else(|| new_start.then_some(e)));
+        }
+        out
+    }
+}
+
 /// The location of a start URL as [`first_seen_items`] writes the location
 /// of a GET item, or None for something that is not an http(s) URL.
 fn seed_location(url: &str) -> Option<String> {
+    let (https, host, port, path) = seed_parts(url)?;
+    Some(crate::crawl::location_id("GET", https, &host, port, &path))
+}
+
+/// Whether a start URL is HTTPS, its host in lower case, its port and its path
+/// with the query; None for something that is not an http(s) URL.
+fn seed_parts(url: &str) -> Option<(bool, String, u16, String)> {
     let (scheme, rest) = url.trim().split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
     let default_port = match scheme.as_str() {
@@ -1854,13 +1902,7 @@ fn seed_location(url: &str) -> Option<String> {
         p if p.starts_with('?') => format!("/{p}"),
         p => p.to_string(),
     };
-    Some(crate::crawl::location_id(
-        "GET",
-        scheme == "https",
-        host,
-        port,
-        &path,
-    ))
+    Some((scheme == "https", host.to_ascii_lowercase(), port, path))
 }
 
 /// Whether a start URL (by its [`seed_location`]) need not be fetched: for
@@ -2370,7 +2412,7 @@ mod g11_tests {
         let p = "https://abcdefgh.example/ijklmn";
         let form = resp(&format!("<form action=\"{p}\" method=\"POST\"></form>"));
         assert!(g11_link_stored_hit(&form, p).is_none());
-        assert!(g11_stored_context_hit(&form, p, g11_form_action_match).is_some());
+        assert!(form_led_elsewhere(&form, p).is_some());
         let script = resp(&format!(
             "<script src=\"{p}\"></script><iframe src=\"{p}\"></iframe>"
         ));
@@ -2462,6 +2504,64 @@ mod g11_tests {
         );
         assert!(!covered(true, "http://a.test/other"));
         assert!(!covered(false, "http://a.test/unseen"));
+    }
+
+    /// #2183: of the start URLs of one location, each with an answer of its
+    /// own is audited; a page a crawl merely reached is not audited twice.
+    #[test]
+    fn a_start_url_with_a_different_answer_is_audited_too() {
+        let item = |path: &str, status: &str, kind: &str| HistEntry {
+            method: "GET".into(),
+            host: "a.test".into(),
+            port: 80,
+            path: path.into(),
+            status: status.into(),
+            resp_raw: Some(
+                format!("HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\n\r\nx")
+                    .into_bytes()
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let mut answers = Answers::default();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut audited = |start: &str, items: Vec<HistEntry>| {
+            let new = answers.new_items(&mut seen, start, items);
+            assert!(answers.fetched(start), "{start}");
+            new.into_iter().map(|e| e.path).collect::<Vec<_>>()
+        };
+        let html = "text/html; charset=utf-8";
+        assert_eq!(
+            audited("http://a.test/go?to=x", vec![item("/go?to=x", "400", html)]),
+            ["/go?to=x"]
+        );
+        assert_eq!(
+            audited(
+                "http://A.test/go?to=/y#top",
+                vec![item("/go?to=/y", "302", html)]
+            ),
+            ["/go?to=/y"]
+        );
+        assert!(
+            audited(
+                "http://a.test/go?to=/z",
+                vec![item("/go?to=/z", "302", html)]
+            )
+            .is_empty(),
+            "the answer of /y again"
+        );
+        assert_eq!(
+            audited(
+                "http://a.test/",
+                vec![
+                    item("/", "200", html),
+                    item("/go?to=q", "200", "text/plain")
+                ]
+            ),
+            ["/"],
+            "only the start URL itself"
+        );
+        assert!(!answers.fetched("http://a.test/go?to=other"));
     }
 
     #[test]
@@ -2605,7 +2705,7 @@ mod g11_tests {
             &["abc&def".to_string()],
             |_: &str| Some(vec![]),
             || Some(resp("<a href=\"/go?next=abc&def\">y</a>")),
-            |r: &[u8], p: &str| g11_stored_context_hit(r, p, g11_hpp_match),
+            |r: &[u8], p: &str| added_parameter(r, p),
         );
         assert!(hit.is_some());
         // A non-URL attribute is not a client-side navigation context.
@@ -2613,7 +2713,7 @@ mod g11_tests {
             &["abc&def".to_string()],
             |_: &str| Some(vec![]),
             || Some(resp("<div data-x=\"abc&def\">y</div>")),
-            |r: &[u8], p: &str| g11_stored_context_hit(r, p, g11_hpp_match),
+            |r: &[u8], p: &str| added_parameter(r, p),
         );
         assert!(hit.is_none(), "non-URL attribute must not flag: {hit:?}");
         // Stored link manipulation: the injected URL as a link target.
@@ -2633,7 +2733,7 @@ mod g11_tests {
                     "<button formaction=\"https://tokeeee.example/ffffff\">go</button>",
                 ))
             },
-            |r: &[u8], p: &str| g11_stored_context_hit(r, p, g11_form_action_match),
+            |r: &[u8], p: &str| form_led_elsewhere(r, p),
         );
         assert!(hit.is_some());
         // A retrieval failure abandons the family.
@@ -2709,13 +2809,17 @@ mod g11_tests {
 
     #[test]
     fn css_reflected_only_in_css_positions() {
-        let hit = run_css_reflected(|p| Some(resp(&format!("<style>body{{color:{p}}}</style>"))));
+        let hit = run_css_reflected("v", b"", |p| {
+            Some(resp(&format!("<style>body{{color:{p}}}</style>")))
+        });
         assert!(hit.is_some());
-        let hit = run_css_reflected(|p| Some(resp(&format!("<p>{p}</p>"))));
+        let hit = run_css_reflected("v", b"", |p| Some(resp(&format!("<p>{p}</p>"))));
         assert!(hit.is_none());
-        let hit = run_css_reflected(|p| Some(resp(&format!("<div style=\"x:{p}\">y</div>"))));
+        let hit = run_css_reflected("v", b"", |p| {
+            Some(resp(&format!("<div style=\"x:{p}\">y</div>")))
+        });
         assert!(hit.is_some());
-        let hit = run_css_reflected(|p| {
+        let hit = run_css_reflected("v", b"", |p| {
             Some(resp(&format!(
                 "<link rel=\"stylesheet\" href=\"/x?c={p}\">"
             )))
@@ -2725,14 +2829,18 @@ mod g11_tests {
 
     #[test]
     fn hpp_reflected_in_url_attr_js_and_header_only() {
-        let hit = run_hpp_reflected(|p| Some(resp(&format!("<a href=\"/go?next={p}\">x</a>"))));
+        let hit = run_hpp_reflected("v", b"", |p| {
+            Some(resp(&format!("<a href=\"/go?next={p}\">x</a>")))
+        });
         assert!(hit.is_some());
         // A non-URL attribute is not a client-side navigation context.
-        let hit = run_hpp_reflected(|p| Some(resp(&format!("<div data-x=\"{p}\">x</div>"))));
+        let hit = run_hpp_reflected("v", b"", |p| {
+            Some(resp(&format!("<div data-x=\"{p}\">x</div>")))
+        });
         assert!(hit.is_none(), "non-URL attribute must not flag: {hit:?}");
-        let hit = run_hpp_reflected(|p| Some(resp(&format!("<p>{p}</p>"))));
+        let hit = run_hpp_reflected("v", b"", |p| Some(resp(&format!("<p>{p}</p>"))));
         assert!(hit.is_none());
-        let hit = run_hpp_reflected(|p| {
+        let hit = run_hpp_reflected("v", b"", |p| {
             Some(
                 format!("HTTP/1.1 302 Found\r\nLocation: /next?{p}\r\nContent-Length: 2\r\n\r\nok")
                     .into_bytes(),
@@ -2741,19 +2849,43 @@ mod g11_tests {
         assert!(hit.is_some());
     }
 
+    /// #2183: a page that takes only paths of its own passes the value on, and
+    /// the probe has to keep that path.
+    #[test]
+    fn hpp_is_found_behind_a_value_the_page_checks() {
+        let page = |v: &str| {
+            let next = if v.starts_with('/') { v } else { "/" };
+            let next = util::html_encode(next);
+            resp(&format!(
+                "<form method=post action=\"/pay?next={next}\"></form>"
+            ))
+        };
+        let (payload, what, _) =
+            run_hpp_reflected("/cart", &page("/cart"), |v| Some(page(v))).unwrap();
+        assert!(payload.starts_with("/cart"), "{payload}");
+        assert!(what.contains("/pay?next=/cart"), "{what}");
+        let mut sent = 0;
+        let hit = run_hpp_reflected("/cart", &resp("/cart"), |_| {
+            sent += 1;
+            Some(resp("/cart"))
+        });
+        assert!(hit.is_none() && sent == 1, "nothing to keep the value for");
+    }
+
     #[test]
     fn form_action_reflected_on_submission_targets() {
-        let hit = run_form_action_reflected(|p| {
+        let hit = run_form_action_reflected("v", b"", |p| {
             Some(resp(&format!(
                 "<form action=\"{p}\"><input type=\"text\"></form>"
             )))
         });
         assert!(hit.is_some());
-        let hit = run_form_action_reflected(|p| {
+        let hit = run_form_action_reflected("v", b"", |p| {
             Some(resp(&format!("<button formaction=\"{p}\">go</button>")))
         });
         assert!(hit.is_some());
-        let hit = run_form_action_reflected(|p| Some(resp(&format!("<a href=\"{p}\">x</a>"))));
+        let hit =
+            run_form_action_reflected("v", b"", |p| Some(resp(&format!("<a href=\"{p}\">x</a>"))));
         assert!(hit.is_none());
     }
 }

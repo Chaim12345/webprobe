@@ -877,6 +877,29 @@ get audited too. Where to set it:
 
 It is saved in the project as `crawl_discover_content`.
 
+**Parse API definitions** (on by default) makes the crawl look for an OpenAPI or
+Swagger definition on each site, and request and audit the operations of one it
+finds. PUT, PATCH and DELETE operations are sent only with
+[`--write-methods`](#requests-that-change-data); otherwise the log names them. Where
+to set it: the same crawl options, `settings_set` with `api_definitions`, or
+`crawler.customization.parse_api_definitions` in a Burp scan configuration. It
+is saved in the project as `crawl_api_definitions` when it is off.
+
+### Requests that change data
+
+By default a scan sends no PUT, PATCH or DELETE request of its own. Turn them on
+for a target whose data may be lost: `scan --write-methods`, `settings_set` with
+`write_methods`, or "Send PUT, PATCH and DELETE requests" in the scan
+configuration. The project saves the setting as `write_methods`. A scan then
+
+- sends the PUT, PATCH and DELETE operations of an API definition it finds, the
+  DELETE ones last, and audits them, which repeats each one with many payloads;
+- runs the check for "HTTP PUT method is enabled", which uploads a small text
+  file and does not remove it. Burp's scan runs this check by default.
+
+Requests you choose yourself keep their method without the setting: an item you
+scan, `--request FILE` and `--api-definition FILE`.
+
 A second WebProbe crawl setting, **Guess hidden parameters before
 auditing** (off by default), runs the `params` engine on each distinct
 successful GET page the crawl found: up to 50 pages, and up to 400

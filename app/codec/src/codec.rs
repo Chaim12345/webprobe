@@ -445,6 +445,32 @@ pub fn normalize_response(raw: &[u8]) -> Vec<u8> {
     normalize_response_noting(raw).0
 }
 
+/// A response as a scan reads it: the chunks joined and the content coding
+/// undone, as in the proxy's history. One without either, and one whose
+/// framing is not in order, stay as they came: how it is wrong can matter.
+pub fn readable_response(raw: Vec<u8>) -> Vec<u8> {
+    let parts = util::parse_http(&raw);
+    let header = |name| util::get_header(&parts.headers, name);
+    match header("Transfer-Encoding") {
+        Some(coding) => {
+            let body = &raw[parts.head_len.min(raw.len())..];
+            let whole = || match scan_chunked(body, &mut ChunkCursor::default(), |_| {}) {
+                Chunked::Complete(n) => n == body.len(),
+                _ => false,
+            };
+            if header("Content-Length").is_some()
+                || !coding.trim().eq_ignore_ascii_case("chunked")
+                || !whole()
+            {
+                return raw;
+            }
+        }
+        None if header("Content-Encoding").is_none() => return raw,
+        None => {}
+    }
+    normalize_response(&raw)
+}
+
 /// [`normalize_response`], and what the user has to know about the result:
 /// that it is not the whole body.
 pub fn normalize_response_noting(raw: &[u8]) -> (Vec<u8>, Option<&'static str>) {
@@ -970,6 +996,24 @@ mod tests {
             normalize_response(chunked),
             b"HTTP/1.1 200 OK\r\nX-A: 1\r\nContent-Length: 5\r\n\r\nhello"
         );
+    }
+
+    #[test]
+    fn a_scan_reads_the_joined_chunks_of_a_response_that_is_in_order() {
+        let read = |raw: &[u8]| readable_response(raw.to_vec());
+        assert_eq!(
+            read(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-A: 1\r\n\r\n3\r\nhel\r\n2\r\nlo\r\n0\r\n\r\n"),
+            b"HTTP/1.1 200 OK\r\nX-A: 1\r\nContent-Length: 5\r\n\r\nhello"
+        );
+        for as_it_came in [
+            b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\nX-A: 1\r\n\r\nhello".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nHTTP/1.1 200 OK\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n",
+        ] {
+            assert_eq!(read(as_it_came), as_it_came);
+        }
     }
 
     #[test]

@@ -70,6 +70,8 @@ pub use graphql_probe::*;
 pub use registered::*;
 pub use smuggling_send::*;
 pub use stored_base::*;
+mod api_definitions;
+pub use api_definitions::{DefinitionReader, Operation, Unreadable, register_definition_reader};
 mod engine;
 mod hooks;
 pub mod moved_params;
@@ -92,6 +94,9 @@ pub use checks_csrf::*;
 
 mod checks_link_file;
 pub use checks_link_file::*;
+
+mod url_part;
+pub use url_part::*;
 
 mod checks_ssi_ssti;
 pub use checks_ssi_ssti::*;

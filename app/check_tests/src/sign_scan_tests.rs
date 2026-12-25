@@ -120,7 +120,10 @@ fn an_active_scans_requests_are_signed() {
         }
         // Checks that put payloads into the request's parameters, and one
         // that changes its method.
-        let mut cfg = crate::scan_config::ScanConfig::default();
+        let mut cfg = crate::scan_config::ScanConfig {
+            write_methods: true,
+            ..Default::default()
+        };
         let keep = ["active.input-returned-reflected", "active.http-put-enabled"];
         let catalogue = crate::scan::check_catalogue();
         for kept in keep {

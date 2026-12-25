@@ -837,32 +837,44 @@ pub fn openapi_in_response(resp: &[u8]) -> bool {
     status_2xx(resp) && openapi_version(&body_of(resp)).is_some()
 }
 
-/// burp.Zbhe.Zq: swagger-ui-init.js with the spec between "var options ="
-/// and "url = options.swaggerUrl" (script MIME only).
+/// swagger-ui-init.js, with a definition in it.
 pub fn openapi_in_swagger_init(resp: &[u8]) -> bool {
+    swagger_init_spec(resp).is_some()
+}
+
+/// The definition in a swagger-ui-init.js: what is between "var options ="
+/// and "url = options.swaggerUrl" (a script only).
+fn swagger_init_spec(resp: &[u8]) -> Option<String> {
     if !status_2xx(resp) {
-        return false;
+        return None;
     }
     let p = util::parse_http(resp);
     let ct = util::get_header(&p.headers, "Content-Type").unwrap_or_default();
     let body = body_of(resp);
     if webprobe_support::mime::burp_mime(&ct, body.as_bytes()) != "script" {
-        return false;
+        return None;
     }
-    let (Some(a), Some(b)) = (
-        body.find("var options ="),
-        body.find("url = options.swaggerUrl"),
-    ) else {
-        return false;
-    };
-    if b <= a {
-        return false;
+    let (_, rest) = body.split_once("var options =")?;
+    let (spec, _) = rest.split_once("url = options.swaggerUrl")?;
+    let spec = spec.trim();
+    let spec = spec.strip_suffix(';').unwrap_or(spec);
+    openapi_version(spec).map(|_| spec.to_string())
+}
+
+/// The OpenAPI or Swagger definition a response holds: its body, or the one in
+/// Swagger UI's own script.
+pub fn openapi_definition(resp: &[u8]) -> Option<String> {
+    // Most responses name neither, and are not read as text at all.
+    if [&b"openapi"[..], b"swagger"]
+        .iter()
+        .all(|word| util::find_sub(resp, word).is_none())
+    {
+        return None;
     }
-    let mut spec = body[a + "var options =".len()..b].trim().to_string();
-    if spec.ends_with(';') {
-        spec.pop();
+    if openapi_in_response(resp) {
+        return Some(body_of(resp));
     }
-    openapi_version(&spec).is_some()
+    swagger_init_spec(resp)
 }
 
 /// burp.Zge_ (passive, PPR_OpenApiDefinitionFound): path suffixes ZZ / ZL / Zv

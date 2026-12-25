@@ -362,6 +362,9 @@ pub fn xss_templates(context: u8) -> Vec<XssTemplate> {
 pub struct XssHit {
     pub payload: String,
     pub context: u8,
+    /// The markup came back in another letter case (`<SCRIPT>`). It is markup
+    /// all the same: names in HTML have no case.
+    pub other_case: bool,
 }
 
 /// burp.Zcyd chain: a payload is tried raw, then %xx (Zw9s mode 1), then
@@ -417,6 +420,14 @@ fn xss_variants(payload: &str) -> Vec<String> {
 /// types still excluded here was not measured.
 pub fn renders_as_markup(response: &[u8]) -> bool {
     let parts = webprobe_support::util::parse_http(response);
+    // The body of a redirect is not shown: the browser follows it, or stops
+    // with an error of its own at an address it does not open.
+    let redirects = parts.status.starts_with('3')
+        && webprobe_support::util::get_header(&parts.headers, "Location")
+            .is_some_and(|to| !to.trim().is_empty());
+    if redirects {
+        return false;
+    }
     let Some(declared) = webprobe_support::util::get_header(&parts.headers, "Content-Type") else {
         return true;
     };
@@ -432,6 +443,22 @@ pub fn renders_as_markup(response: &[u8]) -> bool {
         || kind == "text/javascript"
         || kind == "application/javascript"
         || kind == "application/x-javascript")
+}
+
+/// Whether `javascript:` at `at` can run in a URL attribute of this context:
+/// only where the URL begins. A browser skips the blanks and control
+/// characters before it.
+fn begins_url(body: &str, at: usize, context: u8) -> bool {
+    let opened_by = match context {
+        8 => '"',
+        9 => '\'',
+        10 => '`',
+        11 => '=',
+        _ => return true,
+    };
+    body[..at]
+        .trim_end_matches(|c: char| c <= ' ')
+        .ends_with(opened_by)
 }
 
 /// How many places of one value are looked at whatever the page's size.
@@ -499,11 +526,20 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
         };
         let Some(resp) = send(&probe) else { continue };
         let body = body_of(&resp);
-        let contexts = reflection_contexts(&body, &marker);
+        let mut contexts = reflection_contexts(&body, &marker);
+        let other_case = contexts.is_empty();
+        if other_case {
+            // Shown in upper case, say: read without regard to case.
+            contexts = reflection_contexts(&body.to_ascii_lowercase(), &marker);
+        }
         // Contexts that share a template share its requests.
         let mut attempts: Vec<(&'static str, Vec<u8>)> = Vec::new();
         for &context in &contexts {
             for t in xss_templates(context) {
+                // Script has a case, markup has none.
+                if other_case && !t.template.contains('<') {
+                    continue;
+                }
                 match attempts.iter_mut().find(|(sent, _)| *sent == t.template) {
                     Some((_, made_for)) => made_for.push(context),
                     None => attempts.push((t.template, vec![context])),
@@ -526,17 +562,25 @@ pub fn run_xss_check<F: FnMut(&str) -> Option<Vec<u8>>>(
                 if !renders_as_markup(&r) {
                     continue;
                 }
-                let body = body_of(&r);
-                let hit = places(&body, &expanded)
+                let mut body = body_of(&r);
+                let mut expected = expanded.clone();
+                if other_case {
+                    body.make_ascii_lowercase();
+                    expected.make_ascii_lowercase();
+                }
+                let hit = places(&body, &expected)
                     .map(|at| match contexts.as_slice() {
-                        [only] => *only,
-                        _ => classify(&body, at),
+                        [only] => (at, *only),
+                        _ => (at, classify(&body, at)),
                     })
-                    .find(|context| made_for.contains(context));
-                if let Some(context) = hit {
+                    .find(|(at, context)| {
+                        made_for.contains(context) && begins_url(&body, *at, *context)
+                    });
+                if let Some((_, context)) = hit {
                     return Some(XssHit {
                         payload: v,
                         context,
+                        other_case,
                     });
                 }
             }
@@ -868,5 +912,44 @@ mod tests {
             renders_as_markup(b"HTTP/1.1 200 OK\r\n\r\n<p>x</p>"),
             "no type: sniffed"
         );
+    }
+
+    /// #2183: `javascript:` runs at the start of a URL only, and no browser
+    /// shows the body of a redirect.
+    #[test]
+    fn javascript_in_the_middle_of_a_url_or_in_a_redirect_is_no_finding() {
+        let link = |head: &str, before: &str, v: &str| {
+            let head = format!("HTTP/1.1 {head}\r\nContent-Type: text/html\r\n");
+            Some(format!("{head}\r\n<a href=\"{before}{v}\">x</a>").into_bytes())
+        };
+        // Quotes and brackets do not survive in any of them.
+        let plain = |v: &str| v.replace(['"', '<', '>'], "");
+        assert!(run_xss_check("/cart", |v| link("200 OK", "", &plain(v))).is_some());
+        assert!(run_xss_check("/cart", |v| link("200 OK", " \t", &plain(v))).is_some());
+        for before in ["/", "/go?next=", "https://app.test/"] {
+            let hit = run_xss_check("/cart", |v| link("200 OK", before, &plain(v)));
+            assert!(hit.is_none(), "{before}");
+        }
+        let redirect = "302 Found\r\nLocation: /elsewhere";
+        assert!(run_xss_check("/cart", |v| link(redirect, "", v)).is_none());
+        // Without a place to go to, the page is shown.
+        assert!(run_xss_check("/cart", |v| link("302 Found", "", v)).is_some());
+    }
+
+    /// #2183: a value shown in upper case is still markup. Script is not:
+    /// `ALERT(1)` runs nothing.
+    #[test]
+    fn markup_that_comes_back_in_upper_case_is_found() {
+        let page = |before: &str, v: &str, after: &str| {
+            let v = v.to_uppercase();
+            Some(format!("HTTP/1.1 200 OK\r\n\r\n{before}{v}{after}").into_bytes())
+        };
+        let hit = run_xss_check("seed", |v| page("<p>", v, "</p>")).unwrap();
+        assert!(hit.other_case);
+        assert!(hit.payload.contains("<script>"), "{}", hit.payload);
+        let hit = run_xss_check("seed", |v| page("<script>a='", v, "'</script>"));
+        assert!(hit.is_none());
+        let hit = run_xss_check("seed", |v| page("<p>", &v.replace('<', "&lt;"), "</p>"));
+        assert!(hit.is_none());
     }
 }

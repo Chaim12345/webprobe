@@ -2747,9 +2747,9 @@ fn url_path_insertion_points_follow_burp() {
 /// cookies never count; one cap of 30 over the accepted points.
 /// End to end on 127.0.0.1: a guestbook whose POST stores the comment and
 /// redirects to the page that renders it (stored XSS through the
-/// redirect retrieval request), and whose redirect body echoes the theme
-/// cookie (reflected XSS on a cookie insertion point, medium per
-/// burp.Zwwb.Zv).
+/// redirect retrieval request), and a page that shows the theme cookie
+/// (reflected XSS on a cookie insertion point, medium). The body of the
+/// redirect echoes the cookie too, where no browser shows it (#2183).
 #[test]
 fn active_scan_finds_stored_xss_and_cookie_xss_on_a_local_server() {
     crate::test_checks();
@@ -2820,6 +2820,12 @@ fn active_scan_finds_stored_xss_and_cookie_xss_on_a_local_server() {
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
                     b.len()
                 )
+            } else if target == "/account" {
+                let b = format!("<p>theme {theme}</p>");
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                    b.len()
+                )
             } else {
                 "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     .to_string()
@@ -2836,12 +2842,21 @@ fn active_scan_finds_stored_xss_and_cookie_xss_on_a_local_server() {
     e.host = "127.0.0.1".into();
     e.port = port;
     e.req_raw = req.into_bytes().into();
-    start_active_scan(shared.clone(), e, &[], &[]);
-    let t0 = std::time::Instant::now();
-    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    let mut account = entry("/account", false, "");
+    account.host = "127.0.0.1".into();
+    account.port = port;
+    account.req_raw =
+        format!("GET /account HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: theme=light\r\n\r\n")
+            .into_bytes()
+            .into();
+    for item in [e, account] {
+        start_active_scan(shared.clone(), item, &[], &[]);
+        let t0 = std::time::Instant::now();
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
     }
-    assert!(!shared.scan.is_busy(), "scan did not finish");
     let issues = shared.issues.lock();
     let names: Vec<_> = issues
         .iter()
@@ -2853,6 +2868,13 @@ fn active_scan_finds_stored_xss_and_cookie_xss_on_a_local_server() {
             )
         })
         .collect();
+    let reflected = |i: &&ScanIssue| i.name == "Cross-site scripting (reflected)";
+    let paths: Vec<&str> = issues
+        .iter()
+        .filter(reflected)
+        .map(|i| i.path.as_str())
+        .collect();
+    assert_eq!(paths, ["/account"], "{names:?}");
     let stored_xss = issues
         .iter()
         .find(|i| i.name == "Cross-site scripting (stored)")
@@ -3506,20 +3528,6 @@ const CHARACTERISATION_ISSUES: &[(&str, &str, &str, &str)] = &[
         "medium",
         "Firm",
         "/board",
-    ),
-    // G.11: the lab pages reflect the query into link hrefs, so the
-    // `<r3>&<r3>` probe reads as client-side parameter pollution there.
-    (
-        "Client-side HTTP parameter pollution (reflected)",
-        "low",
-        "Tentative",
-        "/go",
-    ),
-    (
-        "Client-side HTTP parameter pollution (reflected)",
-        "low",
-        "Tentative",
-        "/search",
     ),
     ("Cross-origin resource sharing", "info", "Certain", "/board"),
     ("Cross-origin resource sharing", "info", "Certain", "/go"),
@@ -4415,7 +4423,7 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
                 let shown = comments
                     .lock()
                     .iter()
-                    .map(|x| format!("<style>{x}</style><div data-x=\"{x}\"></div><form action=\"{x}\"></form><a href=\"{x}\">l</a>"))
+                    .map(|x| format!("<style>{x}</style><div data-x=\"{x}\"></div><form action=\"{x}\"></form><a href=\"{x}\">l</a><a href=\"/next?c={x}\">n</a>"))
                     .collect::<String>();
                 Some(format!("<html><body>{shown}</body></html>"))
             } else if head.starts_with("GET /report") {
@@ -6264,6 +6272,8 @@ fn a_crawl_only_scan_fills_the_site_map_and_audits_nothing() {
         );
     }
     let requests = seen.lock().clone();
+    // A crawl looks for an API definition too.
+    let definitions = webprobe_analysis::burp_checks::openapi_paths(false);
     let crawl = [
         "/",
         "/a?id=1",
@@ -6273,7 +6283,8 @@ fn a_crawl_only_scan_fills_the_site_map_and_audits_nothing() {
         "/favicon.ico",
     ];
     assert!(
-        requests.iter().all(|r| crawl.contains(&r.as_str())),
+        (requests.iter().map(String::as_str))
+            .all(|r| crawl.contains(&r) || definitions.contains(&r)),
         "an audit request reached the origin: {requests:?}"
     );
 }

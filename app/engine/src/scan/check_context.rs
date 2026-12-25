@@ -409,6 +409,7 @@ impl ScanCtx {
             self.port,
             raw,
         );
+        up.resp = up.resp.map(webprobe_codec::codec::readable_response);
         if grpc.is_some()
             && let Some(r) = up.resp.as_mut()
         {

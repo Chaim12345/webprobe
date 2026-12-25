@@ -19,4 +19,14 @@ listener says in the table that its file is not open. A project that another
 computer saved does not put these settings in force by itself; they are held
 back with its other settings of that kind until you allow them.
 
-Reading and writing them in a Burp settings file comes next.
+A Burp settings file is read and written with them: the certificate mode, the
+certificate file, the TLS protocols, and where the listener redirects requests
+to. The password in a Burp file opens the certificate file once and is not kept,
+so an exported file has none.
+
+**Force use of TLS**, beside the redirect of a listener, sends every request to
+that server over TLS, also when the client sent plain HTTP.
+
+**Clients that know of no proxy** (invisible proxying) are now served over TLS
+as well as over plain HTTP: WebProbe reads the server name the client asks for,
+shows a certificate for it, and sends each request to the host it names.

@@ -1457,6 +1457,7 @@ mod tests {
             disabled_checks: ["off".to_string()].into(),
             parallel_timing: true,
             desync_checks: true,
+            write_methods: true,
             static_js: true,
             static_js_seconds: 7,
             disabled_insertion: ["cookie".to_string()].into(),

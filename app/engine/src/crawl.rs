@@ -124,6 +124,27 @@ pub fn fetch_request(
     https: bool,
     raw: &[u8],
 ) -> Result<HistEntry, BadRequestFile> {
+    fetch_as(shared, &net::SendContext::capture(), https, raw, false)
+}
+
+/// An operation of an API definition the crawl found, sent as the crawl's own
+/// request and with its session.
+pub fn fetch_operation(
+    shared: &Arc<Shared>,
+    https: bool,
+    raw: &[u8],
+) -> Result<HistEntry, BadRequestFile> {
+    let ctx = net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
+    fetch_as(shared, &ctx, https, raw, true)
+}
+
+fn fetch_as(
+    shared: &Arc<Shared>,
+    ctx: &net::SendContext,
+    https: bool,
+    raw: &[u8],
+    in_session: bool,
+) -> Result<HistEntry, BadRequestFile> {
     let raw = normalise_request(raw);
     let p = util::parse_http(&raw);
     let mut first = p.first.split_whitespace();
@@ -134,17 +155,14 @@ pub fn fetch_request(
     let (host, port) = net::split_h_p(&authority, if https { 443 } else { 80 });
     // An absolute-form target ("GET http://host/path") keeps only its path.
     let (method, path) = (method.to_string(), util::target_path(target).into_owned());
+    let raw = if in_session {
+        crate::crawl_login::with_session(shared, raw, &host, https)
+    } else {
+        raw
+    };
     let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
     Ok(fetch_raw(
-        shared,
-        &net::SendContext::capture(),
-        https,
-        &host,
-        port,
-        &method,
-        &path,
-        raw,
-        id,
+        shared, ctx, https, &host, port, &method, &path, raw, id,
     ))
 }
 
@@ -163,7 +181,8 @@ fn fetch_raw(
     raw: Vec<u8>,
     id: u64,
 ) -> HistEntry {
-    let up = crate::resource_pool::pooled_with(shared, ctx, https, host, port, &raw);
+    let mut up = crate::resource_pool::pooled_with(shared, ctx, https, host, port, &raw);
+    up.resp = up.resp.map(webprobe_codec::codec::readable_response);
     // #1154: a logged-in crawl keeps the cookies the site sets.
     if let Some(r) = &up.resp {
         crate::crawl_login::remember(shared, host, path, r);
@@ -303,9 +322,12 @@ pub fn crawl_single(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
         return Vec::new();
     }
     let (https, rest) = split_scheme(url);
-    let (authority, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
+    let rest = rest.split('#').next().unwrap_or_default();
+    let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let path = &if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
     };
     let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
     vec![fetch(
@@ -586,6 +608,31 @@ pub fn crawl_expanding_in(
             }
             seen.insert(limits.crawl_key(extra));
             out.push(e);
+        }
+    }
+    // The usual places of an API definition, once per origin; an answer that
+    // is one is kept, and the run reads it (scan/api_definitions.rs).
+    if first_of_origin && limits.api_definitions {
+        for path in webprobe_analysis::burp_checks::openapi_paths(false) {
+            let url = format!(
+                "{}://{authority}{path}",
+                if https { "https" } else { "http" }
+            );
+            let key = limits.crawl_key(path);
+            if seen.contains(&key) || !scope.follows(&url) {
+                continue;
+            }
+            let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
+            let e = fetch(shared, https, &host, port, authority, path, id);
+            // A server that does not answer here is not asked in every place:
+            // where each attempt has to time out, that is a long wait.
+            let Some(resp) = e.resp_raw.as_ref() else {
+                break;
+            };
+            if webprobe_analysis::burp_checks::openapi_definition(resp).is_some() {
+                seen.insert(key);
+                out.push(e);
+            }
         }
     }
     // Extended link discovery: well-known files, once per origin, kept
