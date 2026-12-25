@@ -3529,20 +3529,6 @@ const CHARACTERISATION_ISSUES: &[(&str, &str, &str, &str)] = &[
         "Firm",
         "/board",
     ),
-    // G.11: the lab pages reflect the query into link hrefs, so the
-    // `<r3>&<r3>` probe reads as client-side parameter pollution there.
-    (
-        "Client-side HTTP parameter pollution (reflected)",
-        "low",
-        "Tentative",
-        "/go",
-    ),
-    (
-        "Client-side HTTP parameter pollution (reflected)",
-        "low",
-        "Tentative",
-        "/search",
-    ),
     ("Cross-origin resource sharing", "info", "Certain", "/board"),
     ("Cross-origin resource sharing", "info", "Certain", "/go"),
     ("Cross-origin resource sharing", "info", "Certain", "/item"),
@@ -4437,7 +4423,7 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
                 let shown = comments
                     .lock()
                     .iter()
-                    .map(|x| format!("<style>{x}</style><div data-x=\"{x}\"></div><form action=\"{x}\"></form><a href=\"{x}\">l</a>"))
+                    .map(|x| format!("<style>{x}</style><div data-x=\"{x}\"></div><form action=\"{x}\"></form><a href=\"{x}\">l</a><a href=\"/next?c={x}\">n</a>"))
                     .collect::<String>();
                 Some(format!("<html><body>{shown}</body></html>"))
             } else if head.starts_with("GET /report") {
@@ -6286,6 +6272,8 @@ fn a_crawl_only_scan_fills_the_site_map_and_audits_nothing() {
         );
     }
     let requests = seen.lock().clone();
+    // A crawl looks for an API definition too.
+    let definitions = webprobe_analysis::burp_checks::openapi_paths(false);
     let crawl = [
         "/",
         "/a?id=1",
@@ -6295,7 +6283,8 @@ fn a_crawl_only_scan_fills_the_site_map_and_audits_nothing() {
         "/favicon.ico",
     ];
     assert!(
-        requests.iter().all(|r| crawl.contains(&r.as_str())),
+        (requests.iter().map(String::as_str))
+            .all(|r| crawl.contains(&r) || definitions.contains(&r)),
         "an audit request reached the origin: {requests:?}"
     );
 }

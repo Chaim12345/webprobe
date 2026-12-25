@@ -14,6 +14,7 @@
 //! Not handled: WSDL 2.0, and of an OpenAPI `oneOf` or `anyOf` only one branch is used.
 
 use serde_json::{Map, Value, json};
+use webprobe_support::ext::HttpService;
 
 mod media;
 #[cfg(test)]
@@ -124,29 +125,13 @@ pub fn requests_with(
     base: Option<&str>,
     vars: &[(String, String)],
 ) -> Result<Vec<ApiRequest>, ApiDefError> {
-    let t = text.trim_start_matches('\u{feff}').trim_start();
+    let t = without_bom(text);
     let out = if starts_with_curl(t) {
         curl_commands(t, base)?
     } else if t.starts_with('<') {
         wsdl(t, base)?
     } else {
-        let v: Value = match serde_json::from_str(t) {
-            Ok(v) => v,
-            Err(e) => match yaml_document(t) {
-                Ok(v) if v.is_object() => v,
-                Ok(_) => return Err(ApiDefError::Unknown(e.to_string())),
-                Err(y) => {
-                    if t.starts_with("openapi:")
-                        || t.starts_with("swagger:")
-                        || t.contains("\nopenapi:")
-                        || t.contains("\nswagger:")
-                    {
-                        return Err(ApiDefError::Yaml(y.to_string()));
-                    }
-                    return Err(ApiDefError::Unknown(e.to_string()));
-                }
-            },
-        };
+        let v = document(t)?;
         if v.get("openapi").is_some() || v.get("swagger").is_some() {
             openapi(&v, base)?
         } else if v.get("item").is_some() && v.get("info").is_some() {
@@ -161,6 +146,114 @@ pub fn requests_with(
         return Err(ApiDefError::Empty);
     }
     Ok(out)
+}
+
+fn without_bom(text: &str) -> &str {
+    text.trim_start_matches('\u{feff}').trim_start()
+}
+
+/// A JSON or YAML document.
+fn document(t: &str) -> Result<Value, ApiDefError> {
+    let json = match serde_json::from_str(t) {
+        Ok(v) => return Ok(v),
+        Err(e) => ApiDefError::Unknown(e.to_string()),
+    };
+    match yaml_document(t) {
+        Ok(v) if v.is_object() => Ok(v),
+        Ok(_) => Err(json),
+        Err(y) => {
+            let says_yaml = t.starts_with("openapi:")
+                || t.starts_with("swagger:")
+                || t.contains("\nopenapi:")
+                || t.contains("\nswagger:");
+            Err(if says_yaml {
+                ApiDefError::Yaml(y.to_string())
+            } else {
+                json
+            })
+        }
+    }
+}
+
+/// The requests of an OpenAPI or Swagger definition that a server answered
+/// with at `url`. As both specifications have it, a server the definition
+/// leaves out or gives relative to itself is the one it came from. Of several
+/// servers, the one it came from is used.
+pub fn requests_at(text: &str, url: &str) -> Result<Vec<ApiRequest>, ApiDefError> {
+    let mut doc = document(without_bom(text))?;
+    // Swagger UI's own script holds the definition under this name.
+    if let Some(inner) = doc.get_mut("swaggerDoc") {
+        doc = inner.take();
+    }
+    let (https, authority, target) = split_url(url)?;
+    let (host, port) =
+        webprobe_engine_base::net::split_h_p(&authority, if https { 443 } else { 80 });
+    let from = HttpService::new(&host, port, https);
+    if doc.get("swagger").is_some() {
+        place_swagger(&mut doc, &from);
+    } else if doc.get("openapi").is_some() {
+        if !has_servers(&doc) {
+            doc["servers"] = json!([{"url": "/"}]);
+        }
+        place_servers(&mut doc, &from, &target);
+        let paths = doc.get_mut("paths").and_then(Value::as_object_mut);
+        for item in paths.into_iter().flat_map(Map::values_mut) {
+            place_servers(item, &from, &target);
+            for op in item.as_object_mut().into_iter().flat_map(Map::values_mut) {
+                place_servers(op, &from, &target);
+            }
+        }
+    } else {
+        return Err(ApiDefError::Unknown("no openapi or swagger key".into()));
+    }
+    openapi(&doc, None)
+}
+
+fn has_servers(holder: &Value) -> bool {
+    let servers = holder.get("servers").and_then(Value::as_array);
+    servers.is_some_and(|s| !s.is_empty())
+}
+
+/// Swagger 2.0: `host` and `schemes` default to those of the definition's own
+/// URL, whose scheme is also the one used of several.
+fn place_swagger(doc: &mut Value, from: &HttpService) {
+    let scheme = if from.secure { "https" } else { "http" };
+    let named = doc.get("host").and_then(Value::as_str);
+    let own = named.is_none_or(|h| h.is_empty() || h.eq_ignore_ascii_case(&from.authority()));
+    let listed = doc.get("schemes").and_then(Value::as_array);
+    let listed = listed.filter(|l| !l.is_empty());
+    if listed.is_none_or(|l| l.iter().any(|s| s.as_str() == Some(scheme))) || named.is_none() {
+        doc["schemes"] = json!([scheme]);
+    }
+    if own {
+        doc["host"] = json!(from.authority());
+    }
+}
+
+/// Work the relative URLs of a holder's `servers` out against the definition's
+/// own URL, and put the servers of its origin first.
+fn place_servers(holder: &mut Value, from: &HttpService, target: &str) {
+    let Some(servers) = holder.get_mut("servers").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for server in servers.iter_mut() {
+        let Some(url) = server.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        // A variable can hold the scheme: that is no relative URL.
+        if url.contains("://") || url.starts_with('{') {
+            continue;
+        }
+        if let Some((at, path)) = webprobe_support::redirect::resolve(from, target, url) {
+            server["url"] = json!(format!("{}{path}", at.origin()));
+        }
+    }
+    let origin = from.origin();
+    servers.sort_by_key(|server| {
+        let rest = (server.get("url").and_then(Value::as_str))
+            .and_then(|url| url.strip_prefix(origin.as_str()));
+        !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    });
 }
 
 /// scheme, authority ("host" or "host:port") and target (path and query, as

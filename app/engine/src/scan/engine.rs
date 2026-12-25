@@ -1409,6 +1409,8 @@ fn crawl_run(
     // The kinds of answer seen at each location, and the URLs fetched: see
     // `Answers`.
     let mut answers = Answers::default();
+    // The API definitions the run has read.
+    let mut definitions = super::api_definitions::Definitions::default();
     // Pages the run's crawls fetched and expanded, so a later crawl does not
     // fetch what an earlier one covered (#828).
     let mut memory = crate::crawl::CrawlMemory::default();
@@ -1587,6 +1589,9 @@ fn crawl_run(
                     shared.log(&format!("Browser crawl of {url}: {why}"));
                 }
             }
+        }
+        if !audit_only {
+            items.extend(definitions.items(shared, url, &items, &audited));
         }
         let items = answers.new_items(&mut audited, url, items);
         if crawl_only {

@@ -3,7 +3,7 @@
 
 /// One lab request/response cycle: read a full request (headers plus
 /// Content-Length body), answer with the handler's response.
-fn lab_serve(
+pub(crate) fn lab_serve(
     l: std::net::TcpListener,
     handler: impl Fn(&str, &str, &str) -> String + Send + Sync + 'static,
 ) -> u16 {

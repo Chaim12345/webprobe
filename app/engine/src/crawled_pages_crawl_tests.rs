@@ -98,6 +98,11 @@ fn the_browsers_crawl_keeps_dom_picture_requests_and_way() {
     }
     let port = site(shop);
     let shared = Shared::in_memory();
+    // Where Obscura is installed it would come first, and it draws nothing.
+    crate::scan_config::shared_config(&shared)
+        .lock()
+        .crawl
+        .engine = "Chromium".into();
     let base = format!("http://127.0.0.1:{port}");
     crate::crawl::browser_crawl(&shared, &format!("{base}/")).unwrap();
 

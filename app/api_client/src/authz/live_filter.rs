@@ -117,17 +117,18 @@ mod tests {
     #[test]
     fn a_rule_that_cannot_be_read_is_refused_and_the_old_one_stays() {
         let shared = Shared::in_memory();
-        set_follow_if(&shared, " method == GET ").unwrap();
+        let rule = "method == \"GET\"";
+        set_follow_if(&shared, &format!(" {rule} ")).unwrap();
         let why = set_follow_if(&shared, "method =").unwrap_err().to_string();
         assert!(
             why.starts_with("the live replay filter: at character"),
             "{why}"
         );
-        assert_eq!(current(&shared).follow_if, "method == GET");
+        assert_eq!(current(&shared).follow_if, rule);
         // It is saved, and is worth a save by itself.
         let text = serde_json::to_string(&*current(&shared)).unwrap();
         let back: ProjectAuthz = serde_json::from_str(&text).unwrap();
-        assert_eq!(back.follow_if, "method == GET");
+        assert_eq!(back.follow_if, rule);
         assert!(!back.is_empty());
     }
 }

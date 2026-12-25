@@ -949,7 +949,10 @@ fn r10_host_checks_against_a_live_lab() {
     let shared = crate::net::Shared::new();
     let host = format!("127.0.0.1:{port}");
     // Only the three checks under test run.
-    let mut cfg = crate::scan_config::ScanConfig::default();
+    let mut cfg = crate::scan_config::ScanConfig {
+        write_methods: true,
+        ..Default::default()
+    };
     let keep = [
         "active.http-put-enabled",
         "active.aspnet-tracing",

@@ -124,6 +124,27 @@ pub fn fetch_request(
     https: bool,
     raw: &[u8],
 ) -> Result<HistEntry, BadRequestFile> {
+    fetch_as(shared, &net::SendContext::capture(), https, raw, false)
+}
+
+/// An operation of an API definition the crawl found, sent as the crawl's own
+/// request and with its session.
+pub fn fetch_operation(
+    shared: &Arc<Shared>,
+    https: bool,
+    raw: &[u8],
+) -> Result<HistEntry, BadRequestFile> {
+    let ctx = net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
+    fetch_as(shared, &ctx, https, raw, true)
+}
+
+fn fetch_as(
+    shared: &Arc<Shared>,
+    ctx: &net::SendContext,
+    https: bool,
+    raw: &[u8],
+    in_session: bool,
+) -> Result<HistEntry, BadRequestFile> {
     let raw = normalise_request(raw);
     let p = util::parse_http(&raw);
     let mut first = p.first.split_whitespace();
@@ -134,17 +155,14 @@ pub fn fetch_request(
     let (host, port) = net::split_h_p(&authority, if https { 443 } else { 80 });
     // An absolute-form target ("GET http://host/path") keeps only its path.
     let (method, path) = (method.to_string(), util::target_path(target).into_owned());
+    let raw = if in_session {
+        crate::crawl_login::with_session(shared, raw, &host, https)
+    } else {
+        raw
+    };
     let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
     Ok(fetch_raw(
-        shared,
-        &net::SendContext::capture(),
-        https,
-        &host,
-        port,
-        &method,
-        &path,
-        raw,
-        id,
+        shared, ctx, https, &host, port, &method, &path, raw, id,
     ))
 }
 
@@ -589,6 +607,28 @@ pub fn crawl_expanding_in(
             }
             seen.insert(limits.crawl_key(extra));
             out.push(e);
+        }
+    }
+    // The usual places of an API definition, once per origin; an answer that
+    // is one is kept, and the run reads it (scan/api_definitions.rs).
+    if first_of_origin && limits.api_definitions {
+        for path in webprobe_analysis::burp_checks::openapi_paths(false) {
+            let url = format!(
+                "{}://{authority}{path}",
+                if https { "https" } else { "http" }
+            );
+            let key = limits.crawl_key(path);
+            if seen.contains(&key) || !scope.follows(&url) {
+                continue;
+            }
+            let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
+            let e = fetch(shared, https, &host, port, authority, path, id);
+            let definition = (e.resp_raw.as_ref())
+                .and_then(|resp| webprobe_analysis::burp_checks::openapi_definition(resp));
+            if definition.is_some() {
+                seen.insert(key);
+                out.push(e);
+            }
         }
     }
     // Extended link discovery: well-known files, once per origin, kept

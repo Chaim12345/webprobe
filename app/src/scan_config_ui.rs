@@ -52,6 +52,11 @@ pub(crate) fn scan_config_editor(
         ui.checkbox(&mut config.crawl.sitemap, "Request sitemap.xml");
     });
     ui.checkbox(
+        &mut config.crawl.api_definitions,
+        "Parse API definitions",
+    )
+    .on_hover_text("Look for an OpenAPI or Swagger definition on each site, and request and audit the operations of one that is found. PUT, PATCH and DELETE operations are sent only with \"Send PUT, PATCH and DELETE requests\" on; otherwise the task's log names them.");
+    ui.checkbox(
         &mut config.crawl.discover_content,
         "Discover content before crawling (WebProbe)",
     )
@@ -209,6 +214,11 @@ pub(crate) fn scan_config_editor(
         "Request smuggling and desync checks (can disturb other users)",
     )
     .on_hover_text("Off by default. These checks leave a connection waiting, a stray byte or a second request behind. On a server that shares its connections, another user's request can then fail or get the wrong answer. Turn this on for a target that nobody else uses, or when the rules of the test allow it. Smuggling probe, on a single request, runs without this setting.");
+    ui.checkbox(
+        &mut config.write_methods,
+        "Send PUT, PATCH and DELETE requests (can change or delete data)",
+    )
+    .on_hover_text("Off by default. With this on, a scan sends the PUT, PATCH and DELETE operations of an API definition it finds, many times over with payloads, and runs the check that uploads a file with PUT. Use it on a target whose data may be lost. A request that you scan yourself keeps its method without this setting.");
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(
@@ -236,13 +246,13 @@ pub(crate) fn scan_config_editor(
             for (id, issue, scope) in crate::scan::check_catalogue() {
                 let mut on = config.check_enabled(id);
                 // Its own switch above decides first.
-                let free = config.desync_checks
-                    || !webprobe_core::scan_config::DESYNC_CHECKS.contains(&id);
-                let tick = ui
-                    .add_enabled(free, egui::Checkbox::without_text(&mut on))
-                    .on_disabled_hover_text(
-                        "Turn on \"Request smuggling and desync checks\" above first",
-                    );
+                let held = config.held_back_by(id);
+                let mut tick =
+                    ui.add_enabled(held.is_none(), egui::Checkbox::without_text(&mut on));
+                if let Some(setting) = held {
+                    tick =
+                        tick.on_disabled_hover_text(format!("Turn on \"{setting}\" above first"));
+                }
                 if tick.changed() {
                     if on {
                         config.disabled_checks.remove(id);

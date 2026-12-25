@@ -476,8 +476,10 @@ pub fn specs() -> Vec<ToolSpec> {
                     "discover_content": bool_prop("brute-force common files and directories on each start URL's site before crawling (WebProbe; off by default)"),
                     "discover_params": bool_prop("guess hidden query parameters on crawled pages and audit the names found (WebProbe; off by default)"),
                     "extended_crawl": bool_prop("static crawl also follows srcset/data-* attributes, script endpoints, source maps, JSON URLs and well-known files (WebProbe; off by default)"),
+                    "api_definitions": bool_prop("look for an OpenAPI or Swagger definition when crawling, and request and audit its operations; PUT, PATCH and DELETE need write_methods (on by default)"),
                     "parallel_timing": bool_prop("the time-based probes that confirm a finding also run beside the host's other scan requests instead of alone (WebProbe; off by default)"),
                     "desync_checks": bool_prop("scans look for request smuggling and desync; these checks can disturb other users of a shared server, so turn them on only where the rules of the test allow it (off by default)"),
+                    "write_methods": bool_prop("scans send PUT, PATCH and DELETE requests of their own: the operations of an API definition they find, and the check that uploads a file; this can change or delete the target's data (off by default)"),
                     "keep_alive": bool_prop("reuse HTTP/1 connections (Burp's http.http1.enable_keep_alive; off by default)"),
                     "scanner_history": bool_prop("also list the Scanner's and its crawl's requests in HTTP history, each with its source (WebProbe; on by default)"),
                     "repeater_expand_tags": bool_prop("Repeater sends expand conversion tags (off by default)"),
@@ -2053,10 +2055,12 @@ fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
             "discover_content": crate::scan_config::shared_config(ctx.shared).lock().crawl.discover_content,
             "discover_params": crate::scan_config::shared_config(ctx.shared).lock().crawl.discover_params,
             "extended_crawl": crate::scan_config::shared_config(ctx.shared).lock().crawl.extended_links,
+            "api_definitions": crate::scan_config::shared_config(ctx.shared).lock().crawl.api_definitions,
             "keep_alive": crate::scan_config::keep_alive(ctx.shared),
             "scanner_history": crate::net::incoming_request_edits(ctx.shared).tool_requests_in_history,
             "parallel_timing": crate::scan_config::shared_config(ctx.shared).lock().parallel_timing,
             "desync_checks": crate::scan_config::shared_config(ctx.shared).lock().desync_checks,
+            "write_methods": crate::scan_config::shared_config(ctx.shared).lock().write_methods,
             "disabled_checks": crate::scan_config::shared_config(ctx.shared).lock().disabled_checks.iter().cloned().collect::<Vec<_>>(),
             "proxy_port": ctx.shared.listen.proxy_port.load(Ordering::SeqCst),
             "proxy_running": ctx.shared.listen.running.load(Ordering::SeqCst),
@@ -2124,6 +2128,12 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .crawl
             .extended_links = on;
     }
+    if let Some(on) = args.get("api_definitions").and_then(Value::as_bool) {
+        crate::scan_config::shared_config(ctx.shared)
+            .lock()
+            .crawl
+            .api_definitions = on;
+    }
     if let Some(list) = args.get("disabled_checks").and_then(Value::as_array) {
         let known = crate::scan::check_catalogue();
         let mut ids = std::collections::BTreeSet::new();
@@ -2150,6 +2160,11 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         crate::scan_config::shared_config(ctx.shared)
             .lock()
             .desync_checks = on;
+    }
+    if let Some(on) = args.get("write_methods").and_then(Value::as_bool) {
+        crate::scan_config::shared_config(ctx.shared)
+            .lock()
+            .write_methods = on;
     }
     if let Some(on) = args.get("keep_alive").and_then(Value::as_bool) {
         crate::scan_config::set_keep_alive(ctx.shared, on);

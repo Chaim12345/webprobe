@@ -278,7 +278,8 @@ fn a_typed_live_filter_counts_on_enter() {
     let ctx = egui::Context::default();
     frame(&ctx, &mut app, Vec::new());
     click(&ctx, &mut app, crate::authz_view::LIVE_HINT);
-    let typed = egui::Event::Text("method == GET".into());
+    let rule = "method == \"GET\"";
+    let typed = egui::Event::Text(rule.into());
     frame(&ctx, &mut app, vec![typed]);
     frame(&ctx, &mut app, Vec::new());
     assert_eq!(authz::current(&app.shared).follow_if, "", "still typing");
@@ -292,7 +293,7 @@ fn a_typed_live_filter_counts_on_enter() {
     frame(&ctx, &mut app, vec![enter(true), enter(false)]);
     frame(&ctx, &mut app, Vec::new());
     let now = authz::current(&app.shared);
-    assert_eq!((&*now.follow_if, &*now.refused_if), ("method == GET", ""));
+    assert_eq!((&*now.follow_if, &*now.refused_if), (rule, ""));
 }
 
 #[test]
