@@ -210,7 +210,7 @@ fn streaming_passes_intercept_and_match_replace_and_says_so_once() {
         std::thread::spawn(move || {
             for _ in 0..3000 {
                 if let Some(item) = shared.intercept.queue.lock().pop() {
-                    let _ = item.tx.send(Some(item.edited.clone()));
+                    let _ = item.tx.send(Some(item.bytes));
                     return true;
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -265,7 +265,7 @@ fn other_content_with_intercept_on_stays_buffered_and_editable() {
             for _ in 0..3000 {
                 if let Some(item) = shared.intercept.queue.lock().pop() {
                     let text = item.edited.replace("original", "edited!!");
-                    let _ = item.tx.send(Some(text));
+                    let _ = item.tx.send(Some(text.into_bytes()));
                     handled += 1;
                     if handled == 2 {
                         return;

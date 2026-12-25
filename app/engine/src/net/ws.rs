@@ -166,7 +166,7 @@ struct WsReady {
 /// A message in the intercept, and where its verdict arrives.
 struct WsHeld {
     id: u64,
-    verdict: mpsc::Receiver<Option<String>>,
+    verdict: mpsc::Receiver<Option<Vec<u8>>>,
     message: WsReady,
 }
 
@@ -708,12 +708,12 @@ fn ws_message(
     };
     if hold {
         let id = shared.next_queue_item_id();
-        let (tx, rx) = mpsc::channel::<Option<String>>();
+        let (tx, rx) = mpsc::channel::<Option<Vec<u8>>>();
         shared.intercept.queue.lock().push(InterceptItem::new(
             id,
             host,
             0,
-            String::from_utf8_lossy(&message.payload).into_owned(),
+            message.payload.clone(),
             tx,
             InterceptKind::WebSocket {
                 to_server: client_to_server,
@@ -739,20 +739,17 @@ fn ws_release(
     host: &str,
     st: &WsStream,
     held: WsHeld,
-    verdict: Option<String>,
+    verdict: Option<Vec<u8>>,
     client_to_server: bool,
 ) -> Vec<u8> {
     let mut message = held.message;
-    let Some(edited) = verdict else {
+    let Some(payload) = verdict else {
         shared.log(&format!(
             "Intercepted WebSocket message dropped (id {})",
             held.id
         ));
         return Vec::new();
     };
-    // Binary payloads shown lossily stay untouched but for what the user
-    // changed in the text.
-    let payload = webprobe_support::text_edit::apply(&message.payload, &edited);
     if payload != message.payload {
         message.payload = payload;
         message.changed = true;
