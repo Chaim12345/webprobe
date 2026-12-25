@@ -1918,14 +1918,18 @@ fn read_switch(path: &str, value: &Value, slot: &mut Option<bool>, notes: &mut V
 }
 
 /// Writes Burp's `proxy.ssl_pass_through` from WebProbe's TLS pass through
-/// host list. A host becomes an anchored regex, as Burp's "Paste URL"
-/// writes it; `*.example.com` (one label) becomes `^[^.]+\.example\.com$`.
-/// The section's two switches come from `edits`.
+/// lines. A host becomes an anchored regex, as Burp's "Paste URL" writes
+/// it; `*.example.com` (one label) becomes `^[^.]+\.example\.com$`. An
+/// address range is written as it is, a port as `^8443$`, and a range of
+/// ports as every port of it (`^(8000|8001)$`). A line that cannot be read
+/// tunnels nothing and is not written. The section's two switches come
+/// from `edits`.
 pub fn add_tls_pass_through_options(
     options: &mut Value,
     hosts: &[String],
     edits: &crate::net::IncomingRequestEdits,
 ) {
+    use crate::net::tls_pass::{Entry, Who};
     let Some(root) = options.as_object_mut() else {
         return;
     };
@@ -1937,12 +1941,43 @@ pub fn add_tls_pass_through_options(
     };
     let rules: Vec<Value> = hosts
         .iter()
-        .map(|h| {
-            let host = match h.strip_prefix("*.") {
-                Some(rest) => format!("^[^.]+\\.{}$", regex::escape(rest)),
-                None => format!("^{}$", regex::escape(h)),
+        .filter_map(|line| Entry::parse(line))
+        .map(|entry| {
+            let mut rule = Map::new();
+            rule.insert("enabled".into(), Value::Bool(true));
+            let host = match &entry.who {
+                Who::Any => None,
+                Who::Host(h) => Some(match h.strip_prefix("*.") {
+                    Some(rest) => format!("^[^.]+\\.{}$", regex::escape(rest)),
+                    None => format!("^{}$", regex::escape(h)),
+                }),
+                // One address or a range: Burp reads both as they are.
+                Who::Net(..) | Who::Parts(_) => Some(
+                    Entry {
+                        who: entry.who.clone(),
+                        ports: None,
+                    }
+                    .to_string(),
+                ),
             };
-            json!({ "enabled": true, "host": host, "protocol": "any" })
+            if let Some(host) = host {
+                rule.insert("host".into(), Value::String(host));
+            }
+            match entry.ports {
+                None => {}
+                Some((low, high)) if low == high => {
+                    rule.insert("port".into(), Value::String(format!("^{low}$")));
+                }
+                Some((low, high)) => {
+                    let each: Vec<String> = (low..=high).map(|p| p.to_string()).collect();
+                    rule.insert(
+                        "port".into(),
+                        Value::String(format!("^({})$", each.join("|"))),
+                    );
+                }
+            }
+            rule.insert("protocol".into(), Value::String("any".into()));
+            Value::Object(rule)
         })
         .collect();
     p.insert(
@@ -1956,10 +1991,14 @@ pub fn add_tls_pass_through_options(
     );
 }
 
-/// A regex with every escaped character taken literally, or `None` when
-/// it holds anything but literals.
-fn regex_literal(pattern: &str) -> Option<String> {
+/// A host regex as the one host it names. Escaped characters are taken
+/// literally. A bare `.` stands for any character in a regex and is read
+/// here as the dot of the name, which matches less than the regex did;
+/// the second value says that this happened. `None` when the regex holds
+/// anything but that.
+fn regex_host(pattern: &str) -> Option<(String, bool)> {
     let mut out = String::new();
+    let mut narrowed = false;
     let mut chars = pattern.chars();
     while let Some(c) = chars.next() {
         match c {
@@ -1967,23 +2006,59 @@ fn regex_literal(pattern: &str) -> Option<String> {
                 Some(n) if !n.is_ascii_alphanumeric() => out.push(n),
                 _ => return None,
             },
-            '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' => {
+            '.' => {
+                narrowed = true;
+                out.push('.');
+            }
+            '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' => {
                 return None;
             }
             _ => out.push(c),
         }
     }
-    Some(out)
+    Some((out, narrowed))
 }
 
-/// WebProbe's TLS pass through host list from Burp's
+/// The ports a Burp port regex names, as lowest and highest of each run:
+/// one number or numbers between `|`, anchored or not, in brackets or
+/// not. `None` for any other regex.
+fn regex_ports(pattern: &str) -> Option<Vec<(u16, u16)>> {
+    let body = pattern.strip_prefix('^').unwrap_or(pattern);
+    let body = body.strip_suffix('$').unwrap_or(body);
+    let body = body
+        .strip_prefix('(')
+        .and_then(|b| b.strip_suffix(')'))
+        .unwrap_or(body);
+    let mut ports = Vec::new();
+    for part in body.split('|') {
+        let digits = !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        ports.push(part.parse::<u16>().ok().filter(|p| digits && *p > 0)?);
+    }
+    ports.sort_unstable();
+    ports.dedup();
+    let mut runs: Vec<(u16, u16)> = Vec::new();
+    for port in ports {
+        match runs.last_mut() {
+            Some(run) if run.1 + 1 == port => run.1 = port,
+            _ => runs.push((port, port)),
+        }
+    }
+    Some(runs)
+}
+
+/// WebProbe's TLS pass through lines from Burp's
 /// `proxy.ssl_pass_through.rules` (`proxy` at the top level or under
-/// `project_options`); `None` when the section is absent. Each enabled
-/// rule's host regex must be a plain host (`^example\.com$`) or one
-/// leading wildcard label (`^[^.]+\.example\.com$`, `^.*\.example\.com$`);
-/// any other rule is named in `notes` and left out. WebProbe passes a
-/// host through on every port.
+/// `project_options`); `None` when the section is absent.
+///
+/// A rule is never read as more than it says. Its host must be an address
+/// range, a plain host (`^example\.com$`), one leading wildcard label
+/// (`^[^.]+\.example\.com$`, `^.*\.example\.com$`) or empty for every
+/// host; its port empty, one number or numbers between `|`. A rule with
+/// anything else, or for `http` alone, is named in `notes` and left out
+/// whole. Where a rule is read as less than its regex says (`plain.example`
+/// as that host alone, `8443` as that port alone), a note says so.
 pub fn tls_pass_through_from_options(json: &Value, notes: &mut Vec<String>) -> Option<Vec<String>> {
+    use crate::net::tls_pass::{Entry, Who, range};
     let section = json
         .pointer("/proxy/ssl_pass_through")
         .or_else(|| json.pointer("/project_options/proxy/ssl_pass_through"))?;
@@ -2000,35 +2075,74 @@ pub fn tls_pass_through_from_options(json: &Value, notes: &mut Vec<String>) -> O
         if rule.get("enabled").and_then(Value::as_bool) == Some(false) {
             continue;
         }
+        let at = format!("proxy.ssl_pass_through.rules[{i}]");
+        if rule.get("protocol").and_then(Value::as_str) == Some("http") {
+            notes.push(format!("{at}: a rule for http alone; not imported"));
+            continue;
+        }
         let raw = rule.get("host").and_then(Value::as_str).unwrap_or("");
-        let body = raw.strip_prefix('^').unwrap_or(raw);
-        let body = body.strip_suffix('$').unwrap_or(body);
-        let (wild, rest) = match body
-            .strip_prefix("[^.]+\\.")
-            .or_else(|| body.strip_prefix(".*\\."))
-        {
-            Some(rest) => (true, rest),
-            None => (false, body),
-        };
-        match regex_literal(rest).filter(|h| !h.is_empty() && !h.contains(char::is_whitespace)) {
-            Some(h) => {
+        let mut less = Vec::new();
+        let who = if raw.is_empty() {
+            Some(Who::Any)
+        } else if let Some(found) = range(raw) {
+            Some(found)
+        } else {
+            let body = raw.strip_prefix('^').unwrap_or(raw);
+            let body = body.strip_suffix('$').unwrap_or(body);
+            let (wild, rest) = match body
+                .strip_prefix("[^.]+\\.")
+                .or_else(|| body.strip_prefix(".*\\."))
+            {
+                Some(rest) => (true, rest),
+                None => (false, body),
+            };
+            regex_host(rest).and_then(|(h, narrowed)| {
                 let h = if wild { format!("*.{h}") } else { h };
-                if !hosts.contains(&h) {
-                    hosts.push(h);
+                // Only what the list can hold as a host name.
+                let entry = Entry::parse(&h).filter(|e| matches!(e.who, Who::Host(_)))?;
+                if narrowed {
+                    less.push(format!("host `{raw}` is read as `{h}` alone"));
+                }
+                Some(entry.who)
+            })
+        };
+        let Some(who) = who else {
+            notes.push(format!(
+                "{at}: host `{raw}` is not an address range, a plain host or a *.host pattern; not imported"
+            ));
+            continue;
+        };
+        let port = rule.get("port").and_then(Value::as_str).unwrap_or("");
+        let runs = if port.is_empty() {
+            vec![None]
+        } else {
+            match regex_ports(port) {
+                Some(runs) => {
+                    if !(port.starts_with('^') && port.ends_with('$')) {
+                        less.push(format!("port `{port}` is read as that number alone"));
+                    }
+                    runs.into_iter().map(Some).collect()
+                }
+                None => {
+                    notes.push(format!(
+                        "{at}: port `{port}` is not a number or numbers between `|`; not imported"
+                    ));
+                    continue;
                 }
             }
-            None => {
-                notes.push(format!(
-                    "proxy.ssl_pass_through.rules[{i}]: host `{raw}` is not a plain host or a *.host pattern; not imported"
-                ));
-                continue;
-            }
+        };
+        for note in less {
+            notes.push(format!("{at}: {note}"));
         }
-        let port = rule.get("port").and_then(Value::as_str).unwrap_or("");
-        if !port.is_empty() {
-            notes.push(format!(
-                "proxy.ssl_pass_through.rules[{i}]: port `{port}` is not applied; the host is passed through on every port"
-            ));
+        for ports in runs {
+            let line = Entry {
+                who: who.clone(),
+                ports,
+            }
+            .to_string();
+            if !hosts.contains(&line) {
+                hosts.push(line);
+            }
         }
     }
     Some(hosts)
@@ -3997,17 +4111,138 @@ pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<Str
 mod tls_pass_through_tests {
     use super::*;
 
+    fn lines(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn import(rules: Value) -> (Vec<String>, Vec<String>) {
+        let burp = json!({"proxy": {"ssl_pass_through": {"rules": rules}}});
+        let mut notes = Vec::new();
+        let hosts = tls_pass_through_from_options(&burp, &mut notes).expect("a section");
+        (hosts, notes)
+    }
+
     #[test]
     fn hosts_round_trip_through_burp_rules() {
-        let hosts = vec!["bank.example".to_string(), "*.pinned.example".to_string()];
+        let hosts = lines(&["bank.example", "*.pinned.example"]);
         let mut out = json!({});
         add_tls_pass_through_options(&mut out, &hosts, &Default::default());
         let rules = &out["proxy"]["ssl_pass_through"]["rules"];
         assert_eq!(rules[0]["host"], "^bank\\.example$");
         assert_eq!(rules[1]["host"], "^[^.]+\\.pinned\\.example$");
+        assert!(rules[0].get("port").is_none(), "every port has no port key");
         let mut notes = Vec::new();
         assert_eq!(tls_pass_through_from_options(&out, &mut notes), Some(hosts));
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    /// Every kind of line comes back from Burp's rules as it went in.
+    #[test]
+    fn ports_and_ranges_round_trip_through_burp_rules() {
+        let hosts = lines(&[
+            "shop.example.test:8443",
+            "*.shop.test:8000-8003",
+            "10.1.0.0/16",
+            "10.1.0.0/16:8443",
+            "10.1.1-20.1-127",
+            "192.0.2.7:443",
+            "fd00::/8",
+            "[fd00::/8]:8443",
+            "*:8443",
+        ]);
+        let mut out = json!({});
+        add_tls_pass_through_options(&mut out, &hosts, &Default::default());
+        let rules = &out["proxy"]["ssl_pass_through"]["rules"];
+        assert_eq!(rules[0]["host"], "^shop\\.example\\.test$");
+        assert_eq!(rules[0]["port"], "^8443$");
+        assert_eq!(rules[1]["port"], "^(8000|8001|8002|8003)$");
+        assert_eq!(rules[2]["host"], "10.1.0.0/16");
+        assert!(rules[2].get("port").is_none());
+        assert_eq!(rules[3]["host"], "10.1.0.0/16");
+        assert_eq!(rules[3]["port"], "^8443$");
+        assert_eq!(rules[4]["host"], "10.1.1-20.1-127");
+        assert_eq!(rules[5]["host"], "192.0.2.7");
+        assert_eq!(rules[6]["host"], "fd00::/8");
+        assert_eq!(rules[7]["host"], "fd00::/8");
+        assert!(rules[8].get("host").is_none(), "every host has no host key");
+        let mut notes = Vec::new();
+        assert_eq!(tls_pass_through_from_options(&out, &mut notes), Some(hosts));
+        assert!(notes.is_empty(), "{notes:?}");
+        // A line that cannot be read tunnels nothing and is not written.
+        let mut out = json!({});
+        add_tls_pass_through_options(&mut out, &lines(&["bank example"]), &Default::default());
+        assert_eq!(out["proxy"]["ssl_pass_through"]["rules"], json!([]));
+    }
+
+    /// The three rules Burp 2026.11.3 wrote for #2069.
+    #[test]
+    fn the_rules_burp_writes_keep_their_port_and_range() {
+        let (hosts, notes) = import(json!([
+            {"enabled": true, "host": "^shop\\.example\\.test$", "port": "^8443$",
+             "file": "^/a/b.*", "protocol": "https"},
+            {"enabled": true, "host": "10.1.0.0/16", "protocol": "any"},
+            {"enabled": true, "host": "plain.example", "protocol": "any"}
+        ]));
+        assert_eq!(
+            hosts,
+            lines(&["shop.example.test:8443", "10.1.0.0/16", "plain.example"])
+        );
+        // The rule for one port does not open the others.
+        use crate::net::tls_pass::passes;
+        assert!(passes(&hosts, "shop.example.test", 8443));
+        assert!(!passes(&hosts, "shop.example.test", 443));
+        assert!(passes(&hosts, "10.1.9.9", 443));
+        assert!(!passes(&hosts, "10.2.0.1", 443));
+        // `plain.example` is a regex in Burp and one host here.
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("rules[2]") && notes[0].contains("alone"));
+    }
+
+    #[test]
+    fn a_rule_is_never_read_as_more_than_it_says() {
+        let (hosts, notes) = import(json!([
+            {"enabled": true, "host": "^a\\.example$", "port": "^84.*$"},
+            {"enabled": true, "host": "^b\\.example$", "port": "^(443|8443|8444)$"},
+            {"enabled": true, "host": "^c\\.example$", "port": "8443"},
+            {"enabled": true, "host": "^d\\.example$", "port": "^\\d+$"},
+            {"enabled": true, "host": "^e\\.example$", "port": "^0$"},
+            {"enabled": true, "host": "^f\\.example$", "protocol": "http"},
+            {"enabled": true, "host": "", "port": "^9443$"},
+            {"enabled": true, "host": "10.1.0.0/40"},
+            {"enabled": true, "host": "^g\\.example$", "port": "^443|8443$"}
+        ]));
+        assert_eq!(
+            hosts,
+            lines(&[
+                "b.example:443",
+                "b.example:8443-8444",
+                "c.example:8443",
+                "*:9443",
+                "g.example:443",
+                "g.example:8443"
+            ])
+        );
+        let named = |i: usize| {
+            notes
+                .iter()
+                .filter(|n| n.contains(&format!("rules[{i}]")))
+                .count()
+        };
+        assert_eq!(
+            [
+                named(0),
+                named(1),
+                named(2),
+                named(3),
+                named(4),
+                named(5),
+                named(6),
+                named(7)
+            ],
+            [1, 0, 1, 1, 1, 1, 0, 1],
+            "{notes:?}"
+        );
+        assert!(notes.iter().all(|n| !n.contains("every port")));
     }
 
     #[test]
@@ -4024,18 +4259,21 @@ mod tls_pass_through_tests {
                 {"enabled": false, "host": "^off\\.example$"},
                 {"enabled": true, "host": "^(a|b)\\.example$"},
                 {"enabled": true, "host": "^.*\\.wide\\.example$"},
-                {"enabled": true, "host": "^\\d+\\.example$"}
+                {"enabled": true, "host": "^\\d+\\.example$"},
+                {"enabled": true, "host": "^.*$"},
+                {"enabled": true, "host": ".*\\.example\\.com.*"}
             ]
         }}}});
         let mut notes = Vec::new();
         assert_eq!(
             tls_pass_through_from_options(&burp, &mut notes),
-            Some(vec!["a.example".to_string(), "*.wide.example".to_string()])
+            Some(lines(&["a.example:8443", "*.wide.example"]))
         );
-        assert_eq!(notes.len(), 3, "{notes:?}");
-        assert!(notes[0].contains("rules[0]") && notes[0].contains("port"));
-        assert!(notes[1].contains("rules[2]"));
-        assert!(notes[2].contains("rules[4]"));
+        assert_eq!(notes.len(), 4, "{notes:?}");
+        assert!(notes[0].contains("rules[2]"));
+        assert!(notes[1].contains("rules[4]"));
+        assert!(notes[2].contains("rules[5]"));
+        assert!(notes[3].contains("rules[6]"));
     }
 }
 
