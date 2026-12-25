@@ -417,6 +417,73 @@ was deleted), and the long names behind the short ones, which have to be
 guessed. It has been tried against servers written for its tests, not against
 a real IIS.
 
+## Sensitive data rules
+
+A project keeps a list of regular expressions for sensitive data, in the manner
+of the Sensitive Discoverer BApp. The list is run over the recorded history on
+demand and over new traffic as it is recorded. What a rule finds is listed,
+recorded as an issue named `Sensitive data: <rule>`, and hidden in reports.
+
+- **Desktop:** site map > Engagement tools > **Find sensitive data**. The window
+  has the finds (hidden in the middle until "Show the finds in full") and the
+  rule list, with import and export.
+- **Command line:** `--sensitive-rules FILE` on `proxy` and `scan` runs the
+  file's rules over the traffic of that run; `webprobe-headless sensitive
+  --project FILE` reads the history of a saved project.
+- **Agent tools:** `sensitive_rules_get`, `sensitive_rules_set`,
+  `sensitive_scan`.
+
+```sh
+# The traffic of a scan, with a report that hides what the rules find.
+webprobe-headless scan https://target.example/ --sensitive-rules rules.txt --report out.html
+# A saved project's history; finds with their middle hidden.
+webprobe-headless sensitive --project engagement.wpproj
+webprobe-headless sensitive --project engagement.wpproj --rules rules.txt --reveal --json
+# The rules in force (the built-in list when none is given).
+webprobe-headless sensitive --list-rules
+```
+
+A rule has a name, a pattern, the parts of an exchange it reads (request URL,
+request headers, request body, response headers, response body; the two of the
+response by default), a severity for its issue (info by default) and "hide in
+reports" (on by default). The find is the pattern's first group when it has
+one, else the whole match. A project starts with the built-in list, the
+secret patterns of the JavaScript recon; the list is the project's own from
+the first change and is saved with it.
+
+A rule file is one of:
+
+- lines of `name<TAB>pattern` (`#` starts a comment);
+- a JSON list of rules: `[{"name": ..., "pattern": ..., "enabled": true,
+  "severity": "high", "mask_in_reports": true, "sections": {"request_body":
+  true}}]`;
+- the BApp's JSON list, `[{"description": ..., "regex": ...}]`. Its `sections`
+  are not ours and are refused, not guessed.
+
+**What is read.** Proxy traffic, what a crawl fetched, and other tools'
+requests. The requests of an audit are not read: they are the scanner's own
+payloads, hundreds to a page. A compressed or chunked body is read decoded.
+The same value on many pages of a host is one issue, at the first page it
+was seen on; the list has a row for each page.
+
+**In reports.** HTML, XML, SARIF and JUnit reports hide every find of a rule
+with "hide in reports" on: in the issue texts, the URL, and the requests and
+responses, also in the evidence of other checks' issues. A find becomes as
+many asterisks as it was long. The issue's own text never holds the find. The
+`issue:` lines a headless run prints and the project file are not reports:
+they hold the traffic as it was.
+
+**Patterns that cost too much.** A pattern longer than 4,096 characters, or
+larger than 1 MiB once compiled, is refused with the reason and the list is
+left as it was. The regular expression engine does not backtrack, so a search
+takes time in proportion to the text, and at most 2 MiB of each part of a
+message are read. A rule that still takes more than a second on one message
+is left out of the rest of the run, and the run says so. Checking a list,
+running it over the history and following new traffic all happen on worker
+threads, not on the one that draws the window.
+
+Limits: 500 rules, 20 finds of one rule in one message, 20,000 finds listed.
+
 ## JavaScript recon
 
 `webprobe-headless jsrecon URL...`, the `js_recon` agent tool and the
@@ -1307,6 +1374,9 @@ optional `delay_ms` between them).
 | `scope_add_urls` | Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on (the simple rules are copied to advanced ones then). Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it. |
 | `scope_list` | The scope of this call: one rule for each of the origins it was given. target_scope_list shows the Target scope, which bounds the sending tools too. |
 | `scope_remove` | Remove every scope rule whose pattern matches exactly. |
+| `sensitive_rules_get` | The project's sensitive data rules and switches, and any rule that does not compile. |
+| `sensitive_rules_set` | Replace the sensitive data rules or change the switches. A wrong or oversized pattern is refused and nothing changes. |
+| `sensitive_scan` | Run the sensitive data rules over the recorded history, within the task's scope, and list the finds with their middle hidden. |
 | `send_one` | Send one exact HTTP request to an in-scope host. Pass the request as "request" (plain text, preferred) or "request_b64" (base64). Every line must end with CRLF; a bare LF in the request line and headers is fixed for you, and the body is sent as written. |
 | `sequencer_analyze` | Sequencer's analysis of a list of tokens: count, unique tokens, entropy per character, effective alphabet, chi-square and numeric statistics. |
 | `set_constraints` | Record an operation constraint (allow or deny). |

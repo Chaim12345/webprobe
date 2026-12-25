@@ -42,7 +42,7 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 19 | JWT Scanner | partly | |
 | 20 | IIS Tilde Enumeration Scanner | yes | |
 | 21 | Software Vulnerability Scanner | partly | |
-| 22 | Sensitive Discoverer | partly | |
+| 22 | Sensitive Discoverer | yes | |
 | 23 | Bypass Bot Detection | partly | |
 | 24 | GraphQL Raider | partly | |
 | 25 | Bypass WAF | partly | |
@@ -52,7 +52,7 @@ Paths are relative to `app/` unless they start with `qa/` or `docs/`.
 | 29 | Java Deserialization Scanner | partly | |
 | 30 | ViewState Editor | yes | |
 
-6 yes, 24 partly, none "no". In the top 15: 2 yes (MCP Server, Retire.js) and 13 partly, each with a
+7 yes, 23 partly, none "no". In the top 15: 2 yes (MCP Server, Retire.js) and 13 partly, each with a
 task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
 
 ## The top 15
@@ -343,14 +343,33 @@ database. Knowledge of this one is limited.
   libraries (Retire.js) and React2Shell.
 - **Missing:** a vulnerability lookup for server software and other products.
 
-### 22. Sensitive Discoverer: partly
+### 22. Sensitive Discoverer: yes
 
 Searches collected traffic for sensitive data with a user-editable list of regular expressions.
-Knowledge of this one is limited.
 
-- **Exists:** the secret patterns in `js_recon`, passive disclosure checks
-  (`engine/src/passive_checks.rs`, `passive_pack.rs`) and the Search tool.
-- **Missing:** a saved, editable rule list run over the whole history.
+Checked against the code at `71a7978d` on 2026-12-25: the secret patterns of `js_recon` were a
+fixed table run only by "Find endpoints and secrets" and the recon tool, the passive
+disclosure checks have fixed patterns, and the Search tool runs one expression at a time
+and keeps none. So the row was right: no saved, editable list existed.
+
+- **Exists:** `engine/src/sensitive/`: a rule list saved with the project (name, pattern,
+  parts read, severity, hide in reports), starting as the `js_recon` patterns; a run over
+  the history on demand; a follower that runs it over new traffic; finds listed, recorded
+  as issues named `Sensitive data: <rule>`, and hidden in HTML, XML, SARIF and JUnit
+  reports. From the site map (**Engagement tools > Find sensitive data**,
+  `src/sensitive_ui.rs`), `--sensitive-rules FILE` on `webprobe-headless proxy` and
+  `scan`, `webprobe-headless sensitive`, and the agent tools `sensitive_rules_get`,
+  `sensitive_rules_set` and `sensitive_scan` (`docs/HEADLESS-API.md` "Sensitive data
+  rules"). The BApp's own JSON list is read.
+- **Slow or huge patterns:** refused past 4,096 characters or 1 MiB compiled; the engine
+  does not backtrack; a rule slower than a second on one message is left out of the run;
+  checking, running and following are on worker threads.
+- **Evidence:** tests `sensitive::tests`, `sensitive_ops::tests`, `mask_tests` in
+  `report/src/lib.rs` (no report format holds a find), `tests/headless_sensitive.rs` (a
+  scan and a proxy against a server on 127.0.0.1), `sensitive_ui::tests`. Not compared
+  with the BApp.
+- **Not covered:** the BApp's per-rule section names in an imported list, and its default
+  lists for file names. WebSocket messages are not read.
 
 ### 23. Bypass Bot Detection: partly
 

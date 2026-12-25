@@ -65,7 +65,8 @@ fn report_write(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
         Which::Proxied,
     ));
     let kb = report::KnowledgeBase::discover();
-    let items = report::build_report_issues(&chosen, &known, &kb);
+    let mut items = report::build_report_issues(&chosen, &known, &kb);
+    crate::mask_sensitive(shared, &mut items);
     let bytes = if junit {
         let fail_at = match args.get("fail_on").and_then(Value::as_str) {
             None => 0,

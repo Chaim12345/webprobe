@@ -102,7 +102,8 @@ fn write_report(
         }
         Arc::new(kb)
     });
-    let ris = build_report_issues(&selected, &history, &kb);
+    let mut ris = build_report_issues(&selected, &history, &kb);
+    webprobe_report::mask_sensitive(shared, &mut ris);
     let status = match webprobe_report::write_file(&ris, options, crate::util::now_secs(), path) {
         Ok(bytes) => {
             crate::save_dir::remember(path);

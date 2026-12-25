@@ -135,6 +135,7 @@ use webprobe_core::scan_config;
 use webprobe_core::seq_bits;
 mod scan_config_ui;
 mod scan_library_ui;
+mod sensitive_ui;
 mod settings_dialog;
 mod settings_pages;
 mod short_names_ui;

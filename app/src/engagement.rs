@@ -67,6 +67,8 @@ pub struct State {
     pub graphql: crate::graphql_ui::State,
     /// Engagement tools > List IIS short names.
     pub short_names: crate::short_names_ui::State,
+    /// Engagement tools > Find sensitive data.
+    pub sensitive: crate::sensitive_ui::State,
 }
 
 /// (URL, text) rows of the Find results window.
@@ -1189,6 +1191,8 @@ pub enum Tool {
     VirtualHosts,
     /// Opens its own window, with limits, pause and stop.
     ShortNames,
+    /// Opens the Sensitive data window on the branch.
+    SensitiveData,
     Secrets,
     Technologies,
 }
@@ -1275,6 +1279,11 @@ pub(crate) const ENGAGEMENT_TOOLS: &[(&str, Tool, &str)] = &[
         "Find out whether this folder's 8.3 short file names can be read from the server's answers, and list them (IIS tilde enumeration)",
     ),
     (
+        "Find sensitive data",
+        Tool::SensitiveData,
+        "Run the project's list of regular expressions over what was captured here, edit the list, and see what it found (Sensitive Discoverer style)",
+    ),
+    (
         "Find endpoints and secrets",
         Tool::Secrets,
         "Endpoints and leaked keys in this host's captured scripts and pages (LinkFinder / gitleaks style)",
@@ -1344,6 +1353,7 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
             app.eng.job = Some(ToolJob::discover_vhosts(app.shared.clone(), origin))
         }
         Tool::ShortNames => app.eng.short_names.open_for(origin, branch),
+        Tool::SensitiveData => app.eng.sensitive.open_for(origin, branch),
         Tool::Secrets => {
             app.eng.job = Some(ToolJob::find(&app.shared, Find::Secrets, origin, branch))
         }
@@ -1714,6 +1724,7 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
     crate::param_guess_ui::window(app, ctx);
     crate::smuggling_probe_ui::window(app, ctx);
     crate::short_names_ui::window(app, ctx);
+    crate::sensitive_ui::window(app, ctx);
 }
 
 /// Burp's in-browser session recovery prompt: a "check session" rule found
