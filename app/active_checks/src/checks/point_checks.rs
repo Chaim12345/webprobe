@@ -124,7 +124,10 @@ pub fn ext_slot(k: usize) -> String {
 /// over the accuracy's rounds, its responses (and the original's, sent
 /// alternately) stay on the original's side of the original-vs-control
 /// difference (Zs_2.Zk with Zsnr.Zt). "jku" and "x5u" pointing at a
-/// Collaborator URL are reported when the server fetches them.
+/// Collaborator URL are reported when the server fetches them. With
+/// WebProbe's own checks on, two more: an ECDSA signature of zeros
+/// (CVE-2022-21449) on a token signed with ES256, ES384 or ES512, and a
+/// token signed with WebProbe's key that carries its certificate in "x5c".
 pub struct JwtAttacks;
 
 impl PointCheck for JwtAttacks {
@@ -240,6 +243,7 @@ impl PointCheck for JwtAttacks {
         };
         let place = ip.describe_short(true);
         // Zwfx.Zf detail texts; Zmir.ZL: High, Tentative (Zs_2.java:48).
+        let extra = crate::scan_config::run_extra_checks(&cx.shared);
         let attacks: Vec<(&str, Vec<String>, String)> = vec![
             (
                 "JWT signature not verified",
@@ -271,12 +275,51 @@ impl PointCheck for JwtAttacks {
                     .lock()
                     .check_enabled(&jwt_issue_id(name))
         };
+        // On an ECDSA token the corrupted signature of the first attack is
+        // R = S = 0, which a verifier with CVE-2022-21449 accepts although
+        // it does check signatures. So zeros are followed by a signature
+        // that is wrong and not zero: accepted too, the signature is not
+        // verified; refused, it is the zero signature alone. `Some` holds
+        // what the first attack found, so it is not sent a second time.
+        let mut first_attack: Option<Option<String>> = None;
+        let zero = extra
+            .then(|| webprobe_support::jwt::zero_signature(&token))
+            .flatten();
+        if let Some(zero) = zero.filter(|_| enabled(NOT_VERIFIED) || enabled(JWT_ZERO_SIGNATURE)) {
+            first_attack = Some(None);
+            let wrong = webprobe_support::jwt::wrong_ecdsa_signature(&token).unwrap_or_default();
+            if accepted(&zero) {
+                if accepted(&wrong) {
+                    first_attack = Some(Some(wrong));
+                } else if enabled(JWT_ZERO_SIGNATURE) && !cx.stopped() {
+                    cx.report(vec![
+                        mk_point(
+                            JWT_ZERO_SIGNATURE,
+                            "high",
+                            "Firm",
+                            &cx.entry,
+                            ip,
+                            format!("The JWT within the {place} is signed with {}, and the application accepts it with a signature of zeros (R = S = 0) in place of the real one, while it refuses another wrong signature of the same length. A verifier that does not refuse zero takes such a signature for any token, so anyone can forge tokens without a key. This is CVE-2022-21449, known from Java 15 to 18.", util::html_encode(&token.alg())),
+                        )
+                        .with_evidence(evidence([
+                            rec.last(&zero),
+                            rec.last(&token.raw),
+                            rec.last(&wrong),
+                        ])),
+                    ]);
+                }
+            }
+        }
         let mut reported: Vec<&str> = Vec::new();
         for (name, variants, detail) in attacks {
             if !enabled(name) {
                 continue;
             }
-            if let Some(v) = variants.iter().find(|v| accepted(v)) {
+            let found = match (&first_attack, name == NOT_VERIFIED) {
+                (Some(found), true) => found.clone(),
+                _ => variants.iter().find(|v| accepted(v)).cloned(),
+            };
+            if let Some(v) = &found {
                 reported.push(name);
                 cx.report(vec![
                     mk_point(name, "high", "Tentative", &cx.entry, ip, detail).with_evidence(
@@ -301,6 +344,12 @@ impl PointCheck for JwtAttacks {
                 (random_hs.clone(), "re-signed with HS256 under a random key"),
                 ("..".to_string(), "consisting only of separators (\"..\")"),
             ];
+            if extra {
+                forged.push((
+                    jw::hs256_with(&token, &[], None, b""),
+                    "re-signed with HS256 under an empty key",
+                ));
+            }
             if token.header.contains_key("kid") {
                 forged.push((
                     jw::hs256_with(
@@ -348,7 +397,32 @@ impl PointCheck for JwtAttacks {
                 }
             }
         }
-        let extra = crate::scan_config::run_extra_checks(&cx.shared);
+        // A key taken from the token's own "x5c" certificate. An application
+        // that checks no signature accepts this token as well, which says
+        // nothing about certificates, so it is tried only when the forgeries
+        // above were refused.
+        if extra
+            && enabled(JWT_X5C)
+            && !random_hs_accepted
+            && !reported.contains(&NOT_VERIFIED)
+            && let Some(v) = jw::x5c_variant(&token).filter(|v| accepted(v))
+        {
+            cx.report(vec![
+                mk_point(
+                    JWT_X5C,
+                    "high",
+                    "Firm",
+                    &cx.entry,
+                    ip,
+                    format!("The JWT within the {place} is accepted when it is signed with the key of a self-signed certificate that the token itself carries in its \"x5c\" header. The application takes the key from that certificate without checking who issued it, so anyone can sign tokens. A token signed with HS256 under a random key was refused."),
+                )
+                .with_evidence(evidence([
+                    rec.last(&v),
+                    rec.last(&token.raw),
+                    rec.last(&random_hs),
+                ])),
+            ]);
+        }
         // Algorithm confusion: an RS/PS/ES token re-signed with HS256 using
         // the server's public key as the HMAC secret. Only meaningful when an
         // HS256 token under a random key is refused.
@@ -387,6 +461,10 @@ impl PointCheck for JwtAttacks {
                     }
                 }
             }
+        }
+        // A command in "kid", which is read before any signature is checked.
+        if extra {
+            jwt_kid::probe(cx, st, pt, &crate::scan::timing::Schedule::OS_PING);
         }
         // Expired tokens: the original's own "exp" is past and the server
         // still serves it as a success while it refuses the control; or a
@@ -509,6 +587,9 @@ impl PointCheck for JwtAttacks {
 /// WebProbe's own JWT issues (Burp has none by these names).
 pub const JWT_CONFUSION: &str = "JWT algorithm confusion";
 pub const JWT_EXPIRED: &str = "JWT expired token accepted";
+pub const JWT_ZERO_SIGNATURE: &str = "JWT ECDSA zero signature accepted";
+pub const JWT_X5C: &str = "JWT self-signed x5c header supported";
+const NOT_VERIFIED: &str = "JWT signature not verified";
 
 /// RSA public keys: modulus and exponent of each.
 type RsaKeys = Vec<(Vec<u8>, Vec<u8>)>;

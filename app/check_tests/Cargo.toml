@@ -22,3 +22,5 @@ ring.workspace = true
 serde_json.workspace = true
 # #2025: the signed-API test server reads the time a request was signed at.
 time.workspace = true
+# The x5c test server reads the key out of the certificate a token carries.
+x509-parser.workspace = true

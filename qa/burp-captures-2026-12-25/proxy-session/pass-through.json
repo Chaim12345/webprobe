@@ -1,0 +1,47 @@
+{
+ "defaults": {
+  "apply_to_out_of_scope_items": true,
+  "automatically_add_entries_on_client_ssl_negotiation_failure": false,
+  "rules": []
+ },
+ "passthrough": {
+  "apply_to_out_of_scope_items": true,
+  "automatically_add_entries_on_client_ssl_negotiation_failure": false,
+  "rules": [
+   {
+    "enabled": true,
+    "host": "^a\\.test$",
+    "protocol": "any"
+   },
+   {
+    "enabled": true,
+    "host": "^b\\.test$",
+    "port": "^443$",
+    "protocol": "any"
+   }
+  ]
+ },
+ "typed": {
+  "apply_to_out_of_scope_items": true,
+  "automatically_add_entries_on_client_ssl_negotiation_failure": false,
+  "rules": [
+   {
+    "enabled": true,
+    "file": "^/a/b.*",
+    "host": "^shop\\.example\\.test$",
+    "port": "^8443$",
+    "protocol": "https"
+   },
+   {
+    "enabled": true,
+    "host": "10.1.0.0/16",
+    "protocol": "any"
+   },
+   {
+    "enabled": true,
+    "host": "plain.example",
+    "protocol": "any"
+   }
+  ]
+ }
+}

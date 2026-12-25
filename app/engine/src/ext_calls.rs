@@ -849,18 +849,20 @@ fn project_identity(path: &str) -> (String, String) {
     (name, id)
 }
 
-/// Crawls extensions started with `Scanner.startCrawl`: id to (items found
-/// so far, finished). Kept in a tool-state slot (ADR 0002).
+/// Crawls extensions started with `Scanner.startCrawl`, by their task id.
+/// Kept in a tool-state slot (ADR 0002).
 /// One crawl's progress.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct CrawlProgress {
     items: usize,
     done: bool,
+    /// Its own run, as a scan task has one: its requests and failures are
+    /// counted there, `delete` stops it, and a project switch ends it.
+    run: std::sync::Arc<webprobe_scan_state::scan_run::TaskRun>,
 }
 
 #[derive(Default)]
 struct CrawlTable {
-    last_id: u64,
     crawls: std::collections::BTreeMap<u64, CrawlProgress>,
 }
 
@@ -875,33 +877,10 @@ enum SendError {
     NoResponse(String),
 }
 
-/// What to tell the user about a send's response timeout, if anything: it
-/// does not bound an HTTP/2 exchange. A send that failed carries no protocol
-/// (the sender labels it HTTP/1.1), so there the mode asked for decides: a
-/// forced HTTP/2 send was HTTP/2, and one that only offered HTTP/2 may have
-/// been (#715 item 4).
-fn timeout_notice(opts: &SendOpts, up: &crate::net::Upstream) -> Option<&'static str> {
-    const NOT_APPLIED: &str = "Extension sendRequest: responseTimeout is not applied to HTTP/2 sends (the connection's own read deadlines govern)";
-    const MAYBE: &str = "Extension sendRequest: the send failed after offering HTTP/2; if HTTP/2 was agreed, responseTimeout was not applied to it";
-    // Zero is no timeout, as in the sender.
-    opts.timeout_ms.filter(|ms| *ms > 0)?;
-    if up.protocol.starts_with("HTTP/2") {
-        return Some(NOT_APPLIED);
-    }
-    if up.resp.is_some() {
-        return None;
-    }
-    match opts.mode {
-        Some(m) if m.force_h2 => Some(NOT_APPLIED),
-        Some(m) if m.want_h2 == Some(true) => Some(MAYBE),
-        _ => None,
-    }
-}
-
 /// Send one extension request honoring the send options passed with it
-/// (`ext_host::SendOpts`): HTTP mode and SNI as scopes, the response timeout
-/// on an explicit send context (HTTP/1 only), redirects followed per mode
-/// (max 10 hops).
+/// (`ext_host::SendOpts`): the HTTP mode, the SNI name, the response timeout
+/// and the certificate check on an explicit send context, redirects followed
+/// per mode (max 10 hops).
 #[cfg(test)]
 fn send_with_opts(
     shared: &Shared,
@@ -925,6 +904,7 @@ fn send_with_opts_timed(
     // context, not a thread scope.
     let ctx = crate::net::SendContext {
         response_timeout_ms: opts.timeout_ms,
+        verify_upstream: opts.verify_upstream,
         extension_send: true,
         ..crate::net::SendContext::capture()
     }
@@ -939,9 +919,6 @@ fn send_with_opts_timed(
         } else {
             crate::net::send_raw_with(shared, &ctx, &svc_cur.host, svc_cur.port, &body, None)
         };
-        if let Some(line) = timeout_notice(&opts, &up) {
-            shared.log(line);
-        }
         let timing = up.timing;
         let handled = up.handled;
         let resp = up.resp.ok_or_else(|| {
@@ -1216,30 +1193,27 @@ fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, S
         return Err(StartCrawlError::NotHttp(bad.clone()));
     }
     let crawls: ExtensionCrawls = shared.tool_state.get_or_insert();
-    let id = {
-        let mut state = crawls.0.lock();
-        state.last_id += 1;
-        let id = state.last_id;
-        state.crawls.insert(id, CrawlProgress::default());
-        id
+    // An id of the tasks' own numbering, so its counts never meet a task's.
+    let id = crate::tasks::reserve_ids(shared, 1);
+    let run = shared.scan.open_task_run(id);
+    let progress = CrawlProgress {
+        run: run.clone(),
+        ..CrawlProgress::default()
     };
+    crawls.0.lock().crawls.insert(id, progress);
     let (shared, crawls) = (shared.clone(), crawls.clone());
     webprobe_support::util::spawn_contained("extension-crawl", move || {
+        let _in_run = crate::net::enter_task_run(run.clone());
         // A crawl an extension starts is a Scanner crawl, like one started
         // from the Dashboard: its requests are logged, and session handling
         // rules for the Scanner apply to them. Without this the worker sent
         // as no tool at all.
         let _tool = crate::net::tool_scope("Scanner");
         for url in &urls {
-            // `delete` on the crawl: no further seed is started.
-            if !crawls.0.lock().crawls.contains_key(&id) {
+            // `delete` on the crawl, or a project switch.
+            if run.stop.load(Ordering::SeqCst) {
                 break;
             }
-            // The crawler stops on the scanner's stop flag, which a
-            // cancelled scan leaves set until the next scan starts. With no
-            // scan running that is a stale flag: the crawl would fetch
-            // robots.txt and the sitemap and then stop, without a page.
-            shared.scan.clear_stale_stop();
             let items = crate::crawl::crawl(&shared, url);
             if let Some(entry) = crawls.0.lock().crawls.get_mut(&id) {
                 entry.items += items.len();
@@ -1247,8 +1221,11 @@ fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, S
             shared.add_crawl_items(items);
             shared.wake();
         }
-        if let Some(entry) = crawls.0.lock().crawls.get_mut(&id) {
-            entry.done = true;
+        shared.scan.close_task_run(id);
+        match crawls.0.lock().crawls.get_mut(&id) {
+            Some(entry) => entry.done = true,
+            // Deleted: nobody asks for its count any more.
+            None => shared.scan.forget_sends(&[id]),
         }
     });
     Ok(json!(id))
@@ -1749,20 +1726,30 @@ pub fn dispatch(
                 "known": mine.len(),
             }))
         }
-        // Progress of a crawl an extension started; `delete` forgets it. A
-        // crawl that is still running finishes the seed it is on and does
-        // not start the next.
+        // Progress of a crawl an extension started: the requests it sent and
+        // those that got no response. `delete` stops it and forgets it; the
+        // request it is waiting for ends by itself, none follows.
         "scanner.crawl-status" | "scanner.crawl-delete" => {
             let id = args["id"].as_u64().ok_or(CallError::NoCrawlId)?;
             let crawls: ExtensionCrawls = shared.tool_state.get_or_insert();
             let mut state = crawls.0.lock();
             if op == "scanner.crawl-delete" {
-                state.crawls.remove(&id);
+                if let Some(crawl) = state.crawls.remove(&id) {
+                    crawl.run.stop.store(true, Ordering::SeqCst);
+                    if crawl.done {
+                        shared.scan.forget_sends(&[id]);
+                    }
+                }
                 return Ok(Value::Null);
             }
             match state.crawls.get(&id) {
-                Some(p) => Ok(json!({"items": p.items, "done": p.done})),
-                None => Ok(json!({"items": 0, "done": true, "deleted": true})),
+                Some(p) => Ok(json!({
+                    "items": p.items,
+                    "sent": shared.scan.sends_of(id),
+                    "errors": p.run.errors.load(Ordering::SeqCst),
+                    "done": p.done,
+                })),
+                None => Ok(json!({"items": 0, "sent": 0, "errors": 0, "done": true, "deleted": true})),
             }
         }
         // Montoya bambda().importBambda(text): add the script to the
@@ -1880,11 +1867,14 @@ pub fn dispatch(
                     serde_json::to_value(rules).unwrap_or_else(|_| json!([])),
                 );
             }
-            crate::burp_config::add_tls_pass_through_options(
+            let left_out = crate::burp_config::add_tls_pass_through_options(
                 &mut all,
                 &shared.egress.tls_bypass.lock(),
                 &crate::net::incoming_request_edits(shared),
             );
+            for note in left_out {
+                shared.log(&note);
+            }
             crate::burp_config::add_proxy_switches(
                 &mut all,
                 crate::burp_config::proxy_switches_in_force(shared),
@@ -1917,15 +1907,16 @@ pub fn dispatch(
             // `repeater` and `sequencer`, as Burp's Montoya export has them
             // (qa/burp-captures-2026-12-09/montoya-runtime): read from the
             // slots the desktop mirrors its settings into each frame.
-            crate::burp_config::add_repeater_options(
-                &mut all,
-                &crate::burp_config::repeater_state(shared).current.lock(),
-            );
+            let mut repeater = *crate::burp_config::repeater_state(shared).current.lock();
+            repeater.streaming_response_timeout_millis = shared.streaming().lock().repeater_idle_ms;
+            crate::burp_config::add_repeater_options(&mut all, &repeater);
             crate::tool_settings::add_options(&mut all, &crate::tool_settings::get(shared));
             if let Some(s) = all.get_mut("sessions").and_then(Value::as_object_mut) {
                 let macros = shared.session.macros.lock().clone();
                 s.insert("macros".into(), crate::burp_config::export_macros(&macros));
             }
+            crate::burp_config::shown_options::add_display_filters(&mut all, shared);
+            let left_out = crate::burp_config::shown_options::add_shown_options(&mut all, shared);
             crate::burp_config::nest_project_options(&mut all);
             let paths: Vec<String> = args["paths"]
                 .as_array()
@@ -1937,6 +1928,12 @@ pub fn dispatch(
             if crate::burp_config::scope_notes_apply(&all, &chosen, &paths) {
                 for note in scope_notes {
                     shared.log(&note);
+                }
+            }
+            // As for the scope: said when the sections it is about are asked for.
+            for (section, note) in left_out {
+                if chosen == all || crate::burp_config::shown_options::asked_for(section, &paths) {
+                    shared.log(&format!("exportProjectOptionsAsJson: {note}"));
                 }
             }
             Ok(Value::String(crate::burp_config::burp_json(&chosen)))
@@ -2198,7 +2195,9 @@ pub fn dispatch(
             {
                 let slot = crate::burp_config::repeater_state(shared);
                 let mut repeater = *slot.current.lock();
+                repeater.streaming_response_timeout_millis = shared.streaming().lock().repeater_idle_ms;
                 if crate::burp_config::apply_repeater_options(&tree, &mut repeater, &mut notes) {
+                    shared.streaming().lock().repeater_idle_ms = repeater.streaming_response_timeout_millis;
                     *slot.current.lock() = repeater;
                     *slot.imported.lock() = Some(repeater);
                     switch_parts.push(format!(
@@ -2235,6 +2234,10 @@ pub fn dispatch(
                     switch_parts.push("tool settings".to_string());
                 }
             }
+            if crate::burp_config::shown_options::import_display_filters(&tree, shared, &mut notes) {
+                switch_parts.push("display filters".to_string());
+            }
+            crate::burp_config::shown_options::note_unchanged(&tree, shared, &mut notes);
             if crate::resource_pool::apply_to(shared, &tree, &mut notes) {
                 switch_parts.push(format!(
                     "resource pool: {} concurrent requests",
@@ -3929,7 +3932,8 @@ mod tests {
         assert!(part["project_options"]["http"].get("http2").is_none());
         assert_eq!(
             part["project_options"]["http"]["streaming_responses"],
-            json!({"urls": [], "use_text_event_stream_header": true, "store": true, "strip_chunked_encoding_metadata": true})
+            json!({"urls": [], "use_text_event_stream_header": true, "scope_advanced_mode": false,
+                "store": true, "strip_chunked_encoding_metadata": true})
         );
         let import = |json: &str| {
             dispatch(
@@ -4265,8 +4269,116 @@ mod extension_crawl_tests {
         );
     }
 
-    /// `delete` on a crawl that is still running: the seed in progress is
-    /// finished, the next one is never requested.
+    /// The crawl's own figures: every request it sent, and those that got
+    /// no response. A scan task that runs beside it counts none of them.
+    #[test]
+    fn an_extension_crawl_counts_its_requests_and_its_failures() {
+        let shared = std::sync::Arc::new(Shared::in_memory());
+        // A task runs meanwhile, as an audit would.
+        let audit = crate::tasks::reserve_ids(&shared, 1);
+        let audit_run = shared.scan.open_task_run(audit);
+        shared.scan.begin_task(audit);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = asked.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let body = "<a href=\"/next\">next</a>";
+                let _ = s.write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes(),
+                );
+            }
+        });
+        // The second seed's server refuses every connection.
+        let dead = webprobe_support::io_traits::DeadPort::reserve().unwrap();
+        let seeds = json!({"urls": [
+            format!("http://127.0.0.1:{port}/"),
+            format!("http://127.0.0.1:{}/", dead.port()),
+        ]});
+        let id = start_crawl(&shared, &seeds).unwrap();
+        let status = || dispatch(&shared, "x", "scanner.crawl-status", &json!({"id": id})).unwrap();
+        let t0 = std::time::Instant::now();
+        while status()["done"] != true && t0.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let end = status();
+        assert_eq!(end["done"], true, "{end}");
+        let answered = asked.load(Ordering::SeqCst) as u64;
+        let of = |key: &str| end[key].as_u64().unwrap();
+        assert!(answered >= 2, "both pages were asked for: {answered}");
+        // macOS answers a dead port by closing it, which is no failed send.
+        #[cfg(not(target_os = "macos"))]
+        assert!(of("errors") >= 1, "{end}");
+        assert!(of("sent") >= answered + of("errors"), "{end}");
+        assert_eq!(shared.scan.sends_of(audit), 0, "the audit sent nothing");
+        assert_eq!(audit_run.errors.load(Ordering::SeqCst), 0);
+        // Deleted, it has no figures left.
+        dispatch(&shared, "x", "scanner.crawl-delete", &json!({"id": id})).unwrap();
+        assert_eq!(status()["deleted"], true);
+        assert_eq!(shared.scan.sends_of(id.as_u64().unwrap()), 0);
+    }
+
+    /// `delete` ends the crawl inside a seed too: the page being fetched is
+    /// the last one, though it links to more.
+    #[test]
+    fn deleting_a_running_extension_crawl_stops_it_within_the_seed() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (arrived, arrival) = std::sync::mpsc::channel::<()>();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let asked = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = head.split(' ').nth(1).unwrap_or("").to_string();
+                seen.lock().push(path.clone());
+                // The start page waits until the crawl has been deleted.
+                if path == "/" {
+                    let _ = arrived.send(());
+                    let _ = held.recv();
+                }
+                let body = "<a href=\"/a\">a</a><a href=\"/b\">b</a>";
+                let _ = s.write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes(),
+                );
+            }
+        });
+        let shared = std::sync::Arc::new(Shared::in_memory());
+        let seed = json!({"urls": [format!("http://127.0.0.1:{port}/")]});
+        let id = start_crawl(&shared, &seed).unwrap();
+        arrival
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the start page was requested");
+        let run = shared.scan.task_run(id.as_u64().unwrap()).expect("its run");
+        dispatch(&shared, "x", "scanner.crawl-delete", &json!({"id": id})).unwrap();
+        assert!(run.stop.load(Ordering::SeqCst));
+        release.send(()).unwrap();
+        let t0 = std::time::Instant::now();
+        while shared.scan.task_run(id.as_u64().unwrap()).is_some()
+            && t0.elapsed() < std::time::Duration::from_secs(20)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            shared.scan.task_run(id.as_u64().unwrap()).is_none(),
+            "the crawl ended"
+        );
+        let asked = asked.lock().clone();
+        assert!(
+            !asked.iter().any(|p| p == "/a" || p == "/b"),
+            "a page was requested after delete: {asked:?}"
+        );
+    }
+
+    /// `delete` on a crawl that is still running: the next seed is never
+    /// requested.
     #[test]
     fn deleting_a_running_extension_crawl_stops_it_before_the_next_seed() {
         // The first seed's server holds its answers until released.
@@ -4421,61 +4533,6 @@ mod response_timeout_tests {
         );
         let full = send_with_opts(&shared, &svc, req.as_bytes(), Some(&opts(None))).unwrap();
         assert!(String::from_utf8_lossy(&full).ends_with("ok"));
-    }
-
-    /// #715 item 4: the notice follows the protocol of the answer, and for a
-    /// send that failed (no protocol known) the mode that was asked for.
-    #[test]
-    fn timeout_notice_covers_failed_http2_sends() {
-        let mode = |want: Option<bool>, force: bool| crate::net::Http2Choice {
-            want_h2: want,
-            strip_connection: false,
-            force_h2: force,
-            force_h3: false,
-            reuse: Default::default(),
-        };
-        let with = |timeout_ms, mode| SendOpts {
-            timeout_ms,
-            mode,
-            ..SendOpts::default()
-        };
-        let answered = |protocol: &'static str| crate::net::Upstream {
-            resp: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
-            protocol,
-            ..crate::net::Upstream::default()
-        };
-        let failed = crate::net::Upstream {
-            error: Some("connect: refused".into()),
-            ..crate::net::Upstream::default()
-        };
-        let timed = Some(300);
-        assert!(timeout_notice(&with(None, Some(mode(Some(true), true))), &failed).is_none());
-        assert!(timeout_notice(&with(Some(0), Some(mode(Some(true), true))), &failed).is_none());
-        assert!(timeout_notice(&with(timed, None), &answered("HTTP/1.1")).is_none());
-        assert!(
-            timeout_notice(&with(timed, None), &answered("HTTP/2"))
-                .unwrap()
-                .contains("is not applied")
-        );
-        assert!(
-            timeout_notice(
-                &with(timed, None),
-                &answered(crate::net::HTTP2_WITHOUT_ALPN)
-            )
-            .is_some()
-        );
-        assert!(timeout_notice(&with(timed, None), &failed).is_none());
-        assert!(timeout_notice(&with(timed, Some(mode(Some(false), false))), &failed).is_none());
-        assert!(
-            timeout_notice(&with(timed, Some(mode(Some(true), true))), &failed)
-                .unwrap()
-                .contains("is not applied")
-        );
-        assert!(
-            timeout_notice(&with(timed, Some(mode(Some(true), false))), &failed)
-                .unwrap()
-                .contains("if HTTP/2 was agreed")
-        );
     }
 
     /// #717: a body with no length and no chunking that stalls past the

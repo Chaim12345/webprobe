@@ -777,16 +777,58 @@ fn logger_cell(e: &crate::logger::LogEntry, col: usize) -> String {
     }
 }
 
+/// [`table::merge_sorted_rows`] for ids of log rows, where `fresh` may be
+/// older than rows in `old`: a worker answers for them when it has read their
+/// messages. Rows with an equal key stand newest first, as sorting all of
+/// them gives.
+pub(super) fn merge_log_rows(
+    old: Vec<u64>,
+    mut fresh: Vec<u64>,
+    state: &table::TableState,
+    key: impl Fn(&u64, usize) -> String,
+) -> Vec<u64> {
+    use std::cmp::Ordering;
+    fresh.sort_unstable_by(|a, b| b.cmp(a));
+    fresh.dedup();
+    table::sort_rows(&mut fresh, state, &key);
+    let col = (state.sort_col != usize::MAX).then_some(state.sort_col);
+    let at: Vec<usize> = fresh
+        .iter()
+        .map(|id| {
+            let k = col.map(|col| key(id, col));
+            old.partition_point(|o| {
+                let by_key = match (&k, col) {
+                    (Some(k), Some(col)) if state.sort_asc => key(o, col).cmp(k),
+                    (Some(k), Some(col)) => k.cmp(&key(o, col)),
+                    _ => Ordering::Equal,
+                };
+                by_key.then_with(|| id.cmp(o)).is_lt()
+            })
+        })
+        .collect();
+    let mut out = Vec::with_capacity(old.len() + fresh.len());
+    let mut from = 0;
+    for (id, at) in fresh.into_iter().zip(at) {
+        out.extend_from_slice(&old[from..at.max(from)]);
+        from = at.max(from);
+        out.push(id);
+    }
+    out.extend_from_slice(&old[from..]);
+    out
+}
+
 /// The ids of the Logger's rows that pass the filters, in the order of the
 /// table. New rows are put among those there are; all of them are gone through
 /// only when `key` differs (#1877).
 fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<Vec<u64>> {
     let log = &mut app.log;
+    // Rows a worker evaluated join the ones there are.
+    let ready = log.rules_ui.has_ready();
     let current = log.rows_cache.is_current(key);
     let from = if current { log.read_to } else { 0 };
     let (mut new, read_to, oldest, items) = {
         let mut state = log.store.lock();
-        if current && state.logger.next_id == from {
+        if current && state.logger.next_id == from && !ready {
             return log.rows_cache.rows().clone();
         }
         // A proxied row is read from its history item, as it is now.
@@ -805,9 +847,12 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
     if current {
         log.rules_ui.forget_gone(oldest);
     } else {
-        log.rules_ui.forget_before(oldest);
+        let col = log.table.sort_col;
+        let by_cell = col != usize::MAX && col >= LOGGER_COLUMNS;
+        log.rules_ui.forget_before(oldest, by_cell);
     }
     new.retain(|e| log.rules_ui.keeps(&app.shared, e));
+    let ready = log.rules_ui.take_ready(oldest);
     let rules_ui = &log.rules_ui;
     let text = |e: &crate::logger::LogEntry, col: usize| match col {
         0 => format!("{:020}", e.id),
@@ -825,8 +870,8 @@ fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<
     if current {
         let mut old = std::mem::take(log.rows_cache.rows_mut());
         old.retain(|id| *id >= oldest);
-        let new = new.iter().map(|e| e.id).collect();
-        let rows = table::merge_sorted_rows(old, new, &log.table, |id, col| {
+        let new = new.iter().map(|e| e.id).chain(ready).collect();
+        let rows = merge_log_rows(old, new, &log.table, |id, col| {
             let state = log.store.lock();
             (state.logger.get(*id, &items)).map_or_else(String::new, |e| text(&e, col))
         });
@@ -1119,7 +1164,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 let ready = !app.log.rules_ui.is_waiting();
                 if ui
                     .add_enabled(ready, egui::Button::new("Export as CSV"))
-                    .on_disabled_hover_text("Reading the messages of the project's items")
+                    .on_disabled_hover_text("Reading the messages of the rows")
                     .clicked()
                     && crate::export_guard::may_write(ui.ctx(), "logger", &app.eng.log_export_path)
                 {
@@ -1138,7 +1183,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                     let mut rows = rows;
                     let rules = store.lock().rules.clone();
                     app.log.rules_ui.compiled(&rules);
-                    rows.retain(|e| app.log.rules_ui.keeps(&app.shared, e));
+                    rows.retain(|e| app.log.rules_ui.keeps_now(&app.shared, e));
                     let csv = crate::logger::to_csv(&rows, history_time);
                     match std::fs::write(&app.eng.log_export_path, csv) {
                         Ok(()) => {
@@ -1195,7 +1240,6 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
     app.log.rules_ui.read_waiting(&app.shared);
     let rows_key = crate::log_view::RowsKey {
         rules,
-        answers: app.log.rules_ui.answers,
         revision: store.lock().logger.revision,
         filter: app.log.filter.clone(),
         task,
@@ -1203,14 +1247,19 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         sort: (app.log.table.sort_col, app.log.table.sort_asc),
     };
     let rows = logger_rows(app, &rows_key);
+    if app.log.rules_ui.is_waiting() {
+        // Rows wait for a worker, which is given them at the next frame.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
+    }
     if rows.is_empty() {
         if !store.lock().logger.is_empty() {
             // Filtered out, not empty: the log still holds rows.
             ui.add_space(6.0);
             let text = if app.log.rules_ui.is_waiting() {
-                "Reading the messages of the project's items..."
+                crate::logger_rules_ui::waiting_text(app.log.rules_ui.waiting_rows())
             } else {
-                "No Logger rows match the filter."
+                "No Logger rows match the filter.".to_string()
             };
             ui.label(RichText::new(text).size(12.5).color(theme::ink_hint()));
             return;

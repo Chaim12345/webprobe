@@ -365,7 +365,7 @@ fn goaway_at_or_below_the_active_stream_drains_instead_of_retrying() {
     let mut conn = Conn::new(Duplex::new(input));
     // The accepted stream completes normally; no retryable error surfaces.
     let resp = conn.exchange(&request(), None).unwrap();
-    assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200"));
+    assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/2 200"));
     // The connection is still spent: new streams are refused.
     let err = conn.start_request(&request()).unwrap_err();
     assert!(matches!(err, StreamError::GoAway { last: 1, .. }));

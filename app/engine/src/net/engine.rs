@@ -962,12 +962,7 @@ pub fn handle_connect_pending(
     pending: Vec<u8>,
 ) {
     // SSL pass-through: matching hosts get a byte-relay tunnel, not MITM.
-    let bypassed = shared
-        .egress
-        .tls_bypass
-        .lock()
-        .iter()
-        .any(|pattern| host_matches(pattern, &host));
+    let bypassed = super::tls_pass::passes(&shared.egress.tls_bypass.lock(), &host, port);
     let listener = stream.local_addr().map_or(0, |a| a.port());
     if bypassed || passes_out_of_scope(&shared, listener, &host, port) {
         let config = shared.upstream_for(&host);
@@ -1073,19 +1068,21 @@ pub fn handle_connect_pending(
 
 /// TLS pass through, "Automatically add entries on client TLS negotiation
 /// failure": the client refused the handshake (a certificate it does not
-/// trust or pin), so its next connection to `host` is tunnelled untouched.
-fn pass_through_after_failure(shared: &Shared, host: &str) {
+/// trust or pin), so its next connection to `host` on `port` is tunnelled
+/// untouched. Other ports of the host stay read.
+fn pass_through_after_failure(shared: &Shared, host: &str, port: u16) {
     if !super::incoming_request_edits(shared).tls_pass_through_auto_add {
         return;
     }
     let mut hosts = shared.egress.tls_bypass.lock();
-    if hosts.iter().any(|pattern| host_matches(pattern, host)) {
+    if super::tls_pass::passes(&hosts, host, port) {
         return;
     }
-    hosts.push(host.to_string());
+    let line = super::tls_pass::line_for(host, port);
+    hosts.push(line.clone());
     drop(hosts);
     shared.log(&format!(
-        "{host} added to TLS pass through after a client TLS negotiation failure"
+        "{line} added to TLS pass through after a client TLS negotiation failure"
     ));
     shared.wake();
 }
@@ -1109,7 +1106,7 @@ fn serve_mitm_conn<S: ProxyIo>(
         shared.log(&format!(
             "HTTPS client handshake for {host}:{port} failed: {e}"
         ));
-        pass_through_after_failure(&shared, host);
+        pass_through_after_failure(&shared, host, port);
         return;
     }
     if tls.conn.alpn_protocol() == Some(b"h2".as_slice()) {
@@ -1508,7 +1505,7 @@ pub(crate) fn request_keeps_alive(req: &[u8]) -> bool {
 
 /// A streamed response's head allows more requests after it: HTTP/1.1,
 /// self-delimited (not read-until-close), no `Connection: close`.
-fn stream_head_reusable(head: &[u8], method: &str) -> bool {
+pub(super) fn stream_head_reusable(head: &[u8], method: &str) -> bool {
     let parts = util::parse_http(head);
     if !parts.first.starts_with("HTTP/1.1") {
         return false;
@@ -1794,7 +1791,7 @@ pub(super) fn deliver<S: ProxyIo>(
         && host.eq_ignore_ascii_case("webprobe")
         && let Some(resp) = browser_link_response(shared, &path_of(&parts))
     {
-        let _ = stream.write_all(&resp);
+        let _ = stream.write_all(&super::tool_log::response_as_http1(&resp));
         let _ = stream.flush();
         shared.log("Served a stored message for the browser");
         return true;
@@ -1969,7 +1966,8 @@ pub(super) fn deliver<S: ProxyIo>(
         // or interception runs on it (Burp 2026.7,
         // qa/burp-captures-2026-12-09/spoof/).
         if let Some(spoofed) = ann.spoofed_response.take() {
-            let _ = stream.write_all(&spoofed);
+            // One taken from an HTTP/2 exchange says so in its status line.
+            let _ = stream.write_all(&super::tool_log::response_as_http1(&spoofed));
             let _ = stream.flush();
             record(
                 shared,
@@ -2176,7 +2174,21 @@ pub(super) fn deliver<S: ProxyIo>(
         ));
         return !reusable;
     }
-    match up.resp {
+    // A server that closes without a byte gave no response: over plain HTTP
+    // that reads as an empty one. The client is told, as for any other
+    // failure, and history has no response (#1455).
+    let (answer, error) = match up.resp {
+        Some(resp) if resp.is_empty() => {
+            let why = if interim.is_empty() {
+                "the server closed the connection without a response"
+            } else {
+                "the server closed the connection after an interim response, without a final one"
+            };
+            (None, Some(up.error.unwrap_or_else(|| why.into())))
+        }
+        answer => (answer, up.error),
+    };
+    match answer {
         Some(resp) => {
             // Authoritative outcome says the exchange did not end cleanly:
             // say why in the history note, and keep the wire bytes (original
@@ -2291,7 +2303,11 @@ pub(super) fn deliver<S: ProxyIo>(
                 .nth(1)
                 .unwrap_or("")
                 .to_string();
-            let wrote = stream.write_all(&resp).is_ok() && stream.flush().is_ok();
+            // What is kept says HTTP/2 for a server that spoke it (#2077);
+            // the client gets HTTP/1.1, which a stream of an HTTP/2 client
+            // takes as well.
+            let wire = super::tool_log::response_as_http1(&resp);
+            let wrote = stream.write_all(&wire).is_ok() && stream.flush().is_ok();
             // The client connection stays open only when the upstream read
             // proved a complete self-delimited response (authoritative
             // outcome), the headers allow it, and the bytes actually sent
@@ -2301,9 +2317,10 @@ pub(super) fn deliver<S: ProxyIo>(
             let reusable = wrote
                 && client_keeps
                 && exchange_reusable
-                && super::conn_reuse::response_headers_allow_reuse(&resp)
-                && stream_head_reusable(&resp, &parts.method)
-                && webprobe_codec::codec::body_complete(&resp, &parts.method);
+                && super::conn_reuse::response_headers_allow_reuse(&wire)
+                && stream_head_reusable(&wire, &parts.method)
+                && webprobe_codec::codec::body_complete(&wire, &parts.method);
+            drop(wire);
             let orig_req = original_request(arrived, req_hist);
             let id = if let Some(received) = received {
                 // An incomplete exchange keeps the wire bytes as received:
@@ -2367,7 +2384,7 @@ pub(super) fn deliver<S: ProxyIo>(
             return !reusable;
         }
         None => {
-            let err = up.error.clone().unwrap_or_default();
+            let err = error.clone().unwrap_or_default();
             // proxy.miscellaneous.suppress_burp_error_messages_in_browser:
             // the connection just closes.
             if !super::incoming_request_edits(shared).suppress_error_messages {
@@ -2376,8 +2393,8 @@ pub(super) fn deliver<S: ProxyIo>(
                 );
                 let _ = stream.write_all(msg.as_bytes());
             }
-            let note = up.error.clone().unwrap_or_else(|| "failed".into());
-            record(
+            let note = error.unwrap_or_else(|| "failed".into());
+            let id = record(
                 shared,
                 req_hist,
                 None,
@@ -2393,6 +2410,7 @@ pub(super) fn deliver<S: ProxyIo>(
                     timing: None,
                 },
             );
+            super::interim::keep(shared, id, &interim);
             shared.log(&format!("Proxy error for {host}:{port}: {err}"));
         }
     }

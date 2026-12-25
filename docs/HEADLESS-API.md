@@ -809,6 +809,21 @@ extra checks, the scan took 48 s instead of 113 s, with the same 101 issues.
 Leave it off for a slow, loaded or fragile target, where concurrent load
 can hide or fake a delay.
 
+### What shares a connection with a timed probe
+
+Scanner and Intruder requests to one HTTP/2 server share a connection, apart
+from the one Proxy and Repeater use. By default a timed probe is the only
+Scanner request to its host, so it has that connection to itself. Two
+settings a person chooses can put other streams beside it, and a server
+that is slow to serve them can then delay the probe's answer:
+- "Time-based probes beside other requests": the host's other scan requests
+  are streams on the same connection.
+- An Intruder attack on the same host while the scan runs: its requests are
+  streams on the same connection.
+
+If a time-based issue looks doubtful on such a run, repeat the check with
+the setting off and no attack running.
+
 ## TLS protocol versions (extra check)
 
 With extra checks on (`--extra-checks`, `settings_set extra_checks`, or the
@@ -1241,6 +1256,24 @@ an active scan of the built requests; a request it returns can go to
 
 ```sh
 webprobe-headless tool graphql_operations '{"path": "schema.graphql"}'
+```
+
+`graphql_operations` also lists the cycles among the schema's types
+(`User.posts > Post.author > User`), shortest first, at most 200 of at most
+eight steps; `more_cycles` says that there are others. A query can follow a
+cycle as deep as the server lets it.
+
+`graphql_build_request` with `alias_batch` builds one request that holds one
+query or mutation many times under aliases, each with another value for one
+argument: a list of passwords against a login in a single request, which a
+rate limit that counts requests sees as one. The values travel as variables.
+`limit` is the most copies, 10 unless given and 1,000 at most; values beyond
+it are left out and counted in the answer. The request is returned and never
+sent, and it cannot be saved as a scan.
+
+```sh
+webprobe-headless tool graphql_build_request '{"path": "schema.graphql", "url": "https://api.test/graphql",
+  "operation": "login", "alias_batch": {"argument": "password", "values": ["123456", "letmein"]}}'
 ```
 
 ```sh

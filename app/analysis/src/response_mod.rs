@@ -4,9 +4,9 @@
 //! `proxy.response_modification` project options; all are off by default,
 //! as in Burp 2026.11.3's `ProjectDefaults.json`.
 //!
-//! What each option does follows Burp's documentation. The exact bytes
-//! Burp writes were not measured, so the rewritten markup is WebProbe's
-//! own (tracked in #1455).
+//! What each option does follows Burp's documentation and a session with Burp
+//! 2026.11.3 on 2026-12-25 (#1455). The markup is WebProbe's own: Burp puts
+//! spaces in the place of what it removes, and WebProbe removes it.
 
 use regex::bytes::{Captures, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,8 @@ use std::sync::LazyLock;
 pub struct ResponseModification {
     pub convert_https_links_to_http: bool,
     pub enable_disabled_form_fields: bool,
-    /// Only with `unhide_hidden_form_fields`: outline the unhidden fields.
+    /// Only with `unhide_hidden_form_fields`: a frame around each unhidden
+    /// field, with its name.
     pub highlight_unhidden_fields: bool,
     pub remove_all_javascript: bool,
     pub remove_input_field_length_limits: bool,
@@ -62,7 +63,34 @@ static SECURE_NAME: LazyLock<Regex> = LazyLock::new(|| re(r"^set-cookie:\s*__(?:
 static META_TAG: LazyLock<Regex> = LazyLock::new(|| tag("meta"));
 static UPGRADE: LazyLock<Regex> = LazyLock::new(|| re(r"\bupgrade-insecure-requests\s*;?"));
 
-const HIGHLIGHT: &[u8] = b" style=\"border: 2px solid #e00; background: #ff9\"";
+/// The frame around an unhidden field, up to the field's name. A `span`, which
+/// may be anywhere an input may: a `div` would end the paragraph it is in.
+const HIGHLIGHT: &[u8] = b"<span style=\"display: inline-block; border: 2px solid #e00; background: #ff9; color: #000; padding: 2px 4px\">Hidden field ";
+
+/// `field` in a frame that says it was hidden, and its name.
+fn highlighted(field: &[u8]) -> Vec<u8> {
+    let name = std::cell::RefCell::new(None);
+    edit_attrs(field, |attr, value| {
+        if attr == b"name" {
+            name.borrow_mut().get_or_insert_with(|| value.to_vec());
+        }
+        Attr::Keep
+    });
+    let mut out = HIGHLIGHT.to_vec();
+    // In the attribute the page may have a bare `<`; as text it would begin a
+    // tag. Entities are as good here as there.
+    for byte in name.into_inner().unwrap_or_default() {
+        match byte {
+            b'<' => out.extend_from_slice(b"&lt;"),
+            b'>' => out.extend_from_slice(b"&gt;"),
+            byte => out.push(byte),
+        }
+    }
+    out.push(b' ');
+    out.extend_from_slice(field);
+    out.extend_from_slice(b"</span>");
+    out
+}
 
 /// What to do with one attribute of a tag.
 enum Attr {
@@ -299,23 +327,18 @@ impl ResponseModification {
         if self.unhide_hidden_form_fields {
             let highlight = self.highlight_unhidden_fields;
             b = in_tags(&b, &INPUT_TAG, |tag| {
-                let mut t = edit_attrs(tag, |name, value| {
+                let shown = edit_attrs(tag, |name, value| {
                     if name == b"type" && value.eq_ignore_ascii_case(b"hidden") {
                         Attr::Replace(b"type=\"text\"")
                     } else {
                         Attr::Keep
                     }
                 })?;
-                if highlight {
-                    // Before the closing `>` (or `/>`).
-                    let at = if t.ends_with(b"/>") {
-                        t.len() - 2
-                    } else {
-                        t.len() - 1
-                    };
-                    t.splice(at..at, HIGHLIGHT.iter().copied());
-                }
-                Some(t)
+                Some(if highlight {
+                    highlighted(&shown)
+                } else {
+                    shown
+                })
             });
         }
         if self.enable_disabled_form_fields {
@@ -397,11 +420,11 @@ mod tests {
             ..d()
         });
         assert!(
-            out.contains(r#"value="1" style="border: 2px solid #e00; background: #ff9">"#),
+            out.contains(r#">Hidden field t <input type="text" name="t" value="1"></span>"#),
             "{out}"
         );
         assert!(
-            out.contains(r#"name=u  style="border: 2px solid #e00; background: #ff9"/>"#),
+            out.contains(r#">Hidden field u <input type="text" name=u /></span>"#),
             "{out}"
         );
 
@@ -456,6 +479,30 @@ mod tests {
         });
         assert!(out.contains("Set-Cookie: a=1; HttpOnly\r\n"), "{out}");
         assert!(out.contains("Set-Cookie: b=2; Path=/\r\n"), "{out}");
+    }
+
+    /// The name goes from an attribute into the page's text, where a `<`
+    /// would begin a tag.
+    #[test]
+    fn a_hidden_fields_name_is_shown_as_text() {
+        let m = ResponseModification {
+            unhide_hidden_form_fields: true,
+            highlight_unhidden_fields: true,
+            ..Default::default()
+        };
+        let shown = |field: &str| text(&m.apply(&html(field)));
+        let out = shown(r#"<input type="hidden" name="<img src=x>&quot;" name="other">"#);
+        assert!(
+            out.contains(r#">Hidden field &lt;img src=x&gt;&quot; <input type="text""#),
+            "{out}"
+        );
+        let out = shown(r#"<input type="hidden" value="1">"#);
+        assert!(
+            out.contains(r#">Hidden field  <input type="text""#),
+            "{out}"
+        );
+        // A field that was not hidden gets no frame.
+        assert!(!shown(r#"<input type="text" name="a">"#).contains("Hidden field"));
     }
 
     fn head_after(m: ResponseModification, headers: &str) -> String {

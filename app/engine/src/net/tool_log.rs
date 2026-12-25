@@ -129,6 +129,21 @@ pub fn as_http1(req: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     req.into()
 }
 
+/// An HTTP/1.1 status line for a response recorded as `HTTP/2` (#2077)
+/// that goes to a client over HTTP/1: the version alone changes. A stream
+/// of an HTTP/2 client takes either form.
+pub fn response_as_http1(resp: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    for v in [b"HTTP/2 ".as_slice(), b"HTTP/2.0 ".as_slice()] {
+        if let Some(rest) = resp.strip_prefix(v) {
+            let mut out = Vec::with_capacity(resp.len() + 2);
+            out.extend_from_slice(b"HTTP/1.1 ");
+            out.extend_from_slice(rest);
+            return out.into();
+        }
+    }
+    resp.into()
+}
+
 /// The request a tool is about to send, with the cookie jar's cookies when
 /// the jar's rule covers the tool working on this thread; otherwise as given.
 pub fn jar_request<'a>(
@@ -223,11 +238,16 @@ pub struct SendContext {
     pub http2: Option<Http2Choice>,
     pub sni: Option<String>,
     pub(crate) in_session: bool,
-    /// A longest wait for response data on an HTTP/1 connection for this one
-    /// send, in milliseconds (an extension's `withResponseTimeout`). It is
-    /// set on an explicit context only: it is not a thread-local and
-    /// [`SendContext::capture`] never carries one. HTTP/2 sends ignore it.
+    /// A longest wait for response data for this one send, in milliseconds
+    /// (an extension's `withResponseTimeout`); on a shared HTTP/2 connection
+    /// it is the request's own stream that ends. It is set on an explicit
+    /// context only: it is not a thread-local and [`SendContext::capture`]
+    /// never carries one.
     pub response_timeout_ms: Option<u64>,
+    /// Check the server's certificate on this send whatever the project's
+    /// setting says (an extension's `withUpstreamTLSVerification`). It turns
+    /// the check on, never off. Set on an explicit context only.
+    pub(crate) verify_upstream: bool,
     /// An extension's own send (`Http.sendRequest`): no tool scope for
     /// session handling, the cookie jar or the Logger, but the extensions'
     /// HTTP handlers see it as the Extensions tool, as in Burp.
@@ -273,6 +293,7 @@ impl SendContext {
             // (a macro, a validation request); never carried by a thread.
             in_session: false,
             response_timeout_ms: None,
+            verify_upstream: false,
             extension_send: false,
             task_run: super::TASK_RUN.with(|r| r.borrow().clone()),
             task_timeouts: super::task_timeouts(),
@@ -326,6 +347,16 @@ impl SendContext {
         self.response_timeout_ms = self.task_timeouts.1;
         self.restores = true;
         self
+    }
+
+    /// This send's connect and read timeouts: its own response timeout when
+    /// it has one, else its task's.
+    pub(crate) fn waits(&self) -> webprobe_support::dns::TaskOverrides {
+        let (connect, read) = self.task_timeouts;
+        (
+            connect,
+            self.response_timeout_ms.filter(|ms| *ms > 0).or(read),
+        )
     }
 
     /// This context sending each request as written: under no tool, so that

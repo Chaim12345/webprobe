@@ -259,6 +259,9 @@ pub(crate) enum OpenTurn {
     Alone,
     /// The server's HTTP/2 connections are not shared for now.
     Apart,
+    /// A connection the request has not seen came in the meantime: look
+    /// at the kept ones again.
+    Look,
 }
 
 impl H2Pool {
@@ -317,8 +320,20 @@ impl H2Pool {
         }
     }
 
-    /// Whose turn it is to open a connection to `key`.
-    pub(crate) fn open_turn(&mut self, key: &super::conn_reuse::H2PoolKey) -> OpenTurn {
+    /// Whose turn it is to open a connection to `key`, for a request that
+    /// found no room on the connections in `seen`. The pool is not locked
+    /// between that look and this call, so a connection another request
+    /// opened may have come since: the request then looks again, and does
+    /// not open a second one beside it.
+    pub(crate) fn open_turn(
+        &mut self,
+        key: &super::conn_reuse::H2PoolKey,
+        seen: &[SharedH2],
+    ) -> OpenTurn {
+        let unseen = |kept: &SharedH2| !seen.iter().any(|s| Arc::ptr_eq(s, kept));
+        if self.entries.get(key).into_iter().flatten().any(unseen) {
+            return OpenTurn::Look;
+        }
         if self
             .apart
             .get(key)
@@ -652,13 +667,25 @@ mod h2_pool_tests {
         let mut peers = Vec::new();
         let shop = key("shop.example");
         let mut pool = H2Pool::default();
-        assert_eq!(pool.open_turn(&shop), OpenTurn::Mine);
-        assert_eq!(pool.open_turn(&shop), OpenTurn::Wait);
+        assert_eq!(pool.open_turn(&shop, &[]), OpenTurn::Mine);
+        assert_eq!(pool.open_turn(&shop, &[]), OpenTurn::Wait);
         let first = conn(&listener, &mut peers);
         pool.opened(&shop, Some(first.clone()), false);
-        assert_eq!(pool.open_turn(&shop), OpenTurn::Mine, "for one more");
+        // A request that looked before the first one came, and found
+        // nothing, does not open a second beside it: it looks again.
+        assert_eq!(pool.open_turn(&shop, &[]), OpenTurn::Look);
+        assert_eq!(
+            pool.open_turn(&shop, &[]),
+            OpenTurn::Look,
+            "and takes no turn"
+        );
+        // One that saw it, and found it full, opens one more.
+        let saw = [first.clone()];
+        assert_eq!(pool.open_turn(&shop, &saw), OpenTurn::Mine, "for one more");
+        assert_eq!(pool.open_turn(&shop, &saw), OpenTurn::Wait);
         let second = conn(&listener, &mut peers);
         pool.opened(&shop, Some(second.clone()), false);
+        assert_eq!(pool.open_turn(&shop, &saw), OpenTurn::Look);
         let shared = pool.sharing(&shop);
         assert!(Arc::ptr_eq(&shared[0], &second) && Arc::ptr_eq(&shared[1], &first));
         assert_eq!(pool.len(), 2, "sharing takes nothing out");
@@ -688,13 +715,13 @@ mod h2_pool_tests {
     fn requests_to_an_http1_server_do_not_wait_for_one_another() {
         let mut pool = H2Pool::default();
         let old = key("old.example");
-        assert_eq!(pool.open_turn(&old), OpenTurn::Mine);
+        assert_eq!(pool.open_turn(&old, &[]), OpenTurn::Mine);
         pool.opened(&old, None, false);
-        assert_eq!(pool.open_turn(&old), OpenTurn::Mine, "after a failure");
+        assert_eq!(pool.open_turn(&old, &[]), OpenTurn::Mine, "after a failure");
         pool.opened(&old, None, true);
-        assert_eq!(pool.open_turn(&old), OpenTurn::Alone);
-        assert_eq!(pool.open_turn(&old), OpenTurn::Alone);
-        assert_eq!(pool.open_turn(&key("other.example")), OpenTurn::Mine);
+        assert_eq!(pool.open_turn(&old, &[]), OpenTurn::Alone);
+        assert_eq!(pool.open_turn(&old, &[]), OpenTurn::Alone);
+        assert_eq!(pool.open_turn(&key("other.example"), &[]), OpenTurn::Mine);
     }
 
     /// Connections that carried nothing for longer than the HTTP/1 limit

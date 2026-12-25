@@ -2565,9 +2565,10 @@ fn binary_bodies_are_ignored_entirely() {
 }
 
 #[test]
-fn huge_bodies_are_capped_at_256kb() {
+fn long_bodies_are_read_to_256_kb_by_the_text_checks_and_to_2_mb_by_the_byte_checks() {
     crate::test_checks();
     assert_eq!(MAX_BODY_SCAN, 256 * 1024);
+    assert_eq!(MAX_BYTE_SCAN, 2 * 1024 * 1024);
     let mut near = String::from("<html>");
     near.push_str(&"a".repeat(1000));
     near.push_str("SQL syntax");
@@ -2586,7 +2587,64 @@ fn huge_bodies_are_capped_at_256kb() {
         !v2.iter().any(|i| i.name.contains("SQL error")),
         "match past the cap"
     );
-    assert!(!has(&v2, CH_EMAIL));
+    // #2053: an address is looked for in the first 2 MB.
+    assert!(has(&v2, CH_EMAIL));
+
+    let mut farther = String::from("<html>");
+    farther.push_str(&"a".repeat(MAX_BYTE_SCAN + 1024));
+    farther.push_str(" admin@example.com");
+    let v3 = passive_check(&entry("/", true, &resp("200 OK", CLEAN_HEADERS, &farther)));
+    assert!(!has(&v3, CH_EMAIL), "past what any passive check reads");
+}
+
+/// #2053: a body longer than the passive checks read is said in the event
+/// log, once for a host and limit; a binary one, which no check reads, is
+/// not.
+#[test]
+fn a_body_longer_than_the_passive_checks_read_is_said_once() {
+    crate::test_checks();
+    let shared = net::Shared::in_memory();
+    let said = || {
+        let events = shared.events.lock();
+        let lines = events.iter().filter(|e| e.contains("Passive checks: "));
+        lines.cloned().collect::<Vec<String>>()
+    };
+    let page = |len: usize| {
+        let body = format!("<html>{}</html>", "a ".repeat(len / 2));
+        entry("/export", true, &resp("200 OK", CLEAN_HEADERS, &body))
+    };
+    passive_check_live(&shared, &page(1000));
+    passive_check_live(&shared, &page(MAX_BODY_SCAN - 100));
+    assert_eq!(said(), Vec::<String>::new());
+
+    passive_check_live(&shared, &page(MAX_BODY_SCAN + 100));
+    passive_check_live(&shared, &page(MAX_BODY_SCAN + 5000));
+    let lines = said();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("example.com sent a response body of 262257 bytes (/export)"));
+    assert!(lines[0].contains("read the first 256 KB of a body") && lines[0].contains("read 2 MB"));
+
+    passive_check_live(&shared, &page(MAX_BYTE_SCAN + 100));
+    passive_check_live(&shared, &page(MAX_BYTE_SCAN + 5000));
+    let lines = said();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[1].contains("No passive check reads past the first 2 MB"));
+
+    // Another host is told of its own.
+    let mut other = page(MAX_BODY_SCAN + 100);
+    other.host = "other.example".into();
+    passive_check_live(&shared, &other);
+    assert_eq!(said().len(), 3);
+
+    // A download: nothing in it is read, and nothing is said.
+    let mut download =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n".to_vec();
+    download.extend(std::iter::repeat_n([0u8, 1, 2, 255], MAX_BYTE_SCAN).flatten());
+    let mut binary = page(10);
+    binary.host = "files.example".into();
+    binary.resp_raw = Some(download.into());
+    passive_check_live(&shared, &binary);
+    assert_eq!(said().len(), 3);
 }
 
 #[test]

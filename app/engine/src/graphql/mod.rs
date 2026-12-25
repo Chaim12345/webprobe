@@ -16,6 +16,7 @@ use crate::api_client::{self, Body, Collection, Folder, Item, SavedRequest};
 use crate::net::{HistEntry, ScopeRules, Shared};
 use crate::scan::INTROSPECTION_QUERY;
 
+pub mod attacks;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture_tests;
 pub mod format;
@@ -49,6 +50,14 @@ pub enum GraphqlError {
     },
     #[error("the file defines no type: it is not a schema")]
     NoTypes,
+    #[error("{operation} has no argument {argument}")]
+    NoArgument { operation: String, argument: String },
+    #[error("\"{value}\" is not a value of type {type_text}")]
+    BatchValue { value: String, type_text: String },
+    #[error("an alias batch needs at least one value")]
+    BatchEmpty,
+    #[error("a subscription cannot be batched under aliases: it has one field")]
+    BatchSubscription,
     #[error(
         "the connection_init payload is not a JSON object, such as {{\"Authorization\": \"Bearer ...\"}}"
     )]

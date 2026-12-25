@@ -152,7 +152,12 @@ pub(crate) fn send(
     // request would log in again, at three messages each. Only a sender
     // that asked for a connection of its own gets one.
     let keep = ctx_choice(ctx).and_then(|c| c.reuse.h1).unwrap_or(true);
-    let policy = to.tls.then(|| EffectiveTlsPolicy::capture(shared, to.host));
+    let policy = if to.tls {
+        let policy = EffectiveTlsPolicy::capture_for(shared, to.host, ctx);
+        Some(policy.map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
     let key: IdleKey = (
         to.host.to_ascii_lowercase(),
         to.port,

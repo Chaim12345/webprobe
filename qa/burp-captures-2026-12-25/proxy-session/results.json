@@ -1,0 +1,607 @@
+{
+ "client": {
+  "default /100": {
+   "client": "HTTP/1.1 100 Continue\r\nX-Interim: 1\r\n\r\nHTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "end": "closed"
+  },
+  "default /103": {
+   "client": "",
+   "end": "idle"
+  },
+  "default /gz": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\nETag: \"e\"\r\n\r\nplain text body, forty characters or more, end",
+   "end": "closed"
+  },
+  "default /gzc": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "end": "closed"
+  },
+  "default /chunk": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "end": "closed"
+  },
+  "default /mod": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "end": "closed"
+  },
+  "default /ae": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "end": "closed"
+  },
+  "default /noanswer": {
+   "client": "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-control: no-cache, no-store\r\nPragma: no-cache\r\nX-Frame-Options: DENY\r\nContent-Type: text/html; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n\r\n[Burp's error page: No response received from remote server.]",
+   "end": "closed"
+  },
+  "default 127.0.0.1:18499/refused": {
+   "client": "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-control: no-cache, no-store\r\nPragma: no-cache\r\nX-Frame-Options: DENY\r\nContent-Type: text/html; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n\r\n[Burp's error page: Failed to connect to 127.0.0.1:18499]",
+   "end": "closed"
+  },
+  "default nohost.invalid/nohost": {
+   "client": "HTTP/1.1 200 OK\r\nConnection: close\r\nCache-control: no-cache, no-store\r\nPragma: no-cache\r\nX-Frame-Options: DENY\r\nContent-Type: text/html; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n\r\n[Burp's error page: Unknown host: nohost.invalid]",
+   "end": "closed"
+  },
+  "remove100 /100": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "end": "closed"
+  },
+  "remove100 /103": {
+   "client": "",
+   "end": "idle"
+  },
+  "no-understand100 /100": {
+   "client": "",
+   "end": "idle"
+  },
+  "no-understand100 /103": {
+   "client": "",
+   "end": "idle"
+  },
+  "http10server /chunk": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "end": "closed"
+  },
+  "http10server /gz": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\nETag: \"e\"\r\n\r\nplain text body, forty characters or more, end",
+   "end": "closed"
+  },
+  "http10client /chunk": {
+   "client": "HTTP/1.0 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "end": "closed"
+  },
+  "http10client /gz": {
+   "client": "HTTP/1.0 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\nETag: \"e\"\r\n\r\nplain text body, forty characters or more, end",
+   "end": "closed"
+  },
+  "http10client /x": {
+   "client": "HTTP/1.0 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "end": "closed"
+  },
+  "suppress /noanswer": {
+   "client": "",
+   "end": "closed"
+  },
+  "suppress 127.0.0.1:18499/refused": {
+   "client": "",
+   "end": "closed"
+  },
+  "suppress nohost.invalid/nohost": {
+   "client": "",
+   "end": "closed"
+  },
+  "nounpack /gz": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 65\r\nContent-Encoding: gzip\r\nETag: \"e\"\r\n\r\n\u001f\u008b\b\u0000\u0000\u0000\u0000\u0000\u0002\u00ff\u0005\u00c1\u00d1\r\u0000\u0010\f\u0005\u00c0U\u00de\u0000\u0096**$\u00a8<\u00fd\u00d0\u00ed\u00dd\u009d)c\u00c3\u00f59\u00b2\u00d5HhF\u000f\u0094.\u0094\u00e2\u00ca\u000b#\u0096Q\u0013t\u00d7\u000f\u0011\u00aah\u00c4.\u0000\u0000\u0000",
+   "end": "closed"
+  },
+  "mod-convert_https_links_to_http /mod": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form  action=\"http://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a  href=\"http://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "end": "closed"
+  },
+  "mod-enable_disabled_form_fields /mod": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\"                    ><input type=\"text\" name=\"u\" maxlength=7         ><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "end": "closed"
+  },
+  "mod-highlight_unhidden_fields /mod": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "end": "closed"
+  },
+  "mod-remove_all_javascript /mod": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head>                         </head><body              ><form action=\"https://127.0.0.1/x\"                          ><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\"               disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet>                             </body></html>",
+   "end": "closed"
+  },
+  "mod-remove_input_field_length_limits /mod": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\"               size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\"             disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "end": "closed"
+  },
+  "mod-remove_javascript_form_validation /mod": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\"                          ><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "end": "closed"
+  },
+  "mod-remove_object_tags /mod": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a>                                                        <embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "end": "closed"
+  },
+  "mod-remove_secure_flag_from_cookies /mod": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/;         HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "end": "closed"
+  },
+  "mod-unhide_hidden_form_fields /mod": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input               name=\"h1\" value=\"v1\"><input             name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "end": "closed"
+  },
+  "mod-all /mod": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 896\r\nSet-Cookie: s=1; Path=/;         HttpOnly\r\n\r\n<html><head>                         </head><body              ><form  action=\"http://127.0.0.1/x\"                          ><div style=\"display:block; width:95%; border:2px solid red; margin:10px; font-size:2em\">Hidden field [h1] <input               name=\"h1\" value=\"v1\"></div><div style=\"display:block; width:95%; border:2px solid red; margin:10px; font-size:2em\">Hidden field [h2] <input             name=h2 value=v2></div><input type=\"text\" name=\"t\"               size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\"             disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\"               disabled>Go</button></form><a  href=\"http://127.0.0.1/y\">y</a>                                                        <embed src=\"e.swf\"><applet code=\"A\"></applet>                             </body></html>",
+   "end": "closed"
+  },
+  "order /mod": {
+   "client": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 684\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input               data-mr=\"1\" name=\"h1\" value=\"v1\"><input             name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "end": "closed"
+  },
+  "ws": [
+   "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
+   [
+    "\u0081\becho one",
+    null,
+    null
+   ]
+  ],
+  "last /holdreq": {
+   "client": "",
+   "end": "idle"
+  }
+ },
+ "history": [
+  {
+   "path": "/100?s=default",
+   "edited": false,
+   "status": 100,
+   "request": "GET /100?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /100?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 100 Continue\r\nX-Interim: 1\r\n\r\nHTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/103?s=default",
+   "edited": false,
+   "status": 103,
+   "request": "GET /103?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /103?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 103 Early Hints\r\nLink: </s.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/gz?s=default",
+   "edited": false,
+   "status": 200,
+   "request": "GET /gz?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /gz?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\nETag: \"e\"\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/gzc?s=default",
+   "edited": false,
+   "status": 200,
+   "request": "GET /gzc?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /gzc?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/chunk?s=default",
+   "edited": false,
+   "status": 200,
+   "request": "GET /chunk?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /chunk?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/mod?s=default",
+   "edited": false,
+   "status": 200,
+   "request": "GET /mod?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /mod?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "original_response": null
+  },
+  {
+   "path": "/ae?s=default",
+   "edited": false,
+   "status": 200,
+   "request": "GET /ae?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nAccept-Encoding: gzip, deflate, br\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /ae?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nAccept-Encoding: gzip, deflate, br\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/noanswer?s=default",
+   "edited": false,
+   "status": null,
+   "request": "GET /noanswer?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /noanswer?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": null,
+   "original_response": null
+  },
+  {
+   "path": "/refused?s=default",
+   "edited": false,
+   "status": null,
+   "request": "GET /refused?s=default HTTP/1.1\r\nHost: 127.0.0.1:18499\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /refused?s=default HTTP/1.1\r\nHost: 127.0.0.1:18499\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": null,
+   "original_response": null
+  },
+  {
+   "path": "/nohost?s=default",
+   "edited": false,
+   "status": null,
+   "request": "GET /nohost?s=default HTTP/1.1\r\nHost: nohost.invalid\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /nohost?s=default HTTP/1.1\r\nHost: nohost.invalid\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": null,
+   "original_response": null
+  },
+  {
+   "path": "/100?s=remove100",
+   "edited": false,
+   "status": 200,
+   "request": "GET /100?s=remove100 HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /100?s=remove100 HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/103?s=remove100",
+   "edited": false,
+   "status": 103,
+   "request": "GET /103?s=remove100 HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /103?s=remove100 HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 103 Early Hints\r\nLink: </s.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/100?s=no-understand100",
+   "edited": false,
+   "status": 100,
+   "request": "GET /100?s=no-understand100 HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /100?s=no-understand100 HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 100 Continue\r\nX-Interim: 1\r\n\r\nHTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/103?s=no-understand100",
+   "edited": false,
+   "status": 103,
+   "request": "GET /103?s=no-understand100 HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /103?s=no-understand100 HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 103 Early Hints\r\nLink: </s.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/chunk?s=http10server",
+   "edited": false,
+   "status": 200,
+   "request": "GET /chunk?s=http10server HTTP/1.0\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /chunk?s=http10server HTTP/1.0\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/gz?s=http10server",
+   "edited": false,
+   "status": 200,
+   "request": "GET /gz?s=http10server HTTP/1.0\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /gz?s=http10server HTTP/1.0\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\nETag: \"e\"\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/chunk?s=http10client",
+   "edited": false,
+   "status": 200,
+   "request": "GET /chunk?s=http10client HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /chunk?s=http10client HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.0 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/gz?s=http10client",
+   "edited": false,
+   "status": 200,
+   "request": "GET /gz?s=http10client HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /gz?s=http10client HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.0 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\nETag: \"e\"\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/x?s=http10client",
+   "edited": false,
+   "status": 200,
+   "request": "GET /x?s=http10client HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /x?s=http10client HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.0 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 46\r\n\r\nplain text body, forty characters or more, end",
+   "original_response": null
+  },
+  {
+   "path": "/noanswer?s=suppress",
+   "edited": false,
+   "status": null,
+   "request": "GET /noanswer?s=suppress HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /noanswer?s=suppress HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": null,
+   "original_response": null
+  },
+  {
+   "path": "/refused?s=suppress",
+   "edited": false,
+   "status": null,
+   "request": "GET /refused?s=suppress HTTP/1.1\r\nHost: 127.0.0.1:18499\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /refused?s=suppress HTTP/1.1\r\nHost: 127.0.0.1:18499\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": null,
+   "original_response": null
+  },
+  {
+   "path": "/nohost?s=suppress",
+   "edited": false,
+   "status": null,
+   "request": "GET /nohost?s=suppress HTTP/1.1\r\nHost: nohost.invalid\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /nohost?s=suppress HTTP/1.1\r\nHost: nohost.invalid\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": null,
+   "original_response": null
+  },
+  {
+   "path": "/gz?s=nounpack",
+   "edited": false,
+   "status": 200,
+   "request": "GET /gz?s=nounpack HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /gz?s=nounpack HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 65\r\nContent-Encoding: gzip\r\nETag: \"e\"\r\n\r\n\u001f\u008b\b\u0000\u0000\u0000\u0000\u0000\u0002\u00ff\u0005\u00c1\u00d1\r\u0000\u0010\f\u0005\u00c0U\u00de\u0000\u0096**$\u00a8<\u00fd\u00d0\u00ed\u00dd\u009d)c\u00c3\u00f59\u00b2\u00d5HhF\u000f\u0094.\u0094\u00e2\u00ca\u000b#\u0096Q\u0013t\u00d7\u000f\u0011\u00aah\u00c4.\u0000\u0000\u0000",
+   "original_response": null
+  },
+  {
+   "path": "/mod?s=mod-convert_https_links_to_http",
+   "edited": false,
+   "status": 200,
+   "request": "GET /mod?s=mod-convert_https_links_to_http HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /mod?s=mod-convert_https_links_to_http HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "original_response": null
+  },
+  {
+   "path": "/mod?s=mod-enable_disabled_form_fields",
+   "edited": false,
+   "status": 200,
+   "request": "GET /mod?s=mod-enable_disabled_form_fields HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /mod?s=mod-enable_disabled_form_fields HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "original_response": null
+  },
+  {
+   "path": "/mod?s=mod-highlight_unhidden_fields",
+   "edited": false,
+   "status": 200,
+   "request": "GET /mod?s=mod-highlight_unhidden_fields HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /mod?s=mod-highlight_unhidden_fields HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "original_response": null
+  },
+  {
+   "path": "/mod?s=mod-remove_all_javascript",
+   "edited": false,
+   "status": 200,
+   "request": "GET /mod?s=mod-remove_all_javascript HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /mod?s=mod-remove_all_javascript HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "original_response": null
+  },
+  {
+   "path": "/mod?s=mod-remove_input_field_length_limits",
+   "edited": false,
+   "status": 200,
+   "request": "GET /mod?s=mod-remove_input_field_length_limits HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /mod?s=mod-remove_input_field_length_limits HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "original_response": null
+  },
+  {
+   "path": "/mod?s=mod-remove_javascript_form_validation",
+   "edited": false,
+   "status": 200,
+   "request": "GET /mod?s=mod-remove_javascript_form_validation HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /mod?s=mod-remove_javascript_form_validation HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "original_response": null
+  },
+  {
+   "path": "/mod?s=mod-remove_object_tags",
+   "edited": false,
+   "status": 200,
+   "request": "GET /mod?s=mod-remove_object_tags HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /mod?s=mod-remove_object_tags HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "original_response": null
+  },
+  {
+   "path": "/mod?s=mod-remove_secure_flag_from_cookies",
+   "edited": false,
+   "status": 200,
+   "request": "GET /mod?s=mod-remove_secure_flag_from_cookies HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /mod?s=mod-remove_secure_flag_from_cookies HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "original_response": null
+  },
+  {
+   "path": "/mod?s=mod-unhide_hidden_form_fields",
+   "edited": false,
+   "status": 200,
+   "request": "GET /mod?s=mod-unhide_hidden_form_fields HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /mod?s=mod-unhide_hidden_form_fields HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "original_response": null
+  },
+  {
+   "path": "/mod?s=mod-all",
+   "edited": false,
+   "status": 200,
+   "request": "GET /mod?s=mod-all HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /mod?s=mod-all HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "original_response": null
+  },
+  {
+   "path": "/mod?s=order",
+   "edited": false,
+   "status": 200,
+   "request": "GET /mod?s=order HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /mod?s=order HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": "HTTP/1.1 200 OK\r\nServer: fx\r\nContent-Type: text/html\r\nContent-Length: 672\r\nSet-Cookie: s=1; Path=/; Secure; HttpOnly\r\n\r\n<html><head><script>var a=1;</script></head><body onload=\"go()\"><form action=\"https://127.0.0.1/x\" onsubmit=\"return check()\"><input type=\"hidden\" name=\"h1\" value=\"v1\"><input type=hidden name=h2 value=v2><input type=\"text\" name=\"t\" maxlength=\"5\" size=\"5\" disabled=\"disabled\"><input type=\"text\" name=\"u\" maxlength=7 disabled><select name=\"s\" disabled><option>1</option></select><textarea name=\"ta\" maxlength=\"9\" readonly></textarea><button type=\"submit\" onclick=\"v()\" disabled>Go</button></form><a href=\"https://127.0.0.1/y\">y</a><object data=\"x.swf\"><param name=\"p\" value=\"q\"></object><embed src=\"e.swf\"><applet code=\"A\"></applet><script src=\"/s.js\"></script></body></html>",
+   "original_response": null
+  },
+  {
+   "path": "/ws",
+   "edited": false,
+   "status": 101,
+   "request": "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: http://127.0.0.1:18491\r\n\r\n",
+   "final_request": "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: http://127.0.0.1:18491\r\n\r\n",
+   "response": "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
+   "original_response": null
+  },
+  {
+   "path": "/holdreq?s=last",
+   "edited": false,
+   "status": null,
+   "request": "GET /holdreq?s=last HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "final_request": "GET /holdreq?s=last HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n",
+   "response": null,
+   "original_response": null
+  }
+ ],
+ "server": [
+  {
+   "req": "GET /100?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /103?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /gz?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /gzc?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /chunk?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /ae?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nAccept-Encoding: gzip, deflate, br\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /noanswer?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /100?s=remove100 HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /103?s=remove100 HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /100?s=no-understand100 HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /103?s=no-understand100 HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /chunk?s=http10server HTTP/1.0\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /gz?s=http10server HTTP/1.0\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /chunk?s=http10client HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /gz?s=http10client HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /x?s=http10client HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /noanswer?s=suppress HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /gz?s=nounpack HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=mod-convert_https_links_to_http HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=mod-enable_disabled_form_fields HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=mod-highlight_unhidden_fields HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=mod-remove_all_javascript HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=mod-remove_input_field_length_limits HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=mod-remove_javascript_form_validation HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=mod-remove_object_tags HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=mod-remove_secure_flag_from_cookies HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=mod-unhide_hidden_form_fields HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=mod-all HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=order HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: http://127.0.0.1:18491\r\n\r\n"
+  },
+  {
+   "ws": "one",
+   "op": 1
+  },
+  {
+   "req": "GET /100?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /103?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /gz?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /gzc?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /chunk?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /noanswer?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /ae?s=default HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nAccept-Encoding: gzip, deflate, br, zstd, identity;q=0.5\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /chunk?s=h10 HTTP/1.0\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /gz?s=h10 HTTP/1.0\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  },
+  {
+   "req": "GET /mod?s=mod HTTP/1.1\r\nHost: 127.0.0.1:18491\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n"
+  }
+ ]
+}

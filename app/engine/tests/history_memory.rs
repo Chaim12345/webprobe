@@ -38,6 +38,13 @@ fn live() -> usize {
     LIVE.load(Ordering::Relaxed)
 }
 
+/// How much more is held than at `before`. The body store's threads may
+/// free something of theirs between the two readings, so what grew by
+/// nothing can read as a little less than nothing: that is none.
+fn grown(before: usize) -> usize {
+    live().saturating_sub(before)
+}
+
 /// The exchange of the issue's measurement: about 1.3 KB in all, a GET with
 /// cookies and a 1 KB HTML response. Both messages are over the size at
 /// which a body goes to the on-disk store, so neither is counted here.
@@ -94,7 +101,7 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
             Default::default(),
         );
     }
-    let per_row = (live() - before) / ROWS;
+    let per_row = grown(before) / ROWS;
 
     println!("heap per proxied exchange, messages in the store: {per_row} bytes");
     // A regression guard, not a target. It was 1755 bytes when the issue
@@ -135,7 +142,7 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
                 ..Default::default()
             });
         }
-        let row = (live() - before) / ROWS;
+        let row = grown(before) / ROWS;
         println!("  a history row, {what}: {row} bytes");
         assert!(
             row < ROW_LIMIT,
@@ -180,7 +187,7 @@ fn logger_rows() {
     (0..ROWS).for_each(record);
     let before = live();
     sync_logger(&shared);
-    let proxied = (live() - before) / ROWS;
+    let proxied = grown(before) / ROWS;
     assert_eq!(log_store(&shared).lock().logger.len(), ROWS);
     println!("a Logger row of a proxied exchange: {proxied} bytes besides the list's 48");
     assert!(
@@ -196,7 +203,7 @@ fn logger_rows() {
     // The history is cleared: each row gets its copy of what it showed.
     let before = live();
     log_store(&shared).lock().logger.clear();
-    let freed = before - live();
+    let freed = before.saturating_sub(live());
     assert!(freed < ROWS * PROXIED_LOGGER_ROW_LIMIT, "{freed}");
     (ROWS..2 * ROWS).for_each(record);
     sync_logger(&shared);
@@ -204,7 +211,7 @@ fn logger_rows() {
     // What the history itself gives back is not the Logger's: taken first.
     let history = shared.history.shot();
     shared.history.clear();
-    let kept = (live() - before) / ROWS;
+    let kept = grown(before) / ROWS;
     drop(history);
     println!("the same row once its item left the history: {kept} bytes more");
     assert!(
@@ -244,7 +251,7 @@ fn logger_rows() {
         };
         log_store(&shared).lock().logger.push(row);
     }
-    let sent = (live() - before) / ROWS;
+    let sent = grown(before) / ROWS;
     println!("a Logger row of a tool's send, without its messages: {sent} bytes more");
     assert!(
         sent < OWN_LOGGER_ROW_LIMIT,

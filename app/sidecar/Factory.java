@@ -159,8 +159,8 @@ final class Factory {
                         .text(n + ": " + a[0])
                         .as(burp.api.montoya.ai.chat.Message.class);
             }
-            // AuditConfiguration.auditConfiguration(builtIn): accepted, not
-            // applied (WebProbe audits with its own scan settings).
+            // AuditConfiguration.auditConfiguration(builtIn): startAudit reads
+            // the built-in value from its text and refuses any other.
             case "auditConfiguration": {
                 Object builtIn = a.length > 0 ? a[0] : null;
                 return Api.obj().text("AuditConfiguration " + builtIn).as(burp.api.montoya.scanner.AuditConfiguration.class);

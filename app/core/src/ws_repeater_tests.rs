@@ -1105,6 +1105,11 @@ fn a_fragmented_ack_starts_the_subscription_once() {
     srv.send_raw(0, net::ws_frame(0x81, br#"{"type":"ping"}"#, false));
     let (_, next) = srv.wait_frame(0, 1);
     assert_eq!(json_of(&next)["type"], "pong");
+    // An answer is listed after it was sent, so the server can see the last
+    // one before the list has it.
+    eventually("the last answer in the list", || {
+        s.messages().iter().filter(|m| m.to_server).count() >= 4
+    });
     let sent: Vec<String> = s
         .messages()
         .into_iter()

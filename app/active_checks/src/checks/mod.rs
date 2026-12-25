@@ -45,6 +45,7 @@ mod grpc_checks;
 mod idor_checks;
 mod json_markup_xss;
 mod jwt_extra_checks;
+mod jwt_kid;
 mod llm_checks;
 mod mass_assignment;
 mod named_vuln_checks;

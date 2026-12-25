@@ -169,3 +169,127 @@ fn a_chunked_body_is_read_as_its_content() {
     let found = Expr::parse("response.body == \"secret\"").unwrap();
     assert!(found.matches(&exchange));
 }
+
+/// Not a test of behaviour: prints what the rules cost on a Logger of
+/// 100,000 rows whose messages are in the body store, one thread. Run with
+/// `cargo test --release -p webprobe-engine-base --lib logger_rules_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a timing report, run by hand"]
+fn logger_rules_cost_on_100_000_rows() {
+    // Bodies of 2 KB, which a session keeps in memory, and of 20 KB.
+    rules_cost(55);
+    rules_cost(550);
+}
+
+fn rules_cost(notes: usize) {
+    use crate::net::{Shared, evaluate_logger_row, logger_rows, sync_logger};
+    use webprobe_support::hist::HistEntry;
+    const ROWS: u64 = 100_000;
+    let shared = Shared::in_memory();
+    // The Logger keeps 5,000 rows unless it is told otherwise.
+    crate::net::log_store(&shared).lock().logger.cap = ROWS as usize;
+    let filler = "\"note\":\"lorem ipsum dolor sit amet\",".repeat(notes);
+    for id in 1..=ROWS {
+        let body = format!(
+            "{{\"id\":{id},{filler}\"role\":\"{}\"}}",
+            if id % 1000 == 0 { "admin" } else { "user" }
+        );
+        let status = if id % 50 == 0 { "500" } else { "200" };
+        shared.push_history(HistEntry {
+            id,
+            ts: 1_797_933_600 + id / 100,
+            method: "GET".into(),
+            host: "api.test".into(),
+            port: 443,
+            https: true,
+            path: format!("/api/items/{id}"),
+            status: status.into(),
+            req_raw: format!("GET /api/items/{id} HTTP/1.1\r\nHost: api.test\r\nAuthorization: Bearer t{id}\r\n\r\n").into_bytes().into(),
+            resp_raw: Some(
+                format!("HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nX-Request-Id: r{id}\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+                    .into_bytes()
+                    .into(),
+            ),
+            ..Default::default()
+        });
+    }
+    sync_logger(&shared);
+    let rows = logger_rows(&shared);
+    assert_eq!(rows.len() as u64, ROWS);
+    let bytes = rows.len() * (filler.len() + 200);
+    println!("{} rows, {} MB of messages", rows.len(), bytes >> 20);
+    let column = |field: &str, pattern: &str| RegexColumn {
+        name: "c".into(),
+        field: field.into(),
+        pattern: pattern.into(),
+    };
+    let cases: [(&str, LoggerRules); 7] = [
+        (
+            "status >= 400",
+            LoggerRules {
+                expression: "status >= 400".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "path matches /items\\/\\d+00$/",
+            LoggerRules {
+                expression: "path matches /items\\/\\d+00$/".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "response.header.content-type contains \"json\"",
+            LoggerRules {
+                expression: "response.header.content-type contains \"json\"".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "response.body contains \"admin\"",
+            LoggerRules {
+                expression: "response.body contains \"admin\"".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "response.body matches /\"role\":\"(admin|root)\"/",
+            LoggerRules {
+                expression: "response.body matches /\"role\":\"(admin|root)\"/".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "column: response.header.x-request-id (r\\d+)",
+            LoggerRules {
+                columns: vec![column("response.header.x-request-id", "(r\\d+)")],
+                ..Default::default()
+            },
+        ),
+        (
+            "filter on status, highlight on body, column from body",
+            LoggerRules {
+                expression: "status >= 200".into(),
+                highlights: vec![HighlightRule {
+                    expression: "response.body contains \"admin\"".into(),
+                    colour: 1,
+                }],
+                columns: vec![column("response.body", "\"role\":\"(\\w+)\"")],
+            },
+        ),
+    ];
+    for (name, rules) in cases {
+        let compiled = Compiled::new(&rules);
+        assert!(compiled.errors.is_empty(), "{:?}", compiled.errors);
+        let began = std::time::Instant::now();
+        let mut kept = 0;
+        for row in &rows {
+            kept += usize::from(evaluate_logger_row(&shared, &compiled, row).keep);
+        }
+        println!(
+            "{:>10.1?}  kept {kept:>6}  reads messages: {:<5}  {name}",
+            began.elapsed(),
+            compiled.needs_history()
+        );
+    }
+}

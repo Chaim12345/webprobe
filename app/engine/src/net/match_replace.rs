@@ -508,6 +508,13 @@ pub fn response_as_http10(resp: &[u8]) -> Vec<u8> {
 }
 
 fn version_as_http10(message: &[u8], response: bool) -> Vec<u8> {
+    // A response recorded as HTTP/2 (#2077) reaches an HTTP/1.0 client as
+    // HTTP/1.0 too.
+    let message = if response {
+        super::tool_log::response_as_http1(message)
+    } else {
+        message.into()
+    };
     let line_end = message
         .iter()
         .position(|&b| b == b'\n')
@@ -521,7 +528,7 @@ fn version_as_http10(message: &[u8], response: bool) -> Vec<u8> {
             .ends_with(b" HTTP/1.1")
             .then(|| trimmed.len() - "HTTP/1.1".len())
     };
-    let mut out = message.to_vec();
+    let mut out = message.into_owned();
     if let Some(at) = at {
         out[at + 7] = b'0';
     }

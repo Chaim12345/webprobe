@@ -23,6 +23,12 @@ pub struct PassiveCtx<'a> {
     pub ct: String,
     /// The first [`MAX_BODY_SCAN`] bytes of the body.
     pub body: &'a [u8],
+    /// The first [`MAX_BYTE_SCAN`] bytes of the body, for the checks that go
+    /// through the bytes once. `text` and `low` are copies and stay short.
+    pub wide: &'a [u8],
+    /// `wide` as text, made when a check first asks: borrowed when the
+    /// body is UTF-8, which most are.
+    pub wide_text: std::cell::OnceCell<std::borrow::Cow<'a, str>>,
     pub binary: bool,
     pub html: bool,
     pub text: String,
@@ -79,6 +85,8 @@ impl<'a> PassiveCtx<'a> {
         PassiveCtx {
             e,
             resp,
+            wide: wide_body_slice(resp, p.head_len),
+            wide_text: std::cell::OnceCell::new(),
             p,
             req,
             ok_status,
@@ -594,7 +602,7 @@ fn pem_body(hay: &[u8], mut a: usize, b: usize) -> bool {
 /// base64 characters between them. Burp stops at the first marker it
 /// cannot complete.
 fn private_key(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
-    let hay = &cx.resp[..cx.resp.len().min(cx.p.head_len + MAX_BODY_SCAN)];
+    let hay = &cx.resp[..cx.resp.len().min(cx.p.head_len + MAX_BYTE_SCAN)];
     let mut at = 0;
     let mut found = false;
     while at < hay.len() {
@@ -848,7 +856,9 @@ fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
 /// starting after a non-alphanumeric character, not followed by one, the
 /// two separators equal, not part of a longer separated chain, area 1..899
 /// but not 666, group and serial not zero, and not the 078-05-1120 sample.
-fn find_ssns(b: &[u8]) -> Vec<String> {
+/// Each number once, in the order found, and no more than `most`: the
+/// search ends at the one after, which is not returned but said.
+fn find_ssns(b: &[u8], most: usize) -> (Vec<String>, bool) {
     let n = b.len();
     let digit = |i: usize| i < n && b[i].is_ascii_digit();
     let sep = |i: usize| i < n && (b[i] == b' ' || b[i] == b'-');
@@ -859,6 +869,7 @@ fn find_ssns(b: &[u8]) -> Vec<String> {
             .unwrap_or(0)
     };
     let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
     let mut boundary = true;
     let mut i = 0;
     while i + 10 < n {
@@ -890,11 +901,11 @@ fn find_ssns(b: &[u8]) -> Vec<String> {
                             && serial > 0
                             && (area, group, serial) != (78, 5, 1120)
                     };
-                if ok {
-                    let v = String::from_utf8_lossy(&b[i..j]).into_owned();
-                    if !out.contains(&v) {
-                        out.push(v);
+                if ok && seen.insert(&b[i..j]) {
+                    if out.len() == most {
+                        return (out, true);
                     }
+                    out.push(String::from_utf8_lossy(&b[i..j]).into_owned());
                 }
             }
             boundary = false;
@@ -904,22 +915,34 @@ fn find_ssns(b: &[u8]) -> Vec<String> {
         boundary = !c.is_ascii_alphanumeric();
         i += 1;
     }
-    out
+    (out, false)
 }
+
+/// How many social security numbers of one response are reported. An export
+/// of a customer table has one in every record: each would be an issue of
+/// its own, and a list of thousands of them says no more than the first
+/// hundred do.
+pub const MAX_SSNS: usize = 100;
 
 /// Social security numbers disclosed (burp.Zbdp.checkForSSNs, text
 /// burp.Zwvk): the body is searched; one issue per number, keyed by it
-/// (Zcuc.Zm sets PERVASIVE_ISSUE_IDENTIFIER to the number).
+/// (Zcuc.Zm sets PERVASIVE_ISSUE_IDENTIFIER to the number). The first
+/// [`MAX_SSNS`] of a response are reported, and the last of them says when
+/// there are more.
 fn ssn(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
-    for s in find_ssns(cx.body) {
-        let mut i = mk_check(
-            CH_SSN,
-            cx.e,
-            format!(
-                "The following social security number was disclosed in the response:<ul><li>{}</li></ul>",
-                util::html_encode(&s)
-            ),
+    let (found, more) = find_ssns(cx.wide, MAX_SSNS);
+    let last = found.len().saturating_sub(1);
+    for (n, s) in found.into_iter().enumerate() {
+        let mut detail = format!(
+            "The following social security number was disclosed in the response:<ul><li>{}</li></ul>",
+            util::html_encode(&s)
         );
+        if more && n == last {
+            detail.push_str(&format!(
+                "The response has more social security numbers than these {MAX_SSNS}. The others are not reported one by one."
+            ));
+        }
+        let mut i = mk_check(CH_SSN, cx.e, detail);
         i.ident = s;
         v.push(i);
     }
@@ -1567,16 +1590,22 @@ fn robots(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     }
 }
 
-/// The text the information-disclosure checks search: the body, or only
-/// the headers when Burp's sniffer finds the body unknown (burp.Zbz9).
-pub fn disclosure_text(cx: &PassiveCtx) -> Option<String> {
+/// The text the information-disclosure checks search: the first
+/// [`MAX_BYTE_SCAN`] bytes of the body, or only the headers when Burp's
+/// sniffer finds the body unknown (burp.Zbz9). The three checks read it
+/// once each and share it; it is not copied for them.
+pub fn disclosure_text<'c>(cx: &'c PassiveCtx) -> Option<std::borrow::Cow<'c, str>> {
     if cx.binary || cx.text.is_empty() {
         return None;
     }
     if burp_sniff_unknown(cx.resp, cx.p.head_len) {
-        Some(String::from_utf8_lossy(&cx.resp[..cx.p.head_len.min(cx.resp.len())]).into_owned())
+        let head = &cx.resp[..cx.p.head_len.min(cx.resp.len())];
+        Some(String::from_utf8_lossy(head))
     } else {
-        Some(cx.text.clone())
+        let text = cx
+            .wide_text
+            .get_or_init(|| String::from_utf8_lossy(cx.wide));
+        Some(std::borrow::Cow::Borrowed(text.as_ref()))
     }
 }
 
@@ -1747,15 +1776,49 @@ mod tests {
     const STRICT: &str = "default-src 'none'; script-src 'nonce-abcdefghijklmnopqrstuv'; style-src 'self'; frame-ancestors 'none'; form-action 'self'";
 
     /// Not a test of behaviour: prints what each passive check costs on a
-    /// large HTML page, slowest first. Run with
-    /// `cargo test --release -p webprobe-engine-base --lib passive_check_cost -- --ignored --nocapture`.
+    /// large HTML page and on three bodies of 2 MB (#2053), slowest first.
+    /// Run with
+    /// `cargo test --release -p webprobe-passive-checks --lib passive_check_cost -- --ignored --nocapture`.
     #[test]
     #[ignore = "a timing report, run by hand"]
-    fn passive_check_cost_on_a_large_page() {
+    fn passive_check_cost_on_large_bodies() {
+        const HTML: &str = "text/html; charset=utf-8";
         let row = "<div class=row><a href=\"/x?id=1\">row</a> lorem ipsum dolor sit amet</div>\n";
-        let body = format!("<html><body>{}</body></html>", row.repeat(3000));
+        let page = |rows: usize| format!("<html><body>{}</body></html>", row.repeat(rows));
+        cost("page of 230 KB", HTML, &page(3000));
+        cost("page of 2 MB", HTML, &page(2 * 1024 * 1024 / row.len()));
+        // An export: every record has a number, an address and a card of its own.
+        let mut export = String::from("[");
+        let mut n = 0u32;
+        while export.len() < 2 * 1024 * 1024 {
+            n += 1;
+            export.push_str(&format!(
+                "{{\"id\":{n},\"name\":\"user {n}\",\"email\":\"user{n}@example.com\",\"ssn\":\"{:03}-{:02}-{:04}\",\"ip\":\"10.{}.{}.7\",\"card\":\"4111 1111 1111 {:04}\"}},\n",
+                1 + n % 600,
+                1 + n % 90,
+                1 + n % 9000,
+                n % 250,
+                n / 250 % 250,
+                n % 10000
+            ));
+        }
+        export.push_str("{}]");
+        cost("JSON export of 2 MB", "application/json", &export);
+        let strings: String = (0..2 * 1024 * 1024 / 20)
+            .map(|n| format!("server=h{n};uid=a\"\n"))
+            .collect();
+        cost("connection strings, 2 MB", "text/plain", &strings);
+        let line = "2026-12-25 12:00:00 INFO request 4711 from 203.0.113.5 took 12 ms, 200 OK\n";
+        cost(
+            "log of 2 MB",
+            "text/plain",
+            &line.repeat(2 * 1024 * 1024 / line.len()),
+        );
+    }
+
+    fn cost(what: &str, content_type: &str, body: &str) {
         let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
         let e = HistEntry {
@@ -1772,9 +1835,16 @@ mod tests {
         };
         let state = webprobe_scan_state::passive_state::PassiveState::default();
         let all = |_: &str| true;
-        const RUNS: u32 = 20;
+        const RUNS: u32 = 10;
+        let second = std::time::Duration::from_secs(1);
         // Warm the lazily built tables so they are not charged to a check.
-        run_passive_budgeted(&e, &all, Some(&state), std::time::Duration::from_secs(1));
+        let issues = run_passive_budgeted(&e, &all, Some(&state), second).len();
+        // The whole audit of one response, as a scan or the proxy runs it.
+        let t = std::time::Instant::now();
+        for _ in 0..RUNS {
+            std::hint::black_box(run_passive_budgeted(&e, &all, Some(&state), second));
+        }
+        let whole = t.elapsed() / RUNS;
         let t = std::time::Instant::now();
         for _ in 0..RUNS {
             let resp = e.resp_raw.as_ref().unwrap();
@@ -1797,10 +1867,160 @@ mod tests {
             .collect();
         rows.sort_by_key(|r| std::cmp::Reverse(r.0));
         let total: std::time::Duration = rows.iter().map(|r| r.0).sum();
-        println!("context {ctx_cost:?}; {} checks {total:?}", rows.len());
-        for (d, id) in rows.iter().take(25) {
+        println!(
+            "{what} ({} bytes): whole audit {whole:?}, {issues} issues; context {ctx_cost:?}; {} checks one by one {total:?}",
+            body.len(),
+            rows.len()
+        );
+        for (d, id) in rows.iter().take(8) {
             println!("{d:>12?}  {id}");
         }
+    }
+
+    /// #2053: what the byte-level checks look for is found after the first
+    /// 256 KB of a body and up to 2 MB, and not after that. The checks that
+    /// copy the text still stop at 256 KB.
+    #[test]
+    fn the_byte_level_checks_read_2_mb_and_the_text_checks_256_kb() {
+        let key = pem("RSA PRIVATE KEY", 4);
+        let errors = PASSIVE_CHECKS.iter().map(|c| c.def);
+        let errors = { errors }
+            .find(|c| c.id == "passive.error-signatures")
+            .unwrap();
+        let finds: [(CheckDef, &str); 9] = [
+            (CH_PRIVATE_KEY, &key),
+            (
+                pack::CH_DB_CONNECTION,
+                "<pre>Server=db01;Database=shop;User Id=sa;Password=hunter2;</pre>",
+            ),
+            (
+                pack::CH_DB_CONNECTION_URI,
+                "db: mysql://user:password@db.internal:3306/shop ",
+            ),
+            (pack::CH_SOURCE_CODE, "<p>x</p><?php echo $secret; ?>"),
+            (CH_SSN, "<p>SSN: 123-45-6789 </p>"),
+            (CH_CREDIT_CARD, "<p>card 4111 1111 1111 1111 </p>"),
+            (CH_EMAIL, "<p>write to admin@example.com </p>"),
+            (CH_PRIVATE_IP, "<p>host 10.1.2.3 </p>"),
+            // A check that copies the text: found only near the start.
+            (errors, "<p>You have an error in your SQL syntax</p>"),
+        ];
+        let filler = "<p>lorem ipsum dolor sit amet</p>\n";
+        let after = |bytes: usize, find: &str| {
+            let mut body = filler.repeat(bytes / filler.len() + 1);
+            body.push_str(find);
+            body.push_str(filler);
+            ex("/long", true, HTML, &body)
+        };
+        for (check, find) in finds {
+            let found = |bytes: usize| !only(&after(bytes, find), check).is_empty();
+            let copies_text = check.id == errors.id;
+            assert!(found(1000), "{}: at the start", check.id);
+            assert_eq!(
+                found(MAX_BODY_SCAN + 1000),
+                !copies_text,
+                "{}: after 256 KB",
+                check.id
+            );
+            assert_eq!(
+                found(MAX_BYTE_SCAN - 4000),
+                !copies_text,
+                "{}: before 2 MB",
+                check.id
+            );
+            assert!(!found(MAX_BYTE_SCAN + 1000), "{}: after 2 MB", check.id);
+        }
+        // Cut in the middle of what is looked for: not found, and no panic.
+        let mut cut = filler.repeat((MAX_BYTE_SCAN - 10) / filler.len());
+        cut.push_str(&" ".repeat(MAX_BYTE_SCAN - 6 - cut.len()));
+        cut.push_str("123-45-6789 and é 10.1.2.3 ");
+        assert!(run_passive(&ex("/cut", true, HTML, &cut), &|_| true).len() < 20);
+    }
+
+    /// #2053: an export has a number in every record. The first hundred are
+    /// reported, each once, and the last of them says that there are more.
+    #[test]
+    fn a_response_reports_at_most_a_hundred_social_security_numbers() {
+        let numbers = |count: usize| -> String {
+            (0..count)
+                .map(|n| {
+                    let (area, group, serial) = (100 + n % 500, 1 + n / 500 % 99, 1 + n / 49_500);
+                    format!("{{\"ssn\":\"{area:03}-{group:02}-{serial:04}\"}},\n")
+                })
+                .collect()
+        };
+        let report = |body: &str| only(&ex("/export", true, HTML, body), CH_SSN);
+        let said_more = |i: &ScanIssue| i.detail.contains("more social security numbers");
+
+        let v = report(&numbers(MAX_SSNS));
+        assert_eq!(v.len(), MAX_SSNS);
+        assert!(!v.iter().any(said_more), "exactly a hundred is all of them");
+
+        // A repeated number is no other number.
+        let v = report(&(numbers(MAX_SSNS) + &numbers(MAX_SSNS)));
+        assert_eq!(v.len(), MAX_SSNS);
+        assert!(!v.iter().any(said_more));
+
+        let v = report(&numbers(MAX_SSNS + 1));
+        assert_eq!(v.len(), MAX_SSNS);
+        assert_eq!(v[0].ident, "100-01-0001");
+        assert_eq!(v[MAX_SSNS - 1].ident, "199-01-0001");
+        assert!(said_more(&v[MAX_SSNS - 1]) && !v[..MAX_SSNS - 1].iter().any(said_more));
+        let idents: std::collections::HashSet<&str> = v.iter().map(|i| i.ident.as_str()).collect();
+        assert_eq!(idents.len(), MAX_SSNS);
+
+        // As many as 2 MB hold: still a hundred, and soon.
+        let many = numbers(MAX_BYTE_SCAN / 22);
+        assert!(many.len() > MAX_BYTE_SCAN - 100);
+        assert_eq!(report(&many).len(), MAX_SSNS);
+        let (all, more) = find_ssns(many.as_bytes(), usize::MAX);
+        assert!(all.len() > 90_000 && !more, "{}", all.len());
+    }
+
+    /// #2053: a body can be made of connection strings. The first hundred
+    /// different ones are reported, the last says that there are more, and
+    /// what the others reveal still sets the severity.
+    #[test]
+    fn a_response_reports_at_most_a_hundred_database_connection_strings() {
+        let strings = |count: usize| -> String {
+            (0..count)
+                .map(|n| format!("server=h{n};uid=a\"\n"))
+                .collect()
+        };
+        let report = |body: &str| only(&ex("/dump", true, HTML, body), pack::CH_DB_CONNECTION);
+        let said_more = |i: &ScanIssue| i.detail.contains("more database connection strings");
+        let most = pack::MAX_DB_STRINGS;
+
+        let v = report(&(strings(most) + &strings(most)));
+        assert_eq!(v.len(), most);
+        assert!(
+            !v.iter().any(said_more),
+            "a repeated string is no other one"
+        );
+
+        let mut body = strings(most + 1);
+        body.push_str("server=last;pwd=hunter2\"");
+        let v = report(&body);
+        assert_eq!(v.len(), most);
+        assert_eq!(
+            (v[0].ident.as_str(), v[most - 1].ident.as_str()),
+            ("server=h0;uid=a", "server=h99;uid=a")
+        );
+        assert!(said_more(&v[most - 1]) && !v[..most - 1].iter().any(said_more));
+        // The password is in a string that is not reported one by one.
+        assert!(
+            v.iter()
+                .all(|i| i.sev == "medium" && i.detail.contains("<li>Password</li>"))
+        );
+
+        // As many as 2 MB hold, in well under the time the list took.
+        let many = strings(MAX_BYTE_SCAN / 20);
+        assert!(many.len() > MAX_BYTE_SCAN - MAX_BYTE_SCAN / 8);
+        let began = std::time::Instant::now();
+        assert_eq!(report(&many).len(), most);
+        let (all, _, more) = pack::db_strings(many.as_bytes(), usize::MAX);
+        assert!(all.len() > 90_000 && !more, "{}", all.len());
+        assert!(began.elapsed() < std::time::Duration::from_secs(20));
     }
 
     /// An error signature is found whatever its case, in a body that is
@@ -3419,7 +3639,7 @@ mod tests {
                 "{neg}"
             );
         }
-        assert_eq!(pack::db_strings(b"provider=sqloledb;data source=srv;initial catalog=x;uid=u;pwd= ;'....................").1, 2 | 4, "the first pair (provider=) is skipped; an empty pwd counts but adds no flag");
+        assert_eq!(pack::db_strings(b"provider=sqloledb;data source=srv;initial catalog=x;uid=u;pwd= ;'....................", usize::MAX).1, 2 | 4, "the first pair (provider=) is skipped; an empty pwd counts but adds no flag");
     }
 
     #[test]

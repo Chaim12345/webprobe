@@ -444,9 +444,9 @@ impl eframe::App for App {
         {
             let slot = webprobe_core::burp_config::repeater_state(&self.shared);
             if let Some(imported) = slot.imported.lock().take() {
-                self.rops.apply_options(&imported);
+                tools::set_repeater_options(self, &imported);
             }
-            let mirrored = self.rops.options_snapshot();
+            let mirrored = tools::repeater_options(self);
             let mut current = slot.current.lock();
             if *current != mirrored {
                 *current = mirrored;
@@ -467,6 +467,7 @@ impl eframe::App for App {
                 *current = mirrored;
             }
         }
+        tools::sync_display_filters(self);
         if team_ui::poll(self) {
             ctx.request_repaint();
         }

@@ -1774,10 +1774,16 @@ fn serve_h2_many<S: Read + Write>(s: &mut S, expected_paths: &[&str]) {
     }
 }
 
-/// Exactly one framing header and a normal HTTP/1.1 status line.
+/// Exactly one framing header and the status line of the protocol the server spoke (#2077).
 fn assert_normalised_h2_view(resp: &[u8]) {
+    assert_h2_view(resp, "HTTP/2 200");
+}
+
+/// [`assert_normalised_h2_view`] with the status line's start: what a
+/// client that speaks HTTP/1.1 is given says `HTTP/1.1`.
+fn assert_h2_view(resp: &[u8], start: &str) {
     let text = String::from_utf8_lossy(resp);
-    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+    assert!(text.starts_with(start), "{text}");
     assert_eq!(text.matches("Content-Length:").count(), 1, "{text}");
     assert_eq!(
         text.to_ascii_lowercase().matches("content-length:").count(),
@@ -2561,7 +2567,7 @@ fn tls_alpn_h2_end_to_end_through_proxy_listener() {
     let mut response = Vec::new();
     tls.read_to_end(&mut response).unwrap();
 
-    assert_normalised_h2_view(&response);
+    assert_h2_view(&response, "HTTP/1.1 200");
     upstream_thread.join().unwrap();
     proxy_thread.join().unwrap();
     let history = shared.history.snapshot();
@@ -2569,6 +2575,46 @@ fn tls_alpn_h2_end_to_end_through_proxy_listener() {
     assert_eq!(history[0].path, "/e2e");
     assert_eq!(history[0].status, "200");
     assert!(history[0].https);
+    // #2077: the client spoke HTTP/1.1 and got HTTP/1.1; what is kept says
+    // what the server spoke, as the request line does for a client's HTTP/2.
+    let kept = history[0].resp_raw.as_ref().expect("a stored response");
+    assert_h2_view(kept, "HTTP/2 200 OK\r\n");
+}
+
+/// #2077: the two conversions of a response kept as HTTP/2 on its way to
+/// a client. Only the version of the status line changes.
+#[test]
+fn a_response_kept_as_http2_reaches_an_http1_client_as_http1() {
+    let kept = b"HTTP/2 200\r\nx-a: HTTP/2 1\r\nContent-Length: 6\r\n\r\nHTTP/2";
+    assert_eq!(
+        &response_as_http1(kept)[..],
+        b"HTTP/1.1 200\r\nx-a: HTTP/2 1\r\nContent-Length: 6\r\n\r\nHTTP/2"
+    );
+    assert_eq!(
+        &response_as_http1(b"HTTP/2.0 404 Not Found\r\n\r\n")[..],
+        b"HTTP/1.1 404 Not Found\r\n\r\n"
+    );
+    for same in [
+        &b"HTTP/1.1 200 OK\r\n\r\n"[..],
+        b"HTTP/1.0 200 OK\r\n\r\n",
+        b"HTTP/3 200\r\n\r\n",
+        b"HTTP/2",
+        b"",
+    ] {
+        assert!(matches!(
+            response_as_http1(same),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+    // "Use HTTP/1.0 in responses to client" gives an HTTP/1.0 status line
+    // for a server that spoke HTTP/2 as for one that spoke HTTP/1.1.
+    let old = response_as_http10(kept);
+    assert!(old.starts_with(b"HTTP/1.0 200\r\n"), "{old:?}");
+    assert!(old.ends_with(b"\r\n\r\nHTTP/2"));
+    // A client's connection is kept open after such a response.
+    let wire = response_as_http1(kept);
+    assert!(stream_head_reusable(&wire, "GET"));
+    assert!(!stream_head_reusable(kept, "GET"));
 }
 
 /// A-05 end to end: a plain request through the proxy listener upgrades to
@@ -2606,7 +2652,7 @@ fn http2c_end_to_end_through_proxy_listener() {
     let mut response = Vec::new();
     client.read_to_end(&mut response).unwrap();
 
-    assert_normalised_h2_view(&response);
+    assert_h2_view(&response, "HTTP/1.1 200");
     upstream_thread.join().unwrap();
     proxy_thread.join().unwrap();
     assert!(
@@ -7032,7 +7078,7 @@ fn a_replayed_grpc_request_keeps_the_trailers() {
     origin.join().unwrap();
     let resp = r.resp.unwrap_or_else(|| panic!("{:?}", r.error));
     let text = String::from_utf8_lossy(&resp);
-    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+    assert!(text.starts_with("HTTP/2 200"), "{text}");
     assert!(text.contains("Transfer-Encoding: chunked\r\n"), "{text}");
     assert!(
         !text.to_ascii_lowercase().contains("content-length"),
@@ -7415,6 +7461,47 @@ fn suppressed_error_messages_close_the_connection_silently() {
     assert!(run(true).is_empty());
 }
 
+/// #1455: a server that takes the request and closes without a byte. The
+/// client is told, and history has the request without a response, not with
+/// an empty one.
+#[test]
+fn a_server_that_closes_without_an_answer_is_reported_to_the_client() {
+    use std::io::Read;
+    let shared = Shared::in_memory();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = origin.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = origin.accept() {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = read_request_head(&mut s);
+        }
+    });
+    let clients = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(clients.local_addr().unwrap()).unwrap();
+    let (mut accepted, _) = clients.accept().unwrap();
+    let req = format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").into_bytes();
+    engine::upstream_and_deliver(
+        &shared,
+        &mut accepted,
+        req,
+        port,
+        false,
+        ReqState::default(),
+        None,
+    );
+    drop(accepted);
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut got = String::new();
+    client.read_to_string(&mut got).unwrap();
+    assert!(got.starts_with("HTTP/1.1 502"), "{got:?}");
+    assert!(got.contains("without a response"), "{got:?}");
+    let rows = shared.history.snapshot();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].resp_raw.is_none());
+}
+
 /// Proxy > Miscellaneous: HTTP/1.0 towards the server and towards the
 /// client. The server sees an HTTP/1.0 request line; the client gets an
 /// HTTP/1.0 status line, the chunked body whole with its length, and a
@@ -7628,8 +7715,59 @@ fn a_client_that_refuses_the_certificate_is_passed_through_next_time() {
         proxy_thread.join().unwrap();
         shared.egress.tls_bypass.lock().clone()
     };
-    assert_eq!(run(true), ["pinned.test"]);
+    // The port of the failed connection is part of the entry: the host's
+    // other ports stay read.
+    assert_eq!(run(true), ["pinned.test:443"]);
+    assert!(tls_pass::passes(&run(true), "pinned.test", 443));
+    assert!(!tls_pass::passes(&run(true), "pinned.test", 8443));
     assert!(run(false).is_empty());
+}
+
+/// TLS pass through: an entry with a port tunnels that port alone, and an
+/// address range tunnels the address the client named, never a name.
+#[test]
+fn an_entry_with_a_port_or_an_address_range_tunnels_only_what_it_names() {
+    let tunnelled = |line: &str, host: &'static str| -> bool {
+        let shared = Shared::in_memory();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let line = line.replace("PORT", &port.to_string()).replace(
+            "OTHER",
+            &(if port == 65535 { 1 } else { port + 1 }).to_string(),
+        );
+        shared.egress.tls_bypass.lock().push(line);
+        let (client, served) = socket_pair();
+        let proxy = std::thread::spawn(move || {
+            handle_connect_pending(shared, served, host.into(), port, b"\x16hello".to_vec());
+        });
+        // Decrypting, the proxy answers the broken handshake itself and
+        // connects to nobody.
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        server.set_nonblocking(true).unwrap();
+        let reached = loop {
+            let done = proxy.is_finished();
+            if server.accept().is_ok() {
+                break true;
+            }
+            if done {
+                break false;
+            }
+            std::thread::park_timeout(Duration::from_millis(5));
+        };
+        proxy.join().unwrap();
+        reached
+    };
+    assert!(tunnelled("localhost", "localhost"));
+    assert!(tunnelled("localhost:PORT", "localhost"));
+    assert!(!tunnelled("localhost:OTHER", "localhost"));
+    assert!(tunnelled("*:PORT", "localhost"));
+    assert!(tunnelled("127.0.0.0/8", "127.0.0.1"));
+    assert!(tunnelled("127.0.0.0/8:PORT", "127.0.0.1"));
+    assert!(!tunnelled("127.0.0.0/8:OTHER", "127.0.0.1"));
+    assert!(!tunnelled("10.1.0.0/16", "127.0.0.1"));
+    // A name is not resolved to compare it with a range.
+    assert!(!tunnelled("127.0.0.0/8", "localhost"));
+    assert!(!tunnelled("not a line", "localhost"));
 }
 
 /// TLS pass through, "Apply to out-of-scope items": a host that can hold

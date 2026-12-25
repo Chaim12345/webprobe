@@ -922,8 +922,8 @@ final class Engine {
      *  nothing, LEGACY_ACTIVE_AUDIT_CHECKS scans under WebProbe's settings;
      *  anything else is refused) and the ranges of addRequest(request,
      *  ranges) restrict the insertion points attacked.
-     *  requestCount counts audited items, not probe requests;
-     *  insertionPointCount is the points attacked; errorCount is the probe
+     *  requestCount is the requests the audit sent, insertionPointCount
+     *  Burp's count of candidate points; errorCount is the probe
      *  requests that got no response (connect, TLS, timeout, reset);
      *  issues() lists the issues this audit's own tasks reported. */
     @SuppressWarnings("unchecked")
@@ -1012,9 +1012,8 @@ final class Engine {
 
     /** Scanner.startCrawl: WebProbe crawls the seed URLs in the background
      *  (crawl only, no audit) and adds what it finds to the site map.
-     *  requestCount is the number of items found so far; errorCount is
-     *  always 0 (the crawler does not report failed requests); delete
-     *  forgets the task, it does not stop a crawl that is running. */
+     *  requestCount is the requests it sent, errorCount those that got no
+     *  response; delete stops the crawl and forgets it. */
     @SuppressWarnings("unchecked")
     static Object startCrawl(burp.api.montoya.scanner.CrawlConfiguration cfg) {
         StringBuilder urls = new StringBuilder("{\"urls\":[");
@@ -1027,8 +1026,8 @@ final class Engine {
             return r instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
         };
         return Api.obj()
-                .on("requestCount", a -> (int) Wire.num(status.get().get("items")))
-                .on("errorCount", a -> 0)
+                .on("requestCount", a -> (int) Wire.num(status.get().get("sent")))
+                .on("errorCount", a -> (int) Wire.num(status.get().get("errors")))
                 .on("statusMessage", a -> {
                     Map<String, Object> s = status.get();
                     if (Boolean.TRUE.equals(s.get("deleted"))) return "Deleted";
