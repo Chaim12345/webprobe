@@ -436,7 +436,7 @@ fn run(
                 }
                 0xa => record(opcode, payload),
                 0x1 | 0x2 if fin => {
-                    if let Err(why) = received(conn, s, opcode, payload) {
+                    if let Some(why) = received(conn, s, opcode, payload) {
                         return why;
                     }
                 }
@@ -448,7 +448,7 @@ fn run(
                             return "Message too big".into();
                         }
                         if fin {
-                            if let Err(why) = received(conn, s, op, p) {
+                            if let Some(why) = received(conn, s, op, p) {
                                 return why;
                             }
                         } else {
@@ -470,13 +470,13 @@ fn run(
 
 /// A whole text or binary message from the server, in one frame or put
 /// together from several: record it, and send what the session's script
-/// answers to a text message. An error is why the connection ends.
+/// answers to a text message. Returns why the connection ends, if it does.
 fn received(
     conn: &mut net::WsClientConn,
     s: &WsSession,
     opcode: u8,
     payload: Vec<u8>,
-) -> Result<(), String> {
+) -> Option<String> {
     let answers = if opcode == 0x1 {
         s.answers(&payload)
     } else {
@@ -490,11 +490,12 @@ fn received(
         ts: crate::util::now_secs(),
     });
     for text in answers {
-        conn.write_frame(&net::ws_frame(0x81, text.as_bytes(), true))
-            .map_err(|e| format!("write: {e}"))?;
+        if let Err(e) = conn.write_frame(&net::ws_frame(0x81, text.as_bytes(), true)) {
+            return Some(format!("write: {e}"));
+        }
         s.push(sent_text(text.into_bytes()));
     }
-    Ok(())
+    None
 }
 
 /// A text message the session sent to the server.
