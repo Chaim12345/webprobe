@@ -1372,6 +1372,31 @@ mod logger_menu_tests {
         assert_eq!(stored(&ctx), Some((String::new(), 0)));
     }
 
+    /// The list of sections scrolls: it does not stretch the window past the
+    /// bottom of the app, where its last sections could not be reached.
+    #[test]
+    fn the_settings_window_fits_in_the_app() {
+        for height in [500.0, 700.0, 900.0] {
+            let mut app = App::new(net::Shared::in_memory());
+            app.shell.settings_open = true;
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, height));
+            for _ in 0..4 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    crate::settings_dialog::window(&mut app, ui.ctx());
+                });
+                out.drop_without_applying_deltas();
+            }
+            let layer = ctx.top_layer_id().expect("Settings is shown");
+            let window = ctx.memory(|m| m.area_rect(layer.id)).unwrap();
+            assert!(screen.contains_rect(window), "{window:?} in {height}");
+        }
+    }
+
     /// #382: the Repeater tab's close cross is big enough to find and in the
     /// ink colour on the selected tab (the others use the dim ink), and
     /// clicking it closes the tab.

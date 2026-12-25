@@ -61,6 +61,7 @@ pub use webprobe_engine::recon;
 pub use webprobe_engine::render_page;
 /// The smuggling and desync checks on one chosen request.
 pub use webprobe_engine::scan::smuggling_probe;
+pub use webprobe_engine::sensitive;
 pub use webprobe_engine::steady;
 pub use webprobe_engine::subdomains;
 pub use webprobe_engine::tech_detect;

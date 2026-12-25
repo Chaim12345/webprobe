@@ -649,6 +649,7 @@ pub(crate) fn scanner_of(
         );
         egui::ScrollArea::vertical().max_height(table_h.max(140.0)).show(ui, |ui| {
         let row_h = theme::appearance().1.row_height();
+        let view = app.dash.scan_table.clone();
         table::data_table(ui, "scan_issues", &columns, &rows, &mut app.dash.scan_table, row_h, |iss, ui| {
             if selected == Some(iss.id) {
                 let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), row_h));
@@ -658,11 +659,14 @@ pub(crate) fn scanner_of(
                 .horizontal(|ui| {
                     let sev_text = if iss.false_positive { "False positive" } else { scan_sev_label(&iss.sev) };
                     let sev_colour = if iss.false_positive { theme::ink_faint() } else { scan_sev_color(&iss.sev) };
-                    table::cell(ui, &columns[0], sev_text, Some(sev_colour), row_h);
-                    table::cell(ui, &columns[1], iss.confidence.clone(), Some(theme::ink_dim()), row_h);
-                    table::cell(ui, &columns[2], iss.name.clone(), Some(theme::ink_dim()), row_h);
-                    table::cell(ui, &columns[3], iss.host.clone(), Some(theme::ink_dim()), row_h);
-                    table::cell(ui, &columns[4], iss.path.clone(), Some(theme::ink_faint()), row_h);
+                    let dim = Some(theme::ink_dim());
+                    table::cells(ui, &columns, &view, row_h, &[
+                        (0, sev_text.to_string(), Some(sev_colour)),
+                        (1, iss.confidence.clone(), dim),
+                        (2, iss.name.clone(), dim),
+                        (3, iss.host.clone(), dim),
+                        (4, iss.path.clone(), Some(theme::ink_faint())),
+                    ]);
                 })
                 .response
                 .interact(egui::Sense::click());

@@ -4,8 +4,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 364 |
-| missing | 16 |
+| present | 365 |
+| missing | 15 |
 | not planned | 46 |
 | not a control | 15 |
 
@@ -443,6 +443,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | check box | Strip Connection header over HTTP/2 | Settings [Settings] > Settings > Tools > Repeater | Tools > Repeater, and the Repeater menu |
 | present | label | Streaming response timeout (seconds) | Settings [Settings] > Settings > Tools > Repeater | Tools > Repeater, and the Repeater menu |
 | present | option | Ungrouped | Settings [Settings] > Settings > Tools > Repeater | Tools > Repeater, and the Repeater menu |
+| present | button | Clear all | Settings [Settings] > Settings > Tools > Burp's browser | Tools > Embedded browser |
 | present | label | Include in scope | Settings [Settings] > Settings > Project > Scope | Project > Scope |
 | present | label | Exclude from scope | Settings [Settings] > Settings > Project > Scope | Project > Scope |
 | present | column | Prefix | Settings [Settings] > Settings > Project > Scope | Project > Scope |
@@ -499,7 +500,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | missing | check box | Log performance data to a local directory: | Settings [Settings] > Settings > Suite > Performance | UG-19 |
 | missing | label | Ruby environment | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | missing | label | Location of JRuby JAR file | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
-| missing | button | Clear all | Settings [Settings] > Settings > Tools > Burp's browser | UG-19: Burp's browser data is cleared from its settings page |
 | not planned | button | Expand all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |
 | not planned | button | Collapse all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |
 | not planned | check box | Include agent browser traffic in Proxy history | Settings [Settings] > Settings > Tools | Burp's AI agent |

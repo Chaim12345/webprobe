@@ -1723,6 +1723,7 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
         .id_salt("dash_audit_log")
         .max_height(table_h.max(140.0))
         .show(ui, |ui| {
+            let view = app.dash.audit_table.clone();
             table::data_table(
                 ui,
                 "dash_audit_log",
@@ -1740,7 +1741,7 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
                     }
                     let row = ui
                         .horizontal(|ui| {
-                            for (k, cell) in [
+                            let cells = [
                                 e.n.to_string(),
                                 crate::timefmt::display_time(e.ts),
                                 src.clone(),
@@ -1752,12 +1753,12 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
                                 sev.clone(),
                                 e.confidence.clone(),
                                 e.comment.clone(),
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            {
-                                table::cell(ui, &columns[k], cell, Some(theme::ink_dim()), row_h);
-                            }
+                            ];
+                            let dim = Some(theme::ink_dim());
+                            let cells: Vec<_> = (cells.into_iter().enumerate())
+                                .map(|(k, cell)| (k, cell, dim))
+                                .collect();
+                            table::cells(ui, &columns, &view, row_h, &cells);
                         })
                         .response
                         .interact(egui::Sense::click());
