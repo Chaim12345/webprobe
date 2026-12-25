@@ -182,6 +182,7 @@ macro_rules! for_each_section {
         $m!(crawl_items);
         $m!(target);
         $m!(site_links);
+        $m!(crawled_pages);
         $m!(intruder_attacks);
         $m!(repeaters);
     };
@@ -2942,6 +2943,10 @@ mod tests {
         let data = ProjectData {
             issues: (1..=40).map(issue).collect(),
             crawl_items: vec![entry(5, "crawl")],
+            crawled_pages: vec![crate::crawled_pages::CrawledPage::new(
+                "http://h.test/",
+                "Home",
+            )],
             site_links: vec![
                 ("a".into(), "b".into()),
                 ("a".into(), "b".into()),
@@ -2967,6 +2972,7 @@ mod tests {
         assert_eq!(back.issues.len(), 40);
         assert_eq!(back.issues[6].name, "Issue 7");
         assert_eq!(back.site_links, data.site_links);
+        assert_eq!(back.crawled_pages[0].title, "Home");
         assert_eq!(back.crawl_items.len(), 1);
         assert_eq!(back.crawl_items[0].note.as_deref(), Some("crawl"));
     }

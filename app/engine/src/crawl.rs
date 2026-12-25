@@ -14,7 +14,9 @@ use webprobe_scan_state::scan_run::Counting;
 
 pub use crate::cdp::CdpError;
 use crate::cdp::http_get_local;
-use crate::net::{self, HistEntry, Shared};
+use crate::crawled_pages::Way;
+pub use crate::net::origin_key;
+use crate::net::{self, HistEntry, Shared, split_scheme};
 use webprobe_support::driven_browser::{self, DrivenBrowser};
 use webprobe_support::util;
 
@@ -368,26 +370,6 @@ fn pause_for_timeouts(shared: &Arc<Shared>, timed_out: u64, sent: u64) {
     crate::tasks::wait_while_paused(shared);
 }
 
-/// The origin a start URL crawls, as one key: scheme (default http), host,
-/// and port, with the scheme's default port dropped. The crawler and the
-/// run's "robots.txt and sitemap.xml once per origin" set share this, so a
-/// scheme-less start URL, an explicit default port and a query with no path
-/// all key the way the crawl itself does (#763, #827 review).
-pub fn origin_key(url: &str) -> String {
-    let (https, rest) = split_scheme(url);
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (host, port) = net::split_h_p(&rest[..end], if https { 443 } else { 80 });
-    // Host names are case-insensitive (RFC 3986 3.2.2): A.test and a.test
-    // are one origin with one robots.txt and sitemap.xml (#876).
-    let host = webprobe_crawl::crawl::lower_host(&host);
-    let (scheme, default_port) = if https { ("https", 443) } else { ("http", 80) };
-    if port == default_port {
-        format!("{scheme}://{host}")
-    } else {
-        format!("{scheme}://{host}:{port}")
-    }
-}
-
 /// The start URLs whose site answered no request of this run, each with the
 /// reason. The run's crawl items are those from number `first` on.
 pub fn without_answer(shared: &Shared, start_urls: &[String], first: u64) -> Vec<String> {
@@ -410,23 +392,6 @@ pub fn without_answer(shared: &Shared, start_urls: &[String], first: u64) -> Vec
         Some(format!("{url}: {why}"))
     };
     start_urls.iter().filter_map(silent).collect()
-}
-
-/// Whether a start URL is https, and the rest after its scheme. The scheme
-/// is case-insensitive (RFC 3986 3.1), so HTTPS://h is https, not a
-/// scheme-less URL whose host is "HTTPS:" (#876). No scheme means http.
-fn split_scheme(url: &str) -> (bool, &str) {
-    let has = |scheme: &str| {
-        url.get(..scheme.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
-    };
-    if has("https://") {
-        (true, &url["https://".len()..])
-    } else if has("http://") {
-        (false, &url["http://".len()..])
-    } else {
-        (false, url)
-    }
 }
 
 /// [`crawl_expanding`] with the robots.txt and sitemap.xml requests under the
@@ -476,6 +441,28 @@ impl CrawlMemory {
     }
 }
 
+/// Keep a page the crawl without a browser fetched (#2099): an HTML answer
+/// that is no redirect.
+fn keep_fetched(shared: &Shared, origin: &str, next: &Next, e: &HistEntry) {
+    use crate::crawled_pages::{self, CrawledPage, PageRequest};
+    let html = e.resp_raw.as_ref().is_some_and(|raw| {
+        util::get_header(&util::parse_http(raw).headers, "Content-Type")
+            .is_some_and(|kind| kind.to_ascii_lowercase().contains("html"))
+    });
+    if !html || e.status.starts_with('3') {
+        return;
+    }
+    let mut page = CrawledPage::new(&format!("{origin}{}", next.at), &e.title);
+    page.way = next.way;
+    page.from = next.from.clone();
+    page.set_requests([PageRequest {
+        method: e.method.clone(),
+        url: page.url.clone(),
+        status: e.status.clone(),
+    }]);
+    crawled_pages::keep(shared, page);
+}
+
 /// [`crawl_expanding_with`], remembering what it did in `memory` and not
 /// fetching what an earlier crawl of the same run covered (#828).
 pub fn crawl_expanding_in(
@@ -512,21 +499,27 @@ pub fn crawl_expanding_in(
     let started = std::time::Instant::now();
     let scope = CrawlScope::of(shared, start_url);
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+    let mut queue: VecDeque<Next> = VecDeque::new();
     let push = |p: String,
-                d: usize,
+                depth: usize,
+                (way, from): (Way, &str),
                 seen: &mut BTreeSet<String>,
-                queue: &mut VecDeque<(String, usize)>| {
+                queue: &mut VecDeque<Next>| {
         // #1027: an excluded location is never queued, so never requested.
         let url = format!("{}://{authority}{p}", if https { "https" } else { "http" });
         if !scope.follows(&url) {
             return;
         }
         if seen.len() < limits.max_locations && seen.insert(limits.crawl_key(&p)) {
-            queue.push_back((p, d));
+            queue.push_back(Next {
+                at: p,
+                depth,
+                way,
+                from: from.to_string(),
+            });
         }
     };
-    push(start_path, 0, &mut seen, &mut queue);
+    push(start_path, 0, (Way::Start, ""), &mut seen, &mut queue);
     let mut out = Vec::new();
     let mut expanded: BTreeSet<String> = BTreeSet::new();
     let first_of_origin = extras;
@@ -566,7 +559,7 @@ pub fn crawl_expanding_in(
             .unwrap_or_default();
         if extra == "/robots.txt" && ok {
             for p in robots_paths(&body) {
-                push(p, 1, &mut seen, &mut queue);
+                push(p, 1, (Way::Robots, ""), &mut seen, &mut queue);
             }
             seen.insert(limits.crawl_key(extra));
             out.push(e);
@@ -584,6 +577,7 @@ pub fn crawl_expanding_in(
                             p.to_string()
                         },
                         1,
+                        (Way::Sitemap, ""),
                         &mut seen,
                         &mut queue,
                     );
@@ -623,7 +617,7 @@ pub fn crawl_expanding_in(
                     path,
                     crate::crawl_extended::extra_targets(resp),
                 ) {
-                    push(link, 1, &mut seen, &mut queue);
+                    push(link, 1, (Way::Other, ""), &mut seen, &mut queue);
                 }
                 out.push(e);
             }
@@ -636,8 +630,9 @@ pub fn crawl_expanding_in(
     // crawler.error_handling: requests that got no response, how many in a
     // row, and the pages to try again in the follow-up passes.
     let (mut sent, mut timed_out, mut in_a_row) = (0u64, 0u64, 0u64);
-    let mut retry: Vec<(String, usize, HistEntry)> = Vec::new();
-    while let Some((path, depth)) = queue.pop_front() {
+    let mut retry: Vec<(Next, HistEntry)> = Vec::new();
+    while let Some(next) = queue.pop_front() {
+        let (path, depth) = (next.at.clone(), next.depth);
         // Maximum crawl time / request count (R-11).
         if shared.scan.run().stop.load(Ordering::SeqCst) || limits.exhausted(started, out.len()) {
             complete = false;
@@ -669,7 +664,7 @@ pub fn crawl_expanding_in(
                 in_a_row = 0;
             }
             if limits.errors.follow_up_passes > 0 {
-                retry.push((path, depth, e));
+                retry.push((next, e));
                 continue;
             }
         } else {
@@ -680,8 +675,9 @@ pub fn crawl_expanding_in(
         {
             expanded.insert(id.clone());
             followed.push((id, depth_left));
+            let here = format!("{origin}{path}");
             for link in crawl_links(&origin, &path, resp) {
-                push(link, depth + 1, &mut seen, &mut queue);
+                push(link, depth + 1, (Way::Link, &here), &mut seen, &mut queue);
             }
             if limits.extended_links {
                 for link in webprobe_crawl::crawl::resolve_links(
@@ -689,10 +685,11 @@ pub fn crawl_expanding_in(
                     &path,
                     crate::crawl_extended::extra_targets(resp),
                 ) {
-                    push(link, depth + 1, &mut seen, &mut queue);
+                    push(link, depth + 1, (Way::Script, &here), &mut seen, &mut queue);
                 }
             }
         }
+        keep_fetched(shared, &origin, &next, &e);
         out.push(e);
         // The pause between pages ends at once on a stop (AR-06).
         shared
@@ -708,7 +705,8 @@ pub fn crawl_expanding_in(
         if retry.is_empty() || shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
-        for (path, depth, failed) in std::mem::take(&mut retry) {
+        for (next, failed) in std::mem::take(&mut retry) {
+            let (path, depth) = (next.at.clone(), next.depth);
             let e = fetch(
                 shared,
                 https,
@@ -723,33 +721,37 @@ pub fn crawl_expanding_in(
                     if depth < limits.max_depth {
                         let id = location_id("GET", https, &host, port, &path);
                         expanded.insert(id);
+                        let here = format!("{origin}{path}");
                         for link in crawl_links(&origin, &path, resp) {
-                            push(link, depth + 1, &mut seen, &mut queue);
+                            push(link, depth + 1, (Way::Link, &here), &mut seen, &mut queue);
                         }
                     }
+                    keep_fetched(shared, &origin, &next, &e);
                     out.push(e);
                 }
-                _ => retry.push((path, depth, failed)),
+                _ => retry.push((next, failed)),
             }
         }
     }
     // Links the passes found, fetched once each.
-    while let Some((path, _)) = queue.pop_front() {
+    while let Some(next) = queue.pop_front() {
         if shared.scan.run().stop.load(Ordering::SeqCst) || limits.exhausted(started, out.len()) {
             break;
         }
-        out.push(fetch(
+        let e = fetch(
             shared,
             https,
             &host,
             port,
             authority,
-            &path,
+            &next.at,
             shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst),
-        ));
+        );
+        keep_fetched(shared, &origin, &next, &e);
+        out.push(e);
     }
     // What still failed is kept as it failed.
-    out.extend(retry.into_iter().map(|(_, _, e)| e));
+    out.extend(retry.into_iter().map(|(_, e)| e));
     // A crawl that filled its location limit may have dropped links.
     if complete && seen.len() < limits.max_locations {
         for (id, left) in followed {
@@ -2625,6 +2627,123 @@ const EVENTS_JS: &str = r#"(() => {
   return JSON.stringify(urls);
 })()"#;
 
+/// A place a crawl has yet to go to, and how it came to know it (#2099).
+struct Next {
+    /// An address (the browser's crawl) or a path.
+    at: String,
+    depth: usize,
+    way: Way,
+    /// The address of the page it was found on; empty for the start.
+    from: String,
+}
+
+/// What the browser's crawl has yet to load, and what it was led to so far.
+struct ToLoad<'a> {
+    origin: &'a str,
+    scope: &'a CrawlScope,
+    max: usize,
+    seen: BTreeSet<String>,
+    waiting: VecDeque<Next>,
+}
+
+impl ToLoad<'_> {
+    /// `link` was found on `from`: load it, when it is of this crawl and new.
+    fn offer(&mut self, link: &str, depth: usize, way: Way, from: &str) {
+        let link = link.trim_end_matches('#');
+        if same_origin(link, self.origin)
+            && self.scope.follows(link)
+            && self.seen.len() < self.max
+            && self.seen.insert(link.to_string())
+        {
+            self.waiting.push_back(Next {
+                at: link.to_string(),
+                depth,
+                way,
+                from: from.to_string(),
+            });
+        }
+    }
+}
+
+/// The page's address, title and DOM, the DOM cut at the length in place of
+/// `LIMIT`, and how long it is whole.
+const PAGE_JS: &str = r#"(() => {
+  const html = document.documentElement ? document.documentElement.outerHTML : '';
+  const whole = (s) => s.toWellFormed ? s.toWellFormed() : s;
+  return JSON.stringify([location.href, whole(document.title || ''), whole(html.slice(0, LIMIT)), html.length]);
+})()"#;
+
+/// The browser has loaded `next`: tell the live view, and keep the page for
+/// the site map (#2099) with the requests since number `first` of `cdp.seen`.
+/// Returns the page's own address.
+fn page_loaded(
+    cdp: &mut Cdp,
+    shared: &Shared,
+    queue: &ToLoad<'_>,
+    next: &Next,
+    first: usize,
+    (pages, queued): (usize, usize),
+) -> String {
+    use crate::crawled_pages::{self, CrawledPage, MAX_DOM, PageRequest};
+    let js = PAGE_JS.replace("LIMIT", &MAX_DOM.to_string());
+    let (url, title, html, length): (String, String, String, usize) =
+        eval_json(cdp, &js).unwrap_or_default();
+    let counts = (pages, queued, cdp.seen.len());
+    crate::crawl_live::page(shared, &url, &title, "Loaded the page", counts);
+    // Led out of the crawl, or an error page of the browser's own: that is no
+    // page of the site map.
+    if !same_origin(&url, queue.origin) || !queue.scope.follows(&url) {
+        return next.at.clone();
+    }
+    let picture = picture(cdp);
+    if let Some(jpeg) = picture
+        .as_ref()
+        .filter(|_| crate::crawl_live::watched(shared))
+    {
+        crate::crawl_live::frame(shared, jpeg.clone());
+    }
+    let mut page = CrawledPage::new(&url, &title);
+    if !crawled_pages::same_address(&url, &next.at) {
+        page.asked = next.at.clone();
+    }
+    page.way = next.way;
+    page.from = next.from.clone();
+    if !html.is_empty() {
+        page.set_dom(&html, length > MAX_DOM);
+    }
+    if let Some(jpeg) = picture {
+        page.set_picture(jpeg);
+    }
+    let refused = cdp.gate.as_ref().map(|gate| &gate.refused);
+    page.set_requests(
+        cdp.seen[first..]
+            .iter()
+            // DevTools announces a request before the gate refuses it.
+            .filter(|r| refused.is_none_or(|all| !all.contains(&format!("{} {}", r.method, r.url))))
+            .map(|r| PageRequest {
+                method: r.method.clone(),
+                url: r.url.clone(),
+                status: (r.resp_head.as_deref())
+                    .and_then(|head| head.split_whitespace().nth(1))
+                    .unwrap_or_default()
+                    .to_string(),
+            }),
+    );
+    crawled_pages::keep(shared, page);
+    url
+}
+
+/// A picture of the page (JPEG). An engine without the method (Obscura has no
+/// renderer) answers with an error: there is none then.
+fn picture(cdp: &mut Cdp) -> Option<Vec<u8>> {
+    let shot = cdp.call(
+        "Page.captureScreenshot",
+        serde_json::json!({"format": "jpeg", "quality": 55}),
+    );
+    let shot = shot.ok()?;
+    webprobe_support::util::b64_decode(shot.get("data")?.as_str()?).ok()
+}
+
 /// Tell the live view (#1665) where the browser is after `action`, and
 /// take a picture of the page when someone is watching. The picture is the
 /// only cost that matters (a render and a round trip), so an unwatched
@@ -2643,17 +2762,7 @@ fn live_update(
     if !crate::crawl_live::watched(shared) {
         return;
     }
-    // An engine without the method (Obscura has no renderer) answers with
-    // an error: the view then shows the page's address and no picture.
-    let shot = cdp
-        .call(
-            "Page.captureScreenshot",
-            serde_json::json!({"format": "jpeg", "quality": 55}),
-        )
-        .ok()
-        .and_then(|v| v.get("data").and_then(|d| d.as_str()).map(str::to_string))
-        .and_then(|data| webprobe_support::util::b64_decode(&data).ok());
-    if let Some(jpeg) = shot {
+    if let Some(jpeg) = picture(cdp) {
         crate::crawl_live::frame(shared, jpeg);
     }
 }
@@ -3012,24 +3121,36 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 )],
             );
         }
-        let mut seen: BTreeSet<String> = BTreeSet::new();
-        let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+        let mut queue = ToLoad {
+            origin: &origin,
+            scope: &scope,
+            max: limits.max_locations,
+            seen: BTreeSet::new(),
+            waiting: VecDeque::new(),
+        };
         if scope.follows(start_url) {
-            seen.insert(start_url.to_string());
-            queue.push_back((start_url.to_string(), 0));
+            queue.seen.insert(start_url.to_string());
+            queue.waiting.push_back(Next {
+                at: start_url.to_string(),
+                depth: 0,
+                way: Way::Start,
+                from: String::new(),
+            });
         }
         let mut pages = 0;
         let mut form_keys: BTreeSet<String> = BTreeSet::new();
         let mut clicked: BTreeSet<String> = BTreeSet::new();
         // How far into `cdp.seen` the extended crawl has read responses.
         let mut extracted_upto = 0usize;
-        while let Some((url, depth)) = queue.pop_front() {
+        while let Some(next) = queue.waiting.pop_front() {
+            let (url, depth) = (next.at.clone(), next.depth);
             if shared.scan.run().stop.load(Ordering::SeqCst)
                 || pages >= limits.max_locations
                 || limits.exhausted(started, pages)
             {
                 break;
             }
+            let first_request = cdp.seen.len();
             if cdp
                 .call("Page.navigate", serde_json::json!({"url": url}))
                 .is_err()
@@ -3049,13 +3170,19 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 "Browser crawl: page loaded",
                 &[
                     webprobe_support::diagnostics::Field::Count("pages", pages as u64),
-                    webprobe_support::diagnostics::Field::Count("queued", queue.len() as u64),
+                    webprobe_support::diagnostics::Field::Count(
+                        "queued",
+                        queue.waiting.len() as u64,
+                    ),
                     webprobe_support::diagnostics::Field::Count("requests", cdp.seen.len() as u64),
                 ],
             );
             let run = shared.scan.run();
-            run.set_progress(Counting::Pages, pages, pages + queue.len());
-            live_update(&mut cdp, shared, "Loaded the page", (pages, queue.len()));
+            run.set_progress(Counting::Pages, pages, pages + queue.waiting.len());
+            let counts = (pages, queue.waiting.len());
+            // Where the page's links are found: its own address, which a
+            // redirect or a script can have changed.
+            let here = page_loaded(&mut cdp, shared, &queue, &next, first_request, counts);
             if depth >= limits.max_depth {
                 continue;
             }
@@ -3073,14 +3200,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default();
             for l in links {
-                let l = l.trim_end_matches('#').to_string();
-                if same_origin(&l, &origin)
-                    && scope.follows(&l)
-                    && seen.len() < limits.max_locations
-                    && seen.insert(l.clone())
-                {
-                    queue.push_back((l, depth + 1));
-                }
+                queue.offer(&l, depth + 1, Way::Link, &here);
             }
             // Extended crawl (WebProbe only): the responses the browser has
             // received so far (scripts included) are read like the static
@@ -3113,14 +3233,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                     } else {
                         l
                     };
-                    let l = l.trim_end_matches('#').to_string();
-                    if same_origin(&l, &origin)
-                        && scope.follows(&l)
-                        && seen.len() < limits.max_locations
-                        && seen.insert(l.clone())
-                    {
-                        queue.push_back((l, depth + 1));
-                    }
+                    queue.offer(&l, depth + 1, Way::Script, &here);
                 }
             }
             // Extended crawl (WebProbe only): fire the page's inline event
@@ -3134,14 +3247,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 cdp.collect_bodies(&origin);
                 let revealed: Vec<String> = eval_json(&mut cdp, LINKS_JS).unwrap_or_default();
                 for l in opened.into_iter().chain(revealed) {
-                    let l = l.trim_end_matches('#').to_string();
-                    if same_origin(&l, &origin)
-                        && scope.follows(&l)
-                        && seen.len() < limits.max_locations
-                        && seen.insert(l.clone())
-                    {
-                        queue.push_back((l, depth + 1));
-                    }
+                    queue.offer(&l, depth + 1, Way::Script, &here);
                 }
                 if cdp
                     .call("Page.navigate", serde_json::json!({"url": url}))
@@ -3207,21 +3313,14 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                         } else {
                             "Submitted a form as it was"
                         },
-                        (pages, queue.len()),
+                        (pages, queue.waiting.len()),
                     );
                     // The page the submission leads to: its links join the
                     // queue (a "thanks, see your comment" page is often the
                     // only way to the page that shows what was stored).
                     let revealed: Vec<String> = eval_json(&mut cdp, LINKS_JS).unwrap_or_default();
                     for l in revealed {
-                        let l = l.trim_end_matches('#').to_string();
-                        if same_origin(&l, &origin)
-                            && scope.follows(&l)
-                            && seen.len() < limits.max_locations
-                            && seen.insert(l.clone())
-                        {
-                            queue.push_back((l, depth + 1));
-                        }
+                        queue.offer(&l, depth + 1, Way::Form, &here);
                     }
                 }
             }
@@ -3258,8 +3357,13 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 );
                 cdp.settle(1500, false);
                 cdp.collect_bodies(&origin);
-                live_update(&mut cdp, shared, "Clicked a control", (pages, queue.len()));
-                let here: Option<String> = cdp
+                live_update(
+                    &mut cdp,
+                    shared,
+                    "Clicked a control",
+                    (pages, queue.waiting.len()),
+                );
+                let led_to: Option<String> = cdp
                     .call(
                         "Runtime.evaluate",
                         serde_json::json!({"expression": "location.href", "returnByValue": true}),
@@ -3271,15 +3375,8 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                             .map(str::to_string)
                     });
                 let revealed: Vec<String> = eval_json(&mut cdp, LINKS_JS).unwrap_or_default();
-                for l in here.into_iter().chain(revealed) {
-                    let l = l.trim_end_matches('#').to_string();
-                    if same_origin(&l, &origin)
-                        && scope.follows(&l)
-                        && seen.len() < limits.max_locations
-                        && seen.insert(l.clone())
-                    {
-                        queue.push_back((l, depth + 1));
-                    }
+                for l in led_to.into_iter().chain(revealed) {
+                    queue.offer(&l, depth + 1, Way::Click, &here);
                 }
             }
         }
