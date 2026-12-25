@@ -15,9 +15,9 @@ A key you have not set up may use every tool, as before. An agent that is
 refused a call is told why.
 
 **What an agent made** is marked in cyan: a diamond on a Repeater tab, with the
-agent's name when you point at it, and the highlight of an Organizer item. The
-mark of a tab lasts until WebProbe is closed or the project is opened again; the
-highlight is saved, and you can change it as any other.
+agent's name when you point at it, and the highlight of an Organizer item. Both
+are saved with the project; the mark of a tab keeps the name you gave the
+connection, and nothing else of it. You can change the highlight as any other.
 
 **One key for each agent.** A connection is known by its API key, not by the
 name a client sends about itself. With "Allow access without API key" on, an

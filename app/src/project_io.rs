@@ -406,6 +406,14 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             request: m.request.clone(),
         })
         .collect();
+    #[cfg(feature = "agent")]
+    let mut made = webprobe_core::agent_access::made_tabs(&app.shared);
+    // The mark of a tab outlives a save by a build without agents.
+    #[cfg(not(feature = "agent"))]
+    let mut made: std::collections::BTreeMap<u64, String> = net::made_tabs::all(&app.shared)
+        .into_iter()
+        .map(|(id, maker)| (id, maker.name))
+        .collect();
     let locked_repeaters = app
         .shared
         .repeaters
@@ -426,6 +434,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             result_line: r.result_line.clone(),
             history: Default::default(),
             sni: app.repeater.sni.get(&r.id).cloned(),
+            made_by: made.remove(&r.id),
             // #1131: a WebSocket tab's target and upgrade request.
             ws: r
                 .ws
@@ -1186,6 +1195,9 @@ pub(crate) fn apply_project_with(
                     None => {}
                 }
                 (id, r)
+            })
+            .inspect(|(id, r)| {
+                net::made_tabs::restore(&app.shared, *id, r.made_by.as_deref());
             })
             .map(|(id, r)| net::RepTab {
                 id,

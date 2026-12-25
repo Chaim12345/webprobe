@@ -2274,6 +2274,53 @@ fn organizer_send_to_entries_reach_every_tool() {
     );
 }
 
+/// #2105: the mark of a tab an agent made is in the project, by the name the
+/// user gave the connection and nothing else of it. Of a file from somebody
+/// else only one short line of text is taken.
+#[test]
+fn the_mark_of_an_agents_tab_survives_save_and_reopen() {
+    use net::made_tabs;
+    let marks = |app: &crate::App| -> Vec<String> {
+        let ids: Vec<u64> = (app.shared.repeaters.lock().iter()).map(|t| t.id).collect();
+        let all = made_tabs::all(&app.shared);
+        ids.iter()
+            .map(|id| all.get(id).map_or("-".into(), |m| format!("by {}", m.name)))
+            .collect()
+    };
+    let mut app = crate::App::new(net::Shared::in_memory());
+    {
+        let mut tabs = app.shared.repeaters.lock();
+        tabs.clear();
+        for id in [71, 72, 73] {
+            let request = format!("GET /{id} HTTP/1.1\r\n\r\n");
+            tabs.push(crate::repeater_groups::new_tab(
+                id, "a.test", 80, false, request,
+            ));
+        }
+    }
+    for (id, name) in [(72, "Report helper"), (73, "")] {
+        let maker = made_tabs::Maker {
+            connection: Some("sha256:0f0f".into()),
+            name: name.into(),
+        };
+        made_tabs::mark(&app.shared, id, maker);
+    }
+    let mut data = crate::project_io::project_snapshot(&mut app);
+    for _ in 0..2 {
+        let json = serde_json::to_string(&data).unwrap();
+        assert!(!json.contains("0f0f"));
+        let read = serde_json::from_str(&json).unwrap();
+        let mut other = crate::App::new(net::Shared::in_memory());
+        crate::project_io::apply_project(&mut other, &read, true);
+        assert_eq!(marks(&other), ["-", "by Report helper", "by "]);
+        data = crate::project_io::project_snapshot(&mut other);
+    }
+    data.repeaters[0].made_by = Some("x\n".repeat(5_000));
+    let mut other = crate::App::new(net::Shared::in_memory());
+    crate::project_io::apply_project(&mut other, &data, true);
+    assert_eq!(marks(&other)[0], format!("by {}", "x".repeat(100)));
+}
+
 /// #1131: a WebSocket Repeater tab survives a project save and reopen and
 /// a close and reopen, still a WebSocket tab with its upgrade request; a
 /// closed tab leaves no session behind, and a duplicate gets its own.

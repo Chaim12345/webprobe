@@ -270,6 +270,7 @@ mod egress_state;
 mod id_counters;
 pub mod issue_owners;
 pub mod issue_store;
+pub mod made_tabs;
 pub mod organizer_store;
 mod scan_settings;
 mod wake_state;
