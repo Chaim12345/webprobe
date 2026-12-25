@@ -730,6 +730,21 @@ extra checks, the scan took 48 s instead of 113 s, with the same 101 issues.
 Leave it off for a slow, loaded or fragile target, where concurrent load
 can hide or fake a delay.
 
+### What shares a connection with a timed probe
+
+Scanner and Intruder requests to one HTTP/2 server share a connection, apart
+from the one Proxy and Repeater use. By default a timed probe is the only
+Scanner request to its host, so it has that connection to itself. Two
+settings a person chooses can put other streams beside it, and a server
+that is slow to serve them can then delay the probe's answer:
+- "Time-based probes beside other requests": the host's other scan requests
+  are streams on the same connection.
+- An Intruder attack on the same host while the scan runs: its requests are
+  streams on the same connection.
+
+If a time-based issue looks doubtful on such a run, repeat the check with
+the setting off and no attack running.
+
 ## TLS protocol versions (extra check)
 
 With extra checks on (`--extra-checks`, `settings_set extra_checks`, or the
