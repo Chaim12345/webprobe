@@ -128,7 +128,12 @@ fn extension_load(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
         ..Default::default()
     }];
     match crate::ext_store::load_headless(shared, &plan, Duration::from_secs(timeout)) {
-        Ok(names) => Ok(json!({"loaded": names}).to_string()),
+        Ok(names) => {
+            crate::ext_host::with_host(shared, |host| {
+                host.not_loaded.retain(|i| i.source.trim() != source);
+            });
+            Ok(json!({"loaded": names}).to_string())
+        }
         Err(failures) => Err(failures.join("; ").into()),
     }
 }
@@ -142,7 +147,17 @@ fn extension_unload(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
         host.extensions
             .iter()
             .position(|e| e.hooks.extension_name() == name)
-            .map(|i| host.extensions.remove(i))
+            .map(|i| {
+                let extension = host.extensions.remove(i);
+                // Still installed: the list is saved with it, and the
+                // Extensions page offers to start it again.
+                host.not_loaded
+                    .extend(extension.source.clone().map(|source| Installed {
+                        enabled: extension.enabled,
+                        ..source
+                    }));
+                extension
+            })
     });
     let Some(extension) = removed else {
         return Err(format!("no loaded extension is named '{name}'").into());
@@ -210,6 +225,11 @@ mod tests {
         assert!(ok, "{gone}");
         let (_, list) = call(&shared, "extension_list", json!({}));
         assert_eq!(list["extensions"], json!([]));
+        // Still installed, as the tool says: the next save keeps it.
+        let installed = crate::ext_store::current(&shared).known;
+        assert_eq!(installed.len(), 1);
+        assert_eq!(installed[0].source, "/nonexistent/off");
+        assert!(!installed[0].enabled);
     }
 
     #[test]
