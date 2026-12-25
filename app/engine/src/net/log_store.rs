@@ -6,6 +6,7 @@
 use super::*;
 use crate::log_expr::{Compiled, Exchange, LoggerRules, RowVerdict};
 use webprobe_session::history::{Leaving, ProxyHistory, Row, Shot};
+use webprobe_support::body::Body;
 use webprobe_support::logger::{CaptureFilter, CaptureRow, Items, LogEntry, Logger};
 
 /// What a history row says of its exchange, for the Logger row that refers
@@ -42,6 +43,21 @@ impl Items for HistoryItems {
         let item = self.0.row(hist_id);
         item.inspect(|item| fill_from(item, row)).is_some()
     }
+
+    fn messages(&self, hist_id: u64) -> (Option<Body>, Option<Body>) {
+        self.0.row(hist_id).map_or((None, None), messages_of)
+    }
+}
+
+/// The two messages of a history row, as handles: nothing is read. Not
+/// those of an item whose record is still in a project file, which would
+/// have to be read to name them.
+fn messages_of(item: Row) -> (Option<Body>, Option<Body>) {
+    if item.is_in() {
+        (Some(item.request()), item.response())
+    } else {
+        (None, None)
+    }
 }
 
 /// Rows the history removed, by their ids.
@@ -51,6 +67,10 @@ impl Items for Removed {
     fn fill(&self, hist_id: u64, row: &mut LogEntry) -> bool {
         let item = self.0.get(&hist_id);
         item.inspect(|item| fill_from(item, row)).is_some()
+    }
+
+    fn messages(&self, hist_id: u64) -> (Option<Body>, Option<Body>) {
+        (self.0.get(&hist_id).cloned()).map_or((None, None), messages_of)
     }
 }
 
@@ -405,7 +425,7 @@ pub(super) fn log_send(
     {
         return;
     }
-    let keep = |b: &[u8], cap: usize| -> Arc<[u8]> { Arc::from(&b[..b.len().min(cap)]) };
+    let keep = |b: &[u8], cap: usize| Body::from(&b[..b.len().min(cap)]);
     row.truncated = request.len() > request_cap || response.is_some_and(|r| r.len() > response_cap);
     row.param_count = counted_parameters(request);
     row.request = Some(keep(request, request_cap));
@@ -478,6 +498,18 @@ mod tests {
         }
     }
 
+    /// `rows` as they are once their history items have left: each proxied
+    /// row has the two messages of its item, and no longer its number.
+    fn left(shared: &Shared, mut rows: Vec<LogEntry>) -> Vec<LogEntry> {
+        for row in &mut rows {
+            if let Some(item) = row.hist_id.take().and_then(|id| shared.history.get(id)) {
+                row.request = Some(item.req_raw.clone());
+                row.response = item.resp_raw.clone();
+            }
+        }
+        rows
+    }
+
     fn paths(shared: &Shared) -> Vec<String> {
         logger_rows(shared).into_iter().map(|e| e.path).collect()
     }
@@ -530,7 +562,11 @@ mod tests {
         assert_eq!((before[1].https, before[1].param_count), (true, Some(0)));
         assert_eq!(before[1].timing.map(|t| t.sent_ms), Some(2));
         assert_eq!(before[1].mime, "application/json");
+        assert!(before[1].request.is_none(), "read from the item");
 
+        // #2044: its messages too, which the history's store still holds.
+        let before = left(&shared, before);
+        assert!(before[1].response.as_deref().unwrap().ends_with(b"{}"));
         shared.history.clear();
         assert!(!store.lock().logger.refers(), "each row has its copy");
         assert_eq!(logger_rows(&shared), before);
@@ -553,7 +589,8 @@ mod tests {
         let shared = Shared::in_memory();
         (1..=4).for_each(|id| shared.push_history(item(id, &format!("/{id}"))));
         sync_logger(&shared);
-        let before = logger_rows(&shared);
+        let mut before = logger_rows(&shared);
+        before[1] = left(&shared, vec![before[1].clone()]).remove(0);
         let removed = shared.history.remove_where(|e| e.id == 2);
         assert_eq!(logger_rows(&shared), before);
         let own = |shared: &Shared| -> Vec<bool> {
@@ -565,6 +602,7 @@ mod tests {
         };
         assert_eq!(own(&shared), [false, true, false, false]);
         shared.history.restore(removed);
+        before[3] = left(&shared, vec![before[3].clone()]).remove(0);
         shared.history.retain(|e| e.id != 4);
         assert_eq!(logger_rows(&shared), before);
         assert_eq!(own(&shared), [false, true, false, true]);
@@ -580,7 +618,7 @@ mod tests {
         let shared = Shared::in_memory();
         (1..=3).for_each(|id| shared.push_history(item(id, &format!("/{id}"))));
         sync_logger(&shared);
-        let before = logger_rows(&shared);
+        let before = left(&shared, logger_rows(&shared));
         let store = log_store(&shared);
         let mut state = store.lock();
         shared.history.retain(|e| e.id != 1);
@@ -623,8 +661,74 @@ mod tests {
             rows.map(|e| !e.path.is_empty()).collect()
         };
         assert_eq!(own, [false, false, true, true]);
+        let mut cleared = left(&opened, saved[..2].to_vec());
+        cleared.extend_from_slice(&saved[2..]);
         opened.history.clear();
-        assert_eq!(logger_rows(&opened), saved);
+        assert_eq!(logger_rows(&opened), cleared);
+    }
+
+    /// #2044: what a row keeps of the messages of an item that left. They are
+    /// where the history stored them, cut at the Logger's capture sizes and
+    /// counted against its memory limit, as a tool's are.
+    #[test]
+    fn a_row_keeps_the_messages_of_its_item_within_the_loggers_limits() {
+        let shared = Shared::in_memory();
+        let long = |id: u64, len: usize| {
+            let mut e = item(id, &format!("/{id}"));
+            let body = vec![b'a' + id as u8; len];
+            e.resp_raw = Some([&b"HTTP/1.1 200 OK\r\n\r\n"[..], &body].concat().into());
+            e
+        };
+        (1..=3).for_each(|id| shared.push_history(long(id, 3_000)));
+        sync_logger(&shared);
+        let store = log_store(&shared);
+        store.lock().logger.response_cap = 2_000;
+        let stored = shared.history.get(2).unwrap().resp_raw.unwrap();
+        assert!(stored.is_stored(), "in the on-disk store");
+        shared.history.clear();
+        let rows = logger_rows(&shared);
+        let kept = rows[1].response.clone().unwrap();
+        assert_eq!(kept.len(), 2_000);
+        assert_eq!(kept[..], stored[..2_000]);
+        assert!(rows[1].truncated && rows[1].hist_id.is_none());
+        // The same place in the store, not a copy of the bytes.
+        assert_eq!(
+            kept.stored_key().map(|(segment, at, _)| (segment, at)),
+            stored.stored_key().map(|(segment, at, _)| (segment, at))
+        );
+        assert_eq!(
+            rows[1].request.as_deref(),
+            Some(&b"GET / HTTP/1.1\r\n\r\n"[..])
+        );
+        // Past the memory limit the oldest rows lose their messages.
+        (4..=6).for_each(|id| shared.push_history(long(id, 1_000)));
+        sync_logger(&shared);
+        store.lock().logger.memory_limit = 2_500;
+        shared.history.clear();
+        let held: Vec<bool> = (logger_rows(&shared).iter())
+            .map(|row| row.response.is_some())
+            .collect();
+        assert_eq!(held, [false, false, false, false, true, true]);
+        assert_eq!(paths(&shared), ["/1", "/2", "/3", "/4", "/5", "/6"]);
+    }
+
+    /// #2044: the messages of a row whose item left are read by everything
+    /// that reads a row: the filter expression, and the export with bodies.
+    #[test]
+    fn the_messages_of_an_item_that_left_are_read_from_its_row() {
+        let shared = Shared::in_memory();
+        (1..=2).for_each(|id| shared.push_history(item(id, &format!("/{id}"))));
+        sync_logger(&shared);
+        // Another project's rows take the place of these.
+        shared.history.replace_all(vec![item(1, "/other")]);
+        let row = logger_row(&shared, 1).unwrap();
+        assert_eq!(row.path, "/1");
+        let rules = LoggerRules {
+            expression: "response.body contains \"{}\"".into(),
+            ..Default::default()
+        };
+        let verdict = evaluate_logger_row(&shared, &Compiled::new(&rules), &row);
+        assert!(verdict.keep, "the response is the row's own");
     }
 
     /// New history rows are added once and in order, also after earlier

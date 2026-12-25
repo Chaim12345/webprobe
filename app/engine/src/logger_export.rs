@@ -399,7 +399,7 @@ mod tests {
             port: 80,
             path: path.into(),
             status: "200".into(),
-            request: Some(Arc::from(&b"GET / HTTP/1.1\r\n\r\n"[..])),
+            request: Some(b"GET / HTTP/1.1\r\n\r\n"[..].into()),
             ..Default::default()
         };
         log_store(shared).lock().logger.push(row);
@@ -456,6 +456,35 @@ mod tests {
             }
             let _ = std::fs::remove_file(path);
         }
+    }
+
+    /// #2044: a proxied row whose history item is gone by the time the row
+    /// is written still has its messages.
+    #[test]
+    fn a_row_whose_history_item_left_is_exported_with_its_messages() {
+        let shared = Shared::in_memory();
+        let path = scratch("left.jsonl");
+        start(&shared, &path, true).unwrap();
+        shared.push_history(crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "h.test".into(),
+            port: 80,
+            path: "/gone".into(),
+            status: "200".into(),
+            req_raw: b"GET / HTTP/1.1\r\n\r\n".to_vec().into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nhi".to_vec().into()),
+            ..Default::default()
+        });
+        sync_logger(&shared);
+        shared.history.clear();
+        stop(&shared);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let row: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
+        assert_eq!(row["url"], "http://h.test/gone");
+        assert_eq!(row["request"], "R0VUIC8gSFRUUC8xLjENCg0K");
+        assert_eq!(row["response"], "SFRUUC8xLjEgMjAwIE9LDQoNCmhp");
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

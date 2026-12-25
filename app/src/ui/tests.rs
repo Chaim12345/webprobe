@@ -836,10 +836,8 @@ mod logger_menu_tests {
             https: true,
             path: "/a?x=1".into(),
             tool: "Repeater".into(),
-            request: Some(std::sync::Arc::from(
-                &b"GET /a?x=1 HTTP/1.1\r\nHost: example.test\r\n\r\n"[..],
-            )),
-            response: Some(std::sync::Arc::from(&b"HTTP/1.1 200 OK\r\n\r\nhi"[..])),
+            request: Some(b"GET /a?x=1 HTTP/1.1\r\nHost: example.test\r\n\r\n"[..].into()),
+            response: Some(b"HTTP/1.1 200 OK\r\n\r\nhi"[..].into()),
             ..Default::default()
         }
     }

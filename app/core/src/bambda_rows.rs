@@ -429,8 +429,8 @@ mod tests {
         let tool = log.push(LogEntry {
             tool: "Repeater".into(),
             host: "tool.test".into(),
-            request: Some(own.clone()),
-            response: Some(own),
+            request: Some(own.clone().into()),
+            response: Some(own.into()),
             ..LogEntry::default()
         });
         // An old tool row whose bytes were dropped is skipped, not invented.
