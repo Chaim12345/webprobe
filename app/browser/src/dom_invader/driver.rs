@@ -17,12 +17,15 @@ use serde_json::{Value, json};
 use webprobe_core::net::Shared;
 
 use super::script::{self, Names};
-use super::{Finding, Kind, MAX_FINDINGS, SINKS, SOURCES, Settings, Slot};
+use super::{DataKind, Finding, Kind, MAX_FINDINGS, Message, Read, SINKS, SOURCES, Settings, Slot};
 
 /// The addresses of documents found in scope that a session remembers.
 const MAX_ALLOWED: usize = 64;
 /// The held requests in scope that may wait for their document at a time.
 const MAX_APPROVED: usize = 256;
+/// The web messages kept for one page, and those that can be sent again.
+const MAX_MESSAGES: usize = 200;
+const MAX_KNOWN_MESSAGES: usize = 2000;
 /// The calls of the reporting function by a page itself that are counted for
 /// one page before WebProbe stops listening to that tab.
 pub(crate) const MAX_FORGED: u64 = 1000;
@@ -79,6 +82,10 @@ pub(crate) struct Driver {
     approved: HashMap<String, String>,
     /// The document each frame shows.
     documents: HashMap<String, Document>,
+    /// The web messages that can be sent again: the key, the session, the
+    /// script context that got it, and the number the script gave it.
+    messages: std::collections::VecDeque<(u64, String, i64, u64)>,
+    next_message: u64,
     /// Commands whose answer names a script: the id, the session, the kind
     /// and, for [`Added::Allow`], the address.
     adding: HashMap<u64, (String, Added, String)>,
@@ -145,6 +152,10 @@ enum Report {
     NotTaken,
     /// A result, and whether the script says it is its last.
     Finding(Finding, bool),
+    /// A web message the document got, with the number the script gave it.
+    Message(Message, u64),
+    /// What the page's handlers read of the message with that number.
+    Handled(u64, Read),
 }
 
 impl Driver {
@@ -163,6 +174,8 @@ impl Driver {
             sessions: HashMap::new(),
             approved: HashMap::new(),
             documents: HashMap::new(),
+            messages: std::collections::VecDeque::new(),
+            next_message: 0,
             adding: HashMap::new(),
             next: 0,
             send,
@@ -535,6 +548,27 @@ impl Driver {
                 visit.cut_short |= last;
                 add(&mut visit.findings, finding);
             }
+            Report::Message(mut message, number) => {
+                if visit.messages.len() < MAX_MESSAGES {
+                    self.next_message += 1;
+                    message.key = self.next_message;
+                    visit.messages.push(message);
+                    if self.messages.len() >= MAX_KNOWN_MESSAGES {
+                        self.messages.pop_front();
+                    }
+                    let from = (session.to_string(), context.unwrap_or(0));
+                    (self.messages).push_back((self.next_message, from.0, from.1, number));
+                }
+            }
+            Report::Handled(number, read) => {
+                let from = (session, context.unwrap_or(0));
+                let key = (self.messages.iter().rev())
+                    .find(|(_, s, c, n)| (s.as_str(), *c, *n) == (from.0, from.1, number))
+                    .map(|(key, ..)| *key);
+                if let Some(message) = (visit.messages.iter_mut()).find(|m| Some(m.key) == key) {
+                    message.read = Some(read);
+                }
+            }
         }
         let (id, flood) = (visit.id, visit.forged + visit.not_taken >= MAX_FORGED);
         drop(results);
@@ -568,44 +602,109 @@ impl Driver {
             .and_then(|state| state.contexts.get(&context?))
             .and_then(|frame| self.documents.get(frame))
             .filter(|document| document.checked && self.in_scope(&document.url));
-        match document.and_then(|document| self.finding(body, document)) {
-            Some((finding, last)) => Report::Finding(finding, last),
-            None => Report::NotTaken,
-        }
+        document
+            .and_then(|document| self.parse(body, document))
+            .unwrap_or(Report::NotTaken)
     }
 
     /// What a message of the script says about `document`. None when it
     /// does not hold: a name that is not known, a value without the canary,
-    /// or another address than the document's.
-    fn finding(&self, body: &str, document: &Document) -> Option<(Finding, bool)> {
+    /// or an address the document cannot have.
+    fn parse(&self, body: &str, document: &Document) -> Option<Report> {
         let message: Value = serde_json::from_str(body).ok()?;
+        let number = |key: &str| message[key].as_u64().unwrap_or(0);
+        let kind = message["k"].as_str()?;
+        if kind == "handled" {
+            let read = Read {
+                data: number("d") == 1,
+                origin: number("o") == 1,
+                source: number("s") == 1,
+            };
+            return Some(Report::Handled(number("i"), read));
+        }
+        // A document can change its own address (`history.pushState`), but
+        // never the site it is on, and it has to stay in scope.
+        let frame_url = message["u"].as_str()?;
+        let moved = without_fragment(frame_url) != document.url;
+        if origin(frame_url) != origin(&document.url)
+            || moved && !self.in_scope(without_fragment(frame_url))
+        {
+            return None;
+        }
+        let value = message["v"].as_str()?;
+        let at_ms = webprobe_core::util::now_millis();
+        if kind == "message" {
+            let got = Message {
+                key: 0,
+                data: capped(value, 16_000),
+                length: number("l") as usize,
+                kind: match message["t"].as_str()? {
+                    "text" => DataKind::Text,
+                    "json" => DataKind::Json,
+                    _ => DataKind::Other,
+                },
+                origin: capped(message["g"].as_str().unwrap_or(""), MAX_URL),
+                source: capped(message["r"].as_str().unwrap_or(""), 40),
+                trusted: number("w") == 1,
+                listeners: number("h").min(9999) as u32,
+                read: None,
+                frame_url: capped(frame_url, MAX_URL),
+                at_ms,
+            };
+            return Some(Report::Message(got, number("i")));
+        }
         let name = message["n"].as_str()?;
-        let kind = match message["k"].as_str()? {
+        let kind = match kind {
             "sink" if SINKS.contains(&name) => Kind::Sink,
             "source" if SOURCES.contains(&name) => Kind::Source,
             _ => return None,
         };
-        let value = message["v"].as_str()?;
-        let frame_url = message["u"].as_str()?;
-        // A document can change its own address (`history.pushState`), but
-        // never the site it is on, and it has to stay in scope.
-        let moved = without_fragment(frame_url) != document.url;
-        if !value.contains(&self.settings.canary)
-            || origin(frame_url) != origin(&document.url)
-            || moved && !self.in_scope(without_fragment(frame_url))
-        {
+        if !value.contains(&self.settings.canary) {
             return None;
         }
         let finding = Finding {
             kind,
             name: name.to_string(),
             value: capped(value, 1600),
-            offset: message["o"].as_u64().unwrap_or(0) as usize,
-            length: message["l"].as_u64().unwrap_or(0) as usize,
+            offset: number("o") as usize,
+            length: number("l") as usize,
             frame_url: capped(frame_url, MAX_URL),
             stack: capped(message["s"].as_str().unwrap_or(""), MAX_STACK),
-            at_ms: webprobe_core::util::now_millis(),
+            at_ms,
         };
-        Some((finding, message["m"].as_u64() == Some(1)))
+        Some(Report::Finding(finding, number("m") == 1))
+    }
+
+    /// Send the message `key` to its document again: an event with `data`
+    /// that says it comes from `origin`. The document has to be the one
+    /// that got the message, still there.
+    pub(crate) fn resend(&mut self, key: u64, data: &str, kind: DataKind, origin: &str) {
+        let Some((_, session, context, _)) = (self.messages.iter())
+            .find(|(known, ..)| *known == key)
+            .cloned()
+        else {
+            // Another browser's message, or one too old to be known.
+            return;
+        };
+        let there = (self.sessions.get(&session))
+            .is_some_and(|state| state.contexts.contains_key(&context));
+        if !there {
+            *self.slot.notice.lock() =
+                "The document that got this message is gone. Load the page again.".to_string();
+            self.slot.revision.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let text = |value: &str| Value::from(value).to_string();
+        let data = match kind {
+            DataKind::Text => text(data),
+            // Parsed in the page, so that no key of it is taken as code.
+            _ => format!("JSON.parse({})", text(data)),
+        };
+        let expression = format!(
+            "window.dispatchEvent(new MessageEvent(\"message\", {{data: {data}, origin: {}, source: window}}))",
+            text(origin)
+        );
+        let params = json!({"expression": expression, "contextId": context});
+        self.call(Some(&session), "Runtime.evaluate", params);
     }
 }

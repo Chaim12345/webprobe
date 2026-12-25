@@ -11,6 +11,14 @@ Proxy > DOM Invader helps to find DOM-based flaws by hand in the browser WebProb
 
 The canary can be changed or made anew; pages loaded after the change follow the new one. The switch and the canary are user settings.
 
+## Web messages
+
+The "Messages" tab of a page lists the web messages (`postMessage`) its documents got: the sender's origin, which window sent it, the data, and which parts of the message the page's handlers read. "data, and never the origin" marks a handler that uses what comes without asking who sent it.
+
+A message can be changed and sent again: edit the data and the origin and press "Send again". The document gets it as an event a script made, so `isTrusted` is false; a handler that checks that can tell it from a real message. A message a watched window sends to itself with the canary in it is also a sink, `postMessage`.
+
+At most 100 messages a document and 4000 characters a message are kept. Data that is neither text nor JSON is not shown.
+
 ## What it does to the browser
 
 - On: the browser is started with a DevTools pipe (`--remote-debugging-pipe`). A pipe is two file handles that only the browser and WebProbe hold. No port is opened, so no other user or program on the machine can connect.
@@ -33,4 +41,5 @@ The canary can be changed or made anew; pages loaded after the change follow the
 - While a page is watched, `eval` called through its usual name runs in the global scope. A page that relies on `eval` seeing the local names of the function it is called in can behave differently.
 - Direct changes of `location` are seen through the browser's Navigation API, so only where the browser has it. Sinks of jQuery are seen as the browser calls they end in; the call stack shows the jQuery frames.
 - The results are kept until WebProbe closes or "Clear" is pressed. They are not saved in the project file.
-- Web messages, client-side prototype pollution and DOM clobbering are not there yet (#2147).
+- A message to another window is not seen as a sink: only the window that gets it is watched.
+- Client-side prototype pollution and DOM clobbering are not there yet (#2147).

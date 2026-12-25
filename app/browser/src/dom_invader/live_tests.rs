@@ -30,6 +30,9 @@ new Image().src = '/seen?page=' + encodeURIComponent(location.pathname) + '&watc
 if (location.pathname === '/out/forger') { setTimeout(function () { location = '/in/slow#canary77'; }, 300); }
 if (location.pathname === '/in/router') { history.pushState(null, '', '/in/route/2' + location.hash); document.getElementById('a').innerHTML = 'route ' + location.hash; }
 if (location.pathname === '/in/parent') { var f = document.createElement('iframe'); f.src = 'http://localhost:' + location.port + '/in/frame#canary77'; document.body.appendChild(f); }
+// A handler that trusts every sender, and a message of the page to itself.
+window.addEventListener('message', function (e) { document.getElementById('a').innerHTML = 'got ' + e.data; });
+if (location.pathname === '/in/messages') { window.postMessage('hello canary77', '*'); }
 if (location.pathname === '/in/leaves') { setTimeout(function () { location = '/out/page?x=canary77#canary77'; }, 300); }
 setInterval(function () {
   Object.getOwnPropertyNames(window).forEach(function (n) {
@@ -263,6 +266,52 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
             .flat_map(|v| &v.findings)
             .any(|f| f.name == "element.innerHTML" && f.frame_url.starts_with(&other_site))
     });
+
+    // A web message: what it carried, what the handler read of it, and
+    // where its data went. Then the same message again, changed, as if from
+    // another site.
+    open_tab(&shared, &format!("{origin}/in/messages"));
+    let messages = || {
+        (results(&shared).visits.into_iter())
+            .find(|v| v.url.contains("/in/messages"))
+            .unwrap_or_default()
+    };
+    wait_for("the message", || {
+        let v = messages();
+        v.messages.first().is_some_and(|m| m.read.is_some())
+            && (v.findings.iter()).any(|f| f.value == "got hello canary77")
+    });
+    let v = messages();
+    let first = v.messages[0].clone();
+    assert_eq!(
+        (first.data.as_str(), first.kind),
+        ("hello canary77", DataKind::Text)
+    );
+    assert_eq!(
+        (first.origin.as_str(), first.source.as_str()),
+        (origin.as_str(), "this window")
+    );
+    assert!(first.trusted && first.listeners == 1);
+    let read = first.read.unwrap();
+    assert!(read.data && !read.origin && !read.source, "{read:?}");
+    assert!(found(&v, Kind::Sink, "postMessage"));
+    resend(
+        &shared,
+        first.key,
+        "<u>again canary77</u>",
+        DataKind::Text,
+        "https://evil.test",
+    );
+    assert_eq!(resend_notice(&shared), "");
+    wait_for("the message sent again", || {
+        let v = messages();
+        v.messages.len() == 2 && (v.findings.iter()).any(|f| f.value == "got <u>again canary77</u>")
+    });
+    let second = messages().messages[1].clone();
+    assert_eq!(
+        (second.origin.as_str(), second.trusted),
+        ("https://evil.test", false)
+    );
 
     // A page out of scope does the same and is not watched: nothing of it
     // is replaced, and it finds no way to report.
