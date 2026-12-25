@@ -1,10 +1,9 @@
 // #1769, #2028: editors that follow the message shown. "Same" handles paths
 // under /a. As some real ones do, it says it changed a message before it was
 // touched, and each time it is asked for the request it gives another one
-// (/a/done1, /a/done2). "Other" handles everything and logs what it gets; a
-// response editor is named "Same" too. A message at /a/edit is clicked in
-// "Same" a little later.
-// Compiled by the ext_host tests.
+// (/a/done1, /a/done2). A message at /a/edit is clicked in it a little later.
+// The response editor of the same object is named "Same" too. "Other" handles
+// everything and logs what it gets. Compiled by the ext_host tests.
 
 import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
@@ -12,8 +11,11 @@ import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
 import burp.api.montoya.http.message.responses.HttpResponse;
 import burp.api.montoya.ui.Selection;
+import burp.api.montoya.ui.editor.extension.EditorCreationContext;
 import burp.api.montoya.ui.editor.extension.ExtensionProvidedHttpRequestEditor;
 import burp.api.montoya.ui.editor.extension.ExtensionProvidedHttpResponseEditor;
+import burp.api.montoya.ui.editor.extension.HttpRequestEditorProvider;
+import burp.api.montoya.ui.editor.extension.HttpResponseEditorProvider;
 
 import java.awt.Component;
 import java.awt.event.MouseEvent;
@@ -27,11 +29,20 @@ public class EditorFollowExtension implements BurpExtension {
     @Override
     public void initialize(MontoyaApi api) {
         api.extension().setName("Editor follow");
-        api.userInterface().registerHttpRequestEditorProvider(ctx ->
-                editor("Same", r -> r.path().startsWith("/a"), r -> {}));
+        Both same = new Both();
+        api.userInterface().registerHttpRequestEditorProvider(same);
         api.userInterface().registerHttpRequestEditorProvider(ctx ->
                 editor("Other", r -> true, r -> api.logging().logToOutput("other " + r.path())));
-        api.userInterface().registerHttpResponseEditorProvider(ctx -> {
+        api.userInterface().registerHttpResponseEditorProvider(same);
+    }
+
+    /** One object for the request and the response (#2033). */
+    private static final class Both implements HttpRequestEditorProvider, HttpResponseEditorProvider {
+        public ExtensionProvidedHttpRequestEditor provideHttpRequestEditor(EditorCreationContext ctx) {
+            return editor("Same", r -> r.path().startsWith("/a"), r -> {});
+        }
+
+        public ExtensionProvidedHttpResponseEditor provideHttpResponseEditor(EditorCreationContext ctx) {
             JTextArea area = new JTextArea();
             return new ExtensionProvidedHttpResponseEditor() {
                 public HttpResponse getResponse() { return null; }
@@ -42,7 +53,7 @@ public class EditorFollowExtension implements BurpExtension {
                 public Selection selectedData() { return null; }
                 public boolean isModified() { return false; }
             };
-        });
+        }
     }
 
     private static ExtensionProvidedHttpRequestEditor editor(String caption, Predicate<HttpRequest> handles, Consumer<HttpRequest> got) {
