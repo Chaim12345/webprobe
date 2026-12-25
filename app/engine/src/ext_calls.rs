@@ -849,18 +849,20 @@ fn project_identity(path: &str) -> (String, String) {
     (name, id)
 }
 
-/// Crawls extensions started with `Scanner.startCrawl`: id to (items found
-/// so far, finished). Kept in a tool-state slot (ADR 0002).
+/// Crawls extensions started with `Scanner.startCrawl`, by their task id.
+/// Kept in a tool-state slot (ADR 0002).
 /// One crawl's progress.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct CrawlProgress {
     items: usize,
     done: bool,
+    /// Its own run, as a scan task has one: its requests and failures are
+    /// counted there, `delete` stops it, and a project switch ends it.
+    run: std::sync::Arc<webprobe_scan_state::scan_run::TaskRun>,
 }
 
 #[derive(Default)]
 struct CrawlTable {
-    last_id: u64,
     crawls: std::collections::BTreeMap<u64, CrawlProgress>,
 }
 
@@ -1216,30 +1218,27 @@ fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, S
         return Err(StartCrawlError::NotHttp(bad.clone()));
     }
     let crawls: ExtensionCrawls = shared.tool_state.get_or_insert();
-    let id = {
-        let mut state = crawls.0.lock();
-        state.last_id += 1;
-        let id = state.last_id;
-        state.crawls.insert(id, CrawlProgress::default());
-        id
+    // An id of the tasks' own numbering, so its counts never meet a task's.
+    let id = crate::tasks::reserve_ids(shared, 1);
+    let run = shared.scan.open_task_run(id);
+    let progress = CrawlProgress {
+        run: run.clone(),
+        ..CrawlProgress::default()
     };
+    crawls.0.lock().crawls.insert(id, progress);
     let (shared, crawls) = (shared.clone(), crawls.clone());
     webprobe_support::util::spawn_contained("extension-crawl", move || {
+        let _in_run = crate::net::enter_task_run(run.clone());
         // A crawl an extension starts is a Scanner crawl, like one started
         // from the Dashboard: its requests are logged, and session handling
         // rules for the Scanner apply to them. Without this the worker sent
         // as no tool at all.
         let _tool = crate::net::tool_scope("Scanner");
         for url in &urls {
-            // `delete` on the crawl: no further seed is started.
-            if !crawls.0.lock().crawls.contains_key(&id) {
+            // `delete` on the crawl, or a project switch.
+            if run.stop.load(Ordering::SeqCst) {
                 break;
             }
-            // The crawler stops on the scanner's stop flag, which a
-            // cancelled scan leaves set until the next scan starts. With no
-            // scan running that is a stale flag: the crawl would fetch
-            // robots.txt and the sitemap and then stop, without a page.
-            shared.scan.clear_stale_stop();
             let items = crate::crawl::crawl(&shared, url);
             if let Some(entry) = crawls.0.lock().crawls.get_mut(&id) {
                 entry.items += items.len();
@@ -1247,8 +1246,11 @@ fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, S
             shared.add_crawl_items(items);
             shared.wake();
         }
-        if let Some(entry) = crawls.0.lock().crawls.get_mut(&id) {
-            entry.done = true;
+        shared.scan.close_task_run(id);
+        match crawls.0.lock().crawls.get_mut(&id) {
+            Some(entry) => entry.done = true,
+            // Deleted: nobody asks for its count any more.
+            None => shared.scan.forget_sends(&[id]),
         }
     });
     Ok(json!(id))
@@ -1749,20 +1751,30 @@ pub fn dispatch(
                 "known": mine.len(),
             }))
         }
-        // Progress of a crawl an extension started; `delete` forgets it. A
-        // crawl that is still running finishes the seed it is on and does
-        // not start the next.
+        // Progress of a crawl an extension started: the requests it sent and
+        // those that got no response. `delete` stops it and forgets it; the
+        // request it is waiting for ends by itself, none follows.
         "scanner.crawl-status" | "scanner.crawl-delete" => {
             let id = args["id"].as_u64().ok_or(CallError::NoCrawlId)?;
             let crawls: ExtensionCrawls = shared.tool_state.get_or_insert();
             let mut state = crawls.0.lock();
             if op == "scanner.crawl-delete" {
-                state.crawls.remove(&id);
+                if let Some(crawl) = state.crawls.remove(&id) {
+                    crawl.run.stop.store(true, Ordering::SeqCst);
+                    if crawl.done {
+                        shared.scan.forget_sends(&[id]);
+                    }
+                }
                 return Ok(Value::Null);
             }
             match state.crawls.get(&id) {
-                Some(p) => Ok(json!({"items": p.items, "done": p.done})),
-                None => Ok(json!({"items": 0, "done": true, "deleted": true})),
+                Some(p) => Ok(json!({
+                    "items": p.items,
+                    "sent": shared.scan.sends_of(id),
+                    "errors": p.run.errors.load(Ordering::SeqCst),
+                    "done": p.done,
+                })),
+                None => Ok(json!({"items": 0, "sent": 0, "errors": 0, "done": true, "deleted": true})),
             }
         }
         // Montoya bambda().importBambda(text): add the script to the
@@ -4265,8 +4277,116 @@ mod extension_crawl_tests {
         );
     }
 
-    /// `delete` on a crawl that is still running: the seed in progress is
-    /// finished, the next one is never requested.
+    /// The crawl's own figures: every request it sent, and those that got
+    /// no response. A scan task that runs beside it counts none of them.
+    #[test]
+    fn an_extension_crawl_counts_its_requests_and_its_failures() {
+        let shared = std::sync::Arc::new(Shared::in_memory());
+        // A task runs meanwhile, as an audit would.
+        let audit = crate::tasks::reserve_ids(&shared, 1);
+        let audit_run = shared.scan.open_task_run(audit);
+        shared.scan.begin_task(audit);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = asked.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let body = "<a href=\"/next\">next</a>";
+                let _ = s.write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes(),
+                );
+            }
+        });
+        // The second seed's server refuses every connection.
+        let dead = webprobe_support::io_traits::DeadPort::reserve().unwrap();
+        let seeds = json!({"urls": [
+            format!("http://127.0.0.1:{port}/"),
+            format!("http://127.0.0.1:{}/", dead.port()),
+        ]});
+        let id = start_crawl(&shared, &seeds).unwrap();
+        let status = || dispatch(&shared, "x", "scanner.crawl-status", &json!({"id": id})).unwrap();
+        let t0 = std::time::Instant::now();
+        while status()["done"] != true && t0.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let end = status();
+        assert_eq!(end["done"], true, "{end}");
+        let answered = asked.load(Ordering::SeqCst) as u64;
+        let of = |key: &str| end[key].as_u64().unwrap();
+        assert!(answered >= 2, "both pages were asked for: {answered}");
+        // macOS answers a dead port by closing it, which is no failed send.
+        #[cfg(not(target_os = "macos"))]
+        assert!(of("errors") >= 1, "{end}");
+        assert!(of("sent") >= answered + of("errors"), "{end}");
+        assert_eq!(shared.scan.sends_of(audit), 0, "the audit sent nothing");
+        assert_eq!(audit_run.errors.load(Ordering::SeqCst), 0);
+        // Deleted, it has no figures left.
+        dispatch(&shared, "x", "scanner.crawl-delete", &json!({"id": id})).unwrap();
+        assert_eq!(status()["deleted"], true);
+        assert_eq!(shared.scan.sends_of(id.as_u64().unwrap()), 0);
+    }
+
+    /// `delete` ends the crawl inside a seed too: the page being fetched is
+    /// the last one, though it links to more.
+    #[test]
+    fn deleting_a_running_extension_crawl_stops_it_within_the_seed() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (arrived, arrival) = std::sync::mpsc::channel::<()>();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let asked = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = head.split(' ').nth(1).unwrap_or("").to_string();
+                seen.lock().push(path.clone());
+                // The start page waits until the crawl has been deleted.
+                if path == "/" {
+                    let _ = arrived.send(());
+                    let _ = held.recv();
+                }
+                let body = "<a href=\"/a\">a</a><a href=\"/b\">b</a>";
+                let _ = s.write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes(),
+                );
+            }
+        });
+        let shared = std::sync::Arc::new(Shared::in_memory());
+        let seed = json!({"urls": [format!("http://127.0.0.1:{port}/")]});
+        let id = start_crawl(&shared, &seed).unwrap();
+        arrival
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the start page was requested");
+        let run = shared.scan.task_run(id.as_u64().unwrap()).expect("its run");
+        dispatch(&shared, "x", "scanner.crawl-delete", &json!({"id": id})).unwrap();
+        assert!(run.stop.load(Ordering::SeqCst));
+        release.send(()).unwrap();
+        let t0 = std::time::Instant::now();
+        while shared.scan.task_run(id.as_u64().unwrap()).is_some()
+            && t0.elapsed() < std::time::Duration::from_secs(20)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            shared.scan.task_run(id.as_u64().unwrap()).is_none(),
+            "the crawl ended"
+        );
+        let asked = asked.lock().clone();
+        assert!(
+            !asked.iter().any(|p| p == "/a" || p == "/b"),
+            "a page was requested after delete: {asked:?}"
+        );
+    }
+
+    /// `delete` on a crawl that is still running: the next seed is never
+    /// requested.
     #[test]
     fn deleting_a_running_extension_crawl_stops_it_before_the_next_seed() {
         // The first seed's server holds its answers until released.

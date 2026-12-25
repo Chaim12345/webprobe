@@ -352,11 +352,12 @@ pub fn no_response(e: &HistEntry) -> bool {
 }
 
 /// `crawler.error_handling` limits reached: pause the crawl's task (a crawl
-/// with no task, from the API or headless, is not paused) and wait for it
+/// with no task, from the API, headless or an extension, is not paused) and wait for it
 /// to be resumed.
 fn pause_for_timeouts(shared: &Arc<Shared>, timed_out: u64, sent: u64) {
     let id = shared.scan.current_task();
-    if id == 0 {
+    // An extension's crawl has an id and no task in the list to resume.
+    if !shared.tasks.lock().iter().any(|t| t.id == id) {
         return;
     }
     shared.log_for_task(
