@@ -140,6 +140,7 @@ members = [
     "active_checks",
     "agent",
     "analysis",
+    "api_client",
     "bambda",
     "bcheck",
     "browser",

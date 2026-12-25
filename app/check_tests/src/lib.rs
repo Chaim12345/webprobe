@@ -6,8 +6,8 @@
 // The names the moved tests know core by.
 #[cfg(test)]
 use webprobe_core::{
-    codec, collaborator, cookie_jar, h2, h2_server, intercept_rules, intruder, jwt, macros, mime,
-    net, project, scan, scan_config, sync, util,
+    api_defs, codec, collaborator, cookie_jar, crawl, h2, h2_server, intercept_rules, intruder,
+    jwt, macros, mime, net, project, scan, scan_config, sync, util,
 };
 
 /// Every check, registered as a program registers them.
@@ -33,3 +33,5 @@ mod jwt_tests;
 mod sign_scan_tests;
 #[cfg(test)]
 mod tasks_tests;
+#[cfg(test)]
+mod wsdl_tests;

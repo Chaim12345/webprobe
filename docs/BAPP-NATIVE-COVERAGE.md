@@ -314,19 +314,19 @@ editor, and attacks them.
   (`engine/src/insertion.rs`; test `graphql_arguments_are_nested_points`).
 - **Exists too:** a schema read from an introspection answer or JSON file into a list of queries
   and mutations, with a request for each to Repeater, Intruder, a scan, the site map or an API
-  collection (`engine/src/graphql`, Engagement tools > GraphQL operations, the tools
+  collection (`api_client/src/graphql`, Engagement tools > GraphQL operations, the tools
   `graphql_operations` and `graphql_build_request`), and a "GraphQL" tab in the message editor.
 - **Added (NX-16, NX-17):** schema files in the schema definition language
-  (`engine/src/graphql/sdl.rs`; a file is told from JSON by its first character), subscriptions
+  (`api_client/src/graphql/sdl.rs`; a file is told from JSON by its first character), subscriptions
   in the list and as built requests, with the WebSocket messages that start one
   (`graphql-transport-ws` and the older `graphql-ws`), and batched requests in the "GraphQL"
   tab: each operation of a JSON array is shown and edited in its place, and operations are
-  added and removed (`engine/src/graphql/message.rs`). Tests
+  added and removed (`api_client/src/graphql/message.rs`). Tests
   `every_schema_example_of_the_specification_is_read`,
   `a_schema_file_and_an_introspection_answer_of_one_schema_agree` and
   `subscriptions_are_listed_built_and_given_their_websocket_messages`
-  (`engine/src/graphql/sdl/tests.rs`), `operations_are_added_to_and_taken_out_of_a_batch`
-  (`engine/src/graphql/tests.rs`).
+  (`api_client/src/graphql/sdl/tests.rs`), `operations_are_added_to_and_taken_out_of_a_batch`
+  (`api_client/src/graphql/tests.rs`).
 - **Added (#1752):** a subscription is opened from the operations window: "Subscribe" opens a
   WebSocket Repeater tab on the endpoint, with its headers and the protocol named, and the
   session sends the connection's first message, the subscription once the server accepts, and
@@ -340,7 +340,7 @@ editor, and attacks them.
   many times under aliases, each with another value for one argument, 10 copies unless the user
   raises it and 1,000 at most, built in Repeater or returned by `graphql_build_request` and never
   sent by itself. And the cycles among a schema's types, listed in the operations window and by
-  `graphql_operations` (`engine/src/graphql/attacks.rs`; tests
+  `graphql_operations` (`api_client/src/graphql/attacks.rs`; tests
   `one_operation_is_written_once_for_each_value_under_an_alias`,
   `the_cycles_of_a_schema_are_each_listed_once_shortest_first`).
 - **Missing:** InQL's points-of-interest report, and a query built to follow a cycle.

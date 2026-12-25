@@ -1,0 +1,36 @@
+[package]
+name = "webprobe-api-client"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# As in the engine: what the tests of the crates above need.
+test-support = []
+
+[dependencies]
+webprobe-codec = { path = "../codec" }
+webprobe-engine-base = { path = "../engine" }
+webprobe-session = { path = "../session" }
+webprobe-support = { path = "../support" }
+base64.workspace = true
+rand.workspace = true
+regex.workspace = true
+# Collection scripts. No features: `rust-alloc` and `allocator` would turn
+# the scripts' memory limit off, and `loader` would give them modules.
+rquickjs = { version = "0.15.0", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror = "2"
+time.workspace = true
+quick-xml = "0.41"
+yaml_serde = "0.10.7"
+
+[dev-dependencies]
+webprobe-engine-base = { path = "../engine", features = ["test-ca", "test-support"] }

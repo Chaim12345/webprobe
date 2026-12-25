@@ -61,7 +61,7 @@ const PLAIN_PARAMETERS: [&str; 18] = [
 /// Give each value in the query of `url` that may be a secret to `each`,
 /// which may change it. A part without a `=` is a value: it may be the key
 /// itself.
-pub(crate) fn for_each_query_secret(url: &mut String, each: &mut dyn FnMut(&mut String)) {
+pub fn for_each_query_secret(url: &mut String, each: &mut dyn FnMut(&mut String)) {
     let Some((before, query)) = url.split_once('?') else {
         return;
     };

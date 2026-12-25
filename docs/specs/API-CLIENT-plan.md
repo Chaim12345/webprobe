@@ -12,13 +12,13 @@ leaving WebProbe or copying anything between tools.
 
 | Piece | Where | State |
 | --- | --- | --- |
-| Import: OpenAPI/Swagger, Postman, curl, WSDL | `engine/src/api_defs.rs` | Done. Flattens everything to raw requests: folders, descriptions and body modes are lost. |
-| Variables, auth (bearer, basic, API key, JWT, cookie), bulk params and headers | `engine/src/api_workbench/` | Done |
+| Import: OpenAPI/Swagger, Postman, curl, WSDL | `api_client/src/api_defs.rs` | Done. Flattens everything to raw requests: folders, descriptions and body modes are lost. |
+| Variables, auth (bearer, basic, API key, JWT, cookie), bulk params and headers | `api_client/src/api_workbench/` | Done |
 | Pre-request and post-response scripts | `api_workbench/scripts/` | Done (phase 3): JavaScript on QuickJS, with `pm`. Run by the runner, collection scans, API scans and Send in the API tab, which also edits them (AC-7). |
 | Credential refresh during an audit | `api_workbench/session.rs` | Done |
 | Desktop screen | New scan > API-only scan | A set-up panel for one scan. Nothing can be sent by hand, and there are no saved requests. |
 | CLI and agent | `--api-*` options, `api_operations`, `api_scan_start` | Done for scans only |
-| Saved collections and environments (phase 1) | `engine/src/api_client/` | Done. Structured requests, raw conversion, Postman 2.1 import and export, a project section. |
+| Saved collections and environments (phase 1) | `api_client/src/api_client/` | Done. Structured requests, raw conversion, Postman 2.1 import and export, a project section. |
 | OpenAPI import that keeps structure | `api_client/openapi.rs` | Done. Response examples are not imported. |
 | Tools for collections (CLI, REST, MCP) | `agent/artex/collections.rs` | Done: list, import, get, export, delete, environments, send one request. No cookie jar, session rules or scripts on that send. |
 
@@ -80,7 +80,7 @@ called done.
 
 ### 1. Model and storage (size M)
 
-`engine/src/api_client/`: `Collection`, `Folder`, `SavedRequest`, `Body`
+`api_client/src/api_client/`: `Collection`, `Folder`, `SavedRequest`, `Body`
 (none, raw, form, multipart, GraphQL, binary file), `Environment`. Conversion
 to and from a raw request. The Postman 2.1 and OpenAPI importers keep folders,
 descriptions, examples and body modes. Postman 2.1 export. Project section.

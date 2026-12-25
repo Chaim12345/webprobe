@@ -1,19 +1,14 @@
 //! webprobe_engine_base: extracted from webprobe-core (ADR 0002 phase 8).
 
 pub mod ai;
-pub mod api_client;
-pub mod api_defs;
-pub mod api_workbench;
 pub mod audit_plan;
 pub mod authn;
-pub mod authz;
 pub mod body_convert;
 pub mod burp_config;
 pub mod burp_items;
 pub mod ca_export;
 mod cdp;
 pub mod clickbandit;
-pub mod collection_security;
 pub mod conversion_tag_defs;
 pub mod conversion_tags;
 pub mod crawl;
@@ -36,7 +31,6 @@ mod ext_ws;
 pub mod fast_send;
 pub mod forbidden_bypass;
 pub mod fuzz;
-pub mod graphql;
 pub mod host_probe_state;
 pub mod iis_short_names;
 pub mod intruder_run;
