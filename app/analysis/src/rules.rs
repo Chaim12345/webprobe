@@ -394,6 +394,9 @@ fn apply_with<'a>(
     }
 }
 
+/// A span of a message, and what goes in its place.
+pub type MessageEdit = (Range<usize>, Vec<u8>);
+
 /// The matches of `pattern` anywhere in `message` (the request line, the
 /// headers or the body, as in Burp's session rule action "Replace matching
 /// parts of the request") and what goes in the place of each, in order.
@@ -404,7 +407,7 @@ pub fn edits_in_message(
     message: &[u8],
     (pattern, is_regex): (&str, bool),
     replacement: &str,
-) -> Result<Vec<(Range<usize>, Vec<u8>)>, &'static str> {
+) -> Result<Vec<MessageEdit>, &'static str> {
     if pattern.is_empty() {
         return Ok(Vec::new());
     }
