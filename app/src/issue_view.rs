@@ -723,6 +723,7 @@ pub fn issue_detail(
                         html_section(ui, "Vulnerability classifications", classifications);
                     }
                     ui.add_space(8.0);
+                    crate::clickbandit_ui::issue_button(app, ui, issue);
                     // Burp's False positive classification (build 52685, burp.Ze1r line 12).
                     if ui
                         .button(if issue.false_positive {
