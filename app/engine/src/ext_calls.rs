@@ -1883,7 +1883,7 @@ pub fn dispatch(
             crate::burp_config::add_tls_pass_through_options(
                 &mut all,
                 &shared.egress.tls_bypass.lock(),
-                crate::net::incoming_request_edits(shared).tls_pass_through_auto_add,
+                &crate::net::incoming_request_edits(shared),
             );
             crate::burp_config::add_proxy_switches(
                 &mut all,

@@ -932,6 +932,7 @@ const HEADLESS_APPLIED: &[&str] = &[
     // `tool_settings::apply_options`.
     "http.status_100_responses.",
     "misc.collaborator_server.poll_over_unencrypted_http",
+    "misc.collaborator_server.polling_location",
     "misc.collaborator_server.type",
     "misc.embedded_browser.allow_running_without_sandbox",
     "misc.embedded_browser.disable_gpu",

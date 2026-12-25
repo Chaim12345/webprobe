@@ -1521,6 +1521,21 @@ fn rows_in_view(ui: &Ui, top: f32, row_h: f32, total: usize) -> (usize, usize) {
     (first.min(total), last.min(total))
 }
 
+/// Seconds the pointer rests on encoded text before it is shown decoded.
+const HOVER_REST: f32 = 0.4;
+
+/// Show what the encoded text at byte `at` of `line` says, if it is encoded.
+fn decoded_tooltip(ui: &Ui, view: &egui::Response, line: &str, at: usize) {
+    let Some((how, text)) = crate::hover_decode::decoded_at(line, at) else {
+        return;
+    };
+    let anchor = egui::PopupAnchor::Pointer;
+    egui::Tooltip::always_open(ui.ctx().clone(), view.layer_id, view.id, anchor).show(|ui| {
+        ui.label(RichText::new(how).size(11.5).color(theme::ink_faint()));
+        ui.label(RichText::new(text).monospace());
+    });
+}
+
 /// The Pretty and Raw views (#1693): the lines, the rows they fall on and
 /// the search matches are cached per message; a frame lays out and paints
 /// the rows in view and nothing else. Returns the number of highlights.
@@ -1705,6 +1720,22 @@ fn text_view(
     let selection = ordered(cache.sel, pretty);
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        let in_text =
+            |at: &egui::Pos2| at.x >= text_left && at.y < rect.top() + total_rows as f32 * row_h;
+        let hover = response.hover_pos().filter(in_text);
+        let idle = !st.show_np && !ui.input(|i| i.pointer.any_down());
+        if let Some(at) = hover.filter(|_| idle)
+            && crate::ui_prefs::with(|p| p.editor.decode_on_hover)
+        {
+            let rested = ui.input(|i| i.pointer.time_since_last_movement());
+            if rested < HOVER_REST {
+                let left = std::time::Duration::from_secs_f32(HOVER_REST - rested);
+                ui.ctx().request_repaint_after(left);
+            } else {
+                let at = place(at);
+                decoded_tooltip(ui, &response, &lines[at.line].1, at.byte);
+            }
+        }
     }
     cache.text_response = Some(response);
     let highlights = hits.as_ref().map_or(0, |h| h.total());

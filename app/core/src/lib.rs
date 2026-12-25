@@ -47,6 +47,7 @@ pub use webprobe_engine::fast_send;
 pub use webprobe_engine::forbidden_bypass;
 pub use webprobe_engine::fuzz;
 pub use webprobe_engine::graphql;
+pub use webprobe_engine::iis_short_names;
 pub use webprobe_engine::js_recon;
 pub use webprobe_engine::jwt_editor;
 pub use webprobe_engine::jwt_keys;

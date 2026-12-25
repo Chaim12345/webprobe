@@ -30,14 +30,20 @@ pub struct HeldBack {
     /// Polling that server over plain HTTP.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub collaborator_poll_http: bool,
+    /// Where the server is asked instead.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub collaborator_polling_location: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub browser_without_sandbox: bool,
 }
 
-/// Whether `data` uses a Collaborator server that is not a public default.
+/// Whether `data` uses a Collaborator server that is not a public default, or
+/// has one asked at another place: the requests carry the session's secret.
 pub fn private_collaborator(data: &ProjectData) -> bool {
     let server = data.collaborator.server.as_deref().unwrap_or("").trim();
-    !server.is_empty() && !webprobe_collab::interactsh::DEFAULT_SERVERS.contains(&server)
+    let elsewhere = &data.tool_settings.collaborator_polling_location;
+    !elsewhere.trim().is_empty()
+        || !server.is_empty() && !webprobe_collab::interactsh::DEFAULT_SERVERS.contains(&server)
 }
 
 impl HeldBack {
@@ -58,6 +64,9 @@ impl HeldBack {
                 .map(|network| std::mem::take(&mut network.custom_ca_certificates))
                 .unwrap_or_default(),
             collaborator_poll_http: private && std::mem::take(&mut settings.collaborator_poll_http),
+            collaborator_polling_location: std::mem::take(
+                &mut settings.collaborator_polling_location,
+            ),
             collaborator_server: (private.then(|| data.collaborator.server.take())).flatten(),
             browser_without_sandbox: std::mem::take(&mut settings.browser_without_sandbox),
         }
@@ -78,9 +87,10 @@ impl HeldBack {
             &mut self.custom_ca_certificates,
             other.custom_ca_certificates,
         );
-        if self.collaborator_server.is_none() {
+        if self.collaborator_server.is_none() && self.collaborator_polling_location.is_empty() {
             self.collaborator_server = other.collaborator_server;
             self.collaborator_poll_http = other.collaborator_poll_http;
+            self.collaborator_polling_location = other.collaborator_polling_location;
         }
         self.browser_without_sandbox |= other.browser_without_sandbox;
     }
@@ -100,9 +110,13 @@ impl HeldBack {
             let network = data.network.get_or_insert_with(Default::default);
             network.custom_ca_certificates = now.custom_ca_certificates;
         }
-        if now.collaborator_server.is_some() {
-            data.collaborator.server = now.collaborator_server;
+        let elsewhere = now.collaborator_polling_location;
+        if now.collaborator_server.is_some() || !elsewhere.is_empty() {
+            if now.collaborator_server.is_some() {
+                data.collaborator.server = now.collaborator_server;
+            }
             data.tool_settings.collaborator_poll_http = now.collaborator_poll_http;
+            data.tool_settings.collaborator_polling_location = elsewhere;
         }
         data.tool_settings.browser_without_sandbox = now.browser_without_sandbox;
     }

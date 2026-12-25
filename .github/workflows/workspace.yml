@@ -118,6 +118,27 @@ jobs:
             # its first match breaks the pipe and fails the check.
             grep -qF "$t: test" <<<"$listing" || { echo "missing f26 test: $t"; exit 1; }
           done
+      # #1709: the legacy TLS connector (vendored OpenSSL with RC4, 3DES and
+      # the other old suites) is opt-in, so the checks above never run its
+      # tests. They start their own old-suite servers on 127.0.0.1. The
+      # listing check keeps them from being skipped unseen if the feature
+      # is renamed or a cfg changes.
+      - name: Legacy TLS (legacy-tls) tests
+        run: |
+          cargo test -p webprobe-engine --features legacy-tls --locked --lib -- legacy_tls tls_seen
+          cargo test -p webprobe-core --features legacy-tls --locked --lib -- legacy_tls
+          cargo test -p webprobe-core --features legacy-tls --locked --test legacy_tls_old_suites
+          listing="$(cargo test -p webprobe-engine --features legacy-tls --locked --lib -- --list
+                     cargo test -p webprobe-core --features legacy-tls --locked --lib --test legacy_tls_old_suites -- --list)"
+          for t in \
+            the_old_cipher_families_are_in_the_build \
+            a_server_with_only_an_old_suite_is_reached_once_its_host_is_listed \
+            a_tls_1_0_only_server_is_reached_once_its_host_is_listed \
+            a_group_connection_to_a_legacy_host_uses_the_legacy_connector \
+            a_browser_reaches_an_old_suite_server_through_the_proxy_once_it_is_listed \
+            repeater_reaches_an_old_suite_server_once_it_is_listed; do
+            grep -qF "$t: test" <<<"$listing" || { echo "missing legacy-tls test: $t"; exit 1; }
+          done
       # F-25 (#1316): wasm-ext is on by default; with it off the extension
       # store must fail closed. The default-features variant is covered by
       # the workspace run above.
