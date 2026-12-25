@@ -3747,6 +3747,21 @@ fn inband_oob_resource_load_uses_burps_text() {
     assert_eq!(i.evidence.len(), 1);
 }
 
+/// #2183: a page that turns its input round shows the token reversed too.
+#[test]
+fn a_page_that_reverses_its_input_fetched_nothing() {
+    let reversed = |text: &str| {
+        let text: String = text.chars().rev().collect();
+        format!("HTTP/1.1 200 OK\r\n\r\nbackwards: {text}").into_bytes()
+    };
+    let token = "abc123xyz";
+    let resp = reversed("abc123xyz.oast.test");
+    assert!(!fetched_in_band(&resp, token, |host| Some(reversed(host))));
+    let refused = b"HTTP/1.1 502 Bad Gateway\r\n\r\n".to_vec();
+    assert!(fetched_in_band(&resp, token, |_| Some(refused)));
+    assert!(fetched_in_band(&resp, token, |_| None));
+}
+
 #[test]
 fn hardening_recorder_missing_keys_have_no_implicit_evidence() {
     let recorder = Recorder::default();

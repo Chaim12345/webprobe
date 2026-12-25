@@ -3224,6 +3224,9 @@ mod tests {
             "sessionid=abcdef; Domain=example.com; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
             "sessionid=abcdef; Domain=example.com; Max-Age=0",
             "sessionid=abcdef",
+            // #2183: a Domain without a name is ignored by browsers.
+            "sessionid=abcdef; Domain=",
+            "sessionid=abcdef; Domain=.",
         ] {
             let mut e = ex("/", true, &format!("{HTML}Set-Cookie: {neg}\r\n"), "x");
             e.host = "www.example.com".into();
