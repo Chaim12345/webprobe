@@ -114,11 +114,13 @@ public class MontoyaBridge {
         String jar = null;
         String jython = null;
         String pythonModules = null;
+        String jruby = null;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--startup": Ui.startup = true; break;
                 case "--jython": jython = args[++i]; break;
                 case "--python-modules": pythonModules = args[++i]; break;
+                case "--jruby": jruby = args[++i]; break;
                 case "--data": {
                     String text = java.nio.file.Files.readString(java.nio.file.Path.of(args[++i]), StandardCharsets.UTF_8);
                     @SuppressWarnings("unchecked")
@@ -145,6 +147,14 @@ public class MontoyaBridge {
                 entries.add(Python.load(jar, jython, pythonModules));
             } catch (Throwable t) {
                 Logs.error("[bridge] the Python extension could not be loaded: " + Logs.trace(t));
+                Wire.out.flush();
+                System.exit(2);
+            }
+        } else if (jar.toLowerCase(java.util.Locale.ROOT).endsWith(".rb")) {
+            try {
+                entries.add(Ruby.load(jar, jruby));
+            } catch (Throwable t) {
+                Logs.error("[bridge] the Ruby extension could not be loaded: " + Logs.trace(t));
                 Wire.out.flush();
                 System.exit(2);
             }
