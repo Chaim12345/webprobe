@@ -219,7 +219,7 @@ pub(super) fn match_and_replace(
     request: &[u8],
     pattern: (&str, bool),
     replacement: &str,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Option<Vec<u8>>, &'static str> {
     let spans = payload_spans(ctx, sent, request);
     let keep = |found: &Range<usize>| {
         (spans.iter()).any(|span| found.start < span.end && span.start < found.end)

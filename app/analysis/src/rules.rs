@@ -404,7 +404,7 @@ pub fn replace_in_message(
     (pattern, is_regex): (&str, bool),
     replacement: &str,
     keep: &dyn Fn(&Range<usize>) -> bool,
-) -> Result<Option<Vec<u8>>, String> {
+) -> Result<Option<Vec<u8>>, &'static str> {
     if pattern.is_empty() {
         return Ok(None);
     }

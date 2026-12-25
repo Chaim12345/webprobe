@@ -586,7 +586,7 @@ pub fn apply_session_rules_for(
     default_port: u16,
     https: bool,
 ) -> Result<Vec<u8>, String> {
-    apply_rules_to(shared, ctx, tool, (req, req), (default_port, https))
+    apply_rules_to(shared, ctx, tool, (req, req), (default_port, https)).map_err(|e| e.0)
 }
 
 /// [`apply_session_rules_for`] for a request the cookie jar has been through:
@@ -598,12 +598,12 @@ pub(super) fn apply_rules_to(
     tool: &str,
     (built, req): (&[u8], &[u8]),
     at: (u16, bool),
-) -> Result<Vec<u8>, String> {
-    apply_rules(shared, ctx, tool, (built, req), at, true).map_err(|e| e.0)
+) -> Result<Vec<u8>, Refused> {
+    apply_rules(shared, ctx, tool, (built, req), at, true)
 }
 
 /// Why the rules stopped a request: what the caller reports in its place.
-struct Refused(String);
+pub(super) struct Refused(pub(super) String);
 
 /// [`apply_session_rules_for`]; `sign` is whether the "sign request" rules
 /// are done at the end, or left to the caller (the Proxy, which has match

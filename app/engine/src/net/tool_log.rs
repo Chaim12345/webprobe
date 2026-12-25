@@ -202,8 +202,9 @@ pub fn session_request<'a>(
     if shared.session.rules.lock().is_empty() {
         return Ok(request);
     }
-    let rules = super::session::apply_rules_to;
-    rules(shared, ctx, tool, (built, &request), (port, https)).map(Into::into)
+    super::session::apply_rules_to(shared, ctx, tool, (built, &request), (port, https))
+        .map(Into::into)
+        .map_err(|e| e.0)
 }
 
 /// Post-request macros for the tool working on this thread, which sent
