@@ -119,6 +119,17 @@ impl ClipboardHistory {
         self.list.is_some()
     }
 
+    /// Takes copies out while the list is open: `copy`, or every one.
+    fn forget(&mut self, copy: Option<&Arc<str>>) {
+        let kept = |c: &Arc<str>| copy.is_some_and(|gone| !Arc::ptr_eq(c, gone));
+        self.seen.lock().copies.retain(kept);
+        if let Some(mut list) = self.list.take() {
+            list.rows = self.rows(&list.query);
+            list.sel = list.sel.min(list.rows.len().saturating_sub(1));
+            self.list = Some(list);
+        }
+    }
+
     fn rows(&self, query: &str) -> Vec<Row> {
         let query = query.trim().to_lowercase();
         let seen = self.seen.lock();
@@ -144,8 +155,14 @@ impl ClipboardHistory {
 fn shown(line: &str, query: &str) -> String {
     let line = line.trim();
     let at = line.to_lowercase().find(query).unwrap_or(0);
-    // The place is of the text in lower case, which can be longer.
-    let before = line.to_lowercase()[..at].chars().count();
+    // The place is of the text in lower case, which can have more bytes and
+    // more characters.
+    let mut lower = 0;
+    let ends = line.chars().map(|c| {
+        lower += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        lower
+    });
+    let before = ends.take_while(|end| *end <= at).count();
     let skip = if before + query.chars().count() > MAX_CHARS {
         before.saturating_sub(20)
     } else {
@@ -232,6 +249,13 @@ fn read_keys(history: &mut ClipboardHistory, ctx: &egui::Context) -> (Done, bool
                         return (Done::Paste(row.copy.clone()), moved);
                     }
                 }
+                Key::Delete => {
+                    if let Some(copy) = list.rows.get(list.sel).map(|row| row.copy.clone()) {
+                        history.forget(Some(&copy));
+                        moved = true;
+                    }
+                    continue;
+                }
                 Key::ArrowDown if list.sel + 1 < list.rows.len() => {
                     list.sel += 1;
                     moved = true;
@@ -282,6 +306,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     let Some(list) = &history.list else {
         return;
     };
+    let mut clear = false;
     let area = egui::Area::new(egui::Id::unique("clipboard_history"))
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 40.0))
         .order(egui::Order::Foreground)
@@ -295,15 +320,21 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Clipboard history").color(theme::ink()));
                     if list.query.is_empty() {
-                        ui.label(faint("Type to filter. Enter pastes.".into()));
+                        let how = "Type to filter. Enter pastes, Delete takes one out.";
+                        ui.label(faint(how.into()));
                     } else {
                         ui.label(RichText::new(format!("{}|", list.query)).color(theme::ink()));
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let tip = "Forget every copy, also those the filter hides. \
+                                   The system's clipboard stays as it is.";
+                        clear = ui.button("Clear").on_hover_text(tip).clicked();
+                    });
                 });
                 ui.add_space(theme::SPACE_XS);
                 if list.rows.is_empty() {
                     ui.label(faint(if list.query.is_empty() {
-                        "Nothing was copied in WebProbe since the project was opened".into()
+                        "No copies made in WebProbe".into()
                     } else {
                         "Nothing found".into()
                     }));
@@ -366,6 +397,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         history.focus_rule = Some(std::mem::replace(rule, egui::SurrenderFocusOn::Never));
     });
     match done {
+        Done::Open if clear => history.forget(None),
         Done::Open => {}
         Done::Close => history.list = None,
         Done::Paste(copy) => {
@@ -578,6 +610,31 @@ mod tests {
         assert_eq!((page.name.as_str(), page.left), ("old", 1));
     }
 
+    /// A secret that was copied can be taken out: one with Delete, all with
+    /// "Clear". The field is left alone.
+    #[test]
+    fn copies_can_be_taken_out() {
+        let mut page = Page::new();
+        page.copies(&["one", "two", "three"]);
+        page.focus(name_id());
+        page.frame(vec![list_key()]);
+        page.frame(vec![key(Key::ArrowDown, Modifiers::NONE)]);
+        page.frame(vec![key(Key::Delete, Modifiers::NONE)]);
+        assert_eq!(page.kept(), ["three", "one"]);
+        page.frame(vec![key(Key::Delete, Modifiers::NONE)]);
+        page.frame(vec![Event::Text("x".into())]);
+        page.frame(vec![key(Key::Delete, Modifiers::NONE)]);
+        assert_eq!(page.kept(), ["three"], "nothing is chosen");
+        let clear = page.texts.iter().find(|(text, _)| text == "Clear");
+        page.click(clear.unwrap().1.center());
+        assert!(page.kept().is_empty() && page.is_open());
+        page.frame(vec![key(Key::Enter, Modifiers::NONE)]);
+        page.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+        page.frame(vec![Event::Text("!".into())]);
+        assert!(page.name.contains("tab") && page.name.contains('!'));
+        assert_eq!(page.left, 0);
+    }
+
     /// A message keeps its line breaks, as with a paste from the system.
     #[test]
     fn a_message_editor_gets_its_line_breaks() {
@@ -656,5 +713,8 @@ mod tests {
         assert!(part.contains("needle"));
         assert_eq!(part.chars().count(), MAX_CHARS + 2);
         assert_eq!(shown("  a\tb ", ""), "a b");
+        // One character that is two in lower case.
+        let line = format!("{}needle", "İ".repeat(200));
+        assert!(shown(&line, "needle").ends_with("İneedle"));
     }
 }
