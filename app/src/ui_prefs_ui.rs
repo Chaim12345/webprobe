@@ -740,6 +740,7 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
                         p.fonts = fonts;
                     }
                     let (_, density, scale) = theme::appearance();
+                    theme::set_follow_system(false);
                     theme::set_appearance(theme::Palette::parse(&t.palette), density, scale);
                     crate::feedback::toast(
                         crate::feedback::Level::Success,

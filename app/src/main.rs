@@ -159,6 +159,7 @@ mod smuggling_probe_ui;
 use webprobe_core::sync;
 use webprobe_core::tasks;
 mod syntax;
+mod system_theme;
 mod tab_order;
 mod table;
 mod target_analysis_ui;
@@ -1536,6 +1537,9 @@ fn main() {
             .map(|v| theme::Density::parse(&v))
             .unwrap_or(d);
         theme::set_appearance(p, d, f);
+        if std::env::var_os("WEBPROBE_THEME").is_some() {
+            theme::set_follow_system(false);
+        }
     }
     let palette = shortcuts::Palette {
         open: !palette_query.is_empty(),
@@ -1758,6 +1762,7 @@ fn main() {
         "WebProbe",
         options,
         Box::new(|cc| {
+            system_theme::watch(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx);
             Ok(Box::new(app) as Box<dyn eframe::App>)
         }),
