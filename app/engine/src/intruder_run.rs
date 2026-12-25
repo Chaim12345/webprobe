@@ -1561,7 +1561,7 @@ pub(crate) fn start_with_processor_within(
     ));
     let source = Arc::new(source);
     // Throttle: the next permitted request start time and the request count.
-    let gate = Arc::new(Mutex::new((Instant::now(), 0u64, rand_seed())));
+    let gate: Arc<Gate> = Arc::new(Mutex::new((Instant::now(), 0u64, rand_seed())));
     // Async Phase 1 (issue #42): one dispatcher future on the engine
     // runtime pulls attacks and spawns each probe as a runtime task; the
     // probe pool's semaphore is the resource pool (`workers` slots).
@@ -1753,6 +1753,72 @@ async fn wait_for_capacity<T: Send + 'static>(
     }
 }
 
+/// The resource pool's clock: when the latest request may start, how many
+/// have been given a time, and the state of the random numbers.
+type Gate = Mutex<(Instant, u64, u64)>;
+
+/// Wait out a pause in short slices; true when Stop ended the wait.
+async fn paused_out(state: &RunState) -> bool {
+    while state.paused.load(Ordering::SeqCst) && !state.stop.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    state.stop.load(Ordering::SeqCst)
+}
+
+/// Sleep in short slices so Stop takes effect promptly; true when stopped.
+async fn napped(state: &RunState, wait: Duration) -> bool {
+    if wait.is_zero() {
+        return false;
+    }
+    let until = Instant::now() + wait;
+    while Instant::now() < until && !state.stop.load(Ordering::SeqCst) {
+        let left = until.saturating_duration_since(Instant::now());
+        tokio::time::sleep(left.min(Duration::from_millis(25))).await;
+    }
+    state.stop.load(Ordering::SeqCst)
+}
+
+/// The resource pool throttle: how long the next request waits for its start
+/// (burp.Zf29.ZS). `again` gives a request that has had a time a new one. A
+/// short critical section, never held across an `.await` (issue #42
+/// constraint).
+fn throttle_wait(state: &RunState, gate: &Gate, again: bool) -> Duration {
+    let mut g = gate.lock();
+    let now = Instant::now();
+    let r = next_rand(&mut g.2);
+    let n = if again { g.1.saturating_sub(1) } else { g.1 };
+    if !again {
+        g.1 += 1;
+    }
+    let delay = throttle_delay_ms(&state.settings.pool, n, r);
+    let at = if n == 0 {
+        now
+    } else {
+        (g.0 + Duration::from_millis(delay)).max(now)
+    };
+    g.0 = at;
+    at.saturating_duration_since(now)
+}
+
+/// Hold a request that has its slot in the pool until it may start; true
+/// when Stop ended the wait. The start time is taken with the slot in hand:
+/// taken before, the requests waiting behind slow answers would all be due
+/// when the slots come free, and go out together. A pause, by hand or by
+/// auto-pause on the response before, holds the request here, and its start
+/// time is taken anew after it for the same reason.
+async fn held_to_start(state: &RunState, gate: &Gate) -> bool {
+    let mut again = false;
+    loop {
+        if paused_out(state).await || napped(state, throttle_wait(state, gate, again)).await {
+            return true;
+        }
+        if !state.paused.load(Ordering::SeqCst) {
+            return state.stop.load(Ordering::SeqCst);
+        }
+        again = true;
+    }
+}
+
 /// The attack dispatcher (issue #42): one future on the engine runtime
 /// pulls attacks from the source and submits each probe as a runtime task
 /// bounded by the probe pool's `tokio::sync::Semaphore` — the semaphore
@@ -1760,7 +1826,7 @@ async fn wait_for_capacity<T: Send + 'static>(
 struct Dispatch<'a> {
     shared: &'a Arc<net::Shared>,
     state: &'a Arc<RunState>,
-    gate: &'a Mutex<(Instant, u64, u64)>,
+    gate: &'a Arc<Gate>,
     pool: &'a webprobe_rt::rt::ProbePool,
     tx: &'a tokio::sync::mpsc::UnboundedSender<Arc<ResultRow>>,
 }
@@ -1794,16 +1860,10 @@ impl Dispatch<'_> {
             }
             return;
         }
-        if self.paused_out().await {
-            return;
-        }
-        if self.napped(self.throttle_wait()).await {
-            return;
-        }
         // The baseline's permit is released before payload probes start;
         // holding it across the match would starve a size-1 pool.
         let permit = self.pool.acquire().await;
-        if self.state.stop.load(Ordering::SeqCst) {
+        if held_to_start(self.state, self.gate).await {
             return;
         }
         let positions = self.state.template.positions();
@@ -1862,48 +1922,10 @@ impl Dispatch<'_> {
         }
     }
 
-    /// Wait out a pause in short slices; true when Stop ended the wait.
-    async fn paused_out(&self) -> bool {
-        while self.state.paused.load(Ordering::SeqCst) && !self.state.stop.load(Ordering::SeqCst) {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-        self.state.stop.load(Ordering::SeqCst)
-    }
-
-    /// The resource pool throttle: the next request's start delay
-    /// (burp.Zf29.ZS). A short critical section, never held across an
-    /// `.await` (issue #42 constraint).
-    fn throttle_wait(&self) -> Duration {
-        let mut g = self.gate.lock();
-        let now = Instant::now();
-        let r = next_rand(&mut g.2);
-        let delay = throttle_delay_ms(&self.state.settings.pool, g.1, r);
-        g.1 += 1;
-        let at = if g.1 == 1 {
-            now
-        } else {
-            (g.0 + Duration::from_millis(delay)).max(now)
-        };
-        g.0 = at;
-        at.saturating_duration_since(now)
-    }
-
-    /// Sleep in short slices so Stop takes effect promptly; true when stopped.
-    async fn napped(&self, wait: Duration) -> bool {
-        if wait.is_zero() {
-            return false;
-        }
-        let until = Instant::now() + wait;
-        while Instant::now() < until && !self.state.stop.load(Ordering::SeqCst) {
-            tokio::time::sleep((until - Instant::now()).min(Duration::from_millis(25))).await;
-        }
-        self.state.stop.load(Ordering::SeqCst)
-    }
-
     async fn matrix(&self, attacks: &Matrix, next: &AtomicUsize) {
         let mut probes = tokio::task::JoinSet::new();
         loop {
-            if self.paused_out().await {
+            if paused_out(self.state).await {
                 break;
             }
             // Backpressure: bound queued probe tasks at twice the pool size.
@@ -1915,26 +1937,18 @@ impl Dispatch<'_> {
             let Some(attack) = attacks.attack(i) else {
                 break;
             };
-            if self.napped(self.throttle_wait()).await {
-                break;
-            }
-            let (shared, state, tx, pool) = (
+            let (shared, state, tx, pool, gate) = (
                 self.shared.clone(),
                 self.state.clone(),
                 self.tx.clone(),
                 self.pool.clone(),
+                self.gate.clone(),
             );
             probes.spawn(async move {
                 // The abort point: a probe still waiting on the pool is
                 // cancelled before any side effect.
                 let permit = pool.acquire().await;
-                // A pause set while this probe waited for its slot (by
-                // hand, or by auto-pause on the response before it) holds
-                // it here: nothing is sent until Resume. Stop ends the wait.
-                while state.paused.load(Ordering::SeqCst) && !state.stop.load(Ordering::SeqCst) {
-                    tokio::time::sleep(Duration::from_millis(30)).await;
-                }
-                if state.stop.load(Ordering::SeqCst) {
+                if held_to_start(&state, &gate).await {
                     return;
                 }
                 let outstanding = BlockingProbe::new(state.clone());
@@ -2034,7 +2048,7 @@ impl Dispatch<'_> {
         processor_timeout: Duration,
     ) {
         loop {
-            if self.paused_out().await {
+            if paused_out(self.state).await {
                 return;
             }
             if made.load(Ordering::SeqCst) >= RECURSIVE_LIMIT {
@@ -2063,17 +2077,11 @@ impl Dispatch<'_> {
             let Some(attack) = attack else {
                 return;
             };
+            let number = made.fetch_add(1, Ordering::SeqCst) + 1;
             // The processor call can take seconds: a Pause or Stop pressed
             // meanwhile holds this request too, not only the next one.
-            if processor.is_some() && self.paused_out().await {
-                return;
-            }
-            let number = made.fetch_add(1, Ordering::SeqCst) + 1;
-            if self.napped(self.throttle_wait()).await {
-                return;
-            }
             let _permit = self.pool.acquire().await;
-            if self.state.stop.load(Ordering::SeqCst) {
+            if held_to_start(self.state, self.gate).await {
                 return;
             }
             let (shared, state, state_done) =
@@ -2681,6 +2689,70 @@ mod tests {
         let (done, total) = run.progress();
         assert_eq!(total, Some(201));
         assert!(done < 201, "stopped early at {done}");
+    }
+
+    /// Three slots held by slow answers that all end at once: the requests
+    /// behind them still go out one delay apart, not together.
+    #[test]
+    fn requests_behind_slow_answers_keep_the_delay_between_them() {
+        use std::io::{Read, Write};
+        const DELAY: Duration = Duration::from_millis(300);
+        let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = origin.local_addr().unwrap().port();
+        let arrived = Arc::new(Mutex::new(Vec::new()));
+        let seen = arrived.clone();
+        let slow = Arc::new(std::sync::Barrier::new(3));
+        std::thread::spawn(move || {
+            for (i, conn) in origin.incoming().enumerate() {
+                let Ok(mut s) = conn else { break };
+                seen.lock().push(Instant::now());
+                let slow = slow.clone();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 2048];
+                    let _ = s.read(&mut buf);
+                    // The first is the baseline.
+                    if (1..=3).contains(&i) {
+                        slow.wait();
+                        std::thread::sleep(DELAY * 4);
+                    }
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                });
+            }
+        });
+        let template = format!("GET /?n=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let parsed = Template::parse(&template).unwrap();
+        let items: Vec<String> = (0..6).map(|i| i.to_string()).collect();
+        let specs = intruder::resolve_specs(
+            &parsed,
+            AttackType::Sniper,
+            &[intruder::PayloadSource::SimpleList { items }],
+        )
+        .unwrap();
+        let mut settings = AttackSettings::default();
+        settings.pool.max_concurrent = 3;
+        settings.pool.delay_enabled = true;
+        settings.pool.delay_ms = DELAY.as_millis() as u64;
+        let run = start(
+            net::Shared::in_memory(),
+            &template,
+            AttackType::Sniper,
+            specs,
+            ("127.0.0.1".into(), port, false),
+            settings,
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while run.is_running() {
+            assert!(Instant::now() < until, "the attack ends");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let arrived = arrived.lock();
+        assert_eq!(arrived.len(), 7, "the baseline and six payloads");
+        let gaps: Vec<Duration> = arrived.windows(2).map(|w| w[1] - w[0]).collect();
+        // Half the delay leaves room for a busy machine.
+        assert!(gaps.iter().all(|g| *g >= DELAY / 2), "{gaps:?}");
     }
 
     #[test]

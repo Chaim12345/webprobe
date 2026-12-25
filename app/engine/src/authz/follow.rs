@@ -133,6 +133,25 @@ fn collect(shared: &Shared) {
     }
 }
 
+/// Asked before each request of a replay. Switching off ends the replay
+/// (true); a pause holds it here, and Resume goes on with the same item, so
+/// that no row is left half tested and nothing is sent twice.
+fn held_or_ended(shared: &Shared, generation: u64) -> bool {
+    loop {
+        {
+            let state = slot(shared);
+            let follow = state.follow.lock();
+            if !follow.enabled || follow.generation != generation {
+                return true;
+            }
+            if !follow.paused {
+                return false;
+            }
+        }
+        crate::tasks::wait_for_change(shared, Duration::from_millis(200));
+    }
+}
+
 /// Replay the oldest waiting request. `None` when there is nothing to do.
 fn replay_next(shared: &Arc<Shared>) -> Option<Summary> {
     let state = slot(shared);
@@ -148,11 +167,7 @@ fn replay_next(shared: &Arc<Shared>) -> Option<Summary> {
         };
         (follow.queue.pop_front()?, options, follow.generation)
     };
-    // Switching off or pausing ends the replay before its next request.
-    let stop = || {
-        let follow = state.follow.lock();
-        !follow.enabled || follow.generation != generation
-    };
+    let stop = || held_or_ended(shared, generation);
     let mut job = match Job::new(shared, options, &everything, &stop) {
         Ok(job) => job,
         Err(e) => {
@@ -241,6 +256,31 @@ mod tests {
         assert!(site.seen().is_empty(), "nothing is sent while paused");
         arm(&shared, false);
         assert_eq!(status(&shared).queued, 0);
+    }
+
+    /// A pause in the middle of an item holds its next request.
+    #[test]
+    fn a_pause_holds_a_replay_until_resume_or_off() {
+        let site = Site::start();
+        let shared = shared_for(&site);
+        let asked = |shared: &Arc<Shared>, generation: u64| {
+            let shared = shared.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(held_or_ended(&shared, generation)));
+            rx
+        };
+        let long = Duration::from_secs(10);
+        let first = arm(&shared, true).unwrap();
+        assert!(!held_or_ended(&shared, first), "goes on when not paused");
+        set_paused(&shared, true);
+        let answer = asked(&shared, first);
+        assert!(answer.recv_timeout(Duration::from_millis(300)).is_err());
+        set_paused(&shared, false);
+        assert_eq!(answer.recv_timeout(long), Ok(false), "Resume goes on");
+        set_paused(&shared, true);
+        let answer = asked(&shared, first);
+        arm(&shared, false);
+        assert_eq!(answer.recv_timeout(long), Ok(true), "off ends it");
     }
 
     #[test]
