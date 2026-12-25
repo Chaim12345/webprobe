@@ -22,6 +22,7 @@ pub mod crawl_confine;
 pub mod crawl_extended;
 pub mod crawl_live;
 pub mod crawl_login;
+pub mod cve_list;
 pub mod discovery;
 pub mod ext_ai;
 pub mod ext_calls;

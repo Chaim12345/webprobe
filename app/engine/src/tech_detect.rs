@@ -112,7 +112,7 @@ const RULES: &[Rule] = &[
     r("Spring", "Framework", Header("x-application-context"), r"."),
     r("Struts", "Framework", Body, r"\.action[\x22'?]"),
     r("ColdFusion", "Language", Cookie, r"^CFID$|^CFTOKEN$"),
-    r("Phusion Passenger", "Web server", Header("x-powered-by"), r"phusion passenger(?: ([\d.]+))?"),
+    r("Phusion Passenger", "Web server", Header("x-powered-by"), r"phusion passenger(?:\(r\))?(?: ([\d.]+))?"),
     // CMSs and platforms
     r("WordPress", "CMS", Generator, r"wordpress ?([\d.]+)?"),
     r("WordPress", "CMS", Body, r"/wp-content/|/wp-includes/"),
@@ -195,12 +195,22 @@ fn compiled() -> &'static [(usize, regex::Regex)] {
     &RE
 }
 
-fn first_capture(c: &regex::Captures<'_>) -> Option<String> {
-    c.iter()
-        .skip(1)
-        .flatten()
-        .map(|m| m.as_str().trim_matches('.').to_string())
-        .find(|v| !v.is_empty())
+/// The version a rule found. The rules take the numbers; what stands behind
+/// them stays with them when it says that this is not yet that version
+/// (`9.0.0.M1`, `8.3.0RC1`).
+fn first_capture(c: &regex::Captures<'_>, text: &str) -> Option<String> {
+    static PRE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^[-.]?(?:rc|alpha|beta|preview|canary|dev|snapshot|m\d|a\d|b\d)[-.]?\d*",
+        )
+        .expect("pre-release")
+    });
+    c.iter().skip(1).flatten().find_map(|m| {
+        let version = m.as_str().trim_matches('.');
+        let end = m.start() + m.as_str().trim_end_matches('.').len();
+        let pre = PRE.find(&text[end..]).map_or("", |p| p.as_str());
+        (!version.is_empty()).then(|| format!("{version}{pre}"))
+    })
 }
 
 /// Larger dotted version first ("1.10" > "1.9").
@@ -213,6 +223,63 @@ const MAX_BODY: usize = 512 * 1024;
 
 /// What `resp` (a raw response) shows, tagged with `url`.
 pub fn detect(resp: &[u8], url: &str, into: &mut BTreeMap<String, Tech>) {
+    hits(resp, |_| true, &mut |rule, evidence, version| {
+        let t = into.entry(rule.name.to_string()).or_insert_with(|| Tech {
+            name: rule.name.to_string(),
+            category: rule.category.to_string(),
+            version: None,
+            evidence: evidence.chars().take(160).collect(),
+            urls: Vec::new(),
+        });
+        if let Some(v) = version
+            && t.version.as_deref().is_none_or(|old| newer(&v, old))
+        {
+            t.version = Some(v);
+            t.evidence = evidence.chars().take(160).collect();
+        }
+        if t.urls.len() < 5 && !t.urls.iter().any(|u| u == url) {
+            t.urls.push(url.to_string());
+        }
+    });
+}
+
+/// A product and version that one response names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub name: &'static str,
+    pub version: String,
+    /// What showed it, e.g. "server: nginx/1.25.3".
+    pub evidence: String,
+}
+
+/// The versions `resp` names of the technologies that are `wanted`. Only the
+/// rules that can give one run: it is asked for every response.
+pub fn versions(resp: &[u8], wanted: impl Fn(&str) -> bool) -> Vec<Shown> {
+    let mut out: Vec<Shown> = Vec::new();
+    let gives_one = |rule: &Rule| rule.pattern.contains(r"\d") && wanted(rule.name);
+    hits(resp, gives_one, &mut |rule, evidence, version| {
+        let Some(version) = version else { return };
+        if !out
+            .iter()
+            .any(|s| s.name == rule.name && s.version == version)
+        {
+            out.push(Shown {
+                name: rule.name,
+                version,
+                evidence: evidence.chars().take(160).collect(),
+            });
+        }
+    });
+    out
+}
+
+/// Tell `found` of each rule of the `wanted` that `resp` matches: what showed
+/// it, and the version.
+fn hits(
+    resp: &[u8],
+    wanted: impl Fn(&Rule) -> bool,
+    found: &mut dyn FnMut(&'static Rule, String, Option<String>),
+) {
     let head_end = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
     let head = String::from_utf8_lossy(&resp[..head_end]);
     let body_bytes = &resp[head_end..resp.len().min(head_end + MAX_BODY)];
@@ -239,13 +306,16 @@ pub fn detect(resp: &[u8], url: &str, into: &mut BTreeMap<String, Tech>) {
     let scripts: Vec<String> = if html { script_srcs(&body) } else { Vec::new() };
     for (i, re) in compiled() {
         let rule = &RULES[*i];
+        if !wanted(rule) {
+            continue;
+        }
         let hit: Option<(String, Option<String>)> = match rule.on {
             Header(name) => headers
                 .iter()
                 .filter(|(k, _)| k == name)
                 .find_map(|(k, v)| {
                     re.captures(v)
-                        .map(|c| (format!("{k}: {v}"), first_capture(&c)))
+                        .map(|c| (format!("{k}: {v}"), first_capture(&c, v)))
                 }),
             Cookie => cookies
                 .iter()
@@ -253,11 +323,11 @@ pub fn detect(resp: &[u8], url: &str, into: &mut BTreeMap<String, Tech>) {
                 .map(|c| (format!("cookie {c}"), None)),
             Generator => generator.iter().find_map(|g| {
                 re.captures(g)
-                    .map(|c| (format!("generator {g}"), first_capture(&c)))
+                    .map(|c| (format!("generator {g}"), first_capture(&c, g)))
             }),
             Script => scripts.iter().find_map(|s| {
                 re.captures(s)
-                    .map(|c| (format!("script {s}"), first_capture(&c)))
+                    .map(|c| (format!("script {s}"), first_capture(&c, s)))
             }),
             Body => {
                 if html || !body.is_empty() {
@@ -265,7 +335,7 @@ pub fn detect(resp: &[u8], url: &str, into: &mut BTreeMap<String, Tech>) {
                         let m = c.get(0).map(|m| m.as_str()).unwrap_or("");
                         (
                             format!("body {}", m.chars().take(80).collect::<String>()),
-                            first_capture(&c),
+                            first_capture(&c, &body),
                         )
                     })
                 } else {
@@ -276,22 +346,7 @@ pub fn detect(resp: &[u8], url: &str, into: &mut BTreeMap<String, Tech>) {
         let Some((evidence, version)) = hit else {
             continue;
         };
-        let t = into.entry(rule.name.to_string()).or_insert_with(|| Tech {
-            name: rule.name.to_string(),
-            category: rule.category.to_string(),
-            version: None,
-            evidence: evidence.chars().take(160).collect(),
-            urls: Vec::new(),
-        });
-        if let Some(v) = version
-            && t.version.as_deref().is_none_or(|old| newer(&v, old))
-        {
-            t.version = Some(v);
-            t.evidence = evidence.chars().take(160).collect();
-        }
-        if t.urls.len() < 5 && !t.urls.iter().any(|u| u == url) {
-            t.urls.push(url.to_string());
-        }
+        found(rule, evidence, version);
     }
 }
 

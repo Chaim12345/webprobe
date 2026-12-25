@@ -203,6 +203,7 @@ passive.static-js.link-manipulation|passive, per response
 passive.static-js.document-domain|passive, per response
 passive.static-js.data-manipulation|passive, per response
 passive.vulnerable-js-dependency|passive, per response
+passive.known-vulnerabilities|passive, per response
 passive.session-token-in-url|passive, per response
 passive.duplicate-cookies|passive, per response
 passive.cross-domain-script|passive, per response

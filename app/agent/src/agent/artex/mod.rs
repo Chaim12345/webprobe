@@ -19,6 +19,7 @@ pub mod catalog;
 pub mod collection_runs;
 pub mod collections;
 pub mod coordinator;
+pub mod cve_ops;
 pub mod fast_send;
 pub mod graph;
 pub mod graphql;

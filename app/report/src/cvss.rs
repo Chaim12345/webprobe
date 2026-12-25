@@ -348,6 +348,8 @@ fn listed(issue_name: &str) -> Option<&'static str> {
         | "Hidden cookie"
         | "Endpoints named in script"
         | "Subdomains named in script"
+        // One name for every CVE: each has a score of its own.
+        | "Software version with known vulnerabilities (WebProbe)"
         | "Cloud storage and API addresses in script"
         | "npm packages named in script" => NONE,
         // Keys for checking signatures are public.

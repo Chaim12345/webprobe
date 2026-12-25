@@ -61,6 +61,11 @@ name = "webprobe-mcp"
 path = "src/bin/webprobe-mcp.rs"
 required-features = ["agent"]
 
+# The desktop's light or dark mode (#2103), from the settings portal: winit
+# does not report it on Linux. Already in the tree through accesskit.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
 [features]
 # F-25: the Wasm extension sandbox, on by default (CEO ruling on #1348).
 # CI builds with and without it as a merge gate.

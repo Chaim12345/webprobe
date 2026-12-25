@@ -92,7 +92,9 @@ jobs:
       - run: rustup toolchain install ${{ matrix.toolchain }} --profile minimal --component clippy && rustup default ${{ matrix.toolchain }}
         if: ${{ needs.changes.outputs.full != 'false' || matrix.toolchain == 'stable' && needs.changes.outputs.run_ci != 'false' }}
       - uses: Swatinem/rust-cache@v2
-        if: ${{ needs.changes.outputs.full != 'false' || matrix.toolchain == 'stable' && needs.changes.outputs.run_ci != 'false' }}
+        # 1.95.0 only checks, which is quick enough without: the repository's
+        # 10 GB are for the jobs that build and run.
+        if: ${{ matrix.toolchain == 'stable' && needs.changes.outputs.run_ci != 'false' }}
         with:
           workspaces: app
           # Long-lived branches save the cache; pull requests restore the one

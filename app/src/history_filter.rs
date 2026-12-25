@@ -49,6 +49,8 @@ pub struct HistoryFilter {
     /// [`net::HistSource::ALL`] (all of them by default). A row whose
     /// source this build does not know is always shown.
     pub show_sources: [bool; net::HistSource::ALL.len()],
+    /// by_method (#2104). [`Self::method`] is WebProbe's own text field.
+    pub by_method: webprobe_core::method_filter::MethodFilter,
     /// The settings popup is open.
     pub open: bool,
 }
@@ -83,9 +85,23 @@ impl Default for HistoryFilter {
             hide_without_response: false,
             only_parameterized: false,
             show_sources: [true; net::HistSource::ALL.len()],
+            by_method: Default::default(),
             open: false,
         }
     }
+}
+
+/// The "Filter by method" section of the four filters that have one (#2104).
+pub(crate) fn method_ticks(ui: &mut Ui, filter: &mut webprobe_core::method_filter::MethodFilter) {
+    ui.vertical(|ui| {
+        ui.label(RichText::new("Filter by method").strong());
+        for (name, on) in filter.ticks() {
+            let tick = ui.checkbox(on, name);
+            if name == "Other" {
+                tick.on_hover_text("Every method that is not listed");
+            }
+        }
+    });
 }
 
 fn filter_settings_button(ui: &mut Ui, width: f32, label: &str, hover: &str, open: &mut bool) {
@@ -235,6 +251,7 @@ impl HistoryFilter {
         if !sources.is_empty() {
             parts.push(format!("hiding {} requests", sources.join(", ")));
         }
+        parts.extend(self.by_method.summary());
         if !self.text.trim().is_empty() {
             parts.push(format!(
                 "{} \"{}\"{}",
@@ -314,10 +331,7 @@ impl HistoryFilter {
         if self.only_parameterized && !entry.params() {
             return false;
         }
-        if !self.shows_source(entry.source()) {
-            return false;
-        }
-        true
+        self.shows_source(entry.source()) && self.by_method.shows(entry.method())
     }
 
     /// Whether rows from `source` pass the "Filter by source" boxes.
@@ -331,7 +345,7 @@ impl HistoryFilter {
     /// A stable key over every input, for the view cache.
     pub fn key(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}",
             self.text.trim(),
             self.regex,
             self.case_sensitive,
@@ -357,6 +371,7 @@ impl HistoryFilter {
             self.only_parameterized,
             self.show_status,
             self.show_sources,
+            self.by_method,
         )
     }
 
@@ -701,6 +716,8 @@ impl HistoryFilter {
                 ui.checkbox(&mut self.show_flash, "Flash");
                 ui.checkbox(&mut self.show_other_binary, "Other binary");
             });
+            ui.add_space(16.0);
+            method_ticks(ui, &mut self.by_method);
             ui.add_space(16.0);
             ui.vertical(|ui| {
                 ui.label(RichText::new("Filter by search term").strong());
@@ -1220,6 +1237,35 @@ mod tests {
         assert_eq!(f.show_sources, [true; 3]);
         assert_eq!(shown(&f), all);
         assert_eq!(HistoryFilter::default().summary(), default_summary);
+    }
+
+    /// #2104: the ticks hide methods, "Other" the ones without a tick, and
+    /// the text field for one method works beside them.
+    #[test]
+    fn methods_that_are_not_ticked_are_hidden() {
+        let sh = shared();
+        let row = |method: &str| entry(method, "a", "/", "200", Some("text/html"));
+        let shown = |f: &HistoryFilter| -> Vec<&str> {
+            ["GET", "OPTIONS", "PROPFIND"]
+                .into_iter()
+                .filter(|m| f.matches(&row(m), &sh))
+                .collect()
+        };
+        let mut f = HistoryFilter::default();
+        assert_eq!(shown(&f), ["GET", "OPTIONS", "PROPFIND"]);
+        let key = f.key();
+        f.by_method.show_options = false;
+        assert_eq!(shown(&f), ["GET", "PROPFIND"]);
+        assert_ne!(f.key(), key, "the view cache sees the change");
+        assert!(f.summary().ends_with("hiding OPTIONS requests"));
+        f.by_method.show_other = false;
+        assert_eq!(shown(&f), ["GET"]);
+        f.enabled = false;
+        assert_eq!(shown(&f).len(), 3, "\"Filter on\" switches it off");
+        f.method = "OPTIONS".into();
+        assert_eq!(shown(&f), ["OPTIONS"]);
+        f.show_all();
+        assert!(f.by_method.is_all());
     }
 
     #[test]
@@ -1745,6 +1791,10 @@ mod tests {
             hide_without_response: true,
             only_parameterized: true,
             show_sources: [false, true, false],
+            by_method: webprobe_core::method_filter::MethodFilter {
+                show_get: false,
+                ..Default::default()
+            },
             open: true,
         };
 
@@ -1822,6 +1872,7 @@ impl HistoryFilter {
                 "show_only_specific": false
             },
             "by_listener": { "port": "" },
+            "by_method": self.by_method.to_burp_options(),
             "by_mime_type": {
                 "show_css": self.show_css,
                 "show_flash": self.show_flash,
@@ -1867,6 +1918,7 @@ impl HistoryFilter {
         if let Some(b) = flag("/filter_disabled") {
             self.enabled = !b;
         }
+        self.by_method.apply_burp_options(v);
         set(&mut self.show_css, "/by_mime_type/show_css");
         set(&mut self.show_flash, "/by_mime_type/show_flash");
         set(&mut self.show_html, "/by_mime_type/show_html");
@@ -1957,7 +2009,14 @@ mod burp_options_tests {
     fn burp_export_round_trips() {
         let text = include_str!("../../qa/burp-comparison-2026-12-07/mcp/project-options.json");
         let json: serde_json::Value = serde_json::from_str(text).unwrap();
-        let burp = json.pointer("/proxy/http_history_display_filter").unwrap();
+        let mut burp = json["proxy"]["http_history_display_filter"].clone();
+        // What Burp 2026.12.4 added to it.
+        let added: serde_json::Value = serde_json::from_str(include_str!(
+            "../../qa/burp-captures-2026-12-25/burp-2026.12.4/project-options-new.json"
+        ))
+        .unwrap();
+        burp["by_method"] = added["proxy"]["http_history_display_filter"]["by_method"].clone();
+        let burp = &burp;
         let mut f = HistoryFilter::default();
         let mut notes = Vec::new();
         f.apply_burp_options(burp, &mut notes);

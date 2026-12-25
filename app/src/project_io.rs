@@ -651,9 +651,10 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
         upstream_rules: locked_upstream_rules,
         listener_port: app.shared.listen.proxy_port.load(Ordering::SeqCst),
         appearance: {
-            let (palette, density, font_scale) = crate::theme::appearance();
+            let (_, density, font_scale) = crate::theme::appearance();
             project::Appearance {
-                palette: palette.label().into(),
+                palette: crate::theme::chosen_palette().label().into(),
+                follow_system: crate::theme::follows_system(),
                 density: density.label().into(),
                 font_scale,
             }
@@ -782,6 +783,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             tool: app.log.filter.tool.clone(),
             status_class: app.log.filter.status_class,
             mime: app.log.filter.mime.clone(),
+            by_method: app.log.filter.methods,
             logging_on,
             capture,
             rules,
@@ -797,6 +799,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
             selected: app.org.sel,
             search: app.org.search.clone(),
             tab: app.org.tab,
+            by_method: app.org.by_method,
         },
         comparer_view: project::ProjectComparerView {
             sel1: app.comparer.sel1,
@@ -1278,6 +1281,7 @@ pub(crate) fn apply_project_with(
         crate::theme::Density::parse(&data.appearance.density),
         data.appearance.font_scale,
     );
+    crate::theme::set_follow_system(data.appearance.follow_system);
     restore_j01_sections(app, data, content);
     // The traffic in this project was intercepted under another CA:
     // browsers trusting only the current CA will reject the old one's
@@ -1808,6 +1812,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     let coll_ok = view.collection == 0 || org.collections.iter().any(|c| c.id == view.collection);
     app.org.coll = if coll_ok { view.collection } else { 0 };
     app.org.search = view.search.clone();
+    app.org.by_method = view.by_method;
     app.org.tab = view.tab;
     app.org.sel = view
         .selected
@@ -1821,6 +1826,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.log.filter.tool = data.logger_filter.tool.clone();
     app.log.filter.status_class = data.logger_filter.status_class;
     app.log.filter.mime = data.logger_filter.mime.clone();
+    app.log.filter.methods = data.logger_filter.by_method;
     app.target.site_filter.text = data.site_filter.text.clone();
     app.target.site_filter.in_scope_only = data.site_filter.in_scope_only;
     app.target.site_filter.hide_unrequested = data.site_filter.hide_unrequested;
@@ -1910,6 +1916,7 @@ fn history_filter_to_project(
             .filter(|(_, on)| !**on)
             .map(|(s, _)| s.key().to_string())
             .collect(),
+        by_method: f.by_method,
     }
 }
 
@@ -1939,6 +1946,7 @@ fn apply_history_filter(
     f.hide_items = p.hide_items.clone();
     f.hide_without_response = p.hide_without_response;
     f.only_parameterized = p.only_parameterized;
+    f.by_method = p.by_method;
     for (i, source) in net::HistSource::ALL.iter().enumerate() {
         f.show_sources[i] = !p
             .hidden_sources

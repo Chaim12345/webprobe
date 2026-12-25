@@ -69,6 +69,7 @@ pub struct State {
     pub short_names: crate::short_names_ui::State,
     /// Engagement tools > Find sensitive data.
     pub sensitive: crate::sensitive_ui::State,
+    pub cve_list: crate::cve_list_ui::State,
 }
 
 /// (URL, text) rows of the Find results window.
@@ -495,6 +496,8 @@ impl Find {
             }
             Find::Technologies => {
                 let found = webprobe_core::tech_detect::from_history(entries, origin, stop);
+                let index = webprobe_core::cve_list::installed().ok();
+                let index = index.as_deref();
                 let mut rows: Rows = found
                     .iter()
                     .map(|t| {
@@ -504,7 +507,7 @@ impl Find {
                                 .cloned()
                                 .unwrap_or_else(|| origin.to_string()),
                             format!(
-                                "{}{} ({})\n\n{}\n\nSeen on:\n{}",
+                                "{}{} ({})\n\n{}\n\n{}\n\nSeen on:\n{}",
                                 t.name,
                                 t.version
                                     .as_ref()
@@ -512,6 +515,7 @@ impl Find {
                                     .unwrap_or_default(),
                                 t.category,
                                 t.evidence,
+                                t.known(index).text(index),
                                 t.urls.join("\n")
                             ),
                         )
