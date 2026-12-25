@@ -325,6 +325,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).changes(),
     ];
     specs.push(super::render::spec());
+    specs.push(super::crawled_ops::spec());
     specs.extend(extra().iter().map(|(spec, _)| spec.clone()));
     specs
 }
@@ -339,6 +340,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "history_rows" => history_rows(ctx.shared, args),
         "history_read" => history_read(ctx.shared, args),
         super::render::NAME => super::render::run(ctx.shared, args),
+        super::crawled_ops::NAME => super::crawled_ops::run(ctx.shared, args),
         "target_scope_list" => {
             let scope = ctx.shared.scope.lock();
             let rules: Vec<Value> = scope
@@ -995,7 +997,7 @@ fn history_annotate(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     Ok(json!({"id": id, "updated": true}).to_string())
 }
 
-fn bounded(bytes: &[u8], max: usize) -> Value {
+pub(super) fn bounded(bytes: &[u8], max: usize) -> Value {
     let shown = &bytes[..bytes.len().min(max)];
     json!({
         "text": String::from_utf8_lossy(shown),
