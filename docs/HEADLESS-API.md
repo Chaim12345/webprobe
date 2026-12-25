@@ -1235,6 +1235,24 @@ an active scan of the built requests; a request it returns can go to
 webprobe-headless tool graphql_operations '{"path": "schema.graphql"}'
 ```
 
+`graphql_operations` also lists the cycles among the schema's types
+(`User.posts > Post.author > User`), shortest first, at most 200 of at most
+eight steps; `more_cycles` says that there are others. A query can follow a
+cycle as deep as the server lets it.
+
+`graphql_build_request` with `alias_batch` builds one request that holds one
+query or mutation many times under aliases, each with another value for one
+argument: a list of passwords against a login in a single request, which a
+rate limit that counts requests sees as one. The values travel as variables.
+`limit` is the most copies, 10 unless given and 1,000 at most; values beyond
+it are left out and counted in the answer. The request is returned and never
+sent, and it cannot be saved as a scan.
+
+```sh
+webprobe-headless tool graphql_build_request '{"path": "schema.graphql", "url": "https://api.test/graphql",
+  "operation": "login", "alias_batch": {"argument": "password", "values": ["123456", "letmein"]}}'
+```
+
 ```sh
 webprobe-headless tool graphql_operations '{"url": "https://api.test/graphql"}' \
   --origins https://api.test/

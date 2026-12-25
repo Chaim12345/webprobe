@@ -37,12 +37,12 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec::new(
             "graphql_operations",
-            "List the queries, mutations and subscriptions of a GraphQL schema with their arguments and return types. The schema comes from history_id, schema or path, else from an introspection query sent to url. A schema is an introspection answer (JSON) or a file in the schema definition language (SDL, schema.graphql).",
+            "List the queries, mutations and subscriptions of a GraphQL schema with their arguments and return types, and the cycles among its types (User.posts > Post.author > User), which a query can follow as deep as the server lets it. The schema comes from history_id, schema or path, else from an introspection query sent to url. A schema is an introspection answer (JSON) or a file in the schema definition language (SDL, schema.graphql).",
             schema_of(source_props(), json!({})),
         ).sends(),
         ToolSpec::new(
             "graphql_build_request",
-            "Build a request for one GraphQL operation, or for each of them, with placeholder variables of the right types and nested selection sets. A subscription also comes with the WebSocket messages that start it (graphql-transport-ws and the older graphql-ws). Needs an endpoint (url, or the history row's). save: api_collection keeps them as a saved API collection, site_map adds them to the site map, scan queues an active scan of them (which sends them, mutations included; the url must be in the call's origins). Without scan no operation is sent.",
+            "Build a request for one GraphQL operation, or for each of them, with placeholder variables of the right types and nested selection sets. With alias_batch, one request with one operation many times. A subscription also comes with the WebSocket messages that start it (graphql-transport-ws and the older graphql-ws). Needs an endpoint (url, or the history row's). save: api_collection keeps them as a saved API collection, site_map adds them to the site map, scan queues an active scan of them (which sends them, mutations included; the url must be in the call's origins). Without scan no operation is sent.",
             schema_of(
                 source_props(),
                 json!({
@@ -50,6 +50,16 @@ pub fn specs() -> Vec<ToolSpec> {
                     "kind": {"type": "string", "enum": ["query", "mutation", "subscription"], "description": "only operations of this kind"},
                     "depth": {"type": "integer", "description": "levels of nested selection sets, 1 to 6 (default 3)"},
                     "save": {"type": "string", "enum": ["api_collection", "site_map", "scan"]},
+                    "alias_batch": {
+                        "type": "object",
+                        "description": "build one request that holds the query or mutation named by operation many times under aliases, each with another value for one argument (a list of passwords against a login in one request). It is built and returned, never sent; it cannot be saved as a scan",
+                        "properties": {
+                            "argument": {"type": "string", "description": "the argument that takes the values"},
+                            "values": {"type": "array", "items": {"type": "string"}, "description": "one value for each copy: text for String and ID, JSON for other types"},
+                            "limit": {"type": "integer", "description": "the most copies (default 10, at most 1000); values beyond it are left out and counted"},
+                        },
+                        "required": ["argument", "values"],
+                    },
                 }),
             ),
         ).sends(),
@@ -136,7 +146,14 @@ fn operations(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
             })
         })
         .collect();
-    Ok(json!({"url": endpoint.map(|e| e.url()), "operations": rows}).to_string())
+    let cycles = schema.cycles();
+    Ok(json!({
+        "url": endpoint.map(|e| e.url()),
+        "operations": rows,
+        "cycles": cycles.found.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "more_cycles": cycles.more,
+    })
+    .to_string())
 }
 
 fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
@@ -173,6 +190,43 @@ fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
             wanted.unwrap_or("at all").to_string(),
         )));
     }
+    // One operation many times in one request, in place of the request for
+    // it. Built and returned: a batch is the tester's to send.
+    let mut batch = None;
+    let built = match args.get("alias_batch").filter(|b| !b.is_null()) {
+        None => built,
+        Some(asked) => {
+            if save == Some("scan") {
+                return Err("an alias batch is not scanned: it is returned for you to send".into());
+            }
+            let operation = wanted.ok_or("alias_batch needs operation: the one to repeat")?;
+            let kind = built
+                .iter()
+                .map(|b| b.kind)
+                .find(|k| *k != OperationKind::Subscription)
+                .unwrap_or(OperationKind::Subscription);
+            let argument = text(asked, "argument").ok_or("alias_batch needs argument")?;
+            let values: Vec<String> = asked
+                .get("values")
+                .and_then(Value::as_array)
+                .ok_or("alias_batch needs values: an array of strings")?
+                .iter()
+                .map(|v| v.as_str().map(str::to_string))
+                .collect::<Option<_>>()
+                .ok_or("alias_batch: each value is a string (JSON text for a type that is not String or ID)")?;
+            let limit = asked
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map_or(graphql::attacks::DEFAULT_ALIASES, |n| {
+                    usize::try_from(n).unwrap_or(usize::MAX)
+                });
+            let made = schema
+                .alias_batch(kind, operation, depth, argument, &values, limit)
+                .map_err(failed)?;
+            batch = Some(json!({"aliases": made.aliases, "values_left_out": made.left_out}));
+            vec![made.built]
+        }
+    };
     let requests: Vec<Value> = built
         .iter()
         .take(BUILD_ROWS)
@@ -204,6 +258,9 @@ fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
         "truncated": built.len() > BUILD_ROWS,
         "requests": requests,
     });
+    if let Some(batch) = batch {
+        out["alias_batch"] = batch;
+    }
     match save {
         Some("api_collection") => {
             let collection = graphql::collection(&endpoint, &built);
@@ -311,5 +368,85 @@ mod tests {
             !ok && refused.as_str().is_some_and(|w| w.contains("out of scope")),
             "{refused}"
         );
+    }
+
+    /// #1752: an alias batch is built and returned, with the count the
+    /// caller set, and is never queued for a scan.
+    #[test]
+    fn an_alias_batch_is_built_within_its_limit_and_not_sent() {
+        let shared = Shared::in_memory();
+        let schema = "type Query { v: String } type Mutation { login(user: String!, password: String!): Session } type Session { token: String }";
+        let ask = |batch: Value, save: Option<&str>| {
+            let mut args = json!({
+                "schema": schema,
+                "url": "http://api.test/graphql",
+                "operation": "login",
+                "alias_batch": batch,
+            });
+            if let Some(save) = save {
+                args["save"] = save.into();
+            }
+            call(&shared, &[], "graphql_build_request", args)
+        };
+        let values: Vec<String> = (0..25).map(|n| format!("pw{n}")).collect();
+        let (ok, built) = ask(json!({"argument": "password", "values": values}), None);
+        assert!(ok, "{built}");
+        assert_eq!(built["built"], 1);
+        assert_eq!(
+            built["alias_batch"],
+            json!({"aliases": 10, "values_left_out": 15})
+        );
+        let row = &built["requests"][0];
+        assert_eq!(row["name"], "login_batch");
+        assert_eq!(row["variables"]["password_10"], "pw9");
+        let request = row["request"].as_str().unwrap();
+        assert!(
+            request.starts_with("POST /graphql HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert_eq!(
+            request
+                .matches("login(user: $user, password: $password_")
+                .count(),
+            10
+        );
+        assert!(
+            request.contains(r#""operationName":"login_batch""#),
+            "{request}"
+        );
+        let (ok, more) = ask(
+            json!({"argument": "password", "values": values, "limit": 25}),
+            None,
+        );
+        assert!(ok && more["alias_batch"]["aliases"] == 25, "{more}");
+        // Nothing was sent and nothing queued.
+        assert!(shared.history.snapshot().is_empty());
+        let (ok, refused) = ask(
+            json!({"argument": "password", "values": ["a"]}),
+            Some("scan"),
+        );
+        assert!(
+            !ok && refused.to_string().contains("not scanned"),
+            "{refused}"
+        );
+        let (ok, refused) = ask(json!({"argument": "pin", "values": ["a"]}), None);
+        assert!(
+            !ok && refused.to_string().contains("no argument pin"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn the_operations_list_names_the_cycles_of_the_schema() {
+        let shared = Shared::in_memory();
+        let (ok, listed) = call(
+            &shared,
+            &[],
+            "graphql_operations",
+            json!({"schema": "type Query { me: User } type User { posts: [Post] } type Post { author: User }"}),
+        );
+        assert!(ok, "{listed}");
+        assert_eq!(listed["cycles"], json!(["Post.author > User.posts > Post"]));
+        assert_eq!(listed["more_cycles"], false);
     }
 }

@@ -33,6 +33,32 @@ struct Loaded {
     order: Vec<u64>,
     /// Each operation's arguments as the table shows them.
     args: Vec<String>,
+    /// The cycles among the schema's types, written out, and whether
+    /// there are more than are listed.
+    cycles: (Vec<String>, bool),
+}
+
+/// What the user asked of an alias batch: one operation many times in one
+/// request, each with another value for one argument.
+struct BatchForm {
+    argument: String,
+    /// One value on each line.
+    values: String,
+    /// The most copies; small unless the user raises it.
+    limit: usize,
+    /// "Build in Repeater" was pressed.
+    asked: bool,
+}
+
+impl Default for BatchForm {
+    fn default() -> Self {
+        Self {
+            argument: String::new(),
+            values: String::new(),
+            limit: graphql::attacks::DEFAULT_ALIASES,
+            asked: false,
+        }
+    }
 }
 
 /// A message of the branch the window was opened on: one that answers an
@@ -74,6 +100,7 @@ pub struct Window {
     /// The endpoint of the message the window was opened from.
     captured: Option<Endpoint>,
     depth: usize,
+    batch: BatchForm,
     loaded: Option<Loaded>,
     /// Where the schema came from, in words.
     from: String,
@@ -106,6 +133,7 @@ impl State {
                 .map_or_else(|| url.to_string(), Endpoint::url),
             captured,
             depth: DEFAULT_DEPTH,
+            batch: BatchForm::default(),
             loaded: None,
             from: String::new(),
             error: None,
@@ -151,10 +179,15 @@ impl Window {
                 self.error = None;
                 self.selected = Default::default();
                 self.preview = None;
+                let cycles = schema.cycles();
                 self.loaded = Some(Loaded {
                     order: (0..ops.len() as u64).collect(),
                     args: ops.iter().map(Operation::args_text).collect(),
                     ops,
+                    cycles: (
+                        cycles.found.iter().map(ToString::to_string).collect(),
+                        cycles.more,
+                    ),
                     schema,
                 });
             }
@@ -245,6 +278,52 @@ impl Window {
             .map(|(o, _)| loaded.schema.build(o.kind, &o.name, self.depth))
             .collect::<Result<_, _>>()?;
         Ok((endpoint, built))
+    }
+
+    /// The one selected operation, when it can be batched under aliases: a
+    /// query or mutation that takes an argument.
+    fn batchable(&self) -> Option<&Operation> {
+        let loaded = self.loaded.as_ref()?;
+        let [id] = self.selected.ids.iter().copied().collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        loaded
+            .ops
+            .get(usize::try_from(id).ok()?)
+            .filter(|op| op.kind != graphql::OperationKind::Subscription && !op.args.is_empty())
+    }
+
+    /// The alias batch the form asks for, as a request for Repeater, and
+    /// what to tell the user about it. Nothing is sent.
+    fn alias_batch(&self) -> Result<(HistEntry, String), GraphqlError> {
+        let endpoint = self.endpoint()?;
+        let (Some(loaded), Some(op)) = (&self.loaded, self.batchable()) else {
+            return Err(GraphqlError::NoOperation("selected".into()));
+        };
+        let values: Vec<String> = (self.batch.values.lines())
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect();
+        let made = loaded.schema.alias_batch(
+            op.kind,
+            &op.name,
+            self.depth,
+            &self.batch.argument,
+            &values,
+            self.batch.limit,
+        )?;
+        let said = if made.left_out == 0 {
+            format!(
+                "{} copies of {} in one request, in Repeater",
+                made.aliases, op.name
+            )
+        } else {
+            format!(
+                "{} copies of {} in one request, in Repeater; {} more values are left out by the limit",
+                made.aliases, op.name, made.left_out
+            )
+        };
+        Ok((endpoint.entry(endpoint.request(&made.built)), said))
     }
 
     /// Write out the one selected operation, when it or the depth changed.
@@ -513,6 +592,8 @@ fn body(ui: &mut Ui, app_shared: &Arc<crate::net::Shared>, w: &mut Window) -> Op
             }
         }
     });
+    batch_section(ui, w);
+    cycles_section(ui, w);
     w.update_preview();
     if let Some((_, text, websocket)) = &w.preview {
         if let Some(websocket) = websocket {
@@ -539,6 +620,104 @@ fn body(ui: &mut Ui, app_shared: &Arc<crate::net::Shared>, w: &mut Window) -> Op
     action
 }
 
+/// The alias batch of the one selected operation: which argument takes the
+/// values, the values, and how many copies at most. The button builds the
+/// request in a Repeater tab; sending it is the user's press there.
+fn batch_section(ui: &mut Ui, w: &mut Window) {
+    let Some(op) = w.batchable() else {
+        return;
+    };
+    let args: Vec<String> = op.args.iter().map(|a| a.name.clone()).collect();
+    let name = op.name.clone();
+    if !args.contains(&w.batch.argument) {
+        w.batch.argument = args[0].clone();
+    }
+    egui::CollapsingHeader::new("Alias batch")
+        .id_salt("graphql_alias_batch")
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "One request that holds {name} once for each value, under aliases: \
+                     a rate limit that counts requests sees one. It is built in Repeater \
+                     and sent only when you send it there."
+                ))
+                .color(theme::ink_dim()),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Argument");
+                egui::ComboBox::from_id_salt("graphql_batch_argument")
+                    .selected_text(w.batch.argument.as_str())
+                    .show_ui(ui, |ui| {
+                        for arg in &args {
+                            ui.selectable_value(&mut w.batch.argument, arg.clone(), arg);
+                        }
+                    });
+                ui.label("Copies at most");
+                ui.add(
+                    egui::DragValue::new(&mut w.batch.limit)
+                        .range(1..=graphql::attacks::MAX_ALIASES),
+                );
+                let given = w.batch.values.lines().filter(|l| !l.is_empty()).count();
+                ui.label(webprobe_core::util::plurals(format!(
+                    "{given} value(s) given"
+                )));
+            });
+            ui.add(
+                egui::TextEdit::multiline(&mut w.batch.values)
+                    .hint_text("One value on each line")
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            if ui
+                .add_enabled(
+                    !w.batch.values.trim().is_empty(),
+                    egui::Button::new("Build in Repeater"),
+                )
+                .clicked()
+            {
+                w.batch.asked = true;
+            }
+        });
+}
+
+/// The cycles among the schema's types, for reading.
+fn cycles_section(ui: &mut Ui, w: &Window) {
+    let Some(loaded) = &w.loaded else {
+        return;
+    };
+    let (cycles, more) = &loaded.cycles;
+    if cycles.is_empty() {
+        return;
+    }
+    let title = if *more {
+        format!("Type cycles ({} shown, there are more)", cycles.len())
+    } else {
+        format!("Type cycles ({})", cycles.len())
+    };
+    egui::CollapsingHeader::new(title)
+        .id_salt("graphql_cycles")
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(
+                    "Fields that lead from a type back to itself. A query can follow one \
+                     as deep as the server lets it.",
+                )
+                .color(theme::ink_dim()),
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("graphql_cycles_list")
+                .max_height(120.0)
+                .show(ui, |ui| {
+                    let text = cycles.join("\n");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut text.as_str())
+                            .code_editor()
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+        });
+}
+
 /// Draw the window while it is open. Called once a frame.
 pub(crate) fn window(app: &mut App, ctx: &egui::Context) -> Option<TabRequest> {
     let mut w = app.eng.graphql.open.take()?;
@@ -560,7 +739,16 @@ pub(crate) fn window(app: &mut App, ctx: &egui::Context) -> Option<TabRequest> {
             Err(e) => w.error = Some(format!("Could not read {}: {e}", path.display())),
         }
     }
-    let send = action.and_then(|a| run(app, &w, a));
+    let mut send = action.and_then(|a| run(app, &w, a));
+    if std::mem::take(&mut w.batch.asked) {
+        match w.alias_batch() {
+            Ok((entry, said)) => {
+                feedback::toast(Level::Success, said);
+                send = Some(TabRequest::Repeater(vec![entry]));
+            }
+            Err(e) => feedback::toast(Level::Error, e.to_string()),
+        }
+    }
     if open {
         app.eng.graphql.open = Some(w);
     }
@@ -671,5 +859,79 @@ mod tests {
         w.selected.ids = [0].into_iter().collect();
         w.update_preview();
         assert!(w.preview.as_ref().unwrap().2.is_none());
+    }
+
+    /// #1752: the alias batch of the selected operation becomes one request
+    /// for Repeater, within the limit of the form; nothing is sent. The
+    /// schema's cycles are listed when it is loaded.
+    #[test]
+    fn an_alias_batch_is_built_for_repeater_and_cycles_are_listed() {
+        let schema = Schema::from_document(
+            b"type Query { me: User } \
+              type Mutation { login(user: String!, password: String!): Session } \
+              type Subscription { ticks(every: Int!): Int } \
+              type Session { token: String user: User } \
+              type User { name: String friends: [User] }",
+        );
+        let mut state = State::default();
+        state.open_for(None, "https://api.test/graphql");
+        let w = state.open.as_mut().unwrap();
+        w.load(schema, "the file");
+        let loaded = w.loaded.as_ref().unwrap();
+        assert_eq!(
+            loaded.cycles,
+            (vec!["User.friends > User".to_string()], false)
+        );
+        let at = |name: &str| loaded.ops.iter().position(|o| o.name == name).unwrap() as u64;
+        let (me, login, ticks) = (at("me"), at("login"), at("ticks"));
+
+        // A query without arguments, a subscription, and two operations at
+        // once have no batch.
+        for ids in [vec![me], vec![ticks], vec![me, login], vec![]] {
+            w.selected.ids = ids.into_iter().collect();
+            assert!(w.batchable().is_none());
+            assert!(w.alias_batch().is_err());
+        }
+        w.selected.ids = [login].into_iter().collect();
+        assert_eq!(w.batchable().map(|o| o.name.as_str()), Some("login"));
+        assert_eq!(w.batch.limit, 10, "small unless the user raises it");
+        w.batch.argument = "password".into();
+        w.batch.values = (0..12).map(|n| format!("pw{n}\n")).collect::<String>() + "\n";
+        let (entry, said) = w.alias_batch().unwrap();
+        assert!(said.starts_with("10 copies of login"), "{said}");
+        assert!(said.contains("2 more values are left out"), "{said}");
+        assert_eq!(
+            (entry.host.as_str(), entry.port, entry.https),
+            ("api.test", 443, true)
+        );
+        let request = String::from_utf8_lossy(&entry.req_raw).into_owned();
+        assert!(
+            request.starts_with("POST /graphql HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert_eq!(
+            request
+                .matches(": login(user: $user, password: $password_")
+                .count(),
+            10
+        );
+        assert!(request.contains(r#""password_10":"pw9""#), "{request}");
+        assert!(!request.contains("pw10"), "{request}");
+        w.batch.limit = 12;
+        let (_, said) = w.alias_batch().unwrap();
+        assert_eq!(said, "12 copies of login in one request, in Repeater");
+        // An argument the operation does not have is said, not guessed.
+        w.batch.argument = "pin".into();
+        let refused = w.alias_batch().map(|_| ()).unwrap_err();
+        assert!(refused.to_string().contains("no argument pin"), "{refused}");
+        // The window draws with the form and the cycle list in it, and the
+        // form takes the operation's first argument back.
+        let ctx = egui::Context::default();
+        let shared = crate::net::Shared::in_memory();
+        crate::dialog::testing::frame(&ctx, vec![], |ui| {
+            body(ui, &shared, w);
+        });
+        assert_eq!(w.batch.argument, "user");
+        assert!(!w.batch.asked);
     }
 }
