@@ -1007,6 +1007,8 @@ fn clear_session_tools(app: &mut App) {
     app.shared.passive().clear();
     // Applied Bambda filters and columns are verdicts on the old rows.
     app.bambdas.tables.reset_all();
+    // #2102: what was copied is of that project's messages.
+    app.shell.clipboard.clear();
     // Search results point into the old history.
     app.search.clear_results();
     // A site map comparison is of the old site map: stopped, then gone.

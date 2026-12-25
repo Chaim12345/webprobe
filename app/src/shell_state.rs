@@ -13,6 +13,8 @@ pub struct ShellState {
     pub palette: shortcuts::Palette,
     /// Quick search (Ctrl+K, #2097).
     pub quick_search: quick_search::QuickSearch,
+    /// What was copied in this project (Ctrl+Shift+V, #2102).
+    pub clipboard: clipboard_history::ClipboardHistory,
     /// Action index waiting for a key press in the hotkey settings table.
     pub hotkey_capture: Option<usize>,
     /// Last hotkey-settings message (conflict, save error).
@@ -53,6 +55,7 @@ impl Default for ShellState {
                 sel: 0,
             },
             quick_search: Default::default(),
+            clipboard: Default::default(),
             hotkey_capture: None,
             hotkey_notice: None,
             settings_open: false,
