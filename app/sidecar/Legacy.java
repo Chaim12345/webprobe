@@ -431,8 +431,7 @@ final class Legacy {
                 Msg m = new Msg();
                 m.request = r.toByteArray().getBytes();
                 m.svc = Messages.svcOf(r.httpService());
-                m.comment = r.annotations().notes();
-                m.highlight = highlightName(r.annotations().highlightColor());
+                m.annotated(r.annotations());
                 // A copy: the listener may edit the array getRequest() returns in place.
                 byte[] before = m.request.clone();
                 Messages.Svc svcBefore = m.svc;
@@ -460,8 +459,7 @@ final class Legacy {
                 m.request = r.initiatingRequest().toByteArray().getBytes();
                 m.response = r.toByteArray().getBytes();
                 m.svc = Messages.svcOf(r.initiatingRequest().httpService());
-                m.comment = r.annotations().notes();
-                m.highlight = highlightName(r.annotations().highlightColor());
+                m.annotated(r.annotations());
                 byte[] before = m.response.clone();
                 int[] action = { 0 };
                 call(process, listener, false, interceptedMessage(r.messageId(), r.listenerInterface(), r.sourceIpAddress(), message(m), action));
@@ -1219,6 +1217,15 @@ final class Legacy {
         String comment = "";
         String highlight = "";
         Object proxy;
+
+        /** Takes over the exchange's notes and highlight. Montoya says null
+         *  where there are no notes, the legacy API an empty text (#2156). */
+        void annotated(Annotations a) {
+            comment = text(a.notes());
+            highlight = highlightName(a.highlightColor());
+        }
+
+        static String text(String notes) { return notes == null ? "" : notes; }
     }
 
     static Object message(byte[] request, byte[] response, Messages.Svc svc, String comment, String highlight) {
@@ -1346,8 +1353,7 @@ final class Legacy {
                 Msg m = new Msg();
                 m.request = r.toByteArray().getBytes();
                 m.svc = Messages.svcOf(r.httpService());
-                m.comment = r.annotations().notes();
-                m.highlight = highlightName(r.annotations().highlightColor());
+                m.annotated(r.annotations());
                 byte[] before = m.request;
                 call(process, listener, toolFlag(r.toolSource().toolType().name()), true, message(m));
                 Annotations ann = edited(r.annotations(), m);
@@ -1362,8 +1368,7 @@ final class Legacy {
                 m.request = r.initiatingRequest().toByteArray().getBytes();
                 m.response = r.toByteArray().getBytes();
                 m.svc = Messages.svcOf(r.initiatingRequest().httpService());
-                m.comment = r.annotations().notes();
-                m.highlight = highlightName(r.annotations().highlightColor());
+                m.annotated(r.annotations());
                 byte[] before = m.response;
                 call(process, listener, toolFlag(r.toolSource().toolType().name()), false, message(m));
                 Annotations ann = edited(r.annotations(), m);
@@ -1383,7 +1388,7 @@ final class Legacy {
      *  when nothing changed). */
     private static Annotations edited(Annotations now, Msg m) {
         String color = highlightName(now.highlightColor());
-        if (m.comment.equals(now.notes()) && m.highlight.equals(color)) return now;
+        if (m.comment.equals(Msg.text(now.notes())) && m.highlight.equals(color)) return now;
         return Messages.annotations(m.comment, Bridge_color(m.highlight));
     }
 

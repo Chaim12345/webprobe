@@ -897,6 +897,9 @@ pub fn run(
     send: &Sender,
     stop: &AtomicBool,
 ) -> Result<ParamRun, ParamError> {
+    // #2156: names are added to the body, which must be in one piece for it.
+    let plain = crate::scan::plain_body::plain_body(base);
+    let base: &[u8] = &plain;
     if let Some(why) = unsuitable(base, cfg.location) {
         return Err(ParamError(why.to_string()));
     }
@@ -1095,6 +1098,32 @@ mod tests {
             body.len()
         )
         .into_bytes()
+    }
+
+    /// #2156: the members of a chunked JSON body stay in every request.
+    #[test]
+    fn a_chunked_body_keeps_its_members() {
+        let sent = Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+        let seen = sent.clone();
+        let send: Sender = Arc::new(move |raw: &[u8]| {
+            seen.lock().push(raw.to_vec());
+            Ok(page("same"))
+        });
+        let base = b"POST / HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"id\r\n5\r\n\":42}\r\n0\r\n\r\n";
+        let cfg = ParamConfig {
+            words: vec!["debug".into()],
+            location: ParamLocation::Json,
+            ..Default::default()
+        };
+        run(base, &cfg, &send, &AtomicBool::new(false)).unwrap();
+        let sent = sent.lock();
+        assert!(sent.len() > 1);
+        for raw in sent.iter() {
+            let (head, body) = split_req(raw);
+            assert!(!head.contains("Transfer-Encoding"), "{head}");
+            let body: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
+            assert_eq!(body["id"], 42, "{body}");
+        }
     }
 
     fn query_of(req: &[u8]) -> Vec<(String, String)> {

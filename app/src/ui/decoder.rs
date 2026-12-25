@@ -42,11 +42,13 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                     // an edit leaves it as it is (#1878); Hex edits the bytes
                     // as hex pairs.
                     if hex {
-                        let buf = app.decoder.hex_edit.entry(k).or_insert_with(|| hex_pairs(bytes));
+                        let edit = hex_edit(&mut app.decoder.hex_edit, k, bytes);
+                        let buf = &mut edit.text;
                         if ui.add(egui::TextEdit::multiline(buf).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(w - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))).changed()
                         {
                             edited = true;
                             if let Some(parsed) = parse_hex_pairs(buf) {
+                                edit.of.clone_from(&parsed);
                                 *bytes = parsed;
                             }
                         }
@@ -376,6 +378,21 @@ pub(crate) fn hex_pairs(bytes: &[u8]) -> String {
         .join("\n")
 }
 
+/// The Hex view's text of stage `k`, which holds `bytes`: the one that is being
+/// edited, or a new one when the bytes are not those it was for.
+fn hex_edit<'a>(
+    all: &'a mut std::collections::HashMap<usize, crate::tool_state::HexEdit>,
+    k: usize,
+    bytes: &[u8],
+) -> &'a mut crate::tool_state::HexEdit {
+    let edit = all.entry(k).or_default();
+    if edit.of != bytes || (edit.text.is_empty() && !bytes.is_empty()) {
+        edit.text = hex_pairs(bytes);
+        edit.of = bytes.to_vec();
+    }
+    edit
+}
+
 /// The bytes a Hex view text holds, when it is whole hex pairs (spaces and
 /// line breaks between them are ignored); None while it is not.
 pub(crate) fn parse_hex_pairs(text: &str) -> Option<Vec<u8>> {
@@ -571,6 +588,28 @@ mod tests {
         assert_eq!(parse_hex_pairs("a0 ff\n41"), Some(vec![0xa0, 0xff, 0x41]));
         assert_eq!(parse_hex_pairs("a0 f"), None, "half a pair waits");
         assert_eq!(parse_hex_pairs("zz"), None);
+    }
+
+    /// #2156: bytes that another tool sends while the Hex view is open are
+    /// shown; a pair that is half typed is left alone.
+    #[test]
+    fn the_hex_view_follows_bytes_that_come_from_elsewhere() {
+        let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let mut shown = |app: &mut crate::App| {
+            let out = ctx.run_ui(Default::default(), |ui| decoder(app, ui));
+            out.drop_without_applying_deltas();
+            app.decoder.hex_edit[&0].text.clone()
+        };
+        app.decoder.hex = true;
+        app.decoder.input = b"old".to_vec();
+        assert_eq!(shown(&mut app), "6f 6c 64");
+        app.decoder.input = b"new".to_vec();
+        assert_eq!(shown(&mut app), "6e 65 77");
+        app.decoder.hex_edit.get_mut(&0).unwrap().text = "6e 65 7".into();
+        assert_eq!(shown(&mut app), "6e 65 7");
+        app.decoder.input.clear();
+        assert_eq!(shown(&mut app), "");
     }
 
     /// #2095: Smart decode shows every layer as a stage of its own.

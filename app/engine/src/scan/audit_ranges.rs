@@ -75,10 +75,12 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
 }
 
 /// Used by the active scan: the points of the audit task that is running,
-/// restricted to its ranges. Other scans pass through unchanged.
+/// restricted to its ranges. Other scans pass through unchanged. `plain`: how
+/// `raw` was made from the request the ranges are of, when that was chunked.
 pub fn restrict_running(
     shared: &Shared,
     raw: &[u8],
+    plain: Option<&super::plain_body::Plain>,
     req: &str,
     points: Vec<InsertionPoint>,
 ) -> Vec<InsertionPoint> {
@@ -87,7 +89,10 @@ pub fn restrict_running(
         Some(crate::audit_plan::AuditPlan {
             ranges: Some(ranges),
             ..
-        }) if id != 0 => restrict(req, points, &text_ranges(raw, &ranges)),
+        }) if id != 0 => {
+            let ranges = plain.map_or_else(|| ranges.to_vec(), |plain| plain.ranges(&ranges));
+            restrict(req, points, &text_ranges(raw, &ranges))
+        }
         _ => points,
     }
 }
@@ -803,7 +808,7 @@ mod tests {
         let all = crate::scan::insertion_points(&req);
         for (id, want) in [(a, "a"), (b, "b")] {
             shared.scan.running_task.store(id, Ordering::SeqCst);
-            let kept = restrict_running(&shared, &e.req_raw, &req, all.clone());
+            let kept = restrict_running(&shared, &e.req_raw, None, &req, all.clone());
             let names: Vec<_> = kept
                 .iter()
                 .filter(|p| matches!(p.kind, IpKind::Query))
