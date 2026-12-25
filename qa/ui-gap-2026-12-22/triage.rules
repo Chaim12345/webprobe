@@ -63,7 +63,7 @@ not a control | Settings | Manage global settings | a link from the project page
 present | Settings | Select (directory|folder|file) \.\.\.|Choose folder \.\.\. | the browse button beside the path
 present | Settings | Display mode|Left|Right|Payload list location | Tools > Intruder
 present | Settings | Message modification|Allow HTTP/2 ALPN override|Normalize HTTP/1 line endings|Strip Connection header over HTTP/2|Streaming response timeout \(seconds\)|Ungrouped | Tools > Repeater, and the Repeater menu
-missing | Settings | Clear all | UG-19: Burp's browser data is cleared from its settings page
+present | Settings | Clear all | Tools > Embedded browser
 present | Settings | Apply to out-of-scope items | Tools > Proxy, "TLS pass through"
 present | Settings | Paste URL|Include in scope|Exclude from scope|Prefix | Project > Scope
 present | Settings | Override options for this project only | each page says whether it is a user or a project setting
