@@ -1480,6 +1480,31 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
                     .font(egui::TextStyle::Monospace),
             );
         });
+        if config.kind == UpstreamKind::Socks5 {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("hosts to bypass")
+                        .size(12.0)
+                        .color(theme::ink_faint()),
+                );
+                let mut list = config.bypass.join(",");
+                let field = egui::TextEdit::singleline(&mut list)
+                    .desired_width(320.0)
+                    .hint_text("localhost, *.internal.example")
+                    .font(egui::TextStyle::Monospace);
+                let field = ui.add(field).on_hover_text(
+                    "Reached without the SOCKS proxy. * is any text, ? any character but a dot",
+                );
+                if field.changed() {
+                    // Kept as typed; what reads the list trims it.
+                    config.bypass = if list.is_empty() {
+                        Vec::new()
+                    } else {
+                        list.split(',').map(str::to_string).collect()
+                    };
+                }
+            });
+        }
     };
     let shared = app.shared.clone();
     let saved = shared.egress.upstream.lock().clone();

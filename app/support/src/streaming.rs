@@ -189,6 +189,8 @@ pub trait ResponseSink {
     fn sends_body(&self) -> bool {
         false
     }
+    /// An interim (1xx) response has come, and the final one has not yet.
+    fn interim(&mut self, _head: &[u8]) {}
     /// The response head is in (after interim 1xx responses): how to read
     /// the body.
     ///
