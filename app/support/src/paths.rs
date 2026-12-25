@@ -906,7 +906,7 @@ fn compile_bridge(
         .iter()
         .try_for_each(|(name, text)| write_out(&src.join(name), text.as_bytes()));
     let result = written.and_then(|()| {
-        std::process::Command::new(java)
+        crate::program::command(java)
             .args([
                 "-m",
                 "jdk.compiler/com.sun.tools.javac.Main",

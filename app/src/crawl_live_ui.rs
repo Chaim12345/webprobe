@@ -153,7 +153,7 @@ fn picture(ui: &mut Ui, snap: &webprobe_core::crawl_live::Snapshot) {
 }
 
 /// `image` scaled down (never up) to fit `room`, keeping its shape.
-fn fit(image: egui::Vec2, room: egui::Vec2) -> egui::Vec2 {
+pub(crate) fn fit(image: egui::Vec2, room: egui::Vec2) -> egui::Vec2 {
     let room = egui::vec2((room.x - 24.0).max(80.0), (room.y - 12.0).max(60.0));
     let scale = (room.x / image.x).min(room.y / image.y).min(1.0);
     image * scale

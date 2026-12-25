@@ -171,7 +171,7 @@ nothing to write. A JSON project still copies its messages when it is opened.
   and the row written.
 - `section_rows` and `section_order`: the other lists that grow with a
   session, one row per element: issues, the Audit log, WebSocket messages,
-  Logger rows, Organizer items, crawl items, site map items and links,
+  Logger rows, Organizer items, crawl items, crawled pages, site map items and links,
   Intruder attacks and Repeater tabs. A row is kept under the hash of its
   saved form, so a save adds the rows the file does not hold yet, drops the
   ones nothing names any more, and appends to the order (or rewrites it when

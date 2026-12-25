@@ -332,7 +332,7 @@ impl ProxyHooks for ExampleHeaderExtension {
 // ---------- Path B: sidecar JVM for real Montoya .jar extensions ----------
 
 use std::io::BufReader;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use webprobe_intruder::byte_text;
@@ -1040,7 +1040,7 @@ impl JavaSidecar {
         link: Option<Arc<HostLink>>,
         opts: SidecarOptions,
     ) -> Result<JavaSidecar, SidecarError> {
-        let mut cmd = Command::new(java);
+        let mut cmd = webprobe_support::program::command(java);
         webprobe_support::child_env::restore(&mut cmd);
         // The bridge talks to WebProbe in UTF-8 whatever the locale is:
         // under a C or POSIX locale Java writes "?" for every non-ASCII
@@ -2676,6 +2676,7 @@ fn locale_is_unset() -> bool {
 mod tests {
     use super::*;
     use std::io::Write as _;
+    use std::process::Command;
 
     /// The order of messages, and the shutdown (MX-5).
     mod bridge_tests;

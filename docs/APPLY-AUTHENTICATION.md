@@ -95,6 +95,9 @@ elsewhere.
 
 **Secrets** are left out of exports and tool answers and are not logged:
 passwords, tokens, key values, client secrets, private keys, and the body, the
-header values and the values in the URL's query of a token request. A file without them keeps those of the rule it
-replaces only when nothing else of the method and of the rule's scope changes.
+header values and the values in the URL's query of a token request. In that
+query, values that only say what is asked for stay (`version`, `tenant`,
+`audience`, `scope` and the like). The API client's collection export does the
+same with its OAuth 2.0 addresses. A file without them keeps those of the rule
+it replaces only when nothing else of the method and of the rule's scope changes.
 The project file holds them in the clear, like those of "sign request".

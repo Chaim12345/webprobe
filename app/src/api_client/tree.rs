@@ -363,6 +363,9 @@ fn export_file(shared: &net::Shared, collection: &str, path: &std::path::Path) {
                 feedback::Level::Success,
                 format!("Collection exported to {}", path.display()),
             );
+            if let Some(note) = engine::export_note(c) {
+                feedback::toast(feedback::Level::Info, note);
+            }
         }
         Err(e) => feedback::toast(feedback::Level::Error, format!("Export failed: {e}")),
     }

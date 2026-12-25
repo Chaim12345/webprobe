@@ -1,6 +1,7 @@
 //! Settings > Tasks > "Known vulnerabilities (CVE List)": how old the list
 //! on this machine is, and the buttons that fetch it, read it from a file
-//! and stop that. Nothing else in WebProbe starts a download of it.
+//! and stop that. The same for CISA's list of the CVEs that are exploited.
+//! Nothing else in WebProbe starts a download of either.
 
 use std::sync::Arc;
 
@@ -21,6 +22,16 @@ pub struct State {
 
 /// What the section says and offers now.
 pub(crate) fn section(app: &mut App, ui: &mut Ui) {
+    // The pane scrolls sideways for wider sections; text here ends where the
+    // window does.
+    let visible = ui.clip_rect().right() - ui.cursor().left() - 12.0;
+    ui.scope(|ui| {
+        ui.set_max_width(visible.clamp(200.0, ui.available_width().max(200.0)));
+        contents(app, ui);
+    });
+}
+
+fn contents(app: &mut App, ui: &mut Ui) {
     let state = &mut app.eng.cve_list;
     let small = |text: String| RichText::new(text).size(12.0).color(theme::ink_dim());
     ui.label(
@@ -33,6 +44,7 @@ pub(crate) fn section(app: &mut App, ui: &mut Ui) {
         "Looks up the software versions that sites show, on this machine: nothing about a target is sent. The list is downloaded only when you press the button (about 700 MB, read as it arrives and not kept; the index that stays has less than 1 MB). Shown by \"Identify technologies\", and as Tentative issues when the WebProbe extra checks are on.".into(),
     ));
     ui.label(cve_list::status_text());
+    ui.label(cve_list::exploited_status_text());
     if let Some(job) = cve_list::running() {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -45,26 +57,35 @@ pub(crate) fn section(app: &mut App, ui: &mut Ui) {
             .request_repaint_after(std::time::Duration::from_millis(250));
     } else {
         let mut start = None;
-        if ui
-            .button("Download the CVE List")
-            .on_hover_text("From github.com/CVEProject/cvelistV5, with curl")
-            .clicked()
-        {
-            start = Some(Source::Download);
-        }
+        ui.horizontal(|ui| {
+            if ui
+                .button("Download the CVE List")
+                .on_hover_text("From github.com/CVEProject/cvelistV5, with curl")
+                .clicked()
+            {
+                start = Some(Source::Download);
+            }
+            if ui
+                .button("Download CISA's list of exploited CVEs")
+                .on_hover_text("From cisa.gov, with curl (about 2 MB). It marks the CVEs that are known to be exploited")
+                .clicked()
+            {
+                start = Some(Source::DownloadExploited);
+            }
+        });
         ui.horizontal(|ui| {
             crate::file_chooser::path_field(
                 ui,
                 "cve_list_archive",
                 &mut state.path,
-                "2026-12-25_all_CVEs_at_midnight.zip.zip",
+                "Path of a list you downloaded elsewhere",
                 420.0,
                 crate::file_chooser::Mode::Open,
             );
             let named = !state.path.trim().is_empty();
             if ui
                 .add_enabled(named, eframe::egui::Button::new("Read this file"))
-                .on_hover_text("An archive of the list that was downloaded elsewhere")
+                .on_hover_text("The archive of the CVE List (.zip.zip), or CISA's known_exploited_vulnerabilities.json")
                 .clicked()
             {
                 start = Some(Source::File(state.path.trim().into()));
@@ -83,9 +104,13 @@ pub(crate) fn section(app: &mut App, ui: &mut Ui) {
         cve_list::SOURCE,
         cve_list::COPYRIGHT
     )));
+    if cve_list::installed_exploited().is_ok() {
+        ui.label(small(cve_list::exploited::SOURCE.into()));
+    }
     ui.checkbox(&mut state.show_licence, "Show the terms of use");
     if state.show_licence {
         ui.label(small(cve_list::NOTICE.trim().into()));
+        ui.label(small(cve_list::exploited::NOTICE.into()));
     }
 }
 
@@ -93,11 +118,11 @@ fn update(source: Source, shared: Arc<crate::net::Shared>, failed: Arc<Mutex<Opt
     *failed.lock() = None;
     webprobe_core::util::spawn_contained("cve-list", move || {
         match cve_list::update(&source, None) {
-            Ok(index) => feedback::toast(
+            Ok(updated) => feedback::toast(
                 feedback::Level::Success,
-                format!("The CVE List was read: {}", index.summary()),
+                format!("The list was read: {}", updated.summary),
             ),
-            Err(e) => *failed.lock() = Some(format!("CVE List: {e}")),
+            Err(e) => *failed.lock() = Some(format!("Not updated: {e}")),
         }
         shared.wake();
     });
@@ -141,7 +166,9 @@ mod tests {
         let texts = painted(&mut app);
         for said in [
             "The CVE List is not downloaded",
+            "CISA's list of exploited CVEs is not downloaded",
             "Download the CVE List",
+            "Download CISA's list of exploited CVEs",
             "Read this file",
             cve_list::COPYRIGHT,
         ] {
@@ -152,6 +179,10 @@ mod tests {
         app.eng.cve_list.show_licence = true;
         *app.eng.cve_list.failed.lock() = Some("CVE List: stopped".into());
         let texts = painted(&mut app);
-        assert!(texts.contains("royalty-free") && texts.contains("CVE List: stopped"));
+        assert!(
+            texts.contains("royalty-free")
+                && texts.contains("Creative Commons 0")
+                && texts.contains("CVE List: stopped")
+        );
     }
 }

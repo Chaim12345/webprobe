@@ -42,7 +42,7 @@ per-style sizes below scale on top of it.
 | Shade alternate table rows | Turns row striping on or off in every table, HTTP history included. |
 | Message editor font size | Scales the monospace font of the message editors, hex view and line numbers (0.7x to 2x). |
 | Open on | The tool tab shown at start. `WEBPROBE_TAB` still wins in scripted runs. |
-| Shown in the tab row | Hides tool tabs you don't use. A hidden tab is still reachable from the command palette (Ctrl+K). One tab always stays shown. |
+| Shown in the tab row | Hides tool tabs you don't use. A hidden tab is still reachable from the command palette (Ctrl+Shift+K). One tab always stays shown. |
 | Status bar | Chooses which status bar items show: Event log, All issues, Proxy, Scan, Memory. |
 | Theme file | Export writes the palette, accent, all colours (severity, syntax and the More colours group included), corner style, shape, motion and controls settings and text sizes to a `webprobe-theme` JSON file; Import reads one back, so a team can share a look. |
 | Hints and captions, Secondary labels | Colours of the dimmest text (hints, captions) and of secondary labels and section headings. |

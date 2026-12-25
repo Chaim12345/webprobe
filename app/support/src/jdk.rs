@@ -8,7 +8,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -381,7 +381,7 @@ fn tar_program() -> PathBuf {
 }
 
 fn unpack(archive: &Path, zip: bool, into: &Path) -> Result<(), JdkError> {
-    let out = Command::new(tar_program())
+    let out = crate::program::command(tar_program())
         .arg(if zip { "-xf" } else { "-xzf" })
         .arg(archive)
         .arg("-C")
@@ -432,6 +432,7 @@ fn verify_and_unpack(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     /// SHA-256 of the three bytes "abc".
     const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
