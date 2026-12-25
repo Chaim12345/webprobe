@@ -121,6 +121,18 @@ an idle proxy, and as much as 100,000 exchanges add.
   own in #2001, and the change alters what the patterns match, so it needs
   its own tests against the repository's self-tests.
 
+### After #2034
+
+The patterns are byte patterns now. The same measurement on that branch
+(parity `0515cb1`, three runs, each within 0.5 MB of the others):
+
+| | Before | After |
+|---|---|---|
+| Resident, idle | 90,660 kB | 41,324 kB |
+| Anonymous, idle | 71,316 kB | 18,676 kB |
+| Resident after 100,000 exchanges | 292,996 kB | 240,076 kB |
+| Anonymous memory per exchange | 500 bytes | 483 bytes |
+
 ## Desktop app
 
 Measured too, with limits. The release build of the desktop app was run on
