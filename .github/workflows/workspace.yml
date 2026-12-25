@@ -106,8 +106,7 @@ jobs:
         run: cargo nextest run --workspace --features mcp --locked --no-fail-fast --no-tests=pass -E "$TESTS"
       - name: All workspace tests with the mcp feature, first half
         if: ${{ needs.changes.outputs.full != 'false' }}
-        run: |
-          cargo nextest run --workspace --features mcp --locked --no-fail-fast --partition hash:1/2
+        run: cargo nextest run --workspace --features mcp --locked --no-fail-fast --partition hash:1/2
       # #1371: every test named here is cfg'd out without the `agent` feature,
       # which is on by default since 2026-12-17 and so in the run above. Were
       # it renamed or switched off, this goes red instead of passing on
@@ -183,13 +182,7 @@ jobs:
         with:
           tool: cargo-nextest
       - name: All workspace tests with the mcp feature, second half
-        env:
-          # Many tests wait for a server or a timer: more of them at once
-          # than there are cores.
-          NEXTEST_TEST_THREADS: 8
-        run: |
-          cargo nextest run --workspace --features mcp --locked --no-fail-fast --partition hash:2/2
-          cargo test --workspace --features mcp --locked --doc
+        run: cargo nextest run --workspace --features mcp --locked --no-fail-fast --partition hash:2/2
 
   # What the default build does not have, or has and must do without. Each
   # combination compiles the workspace crates again.
@@ -218,6 +211,9 @@ jobs:
           # Long-lived branches save the cache; pull requests restore the one
           # their base branch saved (a PR-only cache cannot warm another PR).
           save-if: ${{ github.event_name == 'push' }}
+      # Compiled apart from the other tests, so here, where the cache has it.
+      - name: Examples in the documentation
+        run: cargo test --workspace --features mcp --locked --doc
       - name: Without the agent feature the binaries still compile
         run: cargo check --locked --no-default-features --bin webprobe --bin webprobe-headless
       # F-26 (#1481): the collaboration feature is opt-in, so the default
