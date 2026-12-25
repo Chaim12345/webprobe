@@ -38,6 +38,7 @@ pub use webprobe_engine::body_convert;
 pub use webprobe_engine::crawl;
 pub use webprobe_engine::crawl_live;
 pub use webprobe_engine::crawl_login;
+pub use webprobe_engine::crawled_pages;
 pub use webprobe_engine::cve_list;
 pub use webprobe_engine::discovery;
 pub use webprobe_engine::ext_ai;

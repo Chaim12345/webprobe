@@ -62,3 +62,40 @@ pub fn path_of(parts: &util::HttpParts) -> String {
         parts.path.clone()
     }
 }
+
+/// The origin a start URL crawls, as one key: scheme (default http), host,
+/// and port, with the scheme's default port dropped. The crawler and the
+/// run's "robots.txt and sitemap.xml once per origin" set share this, so a
+/// scheme-less start URL, an explicit default port and a query with no path
+/// all key the way the crawl itself does (#763, #827 review).
+pub fn origin_key(url: &str) -> String {
+    let (https, rest) = split_scheme(url);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, port) = split_h_p(&rest[..end], if https { 443 } else { 80 });
+    // Host names are case-insensitive (RFC 3986 3.2.2): A.test and a.test
+    // are one origin with one robots.txt and sitemap.xml (#876).
+    let host = webprobe_crawl::crawl::lower_host(&host);
+    let (scheme, default_port) = if https { ("https", 443) } else { ("http", 80) };
+    if port == default_port {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    }
+}
+
+/// Whether a start URL is https, and the rest after its scheme. The scheme
+/// is case-insensitive (RFC 3986 3.1), so HTTPS://h is https, not a
+/// scheme-less URL whose host is "HTTPS:" (#876). No scheme means http.
+pub(crate) fn split_scheme(url: &str) -> (bool, &str) {
+    let has = |scheme: &str| {
+        url.get(..scheme.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
+    };
+    if has("https://") {
+        (true, &url["https://".len()..])
+    } else if has("http://") {
+        (false, &url["http://".len()..])
+    } else {
+        (false, url)
+    }
+}
