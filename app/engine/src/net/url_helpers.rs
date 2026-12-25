@@ -46,7 +46,7 @@ pub fn without_proxy_address(req: Vec<u8>) -> Vec<u8> {
         (host.to_ascii_lowercase(), port)
     };
     let host = util::get_header(&parts.headers, "Host");
-    if !host.is_some_and(|host| place(&host) == place(address)) {
+    if host.is_none_or(|host| place(&host) != place(address)) {
         return req;
     }
     util::origin_form(&req).into_owned()

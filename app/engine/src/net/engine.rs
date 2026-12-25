@@ -2176,7 +2176,21 @@ pub(super) fn deliver<S: ProxyIo>(
         ));
         return !reusable;
     }
-    match up.resp {
+    // A server that closes without a byte gave no response: over plain HTTP
+    // that reads as an empty one. The client is told, as for any other
+    // failure, and history has no response (#1455).
+    let (answer, error) = match up.resp {
+        Some(resp) if resp.is_empty() => {
+            let why = if interim.is_empty() {
+                "the server closed the connection without a response"
+            } else {
+                "the server closed the connection after an interim response, without a final one"
+            };
+            (None, Some(up.error.unwrap_or_else(|| why.into())))
+        }
+        answer => (answer, up.error),
+    };
+    match answer {
         Some(resp) => {
             // Authoritative outcome says the exchange did not end cleanly:
             // say why in the history note, and keep the wire bytes (original
@@ -2367,7 +2381,7 @@ pub(super) fn deliver<S: ProxyIo>(
             return !reusable;
         }
         None => {
-            let err = up.error.clone().unwrap_or_default();
+            let err = error.clone().unwrap_or_default();
             // proxy.miscellaneous.suppress_burp_error_messages_in_browser:
             // the connection just closes.
             if !super::incoming_request_edits(shared).suppress_error_messages {
@@ -2376,8 +2390,8 @@ pub(super) fn deliver<S: ProxyIo>(
                 );
                 let _ = stream.write_all(msg.as_bytes());
             }
-            let note = up.error.clone().unwrap_or_else(|| "failed".into());
-            record(
+            let note = error.unwrap_or_else(|| "failed".into());
+            let id = record(
                 shared,
                 req_hist,
                 None,
@@ -2393,6 +2407,7 @@ pub(super) fn deliver<S: ProxyIo>(
                     timing: None,
                 },
             );
+            super::interim::keep(shared, id, &interim);
             shared.log(&format!("Proxy error for {host}:{port}: {err}"));
         }
     }
