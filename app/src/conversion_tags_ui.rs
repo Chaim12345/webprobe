@@ -33,7 +33,7 @@ pub(crate) fn switch(app: &App, ui: &mut Ui, tool: TagTool) {
         ),
         TagTool::SessionRules => (
             "Expand conversion tags in the values rules set",
-            "Tags in the value of \"set header\", \"set cookie\" and \"set parameter\" are \
+            "Tags in the value of rules that set a header, a cookie or a parameter are \
              converted, for every tool the rule is for. {name} from a macro and \
              {request:body}, {request:method}, {request:path}, {request:header:Name} and \
              {request:param:name} are filled in as text, never read for tags",

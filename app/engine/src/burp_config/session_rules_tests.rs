@@ -137,7 +137,7 @@ fn unreadable_rules_and_actions_are_named() {
     let shared = Shared::in_memory();
     let rule = |name: &str, scope: Value, actions: Value| {
         let mut r = json!({"description": name, "enabled": true, "actions": actions,
-                           "tools_scope": ["Repeater", "Extensions"], "url_scope": "all"});
+                           "tools_scope": ["Repeater", "Burp AI"], "url_scope": "all"});
         for (k, v) in scope.as_object().unwrap() {
             r[k] = v.clone();
         }
@@ -162,7 +162,7 @@ fn unreadable_rules_and_actions_are_named() {
         got,
         [
             ("set header", "X-Test: 1"),
-            ("set parameter", "csrf=2"),
+            ("update parameter or cookie", "csrf=2"),
             ("invoke extension", "Sign"),
         ]
     );
@@ -171,7 +171,7 @@ fn unreadable_rules_and_actions_are_named() {
         "names none",
         "`some_check`",
         "run_macro: its macro",
-        "Extensions",
+        "Burp AI",
     ] {
         assert!(notes.iter().any(|n| n.contains(part)), "{part}: {notes:#?}");
     }
@@ -349,16 +349,18 @@ fn every_burp_action_loads_and_saves_back_in_its_shape() {
     assert_eq!(apply_session_rules(&tree, &shared, &mut notes), Some(3));
     for part in [
         "`prompt_for_browser_recovery` is not supported",
-        "`match_and_replace` is not supported",
         "not every 10",
         "Burp AI",
         "the response to its own request",
-        "a parameter lang is set where the request has one and not added elsewhere",
-        "a cookie of that name is left alone",
         "a post-request macro after a session check",
-        "X-Only is also added",
     ] {
         assert!(notes.iter().any(|n| n.contains(part)), "{part}: {notes:#?}");
+    }
+    for part in ["set_param", "set_header", "match_and_replace", "Extensions"] {
+        assert!(
+            !notes.iter().any(|n| n.contains(part)),
+            "{part}: {notes:#?}"
+        );
     }
     let rules = shared.session.rules.lock().clone();
     let of =
@@ -371,16 +373,20 @@ fn every_burp_action_loads_and_saves_back_in_its_shape() {
     assert_eq!(
         actions("Rule 1"),
         [
-            pair("set parameter", "lang=en"),
+            pair("update or add URL parameter", "lang=en"),
             pair("use cookie jar", ""),
             pair("check session", "Login"),
             pair("run macro", "Login"),
             pair("post-request macro", "Login"),
             pair("set header", "X-Api: k1"),
+            pair(MATCH_REPLACE, "v9"),
             pair("check session", BROWSER_RECOVERY),
         ]
     );
-    let (first, second) = (of("Rule 1")[2], of("Rule 1")[6]);
+    let (first, second) = (of("Rule 1")[2], of("Rule 1")[7]);
+    let replace = of("Rule 1")[6];
+    assert_eq!((&*replace.check, replace.check_how.regex), ("v[0-9]", true));
+    assert!(replace.tools.iter().any(|t| t == "Extensions"));
     assert_eq!(
         (&*first.check, first.check_invalid_on_match),
         ("login", true)
@@ -411,7 +417,15 @@ fn every_burp_action_loads_and_saves_back_in_its_shape() {
     );
     // Burp's word for its target scope.
     assert!(of("Rule 2").iter().all(|r| r.urls == UrlScope::Target));
-    assert_eq!(actions("Rule 2")[0], pair("set cookie", "ck=1"));
+    assert_eq!(
+        actions("Rule 2")[..4],
+        [
+            pair("update or add cookie", "ck=1"),
+            pair("update or add body parameter", "bp=2"),
+            pair("update parameter or cookie", "only=3"),
+            pair(UPDATE_HEADER, "X-Only: 4"),
+        ]
+    );
     assert_eq!(
         actions("Rule 3"),
         [
@@ -438,12 +452,7 @@ fn every_burp_action_loads_and_saves_back_in_its_shape() {
             }
         }
         match text(action, "type") {
-            "prompt_for_browser_recovery" | "match_and_replace" => return Vec::new(),
-            "set_param" if text(action, "add_as") != "cookie" => {
-                a["add_as"] = json!("url_parameter");
-                a["add_if_not_present"] = json!(false);
-            }
-            "set_header" => a["add_if_not_present"] = json!(true),
+            "prompt_for_browser_recovery" => return Vec::new(),
             "run_post_request_macro" => a["pass_back"] = json!("current_response"),
             "validate_session" => a["validate_every_num_requests"] = json!(false),
             "run_macro" => {

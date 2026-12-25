@@ -26,6 +26,8 @@ pub struct ExtView {
     pub add_auto_reload: bool,
     /// Add dialog: the result screen of the last load (#1002).
     pub add_result: std::sync::Arc<std::sync::Mutex<Option<crate::extensions_ui::AddResult>>>,
+    /// Add dialog: a BApp file to ask about before it is installed (#2100).
+    pub bapp_ask: crate::bapp_file_ui::Ask,
     /// A tab refresh is in flight / when the last one started (UI time).
     pub tab_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// A stopped extension is being started again.
@@ -62,6 +64,7 @@ impl ExtView {
             if let Ok(mut r) = self.add_result.lock() {
                 *r = None;
             }
+            self.bapp_ask.clear();
         }
         self.add_open = true;
     }
@@ -88,6 +91,7 @@ impl Default for ExtView {
             add_routing: Default::default(),
             add_auto_reload: false,
             add_result: Default::default(),
+            bapp_ask: Default::default(),
             tab_busy: Default::default(),
             restarting: Default::default(),
             tab_at: 0.0,

@@ -21,6 +21,11 @@
 //!   click. A single-line field gives the focus up on Enter, so Enter typed
 //!   there still reaches the default action.
 //!
+//! A window whose contents are taller than the screen scrolls them (#2170),
+//! so its buttons can always be reached. One with contents that can grow
+//! keeps its buttons in view with [`WindowExt::show_dialog_buttons`], and a
+//! field for a list of any length is a [`long_text`].
+//!
 //! ```ignore
 //! let mut open = true;
 //! let (_, enter) = dialog::window("Rename")
@@ -61,6 +66,17 @@ pub trait WindowExt {
         body: impl FnOnce(&mut egui::Ui) -> R,
     ) -> Shown<R>;
 
+    /// [`WindowExt::show_dialog`] with `buttons` below `body`, always in view:
+    /// only the body scrolls. Both work on `state`.
+    fn show_dialog_buttons<S>(
+        self,
+        ctx: &egui::Context,
+        open: &mut bool,
+        state: &mut S,
+        body: impl FnOnce(&mut egui::Ui, &mut S),
+        buttons: impl FnOnce(&mut egui::Ui, &mut S),
+    ) -> Shown<()>;
+
     /// [`WindowExt::show_dialog`], and true when Enter asks for the default
     /// action in this frame.
     fn show_dialog_enter<R>(
@@ -97,7 +113,26 @@ impl WindowExt for egui::Window<'_> {
         open: &mut bool,
         body: impl FnOnce(&mut egui::Ui) -> R,
     ) -> Shown<R> {
+        let body = |ui: &mut egui::Ui| fit(ui, body);
         show(self.collapsible(false), ctx, open, false, body).0
+    }
+
+    fn show_dialog_buttons<S>(
+        self,
+        ctx: &egui::Context,
+        open: &mut bool,
+        state: &mut S,
+        body: impl FnOnce(&mut egui::Ui, &mut S),
+        buttons: impl FnOnce(&mut egui::Ui, &mut S),
+    ) -> Shown<()> {
+        let both = |ui: &mut egui::Ui| {
+            fit(ui, |ui| body(ui, state));
+            let top = ui.min_rect().bottom();
+            buttons(ui, state);
+            let height = ui.min_rect().bottom() - top;
+            Fit::update(ui.ctx(), ui.layer_id(), |fit| fit.buttons = height);
+        };
+        show(self.collapsible(false), ctx, open, false, both).0
     }
 
     fn show_dialog_enter<R>(
@@ -106,6 +141,7 @@ impl WindowExt for egui::Window<'_> {
         open: &mut bool,
         body: impl FnOnce(&mut egui::Ui) -> R,
     ) -> (Shown<R>, bool) {
+        let body = |ui: &mut egui::Ui| fit(ui, body);
         show(self.collapsible(false), ctx, open, true, body)
     }
 
@@ -115,7 +151,7 @@ impl WindowExt for egui::Window<'_> {
         open: &mut bool,
         body: impl FnOnce(&mut egui::Ui) -> R,
     ) -> Shown<R> {
-        show(self, ctx, open, false, body).0
+        show(self, ctx, open, false, |ui| fit(ui, body)).0
     }
 
     fn show_required<R>(
@@ -123,8 +159,9 @@ impl WindowExt for egui::Window<'_> {
         ctx: &egui::Context,
         body: impl FnOnce(&mut egui::Ui) -> R,
     ) -> Shown<R> {
-        let out = self.collapsible(false).show(ctx, body);
+        let out = self.collapsible(false).show(ctx, |ui| fit(ui, body));
         if let Some(r) = &out {
+            Fit::measure(ctx, r);
             track(ctx, r.response.layer_id);
         }
         out
@@ -156,6 +193,9 @@ fn show<R>(
         forget(ctx, layer);
         return (out, false);
     }
+    if let Some(r) = &out {
+        Fit::measure(ctx, r);
+    }
     track(ctx, layer);
     let mut enter = false;
     if is_top(ctx, layer) && !overlay_open(ctx) && !popup_before {
@@ -167,6 +207,121 @@ fn show<R>(
         }
     }
     (out, enter)
+}
+
+/// How a window's contents fit on the screen, as of its last frame.
+#[derive(Clone, Copy)]
+struct Fit {
+    /// The body is taller than the room there is, and scrolls.
+    scrolls: bool,
+    /// Where the body begins on the screen.
+    top: f32,
+    /// The height of the buttons that stay below it.
+    buttons: f32,
+    /// The height of the rest: the title bar and the margins.
+    frame: f32,
+}
+
+impl Default for Fit {
+    fn default() -> Self {
+        Fit {
+            scrolls: false,
+            top: 0.0,
+            buttons: 0.0,
+            frame: 60.0,
+        }
+    }
+}
+
+impl Fit {
+    fn id(layer: egui::LayerId) -> egui::Id {
+        layer.id.with("dialog_fit")
+    }
+
+    fn update(ctx: &egui::Context, layer: egui::LayerId, change: impl FnOnce(&mut Fit)) {
+        ctx.data_mut(|d| change(d.get_temp_mut_or_default::<Fit>(Self::id(layer))));
+    }
+
+    /// Note what the window needs beside its contents. A folded panel shows
+    /// none and says nothing.
+    fn measure<R>(ctx: &egui::Context, shown: &egui::InnerResponse<Option<R>>) {
+        if shown.inner.is_some() {
+            // Not the window's height without the body's: a window is cut at
+            // the edge of the screen, and that would hide what does not fit.
+            let top = shown.response.rect.top();
+            let style = ctx.global_style();
+            let below = style.spacing.window_margin.bottomf() + style.visuals.window_stroke.width;
+            Self::update(ctx, shown.response.layer_id, |fit| {
+                fit.frame = (fit.top - top).clamp(0.0, 200.0) + below;
+            });
+        }
+    }
+}
+
+/// Draw a window's `body`, in a scroll area when it is taller than the screen
+/// has room for. One that fits is drawn as it is: what fills the window's
+/// height goes on doing so. The body has the same ids either way, so a field
+/// that is typed in keeps the keyboard when the scroll bar comes.
+fn fit<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let (ctx, layer) = (ui.ctx().clone(), ui.layer_id());
+    let now = ctx
+        .data(|d| d.get_temp::<Fit>(Fit::id(layer)))
+        .unwrap_or_default();
+    let room = (ctx.content_rect().height() - now.frame - now.buttons).max(80.0);
+    let top = ui.cursor().top();
+    let same_ids = egui::UiBuilder::new().scope_id(ui.scope_id());
+    let (out, content) = if now.scrolls {
+        let out = egui::ScrollArea::vertical()
+            .id_salt("dialog_scroll")
+            // As wide as the window: the wheel works beside narrow contents too.
+            .auto_shrink([false, true])
+            .max_height(room)
+            .min_scrolled_height(room)
+            .show(ui, |ui| {
+                // What asks for all the height there is gets a finite one.
+                ui.set_max_height(room);
+                ui.scope_builder(same_ids, body).inner
+            });
+        (out.inner, out.content_size.y)
+    } else {
+        let out = ui.scope_builder(same_ids, body);
+        (out.inner, out.response.rect.height())
+    };
+    let scrolls = content > room + 1.0;
+    if scrolls != now.scrolls {
+        ctx.request_repaint();
+    }
+    Fit::update(&ctx, layer, |fit| {
+        fit.scrolls = scrolls;
+        fit.top = top;
+    });
+    out
+}
+
+/// A text field for a list of any length in a dialog: `rows` lines high,
+/// growing to `most`, and scrolling from there on.
+pub fn long_text(
+    ui: &mut egui::Ui,
+    id: &str,
+    text: &mut String,
+    rows: usize,
+    most: usize,
+    width: f32,
+) -> egui::Response {
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    let height = line * most as f32 + 2.0 * ui.spacing().button_padding.y;
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(height)
+        .min_scrolled_height(height)
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(text)
+                    .desired_rows(rows)
+                    .desired_width(width),
+            )
+        })
+        .inner
 }
 
 /// Whether an Escape press should close a window: not while a text field
@@ -274,6 +429,15 @@ pub mod testing {
         out.drop_without_applying_deltas();
     }
 
+    /// Where the open windows are.
+    pub fn rects(ctx: &egui::Context) -> Vec<egui::Rect> {
+        let open = ctx.data(|d| d.get_temp::<super::Open>(super::open_id()));
+        let layers = open.unwrap_or_default().0.into_iter();
+        layers
+            .filter_map(|(layer, _)| ctx.memory(|m| m.area_rect(layer.id)))
+            .collect()
+    }
+
     /// A press of `key`.
     pub fn key(key: egui::Key) -> Vec<egui::Event> {
         vec![egui::Event::Key {
@@ -318,6 +482,65 @@ mod tests {
         let shown = window("a").show_dialog(ctx, a, |ui| ui.label("a"));
         window("b").show_dialog(ctx, b, |ui| ui.label("b"));
         shown.map(|r| r.response.layer_id)
+    }
+
+    /// #2170: contents that outgrow the screen scroll to their end, and fit
+    /// again when they are shorter. The window is 800 high here.
+    #[test]
+    fn a_window_scrolls_only_what_does_not_fit() {
+        for required in [false, true] {
+            let ctx = egui::Context::default();
+            crate::theme::apply_current(&ctx);
+            let mut rows = 3;
+            let mut last = egui::Rect::NOTHING;
+            let mut draw = |rows: usize, events: Vec<egui::Event>| {
+                let mut seen = false;
+                frame(&ctx, events, |ctx| {
+                    let body = |ui: &mut egui::Ui| {
+                        for n in 0..rows {
+                            last = ui.label(format!("row {n}")).rect;
+                        }
+                        seen = ui.clip_rect().contains_rect(last);
+                    };
+                    let window = window("d").default_pos([60.0, 96.0]);
+                    if required {
+                        window.show_required(ctx, body);
+                    } else {
+                        window.show_dialog(ctx, &mut true, body);
+                    }
+                });
+                (seen, testing::rects(&ctx)[0])
+            };
+            for _ in 0..4 {
+                draw(rows, vec![]);
+            }
+            let (seen, small) = draw(rows, vec![]);
+            assert!(seen && small.height() < 200.0, "{small:?}");
+            rows = 400;
+            for _ in 0..4 {
+                draw(rows, vec![]);
+            }
+            let (seen, tall) = draw(rows, vec![]);
+            assert!(!seen, "the last row is further down");
+            assert!(tall.top() >= -0.5 && tall.bottom() <= 800.5, "{tall:?}");
+            let mut end = false;
+            for _ in 0..90 {
+                let wheel = egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -100.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let over = egui::Event::PointerMoved(tall.center());
+                end |= draw(rows, vec![over, wheel]).0;
+            }
+            assert!(end, "the wheel reaches the last row");
+            for _ in 0..6 {
+                draw(3, vec![]);
+            }
+            assert!(draw(3, vec![]).0, "it fits again");
+        }
     }
 
     #[test]

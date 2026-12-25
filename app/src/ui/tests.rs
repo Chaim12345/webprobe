@@ -4399,6 +4399,139 @@ mod dialog_key_tests {
         v
     }
 
+    /// One frame in a window of `size`: the texts drawn, each with the part
+    /// of it that can be seen.
+    fn drawn(
+        ctx: &egui::Context,
+        app: &mut App,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            super::show(app, ui);
+            crate::intruder_history::show(app, ui.ctx());
+            crate::extensions_ui::show_ai_consent(app, ui.ctx());
+            crate::extensions_ui::show_java_ask(app, ui.ctx());
+        });
+        let mut texts = Vec::new();
+        for shape in &out.shapes {
+            if let egui::Shape::Text(t) = &shape.shape {
+                let rect = t.visual_bounding_rect();
+                let seen = rect.intersect(shape.clip_rect);
+                if seen.height() > rect.height() - 1.0 && seen.width() > rect.width() - 1.0 {
+                    texts.push((t.galley.text().to_string(), rect));
+                }
+            }
+        }
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    /// The smallest window the app is used in, and that of the issue.
+    const SIZES: [egui::Vec2; 2] = [egui::vec2(1024.0, 640.0), egui::vec2(1440.0, 900.0)];
+
+    /// #2170: no dialog is larger than the window.
+    #[test]
+    fn every_dialog_fits_in_the_window() {
+        let mut failed = Vec::new();
+        for size in SIZES {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size).expand(0.5);
+            for c in cases() {
+                let mut app = new_app();
+                let ctx = egui::Context::default();
+                crate::theme::apply_current(&ctx);
+                app.tab = c.tab;
+                drawn(&ctx, &mut app, size, vec![]);
+                (c.open)(&mut app, &ctx);
+                for _ in 0..5 {
+                    drawn(&ctx, &mut app, size, vec![]);
+                }
+                let rects = crate::dialog::testing::rects(&ctx);
+                assert!(!rects.is_empty(), "{}: did not open", c.name);
+                failed.extend(
+                    rects
+                        .into_iter()
+                        .filter(|r| !screen.contains_rect(*r))
+                        .map(|r| format!("{} in {size:?}: {r:?}", c.name)),
+                );
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// #2170: hundreds of lines in a scan dialog leave its buttons in view,
+    /// and the field that is typed in keeps the keyboard.
+    #[test]
+    fn a_long_list_leaves_the_scan_dialogs_buttons_in_view() {
+        let list: String = (0..586)
+            .map(|n| format!("http://127.0.0.1/page/{n}\n"))
+            .collect();
+        let mut dialogs: Vec<(Open, [&str; 2])> = vec![(
+            Box::new(|a, _| {
+                a.dash.new_scan_open = true;
+                a.dash.new_scan_new_pool = true;
+            }),
+            ["OK", "Cancel"],
+        )];
+        #[cfg(feature = "agent")]
+        dialogs.push((
+            Box::new(|a, _| a.dash.new_agent_open = true),
+            ["Start task", "Cancel"],
+        ));
+        for size in SIZES {
+            for (open, buttons) in &dialogs {
+                let mut app = new_app();
+                let ctx = egui::Context::default();
+                crate::theme::apply_current(&ctx);
+                app.tab = Tab::Dashboard;
+                open(&mut app, &ctx);
+                for _ in 0..3 {
+                    drawn(&ctx, &mut app, size, vec![]);
+                }
+                // Pasted into the list, below its name.
+                let named = |(text, _): &&(String, egui::Rect)| {
+                    text == "URLs to scan" || text.starts_with("Scope origins")
+                };
+                let texts = drawn(&ctx, &mut app, size, vec![]);
+                let name = texts.iter().find(named).expect("the list is in view").1;
+                let field = name.left_bottom() + egui::vec2(20.0, 16.0);
+                let press = |pressed| egui::Event::PointerButton {
+                    pos: field,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                drawn(&ctx, &mut app, size, vec![egui::Event::PointerMoved(field)]);
+                drawn(&ctx, &mut app, size, vec![press(true)]);
+                drawn(&ctx, &mut app, size, vec![press(false)]);
+                let lists = |a: &App| [a.dash.new_scan_urls.len(), a.dash.new_agent_scope.len()];
+                drawn(&ctx, &mut app, size, vec![egui::Event::Paste(list.clone())]);
+                app.dash.new_scan_exclude = list.clone();
+                app.dash.new_agent_goal = list.clone();
+                for _ in 0..4 {
+                    drawn(&ctx, &mut app, size, vec![]);
+                }
+                let before = lists(&app);
+                assert!(before.contains(&list.len()), "{before:?}");
+                let texts = drawn(&ctx, &mut app, size, vec![egui::Event::Text("y".into())]);
+                assert_ne!(lists(&app), before, "the field keeps the keyboard");
+                let window = crate::dialog::testing::rects(&ctx)[0];
+                assert!(window.max.y <= size.y + 0.5, "{window:?} in {size:?}");
+                for button in buttons {
+                    let seen = |(text, at): &(String, egui::Rect)| {
+                        text == button && window.contains_rect(*at)
+                    };
+                    assert!(texts.iter().any(seen), "{button} in {size:?}: {window:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn escape_closes_every_dialog() {
         let mut failed = Vec::new();

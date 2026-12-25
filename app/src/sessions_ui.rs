@@ -51,16 +51,11 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
     );
     let mut jar = app.shared.session.cookie_jar.lock().clone();
     let before = jar.clone();
-    let tool_row = |ui: &mut Ui, label: &str, list: &mut Vec<String>, proxy: bool| {
+    let tool_row = |ui: &mut Ui, label: &str, list: &mut Vec<String>| {
         // Wraps at a narrow width instead of running past the pane (#391).
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
-            // The jar is never applied to the Proxy's own traffic, so the
-            // "use" row does not offer it.
-            for tool in crate::cookie_jar::TOOLS
-                .into_iter()
-                .filter(|t| proxy || *t != "Proxy")
-            {
+            for tool in crate::cookie_jar::TOOLS {
                 let mut on = list.iter().any(|t| t == tool);
                 if ui.checkbox(&mut on, tool).changed() {
                     if on {
@@ -76,13 +71,11 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
         ui,
         "Monitor the following tools' traffic to update the cookie jar:",
         &mut jar.update_from,
-        true,
     );
     tool_row(
         ui,
         "Use cookies from the cookie jar in requests made by:",
         &mut jar.apply_to,
-        false,
     );
     let clear_id = egui::Id::unique("confirm_clear_cookie_jar");
     ui.horizontal(|ui| {
@@ -744,9 +737,10 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                         crate::rule_auth_ui::method_picker(ui, &mut rule.auth);
                     } else if rule.action != "use cookie jar" {
                         let hint_text = match rule.action.as_str() {
-                            "set header" => "Name: value",
-                            "set cookie" | "set parameter" => "name=value",
-                            _ => "cookie name",
+                            "set header" | net::UPDATE_HEADER => "Name: value",
+                            "use cookie" => "cookie name",
+                            net::MATCH_REPLACE => "replace with",
+                            _ => "name=value",
                         };
                         ui.add(
                             egui::TextEdit::singleline(&mut rule.value)
@@ -830,6 +824,27 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                             hint(ui, crate::rule_auth_ui::HINT);
                         });
                     });
+                }
+                if rule.action == net::MATCH_REPLACE {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(24.0);
+                        ui.label(
+                            RichText::new("Match:")
+                                .size(12.0)
+                                .color(theme::ink_faint()),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut rule.check)
+                                .desired_width(220.0)
+                                .hint_text("text in any part of the request"),
+                        );
+                        ui.checkbox(&mut rule.check_how.regex, "Regex match")
+                            .on_hover_text("$1 in the replacement is the first group");
+                    });
+                    hint(
+                        ui,
+                        "Every match in the request line, the headers and the body is replaced; upper and lower case differ. The rule's parameter scope is not used. In a scan, what the scan itself put in the request stays as it is.",
+                    );
                 }
                 if rule.action == "check session" {
                     ui.horizontal_wrapped(|ui| {
