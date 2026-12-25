@@ -3,9 +3,9 @@
 
 use crate::theme;
 use crate::ui_prefs::{
-    Colors, Corner, Editor, EditorView, EvidenceTabs, Feel, Fonts, Rgb, STATUS_ITEMS, StatusBar,
-    TOOLBAR_ITEMS, Tables, TimeFormat, Toasts, ToolTabs, UiPrefs, export_theme, get, read_theme,
-    update, write_theme,
+    Colors, Corner, Editor, EditorTheme, EditorView, EvidenceTabs, Feel, Fonts, Rgb, STATUS_ITEMS,
+    StatusBar, TOOLBAR_ITEMS, Tables, TimeFormat, Toasts, ToolTabs, UiPrefs, export_theme, get,
+    read_theme, update, write_theme,
 };
 
 /// "Title bar actions": the user's own buttons in the menu bar, in order.
@@ -465,6 +465,14 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
         );
     });
     editor_font(ui, &mut p.editor_font);
+    choice(
+        ui,
+        "Message theme",
+        "ui_prefs_editor_theme",
+        &mut p.editor.theme,
+        &EditorTheme::ALL,
+        EditorTheme::label,
+    );
 
     heading(ui, "New message editors");
     let ed = &mut p.editor;

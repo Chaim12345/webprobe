@@ -126,7 +126,12 @@ impl Tokens {
     }
 
     pub fn current() -> Self {
-        Self::for_palette(appearance().0).customized(&crate::ui_prefs::with(|p| p.colors.clone()))
+        let own = Self::for_palette(drawn_palette());
+        if own_palette().is_some() {
+            // The user's window colours were picked for the window's theme.
+            return own;
+        }
+        own.customized(&crate::ui_prefs::with(|p| p.colors.clone()))
     }
 
     /// The user's colour overrides (Settings > Appearance) on top.
@@ -334,8 +339,112 @@ pub fn ink_faint() -> Color32 {
 pub fn ink_hint() -> Color32 {
     Tokens::current().ink_hint
 }
-fn is_light() -> bool {
-    appearance().0 == Palette::Light
+/// Whether what is being drawn has the light palette: the window, or a
+/// message editor with a theme of its own.
+pub fn is_light() -> bool {
+    drawn_palette() == Palette::Light
+}
+
+// ---------- the message editors' own theme (#2103) ----------
+
+/// The palette of the message editor being drawn, while that is not the
+/// window's: 0 none, 1 dark, 2 light. Only the thread that draws uses it.
+static EDITOR: AtomicU8 = AtomicU8::new(0);
+
+fn own_palette() -> Option<Palette> {
+    match EDITOR.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Some(Palette::Dark),
+        2 => Some(Palette::Light),
+        _ => None,
+    }
+}
+
+/// Draw with `palette` until the result is dropped.
+fn draw_with(palette: Option<Palette>) -> DrawnWith {
+    let before = own_palette();
+    set_own_palette(palette);
+    DrawnWith(before)
+}
+
+fn set_own_palette(palette: Option<Palette>) {
+    let own = match palette {
+        None => 0,
+        Some(Palette::Light) => 2,
+        Some(_) => 1,
+    };
+    EDITOR.store(own, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The palette of what is being drawn.
+pub fn drawn_palette() -> Palette {
+    own_palette().unwrap_or_else(|| appearance().0)
+}
+
+/// Puts back the palette that was drawn with before.
+#[must_use = "the palette only lasts as long as this"]
+pub struct DrawnWith(Option<Palette>);
+
+impl Drop for DrawnWith {
+    fn drop(&mut self) {
+        set_own_palette(self.0);
+    }
+}
+
+/// Draw with the window's palette again: a menu or a tooltip opened from a
+/// message editor belongs to the window.
+pub fn as_window() -> DrawnWith {
+    draw_with(None)
+}
+
+/// Draw the message editor that fills `rect` in the theme the user chose for
+/// editors, until the result is dropped.
+pub fn as_editor(ui: &mut egui::Ui, rect: egui::Rect) -> DrawnWith {
+    let (theme, same_window, background) = crate::ui_prefs::with(|p| {
+        (
+            p.editor.theme,
+            p.colors.background.is_none(),
+            p.colors.editor_background,
+        )
+    });
+    let own = editor_palette(theme, appearance().0, same_window);
+    let before = draw_with(own);
+    if let Some(palette) = own {
+        let (t, ec) = (Tokens::for_palette(palette), editor_colours());
+        let base = if palette == Palette::Light {
+            egui::Visuals::light()
+        } else {
+            egui::Visuals::dark()
+        };
+        let surface = background.map_or(t.surface, |b| b.color());
+        let v = ui.visuals_mut();
+        v.dark_mode = base.dark_mode;
+        v.extreme_bg_color = surface;
+        v.faint_bg_color = t.zebra;
+        v.override_text_color = Some(ec.text);
+        v.weak_text_color = Some(ec.text);
+        v.widgets.noninteractive.fg_stroke.color = ec.text;
+        v.selection.bg_fill = t.selection_bg;
+        v.selection.stroke.color = t.ink;
+        v.text_cursor.stroke.color = base.text_cursor.stroke.color;
+        ui.painter().rect_filled(rect, 0.0, surface);
+    }
+    before
+}
+
+/// The palette of the message editors, when it is not simply the window's.
+/// `plain`: the window has its palette's own background.
+fn editor_palette(
+    theme: crate::ui_prefs::EditorTheme,
+    window: Palette,
+    plain: bool,
+) -> Option<Palette> {
+    use crate::ui_prefs::EditorTheme;
+    let own = match theme {
+        EditorTheme::Window => return None,
+        EditorTheme::Light => Palette::Light,
+        EditorTheme::Dark => Palette::Dark,
+    };
+    (own != window || !plain).then_some(own)
 }
 
 /// ui.target.method.* (Dark: shade 3, Light: shade 2 of the same swatch).
@@ -418,7 +527,8 @@ pub fn editor_colours() -> EditorColours {
         set(&mut e.line_numbers, p.colors.line_numbers);
         set(&mut e.gutter_border, p.colors.gutter_border);
         set(&mut e.search_highlight, p.colors.search_highlight);
-        if let Some(t) = p.colors.text {
+        // Picked for the window's background, not for an editor's own.
+        if let Some(t) = p.colors.text.filter(|_| own_palette().is_none()) {
             e.text = t.color();
         }
     });
@@ -1249,6 +1359,29 @@ pub fn window_pos(ctx: &egui::Context) -> egui::Pos2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_editor_has_its_own_palette_only_where_that_differs_from_the_window() {
+        use crate::ui_prefs::EditorTheme;
+        let own = |theme, window, plain| editor_palette(theme, window, plain);
+        assert_eq!(own(EditorTheme::Window, Palette::Dark, true), None);
+        assert_eq!(own(EditorTheme::Window, Palette::Light, false), None);
+        assert_eq!(own(EditorTheme::Light, Palette::Light, true), None);
+        assert_eq!(
+            own(EditorTheme::Light, Palette::Dark, true),
+            Some(Palette::Light)
+        );
+        assert_eq!(
+            own(EditorTheme::Dark, Palette::HighContrast, true),
+            Some(Palette::Dark)
+        );
+        // A light window the user gave another background says nothing about
+        // what a light editor looks like.
+        assert_eq!(
+            own(EditorTheme::Light, Palette::Light, false),
+            Some(Palette::Light)
+        );
+    }
 
     /// Run `frames` frames that apply the appearance with this font scale.
     fn frames_at(ctx: &egui::Context, font_scale: f32, frames: usize) {

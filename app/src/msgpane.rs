@@ -1449,7 +1449,7 @@ pub(crate) fn mark_line_ranges(
 /// The background of a highlighted part of a message (#1398): the payload
 /// position colour the Intruder editor uses.
 fn mark_bg() -> Color32 {
-    if theme::appearance().0 == theme::Palette::Light {
+    if theme::is_light() {
         c(0xFFD9C7)
     } else {
         c(0x6B3A22)
@@ -1535,6 +1535,7 @@ fn decoded_tooltip(ui: &Ui, view: &egui::Response, line: &str, at: usize) {
         return;
     };
     let anchor = egui::PopupAnchor::Pointer;
+    let _window = theme::as_window();
     egui::Tooltip::always_open(ui.ctx().clone(), view.layer_id, view.id, anchor).show(|ui| {
         ui.label(RichText::new(how).size(11.5).color(theme::ink_faint()));
         ui.label(RichText::new(text).monospace());
@@ -2023,7 +2024,7 @@ fn spans_job(
         }
         if hit {
             fmt.background = ec.search_highlight;
-            if theme::appearance().0 == theme::Palette::Light {
+            if theme::is_light() {
                 fmt.color = Color32::BLACK;
             }
         }
@@ -2035,11 +2036,7 @@ fn spans_job(
 /// A line holding Intruder payload markers: the markers and the text between
 /// each pair are painted with Burp's payload-position highlight.
 fn marker_line_job(line: &str, font: &FontId, mut spans: &[(usize, usize, Color32)]) -> LayoutJob {
-    let hl = if theme::appearance().0 == theme::Palette::Light {
-        c(0xFFD9C7)
-    } else {
-        c(0x6B3A22)
-    };
+    let hl = mark_bg();
     let mut job = LayoutJob::default();
     let mut inside = false;
     let mut at = 0;
@@ -2237,12 +2234,14 @@ pub fn message_pane_ex(
             };
             let total_len = full_bytes.len();
             let (bytes, clipped) = preview_of(full_bytes);
+            let body = body_rect(ui, body_h);
             let scroll = egui::ScrollArea::both()
                 .id_salt(id)
                 .max_height(body_h)
                 .min_scrolled_height(body_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    let _theme = (st.view <= 2).then(|| theme::as_editor(ui, body));
                     // The page's note comes first: a picture is drawn from
                     // the whole response, not from the preview.
                     let render = st.view == 3 && response;
@@ -2459,6 +2458,12 @@ pub fn message_pane_ex(
     );
 }
 
+/// Where the text of a pane goes: the next `height` points.
+fn body_rect(ui: &Ui, height: f32) -> egui::Rect {
+    let size = egui::vec2(ui.available_width(), height);
+    egui::Rect::from_min_size(ui.cursor().min, size)
+}
+
 fn search_row(ui: &mut Ui, id: &str, st: &mut PaneState, highlights: usize) {
     // The pane this row closes: everything above it in the same column.
     let pane = ui.max_rect();
@@ -2592,12 +2597,14 @@ pub fn editable_pane_ex(
                     n
                 }
             };
+            let body = body_rect(ui, body_h);
             egui::ScrollArea::both()
                 .id_salt((id, "edit"))
                 .max_height(body_h)
                 .min_scrolled_height(body_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    let _theme = (st.view <= 2).then(|| theme::as_editor(ui, body));
                     if st.view == 3 {
                         if let Some(slot) = &mut st.gql {
                             changed |= slot.show(ui, id, text);
@@ -2645,7 +2652,7 @@ pub fn editable_pane_ex(
                         let search = st.search.clone();
                         let cs = st.case_sensitive;
                         let font2 = font.clone();
-                        let palette = theme::appearance().0;
+                        let palette = theme::drawn_palette();
                         let mut laid = st.edit.laid.take();
                         let mut built = 0;
                         let (laid_now, built_now) = (&mut laid, &mut built);
@@ -2845,6 +2852,7 @@ pub fn editable_pane_ex(
                         if let Some(menu) = menu.as_mut() {
                             let picked = st.sel.filter(|(a, b)| a < b);
                             out.response.context_menu(|ui| {
+                                let _window = theme::as_window();
                                 let sel =
                                     picked.map(|(a, b)| text.chars().skip(a).take(b - a).collect());
                                 menu(ui, sel);
