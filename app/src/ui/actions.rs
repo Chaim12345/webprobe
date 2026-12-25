@@ -119,6 +119,7 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
         "switch_to_organizer" => app.tab = Tab::Organizer,
         "go_to_previous_tab" => cycle_tab(app, -1),
         "go_to_next_tab" => cycle_tab(app, 1),
+        "open_quick_search" => crate::quick_search::open(app),
         "open_command_palette" => {
             app.shell.palette.open = true;
             app.shell.palette.query.clear();

@@ -575,7 +575,7 @@ impl Credential {
     fn for_each_secret(&mut self, each: &mut dyn FnMut(&mut String)) {
         self.secret_fields().into_iter().for_each(&mut *each);
         if let Some(url) = self.token_url() {
-            fetch::for_each_query_value(url, each);
+            fetch::for_each_query_secret(url, each);
         }
     }
 

@@ -232,6 +232,7 @@ pub fn tooltip(ui: &Ui, view: &egui::Response, found: &Found, line: usize, byte:
         return false;
     }
     let anchor = egui::PopupAnchor::Pointer;
+    let _window = theme::as_window();
     egui::Tooltip::always_open(ui.ctx().clone(), view.layer_id, view.id, anchor).show(|ui| {
         for value in values {
             ui.label(found.count(value));

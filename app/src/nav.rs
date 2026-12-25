@@ -4,7 +4,7 @@
 //! without depending on the UI module that draws them (the module graph must
 //! stay acyclic; see scripts/arch-gate.py).
 
-#[derive(PartialEq, Clone, Copy)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Tab {
     Dashboard,
     Target,

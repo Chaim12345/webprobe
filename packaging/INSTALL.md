@@ -27,6 +27,12 @@ This installs the libraries the window needs too. On other distributions with gl
 Unpack the `.zip` and start `webprobe.exe`. The programs are not signed with a certificate, so Windows may show
 "Windows protected your PC". Check the SHA-256 first, then choose More info > Run anyway.
 
+`webprobe.exe` opens no console window. Started from a terminal it still writes `--version`, `--help` and errors in
+its command line there, but the terminal does not wait for it: the text can come after the next prompt. Once the
+window is open, nothing more is written to the terminal; to keep the log, send it to a file
+(`webprobe.exe 2> webprobe.log` in `cmd`). Scripts are better served by `webprobe-headless.exe`, which is an ordinary
+console program.
+
 The window needs OpenGL 2.1 or newer. A remote desktop or a virtual machine without a graphics driver may not have it;
 `webprobe-headless.exe` works there.
 

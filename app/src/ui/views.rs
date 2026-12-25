@@ -1913,7 +1913,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                 };
                 // #271: the status filter lives in egui's memory, not in an
                 // `App` field (ADR 0002).
-                let org_status_id = egui::Id::unique("org_status_filter_value");
+                let org_status_id = crate::org_view::status_filter_id();
                 let mut org_status_filter: Option<crate::organizer::Status> =
                     ui.data_mut(|d| d.get_temp(org_status_id)).flatten();
                 ui.horizontal(|ui| {

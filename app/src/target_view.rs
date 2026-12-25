@@ -70,6 +70,8 @@ pub struct TargetView {
     /// While a node's menu is open: the item "Record an issue" is for.
     pub menu_latest: RowCache<NodeMenuKey, Option<net::HistRow>>,
     pub map_cache_len: usize,
+    /// The "Page" tab of a row that is a crawled page (#2099).
+    pub page: crate::crawled_page_ui::PageView,
     /// Target > Authorization.
     pub authz: crate::authz_view::AuthzView,
 }
@@ -208,6 +210,7 @@ impl Default for TargetView {
             note_edit: None,
             menu_latest: Default::default(),
             map_cache_len: usize::MAX,
+            page: Default::default(),
             authz: Default::default(),
         }
     }

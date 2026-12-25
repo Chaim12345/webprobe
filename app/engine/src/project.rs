@@ -3448,6 +3448,9 @@ pub struct ProjectData {
     pub crawl_items: Vec<ProjectHistory>,
     #[serde(default)]
     pub site_links: Vec<(String, String)>,
+    /// The pages the crawls loaded (#2099); none in older files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crawled_pages: Vec<crate::crawled_pages::CrawledPage>,
     #[serde(default)]
     pub scanner: ProjectScanner,
     #[serde(default)]
@@ -3636,6 +3639,7 @@ impl Default for ProjectData {
             listener_port: default_listener_port(),
             crawl_items: Vec::new(),
             site_links: Vec::new(),
+            crawled_pages: Vec::new(),
             scanner: ProjectScanner::default(),
             proxy: ProjectProxy::default(),
             tasks: ProjectTasks::default(),
@@ -4536,6 +4540,9 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .map(|row| ProjectHistory::from_row(&row))
             .collect(),
         site_links: shared.crawl.links.lock().iter().cloned().collect(),
+        crawled_pages: (crate::crawled_pages::all(shared).iter())
+            .map(|page| (**page).clone())
+            .collect(),
         websockets,
         websocket_services,
         cookie_jar: Some(ProjectCookieJar::from_jar(
@@ -4578,6 +4585,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         audit_log: now.audit_log,
         crawl_items: now.crawl_items,
         site_links: now.site_links,
+        crawled_pages: now.crawled_pages,
         websockets: now.websockets,
         websocket_services: now.websocket_services,
         cookie_jar: now.cookie_jar,
@@ -4833,6 +4841,7 @@ pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectDa
         .items
         .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
     *shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
+    crate::crawled_pages::replace(shared, data.crawled_pages.clone());
     shared.ws.replace_history_with(
         data.websockets
             .iter()
@@ -6027,6 +6036,10 @@ mod tests {
                 derived: None,
             }],
             site_links: vec![("https://example.com".into(), "/unvisited".into())],
+            crawled_pages: vec![crate::crawled_pages::CrawledPage::new(
+                "https://example.com/crawled#top",
+                "Crawled",
+            )],
             scanner: ProjectScanner {
                 speed: 2,
                 accuracy: 0,
@@ -6751,6 +6764,7 @@ mod tests {
         for k in [
             "crawl_items",
             "site_links",
+            "crawled_pages",
             "scanner",
             "proxy",
             "tasks",
@@ -6773,6 +6787,7 @@ mod tests {
         assert_eq!(d.layout, ProjectLayout::default());
         assert_eq!(d.editors, ProjectEditors::default());
         assert!(d.crawl_items.is_empty() && d.site_links.is_empty());
+        assert!(d.crawled_pages.is_empty());
         assert_eq!(d.issues[0].timestamp, 0);
         assert_eq!(d.logger[0].mime, "");
         assert_eq!(d.history.len(), 1);

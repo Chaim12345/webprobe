@@ -9,8 +9,10 @@ pub struct ShellState {
     /// User hotkey bindings (M-06). Burp stores these as user settings, so they
     /// live in `~/.config/webprobe/hotkeys.json`, not the project file.
     pub shortcuts: shortcuts::Shortcuts,
-    /// Command palette state (Ctrl+K).
+    /// Command palette state (Ctrl+Shift+K).
     pub palette: shortcuts::Palette,
+    /// Quick search (Ctrl+K, #2097).
+    pub quick_search: quick_search::QuickSearch,
     /// Action index waiting for a key press in the hotkey settings table.
     pub hotkey_capture: Option<usize>,
     /// Last hotkey-settings message (conflict, save error).
@@ -50,6 +52,7 @@ impl Default for ShellState {
                 query: String::new(),
                 sel: 0,
             },
+            quick_search: Default::default(),
             hotkey_capture: None,
             hotkey_notice: None,
             settings_open: false,

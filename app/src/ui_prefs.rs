@@ -220,10 +220,46 @@ impl Default for Fonts {
     }
 }
 
-/// The tool tab row's look.
+/// How the tool tabs show, as Burp has it since 2026.12.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabStyle {
+    TextAndIcon,
+    Icon,
+    /// A column at the left of the window. A new installation has it; one
+    /// from before this setting keeps its row of names.
+    Vertical,
+    /// Also what an unknown name reads as.
+    #[default]
+    #[serde(other)]
+    Text,
+}
+
+impl TabStyle {
+    pub const ALL: [TabStyle; 4] = [
+        TabStyle::Text,
+        TabStyle::TextAndIcon,
+        TabStyle::Icon,
+        TabStyle::Vertical,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TabStyle::Text => "Text",
+            TabStyle::TextAndIcon => "Text and icons",
+            TabStyle::Icon => "Icons",
+            TabStyle::Vertical => "Vertical",
+        }
+    }
+}
+
+/// The look of the tool tabs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ToolTabs {
+    pub style: TabStyle,
+    /// Only the icons in the column of vertical tabs.
+    pub collapsed: bool,
     /// Label size in pixels.
     pub font_size: f32,
     /// Space left and right of each label, in pixels.
@@ -241,6 +277,8 @@ pub struct ToolTabs {
 impl Default for ToolTabs {
     fn default() -> Self {
         ToolTabs {
+            style: TabStyle::Text,
+            collapsed: false,
             font_size: 12.5,
             padding: 11.0,
             row_height: 38.0,
@@ -434,10 +472,35 @@ impl EditorView {
     }
 }
 
-/// How a new message editor starts.
+/// The colours messages are shown in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorTheme {
+    Light,
+    Dark,
+    /// Those of the window; also what an unknown name reads as.
+    #[default]
+    #[serde(other)]
+    Window,
+}
+
+impl EditorTheme {
+    pub const ALL: [EditorTheme; 3] = [EditorTheme::Window, EditorTheme::Light, EditorTheme::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EditorTheme::Window => "Same as the window",
+            EditorTheme::Light => "Light",
+            EditorTheme::Dark => "Dark",
+        }
+    }
+}
+
+/// How messages are shown, and how a new message editor starts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Editor {
+    pub theme: EditorTheme,
     pub wrap: bool,
     pub show_non_printing: bool,
     pub default_view: EditorView,
@@ -461,6 +524,7 @@ pub struct Editor {
 impl Default for Editor {
     fn default() -> Self {
         Editor {
+            theme: EditorTheme::Window,
             wrap: true,
             show_non_printing: false,
             default_view: EditorView::Pretty,
@@ -1096,7 +1160,32 @@ pub fn load() {
     }
     if let Ok(text) = std::fs::read_to_string(config_path()) {
         set(serde_json::from_str(&text).unwrap_or_default());
+    } else if is_new_installation(&config_path()) {
+        // Saved at once: next time there are other files of this one's.
+        update(|p| *p = new_installation());
     }
+}
+
+/// Whether nobody used WebProbe with this configuration folder before.
+/// Someone who never changed how it looks has no `ui.json`, but a list of
+/// projects or hotkeys.
+fn is_new_installation(ui_file: &std::path::Path) -> bool {
+    [
+        "ui.json",
+        "tabs.json",
+        "hotkeys.json",
+        "recent-projects.json",
+    ]
+    .iter()
+    .all(|name| !ui_file.with_file_name(name).exists())
+}
+
+/// What a new installation starts with, where that is not what a file
+/// without the setting means.
+pub fn new_installation() -> UiPrefs {
+    let mut prefs = UiPrefs::default();
+    prefs.tool_tabs.style = TabStyle::Vertical;
+    prefs
 }
 
 /// Save the current customizations.
@@ -1543,5 +1632,28 @@ mod tests {
         assert_eq!(ThemeFile::from_json(&json).expect("theme"), theme);
         assert!(ThemeFile::from_json(r#"{"kind":"other"}"#).is_err());
         assert!(ThemeFile::from_json("not json").is_err());
+    }
+
+    #[test]
+    fn only_a_new_installation_starts_with_vertical_tabs() {
+        assert_eq!(new_installation().tool_tabs.style, TabStyle::Vertical);
+        // A file from before the setting, and a style of a later version.
+        for old in [
+            r#"{"tool_tabs":{"padding":9.0}}"#,
+            r#"{"tool_tabs":{"style":"round"}}"#,
+        ] {
+            let old: UiPrefs = serde_json::from_str(old).expect("old");
+            assert_eq!(old.tool_tabs.style, TabStyle::Text);
+        }
+        let dir = std::env::temp_dir().join(format!("webprobe-new-ui-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ui = dir.join("ui.json");
+        assert!(is_new_installation(&ui));
+        // The certificate authority is made before the settings are read.
+        std::fs::write(dir.join("ca.json"), "{}").unwrap();
+        assert!(is_new_installation(&ui));
+        std::fs::write(dir.join("recent-projects.json"), "[]").unwrap();
+        assert!(!is_new_installation(&ui));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

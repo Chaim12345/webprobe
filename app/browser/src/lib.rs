@@ -134,7 +134,7 @@ fn browser_home_with_ca(profile: &std::path::Path, ca_pem: &str) -> Option<std::
     std::fs::create_dir_all(&db).ok()?;
     let dbarg = format!("sql:{}", db.display());
     let certutil = |args: &[&str]| {
-        std::process::Command::new("certutil")
+        webprobe_core::program::command("certutil")
             .args(args)
             .output()
             .ok()
@@ -451,7 +451,7 @@ pub fn launch_preconfigured_browser(
     let mut tried = Vec::new();
     for name in browser_candidates() {
         let log = std::fs::File::create(&log_path).ok();
-        let mut cmd = std::process::Command::new(&name);
+        let mut cmd = webprobe_core::program::command(&name);
         webprobe_core::child_env::restore(&mut cmd);
         webprobe_core::util::own_process_group(&mut cmd);
         cmd.args(&args).stdout(std::process::Stdio::null());
