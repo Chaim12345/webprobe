@@ -254,7 +254,9 @@ public final class StagedHeadlessCheck implements BurpExtension {
     );
     let port = origin();
     let report = dir.join("report.xml");
-    let out = headless(
+    // With the jar found above: the run has a data directory of its own, and
+    // would download the API again.
+    let out = headless_with(
         &[
             "scan",
             "--extension",
@@ -264,6 +266,7 @@ public final class StagedHeadlessCheck implements BurpExtension {
             &format!("http://127.0.0.1:{port}/"),
         ],
         &dir,
+        Some(&api),
     );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{err}");
@@ -507,6 +510,7 @@ fn an_installed_wasm_extension_reports_headless() {
 fn proxy_with(
     jar: &std::path::Path,
     dir: &std::path::Path,
+    api: &std::path::Path,
 ) -> (std::process::Child, u16, std::sync::mpsc::Receiver<String>) {
     use std::io::BufRead as _;
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -517,6 +521,7 @@ fn proxy_with(
         .args(["proxy", "--port", &port.to_string(), "--extension"])
         .arg(jar)
         .env("WEBPROBE_DATA_DIR", dir)
+        .env("WEBPROBE_BURP_JAR", api)
         .env_remove("WEBPROBE_EXT_JAR")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -594,7 +599,7 @@ public final class StopsOnRequest implements BurpExtension {
     );
     let site = origin();
     for (stops, code) in [(1, 0), (2, 6)] {
-        let (mut child, port, lines) = proxy_with(&jar, &dir);
+        let (mut child, port, lines) = proxy_with(&jar, &dir, &api);
         wait_for(&lines, "proxy listening on");
         for stop in 1..=stops {
             let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
