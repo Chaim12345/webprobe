@@ -1605,6 +1605,16 @@ fn intern(label: &str) -> &'static str {
     s
 }
 
+/// The request of a result row and where the attack sent it.
+fn sent_to((host, port, https): &(String, u16, bool), request: &[u8]) -> crate::sent::Sent {
+    crate::sent::Sent {
+        request: request.to_vec(),
+        host: host.clone(),
+        port: *port,
+        https: *https,
+    }
+}
+
 pub(crate) fn send_row_to_repeater(app: &mut App, r: &ResultRow, target: &(String, u16, bool)) {
     let id = app.shared.rep.new_tab_id();
     // The tab keeps the bytes of a binary body, as one from history does.
@@ -1870,15 +1880,17 @@ pub fn attack_window(
                 match code {
                     0 => send_row_to_repeater(app, &r, &state.target),
                     1 => {
-                        app.comparer.push_bytes(&r.request);
+                        let sent = sent_to(&state.target, &r.request);
+                        app.comparer.push_sent(&r.request, sent);
                         crate::feedback::toast(
                             crate::feedback::Level::Success,
                             "Request sent to Comparer",
                         );
                     }
                     2 => {
-                        app.comparer
-                            .push_bytes(r.response.as_deref().unwrap_or_default());
+                        let sent = sent_to(&state.target, &r.request);
+                        let response = r.response.as_deref().unwrap_or_default();
+                        app.comparer.push_sent(response, sent);
                         crate::feedback::toast(
                             crate::feedback::Level::Success,
                             "Response sent to Comparer",

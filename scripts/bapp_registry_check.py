@@ -161,7 +161,8 @@ def parse_survey_line(text, bundle_path):
     if " | LOAD FAILED | " in line:
         return {
             "status": "load_failed",
-            "detail": line.split(" | LOAD FAILED | ", 1)[1][:300],
+            # Whole: the baseline's signature is looked for in it.
+            "detail": line.split(" | LOAD FAILED | ", 1)[1],
         }
     m = re.search(r"loaded, healthy=(\w+)", line)
     # Rust prints a BTreeSet with braces and a Vec with brackets.
@@ -269,7 +270,7 @@ def compare(entry, outcome):
     got_status = outcome["status"]
     if RANK[got_status] < RANK[want_status]:
         return "regression", "loads as %s, baseline is %s (%s)" % (
-            got_status, want_status, outcome.get("detail", ""),
+            got_status, want_status, outcome.get("detail", "")[:300],
         )
     if got_status == want_status == "load_failed":
         # A load failure for a DIFFERENT reason is drift too (the 2026-12-09

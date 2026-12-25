@@ -13,6 +13,9 @@ The DOM and the picture need a crawl with Chromium. A page crawled without a
 browser has the rest. The desktop app and `webprobe-headless scan` both keep
 the pages, and the project saves them.
 
+Over the REST API, MCP and the command line, the tool `crawled_pages` lists
+them. It gives the DOM or the picture only of one page and only when asked.
+
 **Limits.** 1 MB of DOM a page; 64 MB of DOM and pictures in a project, after
 which the oldest pages lose theirs and keep the rest; 10,000 pages; 500
 requests a page. A picture can show what the site shows, a signed-in session's

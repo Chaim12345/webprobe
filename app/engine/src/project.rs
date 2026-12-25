@@ -3125,6 +3125,9 @@ pub struct ProjectComparerView {
     pub bytes: bool,
     #[serde(default)]
     pub window_open: bool,
+    /// Both items in one text (#2094).
+    #[serde(default)]
+    pub inline: bool,
 }
 
 impl Default for ProjectComparerView {
@@ -3137,6 +3140,7 @@ impl Default for ProjectComparerView {
             hex: false,
             bytes: false,
             window_open: false,
+            inline: false,
         }
     }
 }
@@ -6258,6 +6262,7 @@ mod tests {
                 hex: true,
                 bytes: true,
                 window_open: true,
+                inline: true,
             },
             api_client: ProjectApiClient::default(),
             jwt_keys: ProjectJwtKeys::default(),

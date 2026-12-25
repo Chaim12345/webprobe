@@ -1,4 +1,5 @@
 //! Tool-owned desktop state. Extracted from `App` without changing defaults.
+use crate::sent::Sent;
 use crate::{analysis, compare, decoder_ops, net, seq_bits, sync::Mutex, table};
 use eframe::egui;
 use std::sync::Arc;
@@ -10,6 +11,21 @@ pub struct ComparerState {
     /// file), by position in `items`; kept in step by the methods below.
     /// Not saved with the project.
     pub raws: Vec<Option<Vec<u8>>>,
+    /// The request each item is, or answers, when a tool sent it here; by
+    /// position like `raws`, and not saved either.
+    sent: Vec<Option<Sent>>,
+    /// The list shows the items that have this text.
+    pub filter: String,
+    /// Which items have it: for the filter and the items it names.
+    matching: crate::row_cache::RowCache<(String, usize, usize), Vec<usize>>,
+    /// "Masked": the question, and the run.
+    pub masked: crate::masked_compare::Masked,
+    /// What the window shows is a masked comparison.
+    of_masked: bool,
+    /// Show the comparison as one text, or by what the messages say.
+    pub inline: bool,
+    pub by_meaning: bool,
+    pub semantic: Option<Semantic>,
     pub sel1: Option<usize>,
     pub sel2: Option<usize>,
     pub table1: table::TableState,
@@ -28,8 +44,8 @@ pub struct ComparerState {
     pub scroll: egui::Vec2,
     /// Burp's previous/next arrows: the difference each pane is on, and a
     /// scroll offset to apply on the next frame after a move.
-    pub diff_cursor: [Option<usize>; 2],
-    pub diff_pending: [Option<f32>; 2],
+    pub diff_cursor: [Option<usize>; 3],
+    pub diff_pending: [Option<f32>; 3],
     pub export_path: String,
     /// Which Compare button opened the window (Words, Bytes, Characters).
     pub unit_label: &'static str,
@@ -39,7 +55,11 @@ pub struct ComparerState {
     reopen: bool,
 }
 
+/// What differs in what two messages say, or why that is not known.
+pub type Semantic = Result<Vec<webprobe_core::semantic_diff::Difference>, &'static str>;
+
 struct Compared {
+    semantic: Semantic,
     items: (usize, usize),
     label: &'static str,
     result: compare::Comparison,
@@ -69,7 +89,8 @@ impl ComparerState {
     pub fn reopen(&mut self, a: usize, b: usize, bytes: bool) {
         self.window = Some((a, b, bytes));
         self.result = None;
-        self.diff_cursor = [None; 2];
+        self.diff_cursor = [None; 3];
+        self.of_masked = false;
         self.reopen = true;
     }
 
@@ -94,6 +115,7 @@ impl ComparerState {
             items: (a, b),
             label,
             result: compare::compare(&left, &right, compare_unit(label)),
+            semantic: webprobe_core::semantic_diff::differences(&left, &right),
             reopened,
         });
     }
@@ -108,13 +130,33 @@ impl ComparerState {
             return;
         };
         self.result = Some(made.result.into());
-        if made.reopened {
-            return;
+        self.semantic = Some(made.semantic);
+        self.of_masked = false;
+        if !made.reopened {
+            self.unit_label = made.label;
+            self.show_result(made.items, made.label == "Bytes");
         }
-        let bytes = made.label == "Bytes";
-        self.unit_label = made.label;
-        self.diff_cursor = [None; 2];
-        self.window = Some((made.items.0, made.items.1, bytes));
+    }
+
+    /// Show what sending the requests of two items several times came to.
+    pub fn show_masked(&mut self, answers: crate::masked_compare::Answers) {
+        let (left, right) = &answers.first;
+        self.semantic = Some(webprobe_core::semantic_diff::differences(left, right));
+        self.result = Some(answers.result.into());
+        self.of_masked = true;
+        self.unit_label = "Words";
+        self.show_result(answers.items, false);
+    }
+
+    /// Whether the window has a masked comparison: of answers that are not
+    /// among the items, so a project does not open it again.
+    pub fn is_masked(&self) -> bool {
+        self.of_masked
+    }
+
+    fn show_result(&mut self, items: (usize, usize), bytes: bool) {
+        self.diff_cursor = [None; 3];
+        self.window = Some((items.0, items.1, bytes));
         // "Sync views in new Comparer results windows".
         self.sync = crate::ui_prefs::with(|p| p.tools.comparer_sync_views);
         self.hex = bytes;
@@ -129,6 +171,40 @@ impl ComparerState {
         self.select_added(at, 1);
     }
 
+    /// [`Self::push_bytes`] for a message a tool has: `sent` is the request it
+    /// is, or answers.
+    pub fn push_sent(&mut self, raw: &[u8], sent: Sent) {
+        let at = self.items.len();
+        self.push_bytes(raw);
+        self.sent.resize(at, None);
+        self.sent.push(Some(sent));
+    }
+
+    /// The request item `i` is, or answers, when that is known.
+    pub fn sent_of(&self, i: usize) -> Option<&Sent> {
+        self.sent.get(i)?.as_ref()
+    }
+
+    /// The items that have the filter's text, by position. Of a very long one
+    /// the first megabyte is looked at.
+    pub fn matching(&mut self) -> std::sync::Arc<Vec<usize>> {
+        const MOST: usize = 1 << 20;
+        let filter = self.filter.trim().to_string();
+        let length = self.items.iter().map(String::len).sum();
+        let (items, key) = (&self.items, (filter.clone(), self.items.len(), length));
+        self.matching.rows_for(key, || {
+            let has = |text: &String| {
+                let mut end = text.len().min(MOST);
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                webprobe_core::util::find_ci(&text[..end], &filter).is_some()
+            };
+            let each = items.iter().enumerate();
+            each.filter(|(_, text)| has(text)).map(|(i, _)| i).collect()
+        })
+    }
+
     /// Add two items sent together (a request and its response, two
     /// responses): Burp selects the first in list 1 and the second in list 2,
     /// so they are ready to compare.
@@ -137,6 +213,14 @@ impl ComparerState {
         self.push_unselected(first);
         self.push_unselected(second);
         self.select_added(at, 2);
+    }
+
+    /// [`Self::push_pair`], with the request each of them is, or answers.
+    pub fn push_sent_pair(&mut self, first: (&[u8], Sent), second: (&[u8], Sent)) {
+        let at = self.items.len();
+        self.push_pair(first.0, second.0);
+        self.sent.resize(at, None);
+        self.sent.extend([Some(first.1), Some(second.1)]);
     }
 
     fn push_unselected(&mut self, raw: &[u8]) {
@@ -185,25 +269,33 @@ impl ComparerState {
 
     pub fn remove(&mut self, i: usize) {
         self.comparing = Default::default();
+        self.masked.close();
         if i < self.items.len() {
             self.items.remove(i);
             if i < self.raws.len() {
                 self.raws.remove(i);
+            }
+            if i < self.sent.len() {
+                self.sent.remove(i);
             }
         }
     }
 
     pub fn clear(&mut self) {
         self.comparing = Default::default();
+        self.masked.close();
         self.items.clear();
         self.raws.clear();
+        self.sent.clear();
     }
 
     /// Replace the items with text ones.
     pub fn set_items(&mut self, items: Vec<String>) {
         self.comparing = Default::default();
+        self.masked.close();
         self.items = items;
         self.raws.clear();
+        self.sent.clear();
     }
 
     /// The bytes of the lossy items, base64, as a project file keeps them;
@@ -235,6 +327,8 @@ impl ComparerState {
                 (String::from_utf8_lossy(&raw) == text.as_str()).then_some(raw)
             })
             .collect();
+        self.masked.close();
+        self.sent.clear();
         self.items = items;
     }
 }
@@ -244,6 +338,14 @@ impl Default for ComparerState {
         Self {
             items: Vec::new(),
             raws: Vec::new(),
+            sent: Vec::new(),
+            filter: String::new(),
+            matching: Default::default(),
+            masked: Default::default(),
+            of_masked: false,
+            inline: false,
+            by_meaning: false,
+            semantic: None,
             sel1: None,
             sel2: None,
             table1: table::TableState::sorted(),
@@ -255,8 +357,8 @@ impl Default for ComparerState {
             hex: false,
             sync: false,
             scroll: egui::Vec2::ZERO,
-            diff_cursor: [None; 2],
-            diff_pending: [None; 2],
+            diff_cursor: [None; 3],
+            diff_pending: [None; 3],
             export_path: std::env::temp_dir()
                 .join("comparer.html")
                 .display()
@@ -764,6 +866,34 @@ mod repeater_body_tests {
 #[cfg(test)]
 mod comparer_selection_tests {
     use super::ComparerState;
+
+    /// #2094: the list is filtered by the text of the items, and an item keeps
+    /// the request it came with while others go.
+    #[test]
+    fn items_are_filtered_and_keep_their_requests() {
+        let sent = |path: &str| crate::sent::Sent {
+            request: format!("GET {path} HTTP/1.1\r\n\r\n").into_bytes(),
+            host: "a.test".into(),
+            port: 443,
+            https: true,
+        };
+        let mut c = ComparerState::default();
+        c.items.push("pasted text".into());
+        c.push_sent(b"First answer", sent("/1"));
+        c.push_sent_pair((b"second", sent("/2")), (b"third ANSWER", sent("/3")));
+        assert_eq!(*c.matching(), [0, 1, 2, 3]);
+        c.filter = " answer ".into();
+        assert_eq!(*c.matching(), [1, 3]);
+        assert_eq!(c.sent_of(0), None);
+        assert_eq!(c.sent_of(3), Some(&sent("/3")));
+        c.remove(1);
+        assert_eq!(*c.matching(), [2], "the items are others now");
+        assert_eq!(c.sent_of(1), Some(&sent("/2")));
+        c.push_bytes(b"loaded");
+        assert_eq!(c.sent_of(3), None);
+        c.set_items(vec!["new".into()]);
+        assert_eq!(c.sent_of(0), None);
+    }
 
     /// #1875: a comparison is made on a worker, and one of items that were
     /// taken away meanwhile is given up.
