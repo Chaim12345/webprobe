@@ -258,6 +258,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
         SettingsPane::Network => &[
             "Prompt for credentials on platform authentication failure",
             "Upstream routing",
+            "Hosts to bypass SOCKS proxying",
             "Upstream proxy servers (per destination)",
             "Do platform authentication",
         ],

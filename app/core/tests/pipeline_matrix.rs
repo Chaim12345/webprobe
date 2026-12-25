@@ -511,7 +511,11 @@ fn buffered_request_after_no_final_response_is_not_served() {
         let _ = c.read_to_end(&mut response);
         worker.join().unwrap();
         assert_eq!(upstream.join().unwrap(), 1, "{name}: sent once");
-        let text = String::from_utf8_lossy(&response).into_owned();
+        // An interim response is passed on (#2158) and is no answer.
+        let answer = response
+            .strip_prefix(reply)
+            .expect("what the server sent comes first");
+        let text = String::from_utf8_lossy(answer).into_owned();
         assert!(text.starts_with("HTTP/1.1 502 "), "{name}: {text}");
         assert_eq!(text.matches("HTTP/1.").count(), 1, "{name}: {text}");
         assert!(text.contains(why), "{name}: {text}");

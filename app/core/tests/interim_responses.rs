@@ -1,5 +1,6 @@
-//! Interim responses (UG-13): what is stored and passed on is the final
-//! response, and the heads that came before it are kept beside it.
+//! Interim responses (UG-13): what is stored is the final response, and the
+//! heads that came before it are kept beside it. The Proxy's client gets them
+//! as the server sent them (#2158).
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -82,7 +83,7 @@ fn send(shared: &Shared, port: u16) -> net::Upstream {
 fn the_stored_response_is_the_final_one_and_the_interim_heads_are_beside_it() {
     let shared = suite();
     let got = browse(&shared, &[CONTINUE, HINTS, PAGE]);
-    assert_eq!(got, PAGE, "the client gets the final response");
+    assert_eq!(got, [CONTINUE, HINTS, PAGE].concat(), "in this order");
     let rows = shared.history.snapshot();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].resp_raw.as_deref(), Some(PAGE));
@@ -109,7 +110,7 @@ fn an_interim_head_split_across_reads_is_put_together() {
     let (last, page) = PAGE.split_at(9);
     let end = [&b"\n"[..], last].concat();
     let got = browse(&shared, &[b"HTTP/1.1 10", b"0 Continue\r\n\r", &end, page]);
-    assert_eq!(got, PAGE);
+    assert_eq!(got, [CONTINUE, PAGE].concat(), "passed on whole");
     let id = shared.history.snapshot()[0].id;
     assert_eq!(interim::of_history(&shared, id).as_deref(), Some(CONTINUE));
 }
@@ -118,7 +119,7 @@ fn an_interim_head_split_across_reads_is_put_together() {
 fn a_streaming_response_keeps_its_interim_heads_too() {
     let shared = suite();
     let got = browse(&shared, &[CONTINUE, EVENTS]);
-    assert_eq!(got, EVENTS);
+    assert_eq!(got, [CONTINUE, EVENTS].concat());
     let row = &shared.history.snapshot()[0];
     assert_eq!(row.status, "200");
     assert_eq!(
