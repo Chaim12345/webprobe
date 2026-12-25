@@ -115,10 +115,10 @@ fn issue(
 }
 
 /// The response bytes the byte-level checks search (headers and the first
-/// [`MAX_BODY_SCAN`] bytes of the body, as burp.Zin1.ZF().Zd() up to the
+/// [`MAX_BYTE_SCAN`] bytes of the body, as burp.Zin1.ZF().Zd() up to the
 /// check's limit).
 fn scanned<'a>(cx: &PassiveCtx<'a>) -> &'a [u8] {
-    &cx.resp[..cx.resp.len().min(cx.p.head_len + MAX_BODY_SCAN)]
+    &cx.resp[..cx.resp.len().min(cx.p.head_len + MAX_BYTE_SCAN)]
 }
 
 /// Bytes as Burp's ISO-8859-1 strings (net.portswigger.Zhs.ZA).
