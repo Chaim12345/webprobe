@@ -38,6 +38,31 @@ fn grpc_view(shared: &Shared, mut entry: HistEntry) -> HistEntry {
     entry
 }
 
+/// #2156: a chunked request is audited with its body in one piece, which is
+/// what every check that reads or replaces a body takes it for.
+fn one_piece(
+    shared: &Shared,
+    mut entry: HistEntry,
+) -> (HistEntry, Option<webprobe_codec::plain_body::Plain>) {
+    use webprobe_codec::plain_body::Body;
+    match Body::of(&entry.req_raw) {
+        Body::AsItIs => (entry, None),
+        Body::Chunked(plain) => {
+            entry.req_raw = plain.request.clone().into();
+            (entry, Some(plain))
+        }
+        Body::Unreadable => {
+            shared.event(
+                Level::Warn,
+                "scan.chunked_unreadable",
+                "Scanner: the request's chunked body cannot be read, so checks of the body find nothing in it",
+                &[],
+            );
+            (entry, None)
+        }
+    }
+}
+
 pub fn start_active_scan(
     shared: Arc<Shared>,
     entry: HistEntry,
@@ -71,6 +96,7 @@ pub fn start_active_scan_collecting(
     if !audit_can_run(&shared) {
         return;
     }
+    let (entry, plain) = one_piece(&shared, entry);
     let entry = grpc_view(&shared, entry);
     let req = String::from_utf8_lossy(&entry.req_raw).into_owned();
     let parts = util::parse_http(&entry.req_raw);
@@ -89,6 +115,7 @@ pub fn start_active_scan_collecting(
     let points: Vec<InsertionPoint> = crate::scan::audit_ranges::restrict_running(
         &shared,
         &entry.req_raw,
+        plain.as_ref(),
         &req,
         audit_points(&req, &config),
     );

@@ -99,6 +99,7 @@ fn proxies_and_credentials_are_shown_without_passwords_and_kept() {
         port: "3128".into(),
         username: "ann".into(),
         password: password.into(),
+        ..Default::default()
     };
     *shared.egress.rules.lock() = vec![UpstreamRule {
         enabled: true,

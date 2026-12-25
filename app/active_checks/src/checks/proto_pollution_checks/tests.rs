@@ -652,3 +652,56 @@ fn the_check_tries_the_form_of_a_form_request() {
     );
     assert!(issues[0].detail.contains("the effect was gone"));
 }
+
+/// #2156: a scan of a chunked request sends JSON with the property, and finds
+/// what it finds for the same request with its body in one piece. `Process`
+/// panics at a body that is no JSON.
+#[test]
+fn a_chunked_request_is_checked_like_any_other() {
+    let _tool = crate::net::tool_scope("Scanner");
+    crate::test_checks();
+    let shared = own_checks();
+    let mut config = crate::scan_config::ScanConfig::default();
+    for (id, ..) in crate::scan::check_catalogue() {
+        if id != "active.server-side-prototype-pollution" {
+            config.disabled_checks.insert(id.into());
+        }
+    }
+    *crate::scan_config::shared_config(&shared).lock() = config;
+    let process = Arc::new(Mutex::new(Process::new(Copies::JsonProto)));
+    let port = serve(&process, None);
+    let (head, body) = POST.split_once("\r\n\r\n").unwrap();
+    let head = head
+        .replace("Host: t", &format!("Host: 127.0.0.1:{port}"))
+        .split("\r\n")
+        .filter(|line| !line.starts_with("Content-Length"))
+        .collect::<Vec<_>>()
+        .join("\r\n");
+    let (first, rest) = body.split_at(3);
+    let chunked = format!(
+        "{head}\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{first}\r\n{:x}\r\n{rest}\r\n0\r\n\r\n",
+        first.len(),
+        rest.len()
+    );
+    let entry = crate::net::HistEntry {
+        method: "POST".into(),
+        host: "127.0.0.1".into(),
+        port,
+        path: "/".into(),
+        req_raw: chunked.into_bytes().into(),
+        ..Default::default()
+    };
+    crate::scan::start_active_scan(shared.clone(), entry, &[], &[]);
+    let began = std::time::Instant::now();
+    while shared.scan.is_busy() {
+        assert!(began.elapsed().as_secs() < 60, "the scan does not end");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let issues = shared.issues.lock();
+    let names: Vec<&str> = issues.iter().map(|i| i.name.as_str()).collect();
+    assert!(
+        names.contains(&"Server-side prototype pollution"),
+        "{names:?}"
+    );
+    assert!(process.lock().as_found());
+}
