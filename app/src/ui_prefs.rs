@@ -549,11 +549,11 @@ pub fn with_user_options(
     Ok(sanitized(prefs))
 }
 
-static EDITOR_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// Changes whenever what the message panes show would.
 pub fn editor_generation() -> u64 {
-    EDITOR_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+    slot()
+        .editor_generation
+        .load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// How times show in tables. All are UTC.
@@ -878,9 +878,32 @@ impl ThemeFile {
     }
 }
 
-fn slot() -> &'static std::sync::RwLock<UiPrefs> {
-    static SLOT: std::sync::OnceLock<std::sync::RwLock<UiPrefs>> = std::sync::OnceLock::new();
-    SLOT.get_or_init(|| std::sync::RwLock::new(UiPrefs::default()))
+/// The customizations in force.
+#[derive(Default)]
+struct Slot {
+    prefs: std::sync::RwLock<UiPrefs>,
+    editor_generation: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(not(test))]
+fn slot() -> &'static Slot {
+    static SLOT: std::sync::OnceLock<Slot> = std::sync::OnceLock::new();
+    SLOT.get_or_init(Slot::default)
+}
+
+/// Tests that share a process run at the same time, and one that changes a
+/// setting must not change what another draws: each thread has its own.
+#[cfg(test)]
+fn slot() -> &'static Slot {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex, PoisonError};
+    static SLOTS: LazyLock<Mutex<HashMap<std::thread::ThreadId, &'static Slot>>> =
+        LazyLock::new(Default::default);
+    SLOTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(std::thread::current().id())
+        .or_insert_with(|| Box::leak(Box::default()))
 }
 
 /// The current customizations.
@@ -892,6 +915,7 @@ pub fn get() -> UiPrefs {
 /// complete value (writers only swap it whole), so it is read anyway.
 pub fn with<T>(f: impl FnOnce(&UiPrefs) -> T) -> T {
     let guard = slot()
+        .prefs
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     f(&guard)
@@ -900,13 +924,16 @@ pub fn with<T>(f: impl FnOnce(&UiPrefs) -> T) -> T {
 /// Replace the customizations (not saved; see [`save`]).
 pub fn set(prefs: UiPrefs) {
     let prefs = sanitized(prefs);
-    let mut slot = slot()
+    let slot = slot();
+    let mut held = slot
+        .prefs
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if slot.editor.shows_differently(&prefs.editor) {
-        EDITOR_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if held.editor.shows_differently(&prefs.editor) {
+        slot.editor_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
-    *slot = prefs;
+    *held = prefs;
 }
 
 fn sanitized(mut p: UiPrefs) -> UiPrefs {
@@ -1023,6 +1050,7 @@ pub fn save() -> std::io::Result<()> {
 /// thread does not put back an older copy of the other settings.
 pub fn set_last_save_dir(dir: String) {
     slot()
+        .prefs
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .last_save_dir = Some(dir);

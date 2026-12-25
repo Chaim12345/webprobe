@@ -8,27 +8,19 @@ use crate::msgpane::{InspectorState, PaneState, inspector, message_pane};
 use crate::net;
 use crate::ui_prefs::{self, EditorView, UiPrefs};
 
-/// The settings are one per process: a test holds them alone, starts from
-/// the defaults and puts back what it found.
+/// A test starts from the default settings and puts back what it found. The
+/// settings are its thread's own, so no other test sees them.
 struct Prefs {
     before: UiPrefs,
-    _held: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Prefs {
     fn with(change: impl FnOnce(&mut UiPrefs)) -> Self {
-        static HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let held = HELD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = ui_prefs::get();
         let mut prefs = UiPrefs::default();
         change(&mut prefs);
         ui_prefs::set(prefs);
-        Prefs {
-            before,
-            _held: held,
-        }
+        Prefs { before }
     }
 }
 
