@@ -28,6 +28,7 @@ new Image().src = '/seen?page=' + encodeURIComponent(location.pathname) + '&watc
 // off a result of its own.
 if (location.pathname === '/out/forger') { setTimeout(function () { location = '/in/slow#canary77'; }, 300); }
 if (location.pathname === '/in/router') { history.pushState(null, '', '/in/route/2' + location.hash); document.getElementById('a').innerHTML = 'route ' + location.hash; }
+if (location.pathname === '/in/parent') { var f = document.createElement('iframe'); f.src = 'http://localhost:' + location.port + '/in/frame#canary77'; document.body.appendChild(f); }
 if (location.pathname === '/in/leaves') { setTimeout(function () { location = '/out/page?x=canary77#canary77'; }, 300); }
 setInterval(function () {
   Object.getOwnPropertyNames(window).forEach(function (n) {
@@ -109,6 +110,8 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     let shared = Shared::in_memory();
     let origin = format!("http://127.0.0.1:{port}");
     shared.scope.lock().add_url(&format!("{origin}/in/"), true);
+    let other_site = format!("http://localhost:{port}/in/");
+    shared.scope.lock().add_url(&other_site, true);
     let folder = driven_browser::profile(BrowserKind::DomProbe, port);
     let mut cmd = std::process::Command::new(&binary);
     cmd.args(webprobe_core::browser_sandbox::args_for(
@@ -215,6 +218,16 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
         (results(&shared).visits.iter())
             .flat_map(|v| &v.findings)
             .any(|f| f.name == "element.innerHTML" && f.frame_url.contains("/in/route/2"))
+    });
+
+    // A frame of another site, which the browser gives a process of its
+    // own: its results are on the page's row.
+    open_tab(&shared, &format!("{origin}/in/parent"));
+    wait_for("the frame of another site", || {
+        (results(&shared).visits.iter())
+            .filter(|v| v.url.contains("/in/parent"))
+            .flat_map(|v| &v.findings)
+            .any(|f| f.name == "element.innerHTML" && f.frame_url.starts_with(&other_site))
     });
 
     // A page out of scope does the same and is not watched: nothing of it
