@@ -527,7 +527,8 @@ fn a_paused_run_sends_nothing_until_it_is_resumed_and_a_stop_ends_it() {
     let control = Arc::new(Control::new());
     let (c, log) = (control.clone(), asked.clone());
     let pausing: Sender = Arc::new(move |req: &[u8]| {
-        if log.lock().len() == 99 {
+        // Four threads send: two may pass 99 between them unseen.
+        if log.lock().len() >= 99 {
             c.pause();
         }
         send(req)
