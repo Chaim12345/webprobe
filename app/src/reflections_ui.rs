@@ -3,28 +3,15 @@
 //! request, come back. What is looked for, and how, is
 //! `webprobe_core::reflection`.
 
-use crate::background_view::{Build, FRAME_ROWS, Stop};
+use crate::background_view::Stop;
+use crate::pane_job::{Job, Lines, MAX_MARKS, Text};
 use crate::{net, theme};
 use eframe::egui::{self, RichText, Ui};
 use std::sync::Arc;
 use webprobe_core::reflection::{self, MAX_MATCHES, MIN_VALUE_CHARS};
 
-/// Bytes of the messages that are searched within a frame; for more there is
-/// a worker.
-const FRAME_BYTES: usize = 64 * 1024;
-
-/// Marks drawn in one response, so that a value that is all over a long line
-/// does not slow the frames down. All matches are counted.
-const MAX_MARKS: usize = 5_000;
-
-/// What the button takes of a pane's row of tabs, with the gap beside it.
-pub const BUTTON_ROOM: f32 = 40.0;
-
 /// Values a tooltip names, of each group.
 const MAX_NAMED: usize = 20;
-
-/// The lines of a view, each with what kind of line it is.
-pub type Lines<K> = Arc<Vec<(K, String)>>;
 
 /// The exchange on screen.
 pub struct Asked {
@@ -129,15 +116,9 @@ fn find<K>(asked: &Asked, lines: Option<&Lines<K>>, stop: &Stop) -> Found {
     let selected = asked.selected.as_deref();
     let looked_for = reflection::probes(&asked.request, asked.wire.as_deref(), selected);
     let whole = (asked.read)(&asked.response).replace("\r\n", "\n");
-    let mut shown = String::new();
-    let mut starts = Vec::new();
-    for (_, line) in lines.iter().flat_map(|lines| lines.iter()) {
-        starts.push(shown.len());
-        shown.push_str(line);
-        shown.push('\n');
-    }
+    let shown = lines.map_or_else(|| Text::of::<K>(&[]), |lines| Text::of(lines));
     let mut found = Found {
-        lines: vec![Vec::new(); starts.len()],
+        lines: vec![Vec::new(); shown.lines()],
         too_short: looked_for.too_short,
         ..Found::default()
     };
@@ -147,20 +128,12 @@ fn find<K>(asked: &Asked, lines: Option<&Lines<K>>, stop: &Stop) -> Found {
             break;
         }
         let count = probe.find(&whole, &stopped).len();
-        for (start, end) in probe.find(&shown, &stopped).into_iter().take(left) {
+        for (start, end) in probe.find(&shown.all, &stopped).into_iter().take(left) {
             left -= 1;
             // A value of several lines has a mark in each.
-            let mut line = starts.partition_point(|s| *s <= start) - 1;
-            while line < starts.len() && starts[line] < end {
-                let from = starts[line];
-                // Without the line end that was put after it.
-                let len = starts.get(line + 1).map_or(shown.len(), |s| *s) - from - 1;
-                let (a, b) = (start.max(from) - from, (end - from).min(len));
-                if a < b {
-                    found.lines[line].push((a, b, value));
-                }
-                line += 1;
-            }
+            shown.in_lines(start, end, |line, a, b| {
+                found.lines[line].push((a, b, value));
+            });
         }
         found.values.push((probe.label, count));
     }
@@ -170,12 +143,8 @@ fn find<K>(asked: &Asked, lines: Option<&Lines<K>>, stop: &Stop) -> Found {
 /// The button's state in a pane.
 #[derive(Default)]
 pub struct Slot {
-    offered: bool,
     pub on: bool,
-    asked: Option<(String, Arc<Asked>)>,
-    /// Of `asked`, in the view the key names.
-    found: Option<(String, Arc<Found>)>,
-    build: Build<Found>,
+    job: Job<Asked, Found>,
 }
 
 /// A copy of a pane has the button as it was, and searches for itself.
@@ -195,34 +164,13 @@ impl std::fmt::Debug for Slot {
 }
 
 impl Slot {
-    /// Offer the button for the message shown next. `key` names the exchange
-    /// and the selection; `asked` is only called for another one, and neither
-    /// while the button is off.
+    /// Offer the button for the message shown next; see [`Job::offer`].
     pub fn offer(&mut self, key: impl FnOnce() -> String, asked: impl FnOnce() -> Asked) {
-        self.offered = true;
-        if !self.on {
-            self.forget();
-            return;
-        }
-        let key = key();
-        if self.asked.as_ref().is_none_or(|(k, _)| *k != key) {
-            self.asked = Some((key, Arc::new(asked())));
-        }
+        self.job.offer(self.on, key, asked);
     }
 
-    fn forget(&mut self) {
-        self.asked = None;
-        self.found = None;
-        self.build.cancel();
-    }
-
-    /// Whether the button was offered for this frame; the offer is taken.
     pub fn take_offer(&mut self) -> bool {
-        let offered = std::mem::take(&mut self.offered);
-        if !offered {
-            self.forget();
-        }
-        offered
+        self.job.take_offer()
     }
 
     /// The search for the `lines` on screen (`None`: a view without text),
@@ -233,28 +181,21 @@ impl Slot {
         view: &str,
         lines: Option<&Lines<K>>,
     ) -> Option<Arc<Found>> {
-        let (key, asked) = self.asked.as_ref().filter(|_| self.on)?;
-        let key = format!("{view}|{key}");
-        if self.found.as_ref().is_none_or(|(k, _)| *k != key) {
-            self.found = None;
-            let bytes = asked.response.len() + asked.request.len();
-            let rows = if bytes > FRAME_BYTES {
-                FRAME_ROWS + 1
-            } else {
-                0
-            };
-            let (asked, lines) = (asked.clone(), lines.cloned());
-            let make = move |stop: &Stop| find(&asked, lines.as_ref(), stop);
-            let found = self.build.get(ctx, "reflections", &key, rows, make)?;
-            self.found = Some((key, Arc::new(found)));
+        if !self.on {
+            return None;
         }
-        self.found.as_ref().map(|(_, found)| found.clone())
+        let lines = lines.cloned();
+        let bytes = |asked: &Asked| asked.response.len() + asked.request.len();
+        self.job
+            .get(ctx, "reflections", view, bytes, move |asked, stop| {
+                find(asked, lines.as_ref(), stop)
+            })
     }
 
     /// What the button's tooltip says, once the search is done.
     #[cfg(test)]
     pub fn shown(&self) -> Option<Vec<String>> {
-        self.found.as_ref().map(|(_, found)| found.summary())
+        self.job.done().map(|found| found.summary())
     }
 
     pub fn button(&mut self, ui: &mut Ui) {
@@ -269,8 +210,8 @@ impl Slot {
                 return;
             }
             ui.separator();
-            match &self.found {
-                Some((_, found)) => {
+            match self.job.done() {
+                Some(found) => {
                     for line in found.summary() {
                         ui.label(line);
                     }
@@ -390,7 +331,10 @@ mod tests {
     #[test]
     fn a_large_response_does_not_hold_up_the_frame() {
         let ctx = egui::Context::default();
-        let page = format!("HTTP/1.1 200 OK\r\n\r\nalice{}", "x".repeat(FRAME_BYTES));
+        let page = format!(
+            "HTTP/1.1 200 OK\r\n\r\nalice{}",
+            "x".repeat(crate::pane_job::FRAME_BYTES)
+        );
         let mut slot = Slot::default();
         slot.offer(|| unreachable!("off"), || unreachable!("off"));
         assert!(slot.found(&ctx, "raw", NO_LINES).is_none());

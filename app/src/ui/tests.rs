@@ -7047,3 +7047,97 @@ fn repeater_marks_the_reflections_of_the_request_on_screen() {
     painted_frame(&ctx, Vec::new(), &mut app, draw);
     assert_eq!(shown(&app), ["q (URL): 1 match"]);
 }
+
+/// #2093: the "Compare" button marks in the response on screen what differs
+/// from the first, the previous or all other responses of the tab.
+#[test]
+fn repeater_compares_a_response_with_the_others_of_its_tab() {
+    use crate::response_diff::With;
+    let mut app = App::new(net::Shared::in_memory());
+    let page = |date: &str, role: &str| {
+        format!("HTTP/1.1 200 OK\r\nX-Date: {date}\r\n\r\nrole {role} end").into_bytes()
+    };
+    let sent = [page("d1", "guest"), page("d2", "user"), page("d3", "admin")];
+    let entry = |response: &Vec<u8>| {
+        std::sync::Arc::new(net::RepHistoryEntry {
+            request: "GET / HTTP/1.1\r\nHost: a.test\r\n\r\n".into(),
+            response: net::RepHistoryEntry::kept(Some(response)),
+            status: String::new(),
+            request_body: None,
+        })
+    };
+    {
+        let mut reps = app.shared.repeaters.lock();
+        reps.clear();
+        reps.push(net::RepTab {
+            id: 1,
+            name: "1".into(),
+            host: "a.test".into(),
+            port: 80,
+            https: false,
+            request: sent_request(),
+            response: Some(sent[2].clone().into()),
+            result_line: String::new(),
+            history: sent.iter().map(entry).collect(),
+            response_sources: Vec::new(),
+            hist_pos: 2,
+            ws: None,
+        });
+    }
+    fn sent_request() -> String {
+        "GET / HTTP/1.1\r\nHost: a.test\r\n\r\n".into()
+    }
+    let ctx = egui::Context::default();
+    let draw: fn(&mut App, &mut egui::Ui) = repeater::repeater;
+    let left = egui::PointerButton::Primary;
+    let menu = click_text(&ctx, &mut app, draw, theme::icon::GIT_DIFF, left);
+    assert!(menu.iter().any(|(t, _)| t == "First response of the tab"));
+    click_text(&ctx, &mut app, draw, "Previous response", left);
+    assert_eq!(app.repeater.resp_pane.diff.with, Some(With::Previous));
+    let shown = |app: &mut App, with, at: usize| {
+        app.repeater.resp_pane.diff.with = Some(with);
+        {
+            let mut reps = app.shared.repeaters.lock();
+            reps[0].hist_pos = at;
+            reps[0].response = Some(sent[at].clone().into());
+        }
+        painted_frame(&ctx, Vec::new(), app, draw);
+        app.repeater.resp_pane.diff.shown().expect("compared")
+    };
+    assert_eq!(
+        shown(&mut app, With::Previous, 2),
+        ["Compared with the previous response:", "2 changed"]
+    );
+    // The date is another one each time; so is the role in the first two.
+    assert_eq!(
+        shown(&mut app, With::All, 2),
+        [
+            "Compared with the other 2 responses:",
+            "2 greyed out, because they vary"
+        ]
+    );
+    // As a project just opened has it: past its last entry, which it shows.
+    app.shared.repeaters.lock()[0].hist_pos = sent.len();
+    painted_frame(&ctx, Vec::new(), &mut app, draw);
+    assert_eq!(
+        app.repeater.resp_pane.diff.shown().unwrap()[0],
+        "Compared with the other 2 responses:"
+    );
+    assert_eq!(
+        shown(&mut app, With::First, 0),
+        ["The tab has no earlier response."]
+    );
+    assert_eq!(
+        shown(&mut app, With::First, 1),
+        ["Compared with the first response:", "2 changed"]
+    );
+    // One whose send was cancelled half way is not in the history: it comes
+    // after all that was sent, whichever entry was on screen before.
+    app.shared.repeaters.lock()[0].response = Some(page("d3", "admin and more").into());
+    app.repeater.resp_pane.diff.with = Some(With::Previous);
+    painted_frame(&ctx, Vec::new(), &mut app, draw);
+    assert_eq!(
+        app.repeater.resp_pane.diff.shown().unwrap(),
+        ["Compared with the previous response:", "1 only here"]
+    );
+}
