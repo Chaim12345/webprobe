@@ -6,6 +6,7 @@
 use super::*;
 use crate::log_expr::{Compiled, Exchange, LoggerRules, RowVerdict};
 use webprobe_session::history::{Leaving, ProxyHistory, Row, Shot};
+use webprobe_support::body::Body;
 use webprobe_support::logger::{CaptureFilter, CaptureRow, Items, LogEntry, Logger};
 
 /// What a history row says of its exchange, for the Logger row that refers
@@ -42,6 +43,32 @@ impl Items for HistoryItems {
         let item = self.0.row(hist_id);
         item.inspect(|item| fill_from(item, row)).is_some()
     }
+
+    fn messages(&self, hist_id: u64) -> (Option<Body>, Option<Body>) {
+        self.0.row(hist_id).map_or((None, None), messages_of)
+    }
+}
+
+/// The two messages of a history row, for a row of the Logger to keep.
+/// Nothing of a project file is read for them, and no handle into one is
+/// kept: a file that something still reads from copies every message a
+/// save removes. So a message in the on-disk store is its handle, one of a
+/// project file that is at hand is put in the store, and one that would
+/// have to be read is left out. So is an item whose record is still in the
+/// file, which names its messages.
+fn messages_of(item: Row) -> (Option<Body>, Option<Body>) {
+    let kept = |message: Body| {
+        if message.filed_as().is_none() {
+            Some(message)
+        } else {
+            (message.is_at_hand()).then(|| webprobe_support::body::spill(&message))
+        }
+    };
+    if item.is_in() {
+        (kept(item.request()), item.response().and_then(kept))
+    } else {
+        (None, None)
+    }
 }
 
 /// Rows the history removed, by their ids.
@@ -51,6 +78,10 @@ impl Items for Removed {
     fn fill(&self, hist_id: u64, row: &mut LogEntry) -> bool {
         let item = self.0.get(&hist_id);
         item.inspect(|item| fill_from(item, row)).is_some()
+    }
+
+    fn messages(&self, hist_id: u64) -> (Option<Body>, Option<Body>) {
+        (self.0.get(&hist_id).cloned()).map_or((None, None), messages_of)
     }
 }
 
@@ -405,7 +436,7 @@ pub(super) fn log_send(
     {
         return;
     }
-    let keep = |b: &[u8], cap: usize| -> Arc<[u8]> { Arc::from(&b[..b.len().min(cap)]) };
+    let keep = |b: &[u8], cap: usize| Body::from(&b[..b.len().min(cap)]);
     row.truncated = request.len() > request_cap || response.is_some_and(|r| r.len() > response_cap);
     row.param_count = counted_parameters(request);
     row.request = Some(keep(request, request_cap));
@@ -478,6 +509,18 @@ mod tests {
         }
     }
 
+    /// `rows` as they are once their history items have left: each proxied
+    /// row has the two messages of its item, and no longer its number.
+    fn left(shared: &Shared, mut rows: Vec<LogEntry>) -> Vec<LogEntry> {
+        for row in &mut rows {
+            if let Some(item) = row.hist_id.take().and_then(|id| shared.history.get(id)) {
+                row.request = Some(item.req_raw.clone());
+                row.response = item.resp_raw.clone();
+            }
+        }
+        rows
+    }
+
     fn paths(shared: &Shared) -> Vec<String> {
         logger_rows(shared).into_iter().map(|e| e.path).collect()
     }
@@ -530,7 +573,11 @@ mod tests {
         assert_eq!((before[1].https, before[1].param_count), (true, Some(0)));
         assert_eq!(before[1].timing.map(|t| t.sent_ms), Some(2));
         assert_eq!(before[1].mime, "application/json");
+        assert!(before[1].request.is_none(), "read from the item");
 
+        // #2044: its messages too, which the history's store still holds.
+        let before = left(&shared, before);
+        assert!(before[1].response.as_deref().unwrap().ends_with(b"{}"));
         shared.history.clear();
         assert!(!store.lock().logger.refers(), "each row has its copy");
         assert_eq!(logger_rows(&shared), before);
@@ -553,7 +600,8 @@ mod tests {
         let shared = Shared::in_memory();
         (1..=4).for_each(|id| shared.push_history(item(id, &format!("/{id}"))));
         sync_logger(&shared);
-        let before = logger_rows(&shared);
+        let mut before = logger_rows(&shared);
+        before[1] = left(&shared, vec![before[1].clone()]).remove(0);
         let removed = shared.history.remove_where(|e| e.id == 2);
         assert_eq!(logger_rows(&shared), before);
         let own = |shared: &Shared| -> Vec<bool> {
@@ -565,6 +613,7 @@ mod tests {
         };
         assert_eq!(own(&shared), [false, true, false, false]);
         shared.history.restore(removed);
+        before[3] = left(&shared, vec![before[3].clone()]).remove(0);
         shared.history.retain(|e| e.id != 4);
         assert_eq!(logger_rows(&shared), before);
         assert_eq!(own(&shared), [false, true, false, true]);
@@ -580,7 +629,7 @@ mod tests {
         let shared = Shared::in_memory();
         (1..=3).for_each(|id| shared.push_history(item(id, &format!("/{id}"))));
         sync_logger(&shared);
-        let before = logger_rows(&shared);
+        let before = left(&shared, logger_rows(&shared));
         let store = log_store(&shared);
         let mut state = store.lock();
         shared.history.retain(|e| e.id != 1);
@@ -623,8 +672,74 @@ mod tests {
             rows.map(|e| !e.path.is_empty()).collect()
         };
         assert_eq!(own, [false, false, true, true]);
+        let mut cleared = left(&opened, saved[..2].to_vec());
+        cleared.extend_from_slice(&saved[2..]);
         opened.history.clear();
-        assert_eq!(logger_rows(&opened), saved);
+        assert_eq!(logger_rows(&opened), cleared);
+    }
+
+    /// #2044: what a row keeps of the messages of an item that left. They are
+    /// where the history stored them, cut at the Logger's capture sizes and
+    /// counted against its memory limit, as a tool's are.
+    #[test]
+    fn a_row_keeps_the_messages_of_its_item_within_the_loggers_limits() {
+        let shared = Shared::in_memory();
+        let long = |id: u64, len: usize| {
+            let mut e = item(id, &format!("/{id}"));
+            let body = vec![b'a' + id as u8; len];
+            e.resp_raw = Some([&b"HTTP/1.1 200 OK\r\n\r\n"[..], &body].concat().into());
+            e
+        };
+        (1..=3).for_each(|id| shared.push_history(long(id, 3_000)));
+        sync_logger(&shared);
+        let store = log_store(&shared);
+        store.lock().logger.response_cap = 2_000;
+        let stored = shared.history.get(2).unwrap().resp_raw.unwrap();
+        assert!(stored.is_stored(), "in the on-disk store");
+        shared.history.clear();
+        let rows = logger_rows(&shared);
+        let kept = rows[1].response.clone().unwrap();
+        assert_eq!(kept.len(), 2_000);
+        assert_eq!(kept[..], stored[..2_000]);
+        assert!(rows[1].truncated && rows[1].hist_id.is_none());
+        // The same place in the store, not a copy of the bytes.
+        assert_eq!(
+            kept.stored_key().map(|(segment, at, _)| (segment, at)),
+            stored.stored_key().map(|(segment, at, _)| (segment, at))
+        );
+        assert_eq!(
+            rows[1].request.as_deref(),
+            Some(&b"GET / HTTP/1.1\r\n\r\n"[..])
+        );
+        // Past the memory limit the oldest rows lose their messages.
+        (4..=6).for_each(|id| shared.push_history(long(id, 1_000)));
+        sync_logger(&shared);
+        store.lock().logger.memory_limit = 2_500;
+        shared.history.clear();
+        let held: Vec<bool> = (logger_rows(&shared).iter())
+            .map(|row| row.response.is_some())
+            .collect();
+        assert_eq!(held, [false, false, false, false, true, true]);
+        assert_eq!(paths(&shared), ["/1", "/2", "/3", "/4", "/5", "/6"]);
+    }
+
+    /// #2044: the messages of a row whose item left are read by everything
+    /// that reads a row: the filter expression, and the export with bodies.
+    #[test]
+    fn the_messages_of_an_item_that_left_are_read_from_its_row() {
+        let shared = Shared::in_memory();
+        (1..=2).for_each(|id| shared.push_history(item(id, &format!("/{id}"))));
+        sync_logger(&shared);
+        // Another project's rows take the place of these.
+        shared.history.replace_all(vec![item(1, "/other")]);
+        let row = logger_row(&shared, 1).unwrap();
+        assert_eq!(row.path, "/1");
+        let rules = LoggerRules {
+            expression: "response.body contains \"{}\"".into(),
+            ..Default::default()
+        };
+        let verdict = evaluate_logger_row(&shared, &Compiled::new(&rules), &row);
+        assert!(verdict.keep, "the response is the row's own");
     }
 
     /// New history rows are added once and in order, also after earlier
@@ -779,6 +894,66 @@ mod tests {
             ("application/json", length)
         );
         assert_eq!(row.hist_id, Some(1));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// #2044: the items of an opened project leave. Nothing of the file is
+    /// read for it, and no row keeps a handle into the file: a row has the
+    /// messages that were at hand, as copies in the store, and none that
+    /// were still to be read from the file.
+    #[test]
+    fn the_items_of_an_opened_project_leave_without_their_file_being_read() {
+        let name = format!(
+            "wp-logger-left-{}-{:016x}.wpdb",
+            std::process::id(),
+            rand::random::<u64>()
+        );
+        let path = std::env::temp_dir().join(name);
+        let saved = Shared::in_memory();
+        // More than are read in when a project is opened, and than the
+        // Logger lists.
+        let n = 6_000;
+        // Each item has messages of its own: a project keeps one copy of
+        // messages that are the same.
+        saved.history.extend((1..=n).map(|id| {
+            let mut e = item(id, "/p");
+            e.req_raw = format!("GET /p HTTP/1.1\r\nX-Item: {id}\r\n\r\n").into();
+            e.resp_raw = Some(format!("HTTP/1.1 200 OK\r\n\r\nitem {id}").into());
+            e
+        }));
+        let response = saved.history.get(n).unwrap().resp_raw.unwrap().to_vec();
+        crate::project::save(&path, &crate::project::capture_engine(&saved)).unwrap();
+        let data = crate::project::open(&path).unwrap();
+        let shared = Shared::in_memory();
+        let ready = crate::project::prepare_history(&data);
+        shared.history.replace_with(ready);
+        while sync_logger_for_a_frame(&shared) {}
+        // The newest item was looked at: its messages are at hand.
+        let shown = shared.history.entry(n).unwrap();
+        shown.req_raw.read_ahead();
+        shown.resp_raw.as_ref().unwrap().read_ahead();
+        drop(shown);
+        #[cfg(debug_assertions)]
+        let reads = crate::project::db::reads_here();
+        shared.history.clear();
+        #[cfg(debug_assertions)]
+        assert_eq!(crate::project::db::reads_here(), reads);
+        let rows = logger_rows(&shared);
+        assert_eq!(rows.len(), webprobe_support::logger::DEFAULT_CAP);
+        assert!(
+            rows.iter()
+                .all(|row| row.path == "/p" && row.hist_id.is_none())
+        );
+        let (first, last) = (&rows[0], &rows[rows.len() - 1]);
+        assert!(first.request.is_none() && first.response.is_none());
+        assert_eq!(last.response.as_ref().unwrap()[..], response[..]);
+        let messages = (rows.iter()).flat_map(|row| [row.request.as_ref(), row.response.as_ref()]);
+        assert!(
+            messages
+                .flatten()
+                .all(|message| message.filed_as().is_none()),
+            "no row holds the project file open"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
