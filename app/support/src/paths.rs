@@ -233,13 +233,17 @@ impl Lookup {
         self.var("HOME")
     }
 
-    /// Where settings are kept: `$XDG_CONFIG_HOME/webprobe`, else
-    /// `~/.config/webprobe`, else on Windows `%APPDATA%\\webprobe`.
+    /// Where settings are kept: `$WEBPROBE_CONFIG_DIR`, else
+    /// `$XDG_CONFIG_HOME/webprobe`, else `~/.config/webprobe`, else on Windows
+    /// `%APPDATA%\\webprobe`.
     pub fn config_dir(&self) -> Option<PathBuf> {
         self.config_dir_on(cfg!(windows))
     }
 
     fn config_dir_on(&self, windows: bool) -> Option<PathBuf> {
+        if let Some(own) = self.var("WEBPROBE_CONFIG_DIR") {
+            return Some(own);
+        }
         self.var("XDG_CONFIG_HOME")
             .or_else(|| self.home().map(|h| h.join(".config")))
             .or_else(|| self.var("APPDATA").filter(|_| windows))
@@ -432,9 +436,12 @@ impl Lookup {
                 rd.flatten()
                     .map(|e| e.path())
                     .filter(|p| {
+                        // Not its sources or its documentation, which a user
+                        // can download too.
                         p.file_name()
                             .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with("montoya-api-") && n.ends_with(".jar"))
+                            .and_then(|n| n.strip_prefix("montoya-api-")?.strip_suffix(".jar"))
+                            .is_some_and(|v| v.bytes().all(|b| b == b'.' || b.is_ascii_digit()))
                     })
                     .collect()
             })
@@ -1116,6 +1123,21 @@ mod tests {
         assert!(payload_list(&dir, "").is_err());
     }
 
+    /// A run with a settings folder of its own leaves the user's alone.
+    #[test]
+    fn a_settings_folder_of_its_own_comes_first() {
+        let vars = [
+            ("WEBPROBE_CONFIG_DIR", "own"),
+            ("XDG_CONFIG_HOME", "xdg"),
+            ("HOME", "home"),
+        ];
+        let dir = |vars: &[(&'static str, &str)]| {
+            Lookup::with_vars(vars.iter().map(|(k, v)| (*k, PathBuf::from(v)))).config_dir()
+        };
+        assert_eq!(dir(&vars), Some("own".into()));
+        assert_eq!(dir(&vars[1..]), Some(PathBuf::from("xdg").join("webprobe")));
+    }
+
     /// #1791: Windows sets neither `HOME` nor `XDG_CONFIG_HOME`.
     #[test]
     fn windows_has_folders_of_its_own() {
@@ -1289,9 +1311,14 @@ mod tests {
             stale_jar,
             "no capable jar: the first existing candidate stands; Burp's is ignored"
         );
-        // The pinned jar WebProbe downloaded wins over a stale .m2 jar.
+        // What WebProbe downloaded for the user to read is not the API.
         let maven = data.join("maven");
         std::fs::create_dir_all(&maven).unwrap();
+        for kind in ["sources", "javadoc"] {
+            std::fs::write(maven.join(format!("montoya-api-2026.7-{kind}.jar")), "x").unwrap();
+        }
+        assert_eq!(lk.montoya_jar().unwrap(), stale_jar);
+        // The pinned jar WebProbe downloaded wins over a stale .m2 jar.
         let fetched = maven.join("montoya-api-2026.7.jar");
         std::fs::write(&fetched, &capable).unwrap();
         assert_eq!(lk.montoya_jar().unwrap(), fetched);

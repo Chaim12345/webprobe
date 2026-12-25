@@ -1208,7 +1208,12 @@ webprobe-headless tool jwt_decrypt '{"token": "eyJ...", "secret": "password"}'
 own tags. `conversion_tags_edit` lists, defines and removes the project's own
 tags; a tag is text built from other tags and never a program. Sends by
 `repeater_send` and `intruder_attack` expand tags only with their switch on
-(`settings_set`). `docs/CONVERSION-TAGS.md` has the syntax and the tags.
+(`settings_set`). Two more switches, `match_replace_expand_tags` and
+`session_rules_expand_tags`, let the replacement of a match and replace rule
+for requests and the value a session rule sets hold tags; in an options file
+they are `misc.match_replace_expand_conversion_tags` and
+`misc.session_rules_expand_conversion_tags`. `docs/CONVERSION-TAGS.md` has
+the syntax and the tags.
 
 ```sh
 webprobe-headless tool tags_expand '{"text": "sig=<@hmac-sha256(s3cret)>user=alice</@hmac-sha256>"}'

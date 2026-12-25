@@ -551,6 +551,62 @@ pub fn temp_files_page(app: &mut App, ui: &mut Ui) {
     });
 }
 
+pub fn performance_page(app: &mut App, ui: &mut Ui) {
+    title(ui, "Performance");
+    edit_suite(app, ui, |app, ui, s| {
+        let id = egui::Id::unique("perf_dir_on");
+        let text_id = egui::Id::unique("perf_dir_text");
+        let mut on: bool = ui
+            .data_mut(|d| d.get_temp(id))
+            .unwrap_or(!s.perf_dir.is_empty());
+        let mut text: String = ui
+            .data_mut(|d| d.get_temp(text_id))
+            .unwrap_or_else(|| s.perf_dir.clone());
+        ui.checkbox(&mut on, "Log performance data to a local directory:");
+        ui.add_enabled_ui(on, |ui| {
+            crate::file_chooser::path_field(
+                ui,
+                "performance_log_dir",
+                &mut text,
+                "folder",
+                420.0,
+                crate::file_chooser::Mode::Open,
+            );
+        });
+        // Only a folder that exists: a path still being typed starts nothing.
+        let mut chosen = std::path::PathBuf::from(text.trim());
+        if chosen.is_file() {
+            chosen.pop();
+        }
+        let usable = chosen.is_absolute() && chosen.is_dir();
+        s.perf_dir = if on && usable {
+            chosen.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
+        if on && !usable {
+            hint(
+                ui,
+                "Enter the full path of a folder that exists; until then nothing is written.",
+            );
+        } else if on {
+            match app.diag.perf_log.status() {
+                Some(Ok(file)) => hint(ui, &format!("Writing to {}", file.display())),
+                Some(Err(why)) => hint(ui, &format!("Nothing is written: {why}")),
+                None => {}
+            }
+        }
+        hint(
+            ui,
+            "One row of a CSV file every ten seconds: memory, processor time, how long the window took to draw, and the number of messages. It holds no hosts or message contents, and WebProbe sends it to nobody. Each start writes a file of its own.",
+        );
+        ui.data_mut(|d| {
+            d.insert_temp(id, on);
+            d.insert_temp(text_id, text);
+        });
+    });
+}
+
 pub fn backup_page(app: &mut App, ui: &mut Ui) {
     title(ui, "Automatic backup");
     edit_suite(app, ui, |app, ui, s| {

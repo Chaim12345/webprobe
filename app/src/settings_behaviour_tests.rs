@@ -433,8 +433,27 @@ fn the_logger_shows_its_rows_after_the_history_is_cleared_and_in_a_saved_project
 
     app.shared.history.clear();
     assert!(app.shared.history.is_empty());
+    // #2044: the rows have the messages of their items now, and the panes
+    // under the table show those of the row that is selected.
+    let mut before = before;
+    for row in &mut before {
+        row.hist_id = None;
+        row.request = Some(b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n"[..].into());
+        row.response = Some(FINAL.into());
+    }
     assert_eq!(net::logger_rows(&app.shared), before);
     assert_eq!(table(&mut app), [true; 4]);
+    app.log.sel = Some(2);
+    let mut painted = Vec::new();
+    for _ in 0..3 {
+        painted = draw(&ctx, &mut |ui| crate::ui::logger_view(&mut app, ui));
+    }
+    assert!(shows(&painted, "Host: a.example"), "the request");
+    assert!(shows(&painted, "Content-Length: 2"), "the response");
+    // A project does not hold a Logger row's messages, a tool's neither.
+    for row in &mut before {
+        (row.request, row.response) = (None, None);
+    }
     // Saved without the history, they are the Logger's own.
     let data = crate::project_io::project_snapshot(&mut app);
     let mut opened = App::new(net::Shared::in_memory());

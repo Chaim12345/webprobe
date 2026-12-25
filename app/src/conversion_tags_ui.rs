@@ -17,17 +17,36 @@ use crate::dialog::WindowExt as _;
 /// stall every frame.
 const PREVIEW_SHOWN: usize = 64 * 1024;
 
-/// The tool's "Expand conversion tags" project setting.
+/// The place's "Expand conversion tags" project setting.
 pub(crate) fn switch(app: &App, ui: &mut Ui, tool: TagTool) {
     let mut on = tags::switched_on(&app.shared, tool);
-    let response = ui
-        .checkbox(&mut on, "Expand conversion tags")
-        .on_hover_text("Replace tags such as <@base64-encode>text</@base64-encode> when sending");
+    let (label, hover) = match tool {
+        TagTool::Repeater | TagTool::Intruder => (
+            "Expand conversion tags",
+            "Replace tags such as <@base64-encode>text</@base64-encode> when sending",
+        ),
+        TagTool::MatchReplace => (
+            "Expand conversion tags in the replacements of request rules",
+            "Tags such as <@base64-encode>$1</@base64-encode> in a rule's replacement are \
+             converted. A regex group is converted as text; the message itself is never \
+             read for tags",
+        ),
+        TagTool::SessionRules => (
+            "Expand conversion tags in the values rules set",
+            "Tags in the value of \"set header\", \"set cookie\" and \"set parameter\" are \
+             converted, for every tool the rule is for. {name} from a macro and \
+             {request:body}, {request:method}, {request:path}, {request:header:Name} and \
+             {request:param:name} are filled in as text, never read for tags",
+        ),
+    };
+    let response = ui.checkbox(&mut on, label).on_hover_text(hover);
     if response.changed() {
         let mut settings = tool_settings::get(&app.shared);
         match tool {
             TagTool::Repeater => settings.repeater_expand_tags = on,
             TagTool::Intruder => settings.intruder_expand_tags = on,
+            TagTool::MatchReplace => settings.match_replace_expand_tags = on,
+            TagTool::SessionRules => settings.session_rules_expand_tags = on,
         }
         tool_settings::set(&app.shared, settings);
     }
@@ -41,6 +60,11 @@ fn session_id() -> egui::Id {
 /// given a `Ui`, not the session.
 pub(crate) fn publish(ctx: &egui::Context, shared: &Arc<webprobe_core::net::Shared>) {
     ctx.data_mut(|d| d.insert_temp(session_id(), shared.clone()));
+}
+
+/// The session [`publish`] last gave.
+pub(crate) fn session(ctx: &egui::Context) -> Option<Arc<webprobe_core::net::Shared>> {
+    ctx.data(|d| d.get_temp(session_id()))
 }
 
 /// A tag that is not a Decoder operation, by its place in its list.

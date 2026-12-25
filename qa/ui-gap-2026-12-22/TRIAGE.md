@@ -4,8 +4,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 366 |
-| missing | 14 |
+| present | 373 |
+| missing | 7 |
 | not planned | 46 |
 | not a control | 15 |
 
@@ -311,6 +311,9 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | context menu item | Unload | Extensions > Installed [menu on table [Loaded, Type, Name, AI enabled...]] | the "Loaded" box of the row |
 | present | context menu item | Auto-reload when file changes [ ] | Extensions > Installed [menu on table [Loaded, Type, Name, AI enabled...]] | "Reload extension automatically when file changes" |
 | present | label | Burp Extender APIs | Extensions > APIs | the APIs tab |
+| present | button | Download starter project | Extensions > APIs | the APIs tab |
+| present | button | Download interface files | Extensions > APIs | the APIs tab |
+| present | button | Download Javadoc files | Extensions > APIs | the APIs tab |
 | present | column | Loaded | Extensions > Installed | the walk did not open it; the text is in the code of the interface |
 | present | column | Auto-reload | Extensions > Installed | the walk did not open it; the text is in the code of the interface |
 | present | check box | Extension loaded | Extensions > Installed > Details | the walk did not open it; the text is in the code of the interface |
@@ -329,9 +332,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | label | Updated | Extensions > BApp Store | the details of the selected BApp |
 | present | label | Showing all items | Extensions > Bambda library | the walk did not open it; the text is in the code of the interface |
 | present | button | New script | Extensions > Bambda library | the Bambda library's "New" button |
-| missing | button | Download starter project | Extensions > APIs | UG-19 |
-| missing | button | Download interface files | Extensions > APIs | UG-19 |
-| missing | button | Download Javadoc files | Extensions > APIs | UG-19 |
 | not planned | column | AI credits used | Extensions > Installed | WebProbe has no AI credits |
 | not planned | toggle | Featured | Extensions > BApp Store | the store's own editing and ratings |
 | not planned | toggle | Recently updated | Extensions > BApp Store | the store's own editing and ratings |
@@ -423,6 +423,10 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | radio | Ungrouped evidence | Settings [Settings] > Settings > User interface > Display | Appearance, "Evidence groups" |
 | present | label | Evidence groups | Settings [Settings] > Settings > User interface > Display | Appearance, "Evidence groups" |
 | present | radio | Expanded | Settings [Settings] > Settings > User interface > Display | Appearance, "Evidence groups" |
+| present | label | Title bar actions | Settings [Settings] > Settings > User interface > Display | Appearance > Window |
+| present | button | Add action or separator | Settings [Settings] > Settings > User interface > Display | Appearance > Window |
+| present | label | Performance | Settings [Settings] > Settings > Suite > Performance | Suite > Performance: a CSV file of numbers |
+| present | check box | Log performance data to a local directory: | Settings [Settings] > Settings > Suite > Performance | Suite > Performance: a CSV file of numbers |
 | present | button | Choose folder ... | Settings [Settings] > Settings > Suite > Performance | the browse button beside the path |
 | present | radio | Use default system temp directory | Settings [Settings] > Settings > Suite > Temporary files location | an empty "Temporary files location" |
 | present | label | Unrecognized project files | Settings [Settings] > Settings > Suite > Startup behavior | Suite > Startup behavior: asks before a project this computer did not save |
@@ -494,10 +498,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | button | Select file ... | Settings [Settings] > Settings > Extensions > Core extension settings | the browse button beside the path |
 | missing | label | HTML rendering | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | check box | Make additional HTTP requests if required to render the page | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
-| missing | label | Title bar actions | Settings [Settings] > Settings > User interface > Display | UG-19 |
-| missing | button | Add action or separator | Settings [Settings] > Settings > User interface > Display | UG-19 |
-| missing | label | Performance | Settings [Settings] > Settings > Suite > Performance | UG-19 |
-| missing | check box | Log performance data to a local directory: | Settings [Settings] > Settings > Suite > Performance | UG-19 |
 | missing | label | Ruby environment | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | missing | label | Location of JRuby JAR file | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | not planned | button | Expand all | Settings [Settings] > Settings > Tools | the list of settings pages is always open |

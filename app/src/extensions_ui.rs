@@ -187,6 +187,8 @@ pub fn extensions(app: &mut App, ui: &mut Ui) {
                     .color(theme::ink()),
             );
             ui.label(RichText::new("WebProbe extension API v1: any program speaking JSON lines on stdin/stdout can edit or drop requests and responses, report issues of its own declared types and show a tab (docs/extensions.md; example: extensions/examples/marker_reflection.py). Montoya API: Java extensions run against Burp's own Montoya classes through the sidecar JVM (initialize, logging, request/response continue-or-drop). Rust extensions implement ProxyHooks in-process.").size(12.5).color(theme::ink_dim()));
+            ui.add_space(8.0);
+            crate::ext_downloads::buttons(ui);
             api_doc_links(ui);
         }
         3 => bcheck_checks(app, ui),

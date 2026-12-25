@@ -2449,7 +2449,7 @@ pub(crate) const SHARE_COLLECTION_NOTE: &str = "Copy this JSON to share the coll
 /// pane previews a bounded prefix).
 fn logger_response<'a>(
     hist: &'a Option<webprobe_core::body::Body>,
-    tool: &'a Option<std::sync::Arc<[u8]>>,
+    tool: &'a Option<webprobe_core::body::Body>,
 ) -> Option<&'a [u8]> {
     hist.as_deref().or(tool.as_deref())
 }
@@ -2477,7 +2477,7 @@ mod logger_selection_tests {
         let shown = logger_response(&hist, &None).unwrap();
         assert_eq!(shown.as_ptr(), body.as_ptr(), "same bytes, no copy");
         assert_eq!(shown.len(), body.len());
-        let tool: Option<std::sync::Arc<[u8]>> = Some(vec![1u8, 2, 3].into());
+        let tool: Option<webprobe_core::body::Body> = Some(vec![1u8, 2, 3].into());
         assert_eq!(logger_response(&None, &tool), Some(&[1u8, 2, 3][..]));
         assert_eq!(logger_response(&None, &None), None);
     }

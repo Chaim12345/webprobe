@@ -2,7 +2,8 @@
 
 Settings > User interface > Appearance holds everything below. The choices
 are user settings, saved to `ui.json` next to `hotkeys.json`
-(`$XDG_CONFIG_HOME/webprobe/`, else `~/.config/webprobe/`). Starting with
+(`$WEBPROBE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/webprobe/`, else
+`~/.config/webprobe/`). Starting with
 `--use-defaults` (`WEBPROBE_USE_DEFAULTS`) ignores the file. Palette, density
 and font size stay project settings, as before.
 
@@ -72,6 +73,7 @@ per-style sizes below scale on top of it.
 | Clock (UTC) | Shows the time (UTC, hours and minutes) at the right end of the status bar. |
 | Status bar height | Height of the status bar (20 to 60 px). |
 | Title | The project title in the menu bar; `{project}` is replaced by the project's name and an empty title hides it. |
+| Title bar actions | Your own buttons at the right of the menu bar, in your order: any command that can have a hotkey, and separators (at most 20). Those without room are in a "»" menu at the end. |
 | Margin around the tools | Space between the window edges and the tool area (0 to 40 px). |
 | Target site map Inspector open at start | Whether the Target site map's Inspector starts open. |
 | Show notifications | Off stops pop-up notifications; errors still show. |

@@ -202,6 +202,7 @@ pub fn register_runtime() {
     headless::register_browser_crawl();
     bambda_scan::register_post_scan();
     bambda_import::register();
+    conversion_tags::install();
     #[cfg(feature = "wasm-ext")]
     fast_script::register();
     #[cfg(feature = "agent")]
