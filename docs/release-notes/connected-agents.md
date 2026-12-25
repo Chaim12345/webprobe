@@ -18,6 +18,12 @@ refused a call is told why.
 name a client sends about itself. With "Allow access without API key" on, an
 agent can leave its key out, so there is only one row then, for everybody.
 
+**A new key in place of an old one.** When you remove a key that was limited, a
+new key is held back: it may do nothing until you give it the old limits or
+choose its tools. The same holds for access without a key. "Forget" drops the
+limits of the removed key, and new keys may use every tool again.
+`webprobe-headless api` has no window to ask in and does not hold keys back.
+
 **The list of calls** is not saved. It shows numbers, switches, a few short
 words, host names, and addresses without user, password, query and parts of the
 path that could be a token. Of any other text it shows only the length, because

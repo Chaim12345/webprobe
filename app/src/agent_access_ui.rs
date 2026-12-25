@@ -37,9 +37,13 @@ pub(crate) fn show(shared: &Shared, ui: &mut Ui, api: &ApiConfig) {
     if connections.is_empty() {
         hint(ui, "Make an API key above for each agent.");
     }
+    agent_access::hold_new(shared, api);
+    let present: Vec<Connection> = connections.iter().map(|(c, _)| c.clone()).collect();
+    let left = access.left_over(&present);
     for (connection, label) in &connections {
-        ui.push_id(connection, |ui| one(&access, ui, connection, label));
+        ui.push_id(connection, |ui| one(&access, ui, connection, label, &left));
     }
+    removed(&access, ui, &left);
     if api.insecure_mode {
         hint(
             ui,
@@ -55,23 +59,17 @@ pub(crate) fn show(shared: &Shared, ui: &mut Ui, api: &ApiConfig) {
 
 /// The connections there can be, with what the page calls them.
 fn connections(api: &ApiConfig) -> Vec<(Connection, String)> {
-    if api.insecure_mode {
-        return vec![(Connection::Keyless, "without a key".to_string())];
-    }
-    api.keys
-        .iter()
-        .map(|key| {
-            // As the list of keys above shows it.
-            let start: String = key.chars().take(4).collect();
-            (Connection::of_key(key), format!("{start}..."))
-        })
-        .collect()
+    let label = |i: usize| match api.keys.get(i).filter(|_| !api.insecure_mode) {
+        // As the list of keys above shows it.
+        Some(key) => format!("{}...", key.chars().take(4).collect::<String>()),
+        None => "without a key".to_string(),
+    };
+    let all = agent_access::connections(api).into_iter().enumerate();
+    all.map(|(i, c)| (c, label(i))).collect()
 }
 
-fn save(access: &AgentAccess, connection: &Connection, setup: Setup) {
-    // One that says nothing is one nobody has set up.
-    let setup = (setup != Setup::default()).then_some(setup);
-    if let Err(e) = access.set(connection, setup) {
+fn saved(result: Result<(), agent_access::FileError>) {
+    if let Err(e) = result {
         toast(
             Level::Error,
             format!("The change holds until WebProbe is closed, but was not saved: {e}"),
@@ -79,9 +77,78 @@ fn save(access: &AgentAccess, connection: &Connection, setup: Setup) {
     }
 }
 
-fn one(access: &AgentAccess, ui: &mut Ui, connection: &Connection, label: &str) {
+/// A new connection, and limits of a removed key that may be meant for it.
+/// True when it was given one of those.
+fn ask(
+    access: &AgentAccess,
+    ui: &mut Ui,
+    connection: &Connection,
+    setup: &mut Setup,
+    left: &[(String, Setup)],
+) -> bool {
+    ui.colored_label(
+        theme::warn(),
+        "New, and held back: choose its tools, or give it the limits of a key you removed.",
+    );
+    let mut taken = false;
+    ui.horizontal_wrapped(|ui| {
+        for (id, old) in left {
+            if ui
+                .button(format!("Use the limits of {}", title(id, old)))
+                .clicked()
+            {
+                saved(access.take_over(connection, id));
+                taken = true;
+            }
+        }
+        if ui.button("Allow all tools").clicked() {
+            setup.undecided = false;
+        }
+    });
+    taken
+}
+
+/// What a removed key is called.
+fn title(id: &str, setup: &Setup) -> String {
+    if setup.name.is_empty() {
+        let end: String = id.chars().skip(7).take(8).collect();
+        format!("a removed key ({end})")
+    } else {
+        format!("\"{}\"", setup.name)
+    }
+}
+
+fn removed(access: &AgentAccess, ui: &mut Ui, left: &[(String, Setup)]) {
+    if left.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.label(
+        "Limits of removed keys. While there are any, a new key is held back until you choose.",
+    );
+    for (id, setup) in left {
+        ui.horizontal(|ui| {
+            ui.label(title(id, setup));
+            if ui.small_button("Forget").clicked() {
+                saved(access.forget(id));
+            }
+        });
+    }
+}
+
+fn one(
+    access: &AgentAccess,
+    ui: &mut Ui,
+    connection: &Connection,
+    label: &str,
+    left: &[(String, Setup)],
+) {
     let mut setup = access.setup(connection).unwrap_or_default();
     let before = setup.clone();
+    if setup.undecided && ask(access, ui, connection, &mut setup, left) {
+        // It has another setup now; the next frame shows it.
+        return;
+    }
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).monospace().color(theme::ink()));
         name_field(ui, &mut setup.name);
@@ -95,7 +162,11 @@ fn one(access: &AgentAccess, ui: &mut Ui, connection: &Connection, label: &str) 
     });
     ui.horizontal(|ui| {
         ui.label("Tools:");
-        if ui.radio(setup.tools.is_none(), "All").clicked() {
+        if ui
+            .radio(setup.tools.is_none() && !setup.undecided, "All")
+            .clicked()
+        {
+            setup.undecided = false;
             setup.tools = None;
         }
         let read_only = agent_access::read_only_tools();
@@ -123,7 +194,9 @@ fn one(access: &AgentAccess, ui: &mut Ui, connection: &Connection, label: &str) 
             .show(ui, |ui| choose(ui, setup.tools.get_or_insert_default()));
     }
     if setup != before {
-        save(access, connection, setup);
+        // Choosing tools answers the question a new key raises.
+        setup.undecided &= setup.tools == before.tools;
+        saved(access.set(connection, Some(setup)));
     }
 }
 
@@ -201,6 +274,7 @@ fn ended(call: &Call) -> String {
         Ended::Ok => format!("done, {} ms", call.ms),
         Ended::Failed => format!("failed, {} ms", call.ms),
         Ended::Refused(agent_access::Refusal::Paused) => "refused: paused".into(),
+        Ended::Refused(agent_access::Refusal::Undecided) => "refused: not chosen yet".into(),
         Ended::Refused(agent_access::Refusal::NotAllowed(_)) => "refused: not allowed".into(),
         Ended::Refused(agent_access::Refusal::Unreadable(_)) => {
             "refused: the settings cannot be read".into()
@@ -281,18 +355,24 @@ mod tests {
         assert_eq!(connections(&api).len(), 1);
     }
 
+    /// The page holds a new key back before the service hears from it.
     #[test]
-    fn a_setup_that_says_nothing_is_forgotten() {
+    fn a_key_in_place_of_a_limited_one_is_held_back() {
         let shared = Shared::in_memory();
         let access = access(&shared);
-        let one = Connection::of_key("one");
-        let paused = Setup {
-            paused: true,
+        let old = Setup {
+            name: "Report helper".into(),
+            tools: Some(BTreeSet::new()),
             ..Setup::default()
         };
-        save(&access, &one, paused.clone());
-        assert_eq!(access.setup(&one), Some(paused));
-        save(&access, &one, Setup::default());
-        assert_eq!(access.setup(&one), None);
+        assert_eq!(title("sha256:0123456789", &old), "\"Report helper\"");
+        access.set(&Connection::of_key("old"), Some(old)).unwrap();
+        let api = ApiConfig {
+            keys: vec!["new-key".into()],
+            ..Default::default()
+        };
+        agent_access::hold_new(&shared, &api);
+        let new = access.setup(&Connection::of_key("new-key")).unwrap();
+        assert!(new.undecided);
     }
 }

@@ -665,6 +665,8 @@ pub(crate) fn start_rest_api(app: &mut App) {
         return;
     }
     let definitions = webprobe_report::report::KnowledgeBase::discover().rest_api_definitions();
+    #[cfg(feature = "agent")]
+    webprobe_core::agent_access::hold_new(&app.shared, &api);
     match webprobe_core::rest_api::start(&app.shared, &api, definitions) {
         Ok(address) => {
             state.config.lock().enabled = true;

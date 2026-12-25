@@ -6,7 +6,7 @@ fn only(tools: &[&str]) -> Setup {
     Setup {
         name: "an agent".into(),
         tools: Some(tools.iter().map(|t| (*t).to_string()).collect()),
-        paused: false,
+        ..Setup::default()
     }
 }
 
@@ -410,4 +410,43 @@ fn read_only_is_what_changes_and_sends_nothing() {
     ] {
         assert!(!tools.contains(tool), "{tool}");
     }
+}
+
+/// A key in place of a limited one does not start with every tool.
+#[test]
+fn a_new_key_waits_for_the_user_when_a_limited_one_is_gone() {
+    let access = AgentAccess::with_file(None);
+    let (old, new) = (Connection::of_key("old"), Connection::of_key("new"));
+    let present = [new.clone(), Connection::Keyless];
+    // Nothing was limited: as before.
+    access.set(&old, Some(Setup::default())).unwrap();
+    access.hold_new(&present).unwrap();
+    assert_eq!(access.check(&new, "fuzz"), Ok(()));
+    assert_eq!(access.setup(&new), None);
+
+    // The old key is limited and there: another one is simply another one.
+    access.set(&old, Some(only(&["issues_list"]))).unwrap();
+    access.hold_new(&[old.clone(), new.clone()]).unwrap();
+    assert_eq!(access.check(&new, "fuzz"), Ok(()));
+
+    // It is gone.
+    access.hold_new(&present).unwrap();
+    assert_eq!(access.check(&new, "issues_list"), Err(Refusal::Undecided));
+    let keyless = access.check(&Connection::Keyless, "issues_list");
+    assert_eq!(keyless, Err(Refusal::Undecided));
+    let left = access.left_over(&present);
+    assert_eq!(left.len(), 1);
+    // The user gives it the old limits.
+    access.take_over(&new, &left[0].0).unwrap();
+    assert_eq!(access.check(&new, "issues_list"), Ok(()));
+    assert!(access.check(&new, "fuzz").is_err());
+    assert!(access.left_over(&present).is_empty());
+    // Or all tools, which is a choice and is not asked for again.
+    let all = Connection::Keyless;
+    access.set(&all, Some(Setup::default())).unwrap();
+    access.set(&old, Some(paused())).unwrap();
+    access.hold_new(&present).unwrap();
+    assert_eq!(access.check(&all, "fuzz"), Ok(()));
+    access.forget(&key_id("old")).unwrap();
+    assert!(access.left_over(&present).is_empty());
 }

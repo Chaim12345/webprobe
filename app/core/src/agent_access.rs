@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 
 use crate::agent::artex::catalog;
 use crate::agent::artex::model::ToolSpec;
+use crate::burp_config::ApiConfig;
 use crate::net::Shared;
 use webprobe_support::sync::Mutex;
 
@@ -62,11 +63,15 @@ impl Connection {
     }
 }
 
-/// What stands for an API key where the key itself has no place.
+const KEY_ID: &str = "sha256:";
+
+/// What stands for an API key where the key itself has no place. It is made
+/// from the key that the REST API has already found to be right, in
+/// constant time, so looking it up tells a caller nothing about a key.
 pub fn key_id(key: &str) -> String {
     let digest = Sha256::digest(key.as_bytes());
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    format!("sha256:{hex}")
+    format!("{KEY_ID}{hex}")
 }
 
 /// What the user set up for a connection.
@@ -81,6 +86,17 @@ pub struct Setup {
     pub tools: Option<BTreeSet<String>>,
     #[serde(default)]
     pub paused: bool,
+    /// A new connection for which the user has not chosen yet, see
+    /// [`AgentAccess::hold_new`]. It may do nothing until then.
+    #[serde(default)]
+    pub undecided: bool,
+}
+
+impl Setup {
+    /// It keeps the connection from something.
+    pub fn limits(&self) -> bool {
+        self.paused || self.tools.is_some()
+    }
 }
 
 /// Why the setups cannot be read or saved.
@@ -152,6 +168,16 @@ pub fn use_user_file(file: Option<PathBuf>) {
 /// that is opened, by an agent too, must not bring other rights along.
 pub fn default_user_file() -> Option<PathBuf> {
     webprobe_support::paths::config_dir().map(|dir| dir.join("agent-connections.json"))
+}
+
+fn left_over(by_id: &BTreeMap<String, Setup>, present: &[Connection]) -> Vec<(String, Setup)> {
+    by_id
+        .iter()
+        // Only keys go away; the other two are always possible.
+        .filter(|(id, setup)| id.starts_with(KEY_ID) && setup.limits())
+        .filter(|(id, _)| present.iter().all(|c| c.id() != id.as_str()))
+        .map(|(id, setup)| (id.clone(), setup.clone()))
+        .collect()
 }
 
 #[derive(Default)]
@@ -264,6 +290,10 @@ pub enum Refusal {
         "the user has paused this connection in WebProbe; nothing was done. Wait until they let it go on"
     )]
     Paused,
+    #[error(
+        "the user has not chosen yet in WebProbe what this new connection may do; nothing was done"
+    )]
+    Undecided,
     #[error("the user does not allow this connection the tool {0}; nothing was done")]
     NotAllowed(String),
     #[error("WebProbe cannot read which tools this connection may use, so it may use none: {0}")]
@@ -298,23 +328,13 @@ impl AgentAccess {
     /// must not depend on the disk.
     pub fn set(&self, connection: &Connection, setup: Option<Setup>) -> Result<(), FileError> {
         let paused = setup.as_ref().is_some_and(|s| s.paused);
-        let saved = {
-            let mut setups = self.setups.lock();
-            if !setups.unsaved {
-                setups.reload();
-            }
+        let id = connection.id().to_string();
+        let saved = self.change(|by_id| {
             match setup {
-                Some(setup) => setups.by_id.insert(connection.id().to_string(), setup),
-                None => setups.by_id.remove(connection.id()),
+                Some(setup) => by_id.insert(id, setup),
+                None => by_id.remove(&id),
             };
-            let saved = match (&setups.unreadable, &setups.file) {
-                (Some(e), _) => Err(e.clone()),
-                (None, Some(file)) => write(file, &setups.by_id),
-                (None, None) => Ok(()),
-            };
-            setups.unsaved = setups.unreadable.is_none() && saved.is_err();
-            saved
-        };
+        });
         if paused {
             for call in self.running.lock().iter() {
                 if call.connection == *connection {
@@ -323,6 +343,76 @@ impl AgentAccess {
             }
         }
         saved
+    }
+
+    /// Change the setups in one step, and save them.
+    fn change(&self, change: impl FnOnce(&mut BTreeMap<String, Setup>)) -> Result<(), FileError> {
+        {
+            let mut setups = self.setups.lock();
+            if !setups.unsaved {
+                setups.reload();
+            }
+            change(&mut setups.by_id);
+            let saved = match (&setups.unreadable, &setups.file) {
+                (Some(e), _) => Err(e.clone()),
+                (None, Some(file)) => write(file, &setups.by_id),
+                (None, None) => Ok(()),
+            };
+            setups.unsaved = setups.unreadable.is_none() && saved.is_err();
+            saved
+        }
+    }
+
+    /// The setups that limit a connection that is not among `present`: of a
+    /// key that was removed.
+    pub fn left_over(&self, present: &[Connection]) -> Vec<(String, Setup)> {
+        let setups = self.setups.lock();
+        left_over(&setups.by_id, present)
+    }
+
+    /// Hold back each of `present` that nobody has set up, when limits of a
+    /// key that is gone are left over: the new one may be in its place, and
+    /// must not start with every tool without a word. Where nothing was
+    /// limited, a new connection may do all, as before. For a program with a
+    /// window, where the user can choose.
+    pub fn hold_new(&self, present: &[Connection]) -> Result<(), FileError> {
+        let new = |by_id: &BTreeMap<String, Setup>| -> Vec<String> {
+            if left_over(by_id, present).is_empty() {
+                return Vec::new();
+            }
+            let ids = present.iter().map(Connection::id);
+            ids.filter(|id| !by_id.contains_key(*id))
+                .map(str::to_string)
+                .collect()
+        };
+        if new(&self.setups.lock().by_id).is_empty() {
+            return Ok(());
+        }
+        self.change(|by_id| {
+            for id in new(by_id) {
+                let held = Setup {
+                    undecided: true,
+                    ..Setup::default()
+                };
+                by_id.insert(id, held);
+            }
+        })
+    }
+
+    /// Give `connection` the setup that `left` has, which is then gone.
+    pub fn take_over(&self, connection: &Connection, left: &str) -> Result<(), FileError> {
+        self.change(|by_id| {
+            if let Some(setup) = by_id.remove(left) {
+                by_id.insert(connection.id().to_string(), setup);
+            }
+        })
+    }
+
+    /// Forget the setup of a key that is gone.
+    pub fn forget(&self, left: &str) -> Result<(), FileError> {
+        self.change(|by_id| {
+            by_id.remove(left);
+        })
     }
 
     /// Whether `connection` may call `tool` now.
@@ -336,6 +426,9 @@ impl AgentAccess {
         };
         if setup.paused {
             return Err(Refusal::Paused);
+        }
+        if setup.undecided {
+            return Err(Refusal::Undecided);
         }
         match &setup.tools {
             Some(tools) if !tools.contains(tool) => Err(Refusal::NotAllowed(tool.to_string())),
@@ -406,6 +499,24 @@ impl Drop for Begun<'_> {
             call.ended = self.ended.clone();
             call.ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         }
+    }
+}
+
+/// The connections an API with these settings can have.
+pub fn connections(api: &ApiConfig) -> Vec<Connection> {
+    if api.insecure_mode {
+        return vec![Connection::Keyless];
+    }
+    api.keys.iter().map(|k| Connection::of_key(k)).collect()
+}
+
+/// [`AgentAccess::hold_new`] for the connections of `api`, before a program
+/// with a window starts it.
+pub fn hold_new(shared: &Shared, api: &ApiConfig) {
+    if let Err(e) = access(shared).hold_new(&connections(api)) {
+        shared.log(&format!(
+            "Connected agents: a new API key is held back, which was not saved: {e}"
+        ));
     }
 }
 
