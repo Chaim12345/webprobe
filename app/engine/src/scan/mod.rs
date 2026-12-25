@@ -93,6 +93,9 @@ pub use checks_csrf::*;
 mod checks_link_file;
 pub use checks_link_file::*;
 
+mod url_part;
+pub use url_part::*;
+
 mod checks_ssi_ssti;
 pub use checks_ssi_ssti::*;
 

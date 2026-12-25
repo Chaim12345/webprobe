@@ -1333,9 +1333,12 @@ impl PointCheck for PathTraversal {
             let rp = util::parse_http(&resp);
             Some(String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]).into_owned())
         };
-        if let Some(hit) =
-            run_traversal_check(&ip.value, &cx.baseline.body, cx.settings.speed, send)
-        {
+        if let Some(hit) = run_traversal_check(
+            &ip.decoded_value(),
+            &cx.baseline.body,
+            cx.settings.speed,
+            send,
+        ) {
             let control = traversal_control(&hit.payload);
             cx.report(vec![mk_point(
                 "File path traversal",
@@ -1404,7 +1407,7 @@ impl PointCheck for LinkManipulation {
             let new_req = inject_payload(&cx.req, ip, payload);
             rec.send(cx, payload, new_req.as_bytes())
         };
-        if let Some(hit) = run_link_manip_check(&ip.value, send) {
+        if let Some(hit) = run_link_manip_check(&ip.decoded_value(), send) {
             cx.report(vec![
                 mk_point(
                     "Link manipulation (reflected)",
@@ -1475,7 +1478,8 @@ macro_rules! g11_reflected_check {
                     let new_req = inject_payload(&cx.req, ip, &payload);
                     rec.send(cx, payload, new_req.as_bytes())
                 };
-                if let Some((payload, context, _resp)) = $runner(send) {
+                let hit = $runner(&ip.decoded_value(), &cx.baseline.raw, send);
+                if let Some((payload, context, _resp)) = hit {
                     cx.report(vec![
                         mk_point(
                             $issue,
@@ -1512,7 +1516,7 @@ g11_reflected_check!(
     "Client-side HTTP parameter pollution (reflected)",
     "low",
     crate::scan::run_hpp_reflected,
-    "Client-side HTTP parameter pollution (reflected), burp.Zb_5 -> Zi4q, KB 00501400: a `<random3>&<random3>` pair (the stripped suffix is omitted, not established) must reflect in a URL-bearing attribute (href/src/action/formaction), JavaScript string or response header. Severity Low (KB); confidence not established: Tentative (a single contextual reflection, no confirmation probe)."
+    "Client-side HTTP parameter pollution (reflected), burp.Zb_5 -> Zi4q, KB 00501400: an `a&b=1` pair must add a parameter to the query of a link, a form target, a redirect or a URL in a script. Severity Low (KB); confidence not established: Tentative (a single contextual reflection, no confirmation probe)."
 );
 g11_reflected_check!(
     FormActionHijacking,
@@ -1520,7 +1524,7 @@ g11_reflected_check!(
     "Form action hijacking (reflected)",
     "medium",
     crate::scan::run_form_action_reflected,
-    "Form action hijacking (reflected), burp.Zb_5 -> Zc51, KB 00501500: an injected URL must reflect as a form's action or an element's formaction. Severity Medium (KB); confidence not established: Tentative (single request, no confirmation)."
+    "Form action hijacking (reflected), burp.Zb_5 -> Zc51, KB 00501500: an injected URL must become the site or path of a form's action or an element's formaction. Severity Medium (KB); confidence not established: Tentative (single request, no confirmation)."
 );
 
 /// File path manipulation (burp.Zsl1).
@@ -1575,12 +1579,13 @@ impl PointCheck for FilePathManipulation {
             let new_req = inject_payload(&cx.req, ip, payload);
             rec.send(cx, payload, new_req.as_bytes())
         };
+        let value = ip.decoded_value();
         if let Some(hit) =
-            run_file_path_manip_check(&ip.value, &cx.baseline.raw, cx.settings.accuracy, &mut send)
+            run_file_path_manip_check(&value, &cx.baseline.raw, cx.settings.accuracy, &mut send)
         {
             // burp.Zsl1.java:111-128,179-203: demonstrate impact by pulling
             // one of Burp's known files from the selected directory.
-            let known = known_file_follow_up(&ip.value, &cx.baseline.raw, &mut send);
+            let known = known_file_follow_up(&value, &cx.baseline.raw, &mut send);
             let detail = match &known {
                 Some(k) => format!(
                     "Same-file paths like {:?} and bogus paths like {:?} gave consistently different responses: the parameter selects a file (attributes: {:?}). The known file {} was retrieved with {:?} (marker {:?}, absent from the {:?} control).",
@@ -1599,7 +1604,9 @@ impl PointCheck for FilePathManipulation {
             cx.report(vec![
                 mk_point(
                     "File path manipulation",
-                    "high",
+                    // A way to other files is a weakness; that the value is
+                    // part of a path is not one yet.
+                    if known.is_some() { "high" } else { "info" },
                     "Firm",
                     &cx.entry,
                     ip,
@@ -2255,12 +2262,8 @@ g11_stored_check!(
     "low",
     "Tentative",
     crate::scan::g11_hpp_probes(),
-    |resp: &[u8], probe: &str| crate::scan::g11_stored_context_hit(
-        resp,
-        probe,
-        crate::scan::g11_hpp_match
-    ),
-    "Client-side HTTP parameter pollution (stored), burp.Zb_5 -> Zi4q, KB 00501401: the `<random3>&<random3>` probe (the stripped suffix is omitted, not established) must be returned in a URL-bearing attribute (href/src/action/formaction), JavaScript string or response header of the retrieval response. Severity Low (KB); confidence not established: Tentative (retrieval proves storage, not exploitability)."
+    crate::scan::added_parameter,
+    "Client-side HTTP parameter pollution (stored), burp.Zb_5 -> Zi4q, KB 00501401: an `a&b=1` pair must add a parameter to the query of a URL in the retrieval response. Severity Low (KB); confidence not established: Tentative (retrieval proves storage, not exploitability)."
 );
 g11_stored_check!(
     FormActionHijackingStored,
@@ -2269,11 +2272,7 @@ g11_stored_check!(
     "medium",
     "Tentative",
     crate::scan::g11_form_action_probes(),
-    |resp: &[u8], probe: &str| crate::scan::g11_stored_context_hit(
-        resp,
-        probe,
-        crate::scan::g11_form_action_match
-    ),
+    crate::scan::form_led_elsewhere,
     "Form action hijacking (stored), burp.Zb_5 -> Zc51, KB 00501501: the injected URL must be returned as a form's action or an element's formaction in the retrieval response. Severity Medium (KB); confidence not established: Tentative (retrieval proves storage, not exploitability)."
 );
 
@@ -2707,7 +2706,7 @@ impl PointCheck for OpenRedirect {
             let new_req = inject_payload(&cx.req, ip, payload);
             rec.send(cx, payload, new_req.as_bytes())
         };
-        if let Some(hit) = run_open_redirect_check(&ip.value, cx.settings.speed, send) {
+        if let Some(hit) = run_open_redirect_check(&ip.decoded_value(), cx.settings.speed, send) {
             cx.report(vec![
                 mk_point(
                     "Open redirection (reflected)",

@@ -348,7 +348,7 @@ impl PointCheck for ServerSideJsInjection {
             webprobe_variations::Accuracy::Normal => 3,
             webprobe_variations::Accuracy::MinimizeFalsePositives => 6,
         };
-        let kind = ValueKind::of(&ip.value, crate::scan::insertion::value_is_json);
+        let kind = ValueKind::of(&ip.decoded_value(), crate::scan::insertion::value_is_json);
         let list = ssjs::payloads(&ip.value, speed, kind);
         let mut sender = PointSender::new(cx, ip, &cfg);
         let mut canary = || crate::scan::active_checks::rnd_alnum(5);

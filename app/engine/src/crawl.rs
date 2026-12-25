@@ -303,9 +303,12 @@ pub fn crawl_single(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
         return Vec::new();
     }
     let (https, rest) = split_scheme(url);
-    let (authority, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, "/"),
+    let rest = rest.split('#').next().unwrap_or_default();
+    let (authority, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let path = &if path.starts_with('/') {
+        path.to_string()
+    } else {
+        format!("/{path}")
     };
     let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
     vec![fetch(

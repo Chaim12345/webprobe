@@ -38,7 +38,7 @@ pub fn known_file_found(resp: &[u8], ct_word: &str) -> bool {
             .is_some_and(|ct| ct.to_ascii_lowercase().contains(ct_word))
 }
 
-fn content_type(resp: &[u8]) -> String {
+pub(crate) fn content_type(resp: &[u8]) -> String {
     webprobe_support::util::get_header(
         &webprobe_support::util::parse_http(resp).headers,
         "Content-Type",

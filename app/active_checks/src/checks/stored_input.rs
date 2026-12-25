@@ -83,7 +83,7 @@ impl StoredCheck for OpenRedirectionStored {
             record(chain.into_iter().next())
         };
         let speed = ScanSpeed::from_u8(crate::scan_config::run_speed(&cx.shared));
-        if let Some(hit) = run_open_redirect_check(&ip.value, speed, send) {
+        if let Some(hit) = run_open_redirect_check(&ip.decoded_value(), speed, send) {
             let log = log.borrow();
             let ev: Vec<ScanEvidence> = log.iter().rev().take(2).rev().cloned().collect();
             cx.report(vec![

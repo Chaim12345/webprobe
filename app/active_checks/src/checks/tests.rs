@@ -4969,9 +4969,11 @@ fn r10_file_path_manip_pulls_a_known_file() {
         "/view?file=img/logo.png",
         req,
     );
-    let Some((.., detail)) = got.iter().find(|(n, ..)| n == "File path manipulation") else {
+    let Some((_, severity, _, detail)) = got.iter().find(|(n, ..)| n == "File path manipulation")
+    else {
         panic!("differential must report: {got:?}");
     };
+    assert_eq!(severity, "info", "a value in a path, and no other file");
     assert!(!detail.contains("known file"), "no retrieval: {detail}");
     let seen = seen.lock();
     for f in ["img/Web.config", "img/WEB-INF/web.xml", "img/.htaccess"] {
@@ -4988,6 +4990,87 @@ fn r10_file_path_manip_pulls_a_known_file() {
             "no marker hit, no control: {f}X: {seen:?}"
         );
     }
+}
+
+/// A server that answers `answer(value)` for the decoded `v` parameter.
+fn value_lab(answer: impl Fn(&str) -> (String, String) + Send + Sync + 'static) -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    lab_serve(l, move |_method, target, _raw| {
+        let query = target.split_once('?').map_or("", |(_, q)| q);
+        let v = query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("v="))
+            .unwrap_or_default();
+        let (head, body) = answer(&util::url_decode(&v.replace('+', " ")));
+        format!(
+            "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    })
+}
+
+/// The names of the issues `check` reports for `GET /p?v=value`.
+fn names_for(port: u16, check: &str, value: &str) -> Vec<String> {
+    let path = format!("/p?v={value}");
+    let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    lab_scan_full(port, &[check], "GET", &path, req)
+        .into_iter()
+        .map(|(name, ..)| name)
+        .collect()
+}
+
+/// #2183: a browser sends a URL in a parameter encoded, and the checks that
+/// build on the value need the URL itself. This server takes every address
+/// that starts like its client's.
+#[test]
+fn an_encoded_url_value_is_read_as_the_url() {
+    crate::test_checks();
+    let port = value_lab(|v| {
+        if v.starts_with("https://client.example") {
+            (format!("302 Found\r\nLocation: {v}"), String::new())
+        } else {
+            ("400 Bad Request".into(), "unknown client".into())
+        }
+    });
+    for value in [
+        "https://client.example/callback",
+        "https%3A%2F%2Fclient.example%2Fcallback",
+    ] {
+        let got = names_for(port, "active.open-redirection", value);
+        assert!(
+            got.iter().any(|n| n.starts_with("Open redirection")),
+            "{value}: {got:?}"
+        );
+    }
+}
+
+/// #2183: a file is as often chosen by a plain word as by a path.
+#[test]
+fn a_plain_word_can_choose_a_file() {
+    crate::test_checks();
+    let files = |v: &str| {
+        let parts: Vec<&str> = v
+            .split(['/', '\\'])
+            .filter(|s| !s.is_empty() && *s != ".")
+            .collect();
+        if parts == ["carlos"] {
+            ("200 OK".into(), "the notes of carlos ".repeat(20))
+        } else {
+            ("404 Not Found".into(), "no such file".into())
+        }
+    };
+    let check = "active.file-path-manipulation";
+    let got = names_for(value_lab(files), check, "carlos");
+    assert_eq!(got, ["File path manipulation"]);
+    // A name looked up as it is: every variant is an unknown one.
+    let names = |v: &str| {
+        if v == "carlos" {
+            ("200 OK".into(), "the notes of carlos ".repeat(20))
+        } else {
+            ("404 Not Found".into(), "no such user".into())
+        }
+    };
+    assert!(names_for(value_lab(names), check, "carlos").is_empty());
 }
 
 /// R-10 follow-up: the cross-domain policy checks against a live lab.
