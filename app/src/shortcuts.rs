@@ -78,7 +78,7 @@ pub const ACTIONS: &[ActionDef] = &[
     a(
         "explain_this",
         "Explain selected text",
-        "Burp AI",
+        "WebProbe AI",
         "Ctrl+E",
         Support::Wired,
     ),
@@ -386,15 +386,15 @@ pub const ACTIONS: &[ActionDef] = &[
     ),
     a(
         "send_to_burp_at",
-        "Send to Burp AI",
-        "Burp AI",
+        "Send to WebProbe AI",
+        "WebProbe AI",
         "Ctrl+G",
         Support::Wired,
     ),
     a(
         "open_burp_at",
-        "Send to Burp AI",
-        "Burp AI",
+        "Go to WebProbe AI",
+        "WebProbe AI",
         "Ctrl+Shift+G",
         Support::Wired,
     ),

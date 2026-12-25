@@ -197,6 +197,7 @@ fn legacy_scan_check_runs_in_real_passive_and_active_scans() {
         tap: None,
         library_jars: Vec::new(),
         python: Default::default(),
+        jruby_jar: None,
     };
     let sc = Arc::new(
         JavaSidecar::spawn_opts(
@@ -415,6 +416,7 @@ fn legacy_payload_offsets_of_a_body_point_cover_only_the_payload() {
         tap: None,
         library_jars: Vec::new(),
         python: Default::default(),
+        jruby_jar: None,
     };
     let sc = Arc::new(
         JavaSidecar::spawn_opts(
@@ -827,6 +829,7 @@ fn stage4_scan_checks_and_engine_calls() {
         tap: None,
         library_jars: Vec::new(),
         python: Default::default(),
+        jruby_jar: None,
     };
     let sc = Arc::new(
         JavaSidecar::spawn_opts(
