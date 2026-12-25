@@ -16,12 +16,13 @@ pub fn client_gone<S: ProxyIo>(stream: &S) -> bool {
     gone
 }
 
-/// A client's request with Burp's proxy.miscellaneous edits of incoming
-/// requests, which come first: the extensions, interception, history and the
-/// server all see the edited request.
+/// A client's request without the address a proxy gets
+/// ([`without_proxy_address`]) and with Burp's proxy.miscellaneous edits of
+/// incoming requests, which come first: the extensions, interception, history
+/// and the server all see the edited request.
 pub fn incoming_request(shared: &Shared, req: Vec<u8>) -> Vec<u8> {
     let edits = incoming_request_edits(shared);
-    let req = edits.apply(req);
+    let req = edits.apply(without_proxy_address(req));
     let unpacked = edits.unpack_requests.then(|| unpacked_request(&req));
     unpacked.flatten().unwrap_or(req)
 }
