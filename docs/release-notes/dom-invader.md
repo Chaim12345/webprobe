@@ -19,6 +19,16 @@ A message can be changed and sent again: edit the data and the origin and press 
 
 At most 100 messages a document and 4000 characters a message are kept. Data that is neither text nor JSON is not shown.
 
+## Prototype pollution
+
+A page that copies a part of its address into an object key by key can be made to write to `Object.prototype`, which every object inherits from. "Pollution test" copies the page's address with such a try in the query or in the fragment. Load it: when a property with the canary appears on `Object.prototype`, the page gets a "Pollution" row.
+
+"Look for gadgets" is then enabled. It loads the page once more with a list of marked properties on `Object.prototype` (names that scripts often read from an options object, such as `url`, `html`, `src`, `template`). A sink that takes one of the marked values is listed as "Gadget", with the property that reached it and the call stack. This sends the page's request again, so it only happens when the button is pressed. The properties are not enumerable, so a page's loops over its own objects do not change.
+
+## DOM clobbering
+
+Off by default; the "DOM clobbering" box switches it on for pages loaded after that. A script that reads a name of `window` or `document` it did not define gets an element of the page instead, when one has that id or name. The read itself cannot be seen. What can be seen is its end: a sink that is given an element, or a list of elements, where it expects text. Such a call is listed as "Clobbering" with the element and the call stack.
+
 ## What it does to the browser
 
 - On: the browser is started with a DevTools pipe (`--remote-debugging-pipe`). A pipe is two file handles that only the browser and WebProbe hold. No port is opened, so no other user or program on the machine can connect.
@@ -42,4 +52,6 @@ At most 100 messages a document and 4000 characters a message are kept. Data tha
 - Direct changes of `location` are seen through the browser's Navigation API, so only where the browser has it. Sinks of jQuery are seen as the browser calls they end in; the call stack shows the jQuery frames.
 - The results are kept until WebProbe closes or "Clear" is pressed. They are not saved in the project file.
 - A message to another window is not seen as a sink: only the window that gets it is watched.
-- Client-side prototype pollution and DOM clobbering are not there yet (#2147).
+- Pollution is seen as a new property of `Object.prototype`, looked for when the document starts, has loaded and changes its address, and three times in its first two seconds. One written later, or one that changes a property that is there already, is not seen.
+- A gadget run tries a fixed list of property names. A gadget behind another name is not found.
+- Clobbering is seen only where the element itself reaches a sink. A page that first takes a property of the element (its `href`, say) passes on text, which looks like any other.

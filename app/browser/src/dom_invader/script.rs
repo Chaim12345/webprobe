@@ -95,6 +95,7 @@ pub(crate) fn build(names: &Names, canary: &str, clobbering: bool) -> String {
         .replace("%BINDING%", &names.binding)
         .replace("%SIGNAL%", &names.signal)
         .replace("%SECRET%", &text(&names.secret))
+        .replace("%GADGET%", super::GADGET_MARK)
         .replace("%CANARY%", &text(canary))
         .replace("%CLOBBERING%", if clobbering { "true" } else { "false" })
         .replace("%ATTRIBUTES%", &serde_json::json!(attributes).to_string())

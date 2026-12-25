@@ -352,6 +352,12 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
         .find(|f| f.kind == Kind::Gadget)
         .unwrap();
     assert_eq!(gadget.value, "canary77-gadget-html-");
+    // The properties of the run itself are not listed as pollution.
+    assert!(
+        (merges().iter())
+            .flat_map(|v| &v.findings)
+            .all(|f| f.kind != Kind::Pollution || !f.value.contains("-gadget-"))
+    );
 
     // DOM clobbering, when it is asked for: a sink that is given an element
     // where it expects text. Not before.

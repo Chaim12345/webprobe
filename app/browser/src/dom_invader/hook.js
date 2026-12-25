@@ -525,6 +525,8 @@
           rootKnown[name] = 1;
           var d = getOwn(root, name);
           var value = d && typeof d.value === "string" ? d.value : "";
+          // What a gadget run put there itself is not the page's doing.
+          if (has(value, CANARY + "%GADGET%")) { continue; }
           if (typeof name === "string" && (has(name, CANARY) || has(value, CANARY))) {
             report("pollution", "Object.prototype", name + "=" + value, false);
           }

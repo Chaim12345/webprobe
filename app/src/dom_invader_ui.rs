@@ -64,14 +64,25 @@ enum Click {
 /// there is none and it is needed: DOM Invader is on, or the tab that shows
 /// the canary is on screen (`shown`). Off and unseen, nothing is written.
 pub(crate) fn apply_prefs(shared: &Shared, shown: bool) {
-    let (on, mut canary) =
-        ui_prefs::with(|p| (p.tools.dom_invader, p.tools.dom_invader_canary.clone()));
+    let (on, mut canary, clobbering) = ui_prefs::with(|p| {
+        let tools = &p.tools;
+        (
+            tools.dom_invader,
+            tools.dom_invader_canary.clone(),
+            tools.dom_invader_clobbering,
+        )
+    });
     if (on || shown) && !invader::valid_canary(&canary) {
         canary = invader::new_canary();
         let made = canary.clone();
         ui_prefs::update(|p| p.tools.dom_invader_canary = made);
     }
-    invader::set(shared, invader::Settings { on, canary });
+    let settings = invader::Settings {
+        on,
+        canary,
+        clobbering,
+    };
+    invader::set(shared, settings);
 }
 
 /// The vulnerability class a sink belongs to, from the scanner's tables.
@@ -186,6 +197,57 @@ fn warning(ui: &mut Ui, text: &str) {
     });
 }
 
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Sink => "Sink",
+        Kind::Source => "Source",
+        Kind::Pollution => "Pollution",
+        Kind::Gadget => "Gadget",
+        Kind::Clobber => "Clobbering",
+    }
+}
+
+fn kind_colour(kind: Kind) -> egui::Color32 {
+    match kind {
+        Kind::Source => theme::accent(),
+        _ => theme::bad(),
+    }
+}
+
+/// What a result is, in a few words.
+fn class_of(finding: &Finding, canary: &str) -> String {
+    match finding.kind {
+        Kind::Sink => family(&finding.name).to_string(),
+        Kind::Source if finding.stack.is_empty() => "holds the canary".into(),
+        Kind::Source => "read by the page".into(),
+        Kind::Pollution => "the address wrote this property".into(),
+        Kind::Gadget => {
+            let mark = format!("{canary}{}", invader::GADGET_MARK);
+            let after = finding.value.split(&mark).nth(1).unwrap_or("");
+            let property = after.split('-').next().unwrap_or("");
+            format!("reached by the polluted property \"{property}\"")
+        }
+        Kind::Clobber => "was given an element, not text".into(),
+    }
+}
+
+/// The address of `url` with a query or a fragment that tries to write the
+/// property `canary` to `Object.prototype`.
+fn pollution_address(url: &str, canary: &str, in_query: bool) -> String {
+    let (address, fragment) = url.split_once('#').unwrap_or((url, ""));
+    let attempt = format!("__proto__[{canary}]={canary}");
+    if !in_query {
+        return format!("{address}#{attempt}");
+    }
+    let joint = if address.contains('?') { '&' } else { '?' };
+    let fragment = if fragment.is_empty() {
+        String::new()
+    } else {
+        format!("#{fragment}")
+    };
+    format!("{address}{joint}{attempt}{fragment}")
+}
+
 /// "1 sink", "2 sinks".
 fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
@@ -244,6 +306,13 @@ impl View {
             }
             if !valid {
                 ui.label(RichText::new("4 to 64 letters, digits, - or _").size(12.5).color(theme::bad()));
+            }
+            ui.add_space(10.0);
+            let mut clobbering = settings.clobbering;
+            let tip = "Also report a sink that is given an element of the page where it expects text: the sign of DOM clobbering. Pages that are loaded after the change follow it.";
+            if ui.checkbox(&mut clobbering, "DOM clobbering").on_hover_text(tip).changed() {
+                ui_prefs::update(|p| p.tools.dom_invader_clobbering = clobbering);
+                apply_prefs(shared, true);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let open = format!("{}  Open browser", theme::icon::GLOBE);
@@ -320,7 +389,7 @@ impl View {
                     let sinks = visit
                         .findings
                         .iter()
-                        .filter(|f| f.kind == Kind::Sink)
+                        .filter(|f| f.kind != Kind::Source)
                         .count();
                     let sources = visit.findings.len() - sinks;
                     let odd = visit.forged > 0;
@@ -374,7 +443,33 @@ impl View {
             });
             return None;
         };
-        ui.add(egui::Label::new(RichText::new(&visit.url).strong().color(theme::ink())).truncate());
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let polluted = visit.findings.iter().any(|f| f.kind == Kind::Pollution);
+                let tip = "Load this page once more with marked properties on Object.prototype, and list the sinks that take one. Enabled when the page was seen to pollute the prototype. The page's request is sent again.";
+                let gadgets = ui.add_enabled(polluted, egui::Button::new("Look for gadgets"));
+                if gadgets.on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                    invader::look_for_gadgets(shared, visit.id);
+                }
+                ui.menu_button("Pollution test", |ui| {
+                    ui.label(dim("Copy this page's address with a try to pollute the prototype"));
+                    for (label, in_query) in [("In the query", true), ("In the fragment", false)] {
+                        if ui.button(label).clicked() {
+                            ui.ctx().copy_text(pollution_address(&visit.url, canary, in_query));
+                            ui.close();
+                        }
+                    }
+                });
+                let notice = invader::resend_notice(shared);
+                if !notice.is_empty() && !self.messages {
+                    ui.label(RichText::new(notice).size(12.5).color(theme::warn()));
+                }
+                let url = RichText::new(&visit.url).strong().color(theme::ink());
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(url).truncate());
+                });
+            });
+        });
         if visit.forged > 0 {
             let many = if visit.forged >= 1000 {
                 "1000 times or more".to_string()
@@ -588,10 +683,7 @@ impl View {
                 }
                 ui.end_row();
                 for (at, finding) in visit.findings.iter().enumerate() {
-                    let (kind, colour) = match finding.kind {
-                        Kind::Sink => ("Sink", theme::bad()),
-                        Kind::Source => ("Source", theme::accent()),
-                    };
+                    let (kind, colour) = (kind_name(finding.kind), kind_colour(finding.kind));
                     let chosen = at == self.finding;
                     let name = RichText::new(&finding.name)
                         .monospace()
@@ -600,12 +692,7 @@ impl View {
                     if ui.selectable_label(chosen, name).clicked() {
                         self.finding = at;
                     }
-                    let class = match finding.kind {
-                        Kind::Sink => family(&finding.name),
-                        Kind::Source if finding.stack.is_empty() => "holds the canary",
-                        Kind::Source => "read by the page",
-                    };
-                    ui.label(dim(class));
+                    ui.label(dim(class_of(finding, canary)));
                     let short: String = one_line(&finding.value, canary, 90);
                     let value = ui.add(
                         egui::Label::new(marked(&short, canary, theme::mono_size()))
@@ -679,10 +766,7 @@ fn detail(finding: &Finding, canary: &str, ui: &mut Ui) -> Option<Click> {
     let mut action = None;
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        let kind = match finding.kind {
-            Kind::Sink => "Sink",
-            Kind::Source => "Source",
-        };
+        let kind = kind_name(finding.kind);
         ui.label(
             RichText::new(format!("{kind}  {}", finding.name))
                 .strong()
@@ -743,7 +827,8 @@ fn detail(finding: &Finding, canary: &str, ui: &mut Ui) -> Option<Click> {
             if frames.is_empty() {
                 let why = match finding.kind {
                     Kind::Source => "No call stack: the source holds the canary, and the page was not seen reading it.",
-                    Kind::Sink => "No call stack: the page formats its own stacks, so none was taken.",
+                    Kind::Pollution => "No call stack: the property was found after it was written.",
+                    _ => "No call stack: the page formats its own stacks, so none was taken.",
                 };
                 ui.label(dim(why));
             } else {
@@ -955,6 +1040,39 @@ mod tests {
         assert!(
             !shown.contains("webprobe-dom-invader.js"),
             "the script's own frames are left out"
+        );
+    }
+
+    #[test]
+    fn the_new_kinds_have_a_name_and_a_class() {
+        let finding = |kind, value: &str| Finding {
+            kind,
+            name: "element.innerHTML".into(),
+            value: value.into(),
+            offset: 0,
+            length: 0,
+            frame_url: String::new(),
+            stack: String::new(),
+            at_ms: 0,
+        };
+        let gadget = finding(Kind::Gadget, "<b>canary-gadget-html-</b>");
+        assert_eq!(
+            class_of(&gadget, "canary"),
+            "reached by the polluted property \"html\""
+        );
+        assert_eq!(kind_name(Kind::Clobber), "Clobbering");
+        assert!(class_of(&finding(Kind::Clobber, "<a id=\"x\">"), "canary").contains("element"));
+        assert_eq!(
+            pollution_address("http://a.test/p?x=1#top", "wp1", true),
+            "http://a.test/p?x=1&__proto__[wp1]=wp1#top"
+        );
+        assert_eq!(
+            pollution_address("http://a.test/p#top", "wp1", false),
+            "http://a.test/p#__proto__[wp1]=wp1"
+        );
+        assert_eq!(
+            pollution_address("http://a.test/p", "wp1", true),
+            "http://a.test/p?__proto__[wp1]=wp1"
         );
     }
 
