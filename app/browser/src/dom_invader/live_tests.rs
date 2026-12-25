@@ -344,9 +344,16 @@ fn the_canary_is_followed_in_scope_and_nowhere_else_against_live_browser() {
     let first = merges()[0].clone();
     assert!(!found(&first, Kind::Gadget, "element.innerHTML"));
     look_for_gadgets(&shared, first.id);
-    wait_for("the gadget", || {
-        (merges().iter()).any(|v| found(v, Kind::Gadget, "element.innerHTML"))
-    });
+    let t0 = Instant::now();
+    while !(merges().iter()).any(|v| found(v, Kind::Gadget, "element.innerHTML")) {
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "no gadget: {:?}, {:#?}",
+            resend_notice(&shared),
+            merges()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let gadget = (merges().into_iter())
         .flat_map(|v| v.findings)
         .find(|f| f.kind == Kind::Gadget)

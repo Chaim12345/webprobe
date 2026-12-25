@@ -64,11 +64,14 @@ fn in_force(app: &App) -> Value {
     json
 }
 
+/// The project options that are the whole process's: section and name.
+const SHARED: [(&str, &str); 2] = [("connections", "timeouts"), ("dns", "hostname_resolution")];
+
 /// `settings` without the ones that are the whole process's, which another
 /// thread may change meanwhile; with them when `path` is one of them.
 fn without_shared(settings: &Value, path: &str) -> Value {
     let mut settings = settings.clone();
-    for (section, name) in [("connections", "timeouts"), ("dns", "hostname_resolution")] {
+    for (section, name) in SHARED {
         let at = format!("/project_options/{section}");
         if !path.starts_with(&format!("{at}/{name}"))
             && let Some(section) = settings.pointer_mut(&at).and_then(Value::as_object_mut)
@@ -101,18 +104,26 @@ fn dropped(burp: &Value, load: &(dyn Fn(&Value) -> (Vec<String>, Value) + Sync))
         let named = notes != notes_before || notes.iter().any(|note| note.contains(short));
         !named && without_shared(&now, path) == without_shared(&before, path)
     };
-    // Each file is loaded into a window of its own.
+    // The timeouts and the host names are the whole process's: two files at
+    // once would each see the other's, so these go one by one.
+    let (one_by_one, paths): (Vec<String>, Vec<String>) = (paths.into_iter()).partition(|path| {
+        (SHARED.iter())
+            .any(|(section, name)| path.starts_with(&format!("/project_options/{section}/{name}")))
+    });
+    let mut left: Vec<String> = one_by_one.into_iter().filter(&silent).collect();
+    // Each other file is loaded into a window of its own.
     let workers = std::thread::available_parallelism().map_or(1, usize::from);
-    let part = paths.len().div_ceil(workers);
-    std::thread::scope(|scope| {
+    let part = paths.len().div_ceil(workers).max(1);
+    left.extend(std::thread::scope(|scope| {
         let parts: Vec<_> = (paths.chunks(part))
             .map(|part| scope.spawn(|| part.iter().filter(|p| silent(p)).cloned().collect()))
             .collect();
         parts
             .into_iter()
             .flat_map(|part: std::thread::ScopedJoinHandle<'_, Vec<String>>| part.join().unwrap())
-            .collect()
-    })
+            .collect::<Vec<_>>()
+    }));
+    left
 }
 
 /// Burp's own defaults, all of its project options.

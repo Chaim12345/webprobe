@@ -624,9 +624,12 @@ pub fn crawl_expanding_in(
             }
             let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
             let e = fetch(shared, https, &host, port, authority, path, id);
-            let definition = (e.resp_raw.as_ref())
-                .and_then(|resp| webprobe_analysis::burp_checks::openapi_definition(resp));
-            if definition.is_some() {
+            // A server that does not answer here is not asked in every place:
+            // where each attempt has to time out, that is a long wait.
+            let Some(resp) = e.resp_raw.as_ref() else {
+                break;
+            };
+            if webprobe_analysis::burp_checks::openapi_definition(resp).is_some() {
                 seen.insert(key);
                 out.push(e);
             }

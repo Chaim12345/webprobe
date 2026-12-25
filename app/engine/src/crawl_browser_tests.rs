@@ -130,6 +130,8 @@ fn start_urls_share_the_browser_and_not_the_session_against_live_browser() {
         assert!(line.contains("had=-null"), "{line}");
     }
     drop(held);
+    // Elsewhere it cannot be told.
+    #[cfg(unix)]
     assert!(!webprobe_support::util::process_exists(first));
 }
 
@@ -238,7 +240,10 @@ fn a_stop_ends_the_crawl_and_the_browser_against_live_browser() {
     assert!(began.elapsed() < Duration::from_secs(20));
     assert!(!log.lock().iter().any(|l| l.contains("/4")), "{log:?}");
     drop(held);
-    let pid_then = running.lock().expect("the browser asked for the page");
-    assert!(!webprobe_support::util::process_exists(pid_then));
+    let pid_then = *running.lock();
+    assert!(pid_then.is_some(), "the browser asked for the page");
+    // Elsewhere it cannot be told.
+    #[cfg(unix)]
+    assert!(!webprobe_support::util::process_exists(pid_then.unwrap()));
     assert_eq!(pid(&shared), None);
 }
