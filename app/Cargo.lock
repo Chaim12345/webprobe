@@ -7429,10 +7429,12 @@ dependencies = [
 name = "webprobe-codec"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "base64",
  "brotli",
  "flate2",
  "ruzstd",
+ "serde_json",
  "webprobe-support",
 ]
 
@@ -7545,7 +7547,6 @@ dependencies = [
 name = "webprobe-engine"
 version = "0.1.0"
 dependencies = [
- "aes-gcm",
  "base64",
  "flate2",
  "hpack-patched",

@@ -2025,6 +2025,10 @@ pub struct ProjectDecoderStep {
     /// lossy view. Absent in older files and for text stages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_b64: Option<String>,
+    /// The name of the operation that made the stage. Its arguments are not
+    /// kept: one may be a key. Absent in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub op: Option<String>,
 }
 
 /// Decoder pane state: current input, latest output and the step history.
@@ -5964,6 +5968,7 @@ mod tests {
                     output: "hello".into(),
                     hex: false,
                     output_b64: None,
+                    op: Some("base64-decode".into()),
                 }],
                 input_b64: None,
                 output_b64: None,

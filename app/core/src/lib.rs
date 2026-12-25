@@ -103,7 +103,7 @@ pub use webprobe_primitives::strict_request;
 // unchanged.
 pub use webprobe_analysis::analysis;
 pub use webprobe_codec::codec;
-pub use webprobe_codec::decoder_ops;
+pub use webprobe_codec::{arg_ops, decoder_ops, steps};
 pub use webprobe_support::{
     body, browser_sandbox, charset, child_env, compare, curl, diagnostics, dns, driven_browser,
     ext, files, graphql_ws, grpc, hash_list, hist, intercept_rules, jdk, jwt, logger, maven,

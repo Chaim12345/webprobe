@@ -705,13 +705,14 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
                     app.decoder
                         .chain
                         .iter()
-                        .map(|(bytes, hex)| {
-                            let (text, output_b64) = project::ProjectDecoder::encode(bytes);
+                        .map(|stage| {
+                            let (text, output_b64) = project::ProjectDecoder::encode(&stage.bytes);
                             let step = project::ProjectDecoderStep {
                                 input: std::mem::take(&mut prev),
                                 output: text.clone(),
-                                hex: *hex,
+                                hex: stage.hex,
                                 output_b64,
+                                op: stage.step.as_ref().map(|s| s.op.clone()),
                             };
                             prev = text;
                             step
@@ -1776,16 +1777,16 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.decoder.output =
         project::ProjectDecoder::decode(&data.decoder.output, data.decoder.output_b64.as_deref());
     app.decoder.hex_edit.clear();
+    app.decoder.form = None;
     // Issue #508: the conversion stages below the input come back too.
     app.decoder.chain = data
         .decoder
         .steps
         .iter()
-        .map(|s| {
-            (
-                project::ProjectDecoder::decode(&s.output, s.output_b64.as_deref()),
-                s.hex,
-            )
+        .map(|s| crate::tool_state::DecoderStage {
+            bytes: project::ProjectDecoder::decode(&s.output, s.output_b64.as_deref()),
+            hex: s.hex,
+            step: s.op.clone().map(webprobe_core::steps::Step::plain),
         })
         .collect();
     // Organizer.
