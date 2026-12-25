@@ -2,7 +2,8 @@
 
 Settings > User interface > Appearance holds everything below. The choices
 are user settings, saved to `ui.json` next to `hotkeys.json`
-(`$XDG_CONFIG_HOME/webprobe/`, else `~/.config/webprobe/`). Starting with
+(`$WEBPROBE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/webprobe/`, else
+`~/.config/webprobe/`). Starting with
 `--use-defaults` (`WEBPROBE_USE_DEFAULTS`) ignores the file. Palette, density
 and font size stay project settings, as before.
 

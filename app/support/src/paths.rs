@@ -233,13 +233,17 @@ impl Lookup {
         self.var("HOME")
     }
 
-    /// Where settings are kept: `$XDG_CONFIG_HOME/webprobe`, else
-    /// `~/.config/webprobe`, else on Windows `%APPDATA%\\webprobe`.
+    /// Where settings are kept: `$WEBPROBE_CONFIG_DIR`, else
+    /// `$XDG_CONFIG_HOME/webprobe`, else `~/.config/webprobe`, else on Windows
+    /// `%APPDATA%\\webprobe`.
     pub fn config_dir(&self) -> Option<PathBuf> {
         self.config_dir_on(cfg!(windows))
     }
 
     fn config_dir_on(&self, windows: bool) -> Option<PathBuf> {
+        if let Some(own) = self.var("WEBPROBE_CONFIG_DIR") {
+            return Some(own);
+        }
         self.var("XDG_CONFIG_HOME")
             .or_else(|| self.home().map(|h| h.join(".config")))
             .or_else(|| self.var("APPDATA").filter(|_| windows))
@@ -1114,6 +1118,21 @@ mod tests {
         assert!(payload_list(&dir, "../etc").is_err());
         assert!(payload_list(&dir, "missing").is_err());
         assert!(payload_list(&dir, "").is_err());
+    }
+
+    /// A run with a settings folder of its own leaves the user's alone.
+    #[test]
+    fn a_settings_folder_of_its_own_comes_first() {
+        let vars = [
+            ("WEBPROBE_CONFIG_DIR", "own"),
+            ("XDG_CONFIG_HOME", "xdg"),
+            ("HOME", "home"),
+        ];
+        let dir = |vars: &[(&'static str, &str)]| {
+            Lookup::with_vars(vars.iter().map(|(k, v)| (*k, PathBuf::from(v)))).config_dir()
+        };
+        assert_eq!(dir(&vars), Some("own".into()));
+        assert_eq!(dir(&vars[1..]), Some(PathBuf::from("xdg").join("webprobe")));
     }
 
     /// #1791: Windows sets neither `HOME` nor `XDG_CONFIG_HOME`.
