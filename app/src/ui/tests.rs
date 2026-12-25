@@ -6928,3 +6928,46 @@ mod api_tab_layout_tests {
         assert_eq!(section.collections[0].post_response_script, "x");
     }
 }
+
+/// #2104: the Organizer's method menu hides rows, and an empty table says
+/// that the filter did it and can undo it.
+#[test]
+fn the_organizer_hides_methods_and_says_so() {
+    let mut app = App::new(net::Shared::in_memory());
+    app.shared.organizer().lock().add(
+        "preflight",
+        "",
+        "OPTIONS / HTTP/1.1\r\nHost: a.test\r\n\r\n",
+        "",
+        1,
+    );
+    let ctx = egui::Context::default();
+    let left = egui::PointerButton::Primary;
+    let draw: fn(&mut App, &mut egui::Ui) = views::organizer_view;
+    let has = |texts: &[(String, egui::Pos2)], part: &str| texts.iter().any(|(t, _)| t == part);
+    const HIDDEN: &str = "All items are hidden by the current filter or search.";
+
+    let open = click_text(&ctx, &mut app, draw, "Any method", left);
+    assert!(has(&open, "Filter by method") && has(&open, "Other"));
+    assert!(!has(&open, HIDDEN));
+    // The row says OPTIONS too: the tick is the last text that does.
+    let at = open.iter().rev().find(|(t, _)| t == "OPTIONS").unwrap().1;
+    for pressed in [true, false] {
+        let press = egui::Event::PointerButton {
+            pos: at,
+            button: left,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let events = vec![egui::Event::PointerMoved(at), press];
+        painted_frame(&ctx, events, &mut app, draw);
+    }
+    assert!(!app.org.by_method.show_options, "the tick is off");
+    let texts = painted_frame(&ctx, Vec::new(), &mut app, draw);
+    assert!(has(&texts, HIDDEN) && has(&texts, "Some methods"));
+    // The first click closes the menu.
+    click_text(&ctx, &mut app, draw, "Collections", left);
+    let texts = click_text(&ctx, &mut app, draw, "Show all items", left);
+    assert!(app.org.by_method.is_all());
+    assert!(!has(&texts, HIDDEN) && has(&texts, "Any method"));
+}
