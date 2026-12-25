@@ -85,7 +85,7 @@ present | Settings | Intermediate CA | Settings > Network > TLS > Server TLS cer
 present | Settings | Alias|Key | the client certificate list
 present | Settings | Allowed redirect types | "Redirections"
 present | Settings | Remove 100 Continue headers|Understand 100 Continue responses | "Keep interim responses" is the opposite of the first; they are always understood
-missing | Settings | Wrap text | UG-19: one switch for all, not one for each widget
+present | Settings | Wrap text | User interface > Side panel
 present | Settings | Message editor (request|response) views|Header | User interface > Message editor
 present | Settings | Change font \.\.\.|Font | Settings > User interface > Message editor: a font file
 present | Settings | Hide decoded text on hover | User interface > Message editor

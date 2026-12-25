@@ -3066,7 +3066,10 @@ pub fn inspector_ex(
         }
     }
     egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
-        let hidden = crate::ui_prefs::with(|p| p.side_panel.hidden_widgets.clone());
+        let (hidden, wrapped) = crate::ui_prefs::with(|p| {
+            let side = &p.side_panel;
+            (side.hidden_widgets.clone(), side.wrapped_widgets.clone())
+        });
         for (section, rows) in sections.iter().map(|(section, rows)| (*section, rows)) {
             let name = section.label();
             if hidden.iter().any(|h| h == name) {
@@ -3150,17 +3153,21 @@ pub fn inspector_ex(
                     let half = full * 0.5;
                     ui.painter().text(egui::pos2(hr.left() + 4.0, hr.center().y), egui::Align2::LEFT_CENTER, "Name", FontId::proportional(12.5), theme::ink());
                     ui.painter().text(egui::pos2(hr.left() + half + 4.0, hr.center().y), egui::Align2::LEFT_CENTER, "Value", FontId::proportional(12.5), theme::ink());
+                    let wrap = wrapped.iter().any(|w| w == name);
                     for (i, (k, v)) in rows.iter().enumerate() {
                         let sense = if can_edit { egui::Sense::click() } else { egui::Sense::hover() };
-                        let (rr, row) = ui.allocate_exact_size(egui::vec2(full, 22.0), sense);
+                        let k_text = inspector_text(ui, k, half - 8.0, ec.header_name, wrap);
+                        let v_text = inspector_text(ui, v, full - half - 20.0, ec.header_value, wrap);
+                        let height = (k_text.size().y.max(v_text.size().y) + 6.0).max(22.0);
+                        let (rr, row) = ui.allocate_exact_size(egui::vec2(full, height), sense);
                         let editing = matches!(&st.edit, Some((s, j, _, _)) if *s == section && *j == i);
                         if row.hovered() && can_edit || editing {
                             ui.painter().rect_filled(rr, 0.0, theme::zebra());
                         }
-                        ui.painter().text(egui::pos2(rr.left() + 4.0, rr.center().y), egui::Align2::LEFT_CENTER, k, FontId::proportional(12.5), ec.header_name);
-                        let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(rr.left() + half, rr.top()), egui::pos2(rr.right() - 16.0, rr.bottom())));
-                        clip.text(egui::pos2(rr.left() + half + 4.0, rr.center().y), egui::Align2::LEFT_CENTER, v, FontId::proportional(12.5), ec.header_value);
-                        ui.painter().text(egui::pos2(rr.right() - 8.0, rr.center().y), egui::Align2::CENTER_CENTER, "\u{203A}", FontId::proportional(14.0), theme::ink_dim());
+                        let at = rr.left_top() + egui::vec2(4.0, 3.0);
+                        ui.painter().galley(at, k_text, ec.header_name);
+                        ui.painter().galley(at + egui::vec2(half, 0.0), v_text, ec.header_value);
+                        ui.painter().text(egui::pos2(rr.right() - 8.0, rr.top() + 11.0), egui::Align2::CENTER_CENTER, "\u{203A}", FontId::proportional(14.0), theme::ink_dim());
                         if row.clicked() {
                             st.edit = if editing { None } else { Some((section, i, k.clone(), v.clone())) };
                         }
@@ -3193,6 +3200,24 @@ pub fn inspector_ex(
         st.edit = None;
     }
     out
+}
+
+/// A name or value of the Inspector: on one line that ends in an ellipsis when
+/// it is longer than `width`, or on as many as it needs with `wrap`. A value can
+/// be a whole upload, so there is an end to that too.
+fn inspector_text(
+    ui: &Ui,
+    text: &str,
+    width: f32,
+    colour: egui::Color32,
+    wrap: bool,
+) -> std::sync::Arc<egui::Galley> {
+    const LINES: usize = 100;
+    let font = FontId::proportional(12.5);
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, colour, width.max(1.0));
+    job.wrap.break_anywhere = true;
+    job.wrap.max_rows = if wrap { LINES } else { 1 };
+    ui.painter().layout_job(job)
 }
 
 /// The editor under an Inspector row: Name and Value fields with Apply
