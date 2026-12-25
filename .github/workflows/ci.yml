@@ -10,11 +10,11 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request supersedes the run in flight. Pushes to a
-# long-lived branch each get a group of their own (the run id), so none is
-# cancelled or dropped while queued: every merged commit keeps its result.
+# A newer push to a pull request supersedes the run in flight. On a long-lived
+# branch the run in flight ends, and of those waiting only the newest stays: it
+# has the merges of the others in it. One run for each merge filled the queue.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Pin the runner to the plain toolchain and linker even when a developer's

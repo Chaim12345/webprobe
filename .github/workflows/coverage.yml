@@ -12,9 +12,9 @@ on:
 permissions:
   contents: read
 
-# Every merged commit keeps its own coverage run.
+# The run in flight ends; of those waiting only the newest stays.
 concurrency:
-  group: coverage-${{ github.ref }}-${{ github.run_id }}
+  group: coverage-${{ github.ref }}
   cancel-in-progress: false
 
 env:

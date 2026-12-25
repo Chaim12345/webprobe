@@ -10,11 +10,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request supersedes the run in flight. Pushes to a
-# long-lived branch each get their own group, so a merge is never left with a
-# cancelled acceptance run.
+# A newer push to a pull request supersedes the run in flight. On a long-lived
+# branch the run in flight ends, and of those waiting only the newest stays.
 concurrency:
-  group: workspace-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: workspace-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
