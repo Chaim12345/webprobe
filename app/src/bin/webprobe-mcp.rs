@@ -17,6 +17,9 @@ fn main() {
     if std::env::args().any(|a| a == "--allow-extension-load") {
         webprobe_core::agent_tools::allow_extension_load(true);
     }
+    if std::env::args().any(|a| a == "--allow-unsigned-bapps") {
+        webprobe_core::bapp_file::allow_unsigned(true);
+    }
     let shared = webprobe_core::net::Shared::in_memory();
     if let Err(e) = webprobe_core::mcp_server::serve_stdio(&shared) {
         eprintln!("{e}");

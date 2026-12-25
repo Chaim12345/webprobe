@@ -53,6 +53,7 @@ mod schedule;
 use hist_view::HistView;
 mod target_view;
 use target_view::TargetView;
+mod bapp_file_ui;
 mod ext_downloads;
 mod ext_view;
 use ext_view::ExtView;

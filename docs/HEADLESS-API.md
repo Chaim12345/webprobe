@@ -402,6 +402,38 @@ read in part. Not covered: decrypting, the purpose-derived keys of ASP.NET
 (`__VIEWSTATEFIELDCOUNT`), and working out a missing generator from the
 page's path.
 
+## BApps from a file
+
+A `.bapp` can be added from a file as well as from the BApp Store: drop it on
+**Extensions > Installed**, name it in the **Add** dialog there, or give it to a
+run with `--extension FILE.bapp` or to the `extension_load` tool. Dropping a
+`.jar`, a script or an `extension.toml` works too; a drop only fills in the Add
+dialog. (Under Wayland the window may not get dropped files; use Add.)
+
+- **Signed by PortSwigger:** the check is the one for the store. The desktop app
+  installs it like one from the store, in the place of the installed version,
+  and asks first when that is newer, when PortSwigger has withdrawn the BApp, or
+  when a Python BApp needs Jython to be downloaded.
+- **Not signed, or not by PortSwigger:** the desktop app says so and asks. When
+  you accept, the BApp gets a folder of its own (`bapp-files` in the data
+  folder), never takes the place of one from the store, and is not updated.
+  Remove deletes the folder.
+- **In a run there is nobody to ask:** `--extension` and `extension_load` refuse
+  such a file, and the run ends with code 6. `--allow-unsigned-bapps` loads it
+  all the same. Before, any `.bapp` was loaded. A run loads a copy in `bapp-runs`
+  in the data folder, which a later run deletes. When the store's list on this
+  machine says that a BApp was withdrawn, the event log has a line on it.
+- **This is no barrier against a file you do not trust.** It goes by the name
+  `.bapp`: a `.jar`, and the same bundle under another name, is loaded as
+  before, without a question.
+- **What a signature means:** PortSwigger signed the contents of the files. File
+  names are not covered by it.
+- **Refused in any case:** a file over 256 MB, one that unpacks to more than
+  512 MB, one with a file name that leads out of its folder, and a damaged one.
+
+The details of an installed BApp show its name, version, author, signature and
+description, as its bundle has them; `extension_list` has them under `bapp`.
+
 ## Known vulnerabilities of software versions
 
 `webprobe-headless cve-list`, the desktop's **Settings > Tasks > Known
@@ -1504,7 +1536,7 @@ optional `delay_ms` between them).
 | `enumerate_subdomains` | Subdomains from certificate-transparency logs, resolved and probed (subfinder / httpx style). Sends the domain to Cert Spotter and crt.sh. |
 | `exchange_read` | Read one proxy exchange by id (bounded, redacted). |
 | `extension_list` | The loaded extensions: name, kind, source, whether enabled, and their last error lines. |
-| `extension_load` | Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load. |
+| `extension_load` | Load an extension and wait for it to start: a Montoya .jar or a .bapp (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load; a .bapp that PortSwigger did not sign also needs --allow-unsigned-bapps. |
 | `extension_unload` | Unload a loaded extension by name, for this run; its unloading handlers run first. It stays installed: its files are kept and the desktop app loads it again at the next start. |
 | `fast_send_cancel` | Cancel the high-rate attack, or hold it and let it go on with `pause`. |
 | `fast_send_results` | The high-rate attack's rows, or one row's request and response, credentials hidden. |
