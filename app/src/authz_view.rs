@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::authz::{
-    self, Exchange, Identity, NONE_LABEL, ProjectAuthz, Row, RunOptions, Verdict, follow,
+    self, AuthzError, Exchange, Identity, NONE_LABEL, ProjectAuthz, Row, RunOptions, Verdict, follow,
 };
 use webprobe_core::net::{HistEntry, Shared};
 
