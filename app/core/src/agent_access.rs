@@ -259,6 +259,10 @@ pub struct AccessState {
     /// The connections the running API lets in. The settings can change
     /// meanwhile: a key that is gone there still signs in until a restart.
     serving: Mutex<Vec<Connection>>,
+    /// The Repeater tabs that were made from outside, by their id, and by
+    /// whom. For this session: a tab gets another id when a project is
+    /// opened again.
+    tabs: Mutex<BTreeMap<u64, Connection>>,
     last_id: AtomicU64,
 }
 
@@ -275,6 +279,7 @@ impl AccessState {
             calls: Mutex::default(),
             running: Mutex::default(),
             serving: Mutex::default(),
+            tabs: Mutex::default(),
             last_id: AtomicU64::new(0),
         }
     }
@@ -517,6 +522,20 @@ impl AgentAccess {
         *self.serving.lock() = connections;
     }
 
+    /// The Repeater tabs an agent has made, each with the name the user
+    /// gave its connection, which can be empty.
+    pub fn made_tabs(&self) -> BTreeMap<u64, String> {
+        let tabs = self.tabs.lock().clone();
+        if tabs.is_empty() {
+            return BTreeMap::new();
+        }
+        let setups = self.setups.lock();
+        let name = |c: &Connection| setups.by_id.get(c.id()).map(|s| s.name.clone());
+        tabs.into_iter()
+            .map(|(id, c)| (id, name(&c).unwrap_or_default()))
+            .collect()
+    }
+
     /// The connections the running API lets in.
     pub fn serving(&self) -> Vec<Connection> {
         self.serving.lock().clone()
@@ -632,8 +651,47 @@ pub fn run(
         name,
         &args,
         &caller.cancel,
-        |args| catalog::run(shared, caller, name, args),
+        |args| {
+            let answer = catalog::run(shared, caller, name, args);
+            mark(shared, connection, name, &answer);
+            answer
+        },
     )
+}
+
+/// The highlight of an Organizer item that was made from outside, an index
+/// into Burp's colours.
+pub const MADE_HIGHLIGHT: u8 = 4;
+
+/// Mark what a call has made, so that the user can tell it from their own
+/// (#2105). The answer names it: the lists before and after would take in
+/// what the user added at that moment. The session a program has with itself
+/// needs no marks.
+fn mark(shared: &Shared, connection: &Connection, tool: &str, answer: &Value) {
+    if *connection == Connection::Local || answer["ok"] != true {
+        return;
+    }
+    let content = answer["content"].as_str().unwrap_or_default();
+    let made = serde_json::from_str::<Value>(content).ok();
+    let Some(id) = made.and_then(|v| v["id"].as_u64()) else {
+        return;
+    };
+    match tool {
+        "repeater_create" => {
+            let access = access(shared);
+            let mut tabs = access.tabs.lock();
+            if tabs.len() >= MAX_CALLS {
+                let open: BTreeSet<u64> = shared.repeaters.lock().iter().map(|t| t.id).collect();
+                tabs.retain(|id, _| open.contains(id));
+            }
+            tabs.insert(id, connection.clone());
+        }
+        "organizer_add" => {
+            let organizer = shared.organizer();
+            organizer.lock().set_highlight(id, Some(MADE_HIGHLIGHT));
+        }
+        _ => {}
+    }
 }
 
 /// The same for what a REST route does without a tool's help: `tool` is the

@@ -2512,6 +2512,36 @@ pub(crate) fn selected(sel: usize, len: usize) -> Option<usize> {
 pub(crate) const CLOSE_CROSS: &str = "\u{00d7}";
 pub(crate) const CLOSE_CROSS_SIZE: f32 = 16.0;
 
+/// The mark of a tab that a connected agent made (#2105), in the colour its
+/// Organizer items have. A form of its own beside the square chip of a
+/// group.
+fn agent_mark(ui: &mut Ui, agent: &str) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
+    // Burp's cyan, `agent_access::MADE_HIGHLIGHT`.
+    let fill = egui::Color32::from_rgb(0x64, 0xFF, 0xFF);
+    let (c, r) = (rect.center(), rect.width() / 2.0);
+    let corner = |x: f32, y: f32| c + egui::vec2(x * r, y * r);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            corner(0.0, -1.0),
+            corner(1.0, 0.0),
+            corner(0.0, 1.0),
+            corner(-1.0, 0.0),
+        ],
+        fill,
+        egui::Stroke::new(1.0, theme::ink_dim()),
+    ));
+    response.on_hover_text(made_by(agent));
+}
+
+fn made_by(agent: &str) -> String {
+    if agent.is_empty() {
+        "Made by a connected agent".into()
+    } else {
+        format!("Made by the connected agent \"{agent}\"")
+    }
+}
+
 pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
     let tabs: Vec<(u64, String)> = app
         .shared
@@ -2523,6 +2553,10 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
     let n = tabs.len();
     let can_reopen = !app.rops.closed.is_empty();
     let view = app.rops.tab_view;
+    #[cfg(feature = "agent")]
+    let made = webprobe_core::agent_access::access(&app.shared).made_tabs();
+    #[cfg(not(feature = "agent"))]
+    let made = std::collections::BTreeMap::<u64, String>::new();
     let mut cmd: Option<(usize, TabCommand)> = None;
     let mut rects: Vec<egui::Rect> = Vec::with_capacity(n);
     let mut commit: Option<(u64, String)> = None;
@@ -2569,6 +2603,9 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
                         }
                     } else {
                         crate::repeater_groups::chip(ui, &app.repeater.groups.groups, *id);
+                        if let Some(agent) = made.get(id) {
+                            agent_mark(ui, agent);
+                        }
                         let label = name.strip_prefix("Rep ").unwrap_or(name).to_string();
                         let l = ui.add(
                             egui::Label::new(
