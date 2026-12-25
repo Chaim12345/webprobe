@@ -434,6 +434,8 @@ pub struct Editor {
     pub case_sensitive_search: bool,
     pub highlight_requests: bool,
     pub highlight_responses: bool,
+    /// Resting on encoded text shows what it says.
+    pub decode_on_hover: bool,
     /// `auto` (from the headers), `default` (UTF-8), `raw` (bytes), or a
     /// character set's name.
     pub charset: String,
@@ -455,6 +457,7 @@ impl Default for Editor {
             case_sensitive_search: false,
             highlight_requests: true,
             highlight_responses: true,
+            decode_on_hover: true,
             charset: CHARSET_AUTO.to_string(),
             scroll_to_match: false,
             hide_request_headers: false,

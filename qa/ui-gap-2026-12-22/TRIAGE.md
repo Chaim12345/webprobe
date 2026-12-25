@@ -4,8 +4,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 363 |
-| missing | 17 |
+| present | 364 |
+| missing | 16 |
 | not planned | 46 |
 | not a control | 15 |
 
@@ -398,6 +398,7 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | label | Message editor request views | Settings [Settings] > Settings > User interface > Message editor | User interface > Message editor |
 | present | label | Message editor response views | Settings [Settings] > Settings > User interface > Message editor | User interface > Message editor |
 | present | button | Change font ... | Settings [Settings] > Settings > User interface > Message editor | Settings > User interface > Message editor: a font file |
+| present | check box | Hide decoded text on hover | Settings [Settings] > Settings > User interface > Message editor | User interface > Message editor |
 | present | option | 14 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
 | present | option | 15 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
 | present | option | 18 | Settings [Settings] > Settings > User interface > Display | an entry of the font size list; here a number field |
@@ -490,7 +491,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | column | Created | Settings [Settings] > Settings > Suite > REST API | Suite > REST API |
 | present | button | Select file ... | Settings [Settings] > Settings > Extensions > Core extension settings | the browse button beside the path |
 | missing | column | Wrap text | Settings [Settings] > Settings > User interface > Side panel | UG-19: one switch for all, not one for each widget |
-| missing | check box | Hide decoded text on hover | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | label | HTML rendering | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | check box | Make additional HTTP requests if required to render the page | Settings [Settings] > Settings > User interface > Message editor | UG-19 |
 | missing | label | Title bar actions | Settings [Settings] > Settings > User interface > Display | UG-19 |

@@ -88,7 +88,7 @@ present | Settings | Remove 100 Continue headers|Understand 100 Continue respons
 missing | Settings | Wrap text | UG-19: one switch for all, not one for each widget
 present | Settings | Message editor (request|response) views|Header | User interface > Message editor
 present | Settings | Change font \.\.\.|Font | Settings > User interface > Message editor: a font file
-missing | Settings | Hide decoded text on hover | UG-19
+present | Settings | Hide decoded text on hover | User interface > Message editor
 missing | Settings | HTML rendering|Make additional HTTP requests if required to render the page | UG-19
 present | Settings | Action|Category | User interface > Hotkeys
 present | Settings | Display|Theme | "Appearance"
