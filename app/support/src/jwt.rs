@@ -213,6 +213,19 @@ pub fn hmac_sha1(key: &[u8], data: &[u8]) -> Vec<u8> {
     hmac::<sha1::Sha1>(key, data)
 }
 
+/// HMAC of `data` under the hash named "md5", "sha1", "sha256", "sha384" or
+/// "sha512"; None for another name.
+pub fn hmac_named(hash: &str, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
+    match hash {
+        "md5" => Some(hmac::<md5::Md5>(key, data)),
+        "sha1" => Some(hmac::<sha1::Sha1>(key, data)),
+        "sha256" => Some(hmac::<sha2::Sha256>(key, data)),
+        "sha384" => Some(hmac::<sha2::Sha384>(key, data)),
+        "sha512" => Some(hmac::<sha2::Sha512>(key, data)),
+        _ => None,
+    }
+}
+
 /// HMAC of `data` for a JWS "HS256" / "HS384" / "HS512"; None otherwise.
 pub fn hmac_for(alg: &str, key: &[u8], data: &[u8]) -> Option<Vec<u8>> {
     match alg {

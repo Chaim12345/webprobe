@@ -1743,8 +1743,13 @@ pub enum RepAction {
     ConvertSelection(Transform),
     /// "Conversion tags": the selection inside the operation's tag.
     WrapTag(webprobe_core::decoder_ops::Op),
+    /// "Conversion tags": the selection inside a tag with arguments or one
+    /// of the user's own.
+    WrapNamedTag(crate::conversion_tags_ui::Named),
     /// "Conversion tags > Show expanded".
     ShowExpanded,
+    /// "Conversion tags > My tags > Edit...".
+    EditOwnTags,
     InsertCollaboratorPayload,
     RequestInBrowser,
     FindReferences,
@@ -2066,7 +2071,11 @@ pub fn request_menu(
     .or(
         match crate::conversion_tags_ui::submenu(ui, has_selection) {
             Some(crate::conversion_tags_ui::Choice::Wrap(op)) => Some(RepAction::WrapTag(op)),
+            Some(crate::conversion_tags_ui::Choice::WrapNamed(named)) => {
+                Some(RepAction::WrapNamedTag(named))
+            }
             Some(crate::conversion_tags_ui::Choice::ShowExpanded) => Some(RepAction::ShowExpanded),
+            Some(crate::conversion_tags_ui::Choice::EditOwn) => Some(RepAction::EditOwnTags),
             None => None,
         },
     );
@@ -2899,6 +2908,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 | RepAction::CopySelection
                 | RepAction::ConvertSelection(_)
                 | RepAction::WrapTag(_)
+                | RepAction::WrapNamedTag(_)
                 | RepAction::ShowExpanded
         )
         .then(|| {
@@ -3036,11 +3046,17 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 _ => toast(Level::Warn, "Select text that can be converted first"),
             }
         }
-        RepAction::WrapTag(op) => {
+        RepAction::WrapTag(_) | RepAction::WrapNamedTag(_) => {
             let sel = app.repeater.req_pane.sel;
-            match (selected_text(&req, sel), selected_tab_id(app)) {
-                (Some(chosen), Some(tab)) => {
-                    let tagged = webprobe_core::conversion_tags::wrap(op, &chosen);
+            let tagged = selected_text(&req, sel).and_then(|chosen| match action {
+                RepAction::WrapTag(op) => Some(webprobe_core::conversion_tags::wrap(op, &chosen)),
+                RepAction::WrapNamedTag(named) => {
+                    crate::conversion_tags_ui::wrap_named(app, named, &chosen)
+                }
+                _ => None,
+            });
+            match (tagged, selected_tab_id(app)) {
+                (Some(tagged), Some(tab)) => {
                     let (text, new_sel) = insert_at(&req, sel, &tagged);
                     if let Some(t) = app.shared.repeaters.lock().iter_mut().find(|t| t.id == tab) {
                         t.request = text.clone();
@@ -3052,8 +3068,9 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::ShowExpanded => {
-            crate::conversion_tags_ui::show_expanded(ctx, &req, app.repeater.update_cl);
+            crate::conversion_tags_ui::show_expanded(app, ctx, &req, app.repeater.update_cl);
         }
+        RepAction::EditOwnTags => crate::conversion_tags_ui::edit_own(ctx),
         RepAction::InsertCollaboratorPayload => {
             if webprobe_core::tool_settings::get(&app.shared).collaborator_off {
                 toast(Level::Warn, COLLABORATOR_OFF);

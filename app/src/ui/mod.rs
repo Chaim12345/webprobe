@@ -190,6 +190,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     settings_menu::windows(app, ctx);
     crate::repeater_ops::paste_file_window(app, ctx);
     crate::conversion_tags_ui::preview_window(ctx);
+    crate::conversion_tags_ui::own_tags_window(app, ctx);
     crate::ui::menus::burp_project_window(app, ctx);
     crate::ui::menus::burp_export_window(app, ctx);
     crate::help_guides::window(ctx);

@@ -51,6 +51,10 @@ pub struct ToolSettings {
     /// `misc.intruder_expand_conversion_tags`.
     pub repeater_expand_tags: bool,
     pub intruder_expand_tags: bool,
+    /// The conversion tags the user defined from other tags. WebProbe's own
+    /// key, `misc.conversion_tags`. They are data, not programs
+    /// (`conversion_tag_defs::CustomTag`).
+    pub custom_tags: Vec<crate::conversion_tag_defs::CustomTag>,
     /// Keep the interim responses (100 Continue, 103 Early Hints) that came
     /// before a final one, beside it. The opposite of Burp's
     /// `http.status_100_responses.remove_100_continue_responses`.
@@ -71,6 +75,7 @@ impl Default for ToolSettings {
             default_tab_group: String::new(),
             repeater_expand_tags: false,
             intruder_expand_tags: false,
+            custom_tags: Vec::new(),
             keep_interim_responses: true,
         }
     }
@@ -124,6 +129,12 @@ fn state(shared: &Shared) -> StateSlot {
 /// The settings in force.
 pub fn get(shared: &Shared) -> ToolSettings {
     state(shared).settings.lock().clone()
+}
+
+/// Read the settings in force without copying them: for what is asked once
+/// per request.
+pub fn with<T>(shared: &Shared, read: impl FnOnce(&ToolSettings) -> T) -> T {
+    read(&state(shared).settings.lock())
 }
 
 /// Put `settings` in force.
@@ -199,6 +210,12 @@ pub fn add_options(options: &mut Value, settings: &ToolSettings) {
             "intruder_expand_conversion_tags".into(),
             settings.intruder_expand_tags.into(),
         );
+        if !settings.custom_tags.is_empty() {
+            misc.insert(
+                "conversion_tags".into(),
+                serde_json::to_value(&settings.custom_tags).unwrap_or_default(),
+            );
+        }
     }
     if let Some(interim) =
         section(root, "http").and_then(|http| section(http, "status_100_responses"))
@@ -298,6 +315,21 @@ pub fn apply_options(json: &Value, settings: &mut ToolSettings, notes: &mut Vec<
         }
     }
     settings.keep_interim_responses = !remove_interim;
+    let path = "/misc/conversion_tags";
+    if let Some(value) = find(path) {
+        match serde_json::from_value::<Vec<crate::conversion_tag_defs::CustomTag>>(value.clone()) {
+            // A tag that cannot be used is kept: the request that uses it,
+            // and the list of tags, say why.
+            Ok(tags) => {
+                settings.custom_tags = tags;
+                seen = true;
+            }
+            Err(_) => notes.push(format!(
+                "{} is not a list of tags with name, params and body; ignored",
+                dotted(path)
+            )),
+        }
+    }
     let path = "/http/status_100_responses/understand_100_continue_responses";
     if find(path).and_then(Value::as_bool) == Some(false) {
         notes.push(format!(
@@ -353,10 +385,17 @@ mod tests {
             default_tab_group: "Login".into(),
             repeater_expand_tags: true,
             intruder_expand_tags: true,
+            custom_tags: vec![crate::conversion_tag_defs::CustomTag {
+                name: "sign".into(),
+                params: vec!["key".into()],
+                body: "<@hmac-sha256($key)>$input</@hmac-sha256>".into(),
+                note: String::new(),
+            }],
             keep_interim_responses: false,
         };
         let mut tree = json!({});
         add_options(&mut tree, &want);
+        assert_eq!(tree["misc"]["conversion_tags"][0]["name"], "sign");
         assert_eq!(tree["sequencer"]["live_capture"]["num_threads"], 3);
         assert_eq!(tree["sequencer"]["live_capture"]["throttle"], 250);
         assert_eq!(tree["misc"]["embedded_browser"]["disable_gpu"], true);

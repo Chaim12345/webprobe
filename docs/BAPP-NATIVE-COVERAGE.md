@@ -241,7 +241,17 @@ is sent, from any tool.
   test `convert_selection_hotkeys_replace_only_the_selection`), Intruder payload processing.
 - **Exists too:** conversion tags expanded when Repeater or Intruder sends, one for each Decoder
   operation (`engine/src/conversion_tags.rs`, `docs/CONVERSION-TAGS.md`, the `tags_expand` tool).
-- **Missing:** tags with arguments (keys, encryption) and scripted or custom tags.
+- **Added (NX-10):** tags with arguments: HMAC with a key, AES encryption and decryption (CBC,
+  ECB, GCM), XOR, a signed JWT, and text operations (`engine/src/conversion_tags/ops.rs`); and
+  tags the user defines from other tags, with arguments of their own, saved with the project
+  (`conversion_tags::CustomTag`, "Conversion tags > My tags", the `conversion_tags_edit` tool,
+  `misc.conversion_tags` in project options). Tests `keyed_hashes_match_the_rfc_test_cases`,
+  `aes_matches_the_published_vectors`, `a_tag_is_defined_from_other_tags_with_its_text_and_arguments`
+  and `tags_that_multiply_work_stop_at_the_limits` (`engine/src/conversion_tags_tests.rs`).
+- **Missing:** expansion in tools other than Repeater and Intruder (Hackvertor also converts
+  proxied and scanned requests), and most of Hackvertor's several hundred tags.
+- **Not offered:** scripted tags (Hackvertor runs Python or JavaScript in a custom tag). A tag
+  here is text, so a project from someone else cannot carry code.
 
 ### 14. InQL - GraphQL Scanner: partly
 

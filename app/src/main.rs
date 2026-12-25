@@ -467,6 +467,7 @@ impl eframe::App for App {
         self.shell.toasts.tick(std::time::Instant::now());
         // The message panes reach the project's JWT keys through this.
         jwt_tab::publish(ctx, &self.shared);
+        conversion_tags_ui::publish(ctx, &self.shared);
         // And have pages drawn for the Render tab (#1707).
         render_tab::publish(ctx, &self.shared, msgpane::decode_image);
         // Mirror new proxy traffic before drawing, so the Logger view and the

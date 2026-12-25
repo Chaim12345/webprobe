@@ -359,12 +359,26 @@ pub fn specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "tags_expand",
-            "Expand conversion tags such as <@base64-encode>text</@base64-encode> (every Decoder operation by its name, nestable) and return the result. Sends nothing; Repeater and Intruder sends expand them only with their switch on (settings_set).",
+            "Expand conversion tags such as <@base64-encode>text</@base64-encode> and return the result. A tag is a Decoder operation by its name, a tag with arguments such as <@hmac-sha256('key')>, <@aes-encrypt('key','AES/CBC/PKCS5Padding','iv')> or <@replace('a','b')> (conversion_tags_edit lists them), or one of the project's own tags. Tags nest. Sends nothing; Repeater and Intruder sends expand them only with their switch on (settings_set).",
             schema(
                 json!({"text": str_prop("text or request holding tags")}),
                 &["text"],
             ),
         ).reads(),
+        ToolSpec::new(
+            "conversion_tags_edit",
+            "The project's own conversion tags: tags defined from other tags, saved with the project. list also names the tags with arguments. set defines or replaces a tag: body is tag text in which $input is the text between the tags and $name an argument, for example name sign, params [\"key\"], body <@base64-encode><@hmac-sha256($key,raw)>$input</@hmac-sha256></@base64-encode>. A tag is data and never a program.",
+            schema(
+                json!({
+                    "action": str_prop("list, set or remove"),
+                    "name": str_prop("set, remove: the tag's name"),
+                    "params": {"type": "array", "items": {"type": "string"}, "description": "set: the names of its arguments"},
+                    "body": str_prop("set: the tag text it stands for"),
+                    "note": str_prop("set: what it is for"),
+                }),
+                &["action"],
+            ),
+        ).destroys(),
         ToolSpec::new(
             "repeater_create",
             "Create a Repeater tab with a raw request. Returns the tab id.",
@@ -632,7 +646,8 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "burp_project_import" => burp_project_import(ctx, args),
         "burp_project_export" => burp_project_export(ctx, args),
         "decode" | "encode" => decode(ctx, args),
-        "tags_expand" => tags_expand(args),
+        "tags_expand" => tags_expand(ctx, args),
+        "conversion_tags_edit" => conversion_tags_edit(ctx, args),
         "repeater_create" => repeater_create(ctx, args),
         "repeater_send" => repeater_send(ctx, call),
         "repeater_delete" => repeater_delete(ctx, args),
@@ -1629,11 +1644,77 @@ fn decode(_ct: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     }
 }
 
-fn tags_expand(args: &Value) -> ToolOutcome {
+fn conversion_tags_edit(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::conversion_tags::{self as tags, CustomTag};
+    let mut settings = crate::tool_settings::get(ctx.shared);
+    let name = as_str(args.get("name")).unwrap_or_default().trim();
+    let at = settings
+        .custom_tags
+        .iter()
+        .position(|t| t.name.eq_ignore_ascii_case(name));
+    match as_str(args.get("action")) {
+        Some("list") => {
+            let library = tags::library(ctx.shared);
+            let own: Vec<Value> = settings
+                .custom_tags
+                .iter()
+                .map(|t| {
+                    let mut row = serde_json::to_value(t).unwrap_or_default();
+                    row["use"] = tags::wrap_custom(t, "text").into();
+                    if let Some(problem) = library.problem(&t.name) {
+                        row["cannot_be_used"] = problem.into();
+                    }
+                    row
+                })
+                .collect();
+            let built_in: Vec<Value> = tags::built_in()
+                .map(|(name, example, about)| {
+                    json!({"use": tags::wrap_named(name, example, "text"), "gives": about})
+                })
+                .collect();
+            ToolOutcome::ok(json!({"tags": own, "tags_with_arguments": built_in}).to_string())
+        }
+        Some("set") => {
+            let tag = CustomTag {
+                name: name.to_string(),
+                params: string_list(args.get("params")),
+                body: as_str(args.get("body")).unwrap_or_default().to_string(),
+                note: as_str(args.get("note")).unwrap_or_default().to_string(),
+            };
+            let mut all = settings.custom_tags.clone();
+            match at {
+                Some(i) => all[i] = tag,
+                None => all.push(tag),
+            }
+            // Nothing is saved that cannot be used.
+            if let Some(problem) = tags::Library::new(&all).problem(name) {
+                return ToolOutcome::err(format!("<@{name}> cannot be defined: {problem}"));
+            }
+            if name.is_empty() {
+                return ToolOutcome::err("conversion_tags_edit set needs a name".into());
+            }
+            settings.custom_tags = all;
+            crate::tool_settings::set(ctx.shared, settings);
+            ToolOutcome::ok(json!({"defined": name}).to_string())
+        }
+        Some("remove") => match at {
+            Some(i) => {
+                settings.custom_tags.remove(i);
+                crate::tool_settings::set(ctx.shared, settings);
+                ToolOutcome::ok(json!({"removed": name}).to_string())
+            }
+            None => ToolOutcome::err(format!("no tag is named {name}")),
+        },
+        _ => ToolOutcome::err("action is list, set or remove".into()),
+    }
+}
+
+fn tags_expand(ctx: &ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(text) = as_str(args.get("text")) else {
         return ToolOutcome::err("tags_expand needs text".into());
     };
-    match crate::conversion_tags::expand(text.as_bytes()) {
+    let library = crate::conversion_tags::library(ctx.shared);
+    match crate::conversion_tags::expand_with(text.as_bytes(), &library) {
         Ok(out) => ToolOutcome::ok(
             match std::str::from_utf8(&out) {
                 Ok(result) => json!({"result": result}),
