@@ -898,7 +898,7 @@ pub fn run(
     stop: &AtomicBool,
 ) -> Result<ParamRun, ParamError> {
     // #2156: names are added to the body, which must be in one piece for it.
-    let plain = crate::scan::plain_body::plain_body(base);
+    let plain = webprobe_codec::plain_body::plain_body(base);
     let base: &[u8] = &plain;
     if let Some(why) = unsuitable(base, cfg.location) {
         return Err(ParamError(why.to_string()));

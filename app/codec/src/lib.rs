@@ -6,5 +6,6 @@
 
 pub mod arg_ops;
 pub mod codec;
+pub mod plain_body;
 pub mod decoder_ops;
 pub mod steps;

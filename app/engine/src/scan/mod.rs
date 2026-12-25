@@ -56,7 +56,6 @@ mod check_def;
 mod check_interface;
 mod graphql_probe;
 pub mod host_response;
-pub mod plain_body;
 mod registered;
 #[cfg(test)]
 mod registered_tests;

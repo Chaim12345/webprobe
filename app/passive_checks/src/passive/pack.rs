@@ -194,7 +194,7 @@ fn build_request_params(cx: &PassiveCtx) -> Vec<Param> {
         split_pairs(q.split('#').next().unwrap_or(""), '&', PKind::Url, &mut out);
     }
     // #2156: a chunked body has its parameters in pieces.
-    let plain = crate::scan::plain_body::plain_body(&cx.e.req_raw);
+    let plain = webprobe_codec::plain_body::plain_body(&cx.e.req_raw);
     let req: &[u8] = &plain;
     let body = &req[util::find_head_end(req).unwrap_or(req.len())..];
     let ct = util::get_header(&cx.req.headers, "Content-Type")

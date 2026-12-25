@@ -43,8 +43,8 @@ fn grpc_view(shared: &Shared, mut entry: HistEntry) -> HistEntry {
 fn one_piece(
     shared: &Shared,
     mut entry: HistEntry,
-) -> (HistEntry, Option<super::plain_body::Plain>) {
-    use super::plain_body::Body;
+) -> (HistEntry, Option<webprobe_codec::plain_body::Plain>) {
+    use webprobe_codec::plain_body::Body;
     match Body::of(&entry.req_raw) {
         Body::AsItIs => (entry, None),
         Body::Chunked(plain) => {

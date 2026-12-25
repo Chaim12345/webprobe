@@ -596,7 +596,7 @@ mod tests {
     fn the_hex_view_follows_bytes_that_come_from_elsewhere() {
         let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
         let ctx = egui::Context::default();
-        let mut shown = |app: &mut crate::App| {
+        let shown = |app: &mut crate::App| {
             let out = ctx.run_ui(Default::default(), |ui| decoder(app, ui));
             out.drop_without_applying_deltas();
             app.decoder.hex_edit[&0].text.clone()

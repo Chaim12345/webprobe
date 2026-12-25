@@ -6,7 +6,7 @@
 //! works on the same request with its body in one piece.
 
 use std::ops::Range;
-use webprobe_codec::codec::{ChunkCursor, Chunked, scan_chunked};
+use crate::codec::{ChunkCursor, Chunked, scan_chunked};
 use webprobe_support::util;
 
 /// A request with its body in one piece.

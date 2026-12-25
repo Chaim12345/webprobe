@@ -80,7 +80,7 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
 pub fn restrict_running(
     shared: &Shared,
     raw: &[u8],
-    plain: Option<&super::plain_body::Plain>,
+    plain: Option<&webprobe_codec::plain_body::Plain>,
     req: &str,
     points: Vec<InsertionPoint>,
 ) -> Vec<InsertionPoint> {

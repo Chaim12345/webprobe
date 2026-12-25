@@ -1218,14 +1218,10 @@ final class Legacy {
         String highlight = "";
         Object proxy;
 
-        /** Takes over the exchange's notes and highlight. Montoya says null
-         *  where there are no notes, the legacy API an empty text (#2156). */
-        void annotated(Annotations a) {
-            comment = text(a.notes());
-            highlight = highlightName(a.highlightColor());
-        }
-
+        /** No notes: null in Montoya, an empty text in the legacy API (#2156). */
         static String text(String notes) { return notes == null ? "" : notes; }
+
+        void annotated(Annotations a) { comment = text(a.notes()); highlight = highlightName(a.highlightColor()); }
     }
 
     static Object message(byte[] request, byte[] response, Messages.Svc svc, String comment, String highlight) {
