@@ -10,16 +10,26 @@
 
 use std::collections::BTreeMap;
 use std::net::{Shutdown, TcpStream};
+use std::sync::Arc;
 
 use webprobe_support::sync::Mutex;
 
 use super::{SendContext, Shared, UpstreamConn};
 
 crate::net::tool_slot!(
-    /// The sockets of scanner sends in flight, by send number (the first
-    /// field counts sends).
-    InFlight(Mutex<(u64, BTreeMap<u64, TcpStream>)>)
+    /// The scanner sends in flight, by send number (the first field counts
+    /// sends), each with what cuts it short.
+    InFlight(Mutex<(u64, BTreeMap<u64, Cut>)>)
 );
+
+/// How a send in flight is cut short.
+pub(crate) enum Cut {
+    /// It has the connection to itself: the socket is shut down.
+    Socket(TcpStream),
+    /// It is one stream of an HTTP/2 connection that others use too
+    /// (#1803): the stream is told to stop, and the connection goes on.
+    Stream(Arc<dyn Fn() + Send + Sync>),
+}
 
 /// Removes a send's socket from the registry when the send ends.
 pub(crate) struct InFlightSend {
@@ -43,15 +53,29 @@ pub(crate) fn register(
         return None;
     }
     let tcp = conn.tcp().try_clone().ok()?;
+    Some(put(shared, Cut::Socket(tcp)))
+}
+
+/// Register a scanner send that is one stream of a shared HTTP/2
+/// connection: `stop` ends that stream alone.
+pub(crate) fn register_stream(
+    shared: &Shared,
+    ctx: &SendContext,
+    stop: impl Fn() + Send + Sync + 'static,
+) -> Option<InFlightSend> {
+    (ctx.tool == Some("Scanner")).then(|| put(shared, Cut::Stream(Arc::new(stop))))
+}
+
+fn put(shared: &Shared, cut: Cut) -> InFlightSend {
     let slot: InFlight = shared.tool_state.get_or_insert();
     let id = {
         let mut guard = slot.lock();
         guard.0 += 1;
         let id = guard.0;
-        guard.1.insert(id, tcp);
+        guard.1.insert(id, cut);
         id
     };
-    Some(InFlightSend { slot, id })
+    InFlightSend { slot, id }
 }
 
 /// Shut down the socket of every scanner send in flight; returns how many.
@@ -59,11 +83,16 @@ pub(crate) fn register(
 pub fn abort_scanner_sends(shared: &Shared) -> usize {
     let slot: InFlight = shared.tool_state.get_or_insert();
     let guard = slot.lock();
-    for socket in guard.1.values() {
-        let _ = socket.shutdown(Shutdown::Both);
-        // After the shutdown: a read that starts later is refused by it.
-        #[cfg(windows)]
-        cancel_blocked_io(socket);
+    for cut in guard.1.values() {
+        match cut {
+            Cut::Socket(socket) => {
+                let _ = socket.shutdown(Shutdown::Both);
+                // After the shutdown: a read that starts later is refused.
+                #[cfg(windows)]
+                cancel_blocked_io(socket);
+            }
+            Cut::Stream(stop) => stop(),
+        }
     }
     guard.1.len()
 }

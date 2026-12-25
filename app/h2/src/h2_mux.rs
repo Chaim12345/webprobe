@@ -18,7 +18,8 @@
 use super::*;
 use std::collections::{HashMap, VecDeque};
 use std::net::TcpStream;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use webprobe_support::io_traits::ProxyIo;
 use webprobe_support::streaming::ResponseSink;
@@ -36,7 +37,7 @@ const SEND_TURN: usize = 256 * 1024;
 /// What the reader hands to a stream's thread.
 enum Event {
     Headers {
-        fields: Vec<(Vec<u8>, Vec<u8>)>,
+        fields: Fields,
         end: bool,
     },
     /// `counted` is what flow control counts: the payload with its padding.
@@ -61,8 +62,38 @@ struct Inbox {
     ended: bool,
 }
 
+/// What a pool asks of a connection, answered without waiting for it: a
+/// thread that writes a large body holds the connection meanwhile.
+#[derive(Default)]
+struct Signs {
+    /// Requests in flight.
+    open: AtomicUsize,
+    /// When the last of them ended, in milliseconds since [`epoch`].
+    idle_from: AtomicU64,
+    /// No request starts on it any more.
+    over: AtomicBool,
+}
+
+fn epoch() -> Instant {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *START.get_or_init(Instant::now)
+}
+
+/// Whether a connection takes another request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// A request can start now.
+    Open,
+    /// As many streams are open as the server allows: later, or on another
+    /// connection.
+    Full,
+    /// No request starts on it again (a GOAWAY, an error, its end).
+    Over,
+}
+
 struct State<S> {
     conn: Conn<S>,
+    signs: Arc<Signs>,
     /// Bytes read that are not a whole frame yet.
     inbuf: Vec<u8>,
     inboxes: HashMap<u32, Inbox>,
@@ -73,7 +104,10 @@ struct State<S> {
     reading: bool,
     /// Why the connection carries nothing more.
     dead: Option<StreamError>,
-    last_used: Instant,
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(epoch().elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Why a request got no response, and whether any of it reached the wire.
@@ -124,6 +158,7 @@ impl Limits<'_> {
 
 /// One HTTP/2 connection for several requests at a time.
 pub struct Mux<S> {
+    signs: Arc<Signs>,
     state: Mutex<State<S>>,
     /// Frames were handed out, the reader left, or a stream ended.
     changed: Condvar,
@@ -135,15 +170,18 @@ pub struct Mux<S> {
 impl<S: Read + Write + ProxyIo> Mux<S> {
     pub fn new(io: S) -> Self {
         let socket = io.socket().and_then(|s| s.try_clone().ok());
+        let signs = Arc::new(Signs::default());
+        signs.idle_from.store(now_ms(), Ordering::SeqCst);
         Mux {
+            signs: signs.clone(),
             state: Mutex::new(State {
                 conn: Conn::new(io),
+                signs,
                 inbuf: Vec::new(),
                 inboxes: HashMap::new(),
                 late_block: Vec::new(),
                 reading: false,
                 dead: None,
-                last_used: Instant::now(),
             }),
             changed: Condvar::new(),
             socket,
@@ -154,26 +192,42 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// How many requests are in flight.
+    /// How many requests are in flight. Does not wait for the connection.
     pub fn open(&self) -> usize {
-        self.lock().inboxes.len()
+        self.signs.open.load(Ordering::SeqCst)
+    }
+
+    /// No request starts on this connection again. Does not wait for it,
+    /// and knows only what was read: see [`Self::standing`].
+    pub fn over(&self) -> bool {
+        self.signs.over.load(Ordering::SeqCst)
+    }
+
+    /// For how long no request has been in flight; `None` while one is.
+    /// Does not wait for the connection.
+    pub fn idle_for(&self) -> Option<Duration> {
+        let since = self.signs.idle_from.load(Ordering::SeqCst);
+        (self.open() == 0).then(|| Duration::from_millis(now_ms().saturating_sub(since)))
     }
 
     /// Whether another request can start now. What the server sent while
     /// nobody was reading (a GOAWAY, a PING, the end of the connection) is
     /// taken in first.
-    pub fn accepts(&self) -> bool {
+    pub fn standing(&self) -> Standing {
         let mut st = self.lock();
         if !st.reading && self.socket.is_some() {
             st.read_frames(true);
         }
-        st.refusal().is_none()
+        match st.refusal() {
+            None => Standing::Open,
+            Some(_) if self.over() => Standing::Over,
+            Some(_) => Standing::Full,
+        }
     }
 
-    /// Since when no request is in flight; `None` while one is.
-    pub fn idle_since(&self) -> Option<Instant> {
-        let st = self.lock();
-        st.inboxes.is_empty().then_some(st.last_used)
+    /// [`Self::standing`] is [`Standing::Open`].
+    pub fn accepts(&self) -> bool {
+        self.standing() == Standing::Open
     }
 
     /// Have every waiting request look at its limits now: after a stop.
@@ -213,6 +267,7 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
             }
         };
         st.inboxes.insert(id, Inbox::default());
+        self.signs.open.fetch_add(1, Ordering::SeqCst);
         // The response is put together here, by this thread: what its sink
         // does (a slow client) is not done with the connection held.
         let mut rx = StreamRx::new(0);
@@ -308,7 +363,8 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
                 st.kill(StreamError::fatal(format!("h2 reset: {e}")));
             }
         }
-        st.last_used = Instant::now();
+        self.signs.idle_from.store(now_ms(), Ordering::SeqCst);
+        self.signs.open.fetch_sub(1, Ordering::SeqCst);
         drop(st);
         // There is room for another stream, and a reader may be wanted.
         self.changed.notify_all();
@@ -318,7 +374,7 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
             }
             // The client has the head and part of the body: that is the
             // response, cut short.
-            if let Some(s) = sink.as_deref_mut() {
+            if let Some(s) = sink {
                 s.end(false);
             }
         }
@@ -423,6 +479,7 @@ impl<S: Read + Write + ProxyIo> State<S> {
     fn kill(&mut self, error: StreamError) {
         self.conn.retired = true;
         self.dead.get_or_insert(error);
+        self.signs.over.store(true, Ordering::SeqCst);
     }
 
     /// Write what the windows allow of `body` on stream `id`, at most
@@ -533,6 +590,9 @@ impl<S: Read + Write + ProxyIo> State<S> {
         self.inbuf.drain(..used);
         if let Some(error) = ended {
             self.kill(error);
+        }
+        if self.conn.goaway.is_some() || self.conn.retired {
+            self.signs.over.store(true, Ordering::SeqCst);
         }
     }
 

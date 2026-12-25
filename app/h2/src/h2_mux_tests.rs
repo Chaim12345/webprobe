@@ -4,8 +4,6 @@
 use super::*;
 use crate::h2_server::{Handler, serve};
 use std::net::TcpListener;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// A connected pair of loopback sockets.
 fn pair() -> (TcpStream, TcpStream) {
@@ -83,7 +81,7 @@ fn requests_sent_together_share_the_connection_and_each_gets_its_answer() {
         start.elapsed()
     );
     assert_eq!(mux.open(), 0);
-    assert!(mux.accepts() && mux.idle_since().is_some());
+    assert!(mux.accepts() && mux.idle_for().is_some());
 }
 
 #[test]
