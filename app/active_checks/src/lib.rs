@@ -5,11 +5,11 @@
 // The names the moved files know the engine by.
 #[cfg(not(test))]
 use webprobe_engine_base::ext_host;
-#[cfg(test)]
-use webprobe_engine_base::{api_defs, crawl_login, ext_ai, ext_calls, intruder_run, scan_library};
 use webprobe_engine_base::{
     audit_plan, crawl, host_probe_state, net, resource_pool, scan_config, subdomains, tasks,
 };
+#[cfg(test)]
+use webprobe_engine_base::{crawl_login, ext_ai, ext_calls, intruder_run, scan_library};
 /// The engine's extension host, with the tests of it that run real checks
 /// (their names are the ones the JVM gate runs).
 #[cfg(test)]

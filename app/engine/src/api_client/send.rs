@@ -169,7 +169,9 @@ pub fn prepare(
             username: resolve(username, vars),
             password: resolve(password, vars),
         }),
-        Auth::OAuth2(c) => Some(SendAuth::OAuth2(Box::new(c.resolved(vars)))),
+        Auth::OAuth2(c) => Some(SendAuth::OAuth2(Box::new(
+            c.resolved_with(&|s| resolve(s, vars)),
+        ))),
         _ => None,
     };
     Ok(Prepared {
