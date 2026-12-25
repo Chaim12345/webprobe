@@ -2423,7 +2423,8 @@ fn h2_pool_key_covers_route_tls_and_protocol_choice() {
                config: &webprobe_upstream::upstream::UpstreamConfig,
                want: Option<bool>| {
         let policy = crate::net::tls_client::EffectiveTlsPolicy::capture(shared, "localhost");
-        crate::net::conn_reuse::h2_pool_key(&policy, "localhost", 443, config, want)
+        let lane = crate::net::conn_reuse::Lane::Hand;
+        crate::net::conn_reuse::h2_pool_key(&policy, "localhost", 443, config, want, lane)
     };
     let base = key(&shared, &config, None);
     // Protocol choice.

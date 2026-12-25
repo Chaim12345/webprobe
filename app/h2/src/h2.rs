@@ -444,9 +444,13 @@ impl StreamRx {
     fn absorb_block(&mut self, dec: &mut Decoder<'static>) -> Result<(), StreamError> {
         let block = std::mem::take(&mut self.block);
         // An error drops the connection.
-        let fields = crate::hpack_block::decode_block(dec, &block, MAX_HEADER_LIST)
-            .map_err(|e| StreamError::fatal(format!("h2 decode: {e}")))?
-            .ok_or_else(|| StreamError::fatal("h2: header list too large"))?;
+        let fields = decode_fields(dec, &block)?;
+        self.absorb_fields(fields)
+    }
+
+    /// Take the fields of one decoded header block: the response head, an
+    /// interim response, or trailers.
+    fn absorb_fields(&mut self, fields: Fields) -> Result<(), StreamError> {
         let mut status: Option<String> = None;
         let mut headers: Vec<(String, Vec<u8>)> = Vec::new();
         for (name, value) in fields {
@@ -1554,6 +1558,17 @@ impl<S: Read + Write> Conn<S> {
         }
         Ok(())
     }
+}
+
+/// The fields of a header block, name and value, in their order.
+type Fields = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// The fields of one complete header block. `dec` keeps the connection's
+/// dynamic table, so blocks are decoded in the order they arrive.
+fn decode_fields(dec: &mut Decoder<'static>, block: &[u8]) -> Result<Fields, StreamError> {
+    crate::hpack_block::decode_block(dec, block, MAX_HEADER_LIST)
+        .map_err(|e| StreamError::fatal(format!("h2 decode: {e}")))?
+        .ok_or_else(|| StreamError::fatal("h2: header list too large"))
 }
 
 /// Count `n` received DATA bytes in `unacked` and, once half of
@@ -3164,6 +3179,8 @@ mod tests {
         assert!(conn.start_request(&get_request()).is_err());
     }
 }
+
+pub mod mux;
 
 #[cfg(test)]
 #[path = "h2_coverage_tests.rs"]
