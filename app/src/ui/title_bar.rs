@@ -132,7 +132,12 @@ pub(crate) fn actions(
     // `None` is a separator.
     let items: Vec<Option<usize>> = crate::ui_prefs::with(|p| {
         let kept = p.layout.title_actions.iter();
-        kept.map(|id| runnable(id)).collect()
+        // A command this version does not have is left out.
+        kept.filter_map(|id| match id.as_str() {
+            crate::ui_prefs::SEPARATOR => Some(None),
+            id => runnable(id).map(Some),
+        })
+        .collect()
     });
     if items.is_empty() {
         return (bar.right(), None);
