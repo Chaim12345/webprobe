@@ -215,16 +215,24 @@ impl SearchView {
     /// user: not those of a project that was just opened.
     fn add_news(&mut self, news: News) -> usize {
         let replaced = !news.emptied.is_empty();
+        let mut selected = None;
         if replaced {
+            selected = self.sel.and_then(|at| self.results.get(at)).cloned();
             self.results
                 .retain(|hit| !news.emptied.contains(&hit.source));
             self.order.clear();
             self.order_key = (usize::MAX, false, 0);
             self.sel = None;
-            self.sel_entry = None;
         }
         let new = if replaced { 0 } else { news.hits.len() };
         self.results.extend(news.hits);
+        if replaced {
+            // A hit that is listed again stays selected.
+            self.sel = selected.and_then(|hit| self.results.iter().position(|h| *h == hit));
+            if self.sel.is_none() {
+                self.sel_entry = None;
+            }
+        }
         self.kept = Some(news.kept);
         self.fresh += new;
         new
@@ -628,6 +636,32 @@ mod tests {
         settle(&mut locator, &shared, false, 2.0);
         assert_eq!(ids(&locator), [2, 1]);
         assert!(locator.has_news());
+    }
+
+    /// Deleting an item whose finding another has too lists that one, in
+    /// silence, and leaves the selection alone.
+    #[test]
+    fn a_deleted_item_makes_way_for_another_with_the_same_finding() {
+        let shared = net::Shared::in_memory();
+        for (id, path) in [(1, "/a"), (2, "/a"), (3, "/b")] {
+            shared.history.push(page(id, path, "<!-- c -->"));
+        }
+        let mut locator = Locator::default();
+        locator.find(&shared, SearchKind::Comments, String::new(), String::new());
+        locator.set_watch(true);
+        settle(&mut locator, &shared, true, 0.0);
+        assert_eq!(ids(&locator), [1, 3]);
+        locator.select(&shared, 1);
+        shared.history.retain(|row| row.id != 1);
+        settle(&mut locator, &shared, false, 1.0);
+        assert_eq!(ids(&locator), [2, 3]);
+        assert!(!locator.has_news());
+        assert_eq!(locator.sel, Some(1));
+        assert!(locator.sel_entry.is_some());
+        shared.history.retain(|row| row.id != 3);
+        shared.history.push(page(4, "/b", "<!-- c -->"));
+        settle(&mut locator, &shared, false, 2.0);
+        assert!(ids(&locator).contains(&4));
     }
 
     #[test]

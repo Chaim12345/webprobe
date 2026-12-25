@@ -5,8 +5,11 @@
 //! [`Heads::of`] where the lists end, which takes each list's lock once, and
 //! starts one [`pass`] for all of them when that has changed.
 
-use super::{Kept, Place, Run, SearchHit, SearchProgress, SearchSource, SearchSummary};
+use super::{
+    Kept, Place, Places, Run, SearchHit, SearchKind, SearchProgress, SearchSource, SearchSummary,
+};
 use crate::net::{ScopeRules, Shared};
+use std::collections::HashSet;
 use std::sync::Arc;
 use webprobe_session::history::ProxyHistory;
 use webprobe_support::sync::Mutex;
@@ -54,62 +57,66 @@ impl Kept {
 
     /// Search what was added since the last time.
     pub fn look(&mut self, shared: &Shared, scope: &ScopeRules, stop: &SearchProgress) -> Look {
-        let Kept {
-            query,
-            places,
-            seen,
-            stopped,
-        } = self;
         let mut emptied = Vec::new();
+        let mut others = false;
+        let Places {
+            history, site_map, ..
+        } = &mut self.places;
         for (list, place, source) in [
-            (&shared.history, &mut places.history, SearchSource::Proxy),
-            (
-                &shared.crawl.items,
-                &mut places.site_map,
-                SearchSource::SiteMap,
-            ),
+            (&shared.history, history, SearchSource::Proxy),
+            (&shared.crawl.items, site_map, SearchSource::SiteMap),
         ] {
             if list.loads() != place.loads {
                 *place = Place::start(list);
-                seen.forget(source);
-                if query.looks_in(source) {
+                others |= self.seen.forget(source);
+                if self.query.looks_in(source) {
                     emptied.push(source);
                 }
             }
         }
-        let mut hits = Vec::new();
-        let mut on_hit = |hit| {
-            hits.push(hit);
-            true
-        };
-        let mut run = Run {
-            query,
-            scope,
-            progress: stop,
-            on_hit: &mut on_hit,
-            summary: SearchSummary::default(),
-            seen,
-        };
         // A search that was told to stop is not finished behind the user's
         // back: it goes on with what comes from now on. One that is full goes
         // past what it could not keep.
-        let most = query.opts.max_hits;
-        let full = most != 0 && run.seen.hits() >= most;
-        let pass_over = std::mem::take(stopped) || full;
-        if query.looks_in(SearchSource::Proxy) {
-            run.added(
-                &shared.history,
-                SearchSource::Proxy,
-                &mut places.history,
-                pass_over,
-            );
+        let pass_over = std::mem::take(&mut self.stopped) || self.is_full();
+        let (mut hits, deleted) = self.look_in(shared, scope, stop, pass_over, false);
+        if (others || deleted) && !pass_over {
+            // An item is gone, and another with the same finding was left out
+            // for it. Which one is not known: the lists are searched again.
+            emptied.clear();
+            for (list, place, source) in [
+                (
+                    &shared.history,
+                    &mut self.places.history,
+                    SearchSource::Proxy,
+                ),
+                (
+                    &shared.crawl.items,
+                    &mut self.places.site_map,
+                    SearchSource::SiteMap,
+                ),
+            ] {
+                *place = Place::start(list);
+                self.seen.forget(source);
+                if self.query.looks_in(source) {
+                    emptied.push(source);
+                }
+            }
+            hits = self.look_in(shared, scope, stop, false, true).0;
         }
-        if query.looks_in(SearchSource::SiteMap) {
-            let (items, place) = (&shared.crawl.items, &mut places.site_map);
-            run.added(items, SearchSource::SiteMap, place, pass_over);
-        }
-        if query.looks_in(SearchSource::WebSockets) {
-            let at = &mut places.websockets;
+        if self.query.looks_in(SearchSource::WebSockets) {
+            let mut on_hit = |hit| {
+                hits.push(hit);
+                true
+            };
+            let mut run = Run {
+                query: &self.query,
+                scope,
+                progress: stop,
+                on_hit: &mut on_hit,
+                summary: SearchSummary::default(),
+                seen: &mut self.seen,
+            };
+            let at = &mut self.places.websockets;
             let same = match pass_over {
                 true => shared.ws.history.read_new(at, |_| None::<()>).is_some(),
                 false => run.websockets(shared, at),
@@ -122,6 +129,47 @@ impl Kept {
         }
         Look { hits, emptied }
     }
+
+    /// Search the history and the site map after their places. Also says
+    /// whether a deleted item had a finding that another has too. `all`:
+    /// Repeater too, which may have what was left out.
+    fn look_in(
+        &mut self,
+        shared: &Shared,
+        scope: &ScopeRules,
+        stop: &SearchProgress,
+        past: bool,
+        all: bool,
+    ) -> (Vec<SearchHit>, bool) {
+        let query = &self.query;
+        let mut hits = Vec::new();
+        let mut on_hit = |hit| {
+            hits.push(hit);
+            true
+        };
+        let mut run = Run {
+            query,
+            scope,
+            progress: stop,
+            on_hit: &mut on_hit,
+            summary: SearchSummary::default(),
+            seen: &mut self.seen,
+        };
+        let mut deleted = false;
+        if query.looks_in(SearchSource::Proxy) {
+            let place = &mut self.places.history;
+            deleted |= run.added(&shared.history, SearchSource::Proxy, place, past);
+        }
+        if query.looks_in(SearchSource::SiteMap) {
+            let place = &mut self.places.site_map;
+            deleted |= run.added(&shared.crawl.items, SearchSource::SiteMap, place, past);
+        }
+        // For text each tab is listed for itself, so none was left out.
+        if all && query.opts.kind != SearchKind::Text && query.looks_in(SearchSource::Repeater) {
+            run.repeater(shared);
+        }
+        (hits, deleted)
+    }
 }
 
 /// What [`Kept::look`] found.
@@ -132,10 +180,19 @@ pub struct Look {
 
 impl Run<'_> {
     /// Search the rows added to `list` since `place`, or only go past them.
-    fn added(&mut self, list: &ProxyHistory, source: SearchSource, place: &mut Place, past: bool) {
+    /// Whether a row was deleted that had a finding another row has too.
+    fn added(
+        &mut self,
+        list: &ProxyHistory,
+        source: SearchSource,
+        place: &mut Place,
+        past: bool,
+    ) -> bool {
         let mut filed = super::Filed::default();
         // Whether rows from before `place` are read too.
         let mut again = false;
+        // The rows with a finding that were not met in reading all again.
+        let mut missing = HashSet::new();
         loop {
             let recent = &mut place.recent;
             let read = list.read_new(&mut place.at, |row| {
@@ -143,16 +200,21 @@ impl Run<'_> {
                 // that took long comes after many later ones. Only when rows
                 // were removed, and all are read again, do the ids tell.
                 let unknown = recent.add(row.id);
+                missing.remove(&row.id);
                 if (unknown || !again) && !past && !self.stopped() {
                     self.exchange(row, source, &mut filed);
                 }
                 None::<()>
             });
             // Another list was loaded meanwhile: the next look begins it.
-            if read.is_some() || list.loads() != place.loads {
-                return;
+            if list.loads() != place.loads {
+                return false;
+            }
+            if read.is_some() {
+                return again && self.seen.forget_items(source, &missing);
             }
             again = true;
+            missing = self.seen.items(source);
         }
     }
 }

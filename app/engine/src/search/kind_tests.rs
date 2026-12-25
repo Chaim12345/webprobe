@@ -318,6 +318,40 @@ fn an_answer_that_took_long_is_new_to_a_watch() {
     assert!(look(&mut kept, &shared).0.is_empty(), "listed once");
 }
 
+#[test]
+fn a_deleted_row_does_not_hide_the_same_finding_in_another() {
+    let shared = project(&[("/1", "<!-- c -->"), ("/2", "")]);
+    let (mut kept, first) = kept(&shared, options(SearchKind::Comments, ""));
+    assert_eq!(first, [1]);
+    shared.history.retain(|row| row.id != 1);
+    look(&mut kept, &shared);
+    shared.history.push(page(3, "/1", "<!-- c -->"));
+    assert_eq!(look(&mut kept, &shared), (vec![3], vec![]));
+    // Row 4 was there already, and was left out for row 3.
+    shared.history.push(page(4, "/1", "<!-- c -->"));
+    assert!(look(&mut kept, &shared).0.is_empty());
+    shared.history.retain(|row| row.id != 3);
+    let both = vec![SearchSource::Proxy, SearchSource::SiteMap];
+    assert_eq!(look(&mut kept, &shared), (vec![4], both));
+    // Both in one look: the old row goes and a new one comes.
+    shared.history.retain(|row| row.id != 4);
+    shared.history.push(page(5, "/1", "<!-- c -->"));
+    assert_eq!(look(&mut kept, &shared).0, [5]);
+    assert!(look(&mut kept, &shared).0.is_empty());
+}
+
+#[test]
+fn a_page_that_is_still_in_the_site_map_stays_when_the_history_is_cleared() {
+    for (kind, text) in [(SearchKind::Text, "needle"), (SearchKind::Comments, "")] {
+        let shared = project(&[("/1", "<!-- needle -->")]);
+        shared.crawl.items.push(page(9, "/1", "<!-- needle -->"));
+        let (mut kept, first) = kept(&shared, options(kind, text));
+        assert_eq!(first, [1], "listed once");
+        shared.history.clear();
+        assert_eq!(look(&mut kept, &shared).0, [9]);
+    }
+}
+
 /// "Clear history" gives the ids out again: a new row is not taken for the
 /// old one.
 #[test]

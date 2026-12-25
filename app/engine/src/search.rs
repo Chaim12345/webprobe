@@ -660,8 +660,16 @@ struct Run<'a> {
 /// listed again. A key for each hit, so no more of them than hits.
 #[derive(Default)]
 struct Seen {
-    keys: std::collections::HashMap<u64, SearchSource>,
+    keys: std::collections::HashMap<u64, FirstItem>,
     hits: std::collections::HashMap<SearchSource, usize>,
+}
+
+/// Where a finding was listed from.
+struct FirstItem {
+    source: SearchSource,
+    id: u64,
+    /// The same finding is in another item, which was left out for this one.
+    others: bool,
 }
 
 impl Seen {
@@ -687,13 +695,19 @@ impl Seen {
                 _ => {}
             }
             match self.keys.entry(key.finish()) {
-                std::collections::hash_map::Entry::Occupied(first) => {
-                    if kind != SearchKind::Text || *first.get() != hit.source {
+                std::collections::hash_map::Entry::Occupied(mut first) => {
+                    let first = first.get_mut();
+                    if kind != SearchKind::Text || first.source != hit.source {
+                        first.others = true;
                         return false;
                     }
                 }
                 std::collections::hash_map::Entry::Vacant(place) => {
-                    place.insert(hit.source);
+                    place.insert(FirstItem {
+                        source: hit.source,
+                        id: hit.id,
+                        others: false,
+                    });
                 }
             }
         }
@@ -702,9 +716,31 @@ impl Seen {
     }
 
     /// The items of `source` are gone, and with them what was found in them.
-    fn forget(&mut self, source: SearchSource) {
-        self.keys.retain(|_, of| *of != source);
+    /// Whether another item, left out for one of them, may have it still.
+    fn forget(&mut self, source: SearchSource) -> bool {
         self.hits.remove(&source);
+        self.drop_first(|first| first.source == source)
+    }
+
+    /// The same for the items `ids` of `source`. Their hits stay listed.
+    fn forget_items(&mut self, source: SearchSource, ids: &HashSet<u64>) -> bool {
+        self.drop_first(|first| first.source == source && ids.contains(&first.id))
+    }
+
+    fn drop_first(&mut self, gone: impl Fn(&FirstItem) -> bool) -> bool {
+        let mut others = false;
+        self.keys.retain(|_, first| {
+            let gone = gone(first);
+            others |= gone && first.others;
+            !gone
+        });
+        others
+    }
+
+    /// The items of `source` that a finding is listed from.
+    fn items(&self, source: SearchSource) -> HashSet<u64> {
+        let first = self.keys.values().filter(|first| first.source == source);
+        first.map(|first| first.id).collect()
     }
 
     fn hits(&self) -> usize {
