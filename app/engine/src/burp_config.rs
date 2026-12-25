@@ -13,6 +13,7 @@
 
 mod macro_params;
 pub mod session_rules;
+pub mod shown_options;
 
 use crate::net::NEVER_MATCHING;
 use crate::net::Shared;
@@ -432,9 +433,8 @@ impl RepeaterFollow {
 /// Burp's project options `repeater` section, modelled as a snapshot the
 /// desktop UI fills from its Repeater state (the state itself lives in the
 /// app crate, which this crate cannot reach; #805). Only the keys WebProbe
-/// acts on are modelled — Burp's `streaming_response_timeout_millis`,
-/// `unpack_gzip_deflate` and `update_content_length` have no counterpart
-/// here and are noted as unsupported on import. Defaults match a live
+/// acts on are modelled: Burp's `unpack_gzip_deflate` has no counterpart
+/// here and is noted as unsupported on import. Defaults match a live
 /// Burp export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RepeaterOptions {
@@ -447,7 +447,11 @@ pub struct RepeaterOptions {
     pub follow_redirections: RepeaterFollow,
     pub normalize_line_endings: bool,
     pub process_cookies_in_redirections: bool,
+    /// How long Repeater waits for more of a streaming response, 0 for no
+    /// limit. In force from `StreamSettings::repeater_idle_ms`.
+    pub streaming_response_timeout_millis: u64,
     pub strip_connection_header_over_http2: bool,
+    pub update_content_length: bool,
 }
 
 impl Default for RepeaterOptions {
@@ -460,7 +464,10 @@ impl Default for RepeaterOptions {
             follow_redirections: RepeaterFollow::Never,
             normalize_line_endings: true,
             process_cookies_in_redirections: false,
+            streaming_response_timeout_millis:
+                webprobe_support::streaming::StreamSettings::default().repeater_idle_ms,
             strip_connection_header_over_http2: true,
+            update_content_length: true,
         }
     }
 }
@@ -529,10 +536,12 @@ pub fn sequencer_state(shared: &Shared) -> SequencerSlot {
 pub fn export_project_options(listener: &ProxyListener, http: &HttpOptions) -> Value {
     let mut listeners = vec![json!({
         "certificate_mode": "per_host",
+        "custom_tls_protocols": [],
         "enable_http2": listener.http2,
         "listen_mode": listener.listen_mode,
         "listener_port": listener.port,
         "running": listener.running,
+        "use_custom_tls_protocols": false,
     })];
     for other in &listener.others {
         let mode = match other.bind.as_str() {
@@ -542,10 +551,12 @@ pub fn export_project_options(listener: &ProxyListener, http: &HttpOptions) -> V
         };
         let mut entry = json!({
             "certificate_mode": "per_host",
+            "custom_tls_protocols": [],
             "enable_http2": other.http2,
             "listen_mode": mode,
             "listener_port": other.port,
             "running": other.enabled,
+            "use_custom_tls_protocols": false,
         });
         if mode == SPECIFIC_ADDRESS {
             entry[LISTEN_ADDRESS] = json!(other.bind);
@@ -586,7 +597,9 @@ pub fn add_streaming_options(
     let http = root
         .entry("http")
         .or_insert_with(|| Value::Object(Map::new()));
-    if let (Some(http), Ok(value)) = (http.as_object_mut(), serde_json::to_value(streaming)) {
+    if let (Some(http), Ok(mut value)) = (http.as_object_mut(), serde_json::to_value(streaming)) {
+        // WebProbe's URLs are Burp's simple ones: prefixes, not rules.
+        value["scope_advanced_mode"] = false.into();
         http.insert("streaming_responses".to_string(), value);
     }
 }
@@ -612,7 +625,10 @@ pub fn apply_streaming_options(
         notes.push("streaming_responses is not an object; ignored".to_string());
         return false;
     };
-    for key in section.keys() {
+    for (key, value) in section {
+        if key == "scope_advanced_mode" && value == false {
+            continue;
+        }
         if !matches!(
             key.as_str(),
             "urls" | "use_text_event_stream_header" | "store" | "strip_chunked_encoding_metadata"
@@ -691,8 +707,16 @@ pub fn add_repeater_options(options: &mut Value, repeater: &RepeaterOptions) {
                 Value::Bool(repeater.process_cookies_in_redirections),
             ),
             (
+                "streaming_response_timeout_millis",
+                repeater.streaming_response_timeout_millis.into(),
+            ),
+            (
                 "strip_connection_header_over_http2",
                 Value::Bool(repeater.strip_connection_header_over_http2),
+            ),
+            (
+                "update_content_length",
+                Value::Bool(repeater.update_content_length),
             ),
         ]),
     );
@@ -730,7 +754,9 @@ pub fn apply_repeater_options(
                 | "follow_redirections"
                 | "normalize_line_endings"
                 | "process_cookies_in_redirections"
+                | "streaming_response_timeout_millis"
                 | "strip_connection_header_over_http2"
+                | "update_content_length"
         ) {
             notes.push(format!("unsupported setting `repeater.{key}` ignored"));
         }
@@ -744,6 +770,15 @@ pub fn apply_repeater_options(
             )),
         },
         Some(_) => notes.push("repeater.follow_redirections is not a string; ignored".to_string()),
+    }
+    if let Some(value) = section.get("streaming_response_timeout_millis") {
+        match value.as_u64() {
+            Some(ms) => repeater.streaming_response_timeout_millis = ms,
+            None => notes.push(
+                "repeater.streaming_response_timeout_millis is not a number of milliseconds; ignored"
+                    .to_string(),
+            ),
+        }
     }
     for (key, slot) in [
         (
@@ -774,6 +809,7 @@ pub fn apply_repeater_options(
             "strip_connection_header_over_http2",
             &mut repeater.strip_connection_header_over_http2,
         ),
+        ("update_content_length", &mut repeater.update_content_length),
     ] {
         match section.get(key) {
             None => {}
@@ -3166,6 +3202,8 @@ pub fn apply_project_options(
                 | "sequencer"
                 | "logger"
                 | "repeater"
+                | "ai"
+                | "ssl"
         ) {
             notes.push(format!("unsupported section `{section}` ignored"));
         }
@@ -5617,6 +5655,8 @@ mod keep_alive_setting_tests {
             normalize_line_endings: false,
             process_cookies_in_redirections: true,
             strip_connection_header_over_http2: false,
+            streaming_response_timeout_millis: 90_000,
+            update_content_length: false,
         };
         let mut tree = json!({});
         add_repeater_options(&mut tree, &want);
@@ -5662,19 +5702,15 @@ mod keep_alive_setting_tests {
                 follow_redirections: RepeaterFollow::Always,
                 normalize_line_endings: false,
                 process_cookies_in_redirections: true,
+                streaming_response_timeout_millis: 1234,
                 strip_connection_header_over_http2: false,
+                update_content_length: false,
             }
         );
-        for key in [
-            "streaming_response_timeout_millis",
-            "unpack_gzip_deflate",
-            "update_content_length",
-        ] {
-            assert!(
-                notes.iter().any(|n| n.contains(&format!("repeater.{key}"))),
-                "missing unsupported note for {key}: {notes:?}"
-            );
-        }
+        assert_eq!(
+            notes,
+            ["unsupported setting `repeater.unpack_gzip_deflate` ignored"]
+        );
     }
 
     #[test]

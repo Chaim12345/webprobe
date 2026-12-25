@@ -1807,7 +1807,7 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
         &mut json,
         &webprobe_core::traffic_log::settings(&app.shared),
     );
-    webprobe_core::burp_config::add_repeater_options(&mut json, &app.rops.options_snapshot());
+    webprobe_core::burp_config::add_repeater_options(&mut json, &repeater_options(app));
     webprobe_core::resource_pool::export_from(&app.shared, &mut json);
     {
         let request = app.shared.mr.request.lock().clone();
@@ -2225,25 +2225,13 @@ pub(crate) fn load_user_options(app: &mut App, path: &str) {
 /// Sequencer's analysis options and the Repeater's options. For "Load
 /// project options" and for `--config-file`.
 pub(crate) fn apply_view_options(app: &mut App, json: &serde_json::Value, notes: &mut Vec<String>) {
-    if let Some(f) = json
-        .pointer("/proxy/http_history_display_filter")
-        .or_else(|| json.pointer("/project_options/proxy/http_history_display_filter"))
-    {
-        app.hist.filter.apply_burp_options(f, notes);
-        app.hist.cache.invalidate();
-    }
+    apply_display_filters(app, json, notes);
     webprobe_core::burp_config::apply_sequencer_options(
         json,
         &mut app.sequencer.settings,
         &mut app.sequencer.ignore_abnormal,
         notes,
     );
-    if let Some(f) = json
-        .pointer("/target/filter")
-        .or_else(|| json.pointer("/project_options/target/filter"))
-    {
-        app.target.site_filter.apply_burp_options(f, notes);
-    }
     {
         let cf = json
             .pointer("/logger/capture_filter")
@@ -2283,22 +2271,135 @@ pub(crate) fn apply_view_options(app: &mut App, json: &serde_json::Value, notes:
             }
         }
     }
-    if let Some(f) = json
-        .pointer("/proxy/web_sockets_history_display_filter")
-        .or_else(|| json.pointer("/project_options/proxy/web_sockets_history_display_filter"))
-    {
+    // From the options in force: a key the file lacks stays as it is.
+    let mut repeater = repeater_options(app);
+    if webprobe_core::burp_config::apply_repeater_options(json, &mut repeater, notes) {
+        set_repeater_options(app, &repeater);
+    }
+}
+
+/// Repeater's settings for the project options' `repeater` section: its
+/// send options, and the two of them that are kept elsewhere.
+pub(crate) fn repeater_options(app: &App) -> webprobe_core::burp_config::RepeaterOptions {
+    webprobe_core::burp_config::RepeaterOptions {
+        update_content_length: app.repeater.update_cl,
+        streaming_response_timeout_millis: app.shared.streaming().lock().repeater_idle_ms,
+        ..app.rops.options_snapshot()
+    }
+}
+
+/// Put a `repeater` section in force.
+pub(crate) fn set_repeater_options(
+    app: &mut App,
+    options: &webprobe_core::burp_config::RepeaterOptions,
+) {
+    app.rops.apply_options(options);
+    app.repeater.update_cl = options.update_content_length;
+    app.shared.streaming().lock().repeater_idle_ms = options.streaming_response_timeout_millis;
+}
+
+/// The Proxy history, WebSockets history and site map display filters of a
+/// project options tree.
+fn apply_display_filters(app: &mut App, json: &serde_json::Value, notes: &mut Vec<String>) {
+    let find = |path: &str| {
+        json.pointer(path)
+            .or_else(|| json.pointer(&format!("/project_options{path}")))
+    };
+    if let Some(f) = find("/proxy/http_history_display_filter") {
+        app.hist.filter.apply_burp_options(f, notes);
+        app.hist.cache.invalidate();
+    }
+    if let Some(f) = find("/proxy/web_sockets_history_display_filter") {
         app.rops.ws_filter.apply_burp_options(f, notes);
     }
-    // From the options in force: a key the file lacks stays as it is.
-    let mut repeater = app.rops.options_snapshot();
-    if webprobe_core::burp_config::apply_repeater_options(json, &mut repeater, notes) {
-        app.rops.apply_options(&repeater);
+    if let Some(f) = find("/target/filter") {
+        app.target.site_filter.apply_burp_options(f, notes);
+    }
+}
+
+/// Once a frame: apply the display filters an extension imported, then show
+/// the ones in force to the next export.
+pub(crate) fn sync_display_filters(app: &mut App) {
+    use webprobe_core::burp_config::shown_options::{DisplayFilters, display_filters};
+    let slot = display_filters(&app.shared);
+    let imported = slot.imported.lock().take();
+    if let Some(json) = imported {
+        let mut notes = Vec::new();
+        apply_display_filters(app, &json, &mut notes);
+        for note in notes {
+            app.shared.log(&format!("Project options import: {note}"));
+        }
+    }
+    let mirrored = DisplayFilters {
+        http_history: app.hist.filter.to_burp_options(),
+        web_sockets_history: app.rops.ws_filter.to_burp_options(),
+        site_map: app.target.site_filter.to_burp_options(),
+    };
+    let mut current = slot.current.lock();
+    if current.as_ref() != Some(&mirrored) {
+        *current = Some(mirrored);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #633: an extension reads the display filters the window has, in the
+    /// shape of Burp's own export, and changes them; likewise Repeater's
+    /// streaming timeout and Content-Length switch.
+    #[test]
+    fn an_extension_reads_and_sets_the_display_filters() {
+        use webprobe_core::ext_calls::dispatch;
+        let mut app = crate::App::new(net::Shared::in_memory());
+        sync_display_filters(&mut app);
+        let export = |app: &crate::App| -> serde_json::Value {
+            let args = serde_json::json!({});
+            let text = dispatch(&app.shared, "x", "suite.project-options", &args).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        let burp: serde_json::Value = serde_json::from_str(include_str!(
+            "../../qa/burp-comparison-2026-12-07/mcp/project-options.json"
+        ))
+        .unwrap();
+        for path in [
+            "/proxy/http_history_display_filter",
+            "/proxy/web_sockets_history_display_filter",
+            "/target/filter",
+        ] {
+            assert!(burp.pointer(path).is_some(), "{path}");
+            assert_eq!(export(&app).pointer(path), burp.pointer(path), "{path}");
+        }
+        let search = |term: &str| serde_json::json!({"by_search": {"term": term}});
+        let text = serde_json::json!({
+            "proxy": {
+                "http_history_display_filter": search("one"),
+                "web_sockets_history_display_filter": search("two"),
+            },
+            "target": {"filter": search("three")},
+            "repeater": {
+                "update_content_length": false,
+                "streaming_response_timeout_millis": 2500
+            }
+        })
+        .to_string();
+        let args = serde_json::json!({ "json": text });
+        dispatch(&app.shared, "x", "suite.import-project-options", &args).unwrap();
+        sync_display_filters(&mut app);
+        assert_eq!(app.hist.filter.text, "one");
+        assert_eq!(app.rops.ws_filter.term, "two");
+        assert_eq!(app.target.site_filter.text, "three");
+        assert_eq!(
+            export(&app).pointer("/target/filter/by_search/term"),
+            Some(&serde_json::json!("three"))
+        );
+        let slot = webprobe_core::burp_config::repeater_state(&app.shared);
+        let imported = slot.imported.lock().take().expect("queued");
+        set_repeater_options(&mut app, &imported);
+        assert!(!app.repeater.update_cl);
+        assert_eq!(repeater_options(&app), imported);
+        assert_eq!(imported.streaming_response_timeout_millis, 2500);
+    }
 
     /// The Timeouts fields take seconds as Burp shows them; blank is never.
     #[test]

@@ -1917,15 +1917,16 @@ pub fn dispatch(
             // `repeater` and `sequencer`, as Burp's Montoya export has them
             // (qa/burp-captures-2026-12-09/montoya-runtime): read from the
             // slots the desktop mirrors its settings into each frame.
-            crate::burp_config::add_repeater_options(
-                &mut all,
-                &crate::burp_config::repeater_state(shared).current.lock(),
-            );
+            let mut repeater = *crate::burp_config::repeater_state(shared).current.lock();
+            repeater.streaming_response_timeout_millis = shared.streaming().lock().repeater_idle_ms;
+            crate::burp_config::add_repeater_options(&mut all, &repeater);
             crate::tool_settings::add_options(&mut all, &crate::tool_settings::get(shared));
             if let Some(s) = all.get_mut("sessions").and_then(Value::as_object_mut) {
                 let macros = shared.session.macros.lock().clone();
                 s.insert("macros".into(), crate::burp_config::export_macros(&macros));
             }
+            crate::burp_config::shown_options::add_display_filters(&mut all, shared);
+            let left_out = crate::burp_config::shown_options::add_shown_options(&mut all, shared);
             crate::burp_config::nest_project_options(&mut all);
             let paths: Vec<String> = args["paths"]
                 .as_array()
@@ -1937,6 +1938,12 @@ pub fn dispatch(
             if crate::burp_config::scope_notes_apply(&all, &chosen, &paths) {
                 for note in scope_notes {
                     shared.log(&note);
+                }
+            }
+            // As for the scope: said when the sections it is about are asked for.
+            if paths.is_empty() || paths.iter().any(|p| p.contains("ssl") || p.contains("connections")) {
+                for note in left_out {
+                    shared.log(&format!("exportProjectOptionsAsJson: {note}"));
                 }
             }
             Ok(Value::String(crate::burp_config::burp_json(&chosen)))
@@ -2198,7 +2205,9 @@ pub fn dispatch(
             {
                 let slot = crate::burp_config::repeater_state(shared);
                 let mut repeater = *slot.current.lock();
+                repeater.streaming_response_timeout_millis = shared.streaming().lock().repeater_idle_ms;
                 if crate::burp_config::apply_repeater_options(&tree, &mut repeater, &mut notes) {
+                    shared.streaming().lock().repeater_idle_ms = repeater.streaming_response_timeout_millis;
                     *slot.current.lock() = repeater;
                     *slot.imported.lock() = Some(repeater);
                     switch_parts.push(format!(
@@ -2235,6 +2244,10 @@ pub fn dispatch(
                     switch_parts.push("tool settings".to_string());
                 }
             }
+            if crate::burp_config::shown_options::import_display_filters(&tree, shared, &mut notes) {
+                switch_parts.push("display filters".to_string());
+            }
+            crate::burp_config::shown_options::note_unchanged(&tree, shared, &mut notes);
             if crate::resource_pool::apply_to(shared, &tree, &mut notes) {
                 switch_parts.push(format!(
                     "resource pool: {} concurrent requests",
@@ -3929,7 +3942,8 @@ mod tests {
         assert!(part["project_options"]["http"].get("http2").is_none());
         assert_eq!(
             part["project_options"]["http"]["streaming_responses"],
-            json!({"urls": [], "use_text_event_stream_header": true, "store": true, "strip_chunked_encoding_metadata": true})
+            json!({"urls": [], "use_text_event_stream_header": true, "scope_advanced_mode": false,
+                "store": true, "strip_chunked_encoding_metadata": true})
         );
         let import = |json: &str| {
             dispatch(
