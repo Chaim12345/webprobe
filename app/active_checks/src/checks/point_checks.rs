@@ -462,6 +462,10 @@ impl PointCheck for JwtAttacks {
                 }
             }
         }
+        // A command in "kid", which is read before any signature is checked.
+        if extra {
+            jwt_kid::probe(cx, st, pt, &crate::scan::timing::Schedule::OS_PING);
+        }
         // Expired tokens: the original's own "exp" is past and the server
         // still serves it as a success while it refuses the control; or a
         // token re-signed (under a cracked weak secret) with a past "exp" is
