@@ -3,7 +3,7 @@
 use crate::checks::*;
 use std::io::{Read, Write};
 use std::time::Duration;
-use webprobe_engine::tasks::*;
+use webprobe_engine_base::tasks::*;
 use webprobe_support::sync::Mutex;
 
 /// A local site whose requests are counted.

@@ -4,7 +4,7 @@
 
 use std::sync::atomic::Ordering;
 
-use webprobe_engine::net::{Http2Choice, SendContext, Shared, Upstream, send_tls_raw_with};
+use webprobe_engine_base::net::{Http2Choice, SendContext, Shared, Upstream, send_tls_raw_with};
 use webprobe_support::dns::{HostnameOverride, set_hostname_overrides};
 
 /// Has no address of its own (RFC 2606).

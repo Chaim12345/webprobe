@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn an_identity_that_signs_in_shows_nothing_secret_in_a_tool_answer() {
-        use crate::authz::session_tests::{PASS, Site};
+        use crate::authz::login_site_tests::{PASS, Site};
         let site = Site::start();
         let shared = site.shared(json!([]));
         shared.history.push(site.entry("GET", "/account", 1));
@@ -313,8 +313,8 @@ mod tests {
 
     #[test]
     fn the_tools_set_run_and_read_the_matrix_without_showing_a_credential() {
-        let site = crate::authz::tests::Site::start();
-        let shared = crate::authz::tests::shared_for(&site);
+        let site = crate::authz::site_tests::Site::start();
+        let shared = crate::authz::site_tests::shared_for(&site);
         let origins = [format!("http://127.0.0.1:{}/", site.port)];
         let (ok, text) = call(
             &shared,
@@ -324,7 +324,7 @@ mod tests {
         );
         assert!(ok, "{text}");
         assert!(!text.contains("user-session"), "{text}");
-        crate::authz::tests::proxied(&shared, &site, "GET", "/admin", 1);
+        crate::authz::site_tests::proxied(&shared, &site, "GET", "/admin", 1);
         // As for every tool that sends: the call must name the target.
         let (ok, text) = call(&shared, &[], "authz_run", json!({"items": [1]}));
         assert!(ok, "{text}");

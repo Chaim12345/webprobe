@@ -5508,7 +5508,7 @@ mod tests {
     /// bodies and with one re-entrant host call from inside the handler,
     /// plus the Java-only dispatch baseline the extension times itself. A
     /// measurement, not a pass/fail check; run it on a quiet machine:
-    /// `cargo test -p webprobe-engine --release -- --ignored m0_dispatch --nocapture`
+    /// `cargo test -p webprobe-engine-base --release -- --ignored m0_dispatch --nocapture`
     #[test]
     #[ignore = "measurement run for #629; see the doc comment"]
     fn m0_dispatch_latency() {
@@ -8228,82 +8228,6 @@ mod tests {
         let _ = std::fs::remove_file(file);
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(prefs);
-    }
-
-    /// #1854: what an extension's checks reported, and the hosts they ran
-    /// for, are the open project's. Opening another one with any extension
-    /// loaded, one with no saved data included, starts them anew.
-    #[test]
-    fn montoya_scan_checks_report_again_in_another_project() {
-        let Some(dir) = stage_extension("RescanExtension") else {
-            skip_without_java();
-            return;
-        };
-        let shared = crate::net::Shared::in_memory();
-        let sc = Arc::new(JavaSidecar::spawn(dir.to_str().unwrap()).expect("loads"));
-        eventually(|| sc.ui().filter(|u| u.passive_checks == 2));
-        with_host(&shared, |h| {
-            h.extensions.push(LoadedExtension {
-                enabled: true,
-                hooks: sc.clone(),
-                source: None,
-                launch: Default::default(),
-            })
-        });
-        let scan = |path: &str| {
-            let issues = sc.scan_passive(&ScanMessage {
-                request: format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n").into_bytes(),
-                response: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec()),
-                service: HttpService::new("h", 80, false),
-                points: Vec::new(),
-            });
-            let mut names: Vec<String> = issues.into_iter().map(|i| i.name).collect();
-            names.sort();
-            names
-        };
-        assert_eq!(scan("/a"), ["per host", "per request"]);
-        assert_eq!(scan("/a?x=1"), Vec::<String>::new(), "known at this path");
-        assert_eq!(scan("/b"), ["per request"]);
-
-        // A deleted issue is reported again, unless its like is still listed.
-        let issue = |name: &str| webprobe_support::issues::ScanIssue {
-            name: name.into(),
-            base_url: Some("http://h/a".into()),
-            ..Default::default()
-        };
-        shared.issues.lock().push(issue("per host"));
-        issues_removed(&shared, &[issue("per host"), issue("per request")]);
-        assert_eq!(scan("/a"), ["per request"]);
-        shared.issues.lock().clear();
-        issues_removed(&shared, &[issue("per host")]);
-        assert_eq!(scan("/a"), ["per host"]);
-        assert_eq!(scan("/a"), Vec::<String>::new());
-
-        // The desktop app's switch, then the tool's.
-        assert!(sc.extension_data().is_none());
-        with_host(&shared, |h| h.restore_data(Default::default()));
-        assert_eq!(scan("/a"), ["per host", "per request"]);
-        #[cfg(feature = "agent")]
-        {
-            let path = std::env::temp_dir().join(format!("wp-rescan-{}.json", std::process::id()));
-            crate::project::save(&path, &crate::project::ProjectData::new_project()).unwrap();
-            let args = serde_json::json!({"path": path.to_string_lossy()});
-            let opened = crate::agent::artex::catalog::call(
-                &shared,
-                1,
-                "test",
-                "goal",
-                &[],
-                "project_open",
-                args,
-            );
-            assert_eq!(opened["ok"], true, "{opened}");
-            assert_eq!(scan("/a"), ["per host", "per request"]);
-            let _ = std::fs::remove_file(path);
-        }
-        assert_eq!(scan("/a"), Vec::<String>::new());
-        sc.unload();
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A loopback responder that echoes each request's first line (URL

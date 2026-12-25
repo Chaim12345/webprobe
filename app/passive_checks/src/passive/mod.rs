@@ -4,7 +4,7 @@
 pub use crate::net::{HistEntry, Shared};
 pub use std::sync::Arc;
 pub use std::sync::atomic::Ordering;
-pub use webprobe_engine::scan::*;
+pub use webprobe_engine_base::scan::*;
 pub use webprobe_support::util;
 
 /// Content security policy issues (burp.Zxr9 / Zupz / Zifp).
@@ -25,7 +25,7 @@ pub mod known_cves;
 #[cfg(test)]
 mod passive_library_tests;
 
-/// The table [`webprobe_engine::scan::register_passive_checks`] takes.
+/// The table [`webprobe_engine_base::scan::register_passive_checks`] takes.
 static CHECKS: PassiveChecks = PassiveChecks {
     library: passive_checks::check_library,
     run_budgeted: passive_checks::run_passive_budgeted,

@@ -509,7 +509,7 @@ mod idle_conns_tests {
 
     /// #1695 timing, printed and not asserted: building the pool key of
     /// one send the old way (the configuration's `Debug` text) and the new
-    /// way (a clone). `cargo test -p webprobe-engine --lib
+    /// way (a clone). `cargo test -p webprobe-engine-base --lib
     /// pool_key_timing -- --ignored --nocapture`.
     #[test]
     #[ignore = "timing loop, run by hand"]

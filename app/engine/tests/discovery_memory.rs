@@ -6,7 +6,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use webprobe_engine::discovery::{DiscoveryConfig, Sender, start};
+use webprobe_engine_base::discovery::{DiscoveryConfig, Sender, start};
 
 struct Counting;
 
