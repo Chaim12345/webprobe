@@ -46,6 +46,7 @@ pub mod notice;
 pub mod organizer;
 pub mod paths;
 pub mod payload_lists;
+mod pem_decrypt;
 #[cfg(test)]
 mod property_tests;
 pub mod redirect;

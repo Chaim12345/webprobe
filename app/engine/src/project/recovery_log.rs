@@ -19,9 +19,12 @@
 //! first one that cannot be, and a save reaches the disk only when the log is
 //! written up to its mark ([`Mark::written`]).
 //!
-//! The file is written without waiting for the disk: it survives the end of
-//! the process, not a power cut. Issues, Repeater tabs, Logger rows and
-//! settings are not in it: they are as old as the last save.
+//! A change is in the file within [`BOUND`] of being recorded, while the
+//! machine and the disk keep up with the traffic; [`Stats`] and the event
+//! log say when a write was later. The file is written without waiting for
+//! the disk: it survives the end of the process, not a power cut. Issues,
+//! Repeater tabs, Logger rows and settings are not in it: they are as old as
+//! the last save. `docs/PROJECT-DATABASE.md` says what is lost in which case.
 //!
 //! The process that writes a log holds a lock on it, so a second WebProbe
 //! that reads the project leaves the log alone.
@@ -32,9 +35,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use webprobe_session::follow::Change;
 use webprobe_session::history::ProxyHistory;
 use webprobe_session::ws_history::WsEntry;
@@ -59,11 +62,30 @@ const CLEARED: u8 = 2;
 /// The session was saved since the file was begun.
 const SAVED: u8 = 9;
 
-/// How long the writer lets changes gather before it writes them: under
-/// load, one write for many exchanges.
-const GATHER: Duration = Duration::from_millis(20);
-/// Written at once when this much has been put together.
+/// How long after it was recorded a change is in the log file at the
+/// latest, when the machine and the disk keep up: what a killed WebProbe
+/// loses (ledger task DL-4).
+pub const BOUND: Duration = Duration::from_millis(100);
+/// How long the writer lets changes gather before it writes them, counted
+/// from the oldest: under load, one write for many exchanges.
+const GATHER: Duration = Duration::from_millis(5);
+/// Written at once when this much has been put together,
 const WRITE_BYTES: usize = 4 << 20;
+/// or when putting it together has taken this long: a row in a large batch
+/// does not wait for the rows after it.
+const WRITE_AFTER: Duration = Duration::from_millis(10);
+/// The user is told that the log is behind once in this time at most.
+const TELL_LATE: Duration = Duration::from_secs(60);
+
+// A change waits to gather, for the write the writer is at, and for its own:
+// together that takes at most half the bound, and the machine has the rest.
+const _: () = assert!((GATHER.as_millis() + 2 * WRITE_AFTER.as_millis()) * 2 <= BOUND.as_millis());
+
+/// How long the writer still lets changes gather when the oldest of them
+/// was handed over at `oldest`.
+fn gather_left(oldest: Instant, now: Instant) -> Duration {
+    GATHER.saturating_sub(now.saturating_duration_since(oldest))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecoveryError {
@@ -107,15 +129,49 @@ enum Op {
     Stop,
 }
 
+/// What the log of a session has done so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// How often the file was written to, and how many bytes.
+    pub writes: u64,
+    pub bytes: u64,
+    /// The longest a change waited from being recorded until it was in the
+    /// file.
+    pub longest_wait: Duration,
+    /// How many writes held a change that had waited longer than [`BOUND`].
+    pub late: u64,
+}
+
+#[derive(Default)]
+struct Counts {
+    writes: AtomicU64,
+    bytes: AtomicU64,
+    longest_wait_micros: AtomicU64,
+    late: AtomicU64,
+}
+
+/// A change and when it was handed over.
+struct Timed {
+    at: Instant,
+    /// New traffic, whose wait is counted. The rows of a session that a log
+    /// is begun for, and those of a project that is opened, are many at
+    /// once and were not just recorded.
+    counted: bool,
+    op: Op,
+}
+
 /// What waits for the writer. Rows are handles, so a slow disk costs little
 /// memory.
 #[derive(Default)]
 struct Queue {
-    ops: Mutex<Vec<Op>>,
+    ops: Mutex<Vec<Timed>>,
     ready: Condvar,
     /// The last mark the writer has come to.
     passed: Mutex<u64>,
     passing: Condvar,
+    counts: Counts,
+    /// The log has begun: what comes now is recorded as it happens.
+    begun: AtomicBool,
 }
 
 impl Queue {
@@ -124,23 +180,33 @@ impl Queue {
         // The writer needs waking once for a batch, and at once when someone
         // waits for it.
         let wake = ops.is_empty() || matches!(op, Op::Stop | Op::Mark(_));
-        ops.push(op);
+        let counted = self.begun.load(Ordering::Relaxed)
+            && matches!(op, Op::Rows(_, Change::Put(_)) | Op::Ws(Change::Put(_)));
+        let at = Instant::now();
+        ops.push(Timed { at, counted, op });
         drop(ops);
         if wake {
             self.ready.notify_one();
         }
     }
 
-    fn take(&self) -> Vec<Op> {
+    /// The changes to write next. What was recorded while the writer was
+    /// busy has used up its time to gather by then, and is not kept waiting
+    /// again.
+    fn take(&self) -> Vec<Timed> {
         let mut ops = self.ops.lock();
-        while ops.is_empty() {
-            ops = self.ready.wait(ops).unwrap_or_else(|p| p.into_inner());
-        }
-        if !matches!(ops.last(), Some(Op::Stop | Op::Mark(_))) {
-            let waited = self.ready.wait_timeout(ops, GATHER);
+        loop {
+            let Some(Timed { at: since, .. }) = ops.first() else {
+                ops = self.ready.wait(ops).unwrap_or_else(|p| p.into_inner());
+                continue;
+            };
+            let left = gather_left(*since, Instant::now());
+            if left.is_zero() || matches!(ops.last().map(|o| &o.op), Some(Op::Stop | Op::Mark(_))) {
+                return std::mem::take(&mut *ops);
+            }
+            let waited = self.ready.wait_timeout(ops, left);
             ops = waited.unwrap_or_else(|p| p.into_inner()).0;
         }
-        std::mem::take(&mut *ops)
     }
 
     fn pass(&self, number: u64) {
@@ -250,6 +316,9 @@ pub fn start(shared: &Arc<Shared>, project: &Path, known: Known) -> Result<(), R
         file: None,
         failed: false,
         buf: Vec::new(),
+        since: None,
+        last_write: Instant::now(),
+        told_late: None,
     };
     let ops = queue.clone();
     let writer = webprobe_support::util::try_spawn_named("recovery-log", move || {
@@ -275,16 +344,31 @@ pub fn start(shared: &Arc<Shared>, project: &Path, known: Known) -> Result<(), R
     };
     follow(HISTORY, &shared.history, known.history);
     follow(CRAWL, &shared.crawl.items, known.crawl);
+    let messages = queue.clone();
     shared.ws.history.follow(
         known.websockets,
-        Some(Arc::new(move |change| queue.push(Op::Ws(change)))),
+        Some(Arc::new(move |change| messages.push(Op::Ws(change)))),
     );
+    queue.begun.store(true, Ordering::Relaxed);
     Ok(())
 }
 
 /// The project a log is kept for.
 pub fn project(shared: &Shared) -> Option<PathBuf> {
     log(shared).lock().as_ref().map(|l| l.project.clone())
+}
+
+/// What the log kept now has done; `None` when none is kept.
+pub fn stats(shared: &Shared) -> Option<Stats> {
+    let slot = log(shared);
+    let running = slot.lock();
+    let counts = &running.as_ref()?.queue.counts;
+    Some(Stats {
+        writes: counts.writes.load(Ordering::Relaxed),
+        bytes: counts.bytes.load(Ordering::Relaxed),
+        longest_wait: Duration::from_micros(counts.longest_wait_micros.load(Ordering::Relaxed)),
+        late: counts.late.load(Ordering::Relaxed),
+    })
 }
 
 /// End the log once everything so far is written, and leave its files for
@@ -426,6 +510,12 @@ struct Writer {
     /// Writing failed: nothing more goes to this file, whose end is torn.
     failed: bool,
     buf: Vec<u8>,
+    /// Since when the oldest change in `buf` has waited.
+    since: Option<Instant>,
+    /// When `buf` was last written out, or the batch begun.
+    last_write: Instant,
+    /// When the user was last told that the log is behind.
+    told_late: Option<Instant>,
 }
 
 /// However the writer ends, no save waits for it.
@@ -437,16 +527,21 @@ impl Drop for Writer {
 
 impl Writer {
     /// False when the log ends.
-    fn write_batch(&mut self, ops: Vec<Op>) -> bool {
+    fn write_batch(&mut self, ops: Vec<Timed>) -> bool {
+        self.last_write = Instant::now();
         // An item changed several times in one batch is written once, as it
         // is at the end.
         let mut last = HashMap::new();
-        for (i, op) in ops.iter().enumerate() {
-            if let Op::Rows(list, Change::Put(e)) = op {
+        for (i, timed) in ops.iter().enumerate() {
+            if let Op::Rows(list, Change::Put(e)) = &timed.op {
                 last.insert((*list, e.id), i);
             }
         }
-        for (i, op) in ops.into_iter().enumerate() {
+        for (i, Timed { at, counted, op }) in ops.into_iter().enumerate() {
+            // The oldest new change in what is written next.
+            if counted {
+                self.since.get_or_insert(at);
+            }
             match op {
                 Op::Rows(list, Change::Put(e)) => {
                     if last.get(&(list, e.id)) == Some(&i) {
@@ -553,18 +648,53 @@ impl Writer {
     }
 
     fn flush_when_large(&mut self) {
-        if self.buf.len() >= WRITE_BYTES {
+        if self.buf.len() >= WRITE_BYTES || self.last_write.elapsed() >= WRITE_AFTER {
             self.flush();
+        }
+    }
+
+    /// `buf` is in the file: count it, and say so when its oldest change
+    /// waited longer than the bound.
+    fn written(&mut self) {
+        let waited = self.since.map_or(Duration::ZERO, |at| at.elapsed());
+        let counts = &self.queue.counts;
+        counts.writes.fetch_add(1, Ordering::Relaxed);
+        counts
+            .bytes
+            .fetch_add(self.buf.len() as u64, Ordering::Relaxed);
+        let micros = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+        counts
+            .longest_wait_micros
+            .fetch_max(micros, Ordering::Relaxed);
+        if waited <= BOUND {
+            return;
+        }
+        counts.late.fetch_add(1, Ordering::Relaxed);
+        if self.told_late.is_some_and(|at| at.elapsed() < TELL_LATE) {
+            return;
+        }
+        self.told_late = Some(Instant::now());
+        tracing::warn!(target: "webprobe", event_code = "project.recovery_log.late", waited_ms = waited.as_millis() as u64, "Recovery log is behind");
+        if let Some(shared) = self.shared.upgrade() {
+            shared.log(&format!(
+                "The recovery log is behind: traffic took {} ms to reach it, and a crash now loses more than the last {} ms. The disk or the machine is busier than the traffic allows.",
+                waited.as_millis(),
+                BOUND.as_millis()
+            ));
         }
     }
 
     fn flush(&mut self) {
         if self.buf.is_empty() {
+            self.since = None;
             return;
         }
-        if !self.failed
-            && let Err(source) = self.write_out()
-        {
+        let wrote = if self.failed {
+            None
+        } else {
+            Some(self.write_out())
+        };
+        if let Some(Err(source)) = wrote {
             self.failed = true;
             let e = RecoveryError::Io {
                 path: self.project.clone(),
@@ -576,7 +706,11 @@ impl Writer {
                     "{e}. Traffic since the last save is not safe from a crash."
                 ));
             }
+        } else if wrote.is_some() {
+            self.written();
         }
+        self.since = None;
+        self.last_write = Instant::now();
         // One large exchange must not keep its memory.
         self.buf.clear();
         self.buf.shrink_to(WRITE_BYTES);

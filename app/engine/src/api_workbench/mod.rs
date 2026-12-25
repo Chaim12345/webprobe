@@ -75,11 +75,12 @@ pub enum ApiAuth {
     /// {{$timestamp}}` gives a fresh token each time.
     Jwt {
         /// HS256, HS384, HS512, RS256, RS384, RS512, PS256, PS384, PS512,
-        /// ES256 or ES384.
+        /// ES256, ES384, ES512 or EdDSA.
         #[serde(default = "hs256")]
         algorithm: String,
         /// The HMAC secret, or for RS/PS/ES the PEM private key (PKCS#8,
-        /// or PKCS#1 for RSA).
+        /// or PKCS#1 for RSA). ES512 and EdDSA take a P-521 or Ed25519 key
+        /// as PEM or JWK.
         secret: String,
         #[serde(default)]
         secret_base64: bool,
@@ -116,7 +117,11 @@ pub fn sign_jwt(algorithm: &str, secret: &[u8], payload: &str) -> Result<String,
         serde_json::from_str(payload)
             .map_err(|e| ScriptErr(format!("the JWT payload is not JSON: {e}")))?
     };
-    let alg = algorithm.trim().to_ascii_uppercase();
+    // The names are upper case but for EdDSA (RFC 8037).
+    let alg = match algorithm.trim() {
+        a if a.eq_ignore_ascii_case("EdDSA") => "EdDSA".to_string(),
+        a => a.to_ascii_uppercase(),
+    };
     let header = serde_json::json!({"alg": alg, "typ": "JWT"});
     let signing_input = format!(
         "{}.{}",
@@ -131,6 +136,12 @@ pub fn sign_jwt(algorithm: &str, secret: &[u8], payload: &str) -> Result<String,
                 ))
             },
         )?
+    } else if matches!(alg.as_str(), "ES512" | "EdDSA") {
+        // ring, which signs the others, has no P-521; these two go through
+        // the JWT editor's key code.
+        webprobe_support::jose::parse_key(&String::from_utf8_lossy(secret))
+            .and_then(|key| key.sign(&alg, signing_input.as_bytes()))
+            .map_err(|e| ScriptErr(e.0))?
     } else {
         webprobe_support::jwt::sign_asymmetric(
             &alg,

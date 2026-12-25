@@ -145,6 +145,8 @@ impl JwtKey {
             "RSA" => &["RS256", "RS384", "RS512", "PS256", "PS384", "PS512"],
             "EC P-256" => &["ES256"],
             "EC P-384" => &["ES384"],
+            "EC P-521" => &["ES512"],
+            "Ed25519" => &["EdDSA"],
             _ => &[],
         }
     }
@@ -156,7 +158,7 @@ impl JwtKey {
         let family: &[&str] = match self.kind.as_str() {
             SECRET => &["dir", "A1", "A2", "PBES2"],
             "RSA" => &["RSA"],
-            "EC P-256" | "EC P-384" => &["ECDH"],
+            "EC P-256" | "EC P-384" | "EC P-521" => &["ECDH"],
             _ => &[],
         };
         KEY_ALGORITHMS
@@ -534,6 +536,20 @@ impl JwtKeyStore {
             }
             Ok(id)
         })
+    }
+
+    /// [`add`](Self::add) for key text that may be an encrypted PEM block:
+    /// it is opened with `password` and kept as the plain block. The store
+    /// is a file only the user can read, and a key in it is used without
+    /// asking again.
+    pub fn add_key(
+        &self,
+        name: &str,
+        text: &str,
+        password: Option<&str>,
+    ) -> Result<String, JwtKeyError> {
+        let plain = webprobe_support::jose::decrypted(text, password)?;
+        self.add(name, &plain, false, false)
     }
 
     /// Generate a key of one of `webprobe_support::jose::GENERATED`'s types,

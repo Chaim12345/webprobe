@@ -514,6 +514,12 @@ fn ecdh(curve: Curve, private: &[u8], public_point: &[u8]) -> Result<Vec<u8>, Si
                 p384::PublicKey::from_sec1_bytes(public_point).map_err(|_| bad_public())?;
             secret.diffie_hellman(&public).raw_secret_bytes().to_vec()
         }
+        Curve::P521 => {
+            let secret = p521::SecretKey::from_slice(private).map_err(|_| bad_private())?;
+            let public =
+                p521::PublicKey::from_sec1_bytes(public_point).map_err(|_| bad_public())?;
+            secret.diffie_hellman(&public).raw_secret_bytes().to_vec()
+        }
     })
 }
 
@@ -527,6 +533,11 @@ fn ec_public(curve: Curve, private: &[u8]) -> Result<Vec<u8>, SignError> {
             .to_sec1_bytes()
             .to_vec(),
         Curve::P384 => p384::SecretKey::from_slice(private)
+            .map_err(|_| bad())?
+            .public_key()
+            .to_sec1_bytes()
+            .to_vec(),
+        Curve::P521 => p521::SecretKey::from_slice(private)
             .map_err(|_| bad())?
             .public_key()
             .to_sec1_bytes()
@@ -912,14 +923,22 @@ fn encrypt_from(
                 .ec_parts()
                 .ok_or_else(|| error(format!("{alg} takes an EC key")))?;
             // A scalar outside the curve's order is all but impossible;
-            // another draw settles it.
-            let mut ephemeral = fresh(curve.size());
+            // another draw settles it. P-521 has 521 bits in 66 bytes: the
+            // other seven are cleared.
+            let mut draw = || {
+                let mut scalar = fresh(curve.size());
+                if curve == Curve::P521 {
+                    scalar[0] &= 1;
+                }
+                scalar
+            };
+            let mut ephemeral = draw();
             let mut public = ec_public(curve, &ephemeral);
             for _ in 0..8 {
                 if public.is_ok() {
                     break;
                 }
-                ephemeral = fresh(curve.size());
+                ephemeral = draw();
                 public = ec_public(curve, &ephemeral);
             }
             let public = public?;

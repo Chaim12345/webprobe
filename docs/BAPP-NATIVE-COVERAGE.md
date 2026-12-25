@@ -100,7 +100,10 @@ encrypts it with keys from a key store, and applies known attacks to the edited 
   `a_token_signed_by_the_tool_is_accepted_by_a_loopback_server`
   (`engine/src/agent/artex/jwt_ops.rs`), and in the tab
   `an_encrypted_token_is_decrypted_with_a_stored_key_and_encrypted_again` (`src/ui/tests.rs`).
-- **Not covered:** EdDSA and P-521 keys, encrypted PEM files, the JSON serializations, and the
+- **Added (#1752):** P-521 keys (ES512, ECDH-ES), Ed25519 keys (EdDSA) and encrypted PEM files
+  opened with their password (`support/src/jose.rs`, `support/src/pem_decrypt.rs`; tests against
+  the examples of RFC 7515 A.4, RFC 8037 A, RFC 8410 and RFC 7914).
+- **Not covered:** Ed448 and X25519 keys, the JSON serializations, and the
   certificate an `x5u` or `x5c` attack needs. No comparison with the BApp on one fixture was run.
 
 ### 3. JS Miner: partly

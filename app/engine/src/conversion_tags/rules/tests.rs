@@ -410,6 +410,15 @@ fn a_tag_does_not_add_a_line_to_the_head_of_the_request() {
         );
         assert_eq!(replaced(&on, vec![decode], request), request, "{scope:?}");
     }
+    // A rule without a tag is not checked: with the switch on it changes
+    // a message as it does with the switch off. Here a parameter of a form
+    // body holds a raw line break, and the rule keeps it.
+    let form = "POST / HTTP/1.1\r\nHost: h.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\nnote=a\nb";
+    let keep = || vec![rule(MrScope::RequestParamValue, true, "(?s)^(.*)$", "[$1]")];
+    let off = shared(false, false, false);
+    let plain = replaced(&off, keep(), form);
+    assert!(plain.ends_with("note=[a\nb]"), "{plain}");
+    assert_eq!(replaced(&on, keep(), form), plain);
     // In the body a line break is only a byte of the body.
     let decode = rule(
         MrScope::RequestBody,

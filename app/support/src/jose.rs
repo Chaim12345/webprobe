@@ -1,9 +1,11 @@
-//! Keys for signing and verifying JSON Web Tokens by hand: RSA and EC keys
-//! read from PEM or JWK, their public parts, and the signature operations
-//! over them (ring). HMAC needs no key object: see [`crate::jwt::hmac_for`].
+//! Keys for signing and verifying JSON Web Tokens by hand: RSA, EC and
+//! Ed25519 keys read from PEM or JWK, their public parts, and the signature
+//! operations over them (ring; the `p521` crate for P-521, which ring does
+//! not have). HMAC needs no key object: see [`crate::jwt::hmac_for`].
 //!
-//! Limits: ring signs with RSA keys of 2048 to 4096 bits and with the P-256
-//! and P-384 curves. P-521 (ES512) and EdDSA are not supported.
+//! Limits: ring signs with RSA keys of 2048 to 4096 bits. Ed448 is not
+//! supported. An encrypted PEM file is read with its password
+//! ([`parse_key_with`], `pem_decrypt`).
 //!
 //! Errors never quote the input: it may be a private key.
 
@@ -11,7 +13,8 @@ use base64::Engine;
 use ring::signature as sig;
 use serde_json::{Value, json};
 
-use crate::jwt::{SignError, der, der_uint, rsa_spki_der, spki_pem};
+use crate::jwt::{SignError, der, der_uint, rsa_spki_der, spki_pem, tlv};
+use crate::pem_decrypt::pem_block;
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -19,12 +22,18 @@ const OID_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
 const OID_EC: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const OID_P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
 const OID_P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
+const OID_P521: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x23];
+/// id-Ed25519 (RFC 8410).
+const OID_ED25519: &[u8] = &[0x2b, 0x65, 0x70];
+const CURVES: &str = "only the P-256, P-384 and P-521 curves are supported";
+const KINDS: &str = "only RSA, EC and Ed25519 keys are supported";
 
 /// The curve of an EC key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Curve {
     P256,
     P384,
+    P521,
 }
 
 impl Curve {
@@ -32,6 +41,7 @@ impl Curve {
         match self {
             Curve::P256 => 32,
             Curve::P384 => 48,
+            Curve::P521 => 66,
         }
     }
 
@@ -39,6 +49,7 @@ impl Curve {
         match self {
             Curve::P256 => "P-256",
             Curve::P384 => "P-384",
+            Curve::P521 => "P-521",
         }
     }
 
@@ -46,6 +57,7 @@ impl Curve {
         match self {
             Curve::P256 => OID_P256,
             Curve::P384 => OID_P384,
+            Curve::P521 => OID_P521,
         }
     }
 
@@ -53,6 +65,7 @@ impl Curve {
         match oid {
             OID_P256 => Some(Curve::P256),
             OID_P384 => Some(Curve::P384),
+            OID_P521 => Some(Curve::P521),
             _ => None,
         }
     }
@@ -72,9 +85,14 @@ enum Material {
         point: Vec<u8>,
         private: Option<Vec<u8>>,
     },
+    /// The 32 bytes of an Ed25519 public key; the seed when private.
+    Ed {
+        public: Vec<u8>,
+        private: Option<Vec<u8>>,
+    },
 }
 
-/// An RSA or EC key, private or public.
+/// An RSA, EC or Ed25519 key, private or public.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Key(Material);
 
@@ -96,29 +114,6 @@ impl std::fmt::Debug for Key {
 
 fn unreadable(what: &str) -> SignError {
     SignError(format!("the {what} could not be read"))
-}
-
-/// One DER element of tag `tag` at the start of `input`: (body, rest).
-fn tlv(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
-    let (&t, rest) = input.split_first()?;
-    if t != tag {
-        return None;
-    }
-    let (&first, mut rest) = rest.split_first()?;
-    let len = if first < 0x80 {
-        usize::from(first)
-    } else {
-        let count = usize::from(first & 0x7f);
-        if count == 0 || count > 3 || rest.len() < count {
-            return None;
-        }
-        let len = rest[..count]
-            .iter()
-            .fold(0usize, |n, &b| (n << 8) | usize::from(b));
-        rest = &rest[count..];
-        len
-    };
-    (rest.len() >= len).then(|| rest.split_at(len))
 }
 
 /// An unsigned integer without its leading zeros.
@@ -166,7 +161,7 @@ fn sec1(der: &[u8], curve: Option<Curve>) -> Result<Key, SignError> {
         named = tlv(params, 0x06).and_then(|(oid, _)| Curve::of_oid(oid));
         body = rest;
     }
-    let curve = named.ok_or("only the P-256 and P-384 curves are supported")?;
+    let curve = named.ok_or(CURVES)?;
     let point = tlv(body, 0xa1)
         .and_then(|(wrapped, _)| tlv(wrapped, 0x03))
         .and_then(|(bits, _)| bits.split_first())
@@ -200,13 +195,42 @@ fn pkcs8(der: &[u8]) -> Result<Key, SignError> {
     match oid {
         OID_RSA => rsa_private(inner.to_vec()).ok_or_else(bad),
         OID_EC => {
-            let curve = curve
-                .and_then(Curve::of_oid)
-                .ok_or("only the P-256 and P-384 curves are supported")?;
+            let curve = curve.and_then(Curve::of_oid).ok_or(CURVES)?;
             sec1(inner, Some(curve))
         }
-        _ => Err("only RSA and EC keys are supported".into()),
+        // RFC 8410: the seed, as an OCTET STRING inside the OCTET STRING.
+        OID_ED25519 => {
+            let (seed, _) = tlv(inner, 0x04).ok_or_else(bad)?;
+            ed25519(None, Some(seed))
+        }
+        _ => Err(KINDS.into()),
     }
+}
+
+/// An Ed25519 key from its public bytes, its seed, or both; both must
+/// belong together.
+fn ed25519(public: Option<&[u8]>, seed: Option<&[u8]>) -> Result<Key, SignError> {
+    use sig::KeyPair;
+    let bad = || unreadable("Ed25519 key");
+    let of_seed = match seed {
+        Some(seed) => {
+            let pair = sig::Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| bad())?;
+            Some(pair.public_key().as_ref().to_vec())
+        }
+        None => None,
+    };
+    let public = match (public, of_seed) {
+        (Some(given), Some(made)) if given != made.as_slice() => {
+            return Err("the Ed25519 public key does not belong to the private key".into());
+        }
+        (_, Some(made)) => made,
+        (Some(given), None) if given.len() == 32 => given.to_vec(),
+        _ => return Err(bad()),
+    };
+    Ok(Key(Material::Ed {
+        public,
+        private: seed.map(<[u8]>::to_vec),
+    }))
 }
 
 fn spki(der: &[u8]) -> Result<Key, SignError> {
@@ -225,35 +249,13 @@ fn spki(der: &[u8]) -> Result<Key, SignError> {
             }))
         }
         OID_EC => Ok(Key(Material::Ec {
-            curve: curve
-                .and_then(Curve::of_oid)
-                .ok_or("only the P-256 and P-384 curves are supported")?,
+            curve: curve.and_then(Curve::of_oid).ok_or(CURVES)?,
             point: key.to_vec(),
             private: None,
         })),
-        _ => Err("only RSA and EC keys are supported".into()),
+        OID_ED25519 => ed25519(Some(key), None),
+        _ => Err(KINDS.into()),
     }
-}
-
-/// The first PEM block that is not curve parameters: (label, DER).
-fn pem_block(text: &str) -> Option<(&str, Vec<u8>)> {
-    let mut lines = text.lines().map(str::trim);
-    while let Some(line) = lines.next() {
-        let Some(label) = line
-            .strip_prefix("-----BEGIN ")
-            .and_then(|l| l.strip_suffix("-----"))
-        else {
-            continue;
-        };
-        let body: String = lines
-            .by_ref()
-            .take_while(|l| !l.starts_with("-----END "))
-            .collect();
-        if label != "EC PARAMETERS" {
-            return Some((label, crate::util::b64_decode(&body).ok()?));
-        }
-    }
-    None
 }
 
 fn jwk_bytes(jwk: &Value, name: &str) -> Option<Vec<u8>> {
@@ -267,7 +269,7 @@ fn jwk(value: &Value) -> Result<Key, SignError> {
         return keys
             .iter()
             .find_map(|k| jwk(k).ok())
-            .ok_or_else(|| "the JWK set holds no RSA or EC key".into());
+            .ok_or_else(|| "the JWK set holds no RSA, EC or Ed25519 key".into());
     }
     let bad = || unreadable("JWK");
     match value.get("kty").and_then(Value::as_str) {
@@ -295,7 +297,8 @@ fn jwk(value: &Value) -> Result<Key, SignError> {
             let curve = match value.get("crv").and_then(Value::as_str) {
                 Some("P-256") => Curve::P256,
                 Some("P-384") => Curve::P384,
-                _ => return Err("only the P-256 and P-384 curves are supported".into()),
+                Some("P-521") => Curve::P521,
+                _ => return Err(CURVES.into()),
             };
             let size = curve.size();
             let part = |name| jwk_bytes(value, name).and_then(|b| fixed(&b, size));
@@ -312,19 +315,65 @@ fn jwk(value: &Value) -> Result<Key, SignError> {
                 private,
             }))
         }
-        _ => Err("only RSA and EC keys are supported".into()),
+        // RFC 8037.
+        Some("OKP") => {
+            if value.get("crv").and_then(Value::as_str) != Some("Ed25519") {
+                return Err("of the OKP keys only Ed25519 is supported".into());
+            }
+            let public = jwk_bytes(value, "x").ok_or_else(bad)?;
+            let seed = match value.get("d") {
+                Some(_) => Some(jwk_bytes(value, "d").ok_or_else(bad)?),
+                None => None,
+            };
+            ed25519(Some(&public), seed.as_deref())
+        }
+        _ => Err(KINDS.into()),
     }
 }
 
-/// An RSA or EC key from PEM (PKCS#8, PKCS#1, SEC1, SubjectPublicKeyInfo)
-/// or JWK text. Encrypted PEM is not supported.
+/// An RSA, EC or Ed25519 key from PEM (PKCS#8, PKCS#1, SEC1,
+/// SubjectPublicKeyInfo) or JWK text. An encrypted PEM block is refused
+/// with [`NEEDS_PASSWORD`]: read it with [`parse_key_with`].
 pub fn parse_key(text: &str) -> Result<Key, SignError> {
+    parse_key_with(text, None)
+}
+
+/// What [`parse_key`] says of an encrypted PEM block.
+pub const NEEDS_PASSWORD: &str = "the key is encrypted: give its password";
+
+/// Whether `text` is a PEM block that needs a password.
+pub fn is_encrypted(text: &str) -> bool {
+    pem_block(text.trim()).is_some_and(|pem| crate::pem_decrypt::is_encrypted(&pem))
+}
+
+/// `text` as it is kept: an encrypted PEM block decrypted with `password`
+/// and written as a plain one, anything else as it is.
+pub fn decrypted(text: &str, password: Option<&str>) -> Result<String, SignError> {
+    let Some(pem) = pem_block(text.trim()).filter(crate::pem_decrypt::is_encrypted) else {
+        return Ok(text.to_string());
+    };
+    let password = password.filter(|p| !p.is_empty()).ok_or(NEEDS_PASSWORD)?;
+    let (label, der) = crate::pem_decrypt::open(&pem, password)?;
+    // Refuse what does not hold a key: a wrong password can leave padding
+    // that looks right.
+    let plain = spki_pem(&der).replace("PUBLIC KEY", &label);
+    parse_key(&plain).map_err(|_| crate::pem_decrypt::wrong_password())?;
+    Ok(plain)
+}
+
+/// [`parse_key`], with the password of an encrypted PEM block (PKCS#8
+/// `ENCRYPTED PRIVATE KEY`, or the older `Proc-Type: 4,ENCRYPTED`).
+pub fn parse_key_with(text: &str, password: Option<&str>) -> Result<Key, SignError> {
     let text = text.trim();
     if text.starts_with('{') {
         let value: Value = serde_json::from_str(text).map_err(|_| unreadable("JWK"))?;
         return jwk(&value);
     }
-    let (label, der) = pem_block(text).ok_or("not a PEM block or a JWK")?;
+    let pem = pem_block(text).ok_or("not a PEM block or a JWK")?;
+    if crate::pem_decrypt::is_encrypted(&pem) {
+        return parse_key(&decrypted(text, password)?);
+    }
+    let (label, der) = (pem.label, pem.der);
     match label {
         "PRIVATE KEY" => pkcs8(&der),
         "RSA PRIVATE KEY" => rsa_private(der).ok_or_else(|| unreadable("RSA private key")),
@@ -338,7 +387,7 @@ pub fn parse_key(text: &str) -> Result<Key, SignError> {
                 private: None,
             }))
         }
-        _ => Err("unsupported PEM block (encrypted keys are not supported)".into()),
+        _ => Err("unsupported PEM block".into()),
     }
 }
 
@@ -351,7 +400,7 @@ pub(crate) struct EcParts<'a> {
 }
 
 /// The key types [`generate`] makes.
-pub const GENERATED: &[&str] = &["RSA 2048", "EC P-256", "EC P-384"];
+pub const GENERATED: &[&str] = &["RSA 2048", "EC P-256", "EC P-384", "EC P-521", "Ed25519"];
 
 fn private_pem(pkcs8: &[u8]) -> String {
     crate::jwt::spki_pem(pkcs8).replace("PUBLIC KEY", "PRIVATE KEY")
@@ -377,6 +426,44 @@ pub fn generate(kind: &str) -> Result<String, SignError> {
         }
         "EC P-256" => ec(&sig::ECDSA_P256_SHA256_FIXED_SIGNING),
         "EC P-384" => ec(&sig::ECDSA_P384_SHA384_FIXED_SIGNING),
+        "EC P-521" => {
+            use ring::rand::SecureRandom;
+            // A scalar below the order: 521 bits at random until one fits.
+            let mut d = [0u8; 66];
+            let secret = loop {
+                rng.fill(&mut d)
+                    .map_err(|_| SignError::from("the EC key could not be generated"))?;
+                d[0] &= 1;
+                if let Ok(secret) = p521::SecretKey::from_slice(&d) {
+                    break secret;
+                }
+            };
+            let point = secret.public_key().to_sec1_bytes();
+            let mut bits = vec![0];
+            bits.extend_from_slice(&point);
+            // RFC 5915 ECPrivateKey inside RFC 5958 PKCS#8.
+            let sec1 = der(
+                0x30,
+                &[der_uint(&[1]), der(0x04, &d), der(0xa1, &der(0x03, &bits))].concat(),
+            );
+            let alg = der(0x30, &[der(0x06, OID_EC), der(0x06, OID_P521)].concat());
+            Ok(private_pem(&der(
+                0x30,
+                &[der_uint(&[0]), alg, der(0x04, &sec1)].concat(),
+            )))
+        }
+        "Ed25519" => {
+            use ring::rand::SecureRandom;
+            let mut seed = [0u8; 32];
+            rng.fill(&mut seed)
+                .map_err(|_| SignError::from("the Ed25519 key could not be generated"))?;
+            // RFC 8410, section 7.
+            let alg = der(0x30, &der(0x06, OID_ED25519));
+            Ok(private_pem(&der(
+                0x30,
+                &[der_uint(&[0]), alg, der(0x04, &der(0x04, &seed))].concat(),
+            )))
+        }
         other => Err(SignError(format!(
             "no key of type {other:?} can be generated"
         ))),
@@ -386,11 +473,13 @@ pub fn generate(kind: &str) -> Result<String, SignError> {
 impl Key {
     pub fn is_private(&self) -> bool {
         match &self.0 {
-            Material::Rsa { private, .. } | Material::Ec { private, .. } => private.is_some(),
+            Material::Rsa { private, .. }
+            | Material::Ec { private, .. }
+            | Material::Ed { private, .. } => private.is_some(),
         }
     }
 
-    /// "RSA", "EC P-256" or "EC P-384".
+    /// "RSA", "EC P-256", "EC P-384", "EC P-521" or "Ed25519".
     pub fn type_name(&self) -> &'static str {
         match &self.0 {
             Material::Rsa { .. } => "RSA",
@@ -400,6 +489,10 @@ impl Key {
             Material::Ec {
                 curve: Curve::P384, ..
             } => "EC P-384",
+            Material::Ec {
+                curve: Curve::P521, ..
+            } => "EC P-521",
+            Material::Ed { .. } => "Ed25519",
         }
     }
 
@@ -413,6 +506,10 @@ impl Key {
             Material::Ec {
                 curve: Curve::P384, ..
             } => &["ES384"],
+            Material::Ec {
+                curve: Curve::P521, ..
+            } => &["ES512"],
+            Material::Ed { .. } => &["EdDSA"],
         }
     }
 
@@ -450,13 +547,33 @@ impl Key {
                 Ok(out)
             }
             Material::Ec {
+                curve: Curve::P521,
+                private,
+                ..
+            } => {
+                use p521::ecdsa::signature::Signer;
+                let d = private.as_ref().ok_or_else(no_private)?;
+                let key = p521::ecdsa::SigningKey::from_slice(d)
+                    .map_err(|_| SignError::from("the EC private key was refused"))?;
+                let signature: p521::ecdsa::Signature = key
+                    .try_sign(data)
+                    .map_err(|_| SignError::from("ECDSA signing failed"))?;
+                Ok(signature.to_bytes().to_vec())
+            }
+            Material::Ed { public, private } => {
+                let seed = private.as_ref().ok_or_else(no_private)?;
+                let key = sig::Ed25519KeyPair::from_seed_and_public_key(seed, public)
+                    .map_err(|e| SignError(format!("the Ed25519 private key was refused: {e}")))?;
+                Ok(key.sign(data).as_ref().to_vec())
+            }
+            Material::Ec {
                 curve,
                 point,
                 private,
             } => {
                 let signing = match curve {
                     Curve::P256 => &sig::ECDSA_P256_SHA256_FIXED_SIGNING,
-                    Curve::P384 => &sig::ECDSA_P384_SHA384_FIXED_SIGNING,
+                    _ => &sig::ECDSA_P384_SHA384_FIXED_SIGNING,
                 };
                 let d = private.as_ref().ok_or_else(no_private)?;
                 let key =
@@ -491,10 +608,29 @@ impl Key {
                 .verify(params, data, signature)
                 .is_ok()
             }
+            Material::Ec {
+                curve: Curve::P521,
+                point,
+                ..
+            } => {
+                use p521::ecdsa::signature::Verifier;
+                match (
+                    p521::ecdsa::VerifyingKey::from_sec1_bytes(point),
+                    p521::ecdsa::Signature::from_slice(signature),
+                ) {
+                    (Ok(key), Ok(signature)) => key.verify(data, &signature).is_ok(),
+                    _ => false,
+                }
+            }
+            Material::Ed { public, .. } => {
+                sig::UnparsedPublicKey::new(&sig::ED25519, public.as_slice())
+                    .verify(data, signature)
+                    .is_ok()
+            }
             Material::Ec { curve, point, .. } => {
                 let params: &'static sig::EcdsaVerificationAlgorithm = match curve {
                     Curve::P256 => &sig::ECDSA_P256_SHA256_FIXED,
-                    Curve::P384 => &sig::ECDSA_P384_SHA384_FIXED,
+                    _ => &sig::ECDSA_P384_SHA384_FIXED,
                 };
                 sig::UnparsedPublicKey::new(params, point.as_slice())
                     .verify(data, signature)
@@ -519,6 +655,8 @@ impl Key {
                 "ECDH-ES+A192KW",
                 "ECDH-ES+A256KW",
             ],
+            // Signing only: X25519 would be a key of its own (RFC 8037).
+            Material::Ed { .. } => &[],
         }
     }
 
@@ -526,7 +664,7 @@ impl Key {
     pub(crate) fn rsa_private_der(&self) -> Option<&[u8]> {
         match &self.0 {
             Material::Rsa { private, .. } => private.as_deref(),
-            Material::Ec { .. } => None,
+            Material::Ec { .. } | Material::Ed { .. } => None,
         }
     }
 
@@ -534,7 +672,7 @@ impl Key {
     pub(crate) fn rsa_public_pkcs1_der(&self) -> Option<Vec<u8>> {
         match &self.0 {
             Material::Rsa { n, e, .. } => Some(der(0x30, &[der_uint(n), der_uint(e)].concat())),
-            Material::Ec { .. } => None,
+            Material::Ec { .. } | Material::Ed { .. } => None,
         }
     }
 
@@ -550,7 +688,7 @@ impl Key {
                 point,
                 private: private.as_deref(),
             }),
-            Material::Rsa { .. } => None,
+            Material::Rsa { .. } | Material::Ed { .. } => None,
         }
     }
 
@@ -566,6 +704,9 @@ impl Key {
                 let y = point.get(1 + size..).unwrap_or_default();
                 json!({"kty": "EC", "crv": curve.name(), "x": B64.encode(x), "y": B64.encode(y)})
             }
+            Material::Ed { public, .. } => {
+                json!({"kty": "OKP", "crv": "Ed25519", "x": B64.encode(public)})
+            }
         }
     }
 
@@ -578,6 +719,12 @@ impl Key {
                 let mut bits = vec![0];
                 bits.extend_from_slice(point);
                 der(0x30, &[der(0x30, &alg), der(0x03, &bits)].concat())
+            }
+            Material::Ed { public, .. } => {
+                let mut bits = vec![0];
+                bits.extend_from_slice(public);
+                let alg = der(0x30, &der(0x06, OID_ED25519));
+                der(0x30, &[alg, der(0x03, &bits)].concat())
             }
         }
     }
@@ -687,7 +834,10 @@ mod tests {
 
     #[test]
     fn a_generated_key_is_private_and_signs_what_its_public_half_verifies() {
-        for (&kind, alg) in GENERATED.iter().zip(["PS256", "ES256", "ES384"]) {
+        for (&kind, alg) in GENERATED
+            .iter()
+            .zip(["PS256", "ES256", "ES384", "ES512", "EdDSA"])
+        {
             let pem = generate(kind).unwrap();
             let key = parse_key(&pem).unwrap();
             assert!(key.is_private(), "{kind}");
@@ -698,7 +848,278 @@ mod tests {
             assert!(public.verify(alg, b"data", &signature).unwrap(), "{kind}");
             assert_ne!(generate(kind).unwrap(), pem, "{kind}");
         }
-        assert!(generate("EC P-521").is_err());
+        assert!(generate("EC P-224").is_err());
+    }
+
+    /// The examples of RFC 7515, 7914, 8037 and 8410, as
+    /// `scripts/jose-key-rfc-vectors.py` cut them out.
+    fn rfc() -> Value {
+        serde_json::from_str(include_str!("jose_rfc_vectors.json")).unwrap()
+    }
+
+    /// A PEM block of a fixture file, which holds label and Base64 apart.
+    fn armoured(key: &Value) -> String {
+        let headers: String = key["headers"]
+            .as_array()
+            .map(|lines| {
+                lines
+                    .iter()
+                    .map(|l| format!("{}\n", l.as_str().unwrap()))
+                    .collect::<String>()
+                    + "\n"
+            })
+            .unwrap_or_default();
+        let label = key["label"].as_str().unwrap();
+        format!(
+            "-----BEGIN {label}-----\n{headers}{}\n-----END {label}-----\n",
+            key["base64"].as_str().unwrap()
+        )
+    }
+
+    fn parts(jws: &str) -> (&str, Vec<u8>) {
+        let (input, signature) = jws.rsplit_once('.').unwrap();
+        (input, B64.decode(signature).unwrap())
+    }
+
+    /// RFC 7515, appendix A.4: the ES512 example.
+    #[test]
+    fn the_es512_example_of_rfc_7515_verifies_and_its_key_signs() {
+        let v = &rfc()["rfc7515_a4"];
+        let key = parse_key(&v["jwk"].to_string()).unwrap();
+        assert_eq!(key.type_name(), "EC P-521");
+        assert_eq!(key.algorithms(), ["ES512"]);
+        let (input, signature) = parts(v["jws"].as_str().unwrap());
+        assert_eq!(signature.len(), 132);
+        let public = parse_key(&key.public_jwk().to_string()).unwrap();
+        assert!(!public.is_private());
+        assert!(
+            public
+                .verify("ES512", input.as_bytes(), &signature)
+                .unwrap()
+        );
+        assert!(!public.verify("ES512", b"other", &signature).unwrap());
+        let ours = key.sign("ES512", input.as_bytes()).unwrap();
+        assert!(public.verify("ES512", input.as_bytes(), &ours).unwrap());
+        assert!(key.sign("ES256", b"x").is_err() && public.sign("ES512", b"x").is_err());
+        // The public key written as PEM and read back is the same key.
+        assert_eq!(
+            parse_key(&key.public_pem()).unwrap().public_jwk(),
+            key.public_jwk()
+        );
+        // A signature of the wrong length is no signature, not an error.
+        assert!(
+            !public
+                .verify("ES512", input.as_bytes(), &signature[..131])
+                .unwrap()
+        );
+    }
+
+    /// RFC 7520, sections 3.2 and 4.3: its ES512 token, with r and s of 66
+    /// bytes each, verifies with its P-521 key, and what the key signs here
+    /// has the same shape and verifies too.
+    #[test]
+    fn the_es512_example_of_rfc_7520_verifies_and_its_key_signs() {
+        let v = &rfc()["rfc7520_4_3"];
+        let key = parse_key(&v["jwk"].to_string()).unwrap();
+        assert!(key.is_private());
+        assert_eq!(key.type_name(), "EC P-521");
+        let (input, signature) = parts(v["jws"].as_str().unwrap());
+        assert_eq!(signature.len(), 132);
+        assert!(key.verify("ES512", input.as_bytes(), &signature).unwrap());
+        // One bit of r, of s, or of the text changed: no longer valid.
+        for at in [0, 65, 66, 131] {
+            let mut other = signature.clone();
+            other[at] ^= 1;
+            assert!(
+                !key.verify("ES512", input.as_bytes(), &other).unwrap(),
+                "{at}"
+            );
+        }
+        assert!(
+            !key.verify("ES512", &input.as_bytes()[1..], &signature)
+                .unwrap()
+        );
+        let ours = key.sign("ES512", input.as_bytes()).unwrap();
+        assert_eq!(ours.len(), 132);
+        let public = parse_key(&key.public_pem()).unwrap();
+        assert!(public.verify("ES512", input.as_bytes(), &ours).unwrap());
+    }
+
+    /// RFC 8037, appendix A.1 to A.5: Ed25519 signs the same bytes every
+    /// time, so the signature must be the RFC's.
+    #[test]
+    fn the_ed25519_example_of_rfc_8037_gives_the_rfcs_signature() {
+        let v = &rfc()["rfc8037"];
+        let key = parse_key(&v["a1_private_jwk"].to_string()).unwrap();
+        assert_eq!(key.type_name(), "Ed25519");
+        assert_eq!(key.algorithms(), ["EdDSA"]);
+        assert!(key.encryption_algorithms().is_empty());
+        assert_eq!(key.public_jwk(), v["a2_public_jwk"]);
+        let (input, signature) = parts(v["a4_jws"].as_str().unwrap());
+        assert_eq!(key.sign("EdDSA", input.as_bytes()).unwrap(), signature);
+        let public = parse_key(&v["a2_public_jwk"].to_string()).unwrap();
+        assert!(
+            public
+                .verify("EdDSA", input.as_bytes(), &signature)
+                .unwrap()
+        );
+        assert!(!public.verify("EdDSA", b"other", &signature).unwrap());
+        assert!(public.sign("EdDSA", b"x").is_err());
+        // A public part that is another key's is refused.
+        let mut mixed = v["a1_private_jwk"].clone();
+        mixed["x"] = json!("Gb9ECWmEzf6FQbrBZ9w7lshQhqowtrbLDFw4rXAxZuE");
+        assert!(parse_key(&mixed.to_string()).is_err());
+        let x448 = json!({"kty": "OKP", "crv": "Ed448", "x": "AA"});
+        assert!(parse_key(&x448.to_string()).is_err());
+    }
+
+    /// RFC 8410, section 10: the PEM forms of one Ed25519 key.
+    #[test]
+    fn the_ed25519_pem_examples_of_rfc_8410_are_one_key() {
+        let v = &rfc()["rfc8410"];
+        let public = parse_key(&armoured(&v["public"])).unwrap();
+        let private = parse_key(&armoured(&v["private"])).unwrap();
+        let with_public = parse_key(&armoured(&v["private_with_public"])).unwrap();
+        assert!(private.is_private() && !public.is_private());
+        assert_eq!(private, with_public);
+        assert_eq!(private.public_jwk(), public.public_jwk());
+        // Written again, the public key is the RFC's block.
+        assert_eq!(
+            crate::util::b64_encode(&private.public_der()),
+            v["public"]["base64"].as_str().unwrap()
+        );
+        let signature = private.sign("EdDSA", b"data").unwrap();
+        assert!(public.verify("EdDSA", b"data", &signature).unwrap());
+    }
+
+    /// RFC 7914, section 13: a PKCS#8 key under scrypt and AES-256-CBC.
+    /// The RFC does not print the key inside; that it is a key whose public
+    /// point belongs to its private scalar is what a right decryption shows.
+    #[test]
+    fn the_encrypted_key_of_rfc_7914_opens_with_its_password() {
+        let v = &rfc()["rfc7914_13"];
+        let pem = armoured(&v["key"]);
+        let password = v["password"].as_str().unwrap();
+        assert!(is_encrypted(&pem));
+        assert_eq!(parse_key(&pem).unwrap_err().0, NEEDS_PASSWORD);
+        let key = parse_key_with(&pem, Some(password)).unwrap();
+        assert!(key.is_private());
+        assert_eq!(key.type_name(), "EC P-256");
+        let signature = key.sign("ES256", b"data").unwrap();
+        let public = parse_key(&key.public_pem()).unwrap();
+        assert!(public.verify("ES256", b"data", &signature).unwrap());
+        // What is kept is the plain block, which needs no password.
+        let plain = decrypted(&pem, Some(password)).unwrap();
+        assert!(plain.starts_with("-----BEGIN PRIVATE KEY-----\n") && !is_encrypted(&plain));
+        assert_eq!(parse_key(&plain).unwrap(), key);
+        let wrong = parse_key_with(&pem, Some("rabbit")).unwrap_err();
+        assert!(wrong.0.contains("does not open the key"), "{wrong}");
+    }
+
+    /// The forms no RFC has an example of, made with the OpenSSL command
+    /// line from the key whose scalar is 1 (`SEC1_256`).
+    #[test]
+    fn keys_encrypted_by_openssl_open_to_the_key_they_were_made_from() {
+        let all: Value = serde_json::from_str(include_str!("jose_openssl_fixtures.json")).unwrap();
+        let password = all["password"].as_str().unwrap();
+        let plain = parse_key(&pem("EC PRIVATE KEY", SEC1_256)).unwrap();
+        for name in [
+            "legacy-aes256",
+            "legacy-des3",
+            "pbes2-pbkdf2",
+            "pbes2-des3-sha1",
+        ] {
+            let text = armoured(&all["keys"][name]);
+            assert!(is_encrypted(&text), "{name}");
+            assert_eq!(parse_key(&text).unwrap_err().0, NEEDS_PASSWORD, "{name}");
+            assert_eq!(
+                parse_key_with(&text, Some("")).unwrap_err().0,
+                NEEDS_PASSWORD
+            );
+            assert_eq!(
+                parse_key_with(&text, Some(password)).unwrap(),
+                plain,
+                "{name}"
+            );
+            let wrong = parse_key_with(&text, Some("Test")).unwrap_err();
+            assert!(wrong.0.contains("does not open the key"), "{name}: {wrong}");
+            assert!(!wrong.0.contains("Test"), "{wrong}");
+        }
+        // PBES1 is said to be unsupported, not taken for a wrong password.
+        let old = parse_key_with(&armoured(&all["keys"]["pbes1"]), Some(password)).unwrap_err();
+        assert!(old.0.contains("not supported"), "{old}");
+        // A plain key is as it was, with or without a password.
+        let text = pem("EC PRIVATE KEY", SEC1_256);
+        assert!(!is_encrypted(&text));
+        assert_eq!(decrypted(&text, Some("x")).unwrap(), text);
+    }
+
+    /// A file says how much work its password takes: one that asks for
+    /// minutes or gigabytes is refused before any of it is done.
+    #[test]
+    fn an_encrypted_key_that_asks_for_too_much_work_is_refused() {
+        // PBES2 with PBKDF2 and 2^31 - 1 rounds, and with scrypt N = 2^30.
+        let salt = der(0x04, b"saltsalt");
+        let aes = der(
+            0x30,
+            &[
+                der(
+                    0x06,
+                    &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a],
+                ),
+                der(0x04, &[0; 16]),
+            ]
+            .concat(),
+        );
+        let pbes2 = |kdf_oid: &[u8], kdf_params: Vec<u8>| {
+            let kdf = der(0x30, &[der(0x06, kdf_oid), der(0x30, &kdf_params)].concat());
+            let scheme = der(
+                0x30,
+                &[
+                    der(
+                        0x06,
+                        &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d],
+                    ),
+                    der(0x30, &[kdf, aes.clone()].concat()),
+                ]
+                .concat(),
+            );
+            let file = der(0x30, &[scheme, der(0x04, &[0; 32])].concat());
+            pem("ENCRYPTED PRIVATE KEY", &crate::util::b64_encode(&file))
+        };
+        let hmac_sha256 = der(
+            0x30,
+            &[
+                der(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x09]),
+                vec![0x05, 0x00],
+            ]
+            .concat(),
+        );
+        let pbkdf2 = pbes2(
+            &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0c],
+            [
+                salt.clone(),
+                der_uint(&[0x7f, 0xff, 0xff, 0xff]),
+                hmac_sha256,
+            ]
+            .concat(),
+        );
+        let scrypt = pbes2(
+            &[0x2b, 0x06, 0x01, 0x04, 0x01, 0xda, 0x47, 0x04, 0x0b],
+            [
+                salt,
+                der_uint(&[0x40, 0, 0, 0]),
+                der_uint(&[8]),
+                der_uint(&[1]),
+            ]
+            .concat(),
+        );
+        let started = std::time::Instant::now();
+        for (text, said) in [(pbkdf2, "PBKDF2 rounds"), (scrypt, "1 GiB")] {
+            let refused = parse_key_with(&text, Some("x")).unwrap_err();
+            assert!(refused.0.contains(said), "{refused}");
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

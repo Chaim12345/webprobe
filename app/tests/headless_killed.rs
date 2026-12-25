@@ -37,11 +37,13 @@ fn proxy(dir: &Path, project: &Path) -> (Child, u16, String) {
     (child, port, said)
 }
 
-/// Send requests through the proxy until `until`; when each was answered.
-fn browse(proxy: u16, target: u16, from: usize, until: Instant) -> Vec<Instant> {
+/// Send requests through the proxy until `until`; when each was answered,
+/// and how long that took.
+fn browse(proxy: u16, target: u16, from: usize, until: Instant) -> Vec<(Instant, Duration)> {
     let mut answered = Vec::new();
     while Instant::now() < until {
         let n = from + answered.len();
+        let sent = Instant::now();
         let mut conn = TcpStream::connect(("127.0.0.1", proxy)).unwrap();
         write!(
             conn,
@@ -51,7 +53,8 @@ fn browse(proxy: u16, target: u16, from: usize, until: Instant) -> Vec<Instant> 
         let mut response = String::new();
         conn.read_to_string(&mut response).unwrap();
         assert!(response.contains(&format!("page /{n}")), "{response}");
-        answered.push(Instant::now());
+        let now = Instant::now();
+        answered.push((now, now - sent));
     }
     answered
 }
@@ -79,8 +82,83 @@ fn site() -> u16 {
     port
 }
 
+/// An exchange that took this long says the proxy, or the whole machine,
+/// stood still for a while: an ordinary one takes a millisecond or two.
+const STOOD_STILL: Duration = Duration::from_millis(30);
+
+/// Kill the proxy on `project` right after the last of some traffic, and
+/// look at what the project holds then. `answered` has the exchanges that
+/// are in it so far and gets the new ones that were kept. Says how long
+/// before the kill the oldest lost exchange was answered, and whether an
+/// exchange near it shows that the proxy stood still.
+fn kill_under_load(
+    dir: &Path,
+    project: &Path,
+    target: u16,
+    answered: &mut Vec<(Instant, Duration)>,
+) -> (Duration, bool) {
+    let (mut child, port, said) = proxy(dir, project);
+    // A log that an earlier kill left is read when the next run starts.
+    let earlier = project.exists() || !answered.is_empty();
+    assert_eq!(said.contains("were recovered"), earlier, "{said}");
+    let until = Instant::now() + Duration::from_millis(1200);
+    let before = answered.len();
+    answered.extend(browse(port, target, before, until));
+    // SIGKILL, right after the last answer.
+    let killed = Instant::now();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(answered.len() > before + 20, "too few requests to tell");
+
+    let data = webprobe_core::project::load(project).unwrap();
+    // Kept means with its answer, not only that it was asked for.
+    let kept: std::collections::HashSet<&str> = data
+        .history
+        .iter()
+        .filter(|h| {
+            let page = format!("page {} ", h.path);
+            let response = h.response.as_deref().unwrap_or_default();
+            response.windows(page.len()).any(|w| w == page.as_bytes())
+        })
+        .map(|h| h.path.as_str())
+        .collect();
+    let lost: Vec<usize> = (0..answered.len())
+        .filter(|n| !kept.contains(format!("/{n}").as_str()))
+        .collect();
+    let oldest = lost
+        .first()
+        .map_or(Duration::ZERO, |n| killed - answered[*n].0);
+    // From a little before the oldest lost one was answered.
+    let near = killed - (oldest + STOOD_STILL).min(killed - answered[before].0);
+    let mut recent = answered[before..].iter().filter(|(at, _)| *at >= near);
+    let stood_still = recent.any(|(_, took)| *took > STOOD_STILL);
+    eprintln!(
+        "{}: {} answered, {} lost; the oldest lost was answered {oldest:?} before the kill{}",
+        project.display(),
+        answered.len(),
+        lost.len(),
+        if stood_still {
+            "; the proxy stood still"
+        } else {
+            ""
+        }
+    );
+    // What was not lost is all there, in order: numbers go on after it.
+    assert!(
+        lost.iter()
+            .rev()
+            .zip((0..answered.len()).rev())
+            .all(|(n, at)| *n == at)
+    );
+    answered.truncate(lost.first().copied().unwrap_or(answered.len()));
+    (oldest, stood_still)
+}
+
 #[test]
-fn a_killed_proxy_run_keeps_its_traffic() {
+fn a_killed_proxy_run_loses_at_most_the_last_100_ms() {
+    // The bound of the issue, which is the one the log itself goes by.
+    let bound = webprobe_core::project::recovery_log::BOUND;
+    assert_eq!(bound, Duration::from_millis(100));
     for name in ["p.wpdb", "p.json"] {
         let dir = std::env::temp_dir().join(format!("wp-killed-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -88,36 +166,26 @@ fn a_killed_proxy_run_keeps_its_traffic() {
         let project = dir.join(name);
         let target = site();
         let mut answered = Vec::new();
-        // Killed twice: before the project was ever saved, and after.
-        for round in 0..2 {
-            let (mut child, port, said) = proxy(&dir, &project);
-            assert_eq!(said.contains("were recovered"), round == 1, "{said}");
-            let until = Instant::now() + Duration::from_millis(1500);
-            let before = answered.len();
-            answered.extend(browse(port, target, before, until));
-            // SIGKILL, right after the last answer.
-            let killed = Instant::now();
-            child.kill().unwrap();
-            child.wait().unwrap();
-            // The bound is 100 ms; a loaded test machine gets more.
-            let bound = Duration::from_millis(500);
-            let safe = answered.iter().filter(|at| killed - **at > bound).count();
-            assert!(safe > before, "too few requests to tell");
-
-            let data = webprobe_core::project::load(&project).unwrap();
-            let kept: Vec<&str> = data.history.iter().map(|h| h.path.as_str()).collect();
-            let lost: Vec<usize> = (0..answered.len())
-                .filter(|n| !kept.contains(&format!("/{n}").as_str()))
-                .collect();
-            assert!(lost.iter().all(|n| *n >= safe), "lost {lost:?} of {safe}");
-            eprintln!(
-                "{name}, round {round}: {} answered, {} lost; the oldest lost was answered {:?} before the kill",
-                answered.len(),
-                lost.len(),
-                lost.first().map(|n| killed - answered[*n])
-            );
-            // Numbers go on after what is there.
-            answered.truncate(lost.first().copied().unwrap_or(answered.len()));
+        // Killed before the project was ever saved, and again with a log
+        // beside it, until two kills have held the bound. A kill that lost
+        // more while the proxy stood still says nothing about the log: a
+        // machine that gives the proxy no time for longer than the bound
+        // cannot keep to it. It is tried again, a few times.
+        let mut held = 0;
+        for kill in 1.. {
+            let (oldest, stood_still) = kill_under_load(&dir, &project, target, &mut answered);
+            if oldest <= bound {
+                held += 1;
+            } else {
+                assert!(
+                    stood_still,
+                    "{name}: an exchange answered {oldest:?} before the kill is lost"
+                );
+            }
+            if held == 2 {
+                break;
+            }
+            assert!(kill < 8, "{name}: the machine is too busy to tell");
         }
         // A run that ends by itself leaves the project file alone.
         let (child, _, _) = proxy(&dir, &project);

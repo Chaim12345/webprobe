@@ -395,6 +395,29 @@ pub fn hs256_with(
     format!("{input}.{}", B64.encode(sig))
 }
 
+/// One DER element of tag `tag` at the start of `input`: (body, rest).
+pub(crate) fn tlv(input: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
+    let (&t, rest) = input.split_first()?;
+    if t != tag {
+        return None;
+    }
+    let (&first, mut rest) = rest.split_first()?;
+    let len = if first < 0x80 {
+        usize::from(first)
+    } else {
+        let count = usize::from(first & 0x7f);
+        if count == 0 || count > 3 || rest.len() < count {
+            return None;
+        }
+        let len = rest[..count]
+            .iter()
+            .fold(0usize, |n, &b| (n << 8) | usize::from(b));
+        rest = &rest[count..];
+        len
+    };
+    (rest.len() >= len).then(|| rest.split_at(len))
+}
+
 /// The token with its signature removed (`header.payload.`).
 pub fn without_signature(t: &Jwt) -> String {
     format!("{}.{}.", t.header_b64, t.payload_b64)
