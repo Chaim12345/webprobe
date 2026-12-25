@@ -1775,9 +1775,10 @@ pub(super) fn deliver<S: ProxyIo>(
         ));
         return true;
     }
-    // "Request in browser > In original session": the browser's repeat of a
-    // stored item goes out with that item's cookies.
+    // "Request in browser": the stored request goes out in place of the
+    // browser's, or the browser's with the stored cookies.
     let repeated = apply_repeat_session(shared, &req, &host, port, use_tls);
+    let parts = repeated.as_deref().map_or(parts, util::parse_http);
     let req_in: &[u8] = repeated.as_deref().unwrap_or(&req);
     // Session rules run before match-and-replace, matching Burp's handling chain.
     // Neither sees a request an extension dropped on arrival.

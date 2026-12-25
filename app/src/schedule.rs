@@ -298,8 +298,9 @@ fn run(app: &mut crate::App, action: &Action) -> String {
         Action::SaveProject if app.proj.load_failed => {
             "not saved (the project file could not be opened, and a save would replace it)".into()
         }
-        Action::SaveProject => match crate::project_io::save_project(app, true) {
-            Ok(()) => "saved".to_string(),
+        // Queued, so that the window goes on while a large project is written.
+        Action::SaveProject => match crate::project_io::save_own_project(app, true) {
+            Ok(()) => "save started".to_string(),
             Err(e) => format!("not saved ({e})"),
         },
     }
@@ -434,10 +435,15 @@ mod tests {
         let after = std::fs::read_to_string(&file).unwrap();
         app.proj.load_failed = false;
         let saved = run(&mut app, &Action::SaveProject);
+        let reported_early = app.proj.status.starts_with("saved");
+        webprobe_core::project::wait_for_saves();
+        let written = webprobe_core::project::load(&file).is_ok();
         let _ = std::fs::remove_file(&file);
         assert_eq!(after, "not a project");
         assert!(done.starts_with("not saved"), "{done}");
-        assert_eq!(saved, "saved", "any other project is saved");
+        assert_eq!(saved, "save started", "any other project is saved");
+        assert!(!reported_early, "the window does not wait for the write");
+        assert!(written);
     }
 
     #[test]
