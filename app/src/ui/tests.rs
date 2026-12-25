@@ -5370,6 +5370,37 @@ mod api_tab_tests {
         assert!(rows > 0 && rows < 100, "{rows} rows painted");
     }
 
+    /// Settings > Appearance, "Title bar actions": the user's buttons run
+    /// their command, end inside the bar, and those without room are in the
+    /// menu at its end.
+    #[test]
+    fn title_bar_actions_run_and_stay_inside_the_bar() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let label = "Toggle interception on/off";
+        assert!(!has_text(&draw(&mut app, &ctx), label));
+        let choose = |ids: &[&str]| {
+            crate::ui_prefs::update(|p| {
+                p.layout.title_actions = ids.iter().map(ToString::to_string).collect();
+            });
+        };
+        choose(&["toggle_proxy_interception", "-", "open_command_palette"]);
+        let was = app.shared.intercept.on.load(Ordering::SeqCst);
+        click_text(&ctx, &mut app, show, label, egui::PointerButton::Primary);
+        assert_ne!(app.shared.intercept.on.load(Ordering::SeqCst), was);
+
+        choose(&["toggle_proxy_interception"; 20]);
+        let texts = draw(&mut app, &ctx);
+        let drawn = texts.iter().filter(|(t, _)| t == label).count();
+        assert!(drawn < 20, "{drawn} drawn");
+        let help = texts.iter().find(|(t, _)| t == "Help").expect("menus").1;
+        let more = (texts.iter())
+            .find(|(t, at)| t == "\u{bb}" && at.y < 30.0)
+            .expect("the menu for the rest");
+        assert!(more.1.x > help.x);
+        choose(&[]);
+    }
+
     #[test]
     fn the_api_tab_can_be_hidden() {
         let mut app = App::new(net::Shared::in_memory());
