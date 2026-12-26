@@ -37,11 +37,14 @@ fn answer(stream: &mut TcpStream) {
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
 }
 
+fn reuse(shared: &Shared, on: bool) {
+    let run = shared.scan.run();
+    run.reuse_connections.store(on, Ordering::SeqCst);
+}
+
 fn suite() -> Arc<Shared> {
     let shared = Shared::in_memory();
-    crate::scan_config::shared_config(&shared)
-        .lock()
-        .reuse_connections = true;
+    reuse(&shared, true);
     shared
 }
 
@@ -124,9 +127,7 @@ fn a_scan_keeps_its_connection_and_a_timed_probe_has_its_own() {
     assert_eq!(opened(), 3);
     assert!(ok(&send(&shared, port, "/")));
     assert_eq!(opened(), 3, "the kept one is still there");
-    crate::scan_config::shared_config(&shared)
-        .lock()
-        .reuse_connections = false;
+    reuse(&shared, false);
     assert!(ok(&send(&shared, port, "/")));
     assert_eq!(opened(), 4);
 }

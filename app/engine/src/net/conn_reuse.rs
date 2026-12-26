@@ -811,6 +811,8 @@ enum Shared2<'a> {
     /// The server's connections are not shared for now: the send has one
     /// of its own, which is closed after it.
     Apart,
+    /// The connection ended under the request, before an answer.
+    Cut(webprobe_h2::h2::StreamError),
 }
 
 /// The longest a request waits for a connection another one is opening.
@@ -866,6 +868,7 @@ fn send_on_shared<'a>(
                 // between the look and the send.
                 Err(failure) if !failure.sent => {}
                 Err(failure) if failure.replayable() && !replayed => replayed = true,
+                Err(failure) if failure.cut => return Ok(Shared2::Cut(failure.error)),
                 Err(failure) => return Err(failure.error),
             }
         }
@@ -970,7 +973,7 @@ pub fn send_tls_inner(
     let client_header = choice.is_some_and(|c| c.reuse.client_header);
     let keep_alive = keep_alive && !(client_header && asks_close(&req));
     let keep_alive = keep_alive && scan_reuse::may_keep(shared, ctx, host, port);
-    let keep_h2 = keep_h2 && ctx.scan_conn != ScanConn::Own;
+    let keep_h2 = keep_h2 && scan_reuse::may_share(shared, ctx, host, port);
     let req = if client_header {
         req.to_vec()
     } else if keep_alive {
@@ -1065,12 +1068,19 @@ pub fn send_tls_inner(
         match sent.map_err(|e| e.message())? {
             Shared2::Answered(response, timing) => {
                 shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
+                scan_reuse::stale(shared, ctx, (host, port), false);
                 return Ok((response, "HTTP/2", timing, true, Vec::new()));
             }
             Shared2::Open(turn) => opening = turn,
             // A connection to this server was cut with several requests on
             // it: for a while each request has its own.
             Shared2::Apart => share_h2 = false,
+            Shared2::Cut(error) => {
+                return match scan_reuse::stale(shared, ctx, (host, port), true) {
+                    Some(again) => send_tls_inner(shared, &again, host, port, &req, sink),
+                    None => Err(error.message()),
+                };
+            }
         }
     }
     // Pooled HTTP/1 connections are HTTP/1.x: an HTTP/2 demand without a
@@ -1182,7 +1192,16 @@ pub fn send_tls_inner(
             // The server never processed the stream (GOAWAY, REFUSED_STREAM),
             // so one more try on a fresh connection is safe.
             Err(failure) if failure.replayable() => failure,
-            Err(failure) => return Err(failure.error.message()),
+            Err(failure) => {
+                // With others on it already, it may have ended for one of them.
+                if failure.cut
+                    && conn.cut_many()
+                    && let Some(again) = scan_reuse::stale(shared, ctx, (host, port), true)
+                {
+                    return send_tls_inner(shared, &again, host, port, &req, sink);
+                }
+                return Err(failure.error.message());
+            }
         };
         #[cfg(test)]
         scanner_send_admission(shared)?;

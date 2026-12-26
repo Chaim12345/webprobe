@@ -132,6 +132,8 @@ pub struct Failure {
     pub error: StreamError,
     /// The request's head was written: the server may have acted on it.
     pub sent: bool,
+    /// The connection ended under it before anything of an answer came.
+    pub cut: bool,
 }
 
 impl Failure {
@@ -279,7 +281,11 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
             st.read_frames(true);
         }
         if let Some(error) = st.refusal() {
-            return Err(Failure { error, sent: false });
+            return Err(Failure {
+                error,
+                sent: false,
+                cut: false,
+            });
         }
         // From when the request goes out, not from when this thread asked
         // for the connection: another may have been writing a long body.
@@ -294,7 +300,11 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
                 st.kill(error.clone());
                 drop(st);
                 self.changed.notify_all();
-                return Err(Failure { error, sent });
+                return Err(Failure {
+                    error,
+                    sent,
+                    cut: sent,
+                });
             }
         };
         st.inboxes.insert(id, Inbox::default());
@@ -392,6 +402,7 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
         };
         let inbox = st.inboxes.remove(&id).unwrap_or_default();
         st.conn.streams.remove(&id);
+        let cut = st.dead.is_some() && inbox.first_at.is_none();
         // The server is told when this side is done with a stream that is
         // not over: it stops sending, and its window is its own again.
         if (!inbox.ended || !body.is_empty()) && st.dead.is_none() {
@@ -413,7 +424,11 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
         self.changed.notify_all();
         if let Err(error) = outcome {
             if !rx.streaming() {
-                return Err(Failure { error, sent: true });
+                return Err(Failure {
+                    error,
+                    sent: true,
+                    cut,
+                });
             }
             // The client has the head and part of the body: that is the
             // response, cut short.
@@ -434,7 +449,11 @@ impl<S: Read + Write + ProxyIo> Mux<S> {
                 timing,
                 odd_headers,
             }),
-            Err(error) => Err(Failure { error, sent: true }),
+            Err(error) => Err(Failure {
+                error,
+                sent: true,
+                cut,
+            }),
         }
     }
 }

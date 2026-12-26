@@ -107,10 +107,11 @@ pub(super) fn wanted(shared: &Shared, ctx: &SendContext) -> bool {
 /// itself keeps its choice.
 pub(crate) fn for_scan(shared: &Shared, ctx: &SendContext, raw: &[u8]) -> SendContext {
     let mut ctx = ctx.clone();
+    let run = shared.scan.run();
     let on = keeps_all(shared)
-        || crate::scan_config::run_config(shared)
-            .lock()
-            .reuse_connections;
+        || run
+            .reuse_connections
+            .load(std::sync::atomic::Ordering::SeqCst);
     if !on {
         ctx.scan_conn = ScanConn::Project;
     } else if ctx.http2.is_none() && ctx.scan_conn == ScanConn::Project {
@@ -184,6 +185,15 @@ pub(super) fn may_keep(shared: &Shared, ctx: &SendContext, host: &str, port: u16
     }
 }
 
+/// Whether `ctx` may be one of several streams of an HTTP/2 connection.
+pub(super) fn may_share(shared: &Shared, ctx: &SendContext, host: &str, port: u16) -> bool {
+    match ctx.scan_conn {
+        ScanConn::Project => true,
+        ScanConn::Own | ScanConn::KeptNew => false,
+        ScanConn::Kept => with(shared, host, port, |h| !h.is_off()),
+    }
+}
+
 /// A connection to the host was put in the pool.
 pub(super) fn kept(shared: &Shared, ctx: &SendContext, host: &str, port: u16) {
     if ctx.scan_conn == ScanConn::Project {
@@ -218,8 +228,8 @@ pub(super) fn is_cut(error: &Error) -> bool {
     )
 }
 
-/// A request of a scan went out on a kept connection; `cut`: it ended without
-/// a byte of an answer. The context to send it again with, when it is to be.
+/// A request of a scan went out on a kept or shared connection; `cut`: that
+/// ended without a byte of an answer. The context to send it again with, when it is to be.
 pub(super) fn stale(
     shared: &Shared,
     ctx: &SendContext,

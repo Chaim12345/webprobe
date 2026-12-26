@@ -676,6 +676,20 @@ pub fn run_config(
     running(shared).map_or_else(|| shared_config(shared), |r| r.config)
 }
 
+/// What a scan's requests on this thread go by, put in force: the audit's
+/// timeouts, until the guard is dropped, and whether the run keeps its
+/// connections.
+pub(crate) fn enter_run(shared: &crate::net::Shared) -> crate::net::TaskTimeouts {
+    let config = run_config(shared);
+    let config = config.lock();
+    let kept = &shared.scan.run().reuse_connections;
+    kept.store(
+        config.reuse_connections,
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    config.audit_timeouts.enter()
+}
+
 /// The HTTP/2 switch as a scan reads it; see [`run_config`].
 pub fn run_http2(shared: &crate::net::Shared) -> bool {
     use std::sync::atomic::Ordering;
