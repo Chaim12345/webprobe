@@ -24,8 +24,9 @@ fn crawl() -> Vec<String> {
         let signed_in = raw.contains("sid=1");
         let mark = if signed_in { " +" } else { "" };
         log.lock().push(format!("{method} {path}{mark}"));
-        let (status, text) = match (method, path) {
-            ("GET", "/") => ("200 OK", "hello"),
+        // As Express, which takes a path with and without the slash.
+        let (status, text) = match (method, path.trim_end_matches('/')) {
+            ("GET", "") => ("200 OK", "hello"),
             ("GET", "/login") => ("200 OK", LOGIN),
             ("GET", "/join") => ("200 OK", JOIN),
             ("GET", "/settings") if signed_in => ("200 OK", SETTINGS),
