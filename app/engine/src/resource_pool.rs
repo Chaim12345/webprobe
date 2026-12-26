@@ -215,9 +215,17 @@ pub struct PageLimits {
     /// answers in a row.
     limited: HashMap<Page, (Instant, u32)>,
     in_vain: HashMap<Page, InVain>,
-    /// Until when a page asked to be left alone (`Retry-After`), and whether
-    /// it answered a request all the same.
-    told_to_wait: HashMap<Page, (Instant, bool)>,
+    /// The pages that asked to be left alone (`Retry-After`).
+    told_to_wait: HashMap<Page, ToldToWait>,
+}
+
+#[derive(Debug)]
+struct ToldToWait {
+    /// When the page first said so, and until when it holds.
+    since: Instant,
+    until: Instant,
+    /// The page answered a request sent in that time all the same.
+    answers: bool,
 }
 
 /// The requests in a row for a page that were refused however often they were
@@ -234,17 +242,34 @@ struct InVain {
 impl PageLimits {
     /// Record that `page` asked for no request during `wait`.
     pub fn asked_to_wait(&mut self, now: Instant, page: Page, wait: Duration) {
-        let slot = self.told_to_wait.entry(page).or_insert((now, false));
-        slot.0 = slot.0.max(now + wait.min(LONGEST_RETRY_AFTER));
+        let told = self.told_to_wait.entry(page).or_insert(ToldToWait {
+            since: now,
+            until: now,
+            answers: false,
+        });
+        if told.until < now {
+            told.since = now;
+        }
+        told.until = told.until.max(now + wait.min(LONGEST_RETRY_AFTER));
+    }
+
+    /// Record that `page` answered a request sent at `sent`. One that was on
+    /// its way when the page asked for quiet says nothing.
+    pub fn answered(&mut self, sent: Instant, page: Page) {
+        if let Some(told) = self.told_to_wait.get_mut(&page) {
+            told.answers |= told.since < sent && sent < told.until;
+        }
     }
 
     /// Whether `page` answers requests though it asked for none.
     pub fn answers_anyway(&self, page: Page) -> bool {
-        self.told_to_wait.get(&page).is_some_and(|(_, did)| *did)
+        self.told_to_wait
+            .get(&page)
+            .is_some_and(|told| told.answers)
     }
 
     fn still_to_wait(&self, now: Instant, page: Page) -> Option<Duration> {
-        let (until, _) = self.told_to_wait.get(&page)?;
+        let until = self.told_to_wait.get(&page)?.until;
         until.checked_duration_since(now).filter(|d| !d.is_zero())
     }
 
@@ -271,9 +296,6 @@ impl PageLimits {
             self.limited.remove(&page);
             if let Some(refused) = self.in_vain.get_mut(&page) {
                 refused.answered = refused.answered.saturating_add(1);
-            }
-            if let Some((until, anyway)) = self.told_to_wait.get_mut(&page) {
-                *anyway |= now < *until;
             }
             return false;
         }
@@ -861,9 +883,10 @@ impl PoolState {
     }
 
     /// [`PoolState::observe`] for the answer to a request for `page`: a
-    /// limit that is the page's own slows only that page. True when the page
-    /// has stopped answering anything else.
-    pub fn observe_page(&self, page: Page, resp: &[u8]) -> bool {
+    /// limit that is the page's own slows only that page. `sent` is when the
+    /// request went out. True when the page has stopped answering anything
+    /// else.
+    pub fn observe_page(&self, sent: Instant, page: Page, resp: &[u8]) -> bool {
         let Some(status) = status_of(resp) else {
             return false;
         };
@@ -876,6 +899,9 @@ impl PoolState {
                 .flatten()
             {
                 pages.asked_to_wait(now, page, wait);
+            }
+            if !throttled {
+                pages.answered(sent, page);
             }
             (pages.observe(now, page, throttled), pages.closed(page))
         };
@@ -1106,7 +1132,7 @@ pub(crate) fn pooled_timed(
     // nothing: such a request counts as failed for `scanner.error_handling`,
     // which leaves out the rest of the item.
     if let Some(resp) = &up.resp
-        && run_pool_state(shared).observe_page(Page::of(host, port, raw), resp)
+        && run_pool_state(shared).observe_page(started, Page::of(host, port, raw), resp)
         && ctx.tool == Some("Scanner")
     {
         crate::net::fail_last_scanner_send();
@@ -1493,13 +1519,17 @@ mod tests {
         let page = Page::of("lab", 80, b"POST /otp HTTP/1.1\r\n");
         let t = Instant::now();
         let mut limits = PageLimits::default();
-        limits.asked_to_wait(t, page, Duration::from_secs(60));
-        limits.observe(t, page, true);
+        let after = |seconds| t + Duration::from_secs(seconds);
+        limits.asked_to_wait(after(1), page, Duration::from_secs(60));
         assert!(!limits.answers_anyway(page));
-        limits.observe(t + Duration::from_secs(61), page, false);
+        limits.answered(t, page);
+        assert!(!limits.answers_anyway(page), "it was on its way already");
+        limits.answered(after(62), page);
         assert!(!limits.answers_anyway(page), "it waited as asked");
-        limits.asked_to_wait(t, page, Duration::from_secs(600));
-        limits.observe(t + Duration::from_secs(61), page, false);
+        limits.asked_to_wait(after(70), page, Duration::from_secs(60));
+        limits.answered(after(65), page);
+        assert!(!limits.answers_anyway(page), "sent before the second time");
+        limits.answered(after(71), page);
         assert!(limits.answers_anyway(page));
     }
 
