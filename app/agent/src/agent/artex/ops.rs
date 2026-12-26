@@ -480,7 +480,8 @@ pub fn specs() -> Vec<ToolSpec> {
                     "parallel_timing": bool_prop("the time-based probes that confirm a finding also run beside the host's other scan requests instead of alone (WebProbe; off by default)"),
                     "desync_checks": bool_prop("scans look for request smuggling and desync; these checks can disturb other users of a shared server, so turn them on only where the rules of the test allow it (off by default)"),
                     "write_methods": bool_prop("scans send PUT, PATCH and DELETE requests of their own: the operations of an API definition they find, and the check that uploads a file; this can change or delete the target's data (off by default)"),
-                    "keep_alive": bool_prop("reuse HTTP/1 connections (Burp's http.http1.enable_keep_alive; off by default)"),
+                    "keep_alive": bool_prop("reuse HTTP/1 connections in every tool (Burp's http.http1.enable_keep_alive; off by default)"),
+                    "reuse_connections": bool_prop("scans reuse connections, also with keep_alive off (WebProbe; on by default on Linux)"),
                     "scanner_history": bool_prop("also list the Scanner's and its crawl's requests in HTTP history, each with its source (WebProbe; on by default)"),
                     "repeater_expand_tags": bool_prop("Repeater sends expand conversion tags (off by default)"),
                     "intruder_expand_tags": bool_prop("Intruder attacks expand conversion tags, after payload placement (off by default)"),
@@ -2057,6 +2058,7 @@ fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
             "extended_crawl": crate::scan_config::shared_config(ctx.shared).lock().crawl.extended_links,
             "api_definitions": crate::scan_config::shared_config(ctx.shared).lock().crawl.api_definitions,
             "keep_alive": crate::scan_config::keep_alive(ctx.shared),
+            "reuse_connections": crate::scan_config::shared_config(ctx.shared).lock().reuse_connections,
             "scanner_history": crate::net::incoming_request_edits(ctx.shared).tool_requests_in_history,
             "parallel_timing": crate::scan_config::shared_config(ctx.shared).lock().parallel_timing,
             "desync_checks": crate::scan_config::shared_config(ctx.shared).lock().desync_checks,
@@ -2165,6 +2167,11 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         crate::scan_config::shared_config(ctx.shared)
             .lock()
             .write_methods = on;
+    }
+    if let Some(on) = args.get("reuse_connections").and_then(Value::as_bool) {
+        crate::scan_config::shared_config(ctx.shared)
+            .lock()
+            .reuse_connections = on;
     }
     if let Some(on) = args.get("keep_alive").and_then(Value::as_bool) {
         crate::scan_config::set_keep_alive(ctx.shared, on);

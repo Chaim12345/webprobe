@@ -1,8 +1,9 @@
 //! Kept HTTP/1 connections for the requests of a scan (#2162).
 //!
-//! With keep-alive on, a scan would lose findings and time on some servers.
-//! What is done about it here, for the requests that go through the resource
-//! pool ([`for_scan`]):
+//! A scan keeps its connections when its configuration says so, or the
+//! project does for every tool. Used without care they would cost findings and
+//! time on some servers. What is done about it here, for the requests that go
+//! through the resource pool ([`for_scan`]):
 //!
 //! * A request that the server may frame otherwise than we do, and one whose
 //!   time is measured, has a connection of its own.
@@ -28,7 +29,7 @@ use super::{SendContext, Shared};
 /// How a request of a scan uses connections.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ScanConn {
-    /// Not a scan's request, or keep-alive is off: as the project says.
+    /// Not a scan's request, or the scan keeps none: as the project says.
     #[default]
     Project,
     /// A connection of its own, closed after it.
@@ -91,15 +92,28 @@ fn with<T>(shared: &Shared, host: &str, port: u16, f: impl FnOnce(&mut Host) -> 
     f(hosts.entry((host.to_ascii_lowercase(), port)).or_default())
 }
 
+/// The project's keep-alive setting, for every tool.
+fn keeps_all(shared: &Shared) -> bool {
+    let on = &shared.conn.keep_alive;
+    on.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Whether `ctx` asks for kept connections, before [`may_keep`].
+pub(super) fn wanted(shared: &Shared, ctx: &SendContext) -> bool {
+    ctx.scan_conn != ScanConn::Project || keeps_all(shared)
+}
+
 /// `ctx` for the request `raw` of a scan. A check that chose its connection
 /// itself keeps its choice.
 pub(crate) fn for_scan(shared: &Shared, ctx: &SendContext, raw: &[u8]) -> SendContext {
     let mut ctx = ctx.clone();
-    let on = shared
-        .conn
-        .keep_alive
-        .load(std::sync::atomic::Ordering::SeqCst);
-    if on && ctx.http2.is_none() && ctx.scan_conn == ScanConn::Project {
+    let on = keeps_all(shared)
+        || crate::scan_config::run_config(shared)
+            .lock()
+            .reuse_connections;
+    if !on {
+        ctx.scan_conn = ScanConn::Project;
+    } else if ctx.http2.is_none() && ctx.scan_conn == ScanConn::Project {
         ctx.scan_conn = if needs_own(raw) || ctx.response_timeout_ms.is_some() {
             ScanConn::Own
         } else {
@@ -257,11 +271,7 @@ impl<'a> Patience<'a> {
         ctx: &SendContext,
         at: (&'a str, u16),
     ) -> Option<Patience<'a>> {
-        let on = shared
-            .conn
-            .keep_alive
-            .load(std::sync::atomic::Ordering::SeqCst);
-        if !on || ctx.scan_conn == ScanConn::Project {
+        if ctx.scan_conn == ScanConn::Project {
             return None;
         }
         let (level, misses) = with(shared, at.0, at.1, |h| {

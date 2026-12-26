@@ -39,7 +39,9 @@ fn answer(stream: &mut TcpStream) {
 
 fn suite() -> Arc<Shared> {
     let shared = Shared::in_memory();
-    shared.conn.keep_alive.store(true, Ordering::SeqCst);
+    crate::scan_config::shared_config(&shared)
+        .lock()
+        .reuse_connections = true;
     shared
 }
 
@@ -90,7 +92,7 @@ fn a_request_a_server_may_frame_otherwise_has_its_own_connection() {
 }
 
 /// One connection for the ordinary requests of a scan, and one each for a
-/// timed probe, a malformed request and what is sent with keep-alive off.
+/// timed probe, a malformed request and what is sent with reuse off.
 #[test]
 fn a_scan_keeps_its_connection_and_a_timed_probe_has_its_own() {
     let (port, count) = server(|_, mut s| {
@@ -122,7 +124,9 @@ fn a_scan_keeps_its_connection_and_a_timed_probe_has_its_own() {
     assert_eq!(opened(), 3);
     assert!(ok(&send(&shared, port, "/")));
     assert_eq!(opened(), 3, "the kept one is still there");
-    shared.conn.keep_alive.store(false, Ordering::SeqCst);
+    crate::scan_config::shared_config(&shared)
+        .lock()
+        .reuse_connections = false;
     assert!(ok(&send(&shared, port, "/")));
     assert_eq!(opened(), 4);
 }

@@ -369,7 +369,7 @@ pub fn send_inner(
     let routed = webprobe_upstream::upstream::absolute_form_request(&config, &req, host, port);
     let keep_alive = ctx_choice(ctx)
         .and_then(|c| c.reuse.h1)
-        .unwrap_or_else(|| shared.conn.keep_alive.load(Ordering::SeqCst));
+        .unwrap_or_else(|| scan_reuse::wanted(shared, ctx));
     let client_header = ctx_choice(ctx).is_some_and(|c| c.reuse.client_header);
     // A header left as sent that asks for the close is not pooled.
     let keep_alive = keep_alive && !(client_header && asks_close(&routed));
@@ -958,9 +958,9 @@ pub fn send_tls_inner(
     let config = shared.upstream_for(host);
     let req = util::origin_form(req);
     let choice = ctx_choice(ctx);
-    // The sender's own reuse choice per protocol (Repeater), else the
-    // project's keep-alive setting for both.
-    let project_keep_alive = shared.conn.keep_alive.load(Ordering::SeqCst);
+    // The sender's own reuse choice per protocol (Repeater), else the scan's
+    // or the project's keep-alive setting for both.
+    let project_keep_alive = scan_reuse::wanted(shared, ctx);
     let keep_alive = choice
         .and_then(|c| c.reuse.h1)
         .unwrap_or(project_keep_alive);

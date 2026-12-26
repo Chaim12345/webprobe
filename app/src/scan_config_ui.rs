@@ -219,6 +219,8 @@ pub(crate) fn scan_config_editor(
         "Send PUT, PATCH and DELETE requests (can change or delete data)",
     )
     .on_hover_text("Off by default. With this on, a scan sends the PUT, PATCH and DELETE operations of an API definition it finds, many times over with payloads, and runs the check that uploads a file with PUT. Use it on a target whose data may be lost. A request that you scan yourself keeps its method without this setting.");
+    ui.checkbox(&mut config.reuse_connections, "Reuse connections")
+        .on_hover_text("On by default on Linux. A scan sends its next request to a host over a connection that is still open, which saves a handshake for each request. Timed probes and malformed requests keep a connection of their own. When a server closes such connections early or serves few at a time, the scan goes back to one for each request. On Windows and macOS some servers answer slowly on a reused connection, so it is off there. Off, the project's HTTP/1 keep-alive setting decides.");
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(
