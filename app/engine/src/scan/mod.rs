@@ -39,6 +39,8 @@ mod issue_types;
 pub use issue_types::mk_point;
 pub use issue_types::*;
 
+mod merged_locations;
+pub use merged_locations::MULTIPLE_LOCATIONS;
 pub mod passive_merge;
 pub use passive_merge::*;
 
