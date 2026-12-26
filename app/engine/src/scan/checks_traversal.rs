@@ -294,6 +294,12 @@ pub fn encode_query_payload(s: &str) -> String {
     out
 }
 
+/// [`encode_query_payload`] for a query or form body value, where a server
+/// reads a bare `+` as a space (#2231).
+pub fn encode_form_payload(s: &str) -> String {
+    encode_query_payload(s).replace('+', "%2B")
+}
+
 /// The answer to a negative control, asked for once more when none came.
 /// None is no evidence either way, so the caller drops its candidate.
 pub fn control_answer<F: FnMut(&str) -> Option<String>>(
