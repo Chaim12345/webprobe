@@ -5,7 +5,9 @@ use super::*;
 
 /// burp.Ze2s.Zn: SQL error signatures per database, decoded at runtime from
 /// Burp's own class. Index 0 is the generic `SQLException`.
-pub const SQL_ERRORS: [(&str, &[&str]); 8] = [
+/// SQLite and the entries after it are WebProbe's own: a site on SQLite, or one
+/// whose driver words the message itself, was taken for one without a database.
+pub const SQL_ERRORS: [(&str, &[&str]); 10] = [
     ("Generic", &["SQLException"]),
     (
         "Microsoft SQL Server",
@@ -56,6 +58,10 @@ pub const SQL_ERRORS: [(&str, &[&str]); 8] = [
             "unterminated string literal",
             "Query failed: ERROR: syntax error",
             "PostgreSQL",
+            "org.postgresql.util.PSQLException",
+            "PG::SyntaxError",
+            "psycopg2.errors.",
+            "syntax error at or near",
         ],
     ),
     (
@@ -75,6 +81,28 @@ pub const SQL_ERRORS: [(&str, &[&str]); 8] = [
         ],
     ),
     ("ColdFusion", &["Dynamic Page Generation Error"]),
+    (
+        "SQLite",
+        &[
+            "SQLITE_ERROR",
+            "sqlite3.OperationalError",
+            "SQLiteException",
+            "SqliteException",
+            "SQLite error",
+            "unrecognized token: ",
+        ],
+    ),
+    (
+        "Database driver",
+        &[
+            "SQLSTATE[",
+            "SequelizeDatabaseError",
+            "MySqlException",
+            "MySQLSyntaxErrorException",
+            "ER_PARSE_ERROR",
+            "ActiveRecord::StatementInvalid",
+        ],
+    ),
 ];
 
 /// The first database error signature in `body` that the baseline lacks.
@@ -94,7 +122,63 @@ pub struct SqlErrorHit {
     pub database: &'static str,
     pub payload: String,
     pub confirmed: bool,
+    /// What was added to the value, and what made the error go away again, as
+    /// a sentence of the finding begins.
+    pub said: [&'static str; 2],
 }
+
+impl SqlErrorHit {
+    /// The sentence about the balanced value; only a confirmed hit saw it come
+    /// back clean.
+    pub fn gone(&self) -> String {
+        if self.confirmed {
+            format!(
+                " {} then submitted and the error message disappeared.",
+                self.said[1]
+            )
+        } else {
+            String::new()
+        }
+    }
+}
+
+/// Characters that unbalance an SQL string, for one to four of them.
+struct Quotes {
+    added: [&'static str; 4],
+    said: [&'static str; 2],
+    /// WebProbe's own series: the error must be a database's and must go away
+    /// with the balanced value.
+    own: bool,
+}
+
+const SINGLE: Quotes = Quotes {
+    added: ["'", "''", "'''", "''''"],
+    said: ["A single quote was", "Two single quotes were"],
+    own: false,
+};
+const ESCAPED: Quotes = Quotes {
+    added: [r"\'", r"\\'", r"\\\'", r"\\\\'"],
+    said: ["A single quote was", "Two single quotes were"],
+    own: false,
+};
+/// One quote goes unnoticed in a statement that takes the value twice, as in
+/// `a LIKE '%x%' OR b LIKE '%x%'`: the second one closes the string the first
+/// one opened, and `%` between them is an operator. A bracket after the quote
+/// is never valid there, and is plain text inside a balanced string.
+const BRACKET: Quotes = Quotes {
+    added: ["'(", "''(", "'''(", "''''("],
+    said: [
+        "A single quote and an opening bracket were",
+        "Two single quotes and the bracket were",
+    ],
+    own: true,
+};
+/// MySQL and SQLite take a string in double quotes too.
+const DOUBLE: Quotes = Quotes {
+    added: ["\"", "\"\"", "\"\"\"", "\"\"\"\""],
+    said: ["A double quote was", "Two double quotes were"],
+    own: true,
+};
 
 /// burp.Zppj.ZE with the quote series decoded through Burp's own string
 /// decoder (Zppj.a): one to four single quotes, and at THOROUGH
@@ -103,6 +187,9 @@ pub struct SqlErrorHit {
 /// first probe reports (confirmed when the balanced second probe is clean);
 /// the generic SQLException needs the full alternation error, clean, error,
 /// clean. Mapping Burp's issue flags 16/8 to specific/generic is inferred.
+///
+/// Two series of WebProbe's own follow when these say nothing, see [`BRACKET`]
+/// and [`DOUBLE`].
 pub fn run_sql_error_check<F: FnMut(&str) -> Option<String>>(
     value: &str,
     baseline: &str,
@@ -110,36 +197,47 @@ pub fn run_sql_error_check<F: FnMut(&str) -> Option<String>>(
     mut send: F,
 ) -> Option<SqlErrorHit> {
     let (base_status, base_body) = split_resp(baseline);
-    let mut series: Vec<[&str; 4]> = vec![["'", "''", "'''", "''''"]];
+    let mut series = vec![SINGLE];
     if speed >= ScanSpeed::Thorough {
-        series.push([r"\'", r"\\'", r"\\\'", r"\\\\'"]);
+        series.push(ESCAPED);
     }
-    for s in series {
+    if speed >= ScanSpeed::Normal {
+        series.extend([BRACKET, DOUBLE]);
+    }
+    for Quotes { added, said, own } in series {
         // (database index, signature), database usize::MAX = Burp's "general
         // error" (burp.Zbpt via Zxp6, issue flag 8 -> description flag 64).
         let mut probe = |suffix: &str| {
             send(&format!("{value}{suffix}")).and_then(|raw| {
                 let (st, body) = split_resp(&raw);
                 sql_error_in(body, base_body).or_else(|| {
-                    generic_error_in(st, body, base_status, base_body).map(|w| (usize::MAX, w))
+                    generic_error_in(st, body, base_status, base_body)
+                        .filter(|_| !own)
+                        .map(|w| (usize::MAX, w))
                 })
             })
         };
-        let Some((db, _)) = probe(s[0]) else { continue };
-        let second_clean = probe(s[1]).is_none();
+        let Some((db, _)) = probe(added[0]) else {
+            continue;
+        };
+        let second_clean = probe(added[1]).is_none();
+        if own && !second_clean {
+            continue;
+        }
         let hit = |confirmed| SqlErrorHit {
             database: if db == usize::MAX {
                 "General"
             } else {
                 SQL_ERRORS[db].0
             },
-            payload: format!("{value}{}", s[0]),
+            payload: format!("{value}{}", added[0]),
             confirmed,
+            said,
         };
         if db != 0 && db != usize::MAX {
             return Some(hit(second_clean));
         }
-        if second_clean && probe(s[2]).is_some() && probe(s[3]).is_none() {
+        if second_clean && probe(added[2]).is_some() && probe(added[3]).is_none() {
             return Some(hit(true));
         }
     }

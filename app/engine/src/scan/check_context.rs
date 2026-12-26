@@ -485,6 +485,12 @@ impl ScanCtx {
                     self.report(vec![stored_input_issue(&pair, raw, r)]);
                 }
             }
+            if crate::scan_config::run_extra_checks(&self.shared) {
+                let told = error_pages::in_answer(self, raw, r);
+                if !told.is_empty() {
+                    self.report(told);
+                }
+            }
         }
         (up, took)
     }

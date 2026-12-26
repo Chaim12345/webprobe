@@ -1475,28 +1475,16 @@ fn cacheable_https(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
 
 /// Error / stack-trace signatures in the response body (WebProbe's own).
 fn error_signatures(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
-    if cx.binary {
+    if cx.binary || !may_be_error_page(&cx.ct) {
         return;
     }
-    // The signatures are ASCII, so finding one in the body whatever its
-    // case is finding its lowercase form in the lowercased text: the lossy
-    // UTF-8 conversion keeps every ASCII byte and never joins two of them.
-    static LOWERED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    let lowered = LOWERED.get_or_init(|| {
-        ERROR_SIGNATURES
-            .iter()
-            .map(|(sig, _)| sig.to_ascii_lowercase())
-            .collect()
-    });
-    for ((sig, name), low_sig) in ERROR_SIGNATURES.iter().zip(lowered) {
-        if cx.low.contains(low_sig.as_str()) {
-            v.push(mk(
-                "medium",
-                name,
-                cx.e,
-                format!("Signature matched: {sig}"),
-            ));
-        }
+    for (kind, shown) in error_pages(&cx.text) {
+        v.push(mk(
+            kind.sev,
+            kind.name,
+            cx.e,
+            format!("The response says: <b>{}</b>", util::html_encode(&shown)),
+        ));
     }
 }
 
@@ -1572,7 +1560,11 @@ fn directory_listing(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     if cx.html
         && (low.contains("<title>index of")
             || low.contains("<h1>index of")
-            || low.contains("directory listing for"))
+            || low.contains("directory listing for")
+            // Express (serve-index), Jetty and IIS.
+            || low.contains("<title>listing directory ")
+            || low.contains("<title>directory: /")
+            || low.contains("[to parent directory]"))
     {
         v.push(mk_check(
             CH_DIR_LISTING,
@@ -2033,7 +2025,6 @@ mod tests {
     /// lowercased text relies on that).
     #[test]
     fn error_signatures_match_any_case_in_any_text_body() {
-        assert!(ERROR_SIGNATURES.iter().all(|(sig, _)| sig.is_ascii()));
         let mut body =
             b"<p>caf\xe9 \xff\xfe you have an error in your sql SYNTAX near</p>".to_vec();
         body.extend_from_slice(b"<pre>TRACEBACK (MOST RECENT CALL LAST)</pre>");

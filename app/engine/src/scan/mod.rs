@@ -106,6 +106,9 @@ pub use checks_ssi_ssti::*;
 mod checks_sql;
 pub use checks_sql::*;
 
+mod error_pages;
+pub use error_pages::{error_pages, may_be_error_page};
+
 mod checks_transform;
 pub use checks_transform::*;
 

@@ -1332,6 +1332,44 @@ fn sql_error_check_follows_burp_ze() {
     );
 }
 
+/// A statement can take what a single quote does: one that has the value twice
+/// (the search of Juice Shop), or in double quotes.
+#[test]
+fn an_sql_error_is_found_where_a_single_quote_goes_unnoticed() {
+    let base = "HTTP/1.1 200 OK\r\n\r\n[]";
+    let failed = "HTTP/1.1 500 Internal Server Error\r\n\r\nSQLITE_ERROR: near \"(\": syntax error";
+    let answer = |fails: bool| Some(if fails { failed } else { base }.to_string());
+    let count = |p: &str, c: char| p.chars().filter(|x| *x == c).count();
+    let twice = |p: &str| answer(count(p, '\'') % 2 == 1 && p.contains('('));
+    let hit = run_sql_error_check("", base, ScanSpeed::Normal, twice).expect("a database error");
+    assert_eq!((hit.database, hit.confirmed), ("SQLite", true));
+    assert_eq!(hit.payload, "'(");
+    assert!(hit.gone().contains("bracket"));
+    let double = |p: &str| answer(count(p, '"') % 2 == 1);
+    let hit = run_sql_error_check("5", base, ScanSpeed::Normal, double).expect("a database error");
+    assert_eq!(
+        (hit.payload.as_str(), hit.said[0]),
+        ("5\"", "A double quote was")
+    );
+    // An application that fails on brackets or quotes of any number, and one
+    // whose own message says "error", have no such statement.
+    assert!(
+        run_sql_error_check("5", base, ScanSpeed::Normal, |p| answer(p.contains('('))).is_none()
+    );
+    let own = |p: &str| {
+        let bad = count(p, '"') % 2 == 1;
+        Some(
+            if bad {
+                "HTTP/1.1 400 Bad\r\n\r\nerror"
+            } else {
+                base
+            }
+            .to_string(),
+        )
+    };
+    assert!(run_sql_error_check("5", base, ScanSpeed::Normal, own).is_none());
+}
+
 #[test]
 fn sql_boolean_payloads_match_burp_zguq() {
     let mut g = SqlBoolGen::new(SqlBoolShape::Or, "'");
@@ -2358,15 +2396,17 @@ fn stack_traces_are_disclosed() {
 #[test]
 fn directory_listing_is_detected() {
     crate::test_checks();
-    let body = "<html><head><title>Index of /backup</title></head></html>";
-    assert!(has(
-        &passive_check(&entry(
-            "/backup/",
-            true,
-            &resp("200 OK", CLEAN_HEADERS, body)
-        )),
-        CH_DIR_LISTING
-    ));
+    for title in ["Index of /backup", "listing directory /backup"] {
+        let body = format!("<html><head><title>{title}</title></head></html>");
+        assert!(has(
+            &passive_check(&entry(
+                "/backup/",
+                true,
+                &resp("200 OK", CLEAN_HEADERS, &body)
+            )),
+            CH_DIR_LISTING
+        ));
+    }
     assert!(!has(
         &passive_check(&entry("/", true, &clean())),
         CH_DIR_LISTING
