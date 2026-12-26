@@ -550,6 +550,10 @@ pub struct SessionCheck {
     pub by_macro: String,
     /// No later rule is applied to a request whose session is valid.
     pub stop_if_valid: bool,
+    /// With a macro: check every this many requests. After a check finds
+    /// the session valid, the next `every - 1` requests are taken as valid;
+    /// until then every request is checked. 0 and 1 check each one.
+    pub every: u32,
 }
 
 impl Default for SessionCheck {
@@ -562,6 +566,7 @@ impl Default for SessionCheck {
             case_sensitive: false,
             by_macro: String::new(),
             stop_if_valid: false,
+            every: 1,
         }
     }
 }

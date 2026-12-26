@@ -934,21 +934,28 @@ fn apply_rules(
                 ));
             }
             "check session" if !rule.check_how.by_macro.is_empty() => {
-                let by_macro = &rule.check_how.by_macro;
-                // Not kept: a `{name}` stands for what a login answered.
-                let (answer, _) = send_stored_macro(shared, by_macro);
-                let Some(invalid) =
-                    answer.and_then(|a| session_invalid(shared, &rule, a.response()))
-                else {
-                    say(format!(
-                        "Session rule '{}': the session was not checked with macro {by_macro}",
-                        rule.name
-                    ));
-                    continue;
+                let valid = if shared.session.vouched_for(&rule) {
+                    trace.note("The session was valid shortly before: not checked");
+                    true
+                } else {
+                    let by_macro = &rule.check_how.by_macro;
+                    // Not kept: a `{name}` stands for what a login answered.
+                    let (answer, _) = send_stored_macro(shared, by_macro);
+                    let found = answer.and_then(|a| session_invalid(shared, &rule, a.response()));
+                    shared.session.checked(&rule, found == Some(false));
+                    let Some(invalid) = found else {
+                        say(format!(
+                            "Session rule '{}': the session was not checked with macro {by_macro}",
+                            rule.name
+                        ));
+                        continue;
+                    };
+                    if invalid {
+                        out = recover(&rule, &out);
+                    }
+                    !invalid
                 };
-                if invalid {
-                    out = recover(&rule, &out);
-                } else if rule.check_how.stop_if_valid {
+                if valid && rule.check_how.stop_if_valid {
                     trace.note(STOPPED);
                     break;
                 }

@@ -200,6 +200,7 @@ fn check_from(
         case_sensitive: flag(action, "case_sensitive", false),
         by_macro: String::new(),
         stop_if_valid: flag(action, "stop_if_valid", false),
+        every: 1,
     };
     if let Err(why) = rule.check_how.expression(&rule.check) {
         notes.push(format!(
@@ -215,10 +216,8 @@ fn check_from(
         rule.check_how.by_macro.clone_from(name);
     }
     if flag(action, "validate_every_num_requests", false) {
-        notes.push(format!(
-            "validate_session: the session is checked before every request, not every {}",
-            action["request_count"]
-        ));
+        let count = action["request_count"].as_u64().unwrap_or(1);
+        rule.check_how.every = count.clamp(1, u64::from(u32::MAX)) as u32;
     }
     rule.cookies = NameFilter::none();
     let part = |key: &str| action.get(key).cloned().unwrap_or_default();
@@ -506,6 +505,7 @@ pub fn apply_session_rules(
 ) -> Option<usize> {
     let (read, count) = read_session_rules(json, shared, notes)?;
     put_session_rules(&mut shared.session.rules.lock(), read, notes);
+    shared.session.forget_checks();
     Some(count)
 }
 
@@ -812,10 +812,10 @@ fn put_check(action: &mut Value, rule: &SessionRule) {
         "match_type": if how.regex { "regex" } else { "literal" },
         "perform_action_if_invalid": !rule.value.is_empty(),
         "prompt_action": prompt,
-        "request_count": 10,
+        "request_count": if how.every > 1 { how.every } else { 10 },
         "run_macro_action": run,
         "stop_if_valid": how.stop_if_valid,
-        "validate_every_num_requests": false,
+        "validate_every_num_requests": how.every > 1,
         "validation_action": match how.by_macro.is_empty() {
             true => "issue_current_request",
             false => "run_macro",

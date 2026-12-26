@@ -349,7 +349,6 @@ fn every_burp_action_loads_and_saves_back_in_its_shape() {
     assert_eq!(apply_session_rules(&tree, &shared, &mut notes), Some(3));
     for part in [
         "`prompt_for_browser_recovery` is not supported",
-        "not every 10",
         "Burp AI",
         "the response to its own request",
         "a post-request macro after a session check",
@@ -363,6 +362,7 @@ fn every_burp_action_loads_and_saves_back_in_its_shape() {
         );
     }
     let rules = shared.session.rules.lock().clone();
+    assert!(rules.iter().any(|r| r.check_how.every == 10));
     let of =
         |name: &str| -> Vec<&SessionRule> { rules.iter().filter(|r| r.name == name).collect() };
     let actions = |name: &str| -> Vec<(String, String)> {
@@ -412,6 +412,7 @@ fn every_burp_action_loads_and_saves_back_in_its_shape() {
             case_sensitive: true,
             by_macro: "Login".into(),
             stop_if_valid: true,
+            every: 10,
             ..SessionCheck::default()
         }
     );
@@ -454,7 +455,6 @@ fn every_burp_action_loads_and_saves_back_in_its_shape() {
         match text(action, "type") {
             "prompt_for_browser_recovery" => return Vec::new(),
             "run_post_request_macro" => a["pass_back"] = json!("current_response"),
-            "validate_session" => a["validate_every_num_requests"] = json!(false),
             "run_macro" => {
                 a["invoke_extension_action"] = json!(false);
                 let handler = a.as_object_mut().unwrap().remove("extension_action");

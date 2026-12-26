@@ -4771,6 +4771,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         .iter()
         .map(ProjectSessionRule::to_rule)
         .collect();
+    shared.session.forget_checks();
     *shared.session.macros.lock() = data
         .macros
         .iter()
