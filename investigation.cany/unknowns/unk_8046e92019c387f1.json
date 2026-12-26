@@ -1,0 +1,14 @@
+{
+  "id": "unk_8046e92019c387f1",
+  "revision": 1,
+  "question": "Which of the 343 Burp controls that exist in WebProbe's source but were not reached by the 2026-12-22 walk (dialogs, running-scan states, combo box options, the Repeater > Action submenu, New live task steps 2 and 3) are really shown to the user in the same place?",
+  "severity": "medium",
+  "domain": "ui",
+  "status": "open",
+  "probes": [
+    "Extend scripts/uar/inventory.py to open combo boxes and walk wizard steps; rerun and regenerate qa/ui-gap-2026-12-22/GAPS.md.",
+    "Check the 354 not-found controls by eye per area and file one issue per real gap; Settings first (202)."
+  ],
+  "evidence_for": [],
+  "evidence_against": []
+}

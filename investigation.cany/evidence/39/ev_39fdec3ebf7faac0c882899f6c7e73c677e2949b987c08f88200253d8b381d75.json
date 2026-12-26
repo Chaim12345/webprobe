@@ -1,0 +1,105 @@
+{
+  "id": "ev_39fdec3ebf7faac0c882899f6c7e73c677e2949b987c08f88200253d8b381d75",
+  "subject": {
+    "kind": "directory",
+    "sha256": "2b302e6a5a890014df17091798016ec71df0ea7ce8f613501309da313d6488d5",
+    "name": "ui-gap-2026-12-22"
+  },
+  "operation": "core_archive_show",
+  "params": {
+    "if_tampered": true,
+    "limit": 500,
+    "max_depth": 3,
+    "max_entries": 200000,
+    "max_total_bytes": 4294967296,
+    "offset": 0,
+    "path": "/tmp/uigap-evidence/qa/ui-gap-2026-12-22"
+  },
+  "result": {
+    "by_kind": {
+      "text": 6
+    },
+    "containers": [],
+    "content_id": "inv_2b302e6a5a890014df17091798016ec71df0ea7ce8f613501309da313d6488d5",
+    "contradictions": [],
+    "entries": [
+      {
+        "depth": 0,
+        "kind": "text",
+        "path": "DeepInventory.java",
+        "sha256": "8cf715441928363f93728c3ebf3c262a15ba1ddfb10079cf602b257c54de4654",
+        "size": 28031
+      },
+      {
+        "depth": 0,
+        "kind": "text",
+        "path": "GAPS.md",
+        "sha256": "f3c1904ab938ef202b02dc9b3626df71c32c9af3138a365f57efc4e37ad5039f",
+        "size": 96556
+      },
+      {
+        "depth": 0,
+        "kind": "text",
+        "path": "README.md",
+        "sha256": "a0eafe63391f5a0750d09ad86985494c33fe95626b87ac453fd5ba099809c7b3",
+        "size": 2304
+      },
+      {
+        "depth": 0,
+        "kind": "text",
+        "path": "burp-2026.11.3-inventory.txt",
+        "sha256": "a091c998f86bf610a229bddda315fc4f58d7559de4babfd5f51453caf78abb00",
+        "size": 87449
+      },
+      {
+        "depth": 0,
+        "kind": "text",
+        "path": "compare.py",
+        "sha256": "a83aaf4f0481ae57cb8d116f1d4e8aaa9f87368640775d9dcc66704fed07fa70",
+        "size": 10322
+      },
+      {
+        "depth": 0,
+        "kind": "text",
+        "path": "webprobe-inventory.txt",
+        "sha256": "0c2401dcf9e4ec01105d322916c54bf83843949b9e55827092dd0bf7698bcd7b",
+        "size": 144025
+      }
+    ],
+    "entries_total": 6,
+    "files": 6,
+    "hashed_bytes": 368687,
+    "path": "/tmp/uigap-evidence/qa/ui-gap-2026-12-22",
+    "root": "ui-gap-2026-12-22",
+    "root_kind": "directory",
+    "truncated": false,
+    "unopened_nested": 0
+  },
+  "summary": "ui-gap-2026-12-22 (directory) holds 6 files in 6 entries; 0 nested container(s).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "no_disk_images",
+      "message": "Disk images (DMG), installers (PKG/MSI) and compressed tarballs are listed as single files, not opened."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 6,
+    "total": 6
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/tmp/uigap-evidence/qa/ui-gap-2026-12-22"
+    }
+  ],
+  "links": []
+}
