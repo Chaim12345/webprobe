@@ -803,6 +803,27 @@ impl ItemErrors {
         }
     }
 
+    /// The failed items for the next follow-up pass. Not one whose page asked
+    /// for no request for a while (`Retry-After`) that is not over: it would
+    /// refuse them all again (#2207).
+    pub(crate) fn take_for_retry(&mut self, shared: &Shared) -> Vec<HistEntry> {
+        let mut retry = std::mem::take(&mut self.failed_items);
+        retry.retain(|e| {
+            let (host, port) = (e.host.as_str(), e.port);
+            let Some(wait) = crate::resource_pool::asks_to_wait(shared, host, port, &e.req_raw)
+            else {
+                return true;
+            };
+            let path = e.path.split('?').next().unwrap_or_default();
+            shared.log(&format!(
+                "Scanner: {host}:{port}{path} refused part of its audit and asks for no request for another {} s; it is not audited again",
+                wait.as_secs()
+            ));
+            false
+        });
+        retry
+    }
+
     pub(crate) fn follow_up_passes(&self, shared: &Shared) -> u64 {
         crate::scan_config::run_config(shared)
             .lock()
@@ -1058,7 +1079,7 @@ fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
         // scanner.error_handling.number_of_follow_up_passes: the failed
         // items again, once the others are done.
         for _ in 0..outcomes.follow_up_passes(shared) {
-            let retry = std::mem::take(&mut outcomes.failed_items);
+            let retry = outcomes.take_for_retry(shared);
             if retry.is_empty() {
                 break;
             }
@@ -1383,6 +1404,33 @@ mod tests {
         let crawl = enqueue(&shared, "crawl", TaskKind::Crawl { urls: vec![url] });
         assert!(wait_for(&shared, crawl, TaskState::Finished, 120));
         assert!(!marked(), "a crawl starts with fresh marks");
+    }
+
+    #[test]
+    fn a_page_that_asked_for_a_long_wait_gets_no_follow_up_pass() {
+        let shared = Shared::in_memory();
+        let entry = |path: &str| HistEntry {
+            host: "lab".into(),
+            port: 80,
+            path: path.into(),
+            req_raw: format!("POST {path} HTTP/1.1\r\nHost: lab\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        };
+        let mut errors = ItemErrors {
+            failed_items: vec![entry("/otp?a=1"), entry("/down")],
+            ..Default::default()
+        };
+        let page = crate::resource_pool::Page::of("lab", 80, &entry("/otp").req_raw);
+        crate::resource_pool::run_pool_state(&shared).observe_page(
+            page,
+            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 600\r\n\r\n",
+        );
+        let retry = errors.take_for_retry(&shared);
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].path, "/down");
+        assert!(errors.failed_items.is_empty());
     }
 
     /// `scanner.error_handling`: audit items whose probes all go

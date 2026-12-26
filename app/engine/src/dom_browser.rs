@@ -149,6 +149,11 @@ impl DomBrowser {
     pub(crate) fn end(&self) {
         let pid = self.browser.lock().id();
         webprobe_support::util::kill_process_tree(pid, None, std::time::Duration::from_secs(2));
+        // Windows ends it a little later.
+        let until = Instant::now() + std::time::Duration::from_secs(10);
+        while self.is_running() && Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// The browser's own DevTools address.

@@ -2198,7 +2198,7 @@ fn audit_items(
     // scanner.error_handling.number_of_follow_up_passes: the failed items'
     // active audit again, once the others are done.
     for _ in 0..outcomes.follow_up_passes(shared) {
-        let retry = std::mem::take(&mut outcomes.failed_items);
+        let retry = outcomes.take_for_retry(shared);
         if retry.is_empty() {
             break;
         }

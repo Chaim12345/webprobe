@@ -2,6 +2,7 @@ use webprobe_support::diagnostics::Field;
 // Split from scan.rs (L5, issue #35). Bodies unchanged; visibility promoted
 // to pub where siblings across the split need access.
 
+use super::merged_locations::{Named, name_another, name_locations};
 use super::*;
 
 /// Issue types Burp keys by origin and identifier only, not by path
@@ -67,6 +68,11 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
     if issues.is_empty() {
         return;
     }
+    // scanner.audit_optimization.consolidate_passive_issues
+    let consolidate = crate::scan_config::run_config(shared)
+        .lock()
+        .audit_optimization
+        .consolidate_passive_issues;
     let slot = shared.tool_state.get_or_insert::<ListedSlot>();
     let mut iss = shared.issues.lock();
     let mut listed = slot.lock();
@@ -77,22 +83,30 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
     let mut seen = std::collections::HashSet::new();
     issues.retain(|i| {
         let key = passive_merge_key(i);
-        !listed.keys.contains(&key) && seen.insert(key)
+        // An issue that stands for many locations names each of them, the
+        // one its own path leads to as well.
+        (!listed.keys.contains(&key) || (consolidate && listed.is_merged(i))) && seen.insert(key)
     });
     let mut incoming = 0;
     let mut added = Vec::new();
     let mut logged = Vec::new();
     let mut folded = Vec::new();
     let mut grown = Vec::new();
-    // scanner.audit_optimization.consolidate_passive_issues
-    let consolidate = crate::scan_config::run_config(shared)
-        .lock()
-        .audit_optimization
-        .consolidate_passive_issues;
     for mut issue in issues {
         let merged = if consolidate {
-            match listed.groups.get(&Listed::group(&issue)) {
-                Some(g) if g.pervasive => Pervasive::Kept,
+            match listed.groups.get_mut(&Listed::group(&issue)) {
+                Some(Group {
+                    merged: Some(merged),
+                    ..
+                }) => {
+                    if merged.is_news(&issue.path)
+                        && let Some(at) = merged_at(&iss, &issue)
+                    {
+                        add_location(&mut iss[at], &issue.path);
+                        *merged = Merged::of(&iss[at]);
+                    }
+                    Pervasive::Kept
+                }
                 Some(g) if g.members + 1 >= PERVASIVE_AT => {
                     let merged = pervasive_merge(&mut iss, &issue);
                     // Once per group: from here on it is pervasive.
@@ -170,8 +184,28 @@ struct Listed {
 #[derive(Default)]
 struct Group {
     members: usize,
-    /// One of them already stands for multiple locations.
-    pervasive: bool,
+    /// The one that already stands for multiple locations.
+    merged: Option<Merged>,
+}
+
+/// What the issue that stands for multiple locations says of them.
+struct Merged {
+    path: String,
+    named: Named,
+}
+
+impl Merged {
+    fn of(issue: &ScanIssue) -> Merged {
+        Merged {
+            path: issue.path.clone(),
+            named: Named::of(&issue.detail),
+        }
+    }
+
+    /// Whether a location at `path` changes the issue.
+    fn is_news(&self, path: &str) -> bool {
+        self.named.lacks(path) || common_path(&self.path, path) != self.path
+    }
 }
 
 // Locked after the issues, never before.
@@ -192,14 +226,18 @@ impl Listed {
         self.keys.insert(passive_merge_key(i));
         let group = self.groups.entry(Listed::group(i)).or_default();
         group.members += 1;
-        group.pervasive |= i.detail.ends_with(MULTIPLE_LOCATIONS);
+        if i.detail.ends_with(MULTIPLE_LOCATIONS) {
+            group.merged = Some(Merged::of(i));
+        }
+    }
+
+    /// Whether `i` belongs to an issue that stands for multiple locations.
+    fn is_merged(&self, i: &ScanIssue) -> bool {
+        self.groups
+            .get(&Listed::group(i))
+            .is_some_and(|g| g.merged.is_some())
     }
 }
-
-/// Burp's sentence on a pervasive issue merged across locations
-/// (burp.Zcro.ZZ for MERGE_SINGLE_IDENTIFIER).
-pub const MULTIPLE_LOCATIONS: &str =
-    "This issue was found in multiple locations under the reported path.";
 
 /// Locations after which an issue becomes pervasive (burp.Zwgx.ZN7:
 /// `ZND() >= 10`).
@@ -231,37 +269,53 @@ pub fn common_path(a: &str, b: &str) -> String {
     out
 }
 
+fn same_group(a: &ScanIssue, b: &ScanIssue) -> bool {
+    a.name == b.name && a.host == b.host && a.ident == b.ident
+}
+
+/// Where the issue is that already stands for the locations of `new`'s group.
+fn merged_at(iss: &[ScanIssue], new: &ScanIssue) -> Option<usize> {
+    iss.iter()
+        .position(|i| same_group(i, new) && i.detail.ends_with(MULTIPLE_LOCATIONS))
+}
+
+/// One more location of an issue that stands for multiple ones.
+fn add_location(merged: &mut ScanIssue, path: &str) {
+    merged.path = common_path(&merged.path, path);
+    name_another(&mut merged.detail, path);
+}
+
 /// Burp's pervasive-issue handling (burp.Zeb6.Zb when an issue is raised,
 /// burp.Zbv8 / Zrh8.ZG when the task's issues are merged): issues of one
 /// type on one host with the same pervasive identifier (or none) form a
 /// group whose path is the common prefix of their locations (Zs45.ZIL).
 /// At the 10th location the group's issues become one issue at the group
-/// path, its text ending in [`MULTIPLE_LOCATIONS`]; later locations add
-/// nothing. Returns true when `new` was absorbed (not to be added).
+/// path, its text ending in [`MULTIPLE_LOCATIONS`]. Unlike Burp's, that text
+/// names the locations, and a later one is added to it (#2209).
 pub fn pervasive_merge(iss: &mut Vec<ScanIssue>, new: &ScanIssue) -> Pervasive {
-    let same = |i: &ScanIssue| i.name == new.name && i.host == new.host && i.ident == new.ident;
-    if iss
-        .iter()
-        .any(|i| same(i) && i.detail.ends_with(MULTIPLE_LOCATIONS))
-    {
+    if let Some(at) = merged_at(iss, new) {
+        add_location(&mut iss[at], &new.path);
         return Pervasive::Kept;
     }
-    let members: Vec<usize> = (0..iss.len()).filter(|&k| same(&iss[k])).collect();
+    let members: Vec<usize> = (0..iss.len())
+        .filter(|&k| same_group(&iss[k], new))
+        .collect();
     if members.len() + 1 < PERVASIVE_AT {
         return Pervasive::No;
     }
     let first = members[0];
     let mut rep = iss[first].clone();
-    for &k in &members[1..] {
-        rep.path = common_path(&rep.path, &iss[k].path);
-        for ev in &iss[k].evidence {
+    let mut paths = vec![rep.path.clone()];
+    for other in members[1..].iter().map(|&k| &iss[k]).chain([new]) {
+        rep.path = common_path(&rep.path, &other.path);
+        paths.push(other.path.clone());
+        for ev in &other.evidence {
             if rep.evidence.len() < PERVASIVE_AT {
                 rep.evidence.push(ev.clone());
             }
         }
     }
-    rep.path = common_path(&rep.path, &new.path);
-    rep.detail.push_str(MULTIPLE_LOCATIONS);
+    name_locations(&mut rep.detail, &paths);
     let mut removed = Vec::with_capacity(members.len() - 1);
     for &k in members[1..].iter().rev() {
         removed.push(iss.remove(k));
@@ -278,7 +332,8 @@ pub fn pervasive_merge(iss: &mut Vec<ScanIssue>, new: &ScanIssue) -> Pervasive {
 pub enum Pervasive {
     /// Not pervasive (yet): the issue is listed on its own.
     No,
-    /// Already pervasive: the issue is kept out, the listed one unchanged.
+    /// Already pervasive: the issue is kept out, the listed one names its
+    /// location.
     Kept,
     /// The issue made its type pervasive: the other locations were removed
     /// and folded into the first (`into`, as it is now listed).
@@ -330,6 +385,44 @@ mod pervasive_tests {
         // An eleventh location is kept out silently (Burp keeps the existing).
         add_passive_issues_owned(&shared, vec![at("/d/more".into())], Some(5));
         assert_eq!(crate::scan::audit_log_rows(&shared).len(), rows.len());
+    }
+
+    /// #2209: every location is named, and the reported path covers it.
+    #[test]
+    fn a_merged_issue_names_the_locations_found_after_it_was_merged() {
+        let shared = Shared::in_memory();
+        let add = |path: &str| {
+            let issue = ScanIssue {
+                name: "Email addresses disclosed".into(),
+                host: "x.test".into(),
+                path: path.into(),
+                detail: "First page's text.".into(),
+                evidence: vec![crate::scan::ScanEvidence::new(path.as_bytes(), None)],
+                ..Default::default()
+            };
+            add_passive_issues(&shared, vec![issue]);
+            let listed = shared.issues.lock().clone();
+            assert!(listed.len() < PERVASIVE_AT);
+            listed[0].clone()
+        };
+        (1..PERVASIVE_AT).for_each(|k| drop(add(&format!("/d/p{k}"))));
+        let merged = add("/d/p10");
+        assert_eq!(merged.path, "/d");
+        assert_eq!(merged.evidence.len(), PERVASIVE_AT);
+        let named = |detail: &str| detail.matches("<li>").count();
+        assert_eq!(named(&merged.detail), PERVASIVE_AT, "{}", merged.detail);
+        assert!(merged.detail.starts_with("First page's text."));
+        // The page the reported path itself leads to, and one elsewhere.
+        assert!(add("/d").detail.contains("<li>/d</li>"));
+        let merged = add("/other/<b>");
+        assert_eq!(merged.path, "/");
+        assert!(
+            merged.detail.contains("<li>/other/&lt;b&gt;</li>"),
+            "{}",
+            merged.detail
+        );
+        assert_eq!(named(&add("/d/p3").detail), PERVASIVE_AT + 2, "named once");
+        assert_eq!(merged.evidence.len(), PERVASIVE_AT);
     }
 }
 
@@ -403,7 +496,7 @@ mod listed_tests {
         batch.retain(|i| seen.insert(passive_merge_key(i)));
         let mut known: std::collections::BTreeSet<String> =
             iss.iter().map(passive_merge_key).collect();
-        batch.retain(|i| known.insert(passive_merge_key(i)));
+        batch.retain(|i| known.insert(passive_merge_key(i)) || merged_at(iss, i).is_some());
         for mut issue in batch {
             if matches!(pervasive_merge(iss, &issue), Pervasive::No) {
                 issue.id = *next_id;
@@ -503,8 +596,8 @@ mod listed_tests {
         };
         (0..PERVASIVE_AT).for_each(|n| add_passive_issues(&shared, vec![issue(n)]));
         let rev = shared.issues.rev();
-        // One listed already, one of a group that is pervasive.
-        add_passive_issues(&shared, vec![issue(0), issue(99)]);
+        // Locations the merged issue names already.
+        add_passive_issues(&shared, vec![issue(0), issue(PERVASIVE_AT - 1)]);
         assert_eq!(shared.issues.rev(), rev);
         let slot = shared.tool_state.get_or_insert::<ListedSlot>();
         assert_eq!(slot.lock().rev, Some(rev));

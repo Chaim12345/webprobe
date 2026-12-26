@@ -2652,7 +2652,15 @@ mod tests {
             &shared,
             only(&ex("/other", true, &dup, "x"), pack::CH_DUPLICATE_COOKIES),
         );
-        assert_eq!(shared.issues.lock().len(), 1, "later locations add nothing");
+        let iss = shared.issues.lock().clone();
+        assert_eq!(iss.len(), 1, "a later location is no issue of its own");
+        // #2209: it is named, and lies under the reported path.
+        assert_eq!(iss[0].path, "/");
+        assert!(
+            iss[0].detail.contains("<li>/other</li>"),
+            "{}",
+            iss[0].detail
+        );
         // A different identifier is its own group.
         crate::scan::add_passive_issues(
             &shared,
