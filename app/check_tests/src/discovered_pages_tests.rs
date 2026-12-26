@@ -33,8 +33,14 @@ fn crawl() -> Vec<String> {
             ("POST", "/login" | "/join" | "/settings") => ("200 OK", "done"),
             _ => ("404 Not Found", "no"),
         };
+        // As many applications, which hand a visitor a session of their own.
+        let cookie = if signed_in {
+            ""
+        } else {
+            "Set-Cookie: sid=visitor; Path=/\r\n"
+        };
         format!(
-            "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            "HTTP/1.1 {status}\r\n{cookie}Content-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
             text.len()
         )
     });
