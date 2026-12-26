@@ -129,6 +129,91 @@ fn a_scan_with_no_login_signs_up_and_crawls_signed_in() {
     }
 }
 
+/// An application drawn by its script: the sign-up button waits for every
+/// field and a choice from a list that is no `select`, and the session is a
+/// token in the browser's storage.
+const SCRIPTED: &str = r##"<!doctype html><div id=app></div><script>
+const app = document.getElementById('app');
+const post = (url, data) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+  body: JSON.stringify(data)});
+const val = id => document.getElementById(id).value;
+function view() {
+  const at = location.hash;
+  if (at === '#/register') {
+    app.innerHTML = '<div id=signup-box><input id=email><input id=pw type=password>' +
+      '<input id=again type=password><div role=combobox tabindex=0 id=ask></div>' +
+      '<button id=go disabled>Register</button></div>';
+    const ask = document.getElementById('ask'), go = document.getElementById('go');
+    const check = () => go.disabled = !(val('email') && val('pw') && val('pw') === val('again') && ask.textContent);
+    app.oninput = check;
+    ask.onkeydown = e => { if (e.key === 'ArrowDown') { ask.textContent = 'First pet'; check(); } };
+    go.onclick = () => post('/api/users', {email: val('email'), password: val('pw')})
+      .then(() => location.hash = '#/login');
+  } else if (at === '#/login') {
+    app.innerHTML = '<div><input id=email><input id=pw type=password><button id=in>Log in</button></div>' +
+      '<a href="#/register">Sign up</a>';
+    document.getElementById('in').onclick = () => post('/api/login', {email: val('email'), password: val('pw')})
+      .then(r => r.ok ? r.text() : Promise.reject()).then(t => { localStorage.token = t; location.hash = '#/home'; });
+  } else if (at === '#/account') {
+    fetch('/api/private', {headers: {Authorization: 'Bearer ' + localStorage.token}});
+  } else {
+    app.innerHTML = localStorage.token ? '<a href="#/account">account</a>' : '<a href="#/login">Log in</a>';
+  }
+}
+onhashchange = view; view();
+</script>"##;
+
+#[test]
+fn a_sign_up_form_drawn_by_a_script_is_filled_against_live_browser() {
+    if webprobe_core::crawl::chromium_binary().is_none() {
+        return;
+    }
+    crate::test_checks();
+    webprobe_core::register_runtime();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let account = Arc::new(Mutex::new(None::<String>));
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, move |method, path, raw| {
+        let member = raw.contains("Bearer tok");
+        let mark = if member { " +" } else { "" };
+        log.lock().push(format!("{method} {path}{mark}"));
+        let body = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        let (status, text) = match (method, path) {
+            ("GET", "/") => ("200 OK", SCRIPTED),
+            ("POST", "/api/users") => {
+                *account.lock() = Some(body.to_string());
+                ("201 Created", "{}")
+            }
+            ("POST", "/api/login") if account.lock().as_deref() == Some(body) => ("200 OK", "tok"),
+            ("POST", "/api/login") => ("401 Unauthorized", "no"),
+            ("GET", "/api/private") if member => ("200 OK", "secret"),
+            _ => ("404 Not Found", "no"),
+        };
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        )
+    });
+    let shared = crate::net::Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    cfg.crawl.engine = "Chromium".into();
+    cfg.crawl.max_minutes = 2;
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    crate::scan::crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
+    let seen = seen.lock();
+    let events = shared.events.lock();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.contains("crawl.register.submitted")),
+        "{seen:?} {events:?}"
+    );
+    // The account page is only reached by the crawl that follows, which
+    // starts with the stored token.
+    assert!(seen.iter().any(|r| r == "GET /api/private +"), "{seen:?}");
+}
+
 #[test]
 fn a_refused_sign_up_leaves_the_scan_signed_out() {
     let (seen, events) = crawl(Answer::Refuse, |_, _| {});

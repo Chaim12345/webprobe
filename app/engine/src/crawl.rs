@@ -294,7 +294,9 @@ impl CrawlScope {
                 let rules = within.into_iter().flatten().collect();
                 net::ScopeRules::with_advanced(Vec::new(), rules, true)
             }),
-            signed_in: !start_cookies(shared, start_url).is_empty(),
+            signed_in: !start_cookies(shared, start_url).is_empty()
+                || origin_of(start_url)
+                    .is_some_and(|o| crate::crawl_login::browser_store(shared, &o).is_some()),
             left_out: Default::default(),
         }
     }
@@ -3053,8 +3055,11 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
     let obscura = engine.is_empty()
         && webprobe_support::paths::obscura()
             .is_ok_and(|bin| obscura_ignores_cert_errors(&bin.display().to_string()));
+    // A session kept in the browser's storage is put back by Chromium.
+    let stored = origin_of(start_url)
+        .is_some_and(|origin| crate::crawl_login::browser_store(shared, &origin).is_some());
     let chromium_first =
-        crate::crawl_live::watched(shared) || CrawlScope::of(shared, start_url).holds();
+        crate::crawl_live::watched(shared) || stored || CrawlScope::of(shared, start_url).holds();
     if obscura
         && !chromium_first
         && let Ok(seen) = browser_crawl_with(shared, start_url, true)
@@ -3450,6 +3455,17 @@ fn crawl_in<P: CrawlPage>(
                     cookies.len() as u64,
                 )],
             );
+        }
+        if let Some(store) = origin_of(start_url)
+            .and_then(|origin| crate::crawl_login::browser_store(shared, &origin))
+        {
+            let source = crate::crawl_login::restore_script(&store);
+            signed_in |= cdp
+                .call(
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    serde_json::json!({ "source": source }),
+                )
+                .is_ok();
         }
         let mut queue = ToLoad {
             origin: &origin,

@@ -64,8 +64,57 @@ fn accounts(shared: &Shared) -> Accounts {
     shared.tool_state.get_or_insert()
 }
 
+/// What a page keeps of a session in the browser's storage: applications run by
+/// scripts often hold their token there, not in a cookie.
+#[derive(Clone)]
+pub(crate) struct BrowserStore {
+    pub origin: String,
+    pub local: Vec<(String, String)>,
+    pub session: Vec<(String, String)>,
+}
+
+crate::net::tool_slot!(
+    /// The stored sessions of the logins made in a browser, by task.
+    Stores(webprobe_support::sync::Mutex<std::collections::HashMap<u64, Vec<BrowserStore>>>)
+);
+
+fn stores(shared: &Shared) -> Stores {
+    shared.tool_state.get_or_insert()
+}
+
+pub(crate) fn keep_store(shared: &Shared, store: BrowserStore) {
+    let slot = stores(shared);
+    let mut all = slot.lock();
+    let kept = all.entry(shared.scan.current_task()).or_default();
+    kept.retain(|s| s.origin != store.origin);
+    kept.push(store);
+}
+
+/// The stored session of `origin`, for a browser crawl of it to begin with.
+pub(crate) fn browser_store(shared: &Shared, origin: &str) -> Option<BrowserStore> {
+    stores(shared)
+        .lock()
+        .get(&shared.scan.current_task())?
+        .iter()
+        .find(|s| s.origin == origin)
+        .cloned()
+}
+
+/// The script that puts `store` back before a page of its origin runs. What
+/// the page has set since stays.
+pub(crate) fn restore_script(store: &BrowserStore) -> String {
+    let data = serde_json::json!([store.origin, store.local, store.session]);
+    format!(
+        r#"(() => {{ const [origin, local, session] = {data};
+  if (location.origin !== origin) return;
+  for (const [s, items] of [[localStorage, local], [sessionStorage, session]])
+    for (const [k, v] of items) if (s.getItem(k) === null) s.setItem(k, v); }})();"#
+    )
+}
+
 /// The scan ended: forget its session.
 pub fn clear(shared: &Shared) {
+    stores(shared).lock().remove(&shared.scan.current_task());
     jar(shared).lock().remove(&shared.scan.current_task());
     accounts(shared).lock().remove(&shared.scan.current_task());
 }

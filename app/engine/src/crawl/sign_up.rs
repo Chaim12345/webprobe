@@ -149,7 +149,10 @@ fn go(cdp: &mut Cdp, origin: &str, url: &str) -> bool {
 /// closed list takes as a choice, else by opening it and clicking.
 fn choose(cdp: &mut Cdp, kind: &str, values: &Values<'_>) {
     for at in 0..6 {
-        if !yes(cdp, &script(&FOCUS_CHOICE.replace("AT", &at.to_string()), kind, values)) {
+        if !yes(
+            cdp,
+            &script(&FOCUS_CHOICE.replace("AT", &at.to_string()), kind, values),
+        ) {
             break;
         }
         for event in ["keyDown", "keyUp"] {
@@ -196,7 +199,9 @@ fn submit(cdp: &mut Cdp, origin: &str, kind: &str, values: &Values<'_>) -> Resul
     cdp.settle(4000, false);
     cdp.collect_bodies(origin);
     Ok(cdp.seen.iter().skip(first).any(|r| {
-        let carried = r.body.as_deref().is_some_and(|b| b.contains(values.password) || b.contains(&values.password.replace('!', "%21")));
+        let carried = r.body.as_deref().is_some_and(|b| {
+            b.contains(values.password) || b.contains(&values.password.replace('!', "%21"))
+        });
         let taken = r
             .resp_head
             .as_deref()
@@ -208,7 +213,14 @@ fn submit(cdp: &mut Cdp, origin: &str, kind: &str, values: &Values<'_>) -> Resul
 
 /// The page with a form of `kind`: the one shown, or one its links lead to,
 /// two links deep.
-fn find(cdp: &mut Cdp, scope: &CrawlScope, origin: &str, start: &str, kind: &str, values: &Values<'_>) -> Option<String> {
+fn find(
+    cdp: &mut Cdp,
+    scope: &CrawlScope,
+    origin: &str,
+    start: &str,
+    kind: &str,
+    values: &Values<'_>,
+) -> Option<String> {
     let mut queue = vec![(start.to_string(), 0)];
     let mut tried = BTreeSet::new();
     let mut at = 0;
@@ -259,7 +271,10 @@ fn in_page(
     let (local, session, url): (Vec<(String, String)>, Vec<(String, String)>, String) =
         eval_json(cdp, STORE).ok_or(NotMade::Refused("the browser gave no storage"))?;
     let cookies: Vec<(String, String, String)> = cdp
-        .call("Network.getCookies", serde_json::json!({"urls": [format!("{origin}/")]}))
+        .call(
+            "Network.getCookies",
+            serde_json::json!({"urls": [format!("{origin}/")]}),
+        )
         .ok()
         .and_then(|v| {
             Some(
@@ -275,7 +290,9 @@ fn in_page(
         })
         .unwrap_or_default();
     if cookies.is_empty() && local.is_empty() && session.is_empty() {
-        return Err(NotMade::Refused("signing in left no cookie or stored token"));
+        return Err(NotMade::Refused(
+            "signing in left no cookie or stored token",
+        ));
     }
     let seen = cdp
         .seen

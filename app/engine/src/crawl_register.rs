@@ -11,6 +11,7 @@ use webprobe_support::diagnostics::Level;
 use webprobe_support::util;
 
 use crate::crawl::CrawlScope;
+use crate::crawl::sign_up::{self as scripted, NotMade, Values};
 use crate::crawl_login::{self, LoginCredentials};
 use crate::net::{self, HistEntry, Shared};
 
@@ -288,27 +289,88 @@ pub(crate) fn sign_up(shared: &Arc<Shared>, start_url: &str) -> Option<SignUp> {
     // Cookies from here on belong to the sign-up, such as the one a CSRF
     // token is bound to.
     crawl_login::open(shared);
-    let account = submit(
-        Site {
-            shared,
-            https,
-            authority: authority.to_string(),
-            scope: CrawlScope::of(shared, start_url),
-            origin: origin.clone(),
-            pages: Vec::new(),
-        },
-        start_url,
-    );
+    let mut site = Site {
+        shared,
+        https,
+        authority: authority.to_string(),
+        scope: CrawlScope::of(shared, start_url),
+        origin: origin.clone(),
+        pages: Vec::new(),
+    };
+    let found = site
+        .path_of("/", start_url)
+        .and_then(|start| site.find_form(&start));
+    let account = match found {
+        Some((page, form)) => submit(site, start_url, &page, form),
+        // A form the page's scripts make is not in what was fetched.
+        None => in_browser(shared, start_url, &host),
+    };
     if account.is_none() {
         crawl_login::restore(shared, before);
     }
     account
 }
 
-fn submit(mut site: Site<'_>, start_url: &str) -> Option<SignUp> {
+/// Sign up where only a browser shows the form.
+fn in_browser(shared: &Arc<Shared>, start_url: &str, host: &str) -> Option<SignUp> {
+    let crawl = crate::scan_config::run_config(shared).lock().crawl.clone();
+    let engine = crawl.engine.to_ascii_lowercase();
+    if crawl.fastest() || !matches!(engine.as_str(), "" | "chromium" | "obscura") {
+        return None;
+    }
+    let account = Account::new();
+    let values = Values {
+        username: &account.username,
+        email: &account.email,
+        password: &account.password,
+    };
+    let made = match scripted::sign_up(shared, start_url, &values) {
+        Ok(made) => made,
+        Err(NotMade::NoForm) => return None,
+        Err(NotMade::Refused(why)) => {
+            shared.log(&format!("Sign-up at {start_url} did not work: {why}"));
+            shared.event(
+                Level::Warn,
+                "crawl.register.failed",
+                "The sign-up form was sent but did not give a session; crawling without one",
+                &[],
+            );
+            return None;
+        }
+    };
+    let cookies: Vec<String> = made
+        .cookies
+        .iter()
+        .map(|(name, value, _)| format!("{name}={value}"))
+        .collect();
+    crawl_login::open(shared);
+    crawl_login::seed(shared, host, &cookies.join("; "));
+    crawl_login::keep_store(shared, made.store);
+    shared.log(&format!(
+        "Signed up at {start_url} as {}; delete the account after testing",
+        account.email
+    ));
+    shared.event(
+        Level::Info,
+        "crawl.register.submitted",
+        "Signed up for an account and crawling signed in with it",
+        &[],
+    );
+    // What made the account and signed in is audited too.
+    let pages = made
+        .seen
+        .iter()
+        .filter(|r| matches!(r.method.as_str(), "POST" | "PUT"))
+        .map(|r| crate::crawl::replay_seen(shared, r))
+        .collect();
+    Some(SignUp {
+        pages,
+        landing: Some(made.landing),
+    })
+}
+
+fn submit(mut site: Site<'_>, start_url: &str, page: &str, mut form: PageForm) -> Option<SignUp> {
     let shared = site.shared;
-    let start = site.path_of("/", start_url)?;
-    let (page, mut form) = site.find_form(&start)?;
     let account = Account::new();
     let mut identity = account.fill(&mut form);
     if login_asks_for_mail(&site.pages) {
