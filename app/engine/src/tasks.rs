@@ -1424,6 +1424,7 @@ mod tests {
         };
         let page = crate::resource_pool::Page::of("lab", 80, &entry("/otp").req_raw);
         crate::resource_pool::run_pool_state(&shared).observe_page(
+            std::time::Instant::now(),
             page,
             b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 600\r\n\r\n",
         );
