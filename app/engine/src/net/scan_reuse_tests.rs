@@ -146,6 +146,8 @@ fn a_request_that_a_kept_connection_failed_goes_out_once_more() {
         });
     });
     let shared = suite();
+    // As a scan sends: the tool's own sink is there from the start.
+    let _tool = crate::net::tool_scope("Scanner");
     for n in 0..12 {
         let up = send(&shared, port, &format!("/{n}"));
         assert!(ok(&up), "{n}: {:?}", up.error);

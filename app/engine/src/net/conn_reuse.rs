@@ -470,11 +470,11 @@ pub fn send_inner(
         .map_err(|e| format!("response timeout not applied: {e}"))?
         .with_patience(patience.as_ref(), ctx);
     let exchanged = exchange_noting(&mut conn, &routed, super::ntlm_auth::reborrow(&mut sink));
-    if reused
-        && sink.is_none()
-        && let Some(again) = scan_reuse::stale(shared, ctx, (host, port), is_cut(&exchanged))
+    // Without a byte of an answer nothing has gone into the sink, and what has
+    // a body to pass on is not sent on a kept connection.
+    if reused && let Some(again) = scan_reuse::stale(shared, ctx, (host, port), is_cut(&exchanged))
     {
-        return send_inner(shared, &again, host, port, &req, None);
+        return send_inner(shared, &again, host, port, &req, sink);
     }
     let Exchanged {
         resp,
@@ -1277,13 +1277,10 @@ pub fn send_tls_inner(
     let mut conn = SendConn::for_send(&mut stream, ctx)
         .map_err(|e| format!("response timeout not applied: {e}"))?
         .with_patience(patience.as_ref(), ctx);
-    let watched = sink.is_some();
-    let exchanged = exchange_noting(&mut conn, &wire, sink);
-    if reused
-        && !watched
-        && let Some(again) = scan_reuse::stale(shared, ctx, (host, port), is_cut(&exchanged))
+    let exchanged = exchange_noting(&mut conn, &wire, super::ntlm_auth::reborrow(&mut sink));
+    if reused && let Some(again) = scan_reuse::stale(shared, ctx, (host, port), is_cut(&exchanged))
     {
-        return send_tls_inner(shared, &again, host, port, &req, None);
+        return send_tls_inner(shared, &again, host, port, &req, sink);
     }
     let Exchanged {
         resp: result,
