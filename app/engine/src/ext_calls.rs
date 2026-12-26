@@ -956,14 +956,22 @@ pub fn dispatch(
             shared.wake();
             Ok(Value::Null)
         }
-        "scanner.issues" => Ok(Value::Array(
-            shared
-                .issues
-                .lock()
-                .iter()
-                .map(|i| json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": format!("https://{}{}", i.host, i.path)}))
-                .collect(),
-        )),
+        // With task ids, only the issues those tasks reported: an
+        // extension audit's own findings, not every issue on its hosts (#1105).
+        "scanner.issues" => {
+            let tasks: Option<Vec<u64>> = args["ids"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect());
+            let owners = tasks.as_ref().map(|_| crate::scan::issue_owners(shared)).unwrap_or_default();
+            let theirs = |id: u64| tasks.as_ref().is_none_or(|t| owners.get(&id).is_some_and(|task| t.contains(task)));
+            Ok(Value::Array(
+                shared
+                    .issues
+                    .lock()
+                    .iter()
+                    .filter(|i| theirs(i.id))
+                    .map(|i| json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": format!("https://{}{}", i.host, i.path)}))
+                    .collect(),
+            ))
+        }
         "scanner.add-issues" => {
             let issues = args["issues"].as_array().map(|a| a.iter().map(|i| issue_of(i, extension)).collect()).unwrap_or_default();
             crate::scan::add_issues(shared, issues);

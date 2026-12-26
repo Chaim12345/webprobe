@@ -116,6 +116,15 @@ pub fn issue_owners(shared: &Shared) -> std::collections::HashMap<u64, u64> {
     owners.lock().clone()
 }
 
+/// Record `task` as the scan that reported the issues `ids`.
+pub fn own_issues(shared: &Shared, task: u64, ids: &[u64]) {
+    if ids.is_empty() {
+        return;
+    }
+    let owners: IssueOwners = shared.tool_state.get_or_insert();
+    owners.lock().extend(ids.iter().map(|id| (*id, task)));
+}
+
 /// Forget which scan reported what (the issue list was replaced).
 pub fn clear_issue_owners(shared: &Shared) {
     let owners: IssueOwners = shared.tool_state.get_or_insert();
@@ -145,8 +154,8 @@ pub fn add_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
     }
     drop(iss);
     if let Some(task) = owner {
-        let owners: IssueOwners = shared.tool_state.get_or_insert();
-        owners.lock().extend(issues.iter().map(|i| (i.id, task)));
+        let ids: Vec<u64> = issues.iter().map(|i| i.id).collect();
+        own_issues(shared, task, &ids);
     }
     shared.event(
         webprobe_support::diagnostics::Level::Info,

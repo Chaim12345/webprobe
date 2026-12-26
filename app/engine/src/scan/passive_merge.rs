@@ -35,7 +35,15 @@ pub fn burp_visible(i: &ScanIssue) -> bool {
         || i.detail.contains("<p>Reported by the extension ")
 }
 
-pub fn add_passive_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
+pub fn add_passive_issues(shared: &Shared, issues: Vec<ScanIssue>) {
+    add_passive_issues_for(shared, issues, None);
+}
+
+/// As [`add_passive_issues`], recording `task` as the scan that reported
+/// the issues it adds: an extension's passive audit runs no scan, so
+/// `add_issues` cannot tell whose they are (#1105). An issue merged into
+/// one already listed stays its first reporter's.
+pub fn add_passive_issues_for(shared: &Shared, mut issues: Vec<ScanIssue>, task: Option<u64>) {
     // WebProbe-only passive checks (no Burp KnowledgeBase entry) stay off
     // unless Settings > Scanner > "WebProbe extra checks" is on, so the
     // default issue list is the one Burp would produce.
@@ -53,14 +61,19 @@ pub fn add_passive_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
     issues.retain(|i| seen.insert(key(i)));
     let mut known: std::collections::BTreeSet<String> = iss.iter().map(&key).collect();
     issues.retain(|i| known.insert(key(i)));
-    let mut incoming = 0;
+    let mut added = Vec::new();
     for mut issue in issues {
         if pervasive_merge(&mut iss, &issue) {
             continue;
         }
         issue.id = shared.ids.next_issue.fetch_add(1, Ordering::SeqCst);
+        added.push(issue.id);
         iss.push(issue);
-        incoming += 1;
+    }
+    drop(iss);
+    let incoming = added.len();
+    if let Some(task) = task {
+        own_issues(shared, task, &added);
     }
     if incoming > 0 {
         shared.event(
