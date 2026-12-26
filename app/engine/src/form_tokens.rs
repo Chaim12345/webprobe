@@ -22,13 +22,16 @@ type Hidden = Vec<(String, String)>;
 /// fetch and its send, and other loads of a form's page, take turns.
 type Turns = Arc<Mutex<()>>;
 
+/// A form: HTTPS, host, port, page and target.
+type FormKey = (bool, String, u16, String, String);
+
 #[derive(Default)]
 pub(crate) struct FormTokens {
     forms: Mutex<Vec<Arc<Form>>>,
     turns: Mutex<HashMap<(bool, String, u16), Turns>>,
     /// The hidden values each form (its origin, page and target) offered when
     /// a look found the request's own to be current.
-    current: Mutex<HashMap<(bool, String, u16, String, String), Hidden>>,
+    current: Mutex<HashMap<FormKey, Hidden>>,
 }
 
 crate::net::tool_slot!(
