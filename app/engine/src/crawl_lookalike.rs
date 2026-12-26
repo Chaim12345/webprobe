@@ -24,7 +24,7 @@ fn is_identifier(s: &str) -> bool {
 
 /// `url` with its identifiers blanked, in the path, the query values and a
 /// fragment route. `None` when it has none.
-fn record_key(url: &str) -> Option<String> {
+pub(crate) fn record_key(url: &str) -> Option<String> {
     let mut key = String::with_capacity(url.len());
     let mut found = false;
     let after_host = url.find("://").map_or(0, |i| i + 3);

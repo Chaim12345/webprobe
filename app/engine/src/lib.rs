@@ -18,6 +18,7 @@ mod crawl_browser_tests;
 pub mod crawl_confine;
 pub mod crawl_extended;
 mod crawl_forms;
+mod crawl_identity;
 pub mod crawl_live;
 pub mod crawl_login;
 mod crawl_lookalike;

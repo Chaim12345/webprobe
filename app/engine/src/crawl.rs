@@ -24,9 +24,9 @@ use webprobe_support::util;
 
 // Phase 1 crate split: link, URL and form helpers live in webprobe-crawl.
 pub use webprobe_crawl::crawl::{
-    FormField, FormSpec, SUBMITS_JS, crawl_links, fill_and_submit_js, form_plan, further_buttons, link_targets,
-    location_key, normalise_request, origin_of, redirect_targets, robots_paths, same_origin,
-    sitemap_locs,
+    FormField, FormSpec, SUBMITS_JS, crawl_links, fill_and_submit_js, form_plan, further_buttons,
+    link_targets, location_key, normalise_request, origin_of, redirect_targets, robots_paths,
+    same_origin, sitemap_locs,
 };
 
 /// Should an item be audited? Static images and fonts are crawled but not
@@ -3522,6 +3522,7 @@ fn crawl_in<P: CrawlPage>(
         let mut read: BTreeSet<u64> = BTreeSet::new();
         let mut followed: BTreeSet<(u64, String)> = BTreeSet::new();
         let mut repeats = 0u64;
+        let mut known = crate::crawl_identity::Pages::default();
         while let Some(next) = queue.take() {
             let (url, depth) = (next.at.clone(), next.depth);
             if shared.scan.run().stop.load(Ordering::SeqCst)
@@ -3572,10 +3573,13 @@ fn crawl_in<P: CrawlPage>(
                 counts,
             )
             .unwrap_or_else(|| url.clone());
-            if let Some(outline) =
-                eval_json::<serde_json::Value>(cdp, crate::crawl_lookalike::OUTLINE_JS)
-            {
-                queue.alike.arrived(&url, &outline.to_string());
+            // Which known page this is, told from what it offers.
+            let outline = eval_json::<serde_json::Value>(cdp, crate::crawl_lookalike::OUTLINE_JS);
+            if let Some(outline) = outline {
+                let offers: Vec<crate::crawl_identity::Action> =
+                    eval_json(cdp, crate::crawl_identity::ACTIONS_JS).unwrap_or_default();
+                let page = known.place(&offers, &outline.to_string());
+                queue.alike.arrived(&url, &page.to_string());
             }
             if depth >= limits.max_depth {
                 continue;
