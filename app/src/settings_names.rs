@@ -219,6 +219,7 @@ pub fn control_names(pane: SettingsPane) -> &'static [&'static str] {
             "Request robots.txt",
             "Request sitemap.xml",
             "Parse API definitions",
+            "Sign up for an account when no login is given",
             "Discover content before crawling (WebProbe)",
             "Guess hidden parameters before auditing (WebProbe)",
             "Extended link discovery (WebProbe)",
