@@ -40,9 +40,71 @@ fn jar(shared: &Shared) -> LoginJar {
     shared.tool_state.get_or_insert()
 }
 
+crate::net::tool_slot!(
+    /// The account a scan signed up for, by task (#2219).
+    Accounts(webprobe_support::sync::Mutex<std::collections::HashMap<u64, LoginCredentials>>)
+);
+
+crate::net::tool_slot!(
+    /// One sign-in again at a time, with audits side by side.
+    Relogin(webprobe_support::sync::Mutex<()>)
+);
+
+/// Sign in again after `e`'s audit lost the session. Audits side by side can
+/// all see the same loss: one signs in, and the others find the session back.
+pub(crate) fn sign_in_again(shared: &Arc<Shared>, e: &net::HistEntry, creds: &LoginCredentials) {
+    let lock: Relogin = shared.tool_state.get_or_insert();
+    let _one = lock.lock();
+    if session_lost(shared, e, creds) {
+        let _ = log_in(shared, &origin_url(e), creds);
+    }
+}
+
+fn accounts(shared: &Shared) -> Accounts {
+    shared.tool_state.get_or_insert()
+}
+
 /// The scan ended: forget its session.
 pub fn clear(shared: &Shared) {
     jar(shared).lock().remove(&shared.scan.current_task());
+    accounts(shared).lock().remove(&shared.scan.current_task());
+}
+
+/// The account this scan signed up for, to sign in with again when the audit
+/// loses the session.
+pub(crate) fn registered(shared: &Shared) -> Option<LoginCredentials> {
+    accounts(shared)
+        .lock()
+        .get(&shared.scan.current_task())
+        .cloned()
+}
+
+pub(crate) fn keep_account(shared: &Shared, creds: LoginCredentials) {
+    accounts(shared)
+        .lock()
+        .insert(shared.scan.current_task(), creds);
+}
+
+/// Start the scan's session, which keeps the cookies responses set.
+pub(crate) fn open(shared: &Shared) {
+    jar(shared)
+        .lock()
+        .entry(shared.scan.current_task())
+        .or_default();
+}
+
+/// The scan's session as it is now, for [`restore`].
+pub(crate) fn snapshot(shared: &Shared) -> Option<webprobe_session::cookie_jar::CookieJar> {
+    jar(shared).lock().get(&shared.scan.current_task()).cloned()
+}
+
+pub(crate) fn restore(shared: &Shared, before: Option<webprobe_session::cookie_jar::CookieJar>) {
+    let slot = jar(shared);
+    let mut sessions = slot.lock();
+    match before {
+        Some(j) => sessions.insert(shared.scan.current_task(), j),
+        None => sessions.remove(&shared.scan.current_task()),
+    };
 }
 
 /// `raw` with the login session's cookies for its URL, when a login ran.
@@ -250,7 +312,7 @@ fn form_encode(fields: &[(String, String)]) -> String {
 }
 
 /// Resolve a form action or link against the page path.
-fn resolve(page_path: &str, target: &str) -> String {
+pub(crate) fn resolve(page_path: &str, target: &str) -> String {
     let target = target.trim();
     if target.is_empty() {
         return page_path.to_string();
@@ -302,7 +364,7 @@ fn get(shared: &Shared, o: &Origin, path: &str) -> Option<Vec<u8>> {
     )
 }
 
-fn body_of(resp: &[u8]) -> String {
+pub(crate) fn body_of(resp: &[u8]) -> String {
     let p = util::parse_http(resp);
     String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]).into_owned()
 }
@@ -346,7 +408,15 @@ pub fn session_lost(shared: &Shared, e: &net::HistEntry, creds: &LoginCredential
 }
 
 /// Same-origin links on a page that look like they lead to a login.
-fn login_links(page: &str) -> Vec<String> {
+pub(crate) fn login_links(page: &str) -> Vec<String> {
+    links_with(
+        page,
+        &["login", "log-in", "signin", "sign-in", "logon", "auth"],
+    )
+}
+
+/// Same-origin links on a page whose address holds one of `words`.
+pub(crate) fn links_with(page: &str, words: &[&str]) -> Vec<String> {
     let low = page.to_ascii_lowercase();
     let mut out = Vec::new();
     let mut i = 0;
@@ -362,10 +432,7 @@ fn login_links(page: &str) -> Vec<String> {
             (at, low[at..].find([' ', '>']).map_or(low.len(), |e| at + e))
         };
         let href = &low[start..end];
-        if ["login", "log-in", "signin", "sign-in", "logon", "auth"]
-            .iter()
-            .any(|k| href.contains(k))
-            && !webprobe_support::util::is_absolute_url(href)
+        if words.iter().any(|k| href.contains(k)) && !webprobe_support::util::is_absolute_url(href)
         {
             out.push(page[start..end].to_string());
         }
@@ -383,6 +450,30 @@ fn login_links(page: &str) -> Vec<String> {
 /// are often linked only from there; None when there was no login form or
 /// no redirect.
 pub fn log_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCredentials) -> Option<String> {
+    let login = sign_in(shared, start_url, creds);
+    if !login.found_form {
+        shared.event(
+            webprobe_support::diagnostics::Level::Warn,
+            "crawl.login.no_form",
+            "Application login: no login form found; crawling without a session",
+            &[],
+        );
+    }
+    login.landing
+}
+
+/// What [`sign_in`] did.
+#[derive(Default)]
+pub(crate) struct Login {
+    found_form: bool,
+    /// The answer to the form was not a page that asks for a password again.
+    pub accepted: bool,
+    /// Where the form's redirect led.
+    pub landing: Option<String>,
+}
+
+/// [`log_in`] without a word when the site shows no login form.
+pub(crate) fn sign_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCredentials) -> Login {
     let (https, rest) = match start_url.split_once("://") {
         Some((s, r)) => (s.eq_ignore_ascii_case("https"), r),
         None => (false, start_url),
@@ -401,13 +492,25 @@ pub fn log_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCredentials) -
         port,
         authority,
     };
-    {
-        jar(shared)
-            .lock()
-            .entry(shared.scan.current_task())
-            .or_default();
+    open(shared);
+    let mut start_path = start_path;
+    let Some(mut start) = get(shared, &o, &start_path) else {
+        return Login::default();
+    };
+    // A site that sends a visitor on to its login page.
+    for _ in 0..3 {
+        let p = util::parse_http(&start);
+        let Some(to) = util::get_header(&p.headers, "Location")
+            .filter(|to| p.status.starts_with('3') && !util::is_absolute_url(to))
+        else {
+            break;
+        };
+        start_path = resolve(&start_path, &to);
+        let Some(next) = get(shared, &o, &start_path) else {
+            break;
+        };
+        start = next;
     }
-    let start = get(shared, &o, &start_path)?;
     let start_body = body_of(&start);
     let mut found = login_form(&start_body, creds).map(|f| (start_path.clone(), f));
     if found.is_none() {
@@ -422,13 +525,7 @@ pub fn log_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCredentials) -
         }
     }
     let Some((page_path, form)) = found else {
-        shared.event(
-            webprobe_support::diagnostics::Level::Warn,
-            "crawl.login.no_form",
-            "Application login: no login form found; crawling without a session",
-            &[],
-        );
-        return None;
+        return Login::default();
     };
     let action = resolve(&page_path, &form.action);
     let body = form_encode(&form.fields);
@@ -448,13 +545,14 @@ pub fn log_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCredentials) -
     let resp = send(shared, &o, raw.into_bytes());
     // One redirect after the login, for the cookies its target sets.
     let mut landing = None;
+    let mut answer = resp.clone();
     if let Some(r) = &resp {
         let p = util::parse_http(r);
         if p.status.starts_with('3')
             && let Some(loc) = util::get_header(&p.headers, "Location")
         {
             let path = resolve(&action, &loc);
-            let _ = get(shared, &o, &path);
+            answer = get(shared, &o, &path);
             let scheme = if o.https { "https" } else { "http" };
             landing = Some(format!("{scheme}://{}{path}", o.authority));
         }
@@ -472,7 +570,15 @@ pub fn log_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCredentials) -
             cookies as u64,
         )],
     );
-    landing
+    let accepted = answer.is_some_and(|r| {
+        util::parse_http(&r).status.starts_with(['2', '3'])
+            && login_form(&body_of(&r), creds).is_none()
+    });
+    Login {
+        found_form: true,
+        accepted,
+        landing,
+    }
 }
 
 #[cfg(test)]

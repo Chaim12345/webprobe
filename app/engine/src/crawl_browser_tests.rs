@@ -135,6 +135,29 @@ fn start_urls_share_the_browser_and_not_the_session_against_live_browser() {
     assert!(!webprobe_support::util::process_exists(first));
 }
 
+/// An application that shows one page for every path, with a relative link:
+/// the paths below a copy are not crawled, and a view that renders something
+/// else is still followed.
+#[test]
+fn a_page_shown_for_every_path_does_not_trap_the_crawl_against_live_browser() {
+    let Some(shared) = shared_with_chromium() else {
+        return;
+    };
+    let (origin, log) = site(|_| {
+        "<div id=view></div><script>document.getElementById('view').innerHTML = \
+         location.pathname === '/b' ? '<a href=/only-b>b</a>' \
+         : '<a href=/a>a</a><a href=/b>b</a><a href=x/>x</a>';</script>"
+            .into()
+    });
+    browser_crawl(&shared, &format!("{origin}/")).unwrap();
+    let log = log.lock();
+    let asked = |path: &str| log.iter().any(|l| l.starts_with(&format!("GET {path} ")));
+    for path in ["/a", "/b", "/x/", "/only-b"] {
+        assert!(asked(path), "{path}: {log:?}");
+    }
+    assert!(!asked("/x/x/"), "{log:?}");
+}
+
 /// The browser is killed while a page loads: the start URL is crawled again,
 /// all of it.
 #[test]

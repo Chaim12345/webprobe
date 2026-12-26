@@ -96,7 +96,27 @@ fn fetch(
     let raw = crate::crawl_login::with_session(shared, raw.into_bytes(), host, https);
     // The crawl's own requests are listed in HTTP history as the Crawler's.
     let ctx = net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
-    fetch_raw(shared, &ctx, https, host, port, "GET", path, raw, id)
+    let e = fetch_raw(shared, &ctx, https, host, port, "GET", path, raw, id);
+    keep_cookies(shared, &e);
+    e
+}
+
+/// #1154: a logged-in crawl keeps the cookies the site sets.
+fn keep_cookies(shared: &Shared, e: &HistEntry) {
+    if let Some(r) = &e.resp_raw {
+        crate::crawl_login::remember(shared, &e.host, &e.path, r);
+    }
+}
+
+/// What a request read from text does with the scan's session.
+#[derive(Clone, Copy)]
+enum SessionUse {
+    /// Sent as written; cookies the answer sets are kept.
+    AsWritten,
+    /// Sent in the session, which keeps what the answer sets.
+    Within,
+    /// Neither: the session does not learn of this exchange.
+    Apart,
 }
 
 /// Why a request file cannot be sent.
@@ -123,7 +143,8 @@ pub fn fetch_request(
     https: bool,
     raw: &[u8],
 ) -> Result<HistEntry, BadRequestFile> {
-    fetch_as(shared, &net::SendContext::capture(), https, raw, false)
+    let ctx = net::SendContext::capture();
+    fetch_as(shared, &ctx, https, raw, SessionUse::AsWritten)
 }
 
 /// An operation of an API definition the crawl found, sent as the crawl's own
@@ -134,7 +155,7 @@ pub fn fetch_operation(
     raw: &[u8],
 ) -> Result<HistEntry, BadRequestFile> {
     let ctx = net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
-    fetch_as(shared, &ctx, https, raw, true)
+    fetch_as(shared, &ctx, https, raw, SessionUse::Within)
 }
 
 /// [`fetch_operation`] without the session the scan has.
@@ -144,7 +165,7 @@ pub(crate) fn fetch_signed_out(
     raw: &[u8],
 ) -> Result<HistEntry, BadRequestFile> {
     let ctx = net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
-    fetch_as(shared, &ctx, https, raw, false)
+    fetch_as(shared, &ctx, https, raw, SessionUse::Apart)
 }
 
 fn fetch_as(
@@ -152,7 +173,7 @@ fn fetch_as(
     ctx: &net::SendContext,
     https: bool,
     raw: &[u8],
-    in_session: bool,
+    session: SessionUse,
 ) -> Result<HistEntry, BadRequestFile> {
     let raw = normalise_request(raw);
     let p = util::parse_http(&raw);
@@ -164,15 +185,16 @@ fn fetch_as(
     let (host, port) = net::split_h_p(&authority, if https { 443 } else { 80 });
     // An absolute-form target ("GET http://host/path") keeps only its path.
     let (method, path) = (method.to_string(), util::target_path(target).into_owned());
-    let raw = if in_session {
-        crate::crawl_login::with_session(shared, raw, &host, https)
-    } else {
-        raw
+    let raw = match session {
+        SessionUse::Within => crate::crawl_login::with_session(shared, raw, &host, https),
+        SessionUse::AsWritten | SessionUse::Apart => raw,
     };
     let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
-    Ok(fetch_raw(
-        shared, ctx, https, &host, port, &method, &path, raw, id,
-    ))
+    let e = fetch_raw(shared, ctx, https, &host, port, &method, &path, raw, id);
+    if !matches!(session, SessionUse::Apart) {
+        keep_cookies(shared, &e);
+    }
+    Ok(e)
 }
 
 #[expect(
@@ -192,10 +214,6 @@ fn fetch_raw(
 ) -> HistEntry {
     let mut up = crate::resource_pool::pooled_with(shared, ctx, https, host, port, &raw);
     up.resp = up.resp.map(webprobe_codec::codec::readable_response);
-    // #1154: a logged-in crawl keeps the cookies the site sets.
-    if let Some(r) = &up.resp {
-        crate::crawl_login::remember(shared, host, path, r);
-    }
     let status = up
         .resp
         .as_ref()
@@ -2793,6 +2811,36 @@ const PAGE_JS: &str = r#"(() => {
   return JSON.stringify([location.href, whole(document.title || ''), whole(html.slice(0, LIMIT)), html.length]);
 })()"#;
 
+/// What the rendered page offers the crawl, as written in it: a relative link
+/// reads the same wherever the page is shown.
+const SHAPE_JS: &str = r#"(() => {
+  const all = (s, f) => Array.from(document.querySelectorAll(s), f);
+  const links = all('a[href], area[href], [routerlink], [ng-reflect-router-link]', e =>
+    e.getAttribute('href') || e.getAttribute('routerlink') || e.getAttribute('ng-reflect-router-link') || '');
+  const forms = all('form', f => [f.getAttribute('method'), f.getAttribute('action'),
+    Array.from(f.elements, e => e.getAttribute('name'))]);
+  const controls = all('button, input, select, textarea, [role=button], [role=menuitem], [role=tab], [onclick]', e =>
+    [e.tagName, e.getAttribute('name'), e.getAttribute('aria-label') || e.innerText || '']);
+  return JSON.stringify([document.title, location.hash, links, forms, controls]);
+})()"#;
+
+/// The body the server sent for the document at `url`.
+fn document_body<'a>(seen: &'a [SeenRequest], url: &str) -> Option<&'a [u8]> {
+    let address = |u: &'a str| u.split('#').next();
+    let url = url.split('#').next();
+    seen.iter()
+        .rev()
+        .filter(|r| r.method == "GET" && address(&r.url) == url)
+        .find_map(|r| r.resp_body.as_deref())
+}
+
+fn fingerprint(body: impl AsRef<[u8]>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    body.as_ref().hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The browser has loaded `next`, by `action`: tell the live view, and keep
 /// the page for the site map (#2099) with the requests since number `first` of
 /// `cdp.seen`. Returns the page's own address, when it is one of the crawl's.
@@ -3422,6 +3470,11 @@ fn crawl_in<P: CrawlPage>(
         let mut clicked: BTreeSet<String> = BTreeSet::new();
         // How far into `cdp.seen` the extended crawl has read responses.
         let mut extracted_upto = 0usize;
+        // The bodies the extended crawl has read, and the pages followed, by
+        // what was sent and how it rendered.
+        let mut read: BTreeSet<u64> = BTreeSet::new();
+        let mut followed: BTreeSet<(u64, String)> = BTreeSet::new();
+        let mut repeats = 0u64;
         while let Some(next) = queue.waiting.pop_front() {
             let (url, depth) = (next.at.clone(), next.depth);
             if shared.scan.run().stop.load(Ordering::SeqCst)
@@ -3475,6 +3528,20 @@ fn crawl_in<P: CrawlPage>(
             if depth >= limits.max_depth {
                 continue;
             }
+            // An application that answers any path with one page would be
+            // crawled without end, each copy leading to made-up paths below
+            // it (#2220): a page sent and rendered as one already followed
+            // stays in the site map and is not followed again.
+            let sent = document_body(&cdp.seen, &url)
+                .or_else(|| document_body(&cdp.seen, &here))
+                .map(fingerprint);
+            if let Some(sent) = sent
+                && let Some(shape) = eval_json::<serde_json::Value>(cdp, SHAPE_JS)
+                && !followed.insert((sent, shape.to_string()))
+            {
+                repeats += 1;
+                continue;
+            }
             let r = cdp.call(
                 "Runtime.evaluate",
                 serde_json::json!({"expression": LINKS_JS, "returnByValue": true}),
@@ -3502,6 +3569,11 @@ fn crawl_in<P: CrawlPage>(
                     let (Some(head), Some(body)) = (&r.resp_head, &r.resp_body) else {
                         continue;
                     };
+                    // The same bytes at another address name no new place,
+                    // only relative ones below that address.
+                    if !read.insert(fingerprint(body)) {
+                        continue;
+                    }
                     let mut resp = head.clone().into_bytes();
                     resp.extend_from_slice(body);
                     let req_path = r
@@ -3676,6 +3748,16 @@ fn crawl_in<P: CrawlPage>(
                     queue.offer(&l, depth + 1, Way::Click, &here);
                 }
             }
+        }
+        if repeats > 0 {
+            shared.event(
+                webprobe_support::diagnostics::Level::Info,
+                "crawl.browser.repeats",
+                "Browser crawl: pages that repeated one already followed were not followed again",
+                &[webprobe_support::diagnostics::Field::Count(
+                    "pages", repeats,
+                )],
+            );
         }
         if cdp.dialogs > 0 {
             shared.event(

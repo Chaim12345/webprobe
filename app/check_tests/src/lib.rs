@@ -34,6 +34,8 @@ mod issue_texts_tests;
 #[cfg(test)]
 mod jwt_tests;
 #[cfg(test)]
+mod self_register_tests;
+#[cfg(test)]
 mod sign_scan_tests;
 #[cfg(test)]
 mod tasks_tests;
