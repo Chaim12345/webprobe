@@ -3676,6 +3676,9 @@ const CHARACTERISATION_ISSUES: &[(&str, &str, &str, &str)] = &[
     ),
     ("Link manipulation (reflected)", "info", "Firm", "/go"),
     ("Open redirection (reflected)", "low", "Certain", "/go"),
+    // The lab's database errors, which the quote probes bring out.
+    ("SQL error message in response", "medium", "Firm", "/item"),
+    ("SQL error message in response", "medium", "Firm", "/search"),
     ("SQL injection", "high", "Certain", "/item"),
     ("SQL injection", "high", "Certain", "/search"),
     (
