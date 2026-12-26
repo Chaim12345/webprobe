@@ -262,8 +262,11 @@ impl Read for SendConn<'_> {
         let Some((patience, whole)) = self.patience.take() else {
             return self.conn.read(buf);
         };
-        let tcp = self.conn.tcp().try_clone()?;
-        let got = patiently(patience, &tcp, whole, || self.conn.read(buf));
+        let got = patiently(patience, whole, |ms| {
+            self.conn.set_read_timeout_ms(ms)?;
+            self.conn.read(buf)
+        });
+        self.conn.set_read_timeout_ms(whole)?;
         if matches!(&got, Ok(n) if *n > 0) {
             patience.answered();
         }
@@ -271,17 +274,17 @@ impl Read for SendConn<'_> {
     }
 }
 
-/// `read` from the connection of `tcp` in the turns of `patience`. It takes no
-/// longer than `whole` milliseconds, or as long as it does for zero.
+/// `read`, told how many milliseconds it may wait, in the turns of `patience`.
+/// It takes no longer than `whole` milliseconds, or as long as it does for
+/// zero. The limit has to be set on the socket that is read from: on Windows a
+/// clone has a read timeout of its own.
 fn patiently<T>(
     patience: &Patience<'_>,
-    tcp: &std::net::TcpStream,
     whole: u64,
-    mut read: impl FnMut() -> std::io::Result<T>,
+    mut read: impl FnMut(u64) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
     use std::io::ErrorKind::{TimedOut, WouldBlock};
     let started = std::time::Instant::now();
-    let limit = |ms| tcp.set_read_timeout(webprobe_support::dns::socket_timeout(ms));
     loop {
         let spent = started.elapsed().as_millis() as u64;
         let left = match whole {
@@ -289,11 +292,9 @@ fn patiently<T>(
             whole => whole.saturating_sub(spent).max(1),
         };
         let turn = patience.turn().as_millis() as u64;
-        limit(turn.min(left))?;
-        let got = read();
+        let got = read(turn.min(left));
         let late = matches!(&got, Err(e) if matches!(e.kind(), TimedOut | WouldBlock));
         if !late || left <= turn {
-            limit(whole)?;
             return got;
         }
         patience.next();
@@ -1137,14 +1138,18 @@ pub fn send_tls_inner(
     let alpn_h2 = !reused
         && match &mut stream {
             UpstreamConn::Tls(tls) => {
-                let tcp = tls.sock.try_clone().ok();
-                match patience.as_ref().zip(tcp) {
-                    Some((patience, tcp)) => {
-                        let whole = webprobe_support::dns::read_timeout_ms_for(ctx.waits());
-                        let shake = || tls.conn.complete_io(&mut tls.sock);
-                        if patiently(patience, &tcp, whole, shake).is_ok() {
+                match &patience {
+                    Some(patience) => {
+                        use webprobe_support::dns::{read_timeout_ms_for, socket_timeout};
+                        let whole = read_timeout_ms_for(ctx.waits());
+                        let shaken = patiently(patience, whole, |ms| {
+                            tls.sock.set_read_timeout(socket_timeout(ms))?;
+                            tls.conn.complete_io(&mut tls.sock)
+                        });
+                        if shaken.is_ok() {
                             patience.answered();
                         }
+                        let _ = tls.sock.set_read_timeout(socket_timeout(whole));
                     }
                     None => {
                         let _ = tls.conn.complete_io(&mut tls.sock);
