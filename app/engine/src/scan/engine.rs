@@ -311,11 +311,14 @@ pub fn start_active_scan_collecting(
                 "Scanner: active scan finished",
                 &[],
             );
-            let found = shared.issues.lock().len();
-            webprobe_support::notice::toast(
-                webprobe_support::notice::Level::Success,
-                format!("Active scan finished. The report now holds {found} issue(s) in total"),
-            );
+            // The batch's task says when all of it is done (#2200).
+            if !batched {
+                let found = shared.issues.lock().len();
+                webprobe_support::notice::toast(
+                    webprobe_support::notice::Level::Success,
+                    format!("Active scan finished. The report now holds {found} issue(s) in total"),
+                );
+            }
         },
     );
 }
@@ -731,8 +734,9 @@ pub struct StoredBatch {
 }
 
 impl StoredBatch {
-    pub fn open(shared: &Arc<Shared>) -> StoredBatch {
-        Self::open_with(shared, false, 0)
+    /// A task's batch; `fresh_crawl` when the task crawls.
+    pub fn open(shared: &Arc<Shared>, fresh_crawl: bool) -> StoredBatch {
+        Self::open_with(shared, fresh_crawl, 0)
     }
     fn open_with(shared: &Arc<Shared>, fresh_crawl: bool, collect_gen: u64) -> StoredBatch {
         let host_owner = crate::host_probe_state::open_batch(shared, fresh_crawl);

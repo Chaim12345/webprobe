@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use webprobe_scan_state::scan_run::Counting;
 
 pub use crate::cdp::CdpError;
-use crate::cdp::http_get_local;
 use crate::crawl_browser::{Running, StartError};
 use crate::crawled_pages::Way;
 pub use crate::net::origin_key;
@@ -4751,8 +4750,9 @@ fn seeded_token(prefix: &str, fragment_token: &str) -> String {
 
 /// R-13 option (b) vertical slice: navigate to `url` with `#{canary}` in a
 /// headless browser (locked to the target host, like the crawl) and
-/// return the source-to-sink hits the instrumentation recorded. The
-/// browser tree is killed and its profile removed on every path.
+/// return the source-to-sink hits the instrumentation recorded. The page's
+/// browser context is gone afterwards on every path, and the browser with
+/// its profile once no page uses it.
 pub struct DomProbeResult {
     pub hits: Vec<DomHit>,
     pub document_response: Option<Vec<u8>>,
@@ -4761,48 +4761,13 @@ pub struct DomProbeResult {
     pub rendered_text: Option<String>,
     pub complete: bool,
     pub cancelled: bool,
+    /// The browser ended while the page was watched, maybe because of
+    /// another page: the page is worth another load.
+    pub browser_lost: bool,
     pub diagnostic: String,
 }
 
-/// Why a DOM probe could not run or finish. The text is what the scan log
-/// and the DOM record show.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DomProbeError {
-    #[error("DOM run probe budget spent")]
-    BudgetSpent,
-    #[error("scan stopped while waiting for a DOM browser slot")]
-    StoppedWaitingForBrowser,
-    #[error("scan stopped")]
-    Stopped,
-    #[error("scan stopped before stored submission")]
-    StoppedBeforeStored,
-    #[error("scan stopped before navigation")]
-    StoppedBeforeNavigation,
-    /// No browser binary (the text of the lookup error).
-    #[error("{0}")]
-    Binary(String),
-    /// A loopback port for the browser could not be reserved.
-    #[error("{0}")]
-    Port(String),
-    #[error("browser start: {0}")]
-    BrowserStart(String),
-    #[error("browser DevTools endpoint did not come up")]
-    NoEndpoint,
-    #[error("invalid DOM origin")]
-    InvalidOrigin,
-    #[error(transparent)]
-    Cdp(#[from] CdpError),
-    /// The caller's stored-variant sender failed (its text).
-    #[error("{0}")]
-    Submit(String),
-}
-
-/// Callers that carry the error as text keep working with `?`.
-impl From<DomProbeError> for String {
-    fn from(error: DomProbeError) -> String {
-        error.to_string()
-    }
-}
+pub use crate::dom_browser::DomProbeError;
 
 #[expect(
     clippy::too_many_arguments,
@@ -4850,52 +4815,36 @@ fn submit_dom_stored_variant(
     submit().map_err(DomProbeError::Submit)
 }
 
-/// The DOM probe's browser: no route out. Every connection of Chromium's
-/// network stack must cross a loopback port nothing listens on (the page's
-/// own requests are answered through the scanner by Fetch interception and
-/// never reach it), and DNS answers only for the target host.
-///
-/// `<-loopback>` matters: Chromium skips the proxy for loopback addresses
-/// unless told otherwise, so without it whatever goes round the
-/// interception (a preconnect, a background service) could still reach
-/// services on this machine.
-fn dom_probe_args(
-    dead_proxy: u16,
-    target_host: &str,
-    debug_port: u16,
-    profile: &std::path::Path,
-) -> Vec<String> {
-    let mut args: Vec<String> = [
-        "--headless=new",
-        "--disable-gpu",
-        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-background-networking",
-        "--disable-component-update",
-        "--disable-sync",
-        "--disable-default-apps",
-        "--disable-extensions",
-        "--disable-domain-reliability",
-        "--disable-client-side-phishing-detection",
-        "--dns-prefetch-disable",
-        "--no-pings",
-        "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,CertificateTransparencyComponentUpdater,SafeBrowsing",
-        "--metrics-recording-only",
-        "--ignore-certificate-errors",
-        "--proxy-bypass-list=<-loopback>",
-    ]
-    .iter()
-    .map(|a| a.to_string())
-    .collect();
-    args.push(format!("--proxy-server=http://127.0.0.1:{dead_proxy}"));
-    args.push(format!(
-        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE {target_host}"
-    ));
-    args.push(format!("--remote-debugging-port={debug_port}"));
-    args.push(format!("--user-data-dir={}", profile.display()));
-    args.push("about:blank".into());
-    args
+/// An empty page in a new context of the browser for `host`. When the browser
+/// ends under it, once more in the next one.
+fn dom_page(
+    shared: &Arc<Shared>,
+    bin: &std::path::Path,
+    host: &str,
+) -> Result<(Arc<crate::dom_browser::DomBrowser>, Cdp), DomProbeError> {
+    let mut again = true;
+    loop {
+        let browser = crate::dom_browser::DomBrowser::of(shared, bin, host)?;
+        let page = (|| -> Result<Cdp, CdpError> {
+            let mut cdp = Cdp::connect(browser.endpoint())?;
+            // The context goes when this connection is closed.
+            let context = cdp.call(
+                "Target.createBrowserContext",
+                serde_json::json!({"disposeOnDetach": true}),
+            )?;
+            cdp.attach_page(serde_json::json!({
+                "url": "about:blank",
+                "browserContextId": context["browserContextId"],
+                "newWindow": true,
+            }))?;
+            Ok(cdp)
+        })();
+        match page {
+            Ok(cdp) => return Ok((browser, cdp)),
+            Err(_) if again && !browser.is_running() => again = false,
+            Err(why) => return Err(why.into()),
+        }
+    }
 }
 
 #[expect(
@@ -4936,207 +4885,148 @@ fn dom_probe_with_binary(
             .unwrap_or(authority)
             .to_string()
     };
-    let dport = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| DomProbeError::Port(e.to_string()))?
-        .local_addr()
-        .map_err(|e| DomProbeError::Port(e.to_string()))?
-        .port();
-    let profile = driven_browser::profile(driven_browser::Kind::DomProbe, dport);
-    // Egress blockade: every Chromium network stack connection must
-    // cross a loopback port where nothing answers. Fetch interception
-    // answers real page requests through the scanner transport, so the
-    // proxy is only ever reached by traffic that bypasses interception
-    // (speculative preconnect/prefetch, background services): it has no
-    // route out. DNS is likewise confined to the target host.
-    // Kept until the browser has ended, so that nobody else gets the port.
-    let dead_proxy = webprobe_support::io_traits::DeadPort::reserve()
-        .map_err(|e| DomProbeError::Port(e.to_string()))?;
-    let mut cmd = webprobe_support::program::command(&bin);
-    webprobe_support::child_env::restore(&mut cmd);
-    cmd.args(webprobe_support::browser_sandbox::args_for(
-        std::path::Path::new(&bin),
-    ));
-    cmd.args(dom_probe_args(
-        dead_proxy.port(),
-        &target_host,
-        dport,
-        &profile,
-    ));
-    let browser = DrivenBrowser::start(cmd, profile)
-        .map_err(|e| DomProbeError::BrowserStart(e.to_string()))?;
-    let result = (|| {
-        let mut ws_url = None;
-        for _ in 0..75 {
-            if shared.scan.run().stop.load(Ordering::SeqCst) {
-                return Err(DomProbeError::Stopped);
-            }
-            if let Some(list) = http_get_local(dport, "/json/list") {
-                let v: serde_json::Value = serde_json::from_str(&list).unwrap_or_default();
-                ws_url = v
-                    .as_array()
-                    .and_then(|a| a.iter().find(|t| t["type"] == "page"))
-                    .and_then(|t| t["webSocketDebuggerUrl"].as_str().map(str::to_string));
-                if ws_url.is_some() {
-                    break;
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-        let mut cdp = Cdp::connect(&ws_url.ok_or(DomProbeError::NoEndpoint)?)?;
-        cdp.dom_route = Some(DomRoute {
-            shared: shared.clone(),
-            origin: origin_of(url).ok_or(DomProbeError::InvalidOrigin)?,
-            host: host.into(),
-            port,
-            https,
-            template: template.into(),
-            sent: 0,
-            document_url: url.split('#').next().unwrap_or(url).into(),
-            document_response: None,
-        });
-        cdp.call("Page.enable", serde_json::json!({}))?;
-        cdp.call("Network.enable", serde_json::json!({}))?;
-        cdp.call(
-            "Network.setBypassServiceWorker",
-            serde_json::json!({"bypass":true}),
-        )?;
-        cdp.call(
-            "Network.setBlockedURLs",
-            serde_json::json!({"urls":["ws://*","wss://*","ftp://*"]}),
-        )?;
-        cdp.call(
-            "Fetch.enable",
-            serde_json::json!({"patterns":[{"urlPattern":"*","requestStage":"Request"}]}),
-        )?;
-        cdp.call(
-            "Page.addScriptToEvaluateOnNewDocument",
-            serde_json::json!({"source": dom_instrument_js(url, canary, stored)}),
-        )?;
+    let (browser, mut cdp) = dom_page(shared, std::path::Path::new(&bin), &target_host)?;
+    if shared.scan.run().stop.load(Ordering::SeqCst) {
+        return Err(DomProbeError::Stopped);
+    }
+    cdp.dom_route = Some(DomRoute {
+        shared: shared.clone(),
+        origin: origin_of(url).ok_or(DomProbeError::InvalidOrigin)?,
+        host: host.into(),
+        port,
+        https,
+        template: template.into(),
+        sent: 0,
+        document_url: url.split('#').next().unwrap_or(url).into(),
+        document_response: None,
+    });
+    cdp.call("Page.enable", serde_json::json!({}))?;
+    cdp.call("Network.enable", serde_json::json!({}))?;
+    cdp.call(
+        "Network.setBypassServiceWorker",
+        serde_json::json!({"bypass":true}),
+    )?;
+    cdp.call(
+        "Network.setBlockedURLs",
+        serde_json::json!({"urls":["ws://*","wss://*","ftp://*"]}),
+    )?;
+    cdp.call(
+        "Fetch.enable",
+        serde_json::json!({"patterns":[{"urlPattern":"*","requestStage":"Request"}]}),
+    )?;
+    cdp.call(
+        "Page.addScriptToEvaluateOnNewDocument",
+        serde_json::json!({"source": dom_instrument_js(url, canary, stored)}),
+    )?;
+    if shared.scan.run().stop.load(Ordering::SeqCst) {
+        return Err(DomProbeError::StoppedBeforeStored);
+    }
+    // Count an optional stored submission against the same per-probe
+    // request budget. With an empty token the variant is disabled, so
+    // neither a request nor a budget unit is consumed.
+    submit_dom_stored_variant(
+        cdp.dom_route.as_mut().expect("DOM route installed"),
+        stored,
+        submit,
+    )?;
+    if shared.scan.run().stop.load(Ordering::SeqCst) {
+        return Err(DomProbeError::StoppedBeforeNavigation);
+    }
+    let base = url.split('#').next().unwrap_or(url);
+    cdp.call(
+        "Page.navigate",
+        serde_json::json!({
+            "url": format!("{base}#{canary}"),
+            // A same-origin Referer carrying its own token, so a page
+            // that reads document.referrer into a sink is attributed.
+            "referrer": format!(
+                "{}/?{}",
+                origin_of(url).unwrap_or_default(),
+                seeded_token("rf", bracket_token(canary).unwrap_or(canary))
+            ),
+        }),
+    )?;
+    // Snapshot evidence while running. If later evaluation fails or stop
+    // arrives, retain only the previously confirmed bounded snapshot.
+    let mut hits = Vec::<DomHit>::new();
+    let mut evaluation_failed = false;
+    // scanner.javascript_analysis.max_dynamic_time_per_item caps the
+    // watch.
+    let watch = crate::scan_config::run_config(shared)
+        .lock()
+        .dynamic_js
+        .watch();
+    for _ in 0..(watch.as_millis() / 100).max(1) {
         if shared.scan.run().stop.load(Ordering::SeqCst) {
-            return Err(DomProbeError::StoppedBeforeStored);
+            break;
         }
-        // Count an optional stored submission against the same per-probe
-        // request budget. With an empty token the variant is disabled, so
-        // neither a request nor a budget unit is consumed.
-        submit_dom_stored_variant(
-            cdp.dom_route.as_mut().expect("DOM route installed"),
-            stored,
-            submit,
-        )?;
+        cdp.pump(100);
         if shared.scan.run().stop.load(Ordering::SeqCst) {
-            return Err(DomProbeError::StoppedBeforeNavigation);
+            break;
         }
-        let base = url.split('#').next().unwrap_or(url);
-        cdp.call(
-            "Page.navigate",
-            serde_json::json!({
-                "url": format!("{base}#{canary}"),
-                // A same-origin Referer carrying its own token, so a page
-                // that reads document.referrer into a sink is attributed.
-                "referrer": format!(
-                    "{}/?{}",
-                    origin_of(url).unwrap_or_default(),
-                    seeded_token("rf", bracket_token(canary).unwrap_or(canary))
-                ),
-            }),
-        )?;
-        // Snapshot evidence while running. If later evaluation fails or stop
-        // arrives, retain only the previously confirmed bounded snapshot.
-        let mut hits = Vec::<DomHit>::new();
-        let mut evaluation_failed = false;
-        // scanner.javascript_analysis.max_dynamic_time_per_item caps the
-        // watch.
-        let watch = crate::scan_config::run_config(shared)
-            .lock()
-            .dynamic_js
-            .watch();
-        for _ in 0..(watch.as_millis() / 100).max(1) {
-            if shared.scan.run().stop.load(Ordering::SeqCst) {
+        match eval_json::<Vec<DomHit>>(&mut cdp, "JSON.stringify(window.__wpDomHits || [])") {
+            Some(snapshot) => {
+                let hash = bracket_token(canary).unwrap_or(canary);
+                let query = query_token(url).unwrap_or(hash);
+                dom_merge_confirmed_hits(
+                    &mut hits,
+                    snapshot,
+                    &origin_of(url).unwrap_or_default(),
+                    hash,
+                    query,
+                    stored,
+                );
+            }
+            None => {
+                evaluation_failed = true;
                 break;
             }
-            cdp.pump(100);
-            if shared.scan.run().stop.load(Ordering::SeqCst) {
-                break;
-            }
-            match eval_json::<Vec<DomHit>>(&mut cdp, "JSON.stringify(window.__wpDomHits || [])") {
-                Some(snapshot) => {
-                    let hash = bracket_token(canary).unwrap_or(canary);
-                    let query = query_token(url).unwrap_or(hash);
-                    dom_merge_confirmed_hits(
-                        &mut hits,
-                        snapshot,
-                        &origin_of(url).unwrap_or_default(),
-                        hash,
-                        query,
-                        stored,
-                    );
-                }
-                None => {
-                    evaluation_failed = true;
-                    break;
-                }
-            }
         }
-        let cancelled = shared.scan.run().stop.load(Ordering::SeqCst);
-        let rendered_text = if cancelled || evaluation_failed {
-            None
-        } else {
-            eval_json::<String>(
-                &mut cdp,
-                "JSON.stringify(String(((document.body || document.documentElement || {}).innerText) || '').slice(0, 200000))",
-            )
-        };
-        let response = cdp
-            .dom_route
-            .as_ref()
-            .and_then(|r| r.document_response.clone());
-        // Without a navigation response, provenance confirmation is unfinished.
-        if response.is_none() {
-            hits.clear();
-        }
-        let complete = !cancelled && !evaluation_failed && response.is_some();
-        let diagnostic = if cancelled {
-            "cancelled; retained only independently confirmed hit snapshot"
-        } else if evaluation_failed {
-            "browser evaluation failed; retained only confirmed prior snapshot"
-        } else if response.is_none() {
-            "navigation response unavailable; unconfirmed hits withheld"
-        } else {
-            ""
-        }
-        .to_string();
-        Ok(DomProbeResult {
-            hits,
-            document_response: response,
-            rendered_text,
-            complete,
-            cancelled,
-            diagnostic,
-        })
-    })();
-    drop(browser);
-    result
+    }
+    let cancelled = shared.scan.run().stop.load(Ordering::SeqCst);
+    let rendered_text = if cancelled || evaluation_failed {
+        None
+    } else {
+        eval_json::<String>(
+            &mut cdp,
+            "JSON.stringify(String(((document.body || document.documentElement || {}).innerText) || '').slice(0, 200000))",
+        )
+    };
+    let response = cdp
+        .dom_route
+        .as_ref()
+        .and_then(|r| r.document_response.clone());
+    // Without a navigation response, provenance confirmation is unfinished.
+    if response.is_none() {
+        hits.clear();
+    }
+    let complete = !cancelled && !evaluation_failed && response.is_some();
+    let diagnostic = if cancelled {
+        "cancelled; retained only independently confirmed hit snapshot"
+    } else if evaluation_failed {
+        "browser evaluation failed; retained only confirmed prior snapshot"
+    } else if response.is_none() {
+        "navigation response unavailable; unconfirmed hits withheld"
+    } else {
+        ""
+    }
+    .to_string();
+    Ok(DomProbeResult {
+        hits,
+        document_response: response,
+        rendered_text,
+        complete,
+        cancelled,
+        // A page of another host's checks, or the machine, can take the
+        // shared browser down under this one.
+        browser_lost: !complete && !cancelled && !browser.is_running(),
+        diagnostic,
+    })
 }
 
 #[cfg(test)]
 mod dom_route_tests {
     use super::*;
-
-    /// #1777: the probe's browser sends loopback traffic to the dead proxy
-    /// too. Chromium skips a proxy for loopback addresses unless the bypass
-    /// list says `<-loopback>`.
-    #[test]
-    fn the_probe_browser_has_no_direct_route_to_loopback() {
-        let args = dom_probe_args(4321, "target.example", 9222, std::path::Path::new("/p"));
-        let has = |a: &str| args.iter().any(|x| x == a);
-        assert!(has("--proxy-server=http://127.0.0.1:4321"), "{args:?}");
-        assert!(has("--proxy-bypass-list=<-loopback>"), "{args:?}");
-        assert!(
-            has("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE target.example"),
-            "{args:?}"
-        );
-        assert_eq!(args.last().map(String::as_str), Some("about:blank"));
-    }
 
     #[test]
     fn disabled_stored_variant_does_not_send_or_spend_request_budget() {
@@ -5245,6 +5135,67 @@ mod dom_route_tests {
             listener.accept().is_err(),
             "navigation must not start after stop"
         );
+    }
+
+    /// #2197: pages tested at once share one browser and nothing else.
+    #[test]
+    fn dom_probes_of_a_host_share_a_browser_but_no_cookies_against_live_browser() {
+        use std::io::{Read, Write};
+        if chromium_binary().is_none() {
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = stream.read(&mut [0; 4096]);
+                    // Only a page without another page's cookie has the flaw.
+                    let body = "<body><script>if (!document.cookie) { \
+                        document.cookie = 'seen=1; path=/'; \
+                        document.body.innerHTML = decodeURIComponent(location.hash); }</script>";
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        let shared = Shared::in_memory();
+        let bin = &webprobe_support::paths::chromium().unwrap();
+        let browser = crate::dom_browser::DomBrowser::of(&shared, bin, "127.0.0.1").unwrap();
+        std::thread::scope(|threads| {
+            for page in 0..4 {
+                let shared = &shared;
+                threads.spawn(move || {
+                    let probe = dom_analysis_probe(
+                        shared,
+                        &format!("http://127.0.0.1:{port}/{page}?q=[qtoken{page}]"),
+                        &format!("[htoken{page}]"),
+                        "",
+                        "127.0.0.1",
+                        port,
+                        false,
+                        "",
+                        || Ok(()),
+                    )
+                    .unwrap();
+                    assert!(
+                        probe.complete && !probe.browser_lost,
+                        "{}",
+                        probe.diagnostic
+                    );
+                    assert!(!probe.hits.is_empty(), "page {page} saw another's cookie");
+                });
+            }
+        });
+        let same = crate::dom_browser::DomBrowser::of(&shared, bin, "127.0.0.1").unwrap();
+        assert!(Arc::ptr_eq(&browser, &same), "the pages used this browser");
+        // One that ended is replaced.
+        browser.end();
+        let next = crate::dom_browser::DomBrowser::of(&shared, bin, "127.0.0.1").unwrap();
+        assert!(!Arc::ptr_eq(&browser, &next) && next.is_running());
     }
 
     #[test]
@@ -5587,7 +5538,7 @@ mod dom_route_tests {
         let page = (0..100)
             .find_map(|_| {
                 std::thread::sleep(std::time::Duration::from_millis(200));
-                let list = http_get_local(dport, "/json/list")?;
+                let list = crate::cdp::http_get_local(dport, "/json/list")?;
                 let list: serde_json::Value = serde_json::from_str(&list).ok()?;
                 list.as_array()?.iter().find(|t| t["type"] == "page")?["webSocketDebuggerUrl"]
                     .as_str()

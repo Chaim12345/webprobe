@@ -90,8 +90,8 @@ local nor the session area) are recorded but reported by no family.
   The stored-submission fixture is not the production path.
 - `dom_probe_tokens_are_distinct_and_substituted` pins the two-token
   substitution (drift test).
-- Budgets: at most `DOM_MAX_CONCURRENT_BROWSERS` (2) live Chromium
-  instances per run and `DOM_MAX_PROBES_PER_RUN` (100) navigations; over
+- Budgets: at most `DOM_MAX_PAGES_AT_ONCE` (8, fewer with fewer cores) pages
+  at once per run and `DOM_MAX_PROBES_PER_RUN` (1000) navigations; over
   budget fails closed (no browser, no hits). Unit-tested in
   webprobe-support (`dedup::tests`).
 - Per-operation request budget: `DOM_MAX_REQUESTS_PER_PROBE` (64) covers

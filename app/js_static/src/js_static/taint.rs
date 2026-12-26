@@ -30,6 +30,10 @@
 //! Beyond Burp's grammar: a template literal's expressions -> the literal,
 //! and `??` like `||`. Burp cannot parse either.
 //!
+//! Also beyond Burp: a variable that an anchored test for word characters
+//! and hyphens let through (`if (/^[a-z]+$/.test(x)) { … }`) carries no
+//! taint in that branch, since no such value does harm in any sink.
+//!
 //! Beyond Burp's tables, which are older than the API and do not name it:
 //! the URL parser objects. The first argument of `new URLSearchParams(x)`
 //! and `new URL(x)` -> the object, a URL object -> its `searchParams`, and
@@ -45,14 +49,15 @@ use oxc_ast::ast::{
     ArrowFunctionBody, ArrowFunctionExpression, AssignmentExpression, AssignmentTarget,
     BinaryExpression, BindingPattern, CallExpression, ComputedMemberExpression,
     ConditionalExpression, Expression, FormalParameters, Function, IdentifierReference,
-    LogicalExpression, NewExpression, ParenthesizedExpression, ReturnStatement, SequenceExpression,
-    StaticMemberExpression, TemplateLiteral, VariableDeclarator,
+    IfStatement, LogicalExpression, NewExpression, ParenthesizedExpression, RegExpFlags,
+    ReturnStatement, SequenceExpression, StaticMemberExpression, TemplateLiteral,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_semantic::{Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
-use oxc_syntax::operator::BinaryOperator;
+use oxc_syntax::operator::{BinaryOperator, LogicalOperator};
 use oxc_syntax::scope::ScopeFlags;
 use std::collections::{HashMap, HashSet};
 
@@ -166,6 +171,72 @@ pub struct Finding {
     pub path: Vec<(usize, usize)>,
 }
 
+/// Whether `pattern` matches nothing but whole values of ASCII letters,
+/// digits, `_` and `-`. Only a plain sequence of characters and classes with
+/// quantifiers is read; anything else is "no".
+fn words_only(pattern: &str) -> bool {
+    let Some(inner) = pattern.strip_prefix('^').and_then(|p| p.strip_suffix('$')) else {
+        return false;
+    };
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
+    let mut rest = inner.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        rest = match first {
+            b'\\' if matches!(after.first(), Some(b'w' | b'd')) => &after[1..],
+            b'[' => {
+                let Some(end) = after.iter().position(|c| *c == b']') else {
+                    return false;
+                };
+                if !class_is_words(&after[..end], word) {
+                    return false;
+                }
+                &after[end + 1..]
+            }
+            c if word(c) => after,
+            _ => return false,
+        };
+        rest = match rest.first() {
+            Some(b'+' | b'*' | b'?') => &rest[1..],
+            Some(b'{') => match rest.iter().position(|c| *c == b'}') {
+                Some(end)
+                    if rest[1..end]
+                        .iter()
+                        .all(|c| c.is_ascii_digit() || *c == b',') =>
+                {
+                    &rest[end + 1..]
+                }
+                _ => return false,
+            },
+            _ => rest,
+        };
+    }
+    true
+}
+
+/// The same for what stands between the brackets of a class. A range counts
+/// when both ends are of one kind: `A-z` also holds `[`, `0-z` also `<`.
+fn class_is_words(mut class: &[u8], word: impl Fn(u8) -> bool) -> bool {
+    loop {
+        class = match class {
+            [] => return true,
+            [b'\\', b'w' | b'd', rest @ ..] => rest,
+            [from, b'-', to, rest @ ..] => {
+                let kinds = [
+                    u8::is_ascii_lowercase,
+                    u8::is_ascii_uppercase,
+                    u8::is_ascii_digit,
+                ];
+                if !kinds.iter().any(|of| of(from) && of(to)) {
+                    return false;
+                }
+                rest
+            }
+            [c, rest @ ..] if word(*c) => rest,
+            _ => return false,
+        };
+    }
+}
+
 struct Builder<'s, 'a> {
     scoping: &'s Scoping,
     source: &'a str,
@@ -173,6 +244,8 @@ struct Builder<'s, 'a> {
     defined: HashMap<SymbolId, Defined>,
     /// The functions being walked, innermost last.
     inside: Vec<u32>,
+    /// The variables a test let through for the branch being walked.
+    checked: Vec<SymbolId>,
 }
 
 impl Builder<'_, '_> {
@@ -196,6 +269,35 @@ impl Builder<'_, '_> {
             .get()
             .and_then(|id| self.scoping.get_reference(id).symbol_id())
             .map_or_else(|| Node::Global(identifier.name.to_string()), Node::Symbol)
+    }
+
+    /// The variables that hold only word characters when `test` is true
+    /// (see [`words_only`]). One that is assigned again may hold something
+    /// else by the time it is read, so it does not count.
+    fn checked_by(&self, test: &Expression, out: &mut Vec<SymbolId>) {
+        match test {
+            Expression::ParenthesizedExpression(inner) => self.checked_by(&inner.expression, out),
+            Expression::LogicalExpression(both) if both.operator == LogicalOperator::And => {
+                self.checked_by(&both.left, out);
+                self.checked_by(&both.right, out);
+            }
+            Expression::CallExpression(call) => {
+                if let Expression::StaticMemberExpression(callee) = &call.callee
+                    && callee.property.name == "test"
+                    && let Expression::RegExpLiteral(literal) = &callee.object
+                    && !literal.regex.flags.contains(RegExpFlags::M)
+                    && words_only(literal.regex.pattern.text.as_str())
+                    && let Some(Expression::Identifier(value)) =
+                        call.arguments.first().and_then(|a| a.as_expression())
+                    && let Node::Symbol(symbol) = self.symbol_of(value)
+                    && !self.scoping.symbol_is_mutated(symbol)
+                    && self.scoping.symbol_redeclarations(symbol).is_empty()
+                {
+                    out.push(symbol);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The symbol an assignment to `target` taints.
@@ -243,7 +345,23 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         let symbol = self.symbol_of(it);
+        if matches!(&symbol, Node::Symbol(s) if self.checked.contains(s)) {
+            return;
+        }
         self.hop(symbol, expr(it.span), false);
+    }
+
+    fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
+        self.visit_expression(&it.test);
+        let before = self.checked.len();
+        let mut checked = Vec::new();
+        self.checked_by(&it.test, &mut checked);
+        self.checked.extend(checked);
+        self.visit_statement(&it.consequent);
+        self.checked.truncate(before);
+        if let Some(alternate) = &it.alternate {
+            self.visit_statement(alternate);
+        }
     }
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
@@ -292,7 +410,14 @@ impl<'a> Visit<'a> for Builder<'_, 'a> {
     fn visit_conditional_expression(&mut self, it: &ConditionalExpression<'a>) {
         self.hop(expr(it.consequent.span()), expr(it.span), false);
         self.hop(expr(it.alternate.span()), expr(it.span), false);
-        walk::walk_conditional_expression(self, it);
+        self.visit_expression(&it.test);
+        let before = self.checked.len();
+        let mut checked = Vec::new();
+        self.checked_by(&it.test, &mut checked);
+        self.checked.extend(checked);
+        self.visit_expression(&it.consequent);
+        self.checked.truncate(before);
+        self.visit_expression(&it.alternate);
     }
 
     fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
@@ -549,6 +674,7 @@ fn search(
         hops: HashMap::new(),
         defined: definitions.0,
         inside: Vec::new(),
+        checked: Vec::new(),
     };
     builder.visit_program(&parsed.program);
     let hops = builder.hops;
@@ -746,6 +872,45 @@ mod tests {
         assert!(flows("var s = clean(location.hash); document.write(s);").is_empty());
         // Untainted data is not a flow.
         assert!(flows("var s = 'static'; document.write(s);").is_empty());
+    }
+
+    #[test]
+    fn a_value_a_word_test_let_through_carries_no_taint() {
+        let safe = [
+            "if (/^[a-z]+$/.test(v)) { document.write(v); }",
+            "if (v && (/^[A-Za-z0-9_-]{1,20}$/i.test(v))) document.write('<b>' + v);",
+            "document.write(/^\\w+-\\d*$/.test(v) ? v : 'none');",
+        ];
+        for code in safe {
+            let code = format!("var v = location.hash; {code}");
+            assert!(flows(&code).is_empty(), "{code}");
+        }
+        let unsafe_ = [
+            // The other branch, and after the statement.
+            "if (/^[a-z]+$/.test(v)) {} else { document.write(v); }",
+            "if (/^[a-z]+$/.test(v)) {} document.write(v);",
+            // Either side may have been true.
+            "if (/^[a-z]+$/.test(v) || w) { document.write(v); }",
+            // Not anchored to the whole value.
+            "if (/[a-z]+/.test(v)) { document.write(v); }",
+            "if (/^[a-z]+$/m.test(v)) { document.write(v); }",
+            // Wider than it looks: A-z holds "[", 0-z holds "<".
+            "if (/^[A-z]+$/.test(v)) { document.write(v); }",
+            "if (/^[0-z]+$/.test(v)) { document.write(v); }",
+            "if (/^[^a-z]+$/.test(v)) { document.write(v); }",
+            "if (/^a|b$/.test(v)) { document.write(v); }",
+            "if (/^.+$/.test(v)) { document.write(v); }",
+            // Assigned again after the test.
+            "if (/^[a-z]+$/.test(v)) { v = location.search; document.write(v); }",
+        ];
+        for code in unsafe_ {
+            let code = format!("var v = location.hash; {code}");
+            assert!(!flows(&code).is_empty(), "{code}");
+        }
+        // "//16843009/" passes this one and is another host.
+        let path = "var v = decodeURIComponent(location.hash);
+             if (/^\\/[a-z0-9\\/]*$/.test(v)) { location.assign(v); }";
+        assert!(!flows(path).is_empty());
     }
 
     #[test]

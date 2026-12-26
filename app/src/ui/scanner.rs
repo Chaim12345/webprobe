@@ -457,14 +457,7 @@ pub(crate) fn scanner_of(
             app.shared.scan_cfg.concurrency.store(workers, Ordering::SeqCst);
         }
         ui.add_space(16.0);
-        let mut extra = app.shared.scan_cfg.extra_checks.load(Ordering::SeqCst);
-        if ui
-            .checkbox(&mut extra, "WebProbe extra checks")
-            .on_hover_text("Also run checks Burp does not have: passive (missing CSP, Referrer-Policy, version banners, ...) and active (reflected DOM canary, stored echo, TRACE echo, OPTIONS methods, header reflection). Off: a scan sends and reports what Burp's would.")
-            .changed()
-        {
-            app.shared.scan_cfg.extra_checks.store(extra, Ordering::SeqCst);
-        }
+        crate::scan_config_ui::extra_checks(ui, &app.shared);
     });
     ui.add_space(2.0);
 

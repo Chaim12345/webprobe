@@ -203,15 +203,7 @@ impl Running {
                 ]);
             }
         }
-        // The process ends with the thread that started it (Linux), and a
-        // crawl's worker ends before other crawls do: it gets its own.
-        let (owner, ended) = channel::<()>();
-        let (started, browser) = channel();
-        webprobe_support::util::spawn_contained("crawl-browser", move || {
-            let _ = started.send(DrivenBrowser::start(cmd, profile));
-            let _ = ended.recv();
-        });
-        let browser = browser.recv().map_err(std::io::Error::other)??;
+        let (browser, owner) = start_owned("crawl-browser", cmd, profile)?;
         let mut running = Running {
             engine: engine.clone(),
             browser: Mutex::new(browser),
@@ -239,6 +231,24 @@ impl Running {
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
+}
+
+/// Start a browser that several threads use. The process ends with the thread
+/// that started it (Linux), and a worker ends before the others do: the
+/// browser gets a thread of its own, which ends with the sender.
+pub(crate) fn start_owned(
+    thread: &'static str,
+    cmd: std::process::Command,
+    profile: PathBuf,
+) -> std::io::Result<(DrivenBrowser, Sender<()>)> {
+    let (owner, ended) = channel::<()>();
+    let (started, browser) = channel();
+    webprobe_support::util::spawn_contained(thread, move || {
+        let _ = started.send(DrivenBrowser::start(cmd, profile));
+        let _ = ended.recv();
+    });
+    let browser = browser.recv().map_err(std::io::Error::other)??;
+    Ok((browser, owner))
 }
 
 /// A port of the loopback address that is free now.
