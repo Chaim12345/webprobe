@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use webprobe_crawl::page_forms::{PageForm, page_forms};
 use webprobe_session::history::Which;
@@ -22,16 +23,38 @@ type Hidden = Vec<(String, String)>;
 /// fetch and its send, and other loads of a form's page, take turns.
 type Turns = Arc<Mutex<()>>;
 
-/// A form: HTTPS, host, port, page and target.
-type FormKey = (bool, String, u16, String, String);
+/// A form: HTTPS, host, port, page, target and the cookies it was looked at
+/// with, as another session may be handed other values.
+type FormKey = (bool, String, u16, String, String, Cookies);
+
+/// How long a look stands: a site can change a value that stayed the same so
+/// far, as after another sign-in.
+const CURRENT_FOR: Duration = Duration::from_secs(60);
+
+/// The hidden values each form offered when a look found them current.
+#[derive(Default)]
+struct Looked(HashMap<FormKey, (Instant, Hidden)>);
+
+impl Looked {
+    /// Whether every hidden value `raw` sends is one a recent look was offered.
+    fn current(&self, key: &FormKey, raw: &[u8], now: Instant) -> bool {
+        (self.0.get(key)).is_some_and(|(at, offered)| {
+            now.duration_since(*at) < CURRENT_FOR
+                && (offered.iter())
+                    .all(|(name, now)| value(raw, name).is_none_or(|sent| sent == *now))
+        })
+    }
+
+    fn note(&mut self, key: FormKey, offered: Hidden, now: Instant) {
+        self.0.insert(key, (now, offered));
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct FormTokens {
     forms: Mutex<Vec<Arc<Form>>>,
     turns: Mutex<HashMap<(bool, String, u16), Turns>>,
-    /// The hidden values each form (its origin, page and target) offered when
-    /// a look found the request's own to be current.
-    current: Mutex<HashMap<FormKey, Hidden>>,
+    looked: Mutex<Looked>,
 }
 
 crate::net::tool_slot!(
@@ -407,11 +430,9 @@ pub(crate) fn learn(shared: &Shared, e: &mut HistEntry) -> Option<Learned> {
         form.port,
         form.page.clone(),
         form.target.clone(),
+        form.cookies.clone(),
     );
-    let known_current = (slot.current.lock().get(&key)).is_some_and(|offered| {
-        (offered.iter()).all(|(name, now)| value(&raw, name).is_none_or(|sent| sent == *now))
-    });
-    if known_current {
+    if slot.looked.lock().current(&key, &raw, Instant::now()) {
         return None;
     }
     let _turn = turns.lock();
@@ -423,7 +444,7 @@ pub(crate) fn learn(shared: &Shared, e: &mut HistEntry) -> Option<Learned> {
         })
         .collect();
     if form.stale.is_empty() {
-        slot.current.lock().insert(key, offered);
+        slot.looked.lock().note(key, offered, Instant::now());
         return None;
     }
     // The fresh values first: a refused request can end a token unused.
@@ -458,6 +479,30 @@ mod tests {
             body.len()
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn a_look_at_a_form_stands_for_a_minute_and_for_its_values_only() {
+        let key = |sid: &str| {
+            let cookies = vec![("sid".to_string(), sid.to_string())];
+            (
+                false,
+                "h".into(),
+                80,
+                "/note".into(),
+                "/save".into(),
+                cookies,
+            )
+        };
+        let raw = post("application/x-www-form-urlencoded", "t=v1&note=x");
+        let offered = |v: &str| vec![("t".to_string(), v.to_string())];
+        let (mut looked, start) = (Looked::default(), Instant::now());
+        looked.note(key("a"), offered("v1"), start);
+        assert!(looked.current(&key("a"), &raw, start + Duration::from_secs(59)));
+        assert!(!looked.current(&key("a"), &raw, start + CURRENT_FOR));
+        assert!(!looked.current(&key("b"), &raw, start));
+        looked.note(key("a"), offered("v2"), start);
+        assert!(!looked.current(&key("a"), &raw, start));
     }
 
     #[test]
