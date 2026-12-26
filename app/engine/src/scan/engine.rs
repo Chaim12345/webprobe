@@ -311,11 +311,14 @@ pub fn start_active_scan_collecting(
                 "Scanner: active scan finished",
                 &[],
             );
-            let found = shared.issues.lock().len();
-            webprobe_support::notice::toast(
-                webprobe_support::notice::Level::Success,
-                format!("Active scan finished. The report now holds {found} issue(s) in total"),
-            );
+            // The batch's task says when all of it is done (#2200).
+            if !batched {
+                let found = shared.issues.lock().len();
+                webprobe_support::notice::toast(
+                    webprobe_support::notice::Level::Success,
+                    format!("Active scan finished. The report now holds {found} issue(s) in total"),
+                );
+            }
         },
     );
 }

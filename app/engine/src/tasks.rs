@@ -874,11 +874,13 @@ fn run_to_the_end(shared: &Shared, id: u64, work: impl FnOnce()) {
     run.paused.store(false, Ordering::SeqCst);
     shared.scan.end_task(id);
     let found = crate::net::issue_owners::issues_owned_by(shared, id);
+    let mut finished = None;
     if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
         t.issues_found = found;
         t.errors = errors_of_run(shared, id);
         if t.state.is_open() {
             t.state = if done {
+                finished = Some(t.name.clone());
                 TaskState::Finished
             } else {
                 TaskState::Cancelled
@@ -887,6 +889,15 @@ fn run_to_the_end(shared: &Shared, id: u64, work: impl FnOnce()) {
         }
     }
     shared.log_for_task(id, &format!("Task {id} ended: {found} issue(s)"));
+    // A live task's scan starts again with every new item.
+    if let Some(name) = finished
+        && !crate::net::live_tasks(shared).is_batch(id)
+    {
+        webprobe_support::notice::toast(
+            webprobe_support::notice::Level::Success,
+            webprobe_support::util::plurals(format!("{name} finished: {found} issue(s)")),
+        );
+    }
     shared.wake();
 }
 
@@ -1595,6 +1606,33 @@ mod tests {
         cancel(&shared, c);
         assert_eq!(queued_settings(&shared, c), None);
         drop(busy);
+    }
+
+    /// #2200: a notice when the task is done, and none for a cancelled one.
+    #[test]
+    fn a_task_that_finished_says_so_once() {
+        let shared = Shared::in_memory();
+        let busy = webprobe_scan_state::scan_run::try_claim(&shared.scan).unwrap();
+        let done = enqueue(&shared, "Audit 2200-a", TaskKind::Audit(Vec::new()));
+        let gone = enqueue(&shared, "Audit 2200-b", TaskKind::Audit(Vec::new()));
+        cancel(&shared, gone);
+        drop(busy);
+        notify_change(&shared);
+        assert!(wait_for(&shared, done, TaskState::Finished, 20));
+        // The notice follows the state.
+        let mut about = Vec::new();
+        for _ in 0..100 {
+            about.extend(
+                (webprobe_support::notice::take_queued().into_iter())
+                    .map(|(_, text)| text)
+                    .filter(|text| text.contains("Audit 2200-")),
+            );
+            if !about.is_empty() {
+                break;
+            }
+            wait_for_change(&shared, Duration::from_millis(50));
+        }
+        assert_eq!(about, ["Audit 2200-a finished: 0 issues"]);
     }
 
     /// #1836: the excluded prefixes, login and session cookies of a scan go

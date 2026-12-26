@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use webprobe_scan_state::scan_run::Counting;
 
 pub use crate::cdp::CdpError;
-use crate::cdp::http_get_local;
 use crate::crawl_browser::{Running, StartError};
 use crate::crawled_pages::Way;
 pub use crate::net::origin_key;
@@ -5539,7 +5538,7 @@ mod dom_route_tests {
         let page = (0..100)
             .find_map(|_| {
                 std::thread::sleep(std::time::Duration::from_millis(200));
-                let list = http_get_local(dport, "/json/list")?;
+                let list = crate::cdp::http_get_local(dport, "/json/list")?;
                 let list: serde_json::Value = serde_json::from_str(&list).ok()?;
                 list.as_array()?.iter().find(|t| t["type"] == "page")?["webSocketDebuggerUrl"]
                     .as_str()
