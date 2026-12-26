@@ -2419,6 +2419,8 @@ fn scan_urls(mut args: Vec<String>) {
     let desync_checks = take_flag(&mut args, "--desync-checks");
     // PUT, PATCH and DELETE requests of the scan's own, off unless asked for.
     let write_methods = take_flag(&mut args, "--write-methods");
+    // #2219: no account made on the target.
+    let no_self_register = take_flag(&mut args, "--no-self-register");
     // A new connection for each request of the scan (#2162).
     let new_connections = take_flag(&mut args, "--no-connection-reuse");
     // Checks to leave out, by id (`active.client-side-desync`) or by id
@@ -3427,7 +3429,6 @@ fn bypass_cmd(mut args: Vec<String>) {
     }
     let json = take_flag(&mut args, "--json");
     let write_methods = take_flag(&mut args, "--write-methods");
-    let no_self_register = take_flag(&mut args, "--no-self-register");
     let certs = take_client_certs(&mut args);
     if let Some(flag) = args.iter().find(|a| a.starts_with('-')) {
         usage_because(&format!("unknown option '{flag}'"));
