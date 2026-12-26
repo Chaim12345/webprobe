@@ -14,3 +14,14 @@
   debugger. Stack traces are now rated low. Scripts and style sheets are no
   longer read for error messages.
 - The directory listings of Express, Jetty and IIS are recognised.
+- Pages that only content discovery finds have their forms submitted too. In a
+  signed-in scan these are mostly the login and the sign-up page, which nothing
+  links to; what would start another session is sent without the scan's own.
+- Server-side JavaScript injection found by a delay is no longer lost when it
+  is confirmed: the name the confirmation makes up could begin with a digit.
+- The username enumeration check also tries the names admin, administrator,
+  test and user, and compares with made-up names of the same length.
+- Weak JWT secrets: some 80 words in their usual spellings and the names of the
+  host are tried.
+- "Broken access control" leaves out scripts, style sheets, images and pages
+  that ask for a password.

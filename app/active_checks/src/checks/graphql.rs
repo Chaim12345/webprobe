@@ -624,7 +624,7 @@ impl RequestCheck for BrokenAccessControl {
             .nth(1)
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
-        if !(200..300).contains(&status) {
+        if !(200..300).contains(&status) || is_public(&cx.baseline.raw, &base) {
             return;
         }
         let mut pair = None;
@@ -663,6 +663,17 @@ impl RequestCheck for BrokenAccessControl {
         i.confidence = "Tentative".into();
         cx.report(vec![i]);
     }
+}
+
+/// Whether an answer is meant for everybody: a file the pages load, or a page
+/// that asks for a password.
+pub(super) fn is_public(raw: &[u8], parts: &util::HttpParts) -> bool {
+    let ct = util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+    let body = String::from_utf8_lossy(&raw[parts.head_len.min(raw.len())..]).to_ascii_lowercase();
+    !crate::scan::is_content(&ct)
+        || ["type=\"password\"", "type='password'", "type=password"]
+            .iter()
+            .any(|field| body.contains(field))
 }
 
 /// Whether a request carries session material: an Authorization header or

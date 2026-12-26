@@ -793,8 +793,13 @@ fn jwt_tried(raw: &str) -> bool {
 }
 
 fn jwt_weak_secret(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
-    let secrets = webprobe_support::jwt::secrets();
-    jwt_weak_secret_with(cx, v, secrets.iter().map(String::as_str), true);
+    // Making the secrets of the host is not worth it without a token.
+    if find_bytes(cx.resp, b"eyJ").is_none() && find_bytes(&cx.e.req_raw, b"eyJ").is_none() {
+        return;
+    }
+    let named = webprobe_support::jwt::host_secrets(&cx.e.host);
+    let secrets = webprobe_support::jwt::secrets().iter().chain(&named);
+    jwt_weak_secret_with(cx, v, secrets.map(String::as_str), true);
 }
 
 /// The weak-secret check with a given candidate list (the seam tests use).
@@ -1475,7 +1480,7 @@ fn cacheable_https(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
 
 /// Error / stack-trace signatures in the response body (WebProbe's own).
 fn error_signatures(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
-    if cx.binary || !may_be_error_page(&cx.ct) {
+    if cx.binary || !is_content(&cx.ct) {
         return;
     }
     for (kind, shown) in error_pages(&cx.text) {

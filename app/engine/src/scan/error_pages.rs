@@ -40,13 +40,10 @@ static PAGES: [ErrorPage; 21] = [
         "SQLite error message in response",
         r"(?i)SQLite3::|SQLITE_ERROR|sqlite3\.(?:Operational|Programming|Database)Error|SQLiteException",
     ),
-    database(
-        "Oracle database error message in response",
-        r"\bORA-\d{4,5}\b",
-    ),
+    database("Oracle database error message in response", r"\bORA-\d{4}"),
     database(
         "PostgreSQL error message in response",
-        r"org\.postgresql\.util\.PSQLException|PG::\w{1,40}Error|psycopg2\.errors\.|(?:syntax error|unterminated quoted string) at or near",
+        r"org\.postgresql\.util\.PSQLException|PG::\w+Error|psycopg2\.errors\.|(?:syntax error|unterminated quoted string) at or near",
     ),
     database(
         "SQL Server error message in response",
@@ -65,7 +62,7 @@ static PAGES: [ErrorPage; 21] = [
         name: "Interactive debugger reachable",
         sev: "high",
         database: false,
-        pattern: r"// Werkzeug Debugger</title>(?s:.{0,2000}?)EVALEX = true",
+        pattern: r"// Werkzeug Debugger</title>(?s:.*?)EVALEX = true",
     },
     ErrorPage {
         name: "Debug page of the framework in response",
@@ -75,11 +72,11 @@ static PAGES: [ErrorPage; 21] = [
     },
     trace(
         "PHP runtime warning in response",
-        r"(?i)PHP Warning|<b>(?:Warning|Notice|Deprecated)</b>: [^\n]{1,400}? on line <b>\d",
+        r"(?i)PHP Warning|<b>(?:Warning|Notice|Deprecated)</b>: [^\n]+? on line <b>\d",
     ),
     trace(
         "Server exception message in response",
-        r"(?i)System\.Exception|\bSystem\.[\w.]{1,80}Exception: ",
+        r"(?i)System\.Exception|\bSystem\.[\w.]+Exception: ",
     ),
     trace("Stack trace disclosed in response", r"(?i)Stack Trace"),
     trace(
@@ -88,23 +85,23 @@ static PAGES: [ErrorPage; 21] = [
     ),
     trace(
         "Java stack trace disclosed in response",
-        r"\bat java\.\w|\bat [\w.$]{3,200}\([\w$]{1,80}\.(?:java|kt|scala|groovy):\d",
+        r"\bat java\.\w|\bat [\w.$]+\([\w$]+\.(?:java|kt|scala|groovy):\d",
     ),
     trace(
         "Go stack trace disclosed in response",
-        r"goroutine \d{1,9} \[running\]:",
+        r"goroutine \d+ \[running\]:",
     ),
     trace(
         "JavaScript stack trace disclosed in response",
-        r"\bat [^<>\n]{1,160}\((?:file:///|node:|/|[A-Za-z]:\\)[^()<>\n]{1,260}:\d{1,6}:\d{1,6}\)",
+        r"\bat [^<>\n]+\((?:file:///|node:|/|[A-Za-z]:\\)[^()<>\n]+:\d+:\d+\)",
     ),
     trace(
         ".NET stack trace disclosed in response",
-        r"Server Error in '[^'<\n]{1,200}' Application|\) in [A-Za-z]:\\[^<>\n]{1,260}:line \d",
+        r"Server Error in '[^'<\n]+' Application|\) in [A-Za-z]:\\[^<>\n]+:line \d",
     ),
     trace(
         "Ruby stack trace disclosed in response",
-        "\\.rb:\\d{1,6}:in [`'&]",
+        "\\.rb:\\d+:in [`'&]",
     ),
     trace(
         "PHP fatal error disclosed in response",
@@ -131,9 +128,9 @@ pub fn error_pages(text: &str) -> Vec<(&'static ErrorPage, String)> {
         .collect()
 }
 
-/// Whether a page of this content type can be an error page. A script that
-/// handles errors holds the words too.
-pub fn may_be_error_page(content_type: &str) -> bool {
+/// Whether an answer of this content type is the application's own, not a file
+/// its pages load: a script, a style sheet, a picture, a font.
+pub fn is_content(content_type: &str) -> bool {
     let ct = content_type.to_ascii_lowercase();
     ![
         "javascript",
@@ -166,7 +163,7 @@ pub(super) fn in_answer(cx: &ScanCtx, raw: &[u8], resp: &[u8]) -> Vec<ScanIssue>
     let base = &cx.baseline.raw;
     let base = start_of_body(base, &util::parse_http(base));
     let ct = util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
-    if body.is_empty() || body == base || !may_be_error_page(&ct) {
+    if body.is_empty() || body == base || !is_content(&ct) {
         return Vec::new();
     }
     let mut found = error_pages(&String::from_utf8_lossy(body));
@@ -276,7 +273,7 @@ mod tests {
         ] {
             assert_eq!(names(page), [""; 0], "{page}");
         }
-        assert!(!may_be_error_page("application/javascript; charset=utf-8"));
-        assert!(may_be_error_page("application/json"));
+        assert!(!is_content("application/javascript; charset=utf-8"));
+        assert!(is_content("application/json"));
     }
 }

@@ -1,13 +1,14 @@
 //! What the pages lead to that the browser's crawl did not open (#2206): those
-//! an API definition named, those the crawl without a browser reached further
-//! on, and all of them when there is no browser. Their forms are submitted
+//! an API definition named, those content discovery found, those the crawl
+//! without a browser reached further on, and all of them when there is no
+//! browser. Their forms are submitted
 //! once, filled in, and the links not followed yet join the crawl.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use webprobe_crawl::page_forms::page_forms;
+use webprobe_crawl::page_forms::{PageForm, page_forms};
 use webprobe_support::diagnostics::{Field, Level};
 use webprobe_support::util;
 
@@ -90,7 +91,12 @@ pub(crate) fn go_on(
                 if audited.contains(&id) || !have.insert(id) {
                     continue;
                 }
-                if let Ok(answer) = crate::crawl::fetch_operation(shared, https, &raw) {
+                let answer = if starts_session(&form) && for_visitors(shared, &items[i], &form) {
+                    crate::crawl::fetch_signed_out(shared, https, &raw)
+                } else {
+                    crate::crawl::fetch_operation(shared, https, &raw)
+                };
+                if let Ok(answer) = answer {
                     submitted += 1;
                     items.push(answer);
                 }
@@ -134,6 +140,36 @@ pub(crate) fn go_on(
         );
     }
     expanded
+}
+
+/// Whether a form may be one to log in or sign up with.
+fn starts_session(form: &PageForm) -> bool {
+    (form.spec.fields.iter()).any(|f| f.kind.eq_ignore_ascii_case("password"))
+}
+
+/// Whether a scan with a session finds `form` on `page` without it too. What
+/// such a form logs in or signs up would take the place of that session, so it
+/// is sent without; one to change a password is not for visitors.
+fn for_visitors(shared: &Arc<Shared>, page: &HistEntry, form: &PageForm) -> bool {
+    if !crate::crawl_login::has_session(shared) {
+        return false;
+    }
+    let url = url_of(page, "");
+    let raw = format!(
+        "GET {} HTTP/1.1\r\nHost: {}\r\nAccept: */*\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n",
+        page.path,
+        url.split_once("://").map_or(url.as_str(), |(_, host)| host),
+    );
+    let names = |form: &PageForm| -> Vec<String> {
+        form.spec.fields.iter().map(|f| f.name.clone()).collect()
+    };
+    crate::crawl::fetch_signed_out(shared, page.https, raw.as_bytes()).is_ok_and(|answer| {
+        is_page(&answer)
+            && (answer.resp_raw.as_ref()).is_some_and(|resp| {
+                (page_forms(&url, &page.path, resp).iter())
+                    .any(|f| f.spec.action == form.spec.action && names(f) == names(form))
+            })
+    })
 }
 
 fn url_of(e: &HistEntry, path: &str) -> String {
