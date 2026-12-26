@@ -2722,6 +2722,10 @@ const MAX_CLICKS_PER_PAGE: usize = 12;
 /// clicks such a path may take (Burp's default link depth).
 const MAX_REVEALED_CLICKS_PER_PAGE: usize = 24;
 const MAX_CLICK_PATH: usize = 8;
+/// What the revealed clicks of one crawl may cost, and how many of a page's
+/// may ask the server nothing new, one after another, before it is left.
+const MAX_REVEALED_CLICKS: usize = 24;
+const BARREN_CLICKS: usize = 4;
 
 /// JavaScript: what the page shows, to tell whether a click changed the view.
 const VIEW_JS: &str = "JSON.stringify(document.body ? document.body.innerText.slice(0, 4000) : '')";
@@ -3523,6 +3527,9 @@ fn crawl_in<P: CrawlPage>(
         let mut pages = 0;
         let mut form_keys: BTreeSet<String> = BTreeSet::new();
         let mut clicked: BTreeSet<String> = BTreeSet::new();
+        // What was asked for so far, and the clicks spent going further.
+        let mut asked: BTreeSet<String> = BTreeSet::new();
+        let (mut asked_upto, mut revealed_total) = (0, 0);
         // How far into `cdp.seen` the extended crawl has read responses.
         let mut extracted_upto = 0usize;
         // The bodies the extended crawl has read, and the pages followed, by
@@ -3773,7 +3780,7 @@ fn crawl_in<P: CrawlPage>(
             let mut paths: VecDeque<(Vec<(usize, String)>, String)> = (sigs.iter().enumerate())
                 .map(|(at, sig)| (vec![(at, sig.clone())], sig.clone()))
                 .collect();
-            let (mut done, mut revealed_done) = (0, 0);
+            let (mut done, mut revealed_done, mut barren) = (0, 0, 0);
             while let Some((path, key)) = paths.pop_front() {
                 if shared.scan.run().stop.load(Ordering::SeqCst) {
                     break;
@@ -3782,7 +3789,11 @@ fn crawl_in<P: CrawlPage>(
                 if first && done >= MAX_CLICKS_PER_PAGE {
                     continue;
                 }
-                if !first && revealed_done >= MAX_REVEALED_CLICKS_PER_PAGE {
+                if !first
+                    && (revealed_done >= MAX_REVEALED_CLICKS_PER_PAGE
+                        || revealed_total >= MAX_REVEALED_CLICKS
+                        || barren >= BARREN_CLICKS)
+                {
                     break;
                 }
                 if !clicked.insert(key) {
@@ -3792,6 +3803,7 @@ fn crawl_in<P: CrawlPage>(
                     done += 1;
                 } else {
                     revealed_done += 1;
+                    revealed_total += 1;
                 }
                 if cdp
                     .call("Page.navigate", serde_json::json!({"url": url}))
@@ -3802,7 +3814,7 @@ fn crawl_in<P: CrawlPage>(
                 cdp.settle(1500, true);
                 let mut before = String::new();
                 let mut reached = true;
-                for (at, sig) in &path {
+                for (step, (at, sig)) in path.iter().enumerate() {
                     // Re-list and click the same control, where it was or
                     // wherever it now is.
                     let now: Vec<String> = eval_json(cdp, CLICKABLES_JS).unwrap_or_default();
@@ -3820,12 +3832,22 @@ fn crawl_in<P: CrawlPage>(
                         "Runtime.evaluate",
                         serde_json::json!({"expression": format!("window.__wpClick[{at}].click()")}),
                     );
-                    cdp.settle(1500, false);
+                    // A step on the way was waited for in full before.
+                    let wait = if step + 1 < path.len() { 600 } else { 1500 };
+                    cdp.settle(wait, false);
                 }
                 if !reached {
                     continue;
                 }
                 cdp.collect_bodies(&origin);
+                let mut new = false;
+                for r in &cdp.seen[asked_upto..] {
+                    new |= asked.insert(format!("{} {}", r.method, r.url));
+                }
+                asked_upto = cdp.seen.len();
+                if !first {
+                    barren = if new { 0 } else { barren + 1 };
+                }
                 live_update(
                     cdp,
                     shared,
@@ -3860,7 +3882,13 @@ fn crawl_in<P: CrawlPage>(
                             if !harmless(&sig) || sigs.contains(&sig) && sig != *pressed {
                                 continue;
                             }
-                            let key = format!("{sig}\u{0}{view}");
+                            // A menu on every page is walked once; only a button
+                            // that stayed is pressed again for the new view.
+                            let key = if sig == *pressed {
+                                format!("{sig}\u{0}{view}")
+                            } else {
+                                sig.clone()
+                            };
                             let mut longer = path.clone();
                             longer.push((at, sig));
                             paths.push_back((longer, key));
