@@ -26,6 +26,9 @@ type Turns = Arc<Mutex<()>>;
 pub(crate) struct FormTokens {
     forms: Mutex<Vec<Arc<Form>>>,
     turns: Mutex<HashMap<(bool, String, u16), Turns>>,
+    /// The hidden values each form (its origin, page and target) offered when
+    /// a look found the request's own to be current.
+    current: Mutex<HashMap<(bool, String, u16, String, String), Hidden>>,
 }
 
 crate::net::tool_slot!(
@@ -393,6 +396,21 @@ pub(crate) fn learn(shared: &Shared, e: &mut HistEntry) -> Option<Learned> {
     if form.sends_no_hidden_value(shared, &raw) {
         return None;
     }
+    // A form that offered these very values when it was last looked at keeps
+    // them: no second page load.
+    let key = (
+        form.https,
+        form.host.clone(),
+        form.port,
+        form.page.clone(),
+        form.target.clone(),
+    );
+    let known_current = (slot.current.lock().get(&key)).is_some_and(|offered| {
+        (offered.iter()).all(|(name, now)| value(&raw, name).is_none_or(|sent| sent == *now))
+    });
+    if known_current {
+        return None;
+    }
     let _turn = turns.lock();
     let (page, offered) = form.fetch(shared)?;
     form.stale = (offered.iter())
@@ -402,6 +420,7 @@ pub(crate) fn learn(shared: &Shared, e: &mut HistEntry) -> Option<Learned> {
         })
         .collect();
     if form.stale.is_empty() {
+        slot.current.lock().insert(key, offered);
         return None;
     }
     // The fresh values first: a refused request can end a token unused.

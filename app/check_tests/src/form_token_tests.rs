@@ -192,5 +192,9 @@ fn a_token_that_stays_good_costs_no_extra_page_loads() {
             without.pages,
             got.posts
         );
+        // A value that never changes is looked at once, not for each item.
+        if kind == Token::Fixed {
+            assert!(got.pages <= without.pages + 1, "{} page loads", got.pages);
+        }
     }
 }
