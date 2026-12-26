@@ -4498,7 +4498,18 @@ mod dialog_key_tests {
                 for _ in 0..5 {
                     drawn(&ctx, &mut app, size, vec![]);
                 }
-                let rects = crate::dialog::testing::rects(&ctx);
+                // What a window loads beside the drawing can arrive in any
+                // frame and change its height; it is moved in the next one.
+                let mut rects = crate::dialog::testing::rects(&ctx);
+                for _ in 0..50 {
+                    let before = std::mem::replace(&mut rects, {
+                        drawn(&ctx, &mut app, size, vec![]);
+                        crate::dialog::testing::rects(&ctx)
+                    });
+                    if rects == before && rects.iter().all(|r| screen.contains_rect(*r)) {
+                        break;
+                    }
+                }
                 assert!(!rects.is_empty(), "{}: did not open", c.name);
                 failed.extend(
                     rects
