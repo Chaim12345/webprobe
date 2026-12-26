@@ -102,6 +102,93 @@ pub struct FormField {
     pub minlength: String,
     #[serde(default)]
     pub maxlength: String,
+    /// The kinds of file a file control asks for, as its `accept` says.
+    #[serde(default)]
+    pub accept: String,
+}
+
+/// What a crawler sends through a file control.
+#[derive(Debug, serde::Serialize)]
+pub struct Upload {
+    pub name: String,
+    pub kind: &'static str,
+    pub bytes: &'static [u8],
+}
+
+const GIF: &[u8] =
+    b"GIF89a\x01\x00\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\
+    \x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82";
+const JPEG: &[u8] = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9";
+
+/// The kinds of file there is a small sample of: extension, type, content.
+const SAMPLES: &[(&str, &str, &[u8])] = &[
+    ("gif", "image/gif", GIF),
+    ("png", "image/png", PNG),
+    ("jpg", "image/jpeg", JPEG),
+    ("jpeg", "image/jpeg", JPEG),
+    (
+        "svg",
+        "image/svg+xml",
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+    ),
+    (
+        "pdf",
+        "application/pdf",
+        b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n",
+    ),
+    ("txt", "text/plain", b"test upload\n"),
+    ("csv", "text/csv", b"name,value\ntest,1\n"),
+    ("json", "application/json", b"{}"),
+    ("xml", "application/xml", b"<?xml version=\"1.0\"?><test/>"),
+    ("xml", "text/xml", b"<?xml version=\"1.0\"?><test/>"),
+    ("html", "text/html", b"<p>test</p>"),
+    (
+        "zip",
+        "application/zip",
+        b"PK\x05\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+    ),
+];
+
+/// A file of a kind `accept` allows: the first it names that there is a sample
+/// of, else one with the first extension it names, else an image.
+pub fn upload_for(accept: &str) -> Upload {
+    let wanted: Vec<String> = accept
+        .split(',')
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let sample = wanted.iter().find_map(|w| {
+        SAMPLES
+            .iter()
+            .find(|(ext, kind, _)| match w.strip_prefix('.') {
+                Some(w) => w == *ext,
+                None => match w.strip_suffix("/*") {
+                    Some(family) => kind.split('/').next() == Some(family),
+                    None => w == kind,
+                },
+            })
+    });
+    let file = |(ext, kind, bytes): &(&str, &'static str, &'static [u8])| Upload {
+        name: format!("upload.{ext}"),
+        kind,
+        bytes,
+    };
+    if let Some(sample) = sample {
+        return file(sample);
+    }
+    let named = wanted.iter().find_map(|w| {
+        w.strip_prefix('.')
+            .filter(|e| (1..=8).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+    });
+    match named {
+        Some(ext) => Upload {
+            name: format!("upload.{ext}"),
+            kind: "application/octet-stream",
+            bytes: b"test upload\n",
+        },
+        None => file(&SAMPLES[0]),
+    }
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -283,7 +370,13 @@ pub fn form_plan(f: &FormSpec, filled: bool, origin: &str) -> Vec<(usize, String
     let mut radios: BTreeSet<String> = BTreeSet::new();
     for (i, fl) in f.fields.iter().enumerate() {
         match fl.kind.as_str() {
-            "submit" | "image" | "button" | "reset" | "hidden" | "file" => {}
+            "submit" | "image" | "button" | "reset" | "hidden" => {}
+            // The browser is handed the file itself, not a path to one.
+            "file" => out.push((
+                i,
+                serde_json::to_string(&upload_for(&fl.accept)).unwrap_or_default(),
+                false,
+            )),
             "checkbox" => out.push((i, String::new(), true)),
             "radio" => {
                 if radios.insert(fl.name.clone()) {
@@ -322,6 +415,21 @@ pub fn fill_and_submit_js(fi: usize, plan: &[(usize, String, bool)], button: usi
     const e = els[i];
     if (!e) continue;
     if (e.type === 'checkbox' || e.type === 'radio') {{ if (e.checked !== chk) e.click(); continue; }}
+    if (e.type === 'file') {{
+      try {{
+        const u = JSON.parse(v), file = new File([new Uint8Array(u.bytes)], u.name, {{type: u.kind}});
+        if (typeof DataTransfer === 'function') {{
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          e.files = dt.files;
+        }} else {{
+          // No way to fill the control itself: the page's script still reads this.
+          Object.defineProperty(e, 'files', {{configurable: true, value: [file]}});
+        }}
+        e.dispatchEvent(new Event('change', {{bubbles: true}}));
+      }} catch (_) {{}}
+      continue;
+    }}
     const proto = e.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : e.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, v);
     for (const t of ['input', 'change', 'blur']) e.dispatchEvent(new Event(t, {{bubbles: true}}));

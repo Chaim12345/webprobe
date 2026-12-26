@@ -51,3 +51,78 @@ fn each_further_button_is_sent_and_values_keep_to_their_limits() {
         .max();
     assert_eq!(code, Some(4), "{asked:?}");
 }
+
+#[test]
+fn a_file_field_is_sent_a_file_of_a_kind_the_field_accepts() {
+    crate::test_checks();
+    webprobe_core::register_runtime();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let sent: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = sent.clone();
+    let port = lab_serve(l, move |method, _, raw| {
+        if method == "POST" {
+            seen.lock().unwrap().push(raw.to_string());
+        }
+        let text = "<form action=/up method=post enctype=multipart/form-data>\
+            <input type=file name=doc accept='.pdf,application/msword'>\
+            <input type=file name=pic><button>Send</button></form>";
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        )
+    });
+    let shared = crate::net::Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    cfg.crawl.strategy = "fastest".into();
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    crate::scan::crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
+    let sent = sent.lock().unwrap();
+    let body = sent.first().cloned().unwrap_or_default();
+    assert!(
+        body.contains("name=\"doc\"; filename=\"upload.pdf\""),
+        "{sent:?}"
+    );
+    assert!(
+        body.contains("Content-Type: application/pdf\r\n\r\n%PDF-"),
+        "{sent:?}"
+    );
+    assert!(
+        body.contains("name=\"pic\"; filename=\"upload.gif\""),
+        "{sent:?}"
+    );
+    assert!(body.contains("GIF89a"), "{sent:?}");
+}
+
+#[test]
+fn a_page_that_uploads_by_script_is_given_a_file_against_live_browser() {
+    if webprobe_core::crawl::chromium_binary().is_none() {
+        return;
+    }
+    crate::test_checks();
+    webprobe_core::register_runtime();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let sent: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = sent.clone();
+    let port = lab_serve(l, move |method, _, raw| {
+        if method == "POST" {
+            seen.lock().unwrap().push(raw.to_string());
+        }
+        let text = "<form action=/up method=post enctype=multipart/form-data>\
+            <input type=file name=doc accept=.pdf><button>Send</button></form>\
+            <script>document.forms[0].onsubmit = e => { e.preventDefault(); \
+            const d = new FormData(); \
+            d.append('doc', document.querySelector('input').files[0]); fetch('/up', {method: 'POST', body: d}); };</script>";
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        )
+    });
+    let shared = crate::net::Shared::in_memory();
+    let _ = crate::crawl::browser_crawl(&shared, &format!("http://127.0.0.1:{port}/"));
+    let sent = sent.lock().unwrap();
+    assert!(
+        sent.iter()
+            .any(|b| b.contains("filename=\"upload.pdf\"") && b.contains("%PDF-")),
+        "{sent:?}"
+    );
+}

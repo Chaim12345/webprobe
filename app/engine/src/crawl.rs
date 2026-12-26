@@ -2692,7 +2692,8 @@ const FORMS_JS: &str = r#"(() => {
       const sel = tag === 'select' ? e.value : '';
       const limit = n => e.getAttribute(n) || '';
       fields.push({name: e.name, type, value: tag === 'select' ? sel : (e.value || ''), opts,
-        min: limit('min'), max: limit('max'), minlength: limit('minlength'), maxlength: limit('maxlength')});
+        min: limit('min'), max: limit('max'), minlength: limit('minlength'), maxlength: limit('maxlength'),
+        accept: limit('accept')});
     });
     const buttons = Array.from(f.querySelectorAll('button, input[type=submit], input[type=image]'))
       .filter(SUBMITS)

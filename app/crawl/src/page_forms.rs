@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::crawl::{FormField, FormSpec, form_plan};
+use crate::crawl::{FormField, FormSpec, form_plan, upload_for};
 use webprobe_support::util;
 
 /// A form and how it encodes what it sends.
@@ -203,6 +203,7 @@ fn forms(html: &str) -> Vec<PageForm> {
                     max: tag.get("max").unwrap_or_default().to_string(),
                     minlength: tag.get("minlength").unwrap_or_default().to_string(),
                     maxlength: tag.get("maxlength").unwrap_or_default().to_string(),
+                    accept: tag.get("accept").unwrap_or_default().to_string(),
                 });
             }
             "select" => {
@@ -339,7 +340,8 @@ impl PageForm {
                     (_, value) => value.to_string(),
                 },
                 "select" if field.opts.is_empty() => continue,
-                "file" => String::new(),
+                // A form that does not carry files sends the name alone.
+                "file" => upload_for(&field.accept).name,
                 _ => filled.map_or_else(|| field.value.clone(), |(_, value, _)| value.clone()),
             };
             out.push((field, value));
@@ -385,12 +387,16 @@ impl PageForm {
         );
         if post {
             let (kind, body) = match self.encoding {
-                Encoding::Url => ("application/x-www-form-urlencoded".into(), encoded()),
+                Encoding::Url => (
+                    "application/x-www-form-urlencoded".into(),
+                    encoded().into_bytes(),
+                ),
                 Encoding::Text => (
                     "text/plain".into(),
                     (entries.iter())
                         .map(|(field, value)| format!("{}={value}\r\n", field.name))
-                        .collect(),
+                        .collect::<String>()
+                        .into_bytes(),
                 ),
                 Encoding::Multipart => {
                     let boundary = format!("----WebProbeForm{:016x}", rand::random::<u64>());
@@ -401,12 +407,14 @@ impl PageForm {
                 }
             };
             raw += &format!(
-                "Origin: {origin}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "Origin: {origin}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 body.len()
             );
-        } else {
-            raw += "Connection: close\r\n\r\n";
+            let mut raw = raw.into_bytes();
+            raw.extend(body);
+            return Some((target, raw));
         }
+        raw += "Connection: close\r\n\r\n";
         Some((target, raw.into_bytes()))
     }
 }
@@ -418,21 +426,31 @@ fn header_value(url: &str) -> String {
         .collect()
 }
 
-fn multipart(boundary: &str, entries: &[(&FormField, String)]) -> String {
-    let mut out = String::new();
+fn multipart(boundary: &str, entries: &[(&FormField, String)]) -> Vec<u8> {
+    let mut out = Vec::new();
     for (field, value) in entries {
         // As browsers escape a name.
         let name = (field.name.replace('"', "%22").replace('\r', "%0D")).replace('\n', "%0A");
-        out += &format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"");
-        // Like a browser's form nobody chose a file for.
-        out += if field.kind == "file" {
-            "; filename=\"\"\r\nContent-Type: application/octet-stream"
+        out.extend(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"").into_bytes(),
+        );
+        if field.kind == "file" {
+            let file = upload_for(&field.accept);
+            out.extend(
+                format!(
+                    "; filename=\"{}\"\r\nContent-Type: {}\r\n\r\n",
+                    file.name, file.kind
+                )
+                .into_bytes(),
+            );
+            out.extend(file.bytes);
+            out.extend(b"\r\n");
         } else {
-            ""
-        };
-        out += &format!("\r\n\r\n{value}\r\n");
+            out.extend(format!("\r\n\r\n{value}\r\n").into_bytes());
+        }
     }
-    out + &format!("--{boundary}--\r\n")
+    out.extend(format!("--{boundary}--\r\n").into_bytes());
+    out
 }
 
 #[cfg(test)]
@@ -502,7 +520,12 @@ one &lt; two</textarea>
         let html = "<form method=post enctype=multipart/form-data action=/up>\
                     <input type=file name=doc><input type=hidden name=k value=v></form>";
         let sent = sent("/", html);
-        assert!(sent[0].contains("name=\"doc\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n--"), "{sent:?}");
+        assert!(
+            sent[0].contains(
+                "name=\"doc\"; filename=\"upload.gif\"\r\nContent-Type: image/gif\r\n\r\nGIF89a"
+            ),
+            "{sent:?}"
+        );
         assert!(sent[0].contains("name=\"k\"\r\n\r\nv\r\n--"), "{sent:?}");
         assert!(sent[0].ends_with("--\r\n"), "{sent:?}");
     }
