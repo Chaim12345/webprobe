@@ -1718,6 +1718,32 @@ fn a_probe_that_was_refused_with_429_is_sent_again() {
     );
 }
 
+/// A page that names a long wait refuses the same request for good as far as a
+/// scan is concerned, so repeating it is a waste.
+#[test]
+fn a_probe_is_not_sent_again_when_the_page_names_a_long_wait() {
+    crate::test_checks();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let refused = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = refused.clone();
+    let port = lab_serve(listener, move |_, path, _| {
+        let status = if path.ends_with("user=x") {
+            "200 OK"
+        } else {
+            seen.lock().unwrap().push(path.to_string());
+            "429 Too Many Requests\r\nRetry-After: 300"
+        };
+        format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+    });
+    let req = format!("GET /login?user=x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let checks = ["active.sql-injection-error"];
+    lab_scan(port, &checks, "GET", "/login?user=x", req);
+    let refused = refused.lock().unwrap();
+    let different: std::collections::HashSet<_> = refused.iter().collect();
+    assert!(!refused.is_empty());
+    assert_eq!(different.len(), refused.len(), "{refused:?}");
+}
+
 /// Three items are audited at once with Burp's pool of ten. Three pages that
 /// hang on their first request leave that pool half empty, so the fourth must not
 /// wait for them.

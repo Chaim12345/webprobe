@@ -371,7 +371,7 @@ pub fn status_of(resp: &[u8]) -> u16 {
 }
 
 /// `Retry-After` in seconds; its date form is left to the default wait.
-fn retry_after(resp: &[u8]) -> Option<Duration> {
+pub(crate) fn retry_after(resp: &[u8]) -> Option<Duration> {
     let head = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
     String::from_utf8_lossy(&resp[..head])
         .lines()
