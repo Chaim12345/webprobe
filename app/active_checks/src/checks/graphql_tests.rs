@@ -187,8 +187,7 @@ fn backup_names_add_jsp_variants_only_for_jsp_in_any_case() {
     );
 }
 
-/// Candidate and control are the same mutation, also when a name repeats
-/// for one stem and not for the other.
+/// Candidate and control are the same mutation.
 #[test]
 fn backup_pairs_keep_candidate_and_control_on_the_same_mutation() {
     for (stem, ext) in [
@@ -208,14 +207,20 @@ fn backup_pairs_keep_candidate_and_control_on_the_same_mutation() {
 }
 
 #[test]
-fn backup_names_without_an_extension_still_mutate_the_stem() {
-    let n = backup_names("README", "");
-    assert!(n.contains(&"bak_README".to_string()));
-    assert!(n.contains(&"README_bak".to_string()));
-    assert!(n.contains(&"README~".to_string()) && n.contains(&"README.bak".to_string()));
-    // "_old", "_bak" and "_backup" would repeat here: each name once.
-    assert_eq!(n.len(), 6 + 13 + 20 + 1 + 12 - 3);
-    assert_eq!(n.iter().filter(|x| *x == "README_bak").count(), 1);
+fn a_path_without_an_extension_gets_a_few_likely_copies() {
+    assert_eq!(
+        backup_names("orders", ""),
+        [
+            "Copy%20of%20orders",
+            "orders%20(copy)",
+            "orders%20-%20Copy",
+            "orders.bak",
+            "orders.old",
+            "orders~",
+            "orders.zip",
+            "orders.tar.gz",
+        ]
+    );
 }
 
 #[test]

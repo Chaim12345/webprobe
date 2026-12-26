@@ -804,31 +804,12 @@ impl RequestCheck for HeaderDependent {
 /// extension), Zsro (JSP extension swaps) and Zem7 / Zu7n ("~" appended).
 /// Spaces are sent as %20, as Burp's literals have them. Burp's generic
 /// extension list (Zebr.ZD) is stripped and not included.
+///
+/// The same position is the same mutation for any stem.
 pub fn backup_names(stem: &str, ext: &str) -> Vec<String> {
-    // Without an extension "_old", "_bak" and "_backup" repeat the names
-    // made before the extension: each name once, first place kept.
-    let mut seen = std::collections::HashSet::new();
-    let mut out = backup_mutations(stem, ext);
-    out.retain(|name| seen.insert(name.clone()));
-    out
-}
-
-/// Each backup name of `stem` with the same mutation of `control_stem`
-/// beside it (Burp's control is the same mutation of a random name). A
-/// candidate name that comes up twice is kept once, with the control of
-/// its first mutation, so candidate and control always belong together.
-pub fn backup_pairs(stem: &str, control_stem: &str, ext: &str) -> Vec<(String, String)> {
-    let mut seen = std::collections::HashSet::new();
-    backup_mutations(stem, ext)
-        .into_iter()
-        .zip(backup_mutations(control_stem, ext))
-        .filter(|(name, _)| seen.insert(name.clone()))
-        .collect()
-}
-
-/// Every mutation in order, one name each, repeats included: the same
-/// position is the same mutation for any stem.
-fn backup_mutations(stem: &str, ext: &str) -> Vec<String> {
+    if ext.is_empty() {
+        return route_backups(stem);
+    }
     let mut out = Vec::new();
     for p in [
         "bak_",
@@ -898,6 +879,32 @@ fn backup_mutations(stem: &str, ext: &str) -> Vec<String> {
         out.push(format!("{stem}{ext}{sfx}"));
     }
     out
+}
+
+/// Each backup name of `stem` with the same mutation of `control_stem`
+/// beside it (Burp's control is the same mutation of a random name).
+pub fn backup_pairs(stem: &str, control_stem: &str, ext: &str) -> Vec<(String, String)> {
+    backup_names(stem, ext)
+        .into_iter()
+        .zip(backup_names(control_stem, ext))
+        .collect()
+}
+
+/// The names tried where the path has no file extension (#2199): most such
+/// paths are routes and not files, so only the likeliest copies are asked for.
+fn route_backups(name: &str) -> Vec<String> {
+    [
+        ("Copy%20of%20", ""),
+        ("", "%20(copy)"),
+        ("", "%20-%20Copy"),
+        ("", ".bak"),
+        ("", ".old"),
+        ("", "~"),
+        ("", ".zip"),
+        ("", ".tar.gz"),
+    ]
+    .map(|(before, after)| format!("{before}{name}{after}"))
+    .into()
 }
 
 /// Backup file (burp.Zbdu over Zem7 / Zsro / Zxc6 / Zxfn, per URL): each
