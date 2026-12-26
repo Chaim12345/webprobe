@@ -25,3 +25,6 @@ A comparison with Burp, page by page, showed these (#2183):
 - **Active probe: value of parameter ... appears stored** names the parameter
   that stored the value, once. A page that showed what another page had stored
   was reported for a parameter of its own, and again for each later one.
+- **Cross-site scripting (reflected)** behind a NUL byte says what happened: a
+  page that answers the byte with an error printing the value was described as
+  a file name check that stops at the byte.
