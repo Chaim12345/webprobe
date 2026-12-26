@@ -1,6 +1,11 @@
 name: Manual build
 
 on:
+  # Each merge leaves release binaries to download, and keeps their
+  # dependency cache in use so it is not dropped.
+  push:
+    branches: [parity/2026-11-17]
+    paths: ["app/**", ".github/workflows/manual-build.yml"]
   workflow_dispatch:
     inputs:
       arch:
@@ -26,9 +31,17 @@ on:
 permissions:
   contents: read
 
+# A newer merge replaces a build still running; a build asked for by hand is left.
+concurrency:
+  group: build-${{ github.event_name == 'push' && 'merge' || github.run_id }}
+  cancel-in-progress: true
+
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
+  # A push gives no inputs.
+  ARCH: ${{ inputs.arch || 'x86_64' }}
+  PROFILE_NAME: ${{ inputs.profile || 'release' }}
   RUSTUP_TOOLCHAIN: "1.100.0"
 
 defaults:
@@ -38,7 +51,7 @@ defaults:
 
 jobs:
   build:
-    name: build (${{ inputs.arch }}, ${{ inputs.profile }})
+    name: build (${{ inputs.arch || 'x86_64' }}, ${{ inputs.profile || 'release' }})
     runs-on: ${{ inputs.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
@@ -56,22 +69,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app
-          shared-key: manual-build-${{ inputs.arch }}-${{ inputs.profile }}
+          shared-key: manual-build-${{ env.ARCH }}-${{ env.PROFILE_NAME }}
           # Other branches restore the default branch's cache and add none:
           # the repository's cache is limited, and CI needs it.
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Build desktop and headless binaries
         env:
-          PROFILE: ${{ inputs.profile == 'debug' && 'dev' || inputs.profile }}
+          PROFILE: ${{ env.PROFILE_NAME == 'debug' && 'dev' || env.PROFILE_NAME }}
         run: cargo build --locked --profile "$PROFILE" --bin webprobe --bin webprobe-headless
       - name: Upload built binaries
         uses: actions/upload-artifact@v4
         with:
-          name: webprobe-linux-${{ inputs.arch }}-${{ inputs.profile }}
+          name: webprobe-linux-${{ env.ARCH }}-${{ env.PROFILE_NAME }}
           path: |
-            app/target/${{ inputs.profile }}/webprobe
-            app/target/${{ inputs.profile }}/webprobe-headless
+            app/target/${{ env.PROFILE_NAME }}/webprobe
+            app/target/${{ env.PROFILE_NAME }}/webprobe-headless
           if-no-files-found: error
+          retention-days: 14
       - name: Run workspace tests
         if: ${{ inputs.run_tests }}
         run: cargo test --workspace --features test-ca,mcp --locked
