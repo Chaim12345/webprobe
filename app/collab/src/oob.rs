@@ -8,6 +8,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+mod kept;
+pub use kept::{Kept, SavedSession, Waiting};
+
 use crate::collaborator::{CollaboratorState, Interaction};
 use webprobe_support::issues::ScanIssue;
 use webprobe_support::sync::Mutex;
@@ -54,6 +57,8 @@ type OwnerSource = Box<dyn Fn() -> Option<u64> + Send + Sync>;
 
 #[derive(Default)]
 pub struct OobState {
+    /// The sessions a project keeps (see [`kept`]).
+    kept: Mutex<Vec<kept::Slot>>,
     pending: Mutex<Vec<Pending>>,
     /// Interactions whose id is not pending, with when they came: a server can
     /// call out while the probe is still waiting for its answer, before the

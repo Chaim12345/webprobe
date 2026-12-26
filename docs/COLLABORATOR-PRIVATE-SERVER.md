@@ -78,6 +78,26 @@ in. WebProbe never turns certificate checks off.
   Either way, the project's poll interval and retention apply, as in the
   desktop app.
 
+## Calls that arrive after the scan
+
+A call can come hours after the request that caused it: a queued job, a page
+someone opens later. A project keeps what is still waiting, so the next run
+that uses the same server collects and reports it:
+
+```sh
+webprobe-headless scan https://target.example/ --project app.webprobe \
+  --collaborator-from-project --collaborator-wait 30
+```
+
+In the desktop app, open the project and click **Use server**. New payloads are
+always made with a new session; a saved one is only polled. Sessions are kept
+for 30 days, the newest 10, and about 1 KB per waiting id.
+
+The project file holds the keys that read those calls. Anyone who has the file
+can read them until the server forgets the session, so treat it like the rest
+of the engagement's data. Settings exports and a team server's copy do not
+include them.
+
 ## 5. Check it works
 
 1. Run `interactsh-client -s oast.example.com -t <token>` from any machine,

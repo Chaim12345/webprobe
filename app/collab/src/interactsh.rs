@@ -339,6 +339,35 @@ fn https_request_with(
     Ok((status, payload))
 }
 
+/// What it takes to ask a server again about the ids of a session. The secret
+/// and the key read its calls: they are as sensitive as the project.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SavedSession {
+    /// The server setting the session was registered with.
+    pub server: String,
+    pub correlation_id: String,
+    pub secret: String,
+    /// The private key, PKCS#8 DER in base64.
+    pub private_key: String,
+    /// When it was registered, in Unix seconds.
+    pub created: u64,
+}
+
+impl std::fmt::Debug for SavedSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedSession")
+            .field("server", &self.server)
+            .field("correlation_id", &self.correlation_id)
+            .finish_non_exhaustive()
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// A registered interactsh session.
 pub struct Session {
     /// Payload domain (the server's host name).
@@ -354,9 +383,12 @@ pub struct Session {
     /// The upstream route every control-server connection follows,
     /// captured at registration; a route change applies to the next
     /// registration.
-    route: webprobe_upstream::upstream::UpstreamConfig,
+    pub(crate) route: webprobe_upstream::upstream::UpstreamConfig,
     /// Talk to the server over unencrypted HTTP.
     plain: bool,
+    /// The server setting it was registered with, and when (Unix seconds).
+    setting: String,
+    created: u64,
 }
 
 /// One line of "Run health check ...": what was tried and how it went.
@@ -520,6 +552,7 @@ impl Session {
         control: &Control,
     ) -> Result<Self, RegisterError> {
         use rsa::pkcs8::EncodePublicKey;
+        let setting = server.trim();
         let (host, port) = control.address(server)?;
         let (server, _) = parse_server(server)?;
         if let Some(t) = token {
@@ -545,6 +578,8 @@ impl Session {
             key,
             route: route.clone(),
             plain: control.plain,
+            setting: setting.to_string(),
+            created: now_secs(),
         };
         let body = serde_json::json!({
             "public-key": B64.encode(pem.as_bytes()),
@@ -563,6 +598,60 @@ impl Session {
             )));
         }
         Ok(s)
+    }
+
+    /// What a later run needs to ask about this session's ids again.
+    pub fn save(&self) -> Option<SavedSession> {
+        use rsa::pkcs8::EncodePrivateKey;
+        let der = self.key.to_pkcs8_der().ok()?;
+        Some(SavedSession {
+            server: self.setting.clone(),
+            correlation_id: self.cid.clone(),
+            secret: self.secret.clone(),
+            private_key: B64.encode(der.as_bytes()),
+            created: self.created,
+        })
+    }
+
+    /// The session `saved` kept, to be polled. Nothing is sent.
+    pub fn restore(
+        saved: &SavedSession,
+        token: Option<&str>,
+        route: &webprobe_upstream::upstream::UpstreamConfig,
+        control: &Control,
+    ) -> Result<Self, RegisterError> {
+        use rsa::pkcs8::DecodePrivateKey;
+        let (host, port) = control.address(&saved.server)?;
+        let (server, _) = parse_server(&saved.server)?;
+        if let Some(t) = token {
+            check_token(t.trim())?;
+        }
+        // Both go into the request line of a poll.
+        let plain_word = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if !plain_word(&saved.correlation_id) || !plain_word(&saved.secret) {
+            return Err(RegisterError::Key("the saved session is damaged".into()));
+        }
+        let key = B64
+            .decode(&saved.private_key)
+            .ok()
+            .and_then(|der| rsa::PrivateKey::from_pkcs8_der(&der).ok())
+            .ok_or_else(|| RegisterError::Key("the saved session's key is damaged".into()))?;
+        Ok(Self {
+            server,
+            host,
+            port,
+            token: token
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string),
+            cid: saved.correlation_id.clone(),
+            secret: saved.secret.clone(),
+            key,
+            route: route.clone(),
+            plain: control.plain,
+            setting: saved.server.clone(),
+            created: saved.created,
+        })
     }
 
     fn request(
@@ -738,6 +827,42 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::net::TcpListener;
+
+    #[test]
+    fn a_saved_session_is_restored_with_its_key() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = std::io::Write::write_all(
+                &mut stream,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+            );
+        });
+        let route = webprobe_upstream::upstream::UpstreamConfig::default();
+        let control = Control {
+            plain: true,
+            location: String::new(),
+        };
+        let setting = format!("127.0.0.1:{port}");
+        let session = Session::register_over(&setting, None, &route, &control).unwrap();
+        server.join().unwrap();
+        let saved = session.save().unwrap();
+        let back = Session::restore(&saved, None, &route, &control).unwrap();
+        assert_eq!(back.save().unwrap(), saved);
+        assert_eq!(
+            (back.cid.as_str(), &back.key),
+            (session.cid.as_str(), &session.key)
+        );
+        // What goes into the request line is checked.
+        let mut bad = saved.clone();
+        bad.secret = "a&id=b".into();
+        assert!(Session::restore(&bad, None, &route, &control).is_err());
+        bad = saved;
+        bad.private_key = "AAAA".into();
+        assert!(Session::restore(&bad, None, &route, &control).is_err());
+    }
 
     /// #887: a token with CR, LF or another control character is refused
     /// before anything is sent, so it cannot add headers to the request.
