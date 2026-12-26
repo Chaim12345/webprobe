@@ -12,6 +12,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use webprobe_scan_state::scan_run::Counting;
 
+pub(crate) mod sign_up;
+
 pub use crate::cdp::CdpError;
 use crate::crawl_browser::{Running, StartError};
 use crate::crawled_pages::Way;
