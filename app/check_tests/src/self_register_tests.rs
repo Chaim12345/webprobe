@@ -151,4 +151,15 @@ fn no_account_is_made_when_it_is_off_or_there_is_a_session() {
         assert!(jar.set_cookie("127.0.0.1", "/", "sid=mine; Path=/", 1_800_000_000));
     });
     assert_eq!(events, ["skipped"], "{seen:?}");
+    let (seen, events) = crawl(Answer::Redirect, |shared, _| {
+        shared.session.rules.lock().push(crate::net::SessionRule {
+            enabled: true,
+            name: "token".into(),
+            action: "set header".into(),
+            value: "Authorization: Bearer mine".into(),
+            tools: vec!["Scanner".into()],
+            ..Default::default()
+        });
+    });
+    assert_eq!(events, ["skipped"], "{seen:?}");
 }

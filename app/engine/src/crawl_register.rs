@@ -204,10 +204,11 @@ impl Account {
                 _ => {}
             }
         }
-        if !named && !mailed {
-            if let Some(field) = form.spec.fields.iter_mut().find(|f| f.kind == "text") {
-                field.value = self.username.clone();
-            }
+        if !named
+            && !mailed
+            && let Some(field) = form.spec.fields.iter_mut().find(|f| f.kind == "text")
+        {
+            field.value = self.username.clone();
         }
         if mailed && !named {
             self.email.clone()
@@ -254,7 +255,17 @@ pub(crate) fn sign_up(shared: &Arc<Shared>, start_url: &str) -> Option<SignUp> {
     let origin = crate::crawl::origin_of(start_url)?;
     let (scheme, authority) = origin.split_once("://")?;
     let https = scheme == "https";
-    let (host, _) = net::split_h_p(authority, if https { 443 } else { 80 });
+    let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
+    let request = format!("GET / HTTP/1.1\r\nHost: {authority}\r\n\r\n");
+    if net::session_rule_takes(shared, "Scanner", (&host, port, https), request.as_bytes()) {
+        shared.event(
+            Level::Info,
+            "crawl.register.skipped",
+            "No sign-up: a session handling rule of the Scanner applies to this host",
+            &[],
+        );
+        return None;
+    }
     {
         // A session the tester has, from browsing through the proxy or from
         // a session rule, is not to be replaced.

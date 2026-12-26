@@ -480,6 +480,15 @@ fn rule_applies(
 }
 
 /// Why `rule` is not for this request of `tool`; None when it is.
+/// Whether any session rule of `tool` takes this request, so that the request
+/// gets its session from the rule.
+pub fn session_rule_takes(shared: &Shared, tool: &str, at: (&str, u16, bool), req: &[u8]) -> bool {
+    let rules = shared.session.rules.lock().clone();
+    rules
+        .iter()
+        .any(|rule| rule_skipped(shared, rule, tool, at, req).is_none())
+}
+
 fn rule_skipped(
     shared: &Shared,
     rule: &SessionRule,

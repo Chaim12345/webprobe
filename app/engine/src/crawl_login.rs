@@ -45,6 +45,15 @@ crate::net::tool_slot!(
     Accounts(webprobe_support::sync::Mutex<std::collections::HashMap<u64, LoginCredentials>>)
 );
 
+crate::net::tool_slot!(
+    /// One sign-in again at a time, with audits side by side.
+    Relogin(webprobe_support::sync::Mutex<()>)
+);
+
+pub(crate) fn relogin_lock(shared: &Shared) -> Relogin {
+    shared.tool_state.get_or_insert()
+}
+
 fn accounts(shared: &Shared) -> Accounts {
     shared.tool_state.get_or_insert()
 }
