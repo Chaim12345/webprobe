@@ -1853,7 +1853,12 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
         IpKind::Multipart { .. } | IpKind::PathFolder(_) | IpKind::PathFilename(_) => {
             inject(req, ip, payload)
         }
-        IpKind::Query | IpKind::Body | IpKind::Cookie => inject(
+        IpKind::Query | IpKind::Body => inject(
+            req,
+            ip,
+            &encode_keeping_value(ip, payload, encode_form_payload),
+        ),
+        IpKind::Cookie => inject(
             req,
             ip,
             &encode_keeping_value(ip, payload, encode_query_payload),
@@ -1996,7 +2001,7 @@ fn encode_payload_bytes(kind: &IpKind, payload: &[u8]) -> Vec<u8> {
         out
     };
     match kind {
-        IpKind::Query | IpKind::Body => by_runs(&encode_query_payload, High::Percent),
+        IpKind::Query | IpKind::Body => by_runs(&encode_form_payload, High::Percent),
         IpKind::Cookie => by_runs(&|s| cookie_value(&encode_query_payload(s)), High::Percent),
         // header_value decodes the query encoding back; a byte above ASCII
         // is sent as that byte, as Burp sends a header's ISO-8859-1 text.
@@ -2286,6 +2291,30 @@ mod tests {
         assert!(sent("c").contains("Cookie: c=x%2By'; d"), "{}", sent("c"));
     }
 
+    /// #2231: a server reads a bare `+` in a query or form value as a space.
+    #[test]
+    fn a_plus_in_a_query_or_form_payload_is_sent_encoded() {
+        let req = "POST /s?q=a+b HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\nn=1";
+        let pts = insertion_points(req);
+        let sent = |name: &str, payload: &str| {
+            let p = pts
+                .iter()
+                .find(|p| p.name == name && p.parent.is_none())
+                .unwrap();
+            let out = inject_payload_bytes(req, p, payload.as_bytes());
+            assert_eq!(out, inject_payload(req, p, payload).into_bytes());
+            String::from_utf8(out).unwrap()
+        };
+        assert!(sent("n", "1'+x+'").ends_with("\r\n\r\nn=1'%2Bx%2B'"));
+        assert!(sent("q", "'+x").starts_with("POST /s?q='%2Bx "));
+        // The request's own `+` is its space, and stays as it was written.
+        let kept = format!(
+            "{}+x",
+            pts.iter().find(|p| p.name == "q").unwrap().decoded_value()
+        );
+        assert!(sent("q", &kept).starts_with("POST /s?q=a+b%2Bx "));
+    }
+
     /// A value inside another value (a form body in a JSON string) is
     /// treated the same way.
     #[test]
@@ -2307,7 +2336,7 @@ mod tests {
             ("a%2Bb", "%2e%2e%2f", "%2e%2e%2f"),
             ("%25", "%2e%2e%2f", "%2e%2e%2f"),
             ("100%25", "100%25%26x", "100%25%26x"),
-            ("e%2B", "x%2e+", "x%2e+"),
+            ("e%2B", "x%2e+", "x%2e%2B"),
             ("a%2Bb", "a+b%00%0d%0aX: y", "a%2Bb%00%0d%0aX:%20y"),
             ("a%2Bb", "a+b%253cscript%253e", "a%2Bb%253cscript%253e"),
             ("1", "\u{c0}\u{ae}\u{c0}\u{af}", "%C0%AE%C0%AF"),

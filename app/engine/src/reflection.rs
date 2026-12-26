@@ -35,6 +35,7 @@ pub fn echoed_forms(payload: &str) -> Vec<String> {
         payload.to_string(),
         util::html_encode(payload),
         crate::scan::encode_query_payload(payload),
+        crate::scan::encode_form_payload(payload),
         util::encode_url_param(payload),
         payload.replace(' ', "+"),
         // Everything but unreserved characters, as a strict encoder writes it.
