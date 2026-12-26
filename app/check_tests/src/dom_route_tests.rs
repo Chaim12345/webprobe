@@ -23,7 +23,7 @@ fn hash_routes_are_probed_against_live_browser() {
     webprobe_core::register_runtime();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, move |_, path, _| {
-        let (status, text) = if path == "/" {
+        let (status, text) = if path.split('?').next() == Some("/") {
             ("200 OK", APP)
         } else {
             ("404 Not Found", "")
