@@ -226,8 +226,8 @@ pub const READ_ERROR_PREFIX: &str = "read: ";
 pub(super) struct SendConn<'a> {
     conn: &'a mut UpstreamConn,
     timeout_ms: Option<u64>,
-    /// For the first read: whose turn it is when that takes long, and how
-    /// long the read may take in all.
+    /// For the first read of a scan's request on a new connection, and how long
+    /// that may take in all.
     patience: Option<(&'a Patience<'a>, u64)>,
 }
 
@@ -264,40 +264,40 @@ impl Read for SendConn<'_> {
         };
         let tcp = self.conn.tcp().try_clone()?;
         let got = patiently(patience, &tcp, whole, || self.conn.read(buf));
-        patience.answered(false);
+        if matches!(&got, Ok(n) if *n > 0) {
+            patience.answered();
+        }
         got
     }
 }
 
-/// `read` from the connection of `tcp` with a pause after `patience`'s wait.
-/// All of it takes no longer than `whole` milliseconds without a byte.
+/// `read` from the connection of `tcp` in the turns of `patience`. It takes no
+/// longer than `whole` milliseconds, or as long as it does for zero.
 fn patiently<T>(
     patience: &Patience<'_>,
     tcp: &std::net::TcpStream,
     whole: u64,
     mut read: impl FnMut() -> std::io::Result<T>,
 ) -> std::io::Result<T> {
-    let wait = patience.wait().as_millis() as u64;
-    // Zero is no limit.
-    if whole != 0 && whole <= wait {
-        return read();
-    }
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
+    let started = std::time::Instant::now();
     let limit = |ms| tcp.set_read_timeout(webprobe_support::dns::socket_timeout(ms));
-    limit(wait)?;
-    let got = read();
-    let late = |e: &std::io::Error| {
-        use std::io::ErrorKind::{TimedOut, WouldBlock};
-        matches!(e.kind(), TimedOut | WouldBlock)
-    };
-    if !got.as_ref().is_err_and(late) {
-        limit(whole)?;
-        return got;
+    loop {
+        let spent = started.elapsed().as_millis() as u64;
+        let left = match whole {
+            0 => u64::MAX,
+            whole => whole.saturating_sub(spent).max(1),
+        };
+        let turn = patience.turn().as_millis() as u64;
+        limit(turn.min(left))?;
+        let got = read();
+        let late = matches!(&got, Err(e) if matches!(e.kind(), TimedOut | WouldBlock));
+        if !late || left <= turn {
+            limit(whole)?;
+            return got;
+        }
+        patience.next();
     }
-    patience.run_out();
-    limit(whole.saturating_sub(wait))?;
-    let got = read();
-    limit(whole)?;
-    got
 }
 
 impl Write for SendConn<'_> {
@@ -463,7 +463,7 @@ pub fn send_inner(
     // Retire on error and let the caller decide whether another send is safe.
     #[cfg(test)]
     scanner_send_admission(shared)?;
-    let patience = (keep_alive && !reused)
+    let patience = (!reused)
         .then(|| Patience::new(shared, ctx, (host, port)))
         .flatten();
     let mut conn = SendConn::for_send(&mut stream, ctx)
@@ -1121,7 +1121,7 @@ pub fn send_tls_inner(
     // Fresh connections settle ALPN during the handshake; if the server chose
     // h2, run this request through the HTTP/2 client (pooled connections are
     // always HTTP/1.x — the h2 path returns without pooling).
-    let patience = (keep_alive && !reused)
+    let patience = (!reused)
         .then(|| Patience::new(shared, ctx, (host, port)))
         .flatten();
     let alpn_h2 = !reused
@@ -1132,8 +1132,9 @@ pub fn send_tls_inner(
                     Some((patience, tcp)) => {
                         let whole = webprobe_support::dns::read_timeout_ms_for(ctx.waits());
                         let shake = || tls.conn.complete_io(&mut tls.sock);
-                        let _ = patiently(patience, &tcp, whole, shake);
-                        patience.answered(true);
+                        if patiently(patience, &tcp, whole, shake).is_ok() {
+                            patience.answered();
+                        }
                     }
                     None => {
                         let _ = tls.conn.complete_io(&mut tls.sock);

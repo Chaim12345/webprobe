@@ -11,9 +11,9 @@
 //!   out once more on a new connection: to the checks "no answer" says
 //!   something of the target. ([`stale`])
 //! * A server with few workers gives each to a connection for as long as that
-//!   is open. Our idle ones then keep our other requests waiting. A request on
-//!   a new connection that has no answer after a while closes the idle ones
-//!   ([`Patience`]).
+//!   is open. Our idle ones then keep our other requests waiting, timed probes
+//!   too. A request on a new connection that has no answer after a while asks
+//!   for the idle ones to be closed ([`Patience`]).
 //!
 //! A host where this goes on happening has no kept connections for a while.
 
@@ -40,10 +40,18 @@ pub(crate) enum ScanConn {
 }
 
 /// How long a request on a new connection waits for its answer before it asks
-/// whether our kept connections are in its way, the first and the second time.
-/// A page that always takes the same time fits one of the two at most, see
-/// [`Patience::answered`].
+/// for our kept connections to go, the first and the second time that they were
+/// in its way. A page that always takes the same time is answered soon after
+/// one of the two at most, so it is not taken for that.
 const WAITS: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(1500)];
+/// The same for a host where asking has not helped [`MISSES`] times: its pages
+/// are slow, and each time costs the others their connections.
+const LONG_WAITS: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(8)];
+const MISSES: u32 = 3;
+/// How long a request asks at most, and how long until it asks again: another
+/// connection may be kept in its way since.
+const ASKS: Duration = Duration::from_millis(500);
+const AGAIN: Duration = Duration::from_secs(5);
 /// How long a host has no kept connections once they were found to do harm.
 const OFF: Duration = Duration::from_secs(600);
 /// From so many connections on that were closed under a request, and when they
@@ -60,8 +68,9 @@ struct Host {
     kept: Option<Instant>,
     /// Requests that wait for the kept connections to go.
     waiting: u32,
-    /// How often they were what a request waited for.
+    /// How often they were what a request waited for, and how often not.
     strikes: usize,
+    misses: u32,
     off: Option<Instant>,
 }
 
@@ -161,11 +170,26 @@ pub(super) fn may_keep(shared: &Shared, ctx: &SendContext, host: &str, port: u16
     }
 }
 
-/// A connection to the host is kept from here on.
+/// A connection to the host was put in the pool.
 pub(super) fn kept(shared: &Shared, ctx: &SendContext, host: &str, port: u16) {
-    if ctx.scan_conn != ScanConn::Project {
-        with(shared, host, port, |h| h.kept = Some(Instant::now()));
+    if ctx.scan_conn == ScanConn::Project {
+        return;
     }
+    let unwanted = with(shared, host, port, |h| {
+        h.kept = Some(Instant::now());
+        h.is_off() || h.waiting > 0
+    });
+    // A request asked for them to go after [`may_keep`] was read: it may have
+    // emptied the pool before this one was in it.
+    if unwanted {
+        close_idle(shared, host, port);
+    }
+}
+
+fn close_idle(shared: &Shared, host: &str, port: u16) {
+    let pools = [&shared.egress.pool, &shared.egress.tls_pool];
+    let closed = pools.map(|pool| pool.lock().take_host(host, port));
+    drop(closed);
 }
 
 /// The error of a connection that ended before the answer began.
@@ -215,14 +239,16 @@ pub(super) fn stale(
     })
 }
 
-/// A request on a new connection that waits for its answer.
+/// A request on a new connection that waits for its answer. It waits, asks for
+/// a moment that no connection is kept, waits longer, asks again, and so on.
 pub(super) struct Patience<'a> {
     shared: &'a Shared,
     at: (&'a str, u16),
-    /// Which of [`WAITS`].
+    /// The [`Host::strikes`] it began with.
     level: usize,
-    /// Since when no connection is kept for its sake.
-    asked: std::cell::Cell<Option<Instant>>,
+    wait: std::cell::Cell<Duration>,
+    /// While it asks: whether there were connections to close.
+    asking: std::cell::Cell<Option<bool>>,
 }
 
 impl<'a> Patience<'a> {
@@ -231,71 +257,79 @@ impl<'a> Patience<'a> {
         ctx: &SendContext,
         at: (&'a str, u16),
     ) -> Option<Patience<'a>> {
-        if !matches!(ctx.scan_conn, ScanConn::Kept | ScanConn::KeptNew) {
+        let on = shared
+            .conn
+            .keep_alive
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if !on || ctx.scan_conn == ScanConn::Project {
             return None;
         }
-        let level = with(shared, at.0, at.1, |h| (!h.is_off()).then_some(h.strikes))?;
-        (level < WAITS.len()).then(|| Patience {
+        let (level, misses) = with(shared, at.0, at.1, |h| {
+            (!h.is_off()).then_some((h.strikes, h.misses))
+        })?;
+        let waits = if misses < MISSES { WAITS } else { LONG_WAITS };
+        let wait = std::cell::Cell::new(*waits.get(level)?);
+        Some(Patience {
             shared,
             at,
             level,
-            asked: Default::default(),
+            wait,
+            asking: Default::default(),
         })
     }
 
-    /// How long to wait before [`Self::run_out`].
-    pub(super) fn wait(&self) -> Duration {
-        WAITS[self.level]
+    /// How long to wait for the answer before [`Self::next`].
+    pub(super) fn turn(&self) -> Duration {
+        match self.asking.get() {
+            Some(_) => ASKS.min(self.wait.get() / 2),
+            None => self.wait.get(),
+        }
     }
 
-    /// No answer yet: close the idle connections to the host, and keep none
-    /// until this request is answered.
-    pub(super) fn run_out(&self) {
-        let any = with(self.shared, self.at.0, self.at.1, |h| {
-            let any = h
-                .kept
-                .is_some_and(|at| at.elapsed() < super::egress_state::IdleConns::MAX_IDLE);
-            h.waiting += u32::from(any);
-            any
-        });
-        if any {
-            self.asked.set(Some(Instant::now()));
-            let egress = &self.shared.egress;
-            let closed = [&egress.pool, &egress.tls_pool]
-                .map(|pool| pool.lock().take_host(self.at.0, self.at.1));
-            drop(closed);
+    /// No answer in this turn.
+    pub(super) fn next(&self) {
+        if let Some(any) = self.asking.take() {
+            // They are gone, and it was not that.
+            with(self.shared, self.at.0, self.at.1, |h| {
+                h.waiting = h.waiting.saturating_sub(1);
+                h.misses = h.misses.saturating_add(u32::from(any));
+            });
+            self.wait.set(AGAIN);
+            return;
         }
+        let any = with(self.shared, self.at.0, self.at.1, |h| {
+            h.waiting += 1;
+            h.kept
+                .is_some_and(|at| at.elapsed() < super::egress_state::IdleConns::MAX_IDLE)
+        });
+        self.asking.set(Some(any));
+        close_idle(self.shared, self.at.0, self.at.1);
     }
 
     /// The answer has begun, or the handshake of a new connection is done.
     ///
-    /// When it comes soon after our connections went, they were in its way. So
-    /// it looks when the page takes a little longer than the wait, too: they
-    /// are given up only when it is the same after the second, longer wait,
-    /// and no fixed time is a little longer than both. A handshake waits for
-    /// no page, so there the first time is enough.
-    pub(super) fn answered(&self, handshake: bool) {
-        let Some(asked) = self.asked.take() else {
+    /// When it comes while this asks, our connections were in its way. So it
+    /// looks when the page takes a little longer than the wait, too: they are
+    /// given up only when it is the same after the second, longer wait.
+    pub(super) fn answered(&self) {
+        let Some(any) = self.asking.take() else {
             return;
         };
-        let soon = asked.elapsed() <= self.wait() / 2;
         let off = with(self.shared, self.at.0, self.at.1, |h| {
             h.waiting = h.waiting.saturating_sub(1);
-            if soon && h.strikes == self.level {
-                h.strikes = if handshake {
-                    WAITS.len()
-                } else {
-                    h.strikes + 1
-                };
+            if any && h.strikes == self.level {
+                h.strikes += 1;
             }
             let now = h.strikes >= WAITS.len() && !h.is_off();
             if now {
                 h.off = Some(Instant::now());
                 h.strikes = 0;
+                h.misses = 0;
             }
             now
         });
         if off {
+            close_idle(self.shared, self.at.0, self.at.1);
             self.shared.log(&format!(
                 "Scanner: {}:{} serves few connections at a time; none is kept there now",
                 self.at.0, self.at.1
@@ -307,7 +341,7 @@ impl<'a> Patience<'a> {
 impl Drop for Patience<'_> {
     /// A request that got no answer says nothing of the host.
     fn drop(&mut self) {
-        if self.asked.take().is_some() {
+        if self.asking.take().is_some() {
             with(self.shared, self.at.0, self.at.1, |h| {
                 h.waiting = h.waiting.saturating_sub(1);
             });

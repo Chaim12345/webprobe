@@ -213,6 +213,38 @@ fn our_kept_connections_do_not_hold_up_a_server_with_one_worker() {
     assert!(with(&shared, "127.0.0.1", port, |h| h.is_off() && h.waiting == 0));
 }
 
+/// Nor a timed probe, which has a connection of its own: what it waits would
+/// be taken for the target's delay.
+#[test]
+fn our_kept_connection_does_not_delay_a_timed_probe_for_long() {
+    let (port, _) = server(|_, mut s| {
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        while request(&mut s).is_some() {
+            answer(&mut s);
+        }
+    });
+    let shared = suite();
+    let timed = SendContext {
+        response_timeout_ms: Some(10_000),
+        ..SendContext::capture()
+    };
+    let raw = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let took: Vec<Duration> = (0..3)
+        .map(|_| {
+            assert!(ok(&send(&shared, port, "/")));
+            let started = Instant::now();
+            let raw = raw.as_bytes();
+            let up =
+                crate::resource_pool::pooled_with(&shared, &timed, false, "127.0.0.1", port, raw);
+            assert!(ok(&up), "{:?}", up.error);
+            started.elapsed()
+        })
+        .collect();
+    assert!(took[0] < WAITS[0] * 3, "{took:?}");
+    assert!(took[1] < WAITS[1] * 2, "{took:?}");
+    assert!(took[2] < WAITS[0], "none is kept there now: {took:?}");
+}
+
 /// A page that takes longer than the first wait is no sign of that, however
 /// often it is asked for.
 #[test]
