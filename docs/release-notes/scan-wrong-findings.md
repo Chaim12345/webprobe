@@ -28,3 +28,6 @@ A comparison with Burp, page by page, showed these (#2183):
 - **Cross-site scripting (reflected)** behind a NUL byte says what happened: a
   page that answers the byte with an error printing the value was described as
   a file name check that stops at the byte.
+- A **DOM-based** finding whose data comes from `window.name` or
+  `document.referrer` names that source and who can set it. It said that the
+  data came from the URL.

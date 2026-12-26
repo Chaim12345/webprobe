@@ -591,12 +591,7 @@ macro_rules! dom_family_check {
                             ),
                         )
                     } else {
-                        let provenance_note = match hit.source.as_str() {
-                            "location.hash" => "location.hash",
-                            "location.search" => "location.search",
-                            "location.hash+location.search" => "location.hash and location.search",
-                            _ => "the URL (query or fragment; part not attributable)",
-                        };
+                        let (provenance_note, set_by) = source_words(&hit.source);
                         let served_note = if also_served.contains(&hit.sink_value) {
                             "<br><br>The server's response also contains the value, so the script may have read it from the page and not from the URL."
                         } else {
@@ -605,7 +600,7 @@ macro_rules! dom_family_check {
                         (
                             $issue,
                             format!(
-                                "The application may be vulnerable to {}. Data is read from <b>{}</b> and passed to <b>{}</b>.<br><br>The source value <b>{}</b> reached the sink as <b>{}</b>.{served_note}",
+                                "The application may be vulnerable to {}. Data is read from <b>{}</b>{set_by} and passed to <b>{}</b>.<br><br>The source value <b>{}</b> reached the sink as <b>{}</b>.{served_note}",
                                 $family,
                                 util::html_encode(provenance_note),
                                 util::html_encode(&hit.sink),
@@ -664,6 +659,36 @@ fn template_marker() -> (String, (String, String)) {
         format!("{{{{{a}*{b}}}}}{x}{{{{!wp}}}}{y}"),
         ((a * b).to_string(), format!("{x}{y}")),
     )
+}
+
+/// How a finding names the source of a hit, and who else can set it when it
+/// is no part of the page's own URL.
+fn source_words(source: &str) -> (&'static str, &'static str) {
+    match source {
+        "location.hash" => ("location.hash", ""),
+        "location.search" => ("location.search", ""),
+        "location.hash+location.search" => ("location.hash and location.search", ""),
+        "window.name" => (
+            "window.name",
+            ", which another site sets when it opens this page in a window or a frame,",
+        ),
+        "document.referrer" => (
+            "document.referrer",
+            ", which holds the address of the page with the link to this one,",
+        ),
+        _ => ("the URL (query or fragment; part not attributable)", ""),
+    }
+}
+
+#[test]
+fn a_source_outside_the_url_is_not_called_the_url() {
+    for source in ["window.name", "document.referrer"] {
+        let (name, set_by) = source_words(source);
+        assert_eq!(name, source);
+        assert!(!set_by.is_empty(), "{source}");
+    }
+    assert_eq!(source_words("location.search"), ("location.search", ""));
+    assert!(source_words("unknown").0.starts_with("the URL"));
 }
 
 /// The token as every existing query value carries it: `tok_s` and one more
