@@ -24,8 +24,9 @@ use webprobe_support::util;
 
 // Phase 1 crate split: link, URL and form helpers live in webprobe-crawl.
 pub use webprobe_crawl::crawl::{
-    FormField, FormSpec, crawl_links, fill_and_submit_js, form_plan, link_targets, location_key,
-    normalise_request, origin_of, redirect_targets, robots_paths, same_origin, sitemap_locs,
+    FormField, FormSpec, SUBMITS_JS, crawl_links, fill_and_submit_js, form_plan, further_buttons, link_targets,
+    location_key, normalise_request, origin_of, redirect_targets, robots_paths, same_origin,
+    sitemap_locs,
 };
 
 /// Should an item be audited? Static images and fonts are crawled but not
@@ -2689,9 +2690,14 @@ const FORMS_JS: &str = r#"(() => {
       const type = (tag === 'input' ? (e.getAttribute('type') || 'text') : tag).toLowerCase();
       const opts = tag === 'select' ? Array.from(e.options).map(o => o.value) : [];
       const sel = tag === 'select' ? e.value : '';
-      fields.push({name: e.name, type, value: tag === 'select' ? sel : (e.value || ''), opts});
+      const limit = n => e.getAttribute(n) || '';
+      fields.push({name: e.name, type, value: tag === 'select' ? sel : (e.value || ''), opts,
+        min: limit('min'), max: limit('max'), minlength: limit('minlength'), maxlength: limit('maxlength')});
     });
-    out.push({index: out.length, action: f.action || location.href, method: (f.getAttribute('method') || 'get').toUpperCase(), fields});
+    const buttons = Array.from(f.querySelectorAll('button, input[type=submit], input[type=image]'))
+      .filter(SUBMITS)
+      .map(b => [b.name, b.value, b.innerText, b.getAttribute('aria-label')].join(' ').slice(0, 200));
+    out.push({index: out.length, action: f.action || location.href, method: (f.getAttribute('method') || 'get').toUpperCase(), fields, buttons});
   });
   return JSON.stringify(out);
 })()"#;
@@ -3667,7 +3673,7 @@ fn crawl_in<P: CrawlPage>(
             // action + method + field set.
             let r = cdp.call(
                 "Runtime.evaluate",
-                serde_json::json!({"expression": FORMS_JS, "returnByValue": true}),
+                serde_json::json!({"expression": FORMS_JS.replace("SUBMITS", SUBMITS_JS), "returnByValue": true}),
             );
             let specs: Vec<FormSpec> = r
                 .ok()
@@ -3700,7 +3706,9 @@ fn crawl_in<P: CrawlPage>(
                 }
                 // Burp's crawler fills and submits in the browser, twice
                 // (filled, then as-is), each on a fresh load of the page.
-                for filled in [true, false] {
+                // Each further button sends something of its own.
+                let further = further_buttons(&f).into_iter().map(|b| (true, b));
+                for (filled, button) in [(true, 0), (false, 0)].into_iter().chain(further) {
                     if cdp
                         .call("Page.navigate", serde_json::json!({"url": url}))
                         .is_err()
@@ -3709,11 +3717,14 @@ fn crawl_in<P: CrawlPage>(
                     }
                     cdp.settle(1500, true);
                     let first_request = cdp.seen.len();
-                    let js = fill_and_submit_js(f.index, &form_plan(&f, filled, &origin));
+                    let plan = form_plan(&f, filled, &origin);
+                    let js = fill_and_submit_js(f.index, &plan, button);
                     let _ = cdp.call("Runtime.evaluate", serde_json::json!({"expression": js}));
                     cdp.settle(1500, false);
                     cdp.collect_bodies(&origin);
-                    let action = if filled {
+                    let action = if button > 0 {
+                        "Submitted a form with another button"
+                    } else if filled {
                         "Submitted a form, filled in"
                     } else {
                         "Submitted a form as it was"
@@ -3982,7 +3993,7 @@ mod browser_resp_tests {
             name: name.into(),
             kind: kind.into(),
             value: value.into(),
-            opts: vec![],
+            ..Default::default()
         }
     }
 
@@ -4007,6 +4018,7 @@ mod browser_resp_tests {
                 field("size", "radio", "l"),
                 field("email", "text", ""),
             ],
+            buttons: vec![],
         };
         let p = form_plan(&f, true, o);
         let get = |i: usize| p.iter().find(|x| x.0 == i).cloned();
@@ -4020,7 +4032,7 @@ mod browser_resp_tests {
         // SPA inputs typed "text" but named email get an address.
         assert!(get(9).unwrap().1.ends_with("@example.com"));
         assert!(form_plan(&f, false, o).is_empty());
-        let js = fill_and_submit_js(2, &p);
+        let js = fill_and_submit_js(2, &p, 0);
         assert!(js.contains("})(2, [[0,"));
     }
 

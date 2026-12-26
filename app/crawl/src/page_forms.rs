@@ -168,6 +168,7 @@ fn forms(html: &str) -> Vec<PageForm> {
                             .get("method")
                             .map_or("GET".into(), |m| m.trim().to_ascii_uppercase()),
                         fields: Vec::new(),
+                        buttons: Vec::new(),
                     },
                     encoding,
                 });
@@ -191,7 +192,17 @@ fn forms(html: &str) -> Vec<PageForm> {
                     name: tag.get("name").unwrap_or_default().to_string(),
                     kind,
                     value,
-                    opts: Vec::new(),
+                    // A button's own words, to tell what it does.
+                    opts: if tag.name == "button" {
+                        let text = &html[i..end_tag(html, i, "button")];
+                        vec![text.chars().take(200).collect()]
+                    } else {
+                        Vec::new()
+                    },
+                    min: tag.get("min").unwrap_or_default().to_string(),
+                    max: tag.get("max").unwrap_or_default().to_string(),
+                    minlength: tag.get("minlength").unwrap_or_default().to_string(),
+                    maxlength: tag.get("maxlength").unwrap_or_default().to_string(),
                 });
             }
             "select" => {
@@ -199,7 +210,7 @@ fn forms(html: &str) -> Vec<PageForm> {
                     name: tag.get("name").unwrap_or_default().to_string(),
                     kind: "select".into(),
                     value: String::new(),
-                    opts: Vec::new(),
+                    ..Default::default()
                 };
                 let off = tag.get("disabled").is_some();
                 select = Some((field, tag.get("form").map(str::to_string), off));
@@ -235,7 +246,7 @@ fn forms(html: &str) -> Vec<PageForm> {
     }
     for (id, field) in elsewhere {
         if let Some(form) = ids.get(&id) {
-            out[*form].spec.fields.push(field);
+            add(&mut out[*form].spec, field);
         }
     }
     out
@@ -254,9 +265,18 @@ fn place(
     }
     match (names, open) {
         (Some(id), _) => elsewhere.push((id.to_string(), field)),
-        (None, Some(form)) => out[form].spec.fields.push(field),
+        (None, Some(form)) => add(&mut out[form].spec, field),
         (None, None) => {}
     }
+}
+
+fn add(spec: &mut FormSpec, field: FormField) {
+    if field.kind == "submit" {
+        let text = field.opts.first().map_or("", String::as_str);
+        spec.buttons
+            .push(format!("{} {} {text}", field.name, field.value));
+    }
+    spec.fields.push(field);
 }
 
 /// The forms of the page at `req_path` of `origin`, with the action made
@@ -297,17 +317,18 @@ pub fn page_forms(origin: &str, req_path: &str, resp: &[u8]) -> Vec<PageForm> {
 
 impl PageForm {
     /// What the form sends, filled in as the browser's crawl fills it and
-    /// submitted with its first submit button.
-    fn entries(&self, origin: &str) -> Vec<(&FormField, String)> {
+    /// submitted with its submit button number `button`.
+    fn entries(&self, origin: &str, button: usize) -> Vec<(&FormField, String)> {
         let plan = form_plan(&self.spec, true, origin);
-        let mut submitted = false;
+        let mut submits = 0;
         let mut out = Vec::new();
         for (i, field) in self.spec.fields.iter().enumerate() {
             let filled = plan.iter().find(|(at, ..)| *at == i);
             let value = match field.kind.as_str() {
                 "reset" | "button" | "image" => continue,
                 "submit" => {
-                    if std::mem::replace(&mut submitted, true) {
+                    submits += 1;
+                    if submits != button + 1 {
                         continue;
                     }
                     field.value.clone()
@@ -329,8 +350,18 @@ impl PageForm {
     /// The request the form sends from the page at `page` (its URL), as a raw
     /// request, with the path and query it goes to.
     pub fn request(&self, origin: &str, page: &str) -> Option<(String, Vec<u8>)> {
+        self.request_with(origin, page, 0)
+    }
+
+    /// The same, sent with submit button number `button`.
+    pub fn request_with(
+        &self,
+        origin: &str,
+        page: &str,
+        button: usize,
+    ) -> Option<(String, Vec<u8>)> {
         let mut action = url::Url::parse(&self.spec.action).ok()?;
-        let entries = self.entries(origin);
+        let entries = self.entries(origin, button);
         let encoded = || {
             let mut out = url::form_urlencoded::Serializer::new(String::new());
             for (field, value) in &entries {

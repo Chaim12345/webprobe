@@ -84,7 +84,7 @@ pub fn normalise_request(raw: &[u8]) -> Vec<u8> {
     util::update_content_length(&raw)
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
 pub struct FormField {
     pub name: String,
     #[serde(rename = "type")]
@@ -93,6 +93,15 @@ pub struct FormField {
     pub value: String,
     #[serde(default)]
     pub opts: Vec<String>,
+    /// The limits the page puts on what is filled in; empty when it sets none.
+    #[serde(default)]
+    pub min: String,
+    #[serde(default)]
+    pub max: String,
+    #[serde(default)]
+    pub minlength: String,
+    #[serde(default)]
+    pub maxlength: String,
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -102,6 +111,52 @@ pub struct FormSpec {
     pub action: String,
     pub method: String,
     pub fields: Vec<FormField>,
+    /// What each submit button of the form says of itself (name, value,
+    /// text), in the order of the page.
+    #[serde(default)]
+    pub buttons: Vec<String>,
+}
+
+/// JavaScript: whether `b` submits its form. Read from the attribute, since
+/// not every engine reports `type` for a `<button>` that names none.
+pub const SUBMITS_JS: &str = r#"b => !b.disabled && ['submit', 'image'].includes(
+    (b.getAttribute('type') || (b.tagName === 'BUTTON' ? 'submit' : '')).toLowerCase())"#;
+
+/// Each further submit button is used once; more than this many are not.
+const FURTHER_BUTTONS: usize = 4;
+
+/// Whether a button reads as one that destroys something or ends the session.
+fn destructive(label: &str) -> bool {
+    let label = label.to_ascii_lowercase();
+    let words: Vec<&str> = label.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    words.iter().any(|w| {
+        matches!(
+            *w,
+            "delete"
+                | "remove"
+                | "reset"
+                | "cancel"
+                | "destroy"
+                | "drop"
+                | "clear"
+                | "deactivate"
+                | "unsubscribe"
+                | "revoke"
+                | "logout"
+                | "logoff"
+                | "signout"
+        )
+    }) || words
+        .windows(2)
+        .any(|w| matches!(w, ["log" | "sign", "out" | "off"]))
+}
+
+/// The submit buttons to use besides the first.
+pub fn further_buttons(f: &FormSpec) -> Vec<usize> {
+    (1..f.buttons.len())
+        .filter(|i| !destructive(&f.buttons[*i]))
+        .take(FURTHER_BUTTONS)
+        .collect()
 }
 
 fn rand_letters(n: usize) -> String {
@@ -120,14 +175,68 @@ fn rand_letters(n: usize) -> String {
 /// password like j9S!s2k!F6). Email and URL values stay on example.com and the
 /// target origin: Burp's own point at burpcollaborator.net, which could make
 /// the target reach an out-of-scope host.
-fn fill_value(kind: &str, origin: &str) -> String {
+fn fill_value(kind: &str, origin: &str, field: &FormField) -> String {
+    within_limits(kind, sample_value(kind, origin), field)
+}
+
+/// `value`, moved inside the limits the control states: a server or a
+/// browser that checks them would refuse the form otherwise.
+fn within_limits(kind: &str, mut value: String, field: &FormField) -> String {
+    match kind {
+        "number" | "range" => {
+            let number = |s: &str| s.trim().parse::<f64>().ok();
+            if let (Some(v), Some(max)) = (number(&value), number(&field.max))
+                && v > max
+            {
+                value = field.max.trim().to_string();
+            }
+            if let (Some(v), Some(min)) = (number(&value), number(&field.min))
+                && v < min
+            {
+                value = field.min.trim().to_string();
+            }
+        }
+        // ISO dates compare as they read.
+        "date" => {
+            if !field.max.is_empty() && value > field.max {
+                value = field.max.clone();
+            }
+            if !field.min.is_empty() && value < field.min {
+                value = field.min.clone();
+            }
+        }
+        _ => {
+            if let Ok(max) = field.maxlength.trim().parse::<usize>()
+                && value.len() > max
+            {
+                match value.split_once('@') {
+                    // An address stays an address.
+                    Some((local, host)) if max > host.len() + 1 => {
+                        value = format!("{}@{host}", &local[..max - host.len() - 1]);
+                    }
+                    _ => value.truncate(max),
+                }
+            }
+            if let Ok(min) = field.minlength.trim().parse::<usize>() {
+                let short = min.min(256).saturating_sub(value.len());
+                match value.find('@') {
+                    Some(at) => value.insert_str(at, &rand_letters(short)),
+                    None => value.push_str(&rand_letters(short)),
+                }
+            }
+        }
+    }
+    value
+}
+
+fn sample_value(kind: &str, origin: &str) -> String {
     use rand::Rng;
     let mut g = rand::thread_rng();
     match kind {
         "email" => format!("{}@example.com", rand_letters(8)),
         "number" => "40434".into(),
         "tel" => "521-547-2839".into(),
-        "date" => "1965-3-6".into(),
+        "date" => "1965-03-06".into(),
         "url" => format!("{origin}/{}", rand_letters(8)),
         "password" => {
             let l = |g: &mut rand::rngs::ThreadRng| (b'a' + g.gen_range(0..26)) as char;
@@ -190,7 +299,7 @@ pub fn form_plan(f: &FormSpec, filled: bool, origin: &str) -> Vec<(usize, String
             }
             _ => {
                 if fl.value.is_empty() {
-                    out.push((i, fill_value(&fill_kind(fl), origin), false));
+                    out.push((i, fill_value(&fill_kind(fl), origin, fl), false));
                 }
             }
         }
@@ -202,7 +311,7 @@ pub fn form_plan(f: &FormSpec, filled: bool, origin: &str) -> Vec<(usize, String
 /// (native value setter + input/change/blur events, so framework-bound
 /// controls see it) and submits it through its submit button, so the page's
 /// own handlers send whatever request the application really makes.
-pub fn fill_and_submit_js(fi: usize, plan: &[(usize, String, bool)]) -> String {
+pub fn fill_and_submit_js(fi: usize, plan: &[(usize, String, bool)], button: usize) -> String {
     let plan = serde_json::to_string(plan).unwrap_or_else(|_| "[]".into());
     format!(
         r#"((fi, plan) => {{
@@ -217,7 +326,7 @@ pub fn fill_and_submit_js(fi: usize, plan: &[(usize, String, bool)]) -> String {
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(e, v);
     for (const t of ['input', 'change', 'blur']) e.dispatchEvent(new Event(t, {{bubbles: true}}));
   }}
-  const btn = Array.from(f.querySelectorAll('button, input[type=submit], input[type=image]')).find(b => (b.type === 'submit' || b.type === 'image') && !b.disabled);
+  const btn = Array.from(f.querySelectorAll('button, input[type=submit], input[type=image]')).filter({SUBMITS_JS})[{button}];
   if (btn) btn.click(); else if (f.requestSubmit) f.requestSubmit(); else f.submit();
   return true;
 }})({fi}, {plan})"#

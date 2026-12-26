@@ -26,6 +26,8 @@ mod api_definition_tests;
 #[cfg(test)]
 mod bcheck_library_tests;
 #[cfg(test)]
+mod crawl_form_buttons_tests;
+#[cfg(test)]
 mod crawl_lookalike_tests;
 #[cfg(test)]
 mod discovered_pages_tests;
