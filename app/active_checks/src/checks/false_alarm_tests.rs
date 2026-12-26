@@ -1,0 +1,149 @@
+//! Error pages and reflections that the scanner used to report (#2243).
+
+use super::scan_tests::pct_decode;
+use super::tests::lab_serve;
+use std::sync::atomic::Ordering;
+use webprobe_engine_base::scan::{
+    OS_UNIX, ScanSpeed, file_marker_baseline, file_marker_hits, leaves_its_context,
+    run_sql_error_check,
+};
+
+#[test]
+fn a_password_file_marker_starts_an_account_line() {
+    let none = [false; 5];
+    let hits = |body: &str| file_marker_hits(body, OS_UNIX, &none);
+    // A traceback, a search path, a scoped name.
+    assert!(hits("def f(_to_root: bool = False, from_bin: int = 0)").is_empty());
+    assert!(hits("PATH=/usr/local/bin:/usr/bin:/usr/sbin:/sbin").is_empty());
+    assert!(hits("Root::resolve failed in Bin::new").is_empty());
+    assert_eq!(hits("root:x:0:0:root:/root:/bin/sh\n"), vec!["ROOT:"]);
+    assert_eq!(
+        hits(r#"{"file":"root:x:0:0::/root:/bin/sh\nbin:x:1:1::/bin:\nnobody:*:-2:-2::"}"#),
+        vec!["ROOT:", "BIN:", "NOBODY:"]
+    );
+    assert_eq!(hits("root:$6$salt$hash:19000:0:99999:7:::"), vec!["ROOT:"]);
+    // Such text already on the page does not hide a file that is then read.
+    let before = file_marker_baseline("_to_root: bool", OS_UNIX);
+    assert_eq!(
+        file_marker_hits("root:x:0:0::/root:/bin/sh", OS_UNIX, &before),
+        vec!["ROOT:"]
+    );
+}
+
+#[test]
+fn an_sql_error_the_value_as_it_was_also_brings_is_not_reported() {
+    let error = "You have an error in your SQL syntax; check the manual";
+    // The page fails now and then: by the time it is asked again it does so
+    // for the unchanged value too.
+    let mut down = false;
+    let failing = |payload: &str| {
+        down |= payload.ends_with('\'');
+        Some(if down { error } else { "ok" }.to_string())
+    };
+    assert!(run_sql_error_check("5", "ok", ScanSpeed::Normal, failing).is_none());
+    // The unchanged value brings another database's error.
+    let other = |payload: &str| {
+        Some(match payload {
+            "5" => "sqlite3.OperationalError: no such table: books".to_string(),
+            p if p.ends_with('\'') && !p.ends_with("''") => error.to_string(),
+            _ => "ok".to_string(),
+        })
+    };
+    assert!(run_sql_error_check("5", "ok", ScanSpeed::Normal, other).is_none());
+    // An error that does not come back with the same quote.
+    let mut first = true;
+    let once = |payload: &str| {
+        let fails = payload.ends_with('\'') && std::mem::replace(&mut first, false);
+        Some(if fails { error } else { "ok" }.to_string())
+    };
+    assert!(run_sql_error_check("5", "ok", ScanSpeed::Normal, once).is_none());
+}
+
+#[test]
+fn a_reflection_counts_only_where_it_can_get_out() {
+    let c = "wbabc123dom";
+    let can = |body: String| leaves_its_context(&body, c);
+    assert!(can(format!(r#"<input value="{c}"'<x">"#)));
+    assert!(can(format!("<script>var q = '{c}\"'<x';</script>")));
+    assert!(can(format!("<script>var q = \"{c}\"'&lt;x\";</script>")));
+    assert!(can(format!(r#"<input value={c}&quot;&#39;&lt;x>"#)));
+    // Encoded in the attribute, and text quoting the value elsewhere.
+    assert!(!can(format!(
+        r#"<input value="{c}&quot;&#39;&lt;x"><p>No results for "{c}"'&lt;x</p>"#
+    )));
+    assert!(!can(format!(r#"<script>var q = "{c}\"\'<x";</script>"#)));
+    assert!(!can(format!(r#"<a href="/p?q={c}%22%27%3Cx">"#)));
+    assert!(!can(format!(r#"<a href=/p?q={c}%22%27%3Cx>"#)));
+    assert!(!can(format!(r#"<p>{c}"'<x</p>"#)));
+}
+
+#[test]
+fn an_echo_of_the_injected_header_is_not_a_refusal() {
+    use super::graphql::echoes_the_header;
+    let local = "qwertyuiop";
+    assert!(echoes_the_header(
+        "[parameters: (1, 'book99\\nbcc: qwertyuiop@x.invalid')]",
+        local
+    ));
+    assert!(echoes_the_header(
+        "/s?email=a%0abcc%3a+qwertyuiop%40x.invalid",
+        local
+    ));
+    assert!(echoes_the_header("bcc:%20qwertyuiop@x.invalid", local));
+    assert!(!echoes_the_header(
+        "550 relaying denied <qwertyuiop@x.invalid>",
+        local
+    ));
+}
+
+/// The DOM probe's findings on a page that puts `q` into a quoted attribute.
+fn dom_findings(encode: bool) -> usize {
+    crate::test_checks();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, move |_method, path, _raw| {
+        let q = path
+            .split_once("q=")
+            .map_or("", |(_, v)| v.split('&').next().unwrap_or(""));
+        let mut q = String::from_utf8_lossy(&pct_decode(q)).into_owned();
+        if encode {
+            q = q.replace('"', "&quot;").replace('<', "&lt;");
+        }
+        let body = format!("<html><body><input value=\"{q}\"></body></html>");
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    // The probe is WebProbe's own, so it runs with the extra checks only.
+    let shared = crate::net::Shared::new();
+    shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
+    let mut e = crate::net::HistEntry {
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port,
+        path: "/s?q=shoes".into(),
+        ..Default::default()
+    };
+    e.req_raw = format!("GET /s?q=shoes HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+        .into_bytes()
+        .into();
+    crate::scan::start_active_scan(shared.clone(), e, &[], &[]);
+    let t0 = std::time::Instant::now();
+    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let issues = shared.issues.lock();
+    issues
+        .iter()
+        .filter(|i| {
+            i.name
+                .contains("DOM-based cross-site scripting (reflected)")
+        })
+        .count()
+}
+
+#[test]
+fn the_dom_probe_reports_a_raw_quote_and_not_an_encoded_one() {
+    assert_eq!(dom_findings(false), 1);
+    assert_eq!(dom_findings(true), 0);
+}

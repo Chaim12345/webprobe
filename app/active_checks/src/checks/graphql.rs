@@ -1092,18 +1092,51 @@ impl PointCheck for LightProbes {
             let ct = util::get_header(&rp.headers, "Content-Type").unwrap_or_default();
             if ct.to_ascii_lowercase().contains("html") && is_reflected_dom_hit(&body, &dom_canary)
             {
-                cx.report(vec![mk(
-                    "high",
-                    &format!("Active probe: DOM-based cross-site scripting (reflected) via parameter {}", ip.name),
-                    &cx.entry,
-                    format!("Canary {dom_canary} is reflected unencoded into script data or an attribute value, a context DOM sinks can reach."),
-                )
-                .with_evidence(vec![ScanEvidence::new(new_req.as_bytes(), Some(&resp[..]))])]);
+                breakout_probe(cx, ip);
             }
         }
         cx.progress();
         cx.pace(50);
     }
+}
+
+/// A canary of letters came back in a script or an attribute. That alone
+/// says nothing about encoding: report only if the value can get out.
+fn breakout_probe(cx: &ScanCtx, ip: &InsertionPoint) {
+    if cx.stopped() {
+        return;
+    }
+    let canary = format!("wb{}dom", random_alnum(6));
+    let new_req = inject_payload(&cx.req, ip, &format!("{}{canary}\"'<x", ip.value));
+    let Some(resp) = cx.send(new_req.as_bytes()) else {
+        return;
+    };
+    let rp = util::parse_http(&resp);
+    let body = String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]);
+    let ct = util::get_header(&rp.headers, "Content-Type").unwrap_or_default();
+    if !ct.to_ascii_lowercase().contains("html") || !crate::scan::leaves_its_context(&body, &canary)
+    {
+        return;
+    }
+    cx.report(vec![mk(
+        "high",
+        &format!("Active probe: DOM-based cross-site scripting (reflected) via parameter {}", ip.name),
+        &cx.entry,
+        format!("Canary {canary} is reflected into script data or an attribute value with the quote that ends it not encoded, a context DOM sinks can reach."),
+    )
+    .with_evidence(vec![ScanEvidence::new(new_req.as_bytes(), Some(&resp[..]))])]);
+}
+
+/// Whether `resp` (lower-cased) shows `local` behind the `bcc:` it was sent
+/// with, as sent or percent-encoded.
+pub(super) fn echoes_the_header(resp: &str, local: &str) -> bool {
+    let plain = resp
+        .replace("%3a", ":")
+        .replace("%20", " ")
+        .replace('+', " ");
+    plain
+        .match_indices(local)
+        .any(|(at, _)| plain[..at].trim_end().ends_with("bcc:"))
 }
 
 /// OS command injection, Burp's Collaborator flow (burp.Zc99 payloads,
@@ -3431,7 +3464,12 @@ fn smtp_in_band(cx: &ScanCtx, ip: &InsertionPoint) {
         }
         let attack = format!("{}{sep}Bcc: {addr}", ip.value);
         let Some(resp) = send(&attack) else { return };
-        if !shows(&resp, &local) {
+        // A mail server's refusal names the address, not the header we wrote:
+        // that is the input echoed, as an error page does.
+        let echoed = |resp: &[u8], local: &str| {
+            echoes_the_header(&String::from_utf8_lossy(resp).to_ascii_lowercase(), local)
+        };
+        if !shows(&resp, &local) || echoed(&resp, &local) {
             continue;
         }
         let control = format!("{} Bcc: {addr}", ip.value);
@@ -3444,7 +3482,7 @@ fn smtp_in_band(cx: &ScanCtx, ip: &InsertionPoint) {
         let addr2 = format!("{local2}@{}.invalid", rnd_letters(8).to_ascii_lowercase());
         let again = format!("{}{sep}Bcc: {addr2}", ip.value);
         let Some(resp2) = send(&again) else { return };
-        if !shows(&resp2, &local2) {
+        if !shows(&resp2, &local2) || echoed(&resp2, &local2) {
             return;
         }
         let detail = format!(

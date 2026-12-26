@@ -236,7 +236,7 @@ pub fn file_marker_baseline(baseline: &str, os: u8) -> Vec<bool> {
     let up = baseline.to_ascii_uppercase();
     FILE_MARKERS[os as usize]
         .iter()
-        .map(|m| up.contains(m))
+        .map(|m| marker_in(&up, os, m))
         .collect()
 }
 
@@ -246,9 +246,42 @@ pub fn file_marker_hits(body: &str, os: u8, suppressed: &[bool]) -> Vec<&'static
     FILE_MARKERS[os as usize]
         .iter()
         .enumerate()
-        .filter(|(i, m)| !suppressed.get(*i).copied().unwrap_or(false) && up.contains(*m))
+        .filter(|(i, m)| !suppressed.get(*i).copied().unwrap_or(false) && marker_in(&up, os, m))
         .map(|(_, m)| *m)
         .collect()
+}
+
+/// Whether `up`, upper-cased, has the marker: the password file's ones only as
+/// the start of an account line.
+fn marker_in(up: &str, os: u8, marker: &str) -> bool {
+    match os {
+        OS_UNIX => account_line(up, marker),
+        _ => up.contains(marker),
+    }
+}
+
+/// Whether `name` (`ROOT:`) begins an account line of a password or shadow
+/// file: a field without blanks, then a colon and a number. The bare word is
+/// in ordinary text too, such as `_to_root: bool` of a traceback or
+/// `/usr/bin:/usr/sbin:` of a search path.
+fn account_line(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        let before = &text[..at];
+        // A line break written as `\n` by JSON ends a line too.
+        let word_before = !before.ends_with("\\N")
+            && before
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let rest = &text[at + name.len()..];
+        let end = |c: char| c == ':' || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>');
+        !word_before
+            && rest.find(end).is_some_and(|n| {
+                rest[n..]
+                    .strip_prefix(':')
+                    .is_some_and(|id| id.starts_with(|c: char| c.is_ascii_digit() || c == '-'))
+            })
+    })
 }
 
 /// burp.Zp3a.Zd/ZG: the negative control. The first known filename in the

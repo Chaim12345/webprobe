@@ -217,9 +217,10 @@ pub fn run_sql_error_check<F: FnMut(&str) -> Option<String>>(
                 })
             })
         };
-        let Some((db, _)) = probe(added[0]) else {
+        let Some(found) = probe(added[0]) else {
             continue;
         };
+        let db = found.0;
         let second_clean = probe(added[1]).is_none();
         if own && !second_clean {
             continue;
@@ -234,11 +235,16 @@ pub fn run_sql_error_check<F: FnMut(&str) -> Option<String>>(
             confirmed,
             said,
         };
-        if db != 0 && db != usize::MAX {
-            return Some(hit(second_clean));
-        }
-        if second_clean && probe(added[2]).is_some() && probe(added[3]).is_none() {
-            return Some(hit(true));
+        let reported = if db != 0 && db != usize::MAX {
+            Some(hit(second_clean))
+        } else {
+            (second_clean && probe(added[2]).is_some() && probe(added[3]).is_none())
+                .then(|| hit(true))
+        };
+        // The quote must bring the error again and the value as it was must
+        // not: a page whose errors come and go by themselves proves nothing.
+        if reported.is_some() && probe("").is_none() && probe(added[0]) == Some(found) {
+            return reported;
         }
     }
     None
