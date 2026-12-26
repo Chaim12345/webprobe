@@ -806,7 +806,7 @@ impl ItemErrors {
     /// The failed items for the next follow-up pass. Not one whose page asked
     /// for no request for a while (`Retry-After`) that is not over: it would
     /// refuse them all again (#2207).
-    pub(crate) fn to_retry(&mut self, shared: &Shared) -> Vec<HistEntry> {
+    pub(crate) fn take_for_retry(&mut self, shared: &Shared) -> Vec<HistEntry> {
         let mut retry = std::mem::take(&mut self.failed_items);
         retry.retain(|e| {
             let (host, port) = (e.host.as_str(), e.port);
@@ -1079,7 +1079,7 @@ fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
         // scanner.error_handling.number_of_follow_up_passes: the failed
         // items again, once the others are done.
         for _ in 0..outcomes.follow_up_passes(shared) {
-            let retry = outcomes.to_retry(shared);
+            let retry = outcomes.take_for_retry(shared);
             if retry.is_empty() {
                 break;
             }
@@ -1427,7 +1427,7 @@ mod tests {
             page,
             b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 600\r\n\r\n",
         );
-        let retry = errors.to_retry(&shared);
+        let retry = errors.take_for_retry(&shared);
         assert_eq!(retry.len(), 1);
         assert_eq!(retry[0].path, "/down");
         assert!(errors.failed_items.is_empty());
