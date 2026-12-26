@@ -5,11 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::wsdl_tests::lab_serve;
 
-#[test]
-fn each_further_button_is_sent_and_values_keep_to_their_limits() {
-    if webprobe_core::crawl::chromium_binary().is_none() {
-        return;
-    }
+/// A lab with one form; what was asked for, after `crawl` has been at it.
+fn asked_of_the_form(crawl: impl Fn(&Arc<crate::net::Shared>, String)) -> Vec<String> {
     crate::test_checks();
     webprobe_core::register_runtime();
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -32,8 +29,12 @@ fn each_further_button_is_sent_and_values_keep_to_their_limits() {
         )
     });
     let shared = crate::net::Shared::in_memory();
-    let _ = crate::crawl::browser_crawl(&shared, &format!("http://127.0.0.1:{port}/"));
+    crawl(&shared, format!("http://127.0.0.1:{port}/"));
     let asked = asked.lock().unwrap();
+    asked.clone()
+}
+
+fn each_button_and_limit(asked: &[String]) {
     let sent = |with: &str| {
         asked
             .iter()
@@ -50,6 +51,26 @@ fn each_further_button_is_sent_and_values_keep_to_their_limits() {
         .map(|c| c.split('&').next().unwrap_or(c).len())
         .max();
     assert_eq!(code, Some(4), "{asked:?}");
+}
+
+#[test]
+fn each_further_button_is_sent_and_values_keep_to_their_limits() {
+    if webprobe_core::crawl::chromium_binary().is_none() {
+        return;
+    }
+    each_button_and_limit(&asked_of_the_form(|shared, url| {
+        let _ = crate::crawl::browser_crawl(shared, &url);
+    }));
+}
+
+#[test]
+fn the_crawl_without_a_browser_does_the_same() {
+    each_button_and_limit(&asked_of_the_form(|shared, url| {
+        let mut cfg = crate::scan_config::ScanConfig::default();
+        cfg.crawl.strategy = "fastest".into();
+        *crate::scan_config::shared_config(shared).lock() = cfg;
+        crate::scan::crawl_only(shared, &[url]);
+    }));
 }
 
 #[test]
