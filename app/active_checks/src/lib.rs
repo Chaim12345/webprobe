@@ -6,7 +6,8 @@
 #[cfg(not(test))]
 use webprobe_engine_base::ext_host;
 use webprobe_engine_base::{
-    audit_plan, crawl, host_probe_state, net, resource_pool, scan_config, subdomains, tasks,
+    audit_plan, crawl, crawled_pages, host_probe_state, net, resource_pool, scan_config,
+    subdomains, tasks,
 };
 #[cfg(test)]
 use webprobe_engine_base::{crawl_login, ext_ai, ext_calls, intruder_run, scan_library};

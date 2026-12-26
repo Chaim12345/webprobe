@@ -5070,11 +5070,18 @@ fn dom_probe_with_binary(
     if shared.scan.run().stop.load(Ordering::SeqCst) {
         return Err(DomProbeError::StoppedBeforeNavigation);
     }
-    let base = url.split('#').next().unwrap_or(url);
+    // A URL that names a hash route (`#/…`, `#!…`) already carries its
+    // payload in the route's values; replacing the fragment would leave the
+    // route.
+    let target = match url.split_once('#') {
+        Some((_, route)) if route.starts_with(['/', '!']) => url.to_string(),
+        Some((base, _)) => format!("{base}#{canary}"),
+        None => format!("{url}#{canary}"),
+    };
     cdp.call(
         "Page.navigate",
         serde_json::json!({
-            "url": format!("{base}#{canary}"),
+            "url": target,
             // A same-origin Referer carrying its own token, so a page
             // that reads document.referrer into a sink is attributed.
             "referrer": format!(

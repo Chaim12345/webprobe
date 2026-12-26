@@ -464,6 +464,40 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
             }
         }
         probe.hits.retain(|h| named_value_evidence(h, &tok_s));
+        // A single-page application keeps its route in the fragment, which
+        // the loads above replaced. Each route the crawl saw on this page is
+        // opened with the fragment token in its values.
+        let here = crate::crawled_pages::row_address(cx.entry.https, &cx.host, cx.port, path);
+        let seen = crate::crawled_pages::at(&cx.shared, "GET", &here);
+        let route_suffix = util::encode_url_param(&value_mark(&tok_h));
+        let sep = if url.contains('?') { "&" } else { "?" };
+        for route in hash_routes(seen.iter().map(|page| page.url.clone())) {
+            if cx.stopped() {
+                break;
+            }
+            let route = marked_route(&route, &route_suffix);
+            let nav = format!("{url}{sep}{}#{route}", pollution_payload(&tok_s));
+            let loaded = crate::crawl::dom_analysis_probe(
+                &cx.shared,
+                &nav,
+                &pollution_payload(&tok_h),
+                &cx.req,
+                &cx.host,
+                cx.port,
+                cx.entry.https,
+                "",
+                || Ok(()),
+            );
+            match loaded {
+                Ok(mut loaded) => {
+                    loaded.hits.retain(|h| named_value_evidence(h, &tok_h));
+                    probe.hits.append(&mut loaded.hits);
+                }
+                Err(e) => cx
+                    .shared
+                    .log(&format!("DOM analysis of {url}#{route} failed: {e}")),
+            }
+        }
         // Only the exact navigation response fulfilled to Chromium is evidence.
         // Script-text co-occurrence is not a proven string-literal data flow.
         cx.shared
@@ -739,7 +773,7 @@ fn also_served(hits: &[crate::crawl::DomHit], responses: &[Vec<u8>], tok_s: &str
 fn named_value_evidence(hit: &crate::crawl::DomHit, tok_s: &str) -> bool {
     let (sink, value) = (hit.sink.as_str(), hit.sink_value.as_str());
     let named = named_value_token(tok_s);
-    if hit.source != "location.search"
+    if !matches!(hit.source.as_str(), "location.search" | "location.hash")
         || !value.contains(&named)
         || value.replace(&named, "").contains(tok_s)
     {
@@ -767,6 +801,71 @@ fn named_value_evidence(hit: &crate::crawl::DomHit, tok_s: &str) -> bool {
             .split(['?', '#'])
             .next()
             .is_some_and(|start| start.contains(&named))
+}
+
+/// Hash routes opened for one page.
+const MAX_HASH_ROUTES: usize = 16;
+
+/// The names tried on a hash route the crawl saw with no query.
+const ROUTE_NAMES: [&str; 4] = ["q", "query", "search", "id"];
+
+/// The hash routes (`#/…`, `#!…`) among `urls`, without the `#`: one for each
+/// route and set of parameter names.
+fn hash_routes(urls: impl Iterator<Item = String>) -> Vec<String> {
+    let mut shapes = std::collections::BTreeSet::new();
+    urls.filter_map(|url| {
+        let (_, route) = url.split_once('#')?;
+        route.starts_with(['/', '!']).then(|| route.to_string())
+    })
+    .filter(|route| {
+        let (path, query) = route.split_once('?').unwrap_or((route, ""));
+        let mut names: Vec<&str> = query
+            .split('&')
+            .map(|pair| pair.split_once('=').map_or(pair, |(name, _)| name))
+            .collect();
+        names.sort_unstable();
+        shapes.insert((path.to_string(), names.join("&")))
+    })
+    .take(MAX_HASH_ROUTES)
+    .collect()
+}
+
+/// `route` with `suffix` at the end of each of its values, or under
+/// [`ROUTE_NAMES`] when it has none.
+fn marked_route(route: &str, suffix: &str) -> String {
+    match route.split_once('?') {
+        Some((_, query)) if !query.is_empty() => with_query_suffix(route, suffix, &[]),
+        _ => {
+            let path = route.split('?').next().unwrap_or(route);
+            let values: Vec<_> = ROUTE_NAMES
+                .iter()
+                .map(|n| format!("{n}={suffix}"))
+                .collect();
+            format!("{path}?{}", values.join("&"))
+        }
+    }
+}
+
+#[test]
+fn hash_routes_are_taken_once_each_and_marked() {
+    let seen = [
+        "http://h/#/search?q=a",
+        "http://h/#/search?q=b",
+        "http://h/#/about",
+        "http://h/#top",
+        "http://h/",
+        "http://h/#!/item?b=1&a=",
+    ];
+    assert_eq!(
+        hash_routes(seen.iter().map(|u| u.to_string())),
+        ["/search?q=a", "/about", "!/item?b=1&a="]
+    );
+    assert_eq!(marked_route("/search?q=a", "M"), "/search?q=aM");
+    assert_eq!(marked_route("!/item?b=1&a=", "M"), "!/item?b=1M&a=M");
+    assert_eq!(
+        marked_route("/about", "M"),
+        "/about?q=M&query=M&search=M&id=M"
+    );
 }
 
 /// Query values tried one at a time after a page refused them all changed.
