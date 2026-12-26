@@ -175,7 +175,7 @@ pub fn log4shell_slots(req: &[u8]) -> Vec<String> {
 /// Whether a payload name can be looked up by the target: the built-in
 /// listeners' `.local` names cannot, so they do not count as a
 /// configured Collaborator.
-fn reachable(domain: &str) -> bool {
+pub(super) fn reachable(domain: &str) -> bool {
     !domain.is_empty() && !domain.trim_end_matches('.').ends_with(".local")
 }
 

@@ -66,6 +66,7 @@ mod tables;
 mod time_checks;
 mod tls_protocol_checks;
 mod upload_checks;
+mod xxe_collaborator;
 
 pub use access_checks::*;
 pub use api_checks::*;
