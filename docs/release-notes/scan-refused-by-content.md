@@ -12,3 +12,6 @@ anew every minute. A page with a limit on the request rate is slowed as before.
 
 A page that names a long wait in `Retry-After` but answers other requests
 within it gets its refused requests repeated a few times, like any other.
+
+A page whose `Retry-After` is not over gets no follow-up pass at the end of the
+scan, where it would refuse the same requests again. The log says so.

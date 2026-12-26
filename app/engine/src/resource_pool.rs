@@ -243,6 +243,11 @@ impl PageLimits {
         self.told_to_wait.get(&page).is_some_and(|(_, did)| *did)
     }
 
+    fn still_to_wait(&self, now: Instant, page: Page) -> Option<Duration> {
+        let (until, _) = self.told_to_wait.get(&page)?;
+        until.checked_duration_since(now).filter(|d| !d.is_zero())
+    }
+
     /// Whether `page` refuses requests for what they ask (an account that is
     /// locked) and not for how many there are: the same ones stay refused
     /// while others are answered. Waiting gains nothing then (#2207).
@@ -1044,6 +1049,19 @@ pub(crate) fn answers_anyway(
     run_pool_state(shared)
         .pages()
         .answers_anyway(Page::of(host, port, raw))
+}
+
+/// How much longer the page `raw` asks for wants no request, as its last
+/// `Retry-After` said.
+pub(crate) fn asks_to_wait(
+    shared: &crate::net::Shared,
+    host: &str,
+    port: u16,
+    raw: &[u8],
+) -> Option<Duration> {
+    run_pool_state(shared)
+        .pages()
+        .still_to_wait(Instant::now(), Page::of(host, port, raw))
 }
 
 /// Record whether `raw`, refused with 429 and repeated, was answered at last.
