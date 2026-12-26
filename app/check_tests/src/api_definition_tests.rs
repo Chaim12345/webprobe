@@ -24,6 +24,7 @@ fn lab() -> (u16, Arc<Mutex<Vec<String>>>) {
                 r##"{"swagger":"2.0","info":{"title":"t","version":"1"},"basePath":"/v1",
 "consumes":["application/json"],"paths":{
 "/items":{"post":{"parameters":[{"in":"body","name":"b","schema":{"$ref":"#/definitions/Item"}}]}},
+"/form":{"get":{}},
 "/items/{id}":{"parameters":[{"in":"path","name":"id","type":"integer"}],"delete":{},"get":{},"put":{}}},
 "definitions":{"Item":{"type":"object","properties":{"name":{"type":"string"}}}}}"##,
             ),
@@ -33,6 +34,22 @@ fn lab() -> (u16, Arc<Mutex<Vec<String>>>) {
                 r#"{"error":"You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near ''' at line 1"}"#,
             ),
             ("POST", "/v1/items") => ("200 OK", "application/json", r#"{"ok":true}"#),
+            // Known from the definition alone, as is what it leads to.
+            ("GET", "/v1/form") => (
+                "200 OK",
+                "text/html",
+                "<a href=/more>more</a><form method=post action=/save><input name=note></form>\
+                 <form method=post action=/v1/items><input name=name></form>\
+                 <form method=post action=http://other.invalid/save><input name=note></form>",
+            ),
+            ("GET", "/more") => (
+                "200 OK",
+                "text/html",
+                "<form action=/find><input name=q></form><form method=post action=/admin/reset></form>",
+            ),
+            ("POST", "/save") if body.starts_with("note=") => {
+                ("200 OK", "text/html", "<a href=/saved>saved</a>")
+            }
             ("GET", p) if p.starts_with("/v1/items/") => ("200 OK", "application/json", "{}"),
             _ => ("404 Not Found", "text/plain", "no"),
         };
@@ -120,4 +137,22 @@ fn a_definition_is_left_alone_when_the_setting_is_off() {
             .any(|r| r.contains("swagger") || r.contains("/v1/")),
         "{seen:?}"
     );
+}
+
+/// #2206: the links and forms of a page that only the definition names.
+#[test]
+fn pages_of_a_definition_are_crawled_on() {
+    let (_, seen) = scan(true, false);
+    for request in [
+        "GET /more",
+        "GET /find?q=",
+        "POST /save",
+        "GET /saved",
+        "POST /admin/reset",
+    ] {
+        assert!(
+            seen.iter().any(|r| r.starts_with(request)),
+            "{request}: {seen:?}"
+        );
+    }
 }

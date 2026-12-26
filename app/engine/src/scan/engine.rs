@@ -1458,6 +1458,8 @@ fn crawl_run(
             expanded.extend(pages);
             items
         };
+        // The pages the browser opened.
+        let mut opened = std::collections::BTreeSet::new();
         // Browser-driven crawl (Burp's crawler drives Chromium): picks up
         // client-side routes and the API calls pages make; each observed
         // same-origin request is re-issued as a crawl item.
@@ -1562,6 +1564,11 @@ fn crawl_run(
                             .and_then(|(_, x)| x.find('/').map(|i| x[i..].to_string()))
                             .unwrap_or_else(|| "/".into());
                         let path = path.split('#').next().unwrap_or("/").to_string();
+                        if r.method == "GET"
+                            && let Some(id) = seed_location(&r.url)
+                        {
+                            opened.insert(id);
+                        }
                         if keys.insert(format!(
                             "{} {}",
                             r.method,
@@ -1582,8 +1589,20 @@ fn crawl_run(
                 }
             }
         }
+        let crawled = items.len();
         if !audit_only {
             items.extend(definitions.items(shared, url, &items, &audited));
+        }
+        if !single {
+            expanded.extend(crate::crawl_forms::go_on(
+                shared,
+                url,
+                &mut items,
+                crawled,
+                &opened,
+                &audited,
+                &mut memory,
+            ));
         }
         let items = answers.new_items(&mut audited, url, items);
         if crawl_only {

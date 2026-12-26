@@ -1,0 +1,142 @@
+//! What the pages lead to that the browser's crawl did not open (#2206): those
+//! an API definition named, those the crawl without a browser reached further
+//! on, and all of them when there is no browser. Their forms are submitted
+//! once, filled in, and the links not followed yet join the crawl.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use webprobe_crawl::page_forms::page_forms;
+use webprobe_support::diagnostics::{Field, Level};
+use webprobe_support::util;
+
+use crate::crawl::{CrawlMemory, CrawlScope, crawl_linked, crawl_links, location_id, same_origin};
+use crate::net::{HistEntry, Shared};
+
+/// The location of an item, as the run tells items apart.
+pub(crate) fn location(e: &HistEntry) -> String {
+    location_id(&e.method, e.https, &e.host, e.port, &e.path)
+}
+
+/// Whether the answer is a page: HTML, and no redirect.
+fn is_page(e: &HistEntry) -> bool {
+    !e.status.starts_with('3')
+        && e.resp_raw.as_ref().is_some_and(|raw| {
+            util::get_header(&util::parse_http(raw).headers, "Content-Type")
+                .is_some_and(|kind| kind.to_ascii_lowercase().contains("html"))
+        })
+}
+
+/// Go on from the \`items\` that the crawl of \`start\` brought, and add what is
+/// found to them. Nobody followed the links of those from \`unfollowed\` on. A
+/// page the browser \`opened\` had its forms submitted there, and what the run
+/// has \`audited\` is not requested again. Returns the pages whose links were
+/// followed.
+pub(crate) fn go_on(
+    shared: &Arc<Shared>,
+    start: &str,
+    items: &mut Vec<HistEntry>,
+    unfollowed: usize,
+    opened: &BTreeSet<String>,
+    audited: &BTreeSet<String>,
+    memory: &mut CrawlMemory,
+) -> BTreeSet<String> {
+    let origin = crate::net::origin_key(start);
+    let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
+    let started = std::time::Instant::now();
+    let scope = CrawlScope::of(shared, start);
+    let mut have: BTreeSet<String> = items.iter().map(location).collect();
+    let mut expanded = BTreeSet::new();
+    let ends = |items: usize| {
+        shared.scan.run().stop.load(Ordering::SeqCst)
+            || limits.exhausted(started, items)
+            || items >= limits.max_locations
+    };
+    let before = items.len();
+    let mut submitted = 0u64;
+    // The items to look at for forms, and those whose links wait.
+    let mut pages: Vec<usize> = (0..items.len())
+        .filter(|i| *i >= unfollowed || !opened.contains(&location(&items[*i])))
+        .collect();
+    let mut linking: Vec<usize> = (unfollowed..items.len()).collect();
+    for _ in 0..limits.max_depth {
+        let first_new = items.len();
+        for i in std::mem::take(&mut pages) {
+            let page = &items[i];
+            if !is_page(page) || !same_origin(&url_of(page, &page.path), &origin) {
+                continue;
+            }
+            let at = url_of(page, &page.path);
+            let forms = (page.resp_raw.as_ref())
+                .map(|resp| page_forms(&origin, &page.path, resp))
+                .unwrap_or_default();
+            for form in forms {
+                if ends(items.len()) {
+                    break;
+                }
+                let action = &form.spec.action;
+                if !same_origin(action, &origin) || !scope.follows(action) {
+                    continue;
+                }
+                let Some((target, raw)) = form.request(&origin, &at) else {
+                    continue;
+                };
+                let (https, host, port) = {
+                    let e = &items[i];
+                    (e.https, e.host.clone(), e.port)
+                };
+                let id = location_id(&form.spec.method, https, &host, port, &target);
+                if audited.contains(&id) || !have.insert(id) {
+                    continue;
+                }
+                if let Ok(answer) = crate::crawl::fetch_operation(shared, https, &raw) {
+                    submitted += 1;
+                    items.push(answer);
+                }
+            }
+        }
+        linking.extend(first_new..items.len());
+        let mut links = Vec::new();
+        for i in std::mem::take(&mut linking) {
+            let page = &items[i];
+            let Some(resp) = &page.resp_raw else { continue };
+            expanded.insert(location(page));
+            let from = url_of(page, &page.path);
+            for link in crawl_links(&origin, &page.path, resp) {
+                let id = location_id("GET", page.https, &page.host, page.port, &link);
+                if !audited.contains(&id) && have.insert(id) {
+                    links.push((link, from.clone()));
+                }
+            }
+        }
+        if !links.is_empty() && !ends(items.len()) {
+            let (found, followed) = crawl_linked(shared, start, &links, memory);
+            expanded.extend(followed);
+            have.extend(found.iter().map(location));
+            items.extend(found);
+        }
+        if items.len() == first_new || ends(items.len()) {
+            break;
+        }
+        pages = (first_new..items.len()).collect();
+    }
+    scope.report();
+    if items.len() > before {
+        shared.event(
+            Level::Info,
+            "crawl.unopened_pages.followed",
+            "Went on from pages the browser did not open",
+            &[
+                Field::Count("forms_submitted", submitted),
+                Field::Count("items", (items.len() - before) as u64),
+            ],
+        );
+    }
+    expanded
+}
+
+fn url_of(e: &HistEntry, path: &str) -> String {
+    let service = webprobe_support::ext::HttpService::new(&e.host, e.port, e.https);
+    format!("{}{path}", service.origin())
+}

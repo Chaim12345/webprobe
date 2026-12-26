@@ -17,6 +17,7 @@ mod crawl_browser;
 mod crawl_browser_tests;
 pub mod crawl_confine;
 pub mod crawl_extended;
+mod crawl_forms;
 pub mod crawl_live;
 pub mod crawl_login;
 pub mod crawled_pages;

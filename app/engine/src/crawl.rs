@@ -493,6 +493,27 @@ pub fn crawl_expanding_in(
     extras: bool,
     memory: &mut CrawlMemory,
 ) -> (Vec<HistEntry>, BTreeSet<String>) {
+    crawl_from(shared, start_url, None, extras, memory)
+}
+
+/// The crawl of `start_url` going on from `links` (paths, each with the
+/// address of the page it is on) that pages it did not fetch itself have.
+pub(crate) fn crawl_linked(
+    shared: &Arc<Shared>,
+    start_url: &str,
+    links: &[(String, String)],
+    memory: &mut CrawlMemory,
+) -> (Vec<HistEntry>, BTreeSet<String>) {
+    crawl_from(shared, start_url, Some(links), false, memory)
+}
+
+fn crawl_from(
+    shared: &Arc<Shared>,
+    start_url: &str,
+    links: Option<&[(String, String)]>,
+    extras: bool,
+    memory: &mut CrawlMemory,
+) -> (Vec<HistEntry>, BTreeSet<String>) {
     let (https, rest) = split_scheme(start_url);
     // The authority ends at the first /, ? or #, the same split origin_key
     // uses: a start URL with a query but no path still requests the right
@@ -541,7 +562,14 @@ pub fn crawl_expanding_in(
             });
         }
     };
-    push(start_path, 0, (Way::Start, ""), &mut seen, &mut queue);
+    match links {
+        None => push(start_path, 0, (Way::Start, ""), &mut seen, &mut queue),
+        Some(links) => {
+            for (link, from) in links {
+                push(link.clone(), 1, (Way::Link, from), &mut seen, &mut queue);
+            }
+        }
+    }
     let mut out = Vec::new();
     let mut expanded: BTreeSet<String> = BTreeSet::new();
     let first_of_origin = extras;

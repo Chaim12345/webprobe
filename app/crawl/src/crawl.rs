@@ -416,13 +416,22 @@ pub fn crawl_links(origin: &str, req_path: &str, resp: &[u8]) -> Vec<String> {
     if !ct.contains("html") {
         return resolve_links(origin, req_path, redirect_targets(resp));
     }
-    let base = page_url(origin, req_path);
-    let base = match base_href(resp) {
-        Some(href) => base.and_then(|b| b.join(&href).ok().or(Some(b))),
-        None => base,
-    };
+    let (page, base) = page_and_base(origin, req_path, resp).unzip();
     // The page's own address says what is on the origin, not its base.
-    resolve(origin, page_url(origin, req_path), base, link_targets(resp))
+    resolve(origin, page, base, link_targets(resp))
+}
+
+/// The URL of the page at `req_path` and the one its links are relative to:
+/// the page's `<base href>`, or its own.
+pub(crate) fn page_and_base(
+    origin: &str,
+    req_path: &str,
+    resp: &[u8],
+) -> Option<(url::Url, url::Url)> {
+    let page = page_url(origin, req_path)?;
+    let base = base_href(resp).and_then(|href| page.join(&href).ok());
+    let base = base.unwrap_or_else(|| page.clone());
+    Some((page, base))
 }
 
 /// The URL of the page at `req_path` (a path or an absolute URL) of `origin`.

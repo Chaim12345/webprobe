@@ -885,6 +885,10 @@ to set it: the same crawl options, `settings_set` with `api_definitions`, or
 `crawler.customization.parse_api_definitions` in a Burp scan configuration. It
 is saved in the project as `crawl_api_definitions` when it is off.
 
+The crawl goes on from the pages those operations return: it follows their links
+and submits each of their forms once, filled in. It also does this for forms on
+pages its browser did not open, so a crawl without a browser submits forms too.
+
 ### Requests that change data
 
 By default a scan sends no PUT, PATCH or DELETE request of its own. Turn them on
